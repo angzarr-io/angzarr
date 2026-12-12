@@ -10,6 +10,7 @@ use crate::angzarr_router::router::ProcessManagerHandler;
 use crate::toys::prelude::*;
 use crate::toys::{
     at, command, cover, cover_in, fork, ledger, ledger_root, no_retries, Account, AccountCmd,
+    AccountFact,
 };
 use crate::v1::{
     component_descriptor, event_meta, ComponentDescriptor, Cover, ProcessManagerDescriptor,
@@ -24,10 +25,12 @@ const OPENED: &str = "toy.account.v1.Opened";
 const DEPOSITED: &str = "toy.account.v1.Deposited";
 const RECORDED: &str = "toy.ledger.v1.Recorded";
 const RECORD: &str = "toy.ledger.cmd.v1.Record";
+const PAYMENT: &str = "toy.account.fact.v1.PaymentReceived";
 
 /// What `onboarding` answers each page it is handed: its own `Recorded`
 /// event naming the page, and, for an `Opened`, a `Record` command for
-/// the ledger; reporting `reported` as its rules version.
+/// the ledger (or, when it `pays`, a `PaymentReceived` fact for account
+/// 2); reporting `reported` as its rules version.
 #[derive(Clone)]
 struct Answers {
     reported: &'static str,
@@ -41,6 +44,9 @@ struct Answers {
     /// The cents of each `Record` it sends: above the ledger's limit, the
     /// ledger refuses it.
     cents: i64,
+    /// It sends account 2 (another stream than its trigger's) a
+    /// `PaymentReceived` fact in place of the `Record`.
+    pays: bool,
     /// Its refusal callback's failure, in place of its answer: its own
     /// `Recorded` event (source sequence [`REFUSED`]) caused by the event
     /// that caused the refused command.
@@ -62,6 +68,7 @@ impl Default for Answers {
             fails: None,
             fails_times: None,
             cents: 0,
+            pays: false,
             refusal_fails: None,
             refusals: Arc::default(),
         }
@@ -111,7 +118,14 @@ impl ProcessManagerHandler for Onboarding {
             });
             let opened = crate::angzarr_router::page_event(page)
                 .is_some_and(|event| event.type_url.ends_with(OPENED));
-            if opened {
+            if opened && self.answers.pays {
+                let payment = AccountFact::PaymentReceived(self.answers.cents);
+                response.outputs.push(cpb::Output {
+                    root: Some(crate::toys::root(2)),
+                    body: Some(cpb::output::Body::Fact(payment.to_any())),
+                    cause,
+                });
+            } else if opened {
                 let record = ledger::Record {
                     source_sequence: at.sequence,
                     cents: self.answers.cents,
@@ -164,7 +178,7 @@ fn descriptor(starting: &str) -> ComponentDescriptor {
                 }),
                 input_aggregates: vec!["account".to_string()],
                 starting_types: vec![starting.to_string()],
-                sends: vec![RECORD.to_string()],
+                sends: vec![RECORD.to_string(), PAYMENT.to_string()],
                 events: vec![RECORDED.to_string()],
             },
         )),
@@ -177,8 +191,16 @@ fn registered(
     starting: &str,
     answers: Answers,
 ) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
+    registered_on(crate::toys::registry(), starting, answers)
+}
+
+/// [`registered`], on `registry` in place of the toys'.
+fn registered_on(
+    mut registry: Registry,
+    starting: &str,
+    answers: Answers,
+) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
     let handed = Arc::default();
-    let mut registry = crate::toys::registry();
     let onboarding = Onboarding {
         answers,
         handed: Arc::clone(&handed),
@@ -943,6 +965,71 @@ mod races {
     }
 }
 
+/// What a command the process manager sends meets at a ledger that cannot
+/// take it ([`crate::toys::failing_ledger`]): its handler's fault, or the
+/// handler down for now.
+mod failing_destinations {
+    use super::*;
+    use crate::angzarr_router::error::{GrpcCode, HandlerError, RetryableStatus};
+
+    /// The ledger's handler faulting (INTERNAL): its bug.
+    fn faults() -> HandlerError {
+        CodedError {
+            code: "toy-ledger-fault".to_string(),
+            extras: Default::default(),
+            grpc: GrpcCode::Internal,
+        }
+        .into()
+    }
+
+    /// The ledger's handler unreachable for now (UNAVAILABLE): retryable.
+    fn down() -> HandlerError {
+        CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-ledger-down", []).into()
+    }
+
+    /// `onboarding`, sending its `Record` to a ledger answering `how`, run
+    /// on an `Opened` with retrying off: the store, and the letters raised.
+    fn sent_to(how: fn() -> HandlerError) -> (MemoryStore, MemoryDeadLetters) {
+        let failing = crate::toys::failing_ledger(how);
+        let (registry, _handed) = registered_on(failing, OPENED, Answers::default());
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        run(&store, &registry, &log, AccountCmd::Open, 1);
+        (store, log)
+    }
+
+    /// A command the process manager sent whose destination's handler
+    /// faults is that handler's bug: dead-lettered once (its dispatch
+    /// raised the letter; a second would alert an operator twice for one
+    /// fault) and its outbox entry done, cleared. An entry left owed would
+    /// be sent again by every resume, each time faulting again.
+    #[test]
+    fn a_sent_command_whose_handler_faults_is_dead_lettered_once_and_cleared() {
+        let (store, log) = sent_to(faults);
+        let letters = log.letters();
+        assert_eq!(letters.len(), 1, "{letters:?}");
+        let Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(command)) =
+            letters[0].payload.clone()
+        else {
+            panic!("rejected_command: {:?}", letters[0].payload);
+        };
+        assert_eq!(command.cover.unwrap().aggregate, "ledger");
+        let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
+        assert!(owed.is_empty(), "its entry is done: {owed:?}");
+    }
+
+    /// A command the process manager sent whose destination's handler is
+    /// down, with retrying off, is neither its bug nor given up: nothing is
+    /// dead-lettered and its entry stays owed, for a resume to send again.
+    /// Taken for a fault, it would be cleared and lost.
+    #[test]
+    fn a_sent_command_whose_handler_is_down_stays_owed_with_retries_off() {
+        let (store, log) = sent_to(down);
+        assert!(log.letters().is_empty(), "{:?}", log.letters());
+        let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
+        assert_eq!(owed.len(), 1, "the command is owed: {owed:?}");
+    }
+}
+
 /// A process manager's React that fails as a retryable bug is run again,
 /// as a policy's is, under the kernel's retry settings; any other failure
 /// is not.
@@ -1051,5 +1138,50 @@ mod retries {
             .ready()
             .unwrap();
         assert!(owed.is_empty(), "its entry is done: {owed:?}");
+    }
+
+    /// A fact the process manager sends is never dead-lettered (decision
+    /// 14.120) and never given up: one its destination cannot record yet,
+    /// its store down through every retry, stays owed in the outbox, and a
+    /// resume sends it once the store is back. Its entry cleared as done
+    /// would lose the fact.
+    #[test]
+    fn a_sent_fact_its_destination_cannot_record_stays_owed_through_the_retry_cap() {
+        use angzarr_ports::faulty::{Fault, FaultyStore};
+        let answers = Answers {
+            pays: true,
+            cents: 3,
+            ..Answers::default()
+        };
+        let (registry, _handed) = registered(OPENED, answers);
+        let store = FaultyStore::new(MemoryStore::new());
+        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        let mut faults = vec![Fault::Sound, Fault::Sound];
+        faults.extend(std::iter::repeat_with(|| Fault::Unavailable).take(3));
+        store.fail(faults);
+        let retry = OnRetryable {
+            max_retries: 2,
+            ..OnRetryable::default()
+        };
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(retry)
+            .wait_with(&waits);
+        let _answered = kernel
+            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        assert_eq!(waits.waited().len(), 2, "run to the cap");
+        assert!(log.letters().is_empty(), "{:?}", log.letters());
+        let owed = crate::Outbox::pending(store.inner(), usize::MAX)
+            .ready()
+            .unwrap();
+        assert_eq!(owed.len(), 1, "the fact is owed: {owed:?}");
+        kernel.resume(&store, &at(2)).ready().unwrap();
+        let account = pages(store.inner(), &cover("account", 2));
+        let received = (account.iter())
+            .filter_map(crate::angzarr_router::page_event)
+            .filter(|event| event.type_url.ends_with("Received"))
+            .count();
+        assert_eq!(received, 1, "sent once the store is back");
     }
 }

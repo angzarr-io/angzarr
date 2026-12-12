@@ -1975,29 +1975,67 @@ async fn a_pending_refused_command_is_translated_from_its_trigger() {
     assert!(refused::pending(store.inner()).is_empty());
 }
 
-/// The registry of the toys, but the ledger answers every record as `how`.
-fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
-    use crate::toys::{register, Ledger};
-    let mut registry = Registry::new();
-    register::<Account>(
-        &mut registry,
-        crate::Upcaster::new("account-upcaster", "account"),
-    )
-    .unwrap();
-    let upcaster = crate::Upcaster::new("ledger-upcaster", "ledger");
-    registry
-        .register::<Ledger>(
-            crate::toys::generated::<Ledger>(),
-            upcaster,
-            move |mut table| {
-                for url in <crate::toys::ledger::Record as crate::Payload>::type_urls() {
-                    table = table.on_command(crate::type_name(&url), move |_, _, _| Err(how()));
-                }
-                table
-            },
-        )
+/// `Answering`, but its ReactToRefusal fails: its bug.
+struct Unanswering;
+
+impl crate::Policy for Unanswering {
+    type Sources = Account;
+    type Target = crate::toys::Ledger;
+
+    fn on_event(
+        &self,
+        event: &crate::Any,
+        ctx: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report> {
+        crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
+    }
+
+    fn on_refused(
+        &self,
+        _: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+        Err(crate::markup::Report::new("toy-unanswering-broken"))
+    }
+}
+
+impl crate::toys::DeclaredPolicy for Unanswering {
+    const NAME: &'static str = "answering";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
+/// A served policy's ReactToRefusal failing on a relayed refused command
+/// is its bug (decision 14.151): the request it was handed is
+/// dead-lettered rejected_refusal in the store, on the trigger's stream at
+/// the refused command's id, and the command's entry is cleared. Its
+/// letter is its only record: one the store does not keep is lost, and an
+/// entry left pending would be refused and fail again on every serve.
+#[tokio::test]
+async fn a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_and_cleared() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let unanswering = crate::toys::bus_policy(Unanswering);
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), unanswering))
         .unwrap();
-    registry
+    drain(&mut bus).await;
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "its entry is cleared: {pending:?}");
+    let account = cover("account", 1);
+    let kept = store.dead_letters(sref(&account)).ready().unwrap();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(
+        matches!(kept[0].at, crate::DeadLetterAt::Command(_)),
+        "at the refused command's id: {:?}",
+        kept[0].at
+    );
+    let payload = kept[0].letter.payload.clone();
+    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(refused)) = payload else {
+        panic!("rejected_refusal: {payload:?}");
+    };
+    assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
 }
 
 /// The ledger answering ABORTED: "re-read and re-decide", never a
@@ -2029,7 +2067,7 @@ fn faulty() -> angzarr_router::error::HandlerError {
 /// facts, and the pending entries after.
 async fn relayed_against(how: fn() -> angzarr_router::error::HandlerError) -> (usize, usize) {
     let store = MemoryStore::new();
-    let registry = failing_ledger(how);
+    let registry = crate::toys::failing_ledger(how);
     opened(&store, &registry, 1, 5);
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
@@ -2121,13 +2159,17 @@ async fn a_relayed_command_the_framework_refuses_is_dead_lettered_in_the_store()
 }
 
 /// A relayed command whose handler faults is cleared as given up: its
-/// dead letter, the only record of it, is in the store.
+/// dead letter, the only record of it, is in the store, and raised once
+/// (the handler's dispatch raised it): the store keeps a letter by its
+/// place, so only the kernel's log shows a second one, an operator alerted
+/// twice for one fault.
 #[tokio::test]
 async fn a_relayed_command_whose_handler_faults_is_dead_lettered_in_the_store() {
     let store = MemoryStore::new();
-    let registry = failing_ledger(faulty);
+    let registry = crate::toys::failing_ledger(faulty);
     opened(&store, &registry, 1, 5);
-    let kernel = kernel(&registry);
+    let log = crate::MemoryDeadLetters::new();
+    let kernel = kernel(&registry).log_with(&log);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(bookkeeping()).unwrap();
     drain(&mut bus).await;
@@ -2139,6 +2181,12 @@ async fn a_relayed_command_whose_handler_faults_is_dead_lettered_in_the_store() 
         stored_letters(&store).len(),
         2,
         "each trigger's faulted record, dead-lettered in the store"
+    );
+    assert_eq!(
+        log.letters().len(),
+        2,
+        "each raised once: {:?}",
+        log.letters()
     );
 }
 
