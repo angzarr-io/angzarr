@@ -635,6 +635,25 @@ pub fn registry() -> Registry {
     registry
 }
 
+/// The account and the ledger, the ledger answering every record as `how`
+/// (a handler's fault, a retryable failure, its own ABORTED): what a
+/// policy's or a process manager's command meets at a ledger that cannot
+/// take it.
+pub fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
+    let mut registry = Registry::new();
+    register::<Account>(&mut registry, Upcaster::new("account-upcaster", "account")).unwrap();
+    let upcaster = Upcaster::new("ledger-upcaster", "ledger");
+    registry
+        .register::<Ledger>(generated::<Ledger>(), upcaster, move |mut table| {
+            for url in <ledger::Record as Payload>::type_urls() {
+                table = table.on_command(crate::type_name(&url), move |_, _, _| Err(how()));
+            }
+            table
+        })
+        .unwrap();
+    registry
+}
+
 /// [`registry`], the account upcasting its v0 command and event.
 pub fn registry_with_upcasters() -> Registry {
     let mut registry = Registry::new();

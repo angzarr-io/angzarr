@@ -840,6 +840,33 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
     }
 }
 
+/// A policy's one output failing as its handler's bug moves the policy's
+/// position past the trigger once, in that output's own step: a second
+/// write of the same position, after every output is dispatched, is a
+/// needless write per failed step (one the store covers or refuses).
+#[test]
+fn a_policys_one_failed_output_moves_its_position_in_one_write() {
+    use angzarr_ports::faulty::FaultyStore;
+    let registry = faulty(GrpcCode::Internal);
+    let store = FaultyStore::new(MemoryStore::new());
+    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let _opened = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
+    let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
+    let held = kernel.handle::<Account, _>(&store, deposit, &at(2)).ready();
+    assert!(matches!(held, Err(Failure::Downstream { .. })), "{held:?}");
+    let past = ("account-ledger".to_string(), cover("account", 1), 2);
+    let marks = (store.writes().iter())
+        .filter(|w| w.positions.contains(&past))
+        .count();
+    assert_eq!(
+        marks,
+        1,
+        "moved past the deposit, once: {:?}",
+        store.writes()
+    );
+}
+
 /// Under `OnPolicyBug::Stay`, a handler's bug in a policy's step is still
 /// dead-lettered, but the policy's position stays at the trigger, so a
 /// resume runs the step again and dead-letters it again.
