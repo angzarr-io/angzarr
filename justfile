@@ -165,7 +165,8 @@ mutants-diff base="main":
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
 # verdict (`_mutants-verdict`) over fixture cargo-mutants outputs, and the
-# refusal of a feature rule, and the pre-push gate's shared mutation lock.
+# refusal of a feature rule, and the pre-push gate's shared mutation lock, and
+# the gates' joining of the machine jobserver (gates/jobserver.sh).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -175,6 +176,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
 # .git/hooks, so this is once per clone, and again whenever lefthook.yml or
@@ -234,7 +236,7 @@ _tests-ignored:
         excluded+=" | binary_id(=$pkg::$target)"
     done < <(python3 -I "$root/gates/harnessless.py" "$root/Cargo.toml")
     cargo test --manifest-path "$root/Cargo.toml" --no-run ${cargo_terse[@]+"${cargo_terse[@]}"} --workspace
-    exec cargo nextest run --manifest-path "$root/Cargo.toml" --workspace --run-ignored only \
+    exec "$root/gates/jobserver.sh" cargo nextest run --manifest-path "$root/Cargo.toml" --workspace --run-ignored only \
         --no-fail-fast --no-tests=fail "${terse[@]}" -E "not ($excluded)"
 
 # Build the crates that name an operating system, for the host the job runs on.
