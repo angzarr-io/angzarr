@@ -2744,6 +2744,12 @@ mod handler_failures_tests;
 #[path = "projectors.test.rs"]
 mod projectors_tests;
 
+// Inline projectors' positions: from 0, caught up from their marks after a
+// commit and on resume, marked past a dead letter.
+#[cfg(test)]
+#[path = "projector_positions.test.rs"]
+mod projector_positions_tests;
+
 // Same-stream concurrency, optimistic: forced races on one stream.
 #[cfg(test)]
 #[path = "concurrency.test.rs"]
