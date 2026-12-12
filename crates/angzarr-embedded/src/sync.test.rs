@@ -232,6 +232,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     let timer = Timer::never();
     let kernel = Kernel::new(&registry).wait_with(&timer);
     let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
 
     let sampled = at(30);
@@ -274,6 +275,7 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
     let registry = with_views(&[&audit, &balances]);
     let kernel = Kernel::new(&registry);
     let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances", "audit", "balances"]);
 
     let synced = kernel
@@ -332,6 +334,7 @@ fn a_duplicate_redelivery_answers_the_same_events_and_projections_and_waits_agai
     let registry = with_views(&[&view]);
     let kernel = Kernel::new(&registry);
     let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
 
     let first = kernel
@@ -367,6 +370,7 @@ fn a_handle_duplicate_still_runs_no_projector() {
     let registry = with_views(&[&view]);
     let kernel = Kernel::new(&registry);
     let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
@@ -500,6 +504,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
 
     let failure = kernel
@@ -749,6 +754,7 @@ fn a_projector_not_named_that_fails_fails_the_call_as_handle_fails_it() {
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let failure = kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
