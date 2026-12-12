@@ -54,9 +54,11 @@ pub struct Write<'a> {
     /// The component whose rows these are: an aggregate's or a process
     /// manager's coordinator, a policy, a projector.
     pub owner: &'a str,
-    /// The step's events: ONE stream's pages at an expected length. `None`
-    /// for a step that writes no stream (a policy's, or a projector's:
-    /// marks and outbox entries only).
+    /// The step's events: ONE stream's pages at an expected length (an
+    /// aggregate's, or a process manager's on its instance's stream).
+    /// `None` for a step that writes no stream (a policy's, a projector's,
+    /// a process manager's that answered no event: marks and outbox entries
+    /// only).
     pub events: Option<Append<'a>>,
     /// The owner's positions the step moves: each on a stream it consumes
     /// (any stream, in any edition), from the mark it read.
@@ -130,8 +132,9 @@ impl<'a> Write<'a> {
         }
     }
 
-    /// `owner`'s write of its marks alone: a policy's or a projector's
-    /// step.
+    /// `owner`'s write of its marks alone: an event reader's step (a
+    /// policy's, a process manager's or a projector's) that writes nothing
+    /// else.
     pub fn marks(owner: &'a str, marks: &'a [Mark<'a>]) -> Write<'a> {
         Write {
             marks,
@@ -1043,3 +1046,7 @@ impl<T: EditionKnown + ?Sized> EditionKnown for Arc<T> {
         (**self).edition_known(name)
     }
 }
+
+#[cfg(test)]
+#[path = "store.test.rs"]
+mod tests;

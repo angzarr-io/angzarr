@@ -61,7 +61,15 @@
 //!   [`Registry::projector`]; one in another process): its failures, by
 //!   their class (retried, then dead-lettered, or dead-lettered at once),
 //!   are the caller's [`Failure::Projection`]. A failing projection never
-//!   undoes a write. A projector caught up from the store instead is a
+//!   undoes a write. Each records its position per stream, as a policy
+//!   does, and is handed every event at least once: one with none starts a stream
+//!   at 0; one short of a step's events is first handed the events
+//!   between, read from the store (another process's commit, history from
+//!   before it was registered); its mark moves past what it was handed,
+//!   or past a book it failed together with that book's dead letter, in
+//!   one conditional write. [`Kernel::resume`] catches every one up from
+//!   its mark. Delivery is at least once. A projector caught up from the
+//!   store on the application's own schedule is a
 //!   [`CatchUp`](super::CatchUp)'s.
 //! - **A SIMPLE call** ([`Kernel::handle_sync`], [`super::sync`]) is this
 //!   call, answering the projections of the projectors it names, whose
@@ -100,11 +108,13 @@ use super::policy::{
     answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, page_of,
     refusal_answered, Order,
 };
-use super::registry::{PolicyEntry, Registry};
+use super::registry::{PolicyEntry, ProjectorEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
+#[cfg(feature = "purge")]
+use super::store::StreamRef;
 use super::store::{
-    write_owned_letters, Advance, DeadLetter, Port, Store, StoreError, StorePort, StreamRef, Write,
+    write_owned_letters, Advance, DeadLetter, Port, Store, StoreError, StorePort, Write,
 };
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
@@ -1173,6 +1183,9 @@ impl<'k> Kernel<'k> {
     /// refused ([`KernelError::ProcessManagerWithoutOutbox`]).
     /// A purged stream is resumed like any: its tombstone is no event a
     /// policy is called for, and its position moves past it with the next.
+    /// Then every registered projector is caught up on every stream of its
+    /// sources from its own position, what the steps wrote included: a
+    /// failure is [`Failure::Projection`], as a commit's is.
     /// Returns what the steps recorded, and the dead letters they wrote.
     pub async fn resume<S: Store>(
         &self,
@@ -1269,14 +1282,65 @@ impl<'k> Kernel<'k> {
         let owed = run.relay_owed(port).await.map_err(downstream);
         let settled = owed.and(run.settle(port).await.map_err(downstream));
         let recorded = run.recorded;
-        let folded = self
-            .finish(Handled::Applied(recorded), port, letters, None)
-            .await;
+        // Every projector from its position on, what the steps wrote
+        // included: they are in the store.
+        let caught = self.catch_up_projectors(port, letters).await;
         settled?;
-        match folded? {
-            Handled::Applied(recorded) => Ok(recorded),
-            Handled::Duplicate(..) => unreachable!("a resume answers what it recorded"),
+        let failures = caught.map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
+        if failures.is_empty() {
+            return Ok(recorded);
         }
+        let _unkept = port.write_letters(None).await;
+        Err(Failure::Projection {
+            committed: recorded.books,
+            failures,
+            dead_letters: Vec::new(),
+        })
+    }
+
+    /// Every registered projector caught up on every stream of its
+    /// sources, from its position on ([`Self::caught_up`]): what a resume
+    /// hands, so what a crash, another process's commit or a projector
+    /// registered after the history left owed is handed at least once. A
+    /// projector stops at its first failure, the others go on. The
+    /// failures, by projector; a store that cannot list a source's streams
+    /// or read a position or a stream is the error. A mark the store
+    /// refuses or fails to write is neither ([`Self::hand`]): the events
+    /// stay owed below it, handed again from it by the stream's next
+    /// commit or resume.
+    async fn catch_up_projectors<P: Port>(
+        &self,
+        port: &mut P,
+        letters: &CallLetters<'_>,
+    ) -> Result<Vec<(String, Report)>, StoreError> {
+        let mut failures = Vec::new();
+        for entry in self.registry.projectors() {
+            if let Err(error) = self.catch_up_projector(port, entry, letters).await? {
+                failures.push((entry.name.clone(), error));
+            }
+        }
+        Ok(failures)
+    }
+
+    /// `entry` caught up on every stream of its sources from its position
+    /// on: its failure, inside the store's.
+    async fn catch_up_projector<P: Port>(
+        &self,
+        port: &mut P,
+        entry: &ProjectorEntry,
+        letters: &CallLetters<'_>,
+    ) -> Result<Result<(), Report>, StoreError> {
+        for source in &entry.sources {
+            for cover in port.covers(source).await? {
+                let held = port.position(&entry.name, &cover).await?;
+                let pages = port.read_from(&cover, held).await?.pages;
+                let caught = self.caught_up(port, entry, (&cover, held), pages, letters);
+                if let Err(error) = caught.await {
+                    return Ok(Err(error));
+                }
+            }
+        }
+        Ok(Ok(()))
     }
 
     /// Run every registered projector over what was written.
@@ -1307,7 +1371,8 @@ impl<'k> Kernel<'k> {
 
     /// Every registered projector over the `committed` events of its
     /// sources, in registration order, each handed each committed book
-    /// whole ([`Self::project_book`]). A projector stops at its first
+    /// whole from its position on ([`Self::project_committed`]). A
+    /// projector stops at its first
     /// failure, the others go on. The failures, by projector, once the
     /// dead letters they raised are kept in a write of their own (a
     /// projector's step has no caller left). A failure to keep them leaves
@@ -1322,7 +1387,7 @@ impl<'k> Kernel<'k> {
         letters: &CallLetters<'_>,
         waited: Option<&mut Waited<'_>>,
     ) -> Result<(), Vec<(String, Report)>> {
-        let failures = self.project_all(committed, letters, waited).await;
+        let failures = self.project_all(committed, port, letters, waited).await;
         if failures.is_empty() {
             return Ok(());
         }
@@ -1331,10 +1396,12 @@ impl<'k> Kernel<'k> {
     }
 
     /// Every projector over `committed`: the failures, by projector, of
-    /// those `waited` does not name.
-    async fn project_all(
+    /// those `waited` does not name. A named one is handed what the call
+    /// committed, and no position of its is read or moved.
+    async fn project_all<P: Port>(
         &self,
         committed: Committed<'_>,
+        port: &mut P,
         letters: &CallLetters<'_>,
         mut waited: Option<&mut Waited<'_>>,
     ) -> Vec<(String, Report)> {
@@ -1355,16 +1422,122 @@ impl<'k> Kernel<'k> {
                 continue;
             }
             for book in committed.steps.iter().filter(ours) {
-                if let Err(error) = self
-                    .project_book(&entry.name, &*entry.handler, book, letters)
-                    .await
-                {
+                if let Err(error) = self.project_committed(port, entry, book, letters).await {
                     failures.push((entry.name.clone(), error));
                     break;
                 }
             }
         }
         failures
+    }
+
+    /// One committed `book` through `entry`, from its position on the
+    /// book's stream, as every reader of a stream is handed it (from 0
+    /// with no position, at least once):
+    /// a position at the book's end or past it has been handed the book
+    /// (another instance did it); one short of the book's first event is
+    /// first handed the events between, read from the store
+    /// ([`Self::caught_up`]); then the book, its position moved past it
+    /// ([`Self::hand`]). A store that cannot read the position or the
+    /// events between has the book left unhanded, so nothing is handed out
+    /// of stream order: it stays owed, handed from the mark by the stream's
+    /// next commit or a resume.
+    async fn project_committed<P: Port>(
+        &self,
+        port: &mut P,
+        entry: &ProjectorEntry,
+        book: &EventBook,
+        letters: &CallLetters<'_>,
+    ) -> Result<(), Report> {
+        let (Some(cover), Some(first), Some(last)) =
+            (book.cover.as_ref(), book.pages.first(), book.pages.last())
+        else {
+            return Ok(());
+        };
+        let (first, end) = (first.plain_sequence(), last.plain_sequence() + 1);
+        let held = match port.position(&entry.name, cover).await {
+            Ok(held) if held >= end => return Ok(()),
+            Ok(held) if held < first => match port.read_from(cover, held).await {
+                Ok(slice) => {
+                    let missed = (slice.pages.into_iter())
+                        .filter(|page| page.plain_sequence() < first)
+                        .collect();
+                    let caught = self.caught_up(port, entry, (cover, held), missed, letters);
+                    caught.await?
+                }
+                Err(_owed) => return Ok(()),
+            },
+            Ok(held) => held,
+            Err(_owed) => return Ok(()),
+        };
+        self.hand(port, entry, (cover, held, end), book, letters)
+            .await
+    }
+
+    /// `pages`, read from `cover`'s stream at `entry`'s position `held`,
+    /// handed to it as a catch-up hands a stream's events
+    /// ([`project_request`](super::projector::project_request): each
+    /// upcast, a meta-event left out but counted), its position moved past
+    /// them ([`Self::hand`]). The position after them. A page that does not
+    /// upcast is the projector's failure, its position left where it was.
+    async fn caught_up<P: Port>(
+        &self,
+        port: &mut P,
+        entry: &ProjectorEntry,
+        (cover, held): (&Cover, u64),
+        pages: Vec<EventPage>,
+        letters: &CallLetters<'_>,
+    ) -> Result<u64, Report> {
+        let Some(last) = pages.last() else {
+            return Ok(held);
+        };
+        let next = last.plain_sequence() + 1;
+        let request =
+            super::projector::project_request(self.registry.catalog(), cover, pages, next)
+                .await
+                .map_err(|error| Report::of(&error))?;
+        let book = request.events.unwrap_or_default();
+        self.hand(port, entry, (cover, held, next), &book, letters)
+            .await?;
+        Ok(next)
+    }
+
+    /// `book` handed to `entry` ([`Self::project_book`]; none when it holds
+    /// no event), then its position on `cover`'s stream moved from `held`
+    /// to `next` ([`Port::write_mark`]) when handed, or once its failure is
+    /// dead-lettered, the letter in the mark's write: a position moves only
+    /// past what was handed or dead-lettered. A failure not dead-lettered
+    /// (retrying off) leaves the position, the book owed. A mark the store
+    /// refuses leaves the book owed below it, handed again by the stream's
+    /// next commit or a resume: at least once, and no failure of the
+    /// projector's.
+    async fn hand<P: Port>(
+        &self,
+        port: &mut P,
+        entry: &ProjectorEntry,
+        (cover, held, next): (&Cover, u64, u64),
+        book: &EventBook,
+        letters: &CallLetters<'_>,
+    ) -> Result<(), Report> {
+        let raised = letters.count();
+        let handed = match book.pages.is_empty() {
+            true => Ok(()),
+            false => {
+                self.project_book(&entry.name, &*entry.handler, book, letters)
+                    .await
+            }
+        };
+        let passed = handed.is_ok() || letters.count() > raised;
+        if passed {
+            let advance = Advance {
+                handler: &entry.name,
+                stream: cover,
+                held,
+                next,
+            };
+            let _owed = port.write_mark(&advance).await;
+        }
+        handed
     }
 
     /// One committed `book` through the projector `handler`, named `name`,
@@ -2743,6 +2916,12 @@ mod handler_failures_tests;
 #[cfg(test)]
 #[path = "projectors.test.rs"]
 mod projectors_tests;
+
+// Inline projectors' positions: from 0, caught up from their marks after a
+// commit and on resume, marked past a dead letter.
+#[cfg(test)]
+#[path = "projector_positions.test.rs"]
+mod projector_positions_tests;
 
 // Same-stream concurrency, optimistic: forced races on one stream.
 #[cfg(test)]

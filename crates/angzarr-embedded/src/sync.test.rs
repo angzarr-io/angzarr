@@ -297,6 +297,7 @@ fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
     let registry = with_views(&[&balances, &other]);
     let kernel = Kernel::new(&registry);
     let store = store();
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
     let synced = kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))

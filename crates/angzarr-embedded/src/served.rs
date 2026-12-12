@@ -8,11 +8,12 @@
 //! served process manager's step is an inline one's, its events, position
 //! and outbox entries written in one write.
 
-use angzarr_ports::{tombstone, Mark, Outbox, OutboxEntry};
+use angzarr_ports::{tombstone, Outbox, OutboxEntry};
 
 use super::*;
 use crate::policy::Order;
 use crate::registry::ProcessManagerEntry;
+use crate::store::{step_mark, step_write, Stepped};
 
 impl<'k> Kernel<'k> {
     /// One policy a bus serves (`policy`, never one of the registry's) on
@@ -76,19 +77,10 @@ impl<'k> Kernel<'k> {
             next,
         }];
         let store_failed = |e| Failure::Kernel(KernelError::Store(e));
-        let stream = StreamRef::try_from(source).map_err(store_failed)?;
-        let marks = [Mark {
-            stream,
-            expected: recorded,
-            next,
-        }];
+        let marks = [position[0].mark().map_err(store_failed)?];
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
-            let write = Write::marks(policy.name(), &marks);
-            match store.write(write).await {
-                // Another instance moved the position there or past.
-                Err(moved) if moved.covers_mark(next) => {}
-                written => drop(written.map_err(store_failed)?),
-            }
+            // Landed or covered, the step is done.
+            step_mark(store, &position[0]).await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
         let book = self.upcast_trigger(source, page).await?;
@@ -102,12 +94,12 @@ impl<'k> Kernel<'k> {
             outbox: &entries,
             ..Write::by(policy.name())
         };
-        match store.write(write).await {
+        match step_write(store, write).await.map_err(store_failed)? {
+            Stepped::Landed => {}
             // Another instance served the trigger (its outputs its own, in
-            // the outbox) and moved the position there or past: nothing of
-            // this step's is owed, and none of its outputs is relayed.
-            Err(moved) if moved.covers_mark(next) => return Ok(Recorded::default()),
-            written => drop(written.map_err(store_failed)?),
+            // the outbox): nothing of this step's is owed, and none of its
+            // outputs is relayed.
+            Stepped::Covered => return Ok(Recorded::default()),
         }
         let mut relayed = Ok(());
         for (order, entry) in orders.into_iter().zip(&entries) {
@@ -285,18 +277,17 @@ impl<'k> Kernel<'k> {
         let mut port = StorePort::new(store, &letters, self.publish);
         let mut run = Run::new(self, &sampled, &letters);
         if angzarr_router::page_event(page).is_none() {
-            let next = page.plain_sequence() + 1;
-            let store_failed = |e| Failure::Kernel(KernelError::Store(e));
-            let marks = [Mark {
-                stream: StreamRef::try_from(source).map_err(store_failed)?,
-                expected: recorded,
-                next,
-            }];
-            return match store.write(Write::marks(&manager.name, &marks)).await {
-                // Another instance moved the position there or past.
-                Err(moved) if moved.covers_mark(next) => Ok(Recorded::default()),
-                written => written.map(|_| Recorded::default()).map_err(store_failed),
+            let position = Advance {
+                handler: &manager.name,
+                stream: source,
+                held: recorded,
+                next: page.plain_sequence() + 1,
             };
+            // Landed or covered, the step is done.
+            let marked = step_mark(store, &position).await;
+            return marked
+                .map(|_| Recorded::default())
+                .map_err(|e| Failure::Kernel(KernelError::Store(e)));
         }
         let stepped = match run.parts(source, page, &[]).await {
             Ok(parts) => {

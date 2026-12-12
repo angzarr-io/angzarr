@@ -279,6 +279,36 @@ fn a_fact_not_recorded_is_logged_with_its_stream_type_and_id() {
     assert_eq!(field(0, crate::log::REASON), codes[0]);
 }
 
+/// The log seam's "a fact not recorded" line is a fact's alone: a
+/// policy's command its destination refuses is translated or
+/// dead-lettered, never logged as a fact not recorded, or an operator
+/// reading the fact log would chase a fact that was never sent.
+#[test]
+fn a_policys_refused_command_is_never_logged_as_a_fact_not_recorded() {
+    let mut registry = registry();
+    registry.declared_policy(Bookkeeping).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let store = Recording::default();
+    opened(&store, &registry, 1, 0);
+    let ledger = Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(crate::toys::ledger_root()),
+        edition: None,
+    };
+    let before = pages(store.inner(), &ledger).len();
+    let logged = crate::testing::Logged::new();
+    let _answered = tracing::dispatcher::with_default(&logged.dispatch(), || {
+        kernel
+            .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
+            .ready()
+    });
+    let after = pages(store.inner(), &ledger).len();
+    assert_eq!(after, before, "the ledger refused it");
+    let facts = logged.of(crate::log::FACT);
+    assert!(facts.is_empty(), "no fact was sent: {facts:?}");
+}
+
 /// A projector (a `ProjectorHandler`) that fails with a bug.
 struct Broken;
 
@@ -308,6 +338,7 @@ fn a_projectors_bug_is_kept_and_answered() {
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
+    crate::toys::caught_up(store.inner(), &registry, &account);
     let first = slice(store.inner(), &account).next_sequence;
 
     let failure = kernel

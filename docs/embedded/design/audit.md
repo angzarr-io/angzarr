@@ -929,7 +929,15 @@ runs two ways, and a third on [the bus](#the-bus):
   `Registry::projector` for a generated one), by its descriptor: after each step, it is handed
   the step's committed book of each of its sources, and awaited before the
   call returns; a failure is the caller's `Failure::Projection`, and the
-  commit stands.
+  commit stands. It records its position per stream in the store's
+  positions under its name, as a policy does, through the same
+  conditional mark: one with none starts a stream at 0, one short of a
+  commit is first handed the events between (another process's commit,
+  history from before it was registered), and its mark moves past what it
+  was handed, or past a failed book with that book's dead letter in one
+  write. `Kernel::resume` (an application's start) catches each up from
+  its mark. Delivery is at least once. A projector a `handle_sync` call
+  names is handed the call's events and moves no position.
 - **Caught up**, a `CatchUp` the application runs, a step at a time
   (`step`, every stream of the sources; `step_if_changed`, which
   follows the store's change feed, `Changes`, and steps only the streams

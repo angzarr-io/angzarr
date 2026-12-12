@@ -1747,16 +1747,21 @@ pub fn opened(store: &impl Store, registry: &Registry, n: u128, cents: i64) {
     .unwrap();
 }
 
-/// Every policy `registry` holds for `stream`'s aggregate, put at the
-/// stream's head, as if each had settled its history. Why: policies
-/// registered for a test must have settled the stream's history before the
-/// step under test; a policy left at 0 reacts to it (policies.md §1, in
-/// stream order). For a test whose history was written without them
-/// ([`opened`] through a registry without the policy).
+/// Every policy and projector `registry` holds for `stream`'s aggregate,
+/// put at the stream's head, as if each had settled its history. Why:
+/// readers registered for a test must have settled the stream's history
+/// before the step under test; a policy left at 0 reacts to it
+/// (policies.md §1, in stream order), and a projector left at 0 is
+/// handed it before the step's events. For a test whose history was
+/// written without them ([`opened`] through a registry without them).
 pub fn caught_up(store: &impl Store, registry: &Registry, stream: &Cover) {
     let head = slice(store, stream).next_sequence;
-    for policy in registry.policies(&stream.aggregate) {
-        crate::testing::mark(store, policy.name(), sref(stream), head)
+    let projectors = (registry.projectors().iter())
+        .filter(|projector| projector.sources.contains(&stream.aggregate))
+        .map(|projector| projector.name.as_str());
+    let policies = registry.policies(&stream.aggregate).map(|p| p.name());
+    for reader in policies.chain(projectors) {
+        crate::testing::mark(store, reader, sref(stream), head)
             .ready()
             .expect("the positions are written");
     }
