@@ -62,7 +62,7 @@
 //!   their class (retried, then dead-lettered, or dead-lettered at once),
 //!   are the caller's [`Failure::Projection`]. A failing projection never
 //!   undoes a write. Each records its position per stream, as a policy
-//!   does (the owner's ruling, 2026-12-11): one with none starts a stream
+//!   does, and is handed every event at least once: one with none starts a stream
 //!   at 0; one short of a step's events is first handed the events
 //!   between, read from the store (another process's commit, history from
 //!   before it was registered); its mark moves past what it was handed,
@@ -1430,8 +1430,8 @@ impl<'k> Kernel<'k> {
     }
 
     /// One committed `book` through `entry`, from its position on the
-    /// book's stream, as every reader of a stream is handed it (the
-    /// owner's ruling, 2026-12-11: from 0 with no position, at least once):
+    /// book's stream, as every reader of a stream is handed it (from 0
+    /// with no position, at least once):
     /// a position at the book's end or past it has been handed the book
     /// (another instance did it); one short of the book's first event is
     /// first handed the events between, read from the store

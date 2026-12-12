@@ -1,6 +1,6 @@
 //! An inline projector's position: every event reader records how far it
-//! is on each stream and is handed every event at least once (the owner's
-//! ruling, 2026-12-11), an inline projector through the same reads and
+//! is on each stream and is handed every event at least once, an inline
+//! projector through the same reads and
 //! the same conditional mark as an inline policy. A projector with no
 //! position starts each stream at 0; one behind a commit is handed what it
 //! missed first; a restart resumes each stream from its mark.
@@ -118,7 +118,7 @@ fn nth(n: u128) -> CommandBook {
 }
 
 /// Why: a projector registered after its source has history has no
-/// position, so it starts each stream at 0 (the owner's ruling): the
+/// position, so it starts each stream at 0: the
 /// application's resume hands it the whole history, and marks it past,
 /// or a projection added to a running system would never see what came
 /// before it.

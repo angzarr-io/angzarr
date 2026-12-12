@@ -1,7 +1,7 @@
 //! Several processes on one store: event appends carry an expected
 //! sequence and position marks are conditional precisely so that several
 //! processes may write one aggregate's streams in one shared store, a
-//! conflict caught at the write (the owner's ruling, 2026-12-11).
+//! conflict caught at the write.
 //!
 //! Each "process" here is built as a host builds one: its own SQLite
 //! connections to the one database file (`connect::to_write`, a pool of its
@@ -935,7 +935,7 @@ async fn an_inline_policy_in_two_processes_lands_its_command_once() {
 }
 
 /// Why: every reader of a stream records its position and is handed
-/// every event at least once (the owner's ruling, 2026-12-11), an inline
+/// every event at least once, an inline
 /// projector too: B's Seated, committed by the other process, is handed
 /// to A's projector before A's own next commit on the stream, in stream
 /// order; and what B commits after is handed by A's resume, from the
