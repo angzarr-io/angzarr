@@ -134,3 +134,63 @@ fn a_write_with_no_mark_is_never_covered() {
         "{refused:?}"
     );
 }
+
+/// A process manager's write appends at the length it read and moves its
+/// position; the store refuses the append first. When another instance
+/// already moved the position past this step it did the step whole:
+/// covered, the step's letters kept, nothing of it appended. The failure
+/// mode: the Conflict handed back, so the manager's business code runs
+/// again on the new head only to find the step covered there.
+#[test]
+fn a_stale_append_whose_mark_another_instance_moved_past_is_covered() {
+    let store = store_at(1);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    let pages = crate::toys::pages(&store, &account);
+    let marks = [advance(&account, 0, 1).mark().unwrap()];
+    let letters = [letter(0)];
+    let write = Write {
+        events: Some(Append {
+            stream,
+            expected: 0,
+            pages: &pages[..1],
+        }),
+        marks: &marks,
+        dead_letters: &letters,
+        ..Write::by(READER)
+    };
+    let stepped = crate::testing::block_on_ready(step_write(&store, write)).unwrap();
+    assert!(matches!(stepped, Stepped::Covered), "{stepped:?}");
+    let kept = crate::testing::block_on_ready(store.dead_letters(stream)).unwrap();
+    assert_eq!(kept, letters, "the step's letter kept");
+    let after = crate::toys::pages(&store, &account);
+    assert_eq!(after, pages, "nothing appended");
+    assert_eq!(position(&store), 1);
+}
+
+/// A stale append whose position nobody moved past this step is a race
+/// the step has yet to win: the Conflict is the caller's, to re-read and
+/// run again. Covering it would lose the step.
+#[test]
+fn a_stale_append_whose_mark_nobody_moved_is_refused() {
+    let store = store_at(0);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    let pages = crate::toys::pages(&store, &account);
+    let marks = [advance(&account, 0, 1).mark().unwrap()];
+    let write = Write {
+        events: Some(Append {
+            stream,
+            expected: 0,
+            pages: &pages[..1],
+        }),
+        marks: &marks,
+        ..Write::by(READER)
+    };
+    let refused = crate::testing::block_on_ready(step_write(&store, write)).unwrap_err();
+    assert!(
+        matches!(refused, StoreError::Conflict { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(position(&store), 0, "nothing of the step's landed");
+}
