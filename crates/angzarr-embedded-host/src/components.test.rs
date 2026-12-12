@@ -24,7 +24,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Any, EventStore, Failure, Kernel, MemoryDeadLetters, OnRetryable, Registry, Sampled, StreamRef,
-    Timestamp,
+    Timestamp, UpcasterReadiness,
 };
 use angzarr_ports::memory::MemoryStore;
 use coded_diagnostic::Diagnostic;
@@ -33,8 +33,8 @@ use super::{Hooks, Host};
 use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, noted, CONTROL_ENV, HEALTH_ENV, HOLD, HOLD_TOO_MUCH,
-    INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, STARTING_ENV, TARGET_ENV,
+    aggregate, config, health, kind, mode, noted, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
+    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, STARTING_ENV, TARGET_ENV,
 };
 use test_dir::TestFile;
 
@@ -880,11 +880,12 @@ fn a_policy_child_with_no_output_aggregate_is_refused_at_start() {
 }
 
 /// A `kind = "upcaster"` sidecar child for `table` (decision 14.39),
-/// launched by the host and serving `UpcasterService`.
+/// launched by the host and serving `UpcasterService`, described as the
+/// upcaster of the `Table` component (decision 14.155).
 fn upcaster_aggregate() -> ComponentConfig {
     let mut upcaster = with_env(
-        aggregate("table-upcaster", "TableUpcaster", mode::SERVE),
-        &[(KIND_ENV, kind::UPCASTER)],
+        aggregate("table-upcaster", "Table", mode::SERVE),
+        &[(KIND_ENV, kind::UPCASTER), (AGGREGATE_ENV, "table")],
     );
     upcaster.kind = ComponentKindConfig::Upcaster;
     upcaster.upcasts = Some("table".to_string());
@@ -1047,10 +1048,11 @@ fn not_serving<R>(failure: &Failure<R>) -> bool {
 }
 
 /// A sidecar is up only while its gRPC health reports SERVING (decision
-/// 14.39), as an aggregate is up only once described: one that connects but
-/// reports NOT_SERVING is handed back, but nothing that needs it is
-/// delivered (C-0681); once it turns SERVING it is used; once it turns
-/// NOT_SERVING again it is not. Each turn is forced through the fake's
+/// 14.39) and it is described (decision 14.155): one that connects but
+/// reports NOT_SERVING is handed back, undescribed, and nothing that needs
+/// it is delivered (C-0681); once it turns SERVING it is described and
+/// used; once it turns NOT_SERVING again its description is withdrawn, to
+/// be described again when it comes back (C-1113). Each turn is forced through the fake's
 /// control socket, and the supervisor's acting on it awaited, never
 /// polled for: the timeout is a safety net, never the way the test passes.
 #[test]
@@ -1102,13 +1104,16 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
         acted.recv_timeout(Duration::from_secs(20))
     };
 
+    let readiness = || registry.catalog().upcaster_readiness("table");
     assert_eq!(turned(b""), Ok(false), "came up NOT_SERVING");
+    assert_eq!(readiness(), Some(UpcasterReadiness::Undescribed));
     let refused = sit(1).expect("not delivered");
     assert!(not_serving(&refused), "{refused:?}");
     assert_eq!(refused.recovery(), angzarr_embedded::Recovery::Retry);
     assert!(payloads(&store, &cover("table")).is_empty());
 
     assert_eq!(turned(b"1"), Ok(true), "turned SERVING");
+    assert_eq!(readiness(), Some(UpcasterReadiness::Ready), "described");
     let delivered = sit(2);
     assert!(delivered.is_none(), "delivered, upcast: {delivered:?}");
     assert_eq!(
@@ -1117,9 +1122,57 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
     );
 
     assert_eq!(turned(b"0"), Ok(false), "turned NOT_SERVING");
+    assert_eq!(
+        readiness(),
+        Some(UpcasterReadiness::Undescribed),
+        "withdrawn"
+    );
     let refused = sit(3).expect("not delivered");
     assert!(not_serving(&refused), "{refused:?}");
     assert_eq!(payloads(&store, &cover("table")).len(), 1);
+
+    assert_eq!(turned(b"1"), Ok(true), "back SERVING");
+    assert_eq!(
+        readiness(),
+        Some(UpcasterReadiness::Ready),
+        "described again"
+    );
+}
+
+/// A sidecar's description is held to its aggregate's (decision 14.155,
+/// C-1114): a table that no longer has the `Seat` the sidecar's rules end
+/// in refuses it, the sidecar unreachable and the old `Sit` not
+/// delivered, retryable as any unreachable sidecar's is.
+#[test]
+fn a_sidecar_whose_rules_end_in_no_type_of_its_aggregate_is_refused() {
+    let host = Host::start_blocking(config(vec![upcaster_aggregate()])).expect("the host starts");
+    let mut registry = Registry::new();
+    let mut table = descriptor("Table", "test.table.v1.State");
+    if let Some(component_descriptor::Kind::Aggregate(aggregate)) = table.kind.as_mut() {
+        aggregate
+            .commands
+            .retain(|c| c.type_name != "test.table.v1.Seat");
+    }
+    registry.command_handler("table", Table, table).unwrap();
+    host.register(&mut registry).unwrap();
+    let Some(UpcasterReadiness::Refused(refusal)) = registry.catalog().upcaster_readiness("table")
+    else {
+        panic!(
+            "refused: {:?}",
+            registry.catalog().upcaster_readiness("table")
+        );
+    };
+    assert_eq!(refusal.code(), "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT");
+    let log = MemoryDeadLetters::new();
+    let store = MemoryStore::new();
+    let failure = block_on(Kernel::new(&registry).log_with(&log).handle_any(
+        &store,
+        send("table", 1, any("/test.table.v0.Sit")),
+        &sampled(1),
+    ))
+    .expect_err("not delivered");
+    assert!(not_serving(&failure), "{failure:?}");
+    assert!(payloads(&store, &cover("table")).is_empty());
 }
 
 /// A sidecar is up only while its health reports SERVING, not merely while

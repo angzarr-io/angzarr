@@ -551,11 +551,23 @@ every fact the descriptor has.
 
 **The kernel upcasts every incoming payload** (decision 14.39) before it
 decides anything by its type (a process manager's start rule) and before
-dispatch, through the aggregate's `UpcastPort`: a typed aggregate's `Upcaster`,
-or the port `Registry::upcast_with` gives an aggregate registered as a bare
-`CommandHandler` (its upcaster sidecar). A lone payload goes as one
+dispatch, through the aggregate's one upcaster: an in-process `Upcaster`
+(`Registry::upcast_with`, or the one a typed aggregate is registered with),
+or an upcaster sidecar's `UpcastPort` (`Registry::upcast_sidecar`). An
+upcaster describes its rules (decision 14.155): an in-process one by the
+rules registered with it, a sidecar by its answer to `Describe`, which its
+coordinator gives it on every connection
+(`UpcasterDescription::replace`, withdrawn while it is down). The
+description is held to the component's current types (its descriptor's
+events, commands and facts) each time either is described: a refused one,
+or none yet, leaves the sidecar unreachable (`UpcastError::Unavailable`,
+`Catalog::upcaster_readiness`), the refusal logged on `log::UPCASTER`.
+Only a payload whose type a rule takes is sent; every other page passes
+as stored and every other input as sent, with no call, and an answer of a
+type the sent type's chain does not end in is the rule's bug
+(`UpcastError::AnswerType`). A lone payload goes as one
 `UpcastRequest` and comes back as one answer with no sequence; a stream's
-pages go as one request and come back keyed by sequence, each page's
+routed pages go as one request and come back keyed by sequence, each page's
 exactly once, or split into parts (n, 0), (n, 1), ... with the count on
 (n, 0) (decision 14.123; `Upcaster::split`), the parts taking the stored
 event's place in one book with its meta (a meta-event page is kept as it

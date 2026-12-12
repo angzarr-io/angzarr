@@ -81,6 +81,38 @@ pub enum Misconfigured {
         kind: String,
         expected: String,
     },
+    /// An upcaster sidecar of `component` (of `aggregate`) that describes
+    /// itself as another component's (`described_component`) or another
+    /// aggregate's (`described_aggregate`) upcaster (decision 14.155):
+    /// `ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT`.
+    UpcasterNotItsComponent {
+        component: String,
+        aggregate: String,
+        described_component: String,
+        described_aggregate: String,
+    },
+    /// An upcaster of `component` with a rule taking one of its current
+    /// types, `from_type`: `ANGZARR_REASON_UPCAST_FROM_CURRENT_TYPE`.
+    UpcastFromCurrentType {
+        component: String,
+        from_type: String,
+    },
+    /// An upcaster of `component` with two rules taking `from_type`:
+    /// `ANGZARR_REASON_UPCAST_RULE_DUPLICATE`.
+    UpcastRuleDuplicate {
+        component: String,
+        from_type: String,
+    },
+    /// An upcaster of `component` whose chain from `from_type` does not
+    /// end in its current types: a rule producing nothing (`to_type`
+    /// empty), a produced type `to_type` neither current nor taken by a
+    /// rule, or a cycle back to `to_type`:
+    /// `ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT`.
+    UpcastChainNotCurrent {
+        component: String,
+        from_type: String,
+        to_type: String,
+    },
 }
 
 impl fmt::Display for Misconfigured {
@@ -115,6 +147,10 @@ impl Diagnostic for Misconfigured {
             M::DescriptorOfAnotherKind { .. } => {
                 return coded_diagnostic::code!("descriptor-of-another-kind")
             }
+            M::UpcasterNotItsComponent { .. } => AngzarrReason::UpcasterNotItsComponent,
+            M::UpcastFromCurrentType { .. } => AngzarrReason::UpcastFromCurrentType,
+            M::UpcastRuleDuplicate { .. } => AngzarrReason::UpcastRuleDuplicate,
+            M::UpcastChainNotCurrent { .. } => AngzarrReason::UpcastChainNotCurrent,
         };
         key.as_str_name()
     }
@@ -173,6 +209,37 @@ impl Diagnostic for Misconfigured {
                 text(args::COMPONENT, component),
                 text(args::COMPONENT_KIND, kind),
                 text("expected", expected),
+            ],
+            M::UpcasterNotItsComponent {
+                component,
+                aggregate,
+                described_component,
+                described_aggregate,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::AGGREGATE, aggregate),
+                text(args::DESCRIBED_COMPONENT, described_component),
+                text(args::DESCRIBED_AGGREGATE, described_aggregate),
+            ],
+            M::UpcastFromCurrentType {
+                component,
+                from_type,
+            }
+            | M::UpcastRuleDuplicate {
+                component,
+                from_type,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::FROM_TYPE, from_type),
+            ],
+            M::UpcastChainNotCurrent {
+                component,
+                from_type,
+                to_type,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::FROM_TYPE, from_type),
+                text(args::TO_TYPE, to_type),
             ],
         }
     }

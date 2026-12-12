@@ -439,7 +439,7 @@ impl<D: Aggregate> Stream<D> {
     ) -> Result<std::borrow::Cow<'p, [EventPage]>, KernelError> {
         Self::registered(registry)?;
         (registry.catalog())
-            .upcast_lent(D::NAME, pages)
+            .upcast_lent(D::NAME, std::borrow::Cow::Borrowed(pages))
             .await
             .map_err(|error| KernelError::Upcast {
                 stream: cover.clone(),

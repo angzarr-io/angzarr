@@ -137,12 +137,16 @@ async fn events_are_read_through_the_aggregates_upcaster() {
     let app = run_config(&config, |registry: &mut Registry| {
         registry.upcast_with(
             "player",
-            Upcaster::new("player-upcaster", "player").on_event("test.player.v1.Noted", |old| {
-                Ok(Any {
-                    type_url: "/test.player.v1.NotedAgain".to_string(),
-                    value: old.value.clone(),
-                })
-            }),
+            Upcaster::new("player-upcaster", "player").on_event(
+                "test.player.v1.Noted",
+                &["test.player.v1.NotedAgain"],
+                |old| {
+                    Ok(Any {
+                        type_url: "/test.player.v1.NotedAgain".to_string(),
+                        value: old.value.clone(),
+                    })
+                },
+            ),
         )?;
         Ok(())
     })
@@ -185,6 +189,7 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
+                &["test.player.v1.NotedAgain"],
                 move |old| {
                     counted.fetch_add(1, Ordering::SeqCst);
                     Ok(Any {
@@ -233,8 +238,11 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
     let app = run_config(&config, |registry: &mut Registry| {
         registry.upcast_with(
             "player",
-            Upcaster::new("player-upcaster", "player")
-                .on_event("test.player.v1.Noted", |_| Err(UpcastError::AnswerKeys)),
+            Upcaster::new("player-upcaster", "player").on_event(
+                "test.player.v1.Noted",
+                &["test.player.v1.Noted"],
+                |_| Err(UpcastError::AnswerKeys),
+            ),
         )?;
         Ok(())
     })

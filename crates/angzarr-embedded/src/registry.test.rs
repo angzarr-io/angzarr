@@ -577,11 +577,5 @@ fn an_in_process_upcaster_of_another_aggregate_is_refused() {
             upcaster: "ledger".to_string()
         })
     );
-    assert_eq!(
-        registry
-            .catalog()
-            .in_process_upcaster("account")
-            .map(Upcaster::aggregate),
-        Some("account")
-    );
+    assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
 }

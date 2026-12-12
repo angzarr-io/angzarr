@@ -314,28 +314,39 @@ pub enum UpcastError {
     /// into `parts`: a lone payload has no sequence to split under
     /// (decision 14.97), so this is a rule bug.
     LoneSplit { source: String, parts: usize },
+    /// The upcaster answered a payload of type `from_type` with one of type
+    /// `answered`, which its rules do not produce from it (`from_type`
+    /// unchanged among them): the upcaster's rule bug, as a mis-keyed
+    /// answer is (decision 14.155; upcasting.md §5 and §8), with no spec
+    /// key of its own.
+    AnswerType { from_type: String, answered: String },
 }
 
-/// An upcaster whose rules cannot all run, found by
-/// [`Registry::check`](super::Registry::check) before anything is read.
+/// An upcaster sidecar that holds no checked description yet, or no
+/// longer: it counts as unreachable until it is described (decision
+/// 14.155), the cause of [`UpcastError::Unavailable`].
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct UpcastChainError {
-    /// The aggregate, named in every error.
+pub struct UpcasterUndescribed {
+    /// The aggregate whose payloads it upcasts.
     pub aggregate: String,
-    pub problem: ChainProblem,
 }
 
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub enum ChainProblem {
-    /// Two typed rules from the same type: the second never runs.
-    Duplicate { source: String },
-    /// A typed rule from `source` registered before the rule that produces
-    /// `source`: rules run in registration order, so a payload reaching
-    /// `source` stops there.
-    OutOfOrder { source: String, produced_by: String },
-    /// A chain from `source` ends at `ends_at`, which the aggregate does not
-    /// decode: every payload of that type would be refused.
-    DeadEnd { source: String, ends_at: String },
+impl fmt::Display for UpcasterUndescribed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for UpcasterUndescribed {}
+
+impl Diagnostic for UpcasterUndescribed {
+    fn code(&self) -> &str {
+        code!("upcaster-undescribed")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        vec![("aggregate", self.aggregate.as_str().into())]
+    }
 }
 
 /// What to do about a failure: angzarr's one recovery (angzarr-ports'),
@@ -918,6 +929,7 @@ impl Diagnostic for UpcastError {
             UpcastError::Unavailable { .. } => code!("upcast-unavailable"),
             UpcastError::AnswerKeys => code!("upcast-answer-keys"),
             UpcastError::LoneSplit { .. } => code!("upcast-lone-split"),
+            UpcastError::AnswerType { .. } => code!("upcast-answer-type"),
         }
     }
 
@@ -934,42 +946,14 @@ impl Diagnostic for UpcastError {
                 ("source", source.as_str().into()),
                 ("parts", (*parts).into()),
             ],
+            UpcastError::AnswerType {
+                from_type,
+                answered,
+            } => vec![
+                ("from_type", from_type.as_str().into()),
+                ("answered", answered.as_str().into()),
+            ],
         }
-    }
-}
-
-impl fmt::Display for UpcastChainError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl Diagnostic for UpcastChainError {
-    fn code(&self) -> &str {
-        match self.problem {
-            ChainProblem::Duplicate { .. } => code!("upcaster-duplicate"),
-            ChainProblem::OutOfOrder { .. } => code!("upcaster-out-of-order"),
-            ChainProblem::DeadEnd { .. } => code!("upcaster-dead-end"),
-        }
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        let mut args = vec![("aggregate", self.aggregate.as_str().into())];
-        match &self.problem {
-            ChainProblem::Duplicate { source } => args.push(("source", source.as_str().into())),
-            ChainProblem::OutOfOrder {
-                source,
-                produced_by,
-            } => {
-                args.push(("source", source.as_str().into()));
-                args.push(("produced_by", produced_by.as_str().into()));
-            }
-            ChainProblem::DeadEnd { source, ends_at } => {
-                args.push(("source", source.as_str().into()));
-                args.push(("ends_at", ends_at.as_str().into()));
-            }
-        }
-        args
     }
 }
 

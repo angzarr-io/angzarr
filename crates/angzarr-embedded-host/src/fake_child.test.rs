@@ -48,8 +48,10 @@
 //! <typed refusal type URL>`.
 //!
 //! - `upcaster`: an upcaster sidecar (decision 14.39), serving
-//!   `UpcasterService` and gRPC health (no descriptor), answering each
-//!   page keyed by its sequence: a page whose event is
+//!   `UpcasterService` and gRPC health, and described (decision 14.155) as
+//!   the upcaster of `ANGZARR_FAKE_AGGREGATE`, its name its component's,
+//!   its rules taking `test.table.v0.Sit`, `...v0.Die` and `...v0.Bad` to
+//!   `test.table.v1.Seat`; answering each page keyed by its sequence: a page whose event is
 //!   `/test.table.v0.Sit` comes back `/test.table.v1.Seat`;
 //!   `...v0.Die` exits with code 7 mid-call; `...v0.Bad` is INTERNAL
 //!   (`UPCAST_RULE_BROKE`); any other passes through.
@@ -559,7 +561,9 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
         };
         let server = tonic::transport::Server::builder().add_optional_service(health);
         let server = match kind.as_str() {
-            kind::UPCASTER => server.add_service(UpcasterServiceServer::new(fake)),
+            kind::UPCASTER => server
+                .add_service(ComponentServiceServer::new(fake.clone()))
+                .add_service(UpcasterServiceServer::new(fake)),
             kind::POLICY => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(PolicyServiceServer::new(fake)),
@@ -738,6 +742,15 @@ impl ComponentService for Fake {
                 // (decisions 14.126 and 14.140).
                 sends: [HOLD, HOLD_TOO_MUCH, SEAT_RELEASED]
                     .map(|url| url.trim_start_matches('/').to_string())
+                    .to_vec(),
+            }),
+            kind::UPCASTER => Kind::Upcaster(pb::UpcasterDescriptor {
+                aggregate: aggregate.clone(),
+                rules: ["Sit", "Die", "Bad"]
+                    .map(|old| pb::UpcastRule {
+                        from_type: format!("test.table.v0.{old}"),
+                        to_types: vec!["test.table.v1.Seat".to_string()],
+                    })
                     .to_vec(),
             }),
             kind::PROJECTOR => Kind::Projector(pb::ProjectorDescriptor {

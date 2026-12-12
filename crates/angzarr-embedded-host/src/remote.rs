@@ -41,7 +41,7 @@ use tonic::transport::Channel;
 use tonic::Code;
 
 use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_NAME};
-use angzarr_embedded::{Description, KernelError, UpcastError, UpcastPort};
+use angzarr_embedded::{Description, KernelError, UpcastError, UpcastPort, UpcasterDescription};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
@@ -121,6 +121,10 @@ pub(crate) struct Registered {
     /// A registered aggregate's registration, which a child described again
     /// replaces its descriptor through.
     pub(crate) description: Option<Description>,
+    /// A registered upcaster sidecar's registration, which its child,
+    /// described once it is SERVING, describes again, and which is
+    /// withdrawn while it is not (decision 14.155).
+    pub(crate) upcaster: Option<UpcasterDescription>,
 }
 
 impl Link {
@@ -453,9 +457,11 @@ impl ProcessManagerHandler for RemoteProcessManagerHandler {
 }
 
 /// A remote upcaster sidecar (decision 14.39): its child serves
-/// `UpcasterService` and gRPC health, for [`Self::upcasts`], and the kernel
-/// upcasts that aggregate's inputs through it, as its `UpcastPort`, while its
-/// health reports SERVING. Cloning it is cheap.
+/// `ComponentService`, `UpcasterService` and gRPC health, for
+/// [`Self::upcasts`], and the kernel upcasts that aggregate's inputs through
+/// it, as its `UpcastPort`, while its health reports SERVING and it is
+/// described: only the payloads its description's rules take are sent to
+/// it (decision 14.155). Cloning it is cheap.
 #[derive(Clone)]
 pub struct RemoteUpcaster {
     inner: Arc<Remote>,
@@ -488,6 +494,12 @@ impl RemoteUpcaster {
     /// The aggregate whose payloads it upcasts.
     pub fn upcasts(&self) -> &str {
         &self.upcasts
+    }
+
+    /// The link to its children, which [`Host::register`](crate::Host::register)
+    /// registers the sidecar through.
+    pub(crate) fn link(&self) -> &Link {
+        &self.inner.link
     }
 }
 

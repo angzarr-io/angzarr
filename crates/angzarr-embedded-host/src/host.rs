@@ -27,8 +27,9 @@
 //! A child is ready once its health reports SERVING on the socket path the
 //! host chose (`ANGZARR_SOCKET`), within the start limit, and only then is
 //! it described (decision 14.80: there is no handshake line); an upcaster
-//! sidecar, which is not described, is ready once it answers its health at
-//! all, and may come up down. A child down for `unhealthy_grace_ms`, unbroken, is stopped
+//! sidecar is ready once it answers its health at all, and may come up
+//! down: it is described each time its health turns SERVING, and counts as
+//! unreachable until it is (decision 14.155). A child down for `unhealthy_grace_ms`, unbroken, is stopped
 //! at the first check (or watch report) past it and launched again at
 //! once, up to `unhealthy_restart_limit` times for its component, a count
 //! that clears once its child has been healthy for `unhealthy_reset_ms`,
@@ -281,10 +282,9 @@ impl Host {
     /// its `kind` says ([`HostError::KindMismatch`]; one that fails
     /// validation, a policy or projector naming no input aggregate among
     /// them, [`HostError::Descriptor`]; one that does not answer within
-    /// the call timeout, [`HostError::Describe`]). An upcaster sidecar is
-    /// not described, and may come up not SERVING:
-    /// it is handed back down, its upcasts retryable, until it reports
-    /// SERVING. One naming no aggregate to upcast is refused before
+    /// the call timeout, [`HostError::Describe`]). An upcaster sidecar may
+    /// come up not SERVING: it is handed back down, its upcasts retryable,
+    /// until it reports SERVING and is described (decision 14.155). One naming no aggregate to upcast is refused before
     /// any child starts ([`HostError::UpcasterNoAggregate`]), as is a
     /// component other than an aggregate given an `expose`
     /// ([`HostError::NotExposable`]). In-process aggregates are left to the
@@ -461,7 +461,8 @@ impl Host {
     /// other policy of its source; a projector of its sources; and, last, an
     /// upcaster sidecar as the port its aggregate's inputs are upcast through
     /// (decision 14.39), which aggregate the caller registers first if it is
-    /// in-process. In-process components are registered by the caller as
+    /// in-process, by its last description if it has one (a refused one
+    /// leaves it unreachable, the refusal logged; decision 14.155). In-process components are registered by the caller as
     /// ever. Refused as the registry refuses a component: an aggregate
     /// registered already, a descriptor with no state or rules version, a
     /// policy or projector of a name registered already, an upcaster of an
@@ -497,7 +498,7 @@ impl Host {
         // above, or an in-process one, by the caller before.
         for component in &self.aggregates {
             if let Hosted::Upcaster(upcaster) = &component.hosted {
-                registry.upcast_with(upcaster.upcasts(), upcaster.clone())?;
+                register_sidecar(registry, upcaster)?;
             }
         }
         Ok(())
@@ -529,6 +530,24 @@ impl Host {
         }
         exits
     }
+}
+
+/// `upcaster` registered as its aggregate's sidecar, under the lock its
+/// supervisor describes it under: by its child's description, if it has
+/// one by now; later ones replace it.
+fn register_sidecar(
+    registry: &mut Registry,
+    upcaster: &RemoteUpcaster,
+) -> Result<(), Misconfigured> {
+    let mut registered = upcaster.link().registered();
+    let description =
+        registry.upcast_sidecar(upcaster.upcasts(), upcaster.configured(), upcaster.clone())?;
+    if registered.descriptor.kind.is_some() {
+        // A refusal leaves the sidecar unreachable, and is logged.
+        let _ = description.replace(registered.descriptor.clone());
+    }
+    registered.upcaster = Some(description);
+    Ok(())
 }
 
 /// What a remote component of `kind` is handed back as, from its `parts`
@@ -592,7 +611,7 @@ impl Drop for Host {
 /// says ([`HostError::KindMismatch`]: an aggregate is an aggregate or a process
 /// manager). A policy or projector naming no input aggregate is the kernel's
 /// validation's ([`HostError::Descriptor`]).
-fn check_kind(
+pub(crate) fn check_kind(
     aggregate: &str,
     kind: ComponentKindConfig,
     descriptor: &pb::ComponentDescriptor,
@@ -605,7 +624,7 @@ fn check_kind(
         ),
         ComponentKindConfig::Policy => described == pb::ComponentKind::Policy,
         ComponentKindConfig::Projector => described == pb::ComponentKind::Projector,
-        ComponentKindConfig::Upcaster => false,
+        ComponentKindConfig::Upcaster => described == pb::ComponentKind::Upcaster,
     };
     match agrees {
         true => Ok(()),
@@ -1015,7 +1034,7 @@ impl Supervisor {
                     backoff = initial;
                     // Published before `start` hears the child is up, so
                     // the handler it hands back reaches the child at once.
-                    self.serve(child.serving, &child.channel);
+                    self.serve(child.serving, &child.channel).await;
                     if let Some(up) = up.take() {
                         let _ = up.send(Ok(child.descriptor.clone()));
                         self.hooks.reported_up().await;
@@ -1082,8 +1101,11 @@ impl Supervisor {
             let ended = match verdict {
                 Verdict::Up | Verdict::Down => {
                     if serving != published {
-                        self.serve(serving, &child.channel);
+                        self.serve(serving, &child.channel).await;
                         published = serving;
+                    } else if serving && self.undescribed() {
+                        // A sidecar whose Describe failed is asked again.
+                        self.describe_sidecar(&child.channel).await;
                     }
                     None
                 }
@@ -1118,7 +1140,8 @@ impl Supervisor {
     }
 
     /// Registers a child by `descriptor`, its answer to `Describe` (an
-    /// upcaster sidecar, which is not described, is left as it is): the
+    /// upcaster sidecar, described once it is SERVING, is left as it is:
+    /// [`Supervisor::describe_sidecar`]): the
     /// `first` child's is the one its component is registered by; a
     /// restarted child's replaces it, its registered aggregate's descriptor
     /// replaced whole
@@ -1154,25 +1177,66 @@ impl Supervisor {
         Ok(())
     }
 
-    /// Publishes `channel`, the running child `serving`, counting it; or,
-    /// not serving, withdraws the child's connection, the child down.
-    fn serve(&self, serving: bool, channel: &tonic::transport::Channel) {
+    /// Publishes `channel`, the running child `serving`, counting it, and
+    /// describes it if it is an upcaster sidecar; or, not serving,
+    /// withdraws the child's connection, the child down.
+    async fn serve(&self, serving: bool, channel: &tonic::transport::Channel) {
         match serving {
             true => {
                 self.set_channel(Ok(channel.clone()));
                 self.link.generation.send_modify(|n| *n += 1);
+                self.describe_sidecar(channel).await;
             }
             false => self.set_channel(Err(causes::NOT_SERVING)),
         }
         self.hooks.applied(serving);
     }
 
+    /// Sets the child's connection; withdrawn, an upcaster sidecar's
+    /// description goes with it, to be described again before it is asked
+    /// anything (decision 14.155, C-1113).
     fn set_channel(&self, channel: Result<tonic::transport::Channel, &'static str>) {
+        let withdrawn = channel.is_err();
         *self
             .link
             .channel
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = channel;
+        if withdrawn && self.kind == ComponentKindConfig::Upcaster {
+            let mut registered = self.link.registered();
+            registered.descriptor = pb::ComponentDescriptor::default();
+            if let Some(upcaster) = &registered.upcaster {
+                upcaster.withdraw();
+            }
+        }
+    }
+
+    /// Whether this is an upcaster sidecar not described since its
+    /// connection was last published.
+    fn undescribed(&self) -> bool {
+        self.kind == ComponentKindConfig::Upcaster
+            && self.link.registered().descriptor.kind.is_none()
+    }
+
+    /// An upcaster sidecar on `channel` described (decision 14.155): its
+    /// answer to `Describe` held, and its registration, if it is
+    /// registered, checked by it (a refusal leaves it unreachable, and is
+    /// logged). Not answered within the call timeout, it stays undescribed,
+    /// unreachable, and is asked again at its next health. Anything other
+    /// than a sidecar is left as it is.
+    async fn describe_sidecar(&self, channel: &tonic::transport::Channel) {
+        if self.kind != ComponentKindConfig::Upcaster {
+            return;
+        }
+        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
+        let Ok(descriptor) = describe(channel, call_timeout).await else {
+            return;
+        };
+        let mut registered = self.link.registered();
+        registered.descriptor = descriptor.clone();
+        if let Some(upcaster) = &registered.upcaster {
+            let _ = upcaster.replace(descriptor);
+        }
     }
 
     /// Ends the host's watch of the child's health (a call in flight the
@@ -1247,23 +1311,20 @@ impl Supervisor {
                 sidecar,
             )
             .await?;
-            // An upcaster sidecar has no descriptor (decision 14.39): it
-            // is up while its health reports SERVING.
+            // An upcaster sidecar is up while its health reports SERVING,
+            // and described by its supervisor once it is published
+            // (decision 14.155).
             if sidecar {
                 let descriptor = pb::ComponentDescriptor::default();
                 return Ok((channel, descriptor, serving, Some(watch)));
             }
-            let mut describe =
-                tonic::Request::new(angzarr_proto_component::v1::DescribeRequest::default());
-            describe.set_timeout(call_timeout);
-            let descriptor = ComponentServiceClient::new(channel.clone())
-                .describe(describe)
-                .await
-                .map_err(|status| HostError::Describe {
-                    aggregate: aggregate(),
-                    grpc_code: status.code() as i32,
-                })?
-                .into_inner();
+            let descriptor =
+                describe(&channel, call_timeout)
+                    .await
+                    .map_err(|status| HostError::Describe {
+                        aggregate: aggregate(),
+                        grpc_code: status.code() as i32,
+                    })?;
             check_kind(&self.aggregate, self.kind, &descriptor)?;
             angzarr_embedded::validate_descriptor(&descriptor).map_err(|cause| {
                 HostError::Descriptor {
@@ -1290,6 +1351,19 @@ impl Supervisor {
             }
         }
     }
+}
+
+/// The child on `channel`'s answer to `Describe`, within `call_timeout`.
+pub(crate) async fn describe(
+    channel: &tonic::transport::Channel,
+    call_timeout: Duration,
+) -> Result<pb::ComponentDescriptor, tonic::Status> {
+    let mut describe = tonic::Request::new(angzarr_proto_component::v1::DescribeRequest::default());
+    describe.set_timeout(call_timeout);
+    let described = ComponentServiceClient::new(channel.clone())
+        .describe(describe)
+        .await?;
+    Ok(described.into_inner())
 }
 
 #[cfg(test)]

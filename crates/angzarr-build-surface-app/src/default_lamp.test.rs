@@ -336,10 +336,24 @@ mod upcast {
         }
     }
 
-    /// The registry, its lamp upcast through [`upcaster`] as a sidecar.
+    /// The registry, its lamp upcast through [`upcaster`] as a sidecar,
+    /// described with its rules as its coordinator describes it (decision
+    /// 14.155).
     fn sidecar_registry() -> angzarr_embedded::Registry {
         let mut registry = registry();
-        registry.upcast_with("lamp", Sidecar(upcaster())).unwrap();
+        let component = registry.catalog().component_name("lamp").unwrap();
+        let description = registry
+            .upcast_sidecar("lamp", "lamp-sidecar", Sidecar(upcaster()))
+            .unwrap();
+        description
+            .replace(angzarr_embedded::v1::ComponentDescriptor {
+                name: component,
+                rules_version: "s1".to_string(),
+                kind: Some(angzarr_embedded::v1::component_descriptor::Kind::Upcaster(
+                    upcaster().descriptor(),
+                )),
+            })
+            .unwrap();
         registry
     }
 
@@ -384,8 +398,8 @@ mod upcast {
 
     /// The generated lamp's one upcaster, a sidecar, is typed replay's too
     /// (decision 14.39; hungry-employee): its replay fixture reads the old
-    /// log through it, and the check, which cannot see a sidecar's rules in
-    /// process, names the lamp unchecked rather than pass it.
+    /// log through it, and the check holds the sidecar's described rules
+    /// to the generated lamp's current types (decision 14.155).
     #[test]
     fn a_replay_fixture_reads_the_old_log_through_a_sidecar() {
         let registry = sidecar_registry();
@@ -401,9 +415,7 @@ mod upcast {
         ));
         assert_eq!(
             registry.check(),
-            Ok(angzarr_embedded::UpcastersChecked {
-                unchecked: vec!["lamp".to_string()]
-            })
+            Ok(angzarr_embedded::UpcastersChecked::default())
         );
     }
 }

@@ -68,7 +68,6 @@ use super::snapshot_policy::SnapshotPolicy;
 use super::store::Port;
 use super::stream::{Read, Stream};
 use super::target::{Answered, CoordinatorPort};
-use super::upcast::upcast_input;
 
 /// What step 3 found.
 pub(crate) enum Deduplicated {
@@ -358,14 +357,14 @@ pub(crate) fn admit(
     Ok(Admitted::Dispatch)
 }
 
-/// `command`'s payload upcast through its aggregate's port (decision 14.39),
-/// before the kernel decides anything by its type: as sent when the aggregate
-/// has no port.
+/// `command`'s payload upcast through its aggregate's one upcaster
+/// (decision 14.39), before the kernel decides anything by its type: as
+/// sent when the aggregate has none, or no rule takes its type (decision
+/// 14.155).
 pub(crate) async fn upcast(registry: &Registry, command: &Identified) -> Result<Any, UpcastError> {
-    match registry.catalog().upcast_port(command.aggregate()) {
-        Some(port) => upcast_input(port, command.aggregate(), command.payload()).await,
-        None => Ok(command.payload().clone()),
-    }
+    (registry.catalog())
+        .upcast_input(command.aggregate(), command.payload())
+        .await
 }
 
 /// The read half of step 3: the input's payload upcast, then the stream's

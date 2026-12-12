@@ -108,7 +108,8 @@ fn a_projector_with_no_source_is_refused_under_the_spec_key() {
 }
 
 /// An upcaster given for an aggregate not registered is refused, the aggregate
-/// named; one for a registered aggregate is its port.
+/// named; one for a registered aggregate is its port, ready at once in
+/// process.
 #[test]
 fn an_upcaster_for_an_aggregate_not_registered_is_refused() {
     let mut registry = registry();
@@ -120,11 +121,14 @@ fn an_upcaster_for_an_aggregate_not_registered_is_refused() {
             aggregate: "nowhere".to_string()
         })
     );
-    assert!(registry.catalog().upcast_port("nowhere").is_none());
+    assert_eq!(registry.catalog().upcaster_readiness("nowhere"), None);
     registry
         .upcast_with("account", Upcaster::new("sidecar", "account"))
         .unwrap();
-    assert!(registry.catalog().upcast_port("account").is_some());
+    assert_eq!(
+        registry.catalog().upcaster_readiness("account"),
+        Some(crate::UpcasterReadiness::Ready)
+    );
 }
 
 /// A remote aggregate is listed apart from the aggregates handled here, and is
@@ -201,8 +205,12 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
             "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
             "ANGZARR_REASON_REMOTE_SOURCE",
+            "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT",
             "ANGZARR_REASON_UPCASTER_OTHER_AGGREGATE",
             "ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE",
+            "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT",
+            "ANGZARR_REASON_UPCAST_FROM_CURRENT_TYPE",
+            "ANGZARR_REASON_UPCAST_RULE_DUPLICATE",
         ]
     );
     for misconfigured in &samples {
