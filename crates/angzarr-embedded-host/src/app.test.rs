@@ -1725,7 +1725,8 @@ mod parts {
         meeting(&mut registry, "left");
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let handled = app.handle(meet("left", 1), &sampled(1)).await;
         assert!(
             matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
@@ -1783,7 +1784,8 @@ mod parts {
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let stream = cover("stated", 1);
         let mut stored = Vec::new();
         for n in 1..=3 {
@@ -1823,7 +1825,10 @@ mod parts {
     async fn an_app_keyed_by_project_handles_each_call_in_its_projects_store() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        let app = App::builder(Projects::default(), registry).start().await;
+        let app = App::builder(Projects::default(), registry)
+            .start()
+            .await
+            .expect("the app starts");
         let (a, b) = ("a".to_string(), "b".to_string());
         app.handle_in(&a, meet("left", 1), &sampled(1))
             .await
@@ -1864,7 +1869,8 @@ mod parts {
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .dead_letter_log(log.clone())
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let failure = app
             .handle(meet("left", 1), &sampled(1))
             .await
@@ -1909,7 +1915,8 @@ mod parts {
             .unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         for n in 1..=2 {
             app.handle(meet("left", n), &sampled(n)).await.unwrap();
         }
@@ -1931,7 +1938,8 @@ mod parts {
             .unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let named = ["counted".to_string(), "counted".to_string()];
         let answer = app.handle_sync(meet("left", 1), &named, &sampled(1)).await;
         let synced = match answer.expect("handled") {
@@ -2000,7 +2008,10 @@ mod parts {
                     }),
             )
             .unwrap();
-        let app = App::builder(projects, registry).start().await;
+        let app = App::builder(projects, registry)
+            .start()
+            .await
+            .expect("the app starts");
         let ok = app.events_in(&"ok".to_string(), &cover("right", 1)).await;
         assert_eq!(ok.unwrap().len(), 1, "resumed before any command");
         let resumed: Vec<&String> = app.resumed().iter().map(|(key, _)| key).collect();
@@ -2087,7 +2098,8 @@ mod hosted {
             .expect("the config holds")
             .stores(OneStore::new(MemoryStore::new()))
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         assert_eq!(app.kernel().retryable().max_retries, 5);
     }
 
@@ -2110,7 +2122,8 @@ mod hosted {
             .sync_within(Some(Duration::from_secs(7)))
             .window_cap(3)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         assert!(matches!(
             app.handle(sit_down(1), &sampled(1)).await,
             Ok(Answer::Accepted(_))
@@ -2155,6 +2168,7 @@ mod hosted {
                 .business_may_block(may_block)
                 .start()
                 .await
+                .expect("the app starts")
         });
         let app = Arc::new(app);
         let handling = app.clone();
@@ -2204,7 +2218,8 @@ mod hosted {
             .unwrap()
             .stores(stores)
             .start()
-            .await;
+            .await
+            .expect("the app starts");
         let shutdown = app.shutdown().await;
         assert_eq!(
             shutdown.children,

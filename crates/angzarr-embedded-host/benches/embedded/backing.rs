@@ -151,7 +151,8 @@ impl Entry {
                 App::builder(OneStore::new(store), aggregate::registry())
                     .snapshot_policy(snapshots)
                     .start()
-                    .await,
+                    .await
+                    .expect("the app starts"),
             )),
             Via::Kernel => Entry::Kernel(Box::new(Direct {
                 store,

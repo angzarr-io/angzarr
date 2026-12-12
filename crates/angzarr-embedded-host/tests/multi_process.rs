@@ -470,6 +470,7 @@ async fn process(dir: &TestDir, registry: Registry) -> App<OneStore<SqliteStore>
         .wait_with(Arc::new(AtOnce))
         .start()
         .await
+        .expect("the process's app starts")
 }
 
 /// `app`'s bus, a host's own over the App's store and kernel, serving

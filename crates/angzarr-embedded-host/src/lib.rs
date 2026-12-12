@@ -62,7 +62,7 @@
 //! let app = App::builder(OneStore::new(store), registry)
 //!     .bus_over(nats, subscriptions) // publishes each commit, pulls each feed
 //!     .start()
-//!     .await;
+//!     .await?; // a subscription the bus refuses fails the start
 //! ```
 //!
 //! [`AppBuilder::bus_from_store`] serves it from the store itself.

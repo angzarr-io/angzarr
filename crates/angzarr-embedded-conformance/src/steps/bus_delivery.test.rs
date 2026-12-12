@@ -102,8 +102,7 @@ fn served_until_letters(w: &Coordinator, letters: usize) {
         .on_retryable(w.retry)
         .bus_from_store(EVERY, subscriptions(w));
     runtime.block_on(async {
-        let app = app.start().await;
-        assert!(app.bus_refused().is_none(), "{:?}", app.bus_refused());
+        let app = app.start().await.expect("the app starts");
         let lettered = tokio::time::timeout(PATIENCE, async {
             while w.log.letters().len() < letters {
                 tokio::time::sleep(EVERY).await;

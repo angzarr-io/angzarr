@@ -31,7 +31,7 @@
 //!     .metrics(meter)
 //!     .wait_with(timer)
 //!     .start()
-//!     .await;                                   // each store at_start names, resumed
+//!     .await?;                                  // each store at_start names, resumed; a bus refused fails it
 //! app.handle(book, &sampled).await;
 //! let stopped = app.shutdown().await;           // children, then the store
 //! ```
@@ -181,7 +181,12 @@ pub async fn run_with(
         }
     };
     let stores = OneStore::closing(store, |store: SqliteStore| store.close());
-    Ok(configured.stores(stores).start().await)
+    // It hosts no bus, so nothing of it is refused at start; a refusal
+    // would be a registration's, as the kernel's own are.
+    let refused = |e: Misconfigured| HostError::Register {
+        cause: Report::of(&e),
+    };
+    configured.stores(stores).start().await.map_err(refused)
 }
 
 /// An application's parts its config gives, held to it ([`App::from_config`]):
@@ -546,11 +551,15 @@ impl<R: Stores> AppBuilder<R> {
     /// dead-lettered and its position where `on_policy_bug` leaves it, and
     /// the failure is the application's to read ([`App::resumed`]).
     ///
-    /// Then its bus, if it hosts one, is built, its subscriptions
-    /// subscribed and its serve spawned ([`crate::bus`]): a subscription
-    /// the bus refuses leaves the application with no bus, the refusal its
-    /// to read ([`App::bus_refused`]).
-    pub async fn start(self) -> App<R> {
+    /// Then its bus, if it hosts one ([`AppBuilder::bus_over`],
+    /// [`AppBuilder::bus_from_store`]), is built, its subscriptions
+    /// subscribed and its serve spawned ([`crate::bus`]). A subscription
+    /// the bus refuses (one the registry runs inline, a reader's name
+    /// clashing with an inline reader's, a policy whose positions are kept
+    /// in memory) fails the start with the bus's [`Misconfigured`]: no
+    /// application runs with half its components, the host's children
+    /// stopped and its stores closed again first ([`App::shutdown`]).
+    pub async fn start(self) -> Result<App<R>, Misconfigured> {
         let core = Arc::new(Core {
             registry: self.registry,
             seams: self.seams,
@@ -561,7 +570,6 @@ impl<R: Stores> AppBuilder<R> {
         let mut app = App {
             host: self.host,
             bus: None,
-            bus_refused: None,
             core,
             stores: self.stores,
             exposed: self.exposed,
@@ -582,10 +590,13 @@ impl<R: Stores> AppBuilder<R> {
             let core: Arc<dyn crate::bus::KernelOf> = app.core.clone();
             match crate::bus::start(planned, core, &runtime).await {
                 crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
-                crate::bus::Started::Refused(refused) => app.bus_refused = Some(refused),
+                crate::bus::Started::Refused(refused) => {
+                    app.shutdown().await;
+                    return Err(refused);
+                }
             }
         }
-        app
+        Ok(app)
     }
 }
 
@@ -626,7 +637,7 @@ where
     ///         Subscription::policy(one, BusPolicy::new(descriptor, fulfillment)?),
     ///     ])
     ///     .start()
-    ///     .await; // the bus serving on this runtime; app.caught_up() its readiness
+    ///     .await?; // the bus serving on this runtime, or refused; app.caught_up() its readiness
     /// app.shutdown().await; // the bus drained first
     /// ```
     pub fn bus_over<P>(
@@ -684,8 +695,6 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     host: Host,
     /// Its bus, while it serves one.
     bus: Option<crate::bus::Hosted>,
-    /// Why its bus does not serve: a subscription it refused at start.
-    bus_refused: Option<Misconfigured>,
     /// What its kernel is built of, shared with its bus's serve.
     core: Arc<Core>,
     stores: R,
@@ -797,12 +806,6 @@ impl<R: Stores> App<R> {
     /// `angzarr_bus::CaughtUp`): `None` when it serves no bus.
     pub fn caught_up(&self) -> Option<CaughtUp> {
         self.bus.as_ref().map(|bus| bus.caught_up.clone())
-    }
-
-    /// The subscription its bus refused at start, when it did: the
-    /// application then serves no bus ([`AppBuilder::start`]).
-    pub fn bus_refused(&self) -> Option<&Misconfigured> {
-        self.bus_refused.as_ref()
     }
 }
 

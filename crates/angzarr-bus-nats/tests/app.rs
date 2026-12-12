@@ -166,7 +166,8 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     let store = MemoryStore::new();
     let before = App::builder(OneStore::new(store.clone()), registry())
         .start()
-        .await;
+        .await
+        .expect("the app starts");
     let (book, sampled) = seat(1);
     before.handle(book, &sampled).await.expect("handled");
     before.shutdown().await;
@@ -184,8 +185,8 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
             )],
         )
         .start()
-        .await;
-    assert!(app.bus_refused().is_none(), "{:?}", app.bus_refused());
+        .await
+        .expect("the app starts");
     let caught_up = app.caught_up().expect("a bus");
     caught_up.wait("projector-table-seen").await;
     until(|| seen.sequences() == [0]).await;

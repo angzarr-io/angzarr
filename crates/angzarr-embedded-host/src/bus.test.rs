@@ -1,8 +1,9 @@
 //! The App's own bus: a host hands a transport and the subscriptions, and
 //! the App builds, serves and stops the bus. Its bus-run projector, policy
 //! and process manager are each delivered a committed event without the
-//! host touching angzarr's bus; a subscription the bus refuses leaves the
-//! App with no bus, the refusal its to read; and shutdown drains the bus.
+//! host touching angzarr's bus; a subscription the bus refuses fails the
+//! App's start, whichever way the bus is delivered; and shutdown drains
+//! the bus.
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -317,8 +318,8 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
     let app = App::builder(OneStore::new(store.clone()), registry())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
-        .await;
-    assert!(app.bus_refused().is_none(), "{:?}", app.bus_refused());
+        .await
+        .expect("the bus serves");
     let caught_up = app.caught_up().expect("it serves a bus");
 
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
@@ -340,54 +341,134 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
     assert!(stopped.stores.is_ok());
 }
 
-/// A component runs inline or on the bus, never both: a policy the
-/// registry holds is refused on the bus, and the App starts with no bus,
-/// the refusal its to read, rather than serving half its subscriptions.
+/// The owner's ruling (2026-12-12): a refused bus fails the start, never
+/// an App running without its bus-run components. A component runs
+/// inline or on the bus, never both: a policy the registry holds is
+/// refused on the bus, and the start answers the bus's `Misconfigured`.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_subscription_the_bus_refuses_leaves_the_app_without_a_bus() {
+async fn a_subscription_the_bus_refuses_fails_the_start() {
     let mut registry = registry();
     registry
         .described_policy(seating_descriptor(), seating())
         .unwrap();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+    let started = App::builder(OneStore::new(MemoryStore::new()), registry)
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
         .await;
     assert_eq!(
-        app.bus_refused(),
-        Some(&Misconfigured::ComponentRegistered {
+        started.err(),
+        Some(Misconfigured::ComponentRegistered {
             component: POLICY.to_string()
         })
     );
-    assert!(app.caught_up().is_none());
-    assert!(app.shutdown().await.bus.is_none());
 }
 
 /// The owner's ruling (detect at build): a bus projector named as a
 /// projector the registry runs inline would share its position, each
-/// skipping what the other handled. Building the App refuses it: the App
-/// starts with no bus, the refusal its to read.
+/// skipping what the other handled. Starting the App refuses it: the
+/// start fails, rather than leaving an App with no bus.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bus_projector_named_as_an_inline_projector_leaves_the_app_without_a_bus() {
+async fn a_bus_projector_named_as_an_inline_projector_fails_the_start() {
     use crate::described::Described as _;
     let mut registry = registry();
     registry
         .handler_projector(&["table"], Seen::default())
         .unwrap();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+    let started = App::builder(OneStore::new(MemoryStore::new()), registry)
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
         .await;
     assert_eq!(
-        app.bus_refused(),
-        Some(&Misconfigured::ComponentRegistered {
+        started.err(),
+        Some(Misconfigured::ComponentRegistered {
             component: "projector-table-seen".to_string()
         })
     );
-    assert!(app.caught_up().is_none());
-    assert!(app.shutdown().await.bus.is_none());
+}
+
+/// A transport a bus is built over and never opens: the start that
+/// refuses a subscription refuses it before any feed is opened. Its one
+/// field counts the opens, to prove it.
+#[derive(Clone, Default)]
+struct Unopened(Arc<Mutex<usize>>);
+
+impl angzarr_embedded::angzarr_bus::PullTransport for Unopened {
+    type Token = ();
+    type Error = angzarr_embedded::StoreError;
+    type Feed<'t> = Never;
+
+    async fn open(
+        &self,
+        _: angzarr_embedded::angzarr_bus::Opening<'_>,
+    ) -> Result<Never, angzarr_embedded::StoreError> {
+        *self.0.lock().unwrap() += 1;
+        std::future::pending().await
+    }
+}
+
+impl angzarr_embedded::angzarr_bus::Publish for Unopened {
+    type Error = angzarr_embedded::StoreError;
+
+    async fn publish<'a>(
+        &'a self,
+        _: &'a Cover,
+        _: &'a [EventPage],
+    ) -> Result<(), angzarr_embedded::StoreError> {
+        Ok(())
+    }
+}
+
+/// The feed [`Unopened`] never gives.
+enum Never {}
+
+impl angzarr_embedded::angzarr_bus::Feed for Never {
+    type Token = ();
+    type Error = angzarr_embedded::StoreError;
+
+    async fn next(
+        &self,
+    ) -> Result<((), Box<angzarr_embedded::angzarr_bus::Delivery>), angzarr_embedded::StoreError>
+    {
+        match *self {}
+    }
+
+    async fn settle(
+        &self,
+        _: (),
+        _: angzarr_embedded::angzarr_bus::Settle,
+    ) -> Result<(), angzarr_embedded::StoreError> {
+        match *self {}
+    }
+
+    async fn close(self) -> Result<(), angzarr_embedded::StoreError> {
+        match self {}
+    }
+}
+
+/// The same rule for a bus over a transport the host hands in
+/// (`bus_over`, NATS in production): every bus-hosting builder fails the
+/// start on a refused subscription, before any feed is opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscription_refused_on_a_bus_over_a_transport_fails_the_start() {
+    let mut registry = registry();
+    registry
+        .described_policy(seating_descriptor(), seating())
+        .unwrap();
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let transport = Unopened::default();
+    let started = App::builder(OneStore::new(MemoryStore::new()), registry)
+        .bus_over(transport.clone(), on_bus(&seen, &usher))
+        .start()
+        .await;
+    assert_eq!(
+        started.err(),
+        Some(Misconfigured::ComponentRegistered {
+            component: POLICY.to_string()
+        })
+    );
+    assert_eq!(*transport.0.lock().unwrap(), 0, "no feed opened");
 }
 
 /// Dropping the App is a stop, not a leak: the serve is told to stop and
@@ -399,7 +480,8 @@ async fn dropping_the_app_stops_its_bus() {
     let app = App::builder(OneStore::new(store), registry())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
-        .await;
+        .await
+        .expect("the bus serves");
     let held = app.stores().shared();
     drop(app);
     until(|| Arc::strong_count(&held) == 1).await;

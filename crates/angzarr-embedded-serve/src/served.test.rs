@@ -152,7 +152,8 @@ pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
     let app = App::builder(OneStore::new(store), registry)
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()
-        .await;
+        .await
+        .expect("the app starts");
     Arc::new(app)
 }
 
