@@ -4,7 +4,7 @@
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
     AggregateDescriptor, ComponentDescriptor, ComponentKind, PolicyDescriptor,
-    ProcessManagerDescriptor, ProjectorDescriptor, StateDescriptor,
+    ProcessManagerDescriptor, ProjectorDescriptor, StateDescriptor, UpcastRule, UpcasterDescriptor,
 };
 use coded_diagnostic::Diagnostic;
 
@@ -55,6 +55,17 @@ fn projector() -> ProjectorDescriptor {
     }
 }
 
+/// A well-formed upcaster sidecar's description (decision 14.155).
+fn upcaster() -> UpcasterDescriptor {
+    UpcasterDescriptor {
+        aggregate: "toy".to_string(),
+        rules: vec![UpcastRule {
+            from_type: "toy.ThingV1".to_string(),
+            to_types: vec!["toy.Thing".to_string()],
+        }],
+    }
+}
+
 fn refused(descriptor: ComponentDescriptor) -> String {
     validate_descriptor(&descriptor)
         .expect_err("refused")
@@ -88,6 +99,7 @@ fn the_kind_is_the_oneofs_arm() {
         ),
         (Kind::Policy(policy()), ComponentKind::Policy),
         (Kind::Projector(projector()), ComponentKind::Projector),
+        (Kind::Upcaster(upcaster()), ComponentKind::Upcaster),
     ] {
         assert_eq!(kind_of(&named(kind)), tag);
     }
@@ -113,6 +125,13 @@ fn each_rule_refuses_under_its_key() {
                 kind: None,
                 ..named(Kind::Aggregate(aggregate()))
             },
+            "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
+        ),
+        // C-0687's upcaster row: the upcaster arm is a sidecar's, never a
+        // component dispatched to, so a component describing itself so is
+        // refused as one that names no kind (decision 14.155).
+        (
+            named(Kind::Upcaster(upcaster())),
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
         ),
         (

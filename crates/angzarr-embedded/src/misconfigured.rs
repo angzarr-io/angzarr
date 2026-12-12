@@ -30,7 +30,9 @@ pub enum Misconfigured {
     /// An empty rules version: every event is stamped with it, so it must
     /// say something. `ANGZARR_REASON_MISSING_RULES_VERSION`.
     MissingRulesVersion { component: String },
-    /// A descriptor that says no kind (its `kind` oneof unset):
+    /// A descriptor that says no kind (its `kind` oneof unset), or the
+    /// upcaster arm, which only an upcaster sidecar answers and never a
+    /// component registered for dispatch (decision 14.155):
     /// `ANGZARR_REASON_DESCRIPTOR_NO_KIND`.
     DescriptorNoKind { component: String },
     /// An aggregate or process manager naming no aggregate:
@@ -185,13 +187,15 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
         Some(Kind::ProcessManager(_)) => ComponentKind::ProcessManager,
         Some(Kind::Policy(_)) => ComponentKind::Policy,
         Some(Kind::Projector(_)) => ComponentKind::Projector,
+        Some(Kind::Upcaster(_)) => ComponentKind::Upcaster,
         None => ComponentKind::Unspecified,
     }
 }
 
 /// `descriptor`, held to the coordinator's rules
 /// (docs/design/component-descriptors.md §4), in order: a rules version; a
-/// kind; an aggregate's or a process manager's aggregate and state type; a
+/// kind of component dispatched to, so neither none nor the upcaster arm,
+/// a sidecar's (decision 14.155); an aggregate's or a process manager's aggregate and state type; a
 /// policy's input and output aggregates; a projector's input aggregates. The one
 /// check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
@@ -205,7 +209,7 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
         });
     }
     let (aggregate, state) = match &descriptor.kind {
-        None => {
+        None | Some(Kind::Upcaster(_)) => {
             return Err(Misconfigured::DescriptorNoKind {
                 component: component(),
             })

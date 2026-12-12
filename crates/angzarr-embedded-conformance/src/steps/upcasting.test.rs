@@ -196,7 +196,7 @@ fn aggregate_upcasting(w: &mut Coordinator, aggregate: String, old: String, curr
 }
 
 #[given(
-    regex = r#"^the "(\w+)" upcaster sidecar upcasts (\w+) to (\w+)(, which business code does not handle)?$"#
+    regex = r#"^the "(\w+)" upcaster sidecar upcasts (\w+) to (\w+)(, a command of "\w+" that business code does not handle)?$"#
 )]
 fn sidecar_upcasts(
     w: &mut Coordinator,
