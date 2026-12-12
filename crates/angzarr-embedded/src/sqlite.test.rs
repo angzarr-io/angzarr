@@ -9,8 +9,9 @@ use crate::toys::Declares as _;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::{Arg, Diagnostic, Report};
@@ -138,12 +139,78 @@ impl crate::toys::Declared for Tally {
     }
 }
 
-/// The tally's handler, on the router's table. A negative `n` is a bug
-/// in this toy: the handler panics, as an aggregate's bug would.
+/// A one-shot gate in the tally's decide, so a race is forced, never
+/// timed: the first decide through an armed gate says it has arrived and
+/// waits on its thread until the test lets it go; every later one, and
+/// every one through an unarmed gate, passes straight through.
+#[derive(Clone, Default)]
+struct Gate(Arc<Mutex<Option<Armed>>>);
+
+/// An armed gate's ends: the arrival it sends, the release it awaits.
+type Armed = (Sender<()>, Receiver<()>);
+
+/// The test's ends of an armed [`Gate`]: the arrival it hears, the
+/// release it sends.
+struct Held {
+    arrived: Receiver<()>,
+    release: Sender<()>,
+}
+
+/// How long either end of a gate waits for the other before the test
+/// fails rather than hangs.
+const GATE_WAIT: Duration = Duration::from_secs(30);
+
+impl Gate {
+    /// A gate that stops the first decide through it, and its test's ends.
+    fn armed() -> (Gate, Held) {
+        let (arrive, arrived) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let gate = Gate(Arc::new(Mutex::new(Some((arrive, released)))));
+        (gate, Held { arrived, release })
+    }
+
+    /// Stop here if this is the first call through an armed gate.
+    fn pass(&self) {
+        let armed = self.0.lock().expect("the gate is never poisoned").take();
+        if let Some((arrive, released)) = armed {
+            arrive.send(()).expect("the test awaits the arrival");
+            released
+                .recv_timeout(GATE_WAIT)
+                .expect("the test releases the gated decide");
+        }
+    }
+}
+
+impl Held {
+    /// Once the gated decide has arrived, run `meanwhile` (the other
+    /// handle), then let the gated decide go: what `meanwhile` came to.
+    async fn while_held<T>(self, meanwhile: impl std::future::Future<Output = T>) -> T {
+        self.arrived
+            .recv_timeout(GATE_WAIT)
+            .expect("the gated decide arrives");
+        let outcome = meanwhile.await;
+        self.release.send(()).expect("the gated decide still waits");
+        outcome
+    }
+}
+
+/// The tally's handler, on the router's table, deciding through `gate`.
+/// A negative `n` is a bug in this toy: the handler panics, as an
+/// aggregate's bug would.
 fn tally_handlers(
-    table: crate::angzarr_router::aggregate::AggregateDispatch<Count>,
+    gate: Gate,
+) -> impl FnOnce(
+    crate::angzarr_router::aggregate::AggregateDispatch<Count>,
 ) -> crate::angzarr_router::aggregate::AggregateDispatch<Count> {
-    table.on_command("tally.v1.Add", |any, _, _| {
+    move |table| tally_handlers_through(table, gate)
+}
+
+fn tally_handlers_through(
+    table: crate::angzarr_router::aggregate::AggregateDispatch<Count>,
+    gate: Gate,
+) -> crate::angzarr_router::aggregate::AggregateDispatch<Count> {
+    table.on_command("tally.v1.Add", move |any, _, _| {
+        gate.pass();
         let cmd = Add::from_any(any).expect("routed by type");
         assert!(cmd.n >= 0, "a tally never adds a negative");
         Ok(crate::angzarr_router::aggregate::Emit::of([Added {
@@ -154,12 +221,17 @@ fn tally_handlers(
 }
 
 fn registry() -> Registry {
+    registry_through(Gate::default())
+}
+
+/// The tally's registry, its decide through `gate`.
+fn registry_through(gate: Gate) -> Registry {
     let mut registry = Registry::new();
     registry
         .register::<Tally>(
             crate::toys::generated::<Tally>(),
             Upcaster::new("tally-up", "tally"),
-            tally_handlers,
+            tally_handlers(gate),
         )
         .unwrap();
     registry
@@ -529,43 +601,42 @@ async fn a_panicking_decide_writes_nothing_and_frees_the_handle() {
 }
 
 /// Exactly once across handles: two handles on one file (two processes'
-/// stores) handling the same command at once apply it once. The other is
-/// answered DUPLICATE, or loses the race at its write (a conflict: retry,
-/// angzarr-embedded never retries itself), and its retry is answered DUPLICATE.
+/// stores) handling the same command at once apply it once. The race is
+/// forced: the first handle's decide, on an empty stream, is held at its
+/// gate while the second handle applies the command; let go, the first
+/// loses the race at its write, the kernel runs it again on the new head
+/// (docs/design/pipeline.md, section 4), and that run finds the command already
+/// there: DUPLICATE, nothing written twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_same_command_through_two_handles_on_one_file_applies_once() {
     let path = database();
     let one = open(&path).await.unwrap();
     let two = open(&path).await.unwrap();
+    let (gate, held) = Gate::armed();
+    let gated = registry_through(gate);
     let registry = registry();
     let book = add(cover("tally", 1), 1, 5);
-    let (a, b) = tokio::join!(
-        handle::<Tally>(&one, &registry, book.clone()),
-        handle::<Tally>(&two, &registry, book),
-    );
-    let applied = [&a, &b]
-        .iter()
-        .filter(|h| matches!(h, Ok(Handled::Applied(_))))
-        .count();
-    assert_eq!(applied, 1, "applied once");
-    for outcome in [a, b] {
-        match outcome {
-            Ok(_) => {}
-            Err(failure) => {
-                assert!(
-                    matches!(
-                        failure,
-                        Failure::Kernel(KernelError::Store(StoreError::Conflict { .. }))
-                    ),
-                    "{failure:?}"
-                );
-                let retried = handle::<Tally>(&two, &registry, add(cover("tally", 1), 1, 5))
-                    .await
-                    .unwrap();
-                assert!(matches!(retried, Handled::Duplicate(..)));
-            }
+    let first = tokio::spawn({
+        let book = book.clone();
+        async move {
+            let outcome = handle::<Tally>(&one, &gated, book).await;
+            (outcome, one)
         }
-    }
+    });
+    let second = held
+        .while_held(handle::<Tally>(&two, &registry, book))
+        .await;
+    let (first, one) = first.await.expect("the gated handle ends");
+    assert!(
+        matches!(second, Ok(Handled::Applied(_))),
+        "the handle not held applies it: {:?}",
+        second.as_ref().map(Handled::delivery)
+    );
+    assert!(
+        matches!(first, Ok(Handled::Duplicate(..))),
+        "the held handle, run again after losing the race, is a duplicate: {:?}",
+        first.as_ref().map(Handled::delivery)
+    );
     assert_eq!(count(&one, &registry, &cover("tally", 1)).await, 5);
 }
 
