@@ -1121,6 +1121,15 @@ async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_inst
 fn served_past_by_another(
     name: &'static str,
 ) -> (angzarr_ports::faulty::FaultyStore<MemoryStore>, Registry) {
+    past_by_another(name, 1)
+}
+
+/// [`served_past_by_another`] with `name`'s position at `held` as the bus
+/// read it, for a step on sequence `held`.
+fn past_by_another(
+    name: &'static str,
+    held: u64,
+) -> (angzarr_ports::faulty::FaultyStore<MemoryStore>, Registry) {
     use angzarr_ports::faulty::{At, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
     let registry = registry();
@@ -1128,9 +1137,11 @@ fn served_past_by_another(
     deposit(&store, &registry, 1, 3, 5);
     let account = cover("account", 1);
     let stream = StreamRef::try_from(&account).unwrap();
-    crate::testing::mark(store.inner(), name, stream, 1)
-        .ready()
-        .unwrap();
+    if held > 0 {
+        crate::testing::mark(store.inner(), name, stream, held)
+            .ready()
+            .unwrap();
+    }
     store.before(At::Write, move |inner: &MemoryStore| {
         let account = cover("account", 1);
         let stream = StreamRef::try_from(&account).unwrap();
@@ -1242,6 +1253,137 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
     );
     assert_eq!(answer, angzarr_bus::Answer::Handled);
     assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
+}
+
+/// Account 1's page at `sequence`, as stored.
+fn account_page(store: &MemoryStore, sequence: u64) -> EventPage {
+    pages(store, &cover("account", 1)).remove(sequence as usize)
+}
+
+/// The step `served` answered, covered by the other instance
+/// [`past_by_another`] armed: done, not failed; the position where the other
+/// left it (3), never moved back; nothing of this instance's in the outbox
+/// to be relayed a second time, and nothing relayed to the ledger.
+fn assert_covered(
+    store: &angzarr_ports::faulty::FaultyStore<MemoryStore>,
+    name: &str,
+    served: Result<crate::Recorded, crate::Failure<std::convert::Infallible>>,
+) {
+    use angzarr_ports::faulty::At;
+    assert!(
+        store.ran(At::Write),
+        "the other instance ran before the write"
+    );
+    if let Err(failure) = served {
+        panic!("a covered step failed: {failure:?}");
+    }
+    assert_eq!(position(store.inner(), name, &cover("account", 1)), 3);
+    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
+    assert!(pending.is_empty(), "nothing of this instance's to relay");
+    assert!(ledger_records(store.inner()).is_empty(), "nothing relayed");
+}
+
+/// The process manager `served` serves.
+fn manager_of(served: &BusPolicy) -> &crate::registry::ProcessManagerEntry {
+    match &served.served {
+        super::Served::Manager(entry) => entry,
+        super::Served::Policy(_) => panic!("a process manager"),
+    }
+}
+
+/// Several instances of one reader share one store, so a step's mark can be
+/// refused because another instance already moved the position to the
+/// step's next or past: that instance did the step. Guards the failure
+/// modes of such a covered write: the step failing (and the bus holding a
+/// stream another instance settled), or its outputs relayed a second time.
+/// Here: a served policy's framework meta-event (an edition's fork page),
+/// whose position moves past it alone.
+#[tokio::test]
+async fn a_served_policys_meta_event_mark_another_instance_covered_is_done() {
+    let (store, registry) = past_by_another("bookkeeping", 1);
+    let kernel = kernel(&registry);
+    let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    let page = crate::toys::fork_page(1);
+    let at = (&cover("account", 1), 1);
+    let served = (kernel.react_served(&store, entry_of(&bookkeeping), at, &page, clock())).await;
+    assert_covered(&store, "bookkeeping", served);
+}
+
+/// As [`a_served_policys_meta_event_mark_another_instance_covered_is_done`]:
+/// a served policy that answers its trigger with no output writes its
+/// position alone, and another instance that covered it leaves the step
+/// done.
+#[tokio::test]
+async fn a_served_policy_with_no_outputs_another_instance_covered_is_done() {
+    let (store, registry) = past_by_another("unlucky", 0);
+    let kernel = kernel(&registry);
+    let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
+    let page = account_page(store.inner(), 0);
+    let at = (&cover("account", 1), 0);
+    let served = (kernel.react_served(&store, entry_of(&unlucky), at, &page, clock())).await;
+    assert_covered(&store, "unlucky", served);
+}
+
+/// As [`a_served_policys_meta_event_mark_another_instance_covered_is_done`],
+/// for a served process manager: its position moves past a meta-event
+/// alone, and another instance that covered it leaves the step done.
+#[tokio::test]
+async fn a_served_process_managers_meta_event_mark_another_instance_covered_is_done() {
+    let (store, registry) = past_by_another(ONBOARDING, 1);
+    let kernel = kernel(&registry);
+    let pm = Onboarding::default();
+    let served = BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), pm.clone());
+    let served = served.unwrap();
+    let page = crate::toys::fork_page(1);
+    let at = (&cover("account", 1), 1);
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    assert_covered(&store, ONBOARDING, stepped);
+    assert!(pm.handed.lock().unwrap().is_empty(), "never its trigger");
+}
+
+/// As [`a_served_policys_meta_event_mark_another_instance_covered_is_done`],
+/// for a served process manager handed an event that starts no instance:
+/// its position moves past it alone, and another instance that covered it
+/// leaves the step done.
+#[tokio::test]
+async fn a_served_process_manager_with_no_instance_another_instance_covered_is_done() {
+    let (store, registry) = past_by_another(ONBOARDING, 1);
+    let kernel = kernel(&registry);
+    let pm = Onboarding::default();
+    let served = BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), pm.clone());
+    let served = served.unwrap();
+    let page = account_page(store.inner(), 1);
+    let at = (&cover("account", 1), 1);
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    assert_covered(&store, ONBOARDING, stepped);
+    assert!(
+        pm.handed.lock().unwrap().is_empty(),
+        "the deposit starts none"
+    );
+}
+
+/// As [`a_served_policys_meta_event_mark_another_instance_covered_is_done`],
+/// for a served process manager's step with events and an output: its one
+/// write (events, position, outbox) covered by another instance is the step
+/// done, none of its events on the instance's stream and its output never
+/// sent.
+#[tokio::test]
+async fn a_served_process_managers_step_another_instance_covered_is_done_and_sends_nothing() {
+    let (store, registry) = past_by_another(ONBOARDING, 0);
+    let kernel = kernel(&registry);
+    let pm = Onboarding::default();
+    let served = BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), pm.clone());
+    let served = served.unwrap();
+    let page = account_page(store.inner(), 0);
+    let at = (&cover("account", 1), 0);
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    assert_eq!(pm.handed.lock().unwrap().len(), 1, "it reacted");
+    assert_covered(&store, ONBOARDING, stepped);
+    let instance = onboarding_instance(store.inner());
+    assert!(
+        pages(store.inner(), &instance).is_empty(),
+        "none of its events"
+    );
 }
 
 /// A bus's serve can be spawned on a multi-threaded runtime.
