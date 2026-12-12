@@ -78,7 +78,8 @@ stream errored "$A:killed" "$A:error"; run errored
 
 # No cherenkov on PATH: the recipe fails rather than skipping.
 mkdir -p "$tmp/bin"
-for tool in just bash; do ln -s "$(command -v "$tool")" "$tmp/bin/$tool"; done
+# sh: just's own shell, which loads the justfile's MAKEFLAGS (gates/jobserver.sh).
+for tool in just bash sh; do ln -s "$(command -v "$tool")" "$tmp/bin/$tool"; done
 if said=$(PATH="$tmp/bin" just --justfile "$top/justfile" _require-cherenkov selftest 2>&1); then
     fail "passed without cherenkov: $said"
 fi
