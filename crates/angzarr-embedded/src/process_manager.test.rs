@@ -36,6 +36,8 @@ struct Answers {
     /// The cause every event and output names in place of its page.
     cause: Option<Option<Sequence>>,
     fails: Option<CodedError>,
+    /// How many of its first calls `fails` fails: every one when `None`.
+    fails_times: Option<usize>,
     /// The cents of each `Record` it sends: above the ledger's limit, the
     /// ledger refuses it.
     cents: i64,
@@ -58,6 +60,7 @@ impl Default for Answers {
             event: None,
             cause: None,
             fails: None,
+            fails_times: None,
             cents: 0,
             refusal_fails: None,
             refusals: Arc::default(),
@@ -80,9 +83,15 @@ impl ProcessManagerHandler for Onboarding {
         &self,
         req: &cpb::ProcessManagerRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        self.handed.lock().unwrap().push(req.clone());
+        let calls = {
+            let mut handed = self.handed.lock().unwrap();
+            handed.push(req.clone());
+            handed.len()
+        };
         if let Some(error) = &self.answers.fails {
-            return Err(error.clone());
+            if self.answers.fails_times.is_none_or(|times| calls <= times) {
+                return Err(error.clone());
+            }
         }
         let mut response = cpb::ProcessManagerResponse {
             rules_version: self.answers.reported.to_string(),
@@ -616,6 +625,31 @@ fn a_resume_runs_a_step_owed_by_position() {
     assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
 }
 
+/// Two steps owed by position on one stream are run by one resume, in
+/// order: each step's write is conditional on the position the one before
+/// it left (one past its trigger), so a run that held any other position
+/// would have its second write refused and the step left owed.
+#[test]
+fn a_resume_runs_every_step_owed_on_a_stream() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let bare = crate::toys::registry();
+    let kernel = Kernel::new(&bare).on_retryable(no_retries());
+    for (n, payload) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(5))] {
+        let _answered = kernel
+            .handle::<Account, _>(&store, to_account(payload, n, None), &at(n as i64))
+            .ready();
+    }
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    kernel.resume(&store, &at(3)).ready().unwrap();
+    assert_eq!(handed.lock().unwrap().len(), 2, "both owed steps ran");
+    assert_eq!(pages(&store, &instance(None)).len(), 2);
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 2);
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+}
+
 /// A command the process manager sent that its destination refuses comes
 /// back to its refusal callback (decision 14.136): handed the trigger's
 /// book, the command as sent, the typed refusal and its instance's stream
@@ -688,4 +722,261 @@ fn a_failing_refusal_callback_dead_letters_the_refused_command() {
     assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
     let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
     assert!(owed.is_empty(), "the letter holds it: its entry is cleared");
+}
+
+/// What a process manager's step runs on when it loses races: a store
+/// that refuses chosen writes as a race lost ([`Fault::Conflict`]), and
+/// waits kept, each jitter draw 0.
+mod races {
+    use super::*;
+    use crate::handle::retries_tests::Waits;
+    use crate::OnRetryable;
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    use std::num::NonZeroU32;
+
+    /// Retrying off, the race re-run cap at `runs`.
+    fn capped(runs: u32) -> OnRetryable {
+        OnRetryable {
+            max_race_runs: NonZeroU32::new(runs).unwrap(),
+            ..no_retries()
+        }
+    }
+
+    /// The kernel's backoffs before its first `n` re-runs, jitter drawn 0.
+    fn backoffs(n: u32) -> Vec<std::time::Duration> {
+        (0..n).map(|k| capped(1).backoff(k, 0.0)).collect()
+    }
+
+    /// `payload` handled over `store`, retrying as `retry` says, waiting
+    /// on `waits`: what the call answered.
+    fn handled(
+        store: &FaultyStore<MemoryStore>,
+        registry: &Registry,
+        (log, waits): (&MemoryDeadLetters, &Waits),
+        retry: OnRetryable,
+        payload: AccountCmd,
+    ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
+        Kernel::new(registry)
+            .log_with(log)
+            .on_retryable(retry)
+            .wait_with(waits)
+            .handle::<Account, _>(store, to_account(payload, 1, None), &at(1))
+            .ready()
+    }
+
+    /// The account's write, then `conflicts` writes refused as a race
+    /// lost.
+    fn losing(conflicts: usize) -> Vec<Fault> {
+        let mut faults = vec![Fault::Sound];
+        faults.extend(std::iter::repeat_with(|| Fault::Conflict).take(conflicts));
+        faults
+    }
+
+    /// A process manager's write that loses the race to another write of
+    /// its instance's stream is run again on the instance's new head, after
+    /// a backoff, and its answer lands and is the call's (decision 14.84):
+    /// a step given up at its first lost race, or one whose events never
+    /// reach the call's record, would lose the answer.
+    #[test]
+    fn a_process_manager_losing_a_race_runs_again_and_lands() {
+        let (registry, handed) = registered(OPENED, Answers::default());
+        let store = FaultyStore::new(MemoryStore::new());
+        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        store.fail(losing(1));
+        let answered = handled(
+            &store,
+            &registry,
+            (&log, &waits),
+            capped(3),
+            AccountCmd::Open,
+        );
+        let Ok(crate::Answer::Accepted(crate::Handled::Applied(recorded))) = answered else {
+            panic!("applied: {:?}", answered.err());
+        };
+        assert_eq!(handed.lock().unwrap().len(), 2, "run again once");
+        assert_eq!(waits.waited(), backoffs(1), "backed off before the re-run");
+        assert_eq!(pages(store.inner(), &instance(None)).len(), 1);
+        let steps: Vec<_> = (recorded.steps().iter())
+            .filter_map(|book| book.cover.clone())
+            .collect();
+        assert!(
+            steps.contains(&instance(None)),
+            "the instance's step is the call's: {steps:?}"
+        );
+        assert_eq!(position(store.inner(), NAME, &cover("account", 1)), 1);
+    }
+
+    /// A process manager's write losing every race is run at most the race
+    /// re-run cap's times (decision 14.84), backing off between runs by
+    /// the run's own backoff, then given up: never run once only, never
+    /// once more, never without end.
+    #[test]
+    fn a_process_manager_losing_every_race_stops_at_the_race_rerun_cap() {
+        let (registry, handed) = registered(OPENED, Answers::default());
+        let store = FaultyStore::new(MemoryStore::new());
+        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        store.fail(losing(5));
+        let _answered = handled(
+            &store,
+            &registry,
+            (&log, &waits),
+            capped(3),
+            AccountCmd::Open,
+        );
+        assert_eq!(handed.lock().unwrap().len(), 3, "run at the cap's runs");
+        assert_eq!(waits.waited(), backoffs(2), "backed off between runs");
+        assert!(pages(store.inner(), &instance(None)).is_empty());
+    }
+
+    /// `onboarding` sending a `Record` the ledger refuses: its refusal
+    /// callback runs.
+    fn refused() -> (
+        Registry,
+        Arc<Mutex<Vec<cpb::ProcessManagerReactToRefusalRequest>>>,
+    ) {
+        let answers = Answers {
+            cents: crate::toys::LEDGER_LIMIT + 1,
+            ..Answers::default()
+        };
+        let refusals = Arc::clone(&answers.refusals);
+        (registered(OPENED, answers).0, refusals)
+    }
+
+    /// The account's write and React's, then `conflicts` writes (the
+    /// refusal callback's) refused as a race lost.
+    fn callback_losing(conflicts: usize) -> Vec<Fault> {
+        let mut faults = vec![Fault::Sound, Fault::Sound];
+        faults.extend(std::iter::repeat_with(|| Fault::Conflict).take(conflicts));
+        faults
+    }
+
+    /// A refusal callback's write that loses the race to another write of
+    /// the instance's stream is run again on the new head, after a backoff,
+    /// as React's is (decision 14.136): its events land and are the call's.
+    /// A callback given up at its first lost race would lose its answer;
+    /// one whose events never reach the call's record would hide them.
+    #[test]
+    fn a_refusal_callback_losing_a_race_runs_again_and_lands() {
+        let (registry, refusals) = refused();
+        let store = FaultyStore::new(MemoryStore::new());
+        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        store.fail(callback_losing(1));
+        let answered = handled(
+            &store,
+            &registry,
+            (&log, &waits),
+            capped(3),
+            AccountCmd::Open,
+        );
+        let Ok(crate::Answer::Accepted(crate::Handled::Applied(recorded))) = answered else {
+            panic!("applied: {:?}", answered.err());
+        };
+        assert_eq!(refusals.lock().unwrap().len(), 2, "run again once");
+        assert_eq!(waits.waited(), backoffs(1), "backed off before the re-run");
+        assert_eq!(
+            pages(store.inner(), &instance(None)).len(),
+            2,
+            "React's event, then the callback's"
+        );
+        let own = (recorded.steps().iter())
+            .filter(|book| book.cover == Some(instance(None)))
+            .count();
+        assert_eq!(own, 2, "React's step and the callback's are the call's");
+    }
+
+    /// A refusal callback's write losing every race is run at most the
+    /// race re-run cap's times, backing off between runs by the run's own
+    /// backoff, then given up: never run once only, never once more, never
+    /// without end.
+    #[test]
+    fn a_refusal_callback_losing_every_race_stops_at_the_race_rerun_cap() {
+        let (registry, refusals) = refused();
+        let store = FaultyStore::new(MemoryStore::new());
+        let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+        store.fail(callback_losing(5));
+        let _answered = handled(
+            &store,
+            &registry,
+            (&log, &waits),
+            capped(3),
+            AccountCmd::Open,
+        );
+        assert_eq!(refusals.lock().unwrap().len(), 3, "run at the cap's runs");
+        assert_eq!(waits.waited(), backoffs(2), "backed off between runs");
+        assert_eq!(
+            pages(store.inner(), &instance(None)).len(),
+            1,
+            "React's alone"
+        );
+    }
+}
+
+/// A process manager's React that fails as a retryable bug is run again,
+/// as a policy's is, under the kernel's retry settings; any other failure
+/// is not.
+mod retries {
+    use super::*;
+    use crate::handle::retries_tests::Waits;
+    use crate::OnRetryable;
+    use angzarr_router::error::RetryableStatus;
+
+    /// `answers`' React through a kernel retrying `max_retries` times,
+    /// waiting on `waits`, over `store`.
+    fn run_retrying(store: &MemoryStore, answers: Answers, waits: &Waits) -> usize {
+        let (registry, handed) = registered(OPENED, answers);
+        let log = MemoryDeadLetters::new();
+        let retry = OnRetryable {
+            max_retries: 3,
+            ..OnRetryable::default()
+        };
+        let _answered = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(retry)
+            .wait_with(waits)
+            .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        let calls = handed.lock().unwrap().len();
+        calls
+    }
+
+    /// A React failing as a retryable bug (UNAVAILABLE) twice is run again,
+    /// backing off longer each time, and its third run lands: a failure
+    /// not retried would dead-letter a step the next run handles, and a
+    /// retry count that never grows would back off alike each time.
+    #[test]
+    fn a_retryable_react_failure_is_run_again_and_lands() {
+        let answers = Answers {
+            fails: Some(CodedError::retryable_bug(
+                RetryableStatus::Unavailable,
+                "onboarding-down",
+                [],
+            )),
+            fails_times: Some(2),
+            ..Answers::default()
+        };
+        let (store, waits) = (MemoryStore::new(), Waits::default());
+        assert_eq!(run_retrying(&store, answers, &waits), 3);
+        let retry = OnRetryable::default();
+        let backoffs = vec![retry.backoff(0, 0.0), retry.backoff(1, 0.0)];
+        assert_eq!(waits.waited(), backoffs, "backed off longer each retry");
+        assert_eq!(
+            pages(&store, &instance(None)).len(),
+            1,
+            "the third run landed"
+        );
+    }
+
+    /// A React failing as a plain bug is never run again, retrying on or
+    /// off: run again, it would only fail again, and its book is
+    /// dead-lettered at once.
+    #[test]
+    fn a_react_bug_is_not_run_again() {
+        let answers = Answers {
+            fails: Some(CodedError::bug("ONBOARDING_BROKEN", [])),
+            ..Answers::default()
+        };
+        let (store, waits) = (MemoryStore::new(), Waits::default());
+        assert_eq!(run_retrying(&store, answers, &waits), 1, "run once");
+        assert!(waits.waited().is_empty(), "{:?}", waits.waited());
+    }
 }
