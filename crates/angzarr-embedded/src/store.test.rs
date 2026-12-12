@@ -194,3 +194,96 @@ fn a_stale_append_whose_mark_nobody_moved_is_refused() {
     );
     assert_eq!(position(&store), 0, "nothing of the step's landed");
 }
+
+/// Another reader of account 1, beside [`READER`].
+const OTHER: &str = "other";
+
+/// A dead letter of `component`'s about account 1 at `sequence`.
+fn letter_of(component: &str, sequence: u64) -> DeadLetter {
+    DeadLetter {
+        letter: AngzarrDeadLetter {
+            source_component: component.to_string(),
+            ..AngzarrDeadLetter::default()
+        },
+        ..letter(sequence)
+    }
+}
+
+/// The components of each write's letters, in the order written: a write
+/// keeping none left out.
+fn letter_writes(store: &angzarr_ports::faulty::FaultyStore<MemoryStore>) -> Vec<Vec<String>> {
+    (store.writes().into_iter())
+        .filter(|write| !write.letters.is_empty())
+        .map(|write| (write.letters.into_iter()).map(|l| l.2).collect())
+        .collect()
+}
+
+/// A write holds one component's rows only: letters of several
+/// components are kept one write per run of a component, a component's
+/// run in one write, never another's letter in it (the store keys it to
+/// its writer) and never a write per letter.
+#[test]
+fn letters_are_kept_in_one_write_per_component() {
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    let letters = [
+        letter_of(READER, 0),
+        letter_of(READER, 1),
+        letter_of(OTHER, 2),
+    ];
+    crate::testing::block_on_ready(write_owned_letters(&store, &letters)).unwrap();
+    assert_eq!(
+        letter_writes(&store),
+        [vec![READER, READER], vec![OTHER]],
+        "one write per component's run"
+    );
+}
+
+/// A step's positions of several readers are each reader's own write, its
+/// mark conditional on its own position: the readers' marks in one write
+/// would put one reader's position under another's name.
+#[test]
+fn each_readers_positions_are_its_own_write() {
+    let store = store_at(0);
+    let account = cover("account", 1);
+    let log = crate::MemoryDeadLetters::new();
+    let letters = CallLetters::new(&log, None);
+    let mut port = StorePort::new(&store, &letters, None);
+    let positions = [
+        advance(&account, 0, 1),
+        Advance {
+            handler: OTHER,
+            ..advance(&account, 0, 2)
+        },
+    ];
+    crate::testing::block_on_ready(port.write_positions(&positions)).unwrap();
+    assert_eq!(position(&store), 1);
+    assert_eq!(crate::toys::position(&store, OTHER, &account), 2);
+}
+
+/// A step's entry cleared: its owner's letters land in the clear's own
+/// write, another component's (the target's) each in a write of their
+/// own, first. A crash between them leaves the entry pending with the
+/// target's letter kept, never an entry cleared without the owner's.
+#[test]
+fn a_clear_keeps_its_owners_letters_and_others_first() {
+    let store = angzarr_ports::faulty::FaultyStore::new(store_at(0));
+    let account = cover("account", 1);
+    let log = crate::MemoryDeadLetters::new();
+    let letters = CallLetters::new(&log, None);
+    for component in [READER, OTHER] {
+        crate::DeadLetterLog::letter(
+            &letters,
+            &AngzarrDeadLetter {
+                source_component: component.to_string(),
+                ..AngzarrDeadLetter::default()
+            },
+        );
+    }
+    let mut port = StorePort::new(&store, &letters, None);
+    let id = angzarr_ports::Uuid::try_from(&crate::toys::command_id(1)).unwrap();
+    let cleared = port.clear_entry(READER, &id, Some((&account, 0)));
+    crate::testing::block_on_ready(cleared).unwrap();
+    assert_eq!(letter_writes(&store), [vec![OTHER], vec![READER]]);
+    let last = store.writes().pop().unwrap();
+    assert_eq!(last.letters.len(), 1, "the clear holds its owner's letter");
+}

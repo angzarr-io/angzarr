@@ -1386,6 +1386,147 @@ async fn a_served_process_managers_step_another_instance_covered_is_done_and_sen
     );
 }
 
+/// The account's stream (opened, then deposit 3), `name`'s position on it
+/// at `held`, nobody else serving it.
+fn held_at(name: &str, held: u64) -> (MemoryStore, Registry) {
+    let (store, registry) = (MemoryStore::new(), registry());
+    opened(&store, &registry, 1, 0);
+    deposit(&store, &registry, 1, 3, 5);
+    let account = cover("account", 1);
+    let stream = StreamRef::try_from(&account).unwrap();
+    crate::testing::mark(&store, name, stream, held)
+        .ready()
+        .unwrap();
+    (store, registry)
+}
+
+/// A policy of the account's events, built by hand on the router's
+/// `PolicyComponent`, so nothing but the kernel stands between it and the
+/// pages it is handed: it keeps every page, answering none.
+#[derive(Clone, Default)]
+struct Watching(Arc<Mutex<Vec<EventPage>>>);
+
+impl angzarr_router::router::PolicyComponent for Watching {
+    fn name(&self) -> &str {
+        "watching"
+    }
+
+    fn input_aggregates(&self) -> &[String] {
+        crate::toys::sources!("account")
+    }
+
+    fn sends(&self) -> &[String] {
+        &[]
+    }
+
+    async fn react(
+        &self,
+        request: &crate::angzarr_router::cpb::ReactRequest,
+    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
+        let pages = request.events.clone().unwrap_or_default().pages;
+        self.0.lock().unwrap().extend(pages);
+        Ok(Default::default())
+    }
+
+    async fn react_to_refusal(
+        &self,
+        _: &crate::angzarr_router::pb::RefusedCommand,
+    ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
+        Ok(Default::default())
+    }
+}
+
+/// A served policy handed a framework meta-event (an edition's fork) or a
+/// tombstone never reacts to it: its position moves past it alone, one
+/// past the page. A policy handed one as a trigger would answer what is no
+/// business event (a tombstone carries an event: only its being one keeps
+/// it from the policy).
+#[tokio::test]
+async fn a_served_policy_moves_past_a_meta_event_or_tombstone_alone() {
+    let pages = [crate::toys::fork_page(1), angzarr_ports::tombstone::page(1)];
+    for page in pages {
+        let (store, registry) = held_at("watching", 1);
+        let kernel = kernel(&registry);
+        let watching = Watching::default();
+        let served = crate::toys::bus_component(watching.clone(), "ledger");
+        let at = (&cover("account", 1), 1);
+        let stepped = kernel
+            .react_served(&store, entry_of(&served), at, &page, clock())
+            .await;
+        if let Err(failure) = stepped {
+            panic!("a meta-event's mark failed: {failure:?}");
+        }
+        assert_eq!(position(&store, "watching", &cover("account", 1)), 2);
+        let handed = watching.0.lock().unwrap().clone();
+        assert!(handed.is_empty(), "never a trigger: {handed:?}");
+    }
+}
+
+/// A served process manager handed a framework meta-event never reacts to
+/// it: its position moves past it alone, one past the page, never short of
+/// it (the page handed again) or behind where it was.
+#[tokio::test]
+async fn a_served_process_manager_moves_past_a_meta_event_alone() {
+    let (store, registry) = held_at(ONBOARDING, 1);
+    let kernel = kernel(&registry);
+    let pm = Onboarding::default();
+    let served = BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), pm.clone());
+    let served = served.unwrap();
+    let page = crate::toys::fork_page(1);
+    let at = (&cover("account", 1), 1);
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    if let Err(failure) = stepped {
+        panic!("a meta-event's mark failed: {failure:?}");
+    }
+    assert_eq!(position(&store, ONBOARDING, &cover("account", 1)), 2);
+    assert!(pm.handed.lock().unwrap().is_empty(), "never its trigger");
+}
+
+/// A served policy's output whose destination's write keeps failing (the
+/// store unavailable) is run again to the retry cap, then given up: its
+/// outbox entry done, cleared with its letter. An entry left owed after
+/// its letter would be relayed again by every resume, each time
+/// dead-lettered again.
+#[tokio::test]
+async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 0);
+    let retry = crate::OnRetryable {
+        max_retries: 2,
+        ..crate::OnRetryable::default()
+    };
+    let kernel = Kernel::new(&registry).on_retryable(retry).wait_with(&Soon);
+    let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    let account = cover("account", 1);
+    let page = account_page(store.inner(), 0);
+    let mut faults = vec![Fault::Sound];
+    faults.extend(std::iter::repeat_with(|| Fault::Unavailable).take(3));
+    store.fail(faults);
+    let _served = kernel
+        .react_served(
+            &store,
+            entry_of(&bookkeeping),
+            (&account, 0),
+            &page,
+            clock(),
+        )
+        .await;
+    let wrote = store.writes();
+    let tried = (wrote.iter())
+        .filter(|w| {
+            w.wrote
+                .as_ref()
+                .is_some_and(|(c, _)| c.aggregate == "ledger")
+        })
+        .count();
+    assert_eq!(tried, 3, "run to the cap: {wrote:?}");
+    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
+    assert!(pending.is_empty(), "its entry is done: {pending:?}");
+    assert!(ledger_records(store.inner()).is_empty(), "never recorded");
+}
+
 /// A bus's serve can be spawned on a multi-threaded runtime.
 #[test]
 fn a_serve_is_send() {

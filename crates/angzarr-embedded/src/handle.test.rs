@@ -3686,3 +3686,151 @@ fn a_held_output_holds_the_position_and_the_rest_are_delivered() {
         "held: the first output is still owed"
     );
 }
+
+/// Why: an answer shows in a failed assertion or a log line by its arm,
+/// an accepted one without what it recorded (every page of the chain), a
+/// refused one with its refusal: an accepted answer that showed as
+/// nothing would hide which arm the call took.
+#[test]
+fn an_answer_shows_its_arm() {
+    let accepted = crate::Answer::<crate::Handled>::Accepted(crate::Handled::Applied(
+        crate::Recorded::default(),
+    ));
+    assert_eq!(format!("{accepted:?}"), "Accepted(..)");
+}
+
+/// A policy answering account 1's events in the edition `what-if` with a
+/// payment fact for account 2, in that edition.
+struct PaymentToTwo;
+
+impl crate::angzarr_router::router::PolicyComponent for PaymentToTwo {
+    fn name(&self) -> &str {
+        "payment-to-two"
+    }
+
+    fn input_aggregates(&self) -> &[String] {
+        crate::toys::sources!("account")
+    }
+
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(crate::toys::account::fact::PaymentReceived)
+    }
+
+    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+        let book = request.events.clone().unwrap_or_default();
+        if book.cover != Some(cover_in("account", 1, "what-if")) {
+            return Ok(cpb::ReactResponse::default());
+        }
+        let fact = crate::angzarr_router::policy::fact(
+            cover("account", 2).root,
+            crate::toys::AccountFact::PaymentReceived(5).to_any(),
+        );
+        let first = (book.pages.first()).and_then(|page| page.sequence);
+        Ok(cpb::ReactResponse {
+            outputs: crate::angzarr_router::policy::caused_by(
+                vec![fact],
+                first.unwrap_or_default(),
+            ),
+        })
+    }
+
+    async fn react_to_refusal(
+        &self,
+        _: &crate::angzarr_router::pb::RefusedCommand,
+    ) -> Result<cpb::ReactResponse, CodedError> {
+        Err(CodedError::bug("toy-translates-nothing", []))
+    }
+}
+
+/// Accounts 1 and 2 opened on main and forked into `what-if`, account 1
+/// deposited into there by a kernel without [`PaymentToTwo`]: what a
+/// resume with it owes, and the trigger's sequence.
+fn owed_in_what_if(store: &MemoryStore) -> u64 {
+    let plain = registry();
+    opened(store, &plain, 1, 0);
+    opened(store, &plain, 2, 0);
+    let one = cover_in("account", 1, "what-if");
+    crate::toys::fork(store, &one);
+    crate::toys::fork(store, &cover_in("account", 2, "what-if"));
+    let deposit = command(one.clone(), AccountCmd::Deposit(5).to_any());
+    let deposited = Kernel::new(&plain)
+        .handle::<Account, _>(store, deposit, &at(30))
+        .ready();
+    assert!(deposited.is_ok(), "{deposited:?}");
+    slice(store, &one).next_sequence - 1
+}
+
+/// A kernel with [`PaymentToTwo`] resuming over `store`.
+fn resume_paying(store: &impl crate::Store) {
+    let mut registry = registry();
+    registry.component_policy(PaymentToTwo, "account").unwrap();
+    let log = MemoryDeadLetters::new();
+    let _resumed = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(crate::toys::no_retries())
+        .resume(store, &at(31))
+        .ready();
+}
+
+/// A policy's fact to a stream whose edition has ended is skipped, its
+/// step settled (the owner's ruling Q4): the edition takes no input any
+/// more, so a policy held on the fact would be held for ever, its stream
+/// stalled behind a step that can never land. Its position moves past
+/// the trigger and nothing reaches the ended stream.
+#[test]
+fn a_policys_fact_to_an_ended_edition_is_skipped_and_its_position_moves_past() {
+    use angzarr_ports::Editions as _;
+    let store = MemoryStore::new();
+    let trigger = owed_in_what_if(&store);
+    store
+        .end_edition("what-if", &crate::v1::EventMeta::default())
+        .ready()
+        .expect("ended");
+    let two = cover_in("account", 2, "what-if");
+    let ended = pages(&store, &two).len();
+    resume_paying(&store);
+    assert_eq!(pages(&store, &two).len(), ended, "nothing reached it");
+    let one = cover_in("account", 1, "what-if");
+    let held = crate::toys::position(&store, "payment-to-two", &one);
+    assert!(held > trigger, "past the deposit: {held}");
+}
+
+/// As [`a_policys_fact_to_an_ended_edition_is_skipped_and_its_position_moves_past`],
+/// the edition ended between the fact's check and its write: the store's
+/// own refusal of the write, under the same reason, skips it alike.
+#[test]
+fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let plain = registry();
+    opened(store.inner(), &plain, 1, 0);
+    opened(store.inner(), &plain, 2, 0);
+    let (one, two) = (
+        cover_in("account", 1, "what-if"),
+        cover_in("account", 2, "what-if"),
+    );
+    crate::toys::fork(store.inner(), &one);
+    crate::toys::fork(store.inner(), &two);
+    let mut registry = registry();
+    registry.component_policy(PaymentToTwo, "account").unwrap();
+    let ended = angzarr_ports::StoreError::EditionEnded {
+        stream: Box::new(two.clone()),
+    };
+    store.fail([Fault::Sound, Fault::Error(ended)]);
+    let deposit = command(one.clone(), AccountCmd::Deposit(5).to_any());
+    let deposited = Kernel::new(&registry)
+        .on_retryable(crate::toys::no_retries())
+        .handle::<Account, _>(&store, deposit, &at(30))
+        .ready();
+    let wrote = store.writes();
+    assert_eq!(
+        wrote[1].wrote.as_ref().map(|w| &w.0),
+        Some(&two),
+        "{wrote:?}"
+    );
+    assert!(!wrote[1].landed, "refused: {wrote:?}");
+    assert!(deposited.is_ok(), "skipped, not failed: {deposited:?}");
+    let trigger = slice(store.inner(), &one).next_sequence - 1;
+    let held = crate::toys::position(store.inner(), "payment-to-two", &one);
+    assert!(held > trigger, "past the deposit: {held}");
+}
