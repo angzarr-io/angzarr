@@ -113,8 +113,11 @@ impl<'k> Kernel<'k> {
     /// Relay every entry `policy` left pending in the outbox (written with
     /// its position, not yet delivered: a crash, or a step that failed and
     /// may be run again), each as [`Kernel::react_served`] relays one, at
-    /// `now`. Only a store failure is answered: a step's own failure is the
-    /// kernel's, dead-lettered or left pending.
+    /// `now`. Only a store failure is answered, the relay's reads' or one
+    /// inside a relayed step (the first of the relay's failures; owner's
+    /// ruling, 2026-12-12); the entry stays pending unless the step gave up
+    /// at the retry cap. A step's own failure is the kernel's,
+    /// dead-lettered or left pending, and answered `Ok`.
     pub(crate) async fn relay_pending<S: Store + Outbox>(
         &self,
         store: &S,
@@ -153,7 +156,10 @@ impl<'k> Kernel<'k> {
             }
         }
         match self.settled(run, &mut port, relayed).await {
-            Err(Failure::Kernel(error @ KernelError::Store(_))) => Err(error),
+            Err(Failure::Downstream {
+                error: StepError::Kernel(error @ KernelError::Store(_)),
+                ..
+            }) => Err(error),
             _ => {
                 let _unkept = port.write_letters(None).await;
                 Ok(())
@@ -302,8 +308,10 @@ impl<'k> Kernel<'k> {
     /// Send every output `manager`, a process manager a bus serves, left
     /// owed in the outbox, each as [`Kernel::manage_served`] sends one, at
     /// `now`, then settle what they wrote. Only a store failure is
-    /// answered: a step's own failure is the kernel's, dead-lettered or
-    /// left owed.
+    /// answered, the relay's reads' or one inside a sent step (the first of
+    /// the relay's failures; owner's ruling, 2026-12-12); the output stays
+    /// owed unless its step gave up at the retry cap. A step's own failure
+    /// is the kernel's, dead-lettered or left owed, and answered `Ok`.
     pub(crate) async fn relay_owed_served<S: Store + Outbox>(
         &self,
         store: &S,
@@ -316,7 +324,10 @@ impl<'k> Kernel<'k> {
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, manager).await;
         match self.settled(run, &mut port, relayed).await {
-            Err(Failure::Kernel(error @ KernelError::Store(_))) => Err(error),
+            Err(Failure::Downstream {
+                error: StepError::Kernel(error @ KernelError::Store(_)),
+                ..
+            }) => Err(error),
             _ => {
                 let _unkept = port.write_letters(None).await;
                 Ok(())
