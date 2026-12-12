@@ -20,10 +20,10 @@ fn typed(fq: &str, value: u8) -> Any {
 /// v1 to v2, then v2 to v3, each keeping the payload's bytes; v3 is current.
 fn order_upcaster() -> UpcasterDispatch {
     UpcasterDispatch::new("order-upcaster", "order")
-        .rule("orders.v1.ItemAdded", |any| {
+        .rule("orders.v1.ItemAdded", &["orders.v2.ItemAdded"], |any| {
             Ok(typed("orders.v2.ItemAdded", any.value[0]))
         })
-        .rule("orders.v2.ItemAdded", |any| {
+        .rule("orders.v2.ItemAdded", &["orders.v3.ItemAdded"], |any| {
             Ok(typed("orders.v3.ItemAdded", any.value[0]))
         })
 }
@@ -66,16 +66,17 @@ fn a_payload_is_brought_through_every_rule_its_type_reaches() {
 // or rules that cycle, end.
 #[test]
 fn each_rule_runs_at_most_once() {
-    let reencoding = UpcasterDispatch::new("u", "order").rule("orders.v1.Note", |any| {
-        Ok(typed("orders.v1.Note", any.value[0] + 1))
-    });
+    let reencoding =
+        UpcasterDispatch::new("u", "order").rule("orders.v1.Note", &["orders.v1.Note"], |any| {
+            Ok(typed("orders.v1.Note", any.value[0] + 1))
+        });
     assert_eq!(
         reencoding.upcast(&typed("orders.v1.Note", 1)),
         Ok(typed("orders.v1.Note", 2))
     );
     let cycling = UpcasterDispatch::new("u", "order")
-        .rule("a.A", |any| Ok(typed("a.B", any.value[0] + 1)))
-        .rule("a.B", |any| Ok(typed("a.A", any.value[0] + 1)));
+        .rule("a.A", &["a.B"], |any| Ok(typed("a.B", any.value[0] + 1)))
+        .rule("a.B", &["a.A"], |any| Ok(typed("a.A", any.value[0] + 1)));
     assert_eq!(cycling.upcast(&typed("a.A", 0)), Ok(typed("a.A", 2)));
 }
 
@@ -147,9 +148,11 @@ fn a_request_with_no_input_answers_none() {
 // A rule that fails is a rule bug (decision 14.37): the request fails.
 #[test]
 fn a_failing_rule_fails_the_request_as_a_bug() {
-    let failing = UpcasterDispatch::new("u", "order").rule("orders.v1.ItemAdded", |_any| {
-        Err(HandlerError::Other("boom".to_string()))
-    });
+    let failing = UpcasterDispatch::new("u", "order").rule(
+        "orders.v1.ItemAdded",
+        &["orders.v3.ItemAdded"],
+        |_any| Err(HandlerError::Other("boom".to_string())),
+    );
     let err = failing
         .dispatch(&pages(vec![sequenced_event_page(
             0,
@@ -180,7 +183,7 @@ fn accessors_report_name_and_aggregate() {
 /// orders.v1.Batch splits into one v2 ItemAdded per byte of its value; v2
 /// is brought on to v3 by the order rules.
 fn splitting_upcaster() -> UpcasterDispatch {
-    order_upcaster().split_rule("orders.v1.Batch", |any| {
+    order_upcaster().split_rule("orders.v1.Batch", &["orders.v2.ItemAdded"], |any| {
         Ok(any
             .value
             .iter()
@@ -238,7 +241,11 @@ fn a_split_answers_its_parts_keyed_n_sub_with_the_count_on_part_zero() {
 // under: both are rule bugs (upcasting.md §5), never answered.
 #[test]
 fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
-    let empty = UpcasterDispatch::new("u", "order").split_rule("orders.v1.Batch", |_| Ok(vec![]));
+    let empty = UpcasterDispatch::new("u", "order").split_rule(
+        "orders.v1.Batch",
+        &["orders.v2.ItemAdded"],
+        |_| Ok(vec![]),
+    );
     let err = empty
         .dispatch(&pages(vec![sequenced_event_page(
             1,
@@ -256,4 +263,36 @@ fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
         })
         .expect_err("a lone payload cannot split");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+}
+
+// Decision 14.155: the sidecar answers Describe with its rules, so the
+// coordinator can check them and route only the payloads they take. The
+// description names the component the upcaster is part of (never the
+// upcaster's own name, which would be refused
+// ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT), its aggregate, and each
+// rule, a split's every part type included, in type order.
+#[test]
+fn the_upcaster_describes_its_rules() {
+    let described = splitting_upcaster().descriptor("Order", "order-7");
+    let rule = |from: &str, to: &[&str]| pb::UpcastRule {
+        from_type: from.to_string(),
+        to_types: to.iter().map(|t| t.to_string()).collect(),
+    };
+    assert_eq!(
+        described,
+        pb::ComponentDescriptor {
+            name: "Order".to_string(),
+            rules_version: "order-7".to_string(),
+            kind: Some(pb::component_descriptor::Kind::Upcaster(
+                pb::UpcasterDescriptor {
+                    aggregate: "order".to_string(),
+                    rules: vec![
+                        rule("orders.v1.Batch", &["orders.v2.ItemAdded"]),
+                        rule("orders.v1.ItemAdded", &["orders.v2.ItemAdded"]),
+                        rule("orders.v2.ItemAdded", &["orders.v3.ItemAdded"]),
+                    ],
+                }
+            )),
+        }
+    );
 }

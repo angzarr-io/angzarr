@@ -1,11 +1,18 @@
 //! UpcasterDispatch — an upcaster's rules: the client library's side of the
 //! upcaster sidecar's `UpcasterService.Upcast` (decisions 14.39, 14.96 and
 //! 14.97; docs/design/upcasting.md §6). An upcaster is part of the
-//! component whose streams it upcasts, never a component of its own: it has
-//! no kind and no descriptor, and a business process hosting it hosts
-//! nothing else (ANGZARR_REASON_UPCASTER_WITH_COMPONENT is the host's).
+//! component whose streams it upcasts, never a component of its own, and a
+//! business process hosting it hosts nothing else
+//! (ANGZARR_REASON_UPCASTER_WITH_COMPONENT is the host's). It describes its
+//! rules ([`UpcasterDispatch::descriptor`], decision 14.155): what the
+//! sidecar answers `ComponentService.Describe` with, the upcaster arm
+//! naming its component and aggregate, and each rule the type it takes and
+//! the types it produces. The coordinator checks that description against
+//! its component's current types and sends the sidecar only the payloads a
+//! rule takes.
 //!
-//! A rule brings one payload type to a newer shape. Each payload is
+//! A rule brings one payload type to a newer shape, one of the types it
+//! declares it produces. Each payload is
 //! brought through every rule its type reaches, in turn, each rule at most
 //! once (a v1 to v2 rule, then v2 to v3; a rule re-encoding its own type
 //! runs once), and is answered as is when no rule applies. A split rule
@@ -22,7 +29,7 @@
 //! payload are rule bugs (decision 14.37), with no key of their own: the
 //! cause is the rule's source type.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use angzarr_proto::Any;
 
@@ -42,6 +49,12 @@ pub type SplitFn = Box<dyn Fn(&Any) -> Result<Vec<Any>, HandlerError> + Send + S
 enum Rule {
     One(RuleFn),
     Split(SplitFn),
+}
+
+/// A registered rule and the types it declares it produces.
+struct Declared {
+    to_types: Vec<String>,
+    rule: Rule,
 }
 
 impl Rule {
@@ -71,7 +84,7 @@ fn split_bug(source: &str, parts: usize) -> CodedError {
 pub struct UpcasterDispatch {
     name: String,
     aggregate: String,
-    rules: HashMap<String, Rule>,
+    rules: BTreeMap<String, Declared>,
 }
 
 impl UpcasterDispatch {
@@ -80,33 +93,64 @@ impl UpcasterDispatch {
         UpcasterDispatch {
             name: name.into(),
             aggregate: aggregate.into(),
-            rules: HashMap::new(),
+            rules: BTreeMap::new(),
         }
     }
 
     /// Registers the rule for payloads of the fully-qualified type
-    /// `full_name`.
+    /// `full_name`, answering a payload of one of `to_types` (fully
+    /// qualified): what its description declares it produces.
     pub fn rule(
-        mut self,
+        self,
         full_name: &str,
+        to_types: &[&str],
         thunk: impl Fn(&Any) -> Result<Any, HandlerError> + Send + Sync + 'static,
     ) -> Self {
-        self.rules
-            .insert(full_name.to_string(), Rule::One(Box::new(thunk)));
-        self
+        self.declared(full_name, to_types, Rule::One(Box::new(thunk)))
     }
 
     /// Registers the split rule for stored events of the fully-qualified
     /// type `full_name`: one event to its parts, in order (decision
-    /// 14.123). It answers at least one part.
+    /// 14.123), each of one of `to_types` (fully qualified). It answers at
+    /// least one part.
     pub fn split_rule(
-        mut self,
+        self,
         full_name: &str,
+        to_types: &[&str],
         thunk: impl Fn(&Any) -> Result<Vec<Any>, HandlerError> + Send + Sync + 'static,
     ) -> Self {
+        self.declared(full_name, to_types, Rule::Split(Box::new(thunk)))
+    }
+
+    /// `rule` registered for `full_name`, producing `to_types`.
+    fn declared(mut self, full_name: &str, to_types: &[&str], rule: Rule) -> Self {
+        let to_types = to_types.iter().map(|t| t.to_string()).collect();
         self.rules
-            .insert(full_name.to_string(), Rule::Split(Box::new(thunk)));
+            .insert(full_name.to_string(), Declared { to_types, rule });
         self
+    }
+
+    /// Its description (decision 14.155), as the sidecar answers
+    /// `ComponentService.Describe`: the upcaster arm of `component`, the
+    /// business process it is part of, under `rules_version`, its
+    /// aggregate and each rule's type and produced types, by type.
+    pub fn descriptor(&self, component: &str, rules_version: &str) -> pb::ComponentDescriptor {
+        let rules = (self.rules.iter())
+            .map(|(from_type, declared)| pb::UpcastRule {
+                from_type: from_type.clone(),
+                to_types: declared.to_types.clone(),
+            })
+            .collect();
+        pb::ComponentDescriptor {
+            name: component.to_string(),
+            rules_version: rules_version.to_string(),
+            kind: Some(pb::component_descriptor::Kind::Upcaster(
+                pb::UpcasterDescriptor {
+                    aggregate: self.aggregate.clone(),
+                    rules,
+                },
+            )),
+        }
     }
 
     /// The upcaster's name.
@@ -143,7 +187,7 @@ impl UpcasterDispatch {
         current: Any,
         mut applied: HashSet<&'a str>,
     ) -> Result<Vec<Any>, CodedError> {
-        let Some((name, rule)) = self
+        let Some((name, Declared { rule, .. })) = self
             .rules
             .get_key_value(crate::type_name_from_url(&current.type_url))
         else {
