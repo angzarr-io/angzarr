@@ -944,7 +944,10 @@ runs two ways, and a third on [the bus](#the-bus):
   was handed, or past a failed book with that book's dead letter in one
   write. `Kernel::resume` (an application's start) catches each up from
   its mark. Delivery is at least once. A projector a `handle_sync` call
-  names is handed the call's events and moves no position.
+  names is handed the call's events the same way, from its mark, and its
+  mark moves past them, so the stream's next commit does not hand them
+  again; its failure, or a position the store cannot read, fails the call
+  and moves no mark.
 - **Caught up**, a `CatchUp` the application runs, a step at a time
   (`step`, every stream of the sources; `step_if_changed`, which
   follows the store's change feed, `Changes`, and steps only the streams

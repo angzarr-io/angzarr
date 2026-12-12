@@ -3,7 +3,9 @@
 //! projector through the same reads and
 //! the same conditional mark as an inline policy. A projector with no
 //! position starts each stream at 0; one behind a commit is handed what it
-//! missed first; a restart resumes each stream from its mark.
+//! missed first; a restart resumes each stream from its mark. A SIMPLE
+//! call's named projector is handed the call's events the same way, its
+//! mark moved past them.
 
 use std::sync::{Arc, Mutex};
 
@@ -20,8 +22,8 @@ use crate::toys::{
 };
 use crate::v1::{CommandBook, EventPage};
 use crate::{
-    DeadLetterStore, Failure, Kernel, MemoryDeadLetters, Payload as _, PositionKey, Registry,
-    Slice, Store, StoreError, StreamRef, Written,
+    DeadLetterStore, Failure, Kernel, KernelError, MemoryDeadLetters, Payload as _, PositionKey,
+    Registry, Slice, Store, StoreError, StreamRef, Written,
 };
 
 /// The projector's name: its position's handler.
@@ -571,25 +573,126 @@ fn the_books_after_a_failed_one_in_a_commit_stay_owed() {
     assert_eq!(position(store.memory(), SEEN, &ledger), 4);
 }
 
-/// Why: a SIMPLE call's named projector is handed what the call
-/// committed and no position of its is read or moved, so a plain commit
-/// after it hands the stream again from the projector's mark: the
-/// SIMPLE call's events a second time. At least once, never a gap.
+/// `book` handled as a SIMPLE call through `registry` over `store` at
+/// `seconds`, naming the projector [`SEEN`], with no retries.
+fn synced(
+    store: &impl Store,
+    registry: &Registry,
+    book: CommandBook,
+    seconds: i64,
+) -> Result<crate::HandledSync, Failure<std::convert::Infallible>> {
+    let log = MemoryDeadLetters::new();
+    let answer = Kernel::new(registry)
+        .log_with(&log)
+        .on_retryable(no_retries())
+        .handle_sync(store, book, &[SEEN.to_string()], &at(seconds))
+        .ready()?;
+    Ok(answer.accepted().expect("accepted"))
+}
+
+/// Why: a SIMPLE call hands its named projector the call's events, so it
+/// records the projector's position past them, as an inline commit does;
+/// the stream's next commit (the bus's redelivery, in-process) is then
+/// below the mark and dropped, not handed a second time.
 #[test]
-fn a_plain_commit_after_a_simple_call_hands_again_from_the_mark() {
+fn a_projector_named_in_a_simple_call_is_handed_each_event_once() {
     let store = Faulted::default();
     let seen = Sequences::default();
     let ours = projecting(&seen);
-    let log = MemoryDeadLetters::new();
-    Kernel::new(&ours)
-        .log_with(&log)
-        .handle_sync(&store, nth(1), &[SEEN.to_string()], &at(1))
-        .ready()
-        .expect("the SIMPLE call");
+    synced(&store, &ours, nth(1), 1).expect("the SIMPLE call");
     let stream = cover("account", 1);
-    assert_eq!(position(store.memory(), SEEN, &stream), 0, "no mark");
+    assert_eq!(position(store.memory(), SEEN, &stream), 1, "marked");
 
     handled(&store, &ours, nth(2), 2).unwrap();
-    assert_eq!(seen.books(), [vec![0], vec![0], vec![1]], "again, from 0");
+    assert_eq!(seen.books(), [vec![0], vec![1]], "each once");
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
+}
+
+/// Why: a named projector behind the call's events (another writer's
+/// commit between) is handed the events between first, in stream order,
+/// as an inline one is; the call's projection is its answer to the call's
+/// own events, not to the catch-up.
+#[test]
+fn a_simple_call_catches_its_named_projector_up_from_its_mark_first() {
+    let seen = Sequences::default();
+    let (store, ours) = behind_a_gap(&seen);
+    let answered = synced(&store, &ours, nth(3), 3).expect("the SIMPLE call");
+    assert_eq!(seen.books(), [vec![0], vec![1], vec![2]], "in order");
+    let stream = cover("account", 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 3);
+    let next: Vec<_> = (answered.projections.iter())
+        .map(|projection| projection.next_sequence)
+        .collect();
+    assert_eq!(next, [Some(crate::v1::Sequence::at(3))], "the call's own");
+}
+
+/// Why: when the store cannot say where a named projector is, handing it
+/// the call's events could hand them before the ones below its mark; they
+/// stay owed instead, as an inline projector's do, and the call, which
+/// waits on that projector, fails as its failure would (its decision
+/// committed): the caller resends, and the stream's next commit hands
+/// them from the mark, in order.
+#[test]
+fn a_position_the_store_cannot_read_fails_a_simple_call_its_events_owed() {
+    let seen = Sequences::default();
+    let (store, ours) = behind_a_gap(&seen);
+    store.at_seen(AtSeen::Fails);
+    let failure = synced(&store, &ours, nth(3), 3).err().expect("failed");
+    assert!(
+        matches!(
+            &failure,
+            Failure::Kernel(KernelError::SyncProjectionFailed { projector, .. })
+                if projector == SEEN
+        ),
+        "{failure:?}"
+    );
+    assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
+    let stream = cover("account", 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
+
+    handled(&store, &ours, nth(4), 4).unwrap();
+    assert_eq!(seen.books(), [vec![0], vec![1, 2], vec![3]], "in order");
+    assert_eq!(position(store.memory(), SEEN, &stream), 4);
+}
+
+/// Why: a named projector's mark the store refuses leaves the call's
+/// events owed below it, as an inline projector's refused mark does: the
+/// projector answered, so the call does, and the stream's next commit
+/// hands the events again, in order (at least once, never a gap).
+#[test]
+fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
+    let store = Faulted::default();
+    let seen = Sequences::default();
+    let ours = projecting(&seen);
+    handled(&store, &ours, nth(1), 1).unwrap();
+    store.at_seen(AtSeen::Then(Box::new(|faulty| {
+        faulty.fail([Fault::Unavailable]);
+    })));
+    synced(&store, &ours, nth(2), 2).expect("the projector answered");
+    let stream = cover("account", 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
+
+    handled(&store, &ours, nth(3), 3).unwrap();
+    assert_eq!(seen.books(), [vec![0], vec![1], vec![1], vec![2]]);
+    assert_eq!(position(store.memory(), SEEN, &stream), 3);
+}
+
+/// Why: a named projector's failure is the caller's, never dead-lettered,
+/// so nothing keeps the events: its mark must not move past them. The
+/// caller's resend (a DUPLICATE) hands them again and marks them; the
+/// stream's next commit then hands only its own.
+#[test]
+fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
+    let store = Faulted::default();
+    let seen = Sequences::failing_on(0).once();
+    let ours = projecting(&seen);
+    synced(&store, &ours, nth(1), 1).err().expect("failed");
+    assert_eq!(letters(store.memory()), 0, "not dead-lettered");
+    let stream = cover("account", 1);
+    assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
+
+    synced(&store, &ours, nth(1), 2).expect("the resend");
+    assert_eq!(position(store.memory(), SEEN, &stream), 1, "marked");
+    handled(&store, &ours, nth(2), 3).unwrap();
+    assert_eq!(seen.books(), [vec![0], vec![0], vec![1]]);
 }

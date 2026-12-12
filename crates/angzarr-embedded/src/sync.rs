@@ -8,16 +8,23 @@
 //! is handed the committed books of its sources and awaited before the
 //! call returns ([`Registry::described_projector`]). So the wait is the
 //! projector's own future, awaited in the call, and nothing is polled. A
-//! named projector differs from the others in three ways:
+//! named projector is handed the call's books as any inline projector is,
+//! from its position on the book's stream: one behind is handed the events
+//! between first, and its position is moved past what it was handed, so
+//! the stream's next commit does not hand those events again. It differs
+//! from the others in three ways:
 //!
 //! - what it answers is kept, as a [`Projection`] the kernel builds
 //!   (decision 14.97: the coordinator builds it, once the projector has
 //!   answered), one per named projector, for the command's own stream;
 //! - its failure is the CALLER's, answered at once and never retried or
 //!   dead-lettered: [`KernelError::SyncProjectionFailed`], UNAVAILABLE, the
-//!   decision committed (decision 14.105). The caller resends with the same
-//!   command id; the resend is a DUPLICATE, and the named projectors are
-//!   handed the command's events again and waited for again;
+//!   decision committed (decision 14.105), and its position not moved. A
+//!   store that cannot read its position, or the events between, fails the
+//!   call the same way, the events left owed rather than handed out of
+//!   order. The caller resends with the same command id; the resend is a
+//!   DUPLICATE, and the named projectors are handed the command's events
+//!   again (from their positions, if behind) and waited for again;
 //! - its run is bounded by the kernel's deadline
 //!   ([`Kernel::sync_within`]), timed on the kernel's [`Wait`]: a named
 //!   projector still running when it passes fails the call as a failure of
@@ -230,17 +237,20 @@ impl<'w> Waited<'w> {
     }
 
     /// Hand `book` to the named projector `name`, `handler`, and wait for
-    /// its answer, within the deadline. Its first answer is kept as its
-    /// projection; its failure, or the deadline passing, is the call's,
-    /// and once the call has failed no named projector runs again.
+    /// its answer, within the deadline: whether it answered, its failure
+    /// otherwise. Its first answer to a book the call committed (`kept`;
+    /// not to a catch-up's) is kept as its projection; its failure, or the
+    /// deadline passing, is the call's, and once the call has failed no
+    /// named projector runs again: each is answered the call's failure.
     pub(crate) async fn project(
         &mut self,
         name: &str,
         handler: &dyn DynProjectorHandler,
         book: &EventBook,
-    ) {
-        if self.failed.is_some() {
-            return;
+        kept: bool,
+    ) -> Result<(), Report> {
+        if let Some(failed) = &self.failed {
+            return Err(Report::of(failed));
         }
         let request = angzarr_router::cpb::ProjectRequest {
             events: Some(book.clone()),
@@ -255,7 +265,7 @@ impl<'w> Waited<'w> {
             .within(Box::pin(guarded_dispatch(name, handler, &request)))
             .await
         {
-            Some(Ok(response)) => {
+            Some(Ok(response)) if kept => {
                 let next_sequence = Some(angzarr_proto::v1::Sequence::at(
                     book.pages
                         .last()
@@ -269,15 +279,32 @@ impl<'w> Waited<'w> {
                         next_sequence,
                         projection: response.projection,
                     });
+                Ok(())
             }
+            Some(Ok(_caught_up)) => Ok(()),
             Some(Err(error)) => {
-                self.failed = Some(failed(Report::of(&KernelError::Router(error))));
+                let error = failed(Report::of(&KernelError::Router(error)));
+                Err(Report::of(&*self.failed.insert(error)))
             }
             None => {
                 let deadline = self.deadline.unwrap_or_default();
-                self.failed = Some(failed(Report::of(&DeadlinePassed { deadline })));
+                let error = failed(Report::of(&DeadlinePassed { deadline }));
+                Err(Report::of(&*self.failed.insert(error)))
             }
         }
+    }
+
+    /// The call failed at the named projector `name` over `book`'s stream,
+    /// for `cause`, unless it had failed already: a store that could not
+    /// say where the projector is, or a book that would not upcast, as
+    /// [`Self::project`] keeps the projector's own failure.
+    pub(crate) fn fail(&mut self, name: &str, book: &EventBook, cause: Report) {
+        self.failed
+            .get_or_insert_with(|| KernelError::SyncProjectionFailed {
+                stream: book.cover.clone().unwrap_or_default(),
+                projector: name.to_string(),
+                cause,
+            });
     }
 
     /// `work`'s output, or `None` when the deadline passes first. The
