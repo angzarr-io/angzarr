@@ -2269,7 +2269,8 @@ async fn serve_beside<H: Harness, B: Bus>(
     }
 }
 
-/// What the serve returned is what it reported, in the order it did.
+/// What the serve returned is what it reported, in the order it did, an
+/// item's holds past its first [`Served::HELD_KEPT`] counted, not kept.
 fn agrees(what: &str, served: &Served, tally: &Shared) {
     let tally = tally.lock();
     assert_eq!(
@@ -2277,9 +2278,13 @@ fn agrees(what: &str, served: &Served, tally: &Shared) {
         tally.handled,
         "{what}: the totals are the handled reports"
     );
+    let mut reported = Served::new();
+    for failed in &tally.failures {
+        reported.push(failed.clone());
+    }
     assert_eq!(
-        served.failures(),
-        &tally.failures[..],
+        (served.failures(), served.repeated()),
+        (reported.failures(), reported.repeated()),
         "{what}: the totals are the failed reports, in order"
     );
 }

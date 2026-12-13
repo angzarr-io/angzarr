@@ -8,7 +8,7 @@ use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, AggregateFrom, ListStreamsRequest, OneEdition, Query, SequenceRange,
+    query, subscribe_request, AggregateFrom, ListStreamsRequest, Query, SequenceRange,
     StreamCursor, SubscribeRequest,
 };
 use tonic::metadata::MetadataValue;
@@ -50,7 +50,7 @@ pub struct RemoteStore {
 
 /// A call that did not come back as an answer, as the store's own error:
 /// the status's code and message as data.
-fn unavailable(status: &Status) -> StoreError {
+pub(crate) fn unavailable(status: &Status) -> StoreError {
     StoreError::Unavailable(Cause::new(
         "angzarr-store-remote-call",
         [
@@ -85,23 +85,22 @@ impl RemoteStore {
         request
     }
 
-    /// Subscribe to every stream of `aggregate` on `edition`'s timeline (main
-    /// when `None`), each from its cursor in `seen` and from its start when
-    /// not listed: catch-up, then live (`EventStreamService.Subscribe`,
-    /// `AggregateFrom`).
+    /// Subscribe to every stream of `aggregate` on every timeline (main and
+    /// each edition, an edition forked after the call included; decision
+    /// 14.142), each from its cursor in `seen` and from its start when not
+    /// listed, an edition's stream from its fork: catch-up, then live
+    /// (`EventStreamService.Subscribe`, `AggregateFrom` with no
+    /// `OneEdition`).
     pub(crate) async fn subscribe(
         &self,
         aggregate: &str,
-        edition: Option<&str>,
         seen: Vec<StreamCursor>,
     ) -> Result<Streaming<EventBook>, StoreError> {
         let request = self.presenting(SubscribeRequest {
             target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
                 aggregate: aggregate.to_string(),
                 seen,
-                edition: Some(OneEdition {
-                    name: edition.map(str::to_string),
-                }),
+                edition: None,
             })),
         });
         Ok(EventStreamServiceClient::new(self.channel.clone())

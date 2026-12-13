@@ -1,18 +1,32 @@
 //! What a bus served.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::{code, Arg, Diagnostic, Report as Cause};
 
+use crate::OrderingKey;
+
 /// What a bus served in one [`Bus::serve`](crate::Bus::serve), the totals
 /// of what it reported ([`Report`]): how many items its handlers returned
-/// handled, and every failure.
+/// handled, and its failures. An item held again and again (a retry policy
+/// that never gives up, the default, holds it at every retry for as long
+/// as its failure lasts) keeps its first [`Served::HELD_KEPT`] holds, the
+/// rest counted ([`Served::repeated`]), so a tally a host keeps for its
+/// process's life grows with the items that failed, not with their
+/// retries. What became of an item in the end (passed, dead-lettered) is
+/// always kept.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Served {
     handled: u64,
     failures: Vec<Failed>,
     unstarted: Vec<Unstarted>,
+    /// How many holds of each item held now are kept: by subscription,
+    /// stream and sequence.
+    holding: BTreeMap<(String, OrderingKey, Option<u64>), usize>,
+    /// The holds counted, not kept.
+    repeated: u64,
 }
 
 /// What became of an item that failed.
@@ -112,9 +126,20 @@ pub enum Report<'a> {
 }
 
 impl Served {
+    /// How many holds of one item are kept before the rest are counted:
+    /// enough to see the default retry policy's delays grow to its longest
+    /// (1, 2, 4 and so on to 60 s, then 60 s again).
+    pub const HELD_KEPT: usize = 8;
+
     /// Nothing served.
     pub fn new() -> Served {
         Served::default()
+    }
+
+    /// How many holds were counted, not kept: each an item's hold past its
+    /// first [`Served::HELD_KEPT`].
+    pub fn repeated(&self) -> u64 {
+        self.repeated
     }
 
     /// How many items were handled.
@@ -122,7 +147,9 @@ impl Served {
         self.handled
     }
 
-    /// What failed, in the order it did.
+    /// What failed, in the order it did: of an item held again and again,
+    /// its first [`Served::HELD_KEPT`] holds (the rest are counted,
+    /// [`Served::repeated`]), and what became of it in the end.
     pub fn failures(&self) -> &[Failed] {
         &self.failures
     }
@@ -144,19 +171,68 @@ impl Served {
         self.handled += count;
     }
 
-    /// `failed` too.
+    /// `failed` too: kept, or, a hold of an item past its first
+    /// [`Served::HELD_KEPT`], counted.
     pub fn push(&mut self, failed: Failed) {
-        self.failures.push(failed);
+        if self.keeps(&failed) {
+            self.failures.push(failed);
+        }
     }
 
-    /// `report` too: a handled item counted, a failure kept, a
-    /// subscription kept from starting kept.
+    /// `report` too: a handled item counted (its holds, if it was held,
+    /// forgotten), a failure kept (or, a hold of an item past its first
+    /// [`Served::HELD_KEPT`], counted), a subscription kept from starting
+    /// kept.
     pub fn record(&mut self, report: &Report<'_>) {
         match report {
-            Report::Handled { .. } => self.handled += 1,
-            Report::Failed(failed) => self.failures.push((*failed).clone()),
+            Report::Handled {
+                subscription,
+                stream,
+                sequence,
+            } => {
+                self.handled += 1;
+                self.ended(subscription, stream, Some(*sequence));
+            }
+            Report::Failed(failed) => {
+                if self.keeps(failed) {
+                    self.failures.push((*failed).clone());
+                }
+            }
             Report::Unstarted(unstarted) => self.unstarted.push((*unstarted).clone()),
         }
+    }
+
+    /// Whether `failed` is kept; one that is not is counted. An item's end
+    /// (passed, dead-lettered) is kept, and a hold of it after that (its
+    /// stream repaired, failing again) starts its count anew.
+    fn keeps(&mut self, failed: &Failed) -> bool {
+        if failed.outcome != Outcome::Held {
+            self.ended(&failed.subscription, &failed.stream, failed.sequence);
+            return true;
+        }
+        let item = (
+            failed.subscription.clone(),
+            OrderingKey::of(&failed.stream),
+            failed.sequence,
+        );
+        let kept = self.holding.entry(item).or_default();
+        if *kept < Served::HELD_KEPT {
+            *kept += 1;
+            return true;
+        }
+        self.repeated += 1;
+        false
+    }
+
+    /// The item at `sequence` of `stream` for `subscription` is no longer
+    /// held (handled, passed or dead-lettered): its count of holds is
+    /// forgotten, so what is kept of it grows with the items held now.
+    fn ended(&mut self, subscription: &str, stream: &Cover, sequence: Option<u64>) {
+        if self.holding.is_empty() {
+            return;
+        }
+        let item = (subscription.to_string(), OrderingKey::of(stream), sequence);
+        self.holding.remove(&item);
     }
 }
 

@@ -68,14 +68,29 @@ impl RetryPolicy {
 
     /// The delay before the retry after attempt `attempt`, `draw` uniform
     /// in `[0, 1)`: `base * (1 - jitter * draw)`, at least
-    /// [`RetryPolicy::MIN_DELAY`].
+    /// [`RetryPolicy::MIN_DELAY`]. A NaN `jitter` or `draw` takes nothing
+    /// off, and a NaN `multiplier` is `max`.
     pub fn after(&self, attempt: u32, draw: f64) -> Duration {
         let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
         let base = self.initial.as_secs_f64() * self.multiplier.powi(exponent);
         let base = base.min(self.max.as_secs_f64()).max(0.0);
-        let jitter = self.jitter.clamp(0.0, 1.0) * draw.clamp(0.0, 1.0);
-        Duration::from_secs_f64(base * (1.0 - jitter)).max(Self::MIN_DELAY)
+        let jitter = fraction(self.jitter) * fraction(draw);
+        at_most(base * (1.0 - jitter), self.max).max(Self::MIN_DELAY)
     }
+}
+
+/// `x` as a fraction, 0 to 1: NaN is none.
+fn fraction(x: f64) -> f64 {
+    match x.is_nan() {
+        true => 0.0,
+        false => x.clamp(0.0, 1.0),
+    }
+}
+
+/// `secs` (not negative) seconds, at most `max`: more than a `Duration`
+/// holds is `max`.
+fn at_most(secs: f64, max: Duration) -> Duration {
+    Duration::try_from_secs_f64(secs).map_or(max, |wait| wait.min(max))
 }
 
 /// How long the bus retries a problem of its own in place, with the
@@ -128,18 +143,18 @@ impl Default for Patience {
 }
 
 impl Patience {
-    /// The `n`th wait (from 0).
+    /// The `n`th wait (from 0). A NaN `multiplier` is `max`.
     pub fn wait(&self, n: u32) -> Duration {
         let exponent = i32::try_from(n).unwrap_or(i32::MAX);
         let wait = self.initial.as_secs_f64() * self.multiplier.powi(exponent);
         let longest = self.max.as_secs_f64();
-        Duration::from_secs_f64(wait.min(longest).max(0.0))
+        at_most(wait.min(longest).max(0.0), self.max)
     }
 
     /// What the waits of one stream may add up to, given a transport's
-    /// `ack_wait`: `None` is no bound.
+    /// `ack_wait`: `None` is no bound. A NaN `share` is none of it.
     pub fn budget(&self, ack_wait: Option<Duration>) -> Option<Duration> {
-        ack_wait.map(|ack_wait| ack_wait.mul_f64(self.share.clamp(0.0, 1.0)))
+        ack_wait.map(|ack_wait| at_most(ack_wait.as_secs_f64() * fraction(self.share), ack_wait))
     }
 }
 

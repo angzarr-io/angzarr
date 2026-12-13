@@ -170,6 +170,7 @@ fn read<R: BufRead>(input: R, version: Version) -> Result<Digest<v3::Cover>, Imp
     for (number, line) in (1u64..).zip(input.lines()) {
         let line = line.map_err(|e| ImportError::Read {
             kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
         })?;
         let value: Value = serde_json::from_str(&line).map_err(|e| ImportError::Unparsable {
             line: number,

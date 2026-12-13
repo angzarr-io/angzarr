@@ -26,6 +26,12 @@
 //!   delay, on the hub's own timer: no feed carried it to redeliver it.
 //!   Both sources pass one lane per stream, so what both carry is handed
 //!   once.
+//! - **The gap sweep** ([`Hub::sweeping`], off by default): once caught
+//!   up, the same pass again every `every` on the hub's timer, for as long
+//!   as the serve goes on. It finds what no delivery reveals: an event a
+//!   broker was never given (its publish failed after the commit), the
+//!   last of its stream (bus-interface.md section 15.6). The store's own
+//!   transport needs none: its scan is the sweep.
 //! - **Credit bounds the handler**, whatever handed the event (the feed,
 //!   the catch-up): at most the instances at once.
 //! - **One event of a stream in its handler at a time, in order.**
@@ -38,7 +44,11 @@
 //!   where none arrived, from the [`Recover`] stream (the store's canonical
 //!   copy), every one handed the same way. An arrived delivery is a hint and
 //!   a settlement owed, never data the hub depends on, and it is settled
-//!   only once the mark has passed it.
+//!   only once the mark has passed it. Where history can be purged (the
+//!   `purge` feature), an event a delivery carries is read again from the
+//!   store before it is handed: a broker keeps its copy of an event a purge
+//!   deleted, and a delivery at a deleted sequence goes on from the
+//!   stream's tombstone (bus-interface.md section 7).
 //! - **A miss holds**: a sequence the authoritative store lacks is a loss,
 //!   not a delay: the fill stops there; every waiting delivery is answered
 //!   held (redelivered later); at the retry cap each is dead-lettered, its
@@ -106,6 +116,10 @@ use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscript
 
 /// The code of a missing sequence's failure, as served.
 pub const MISSING: &str = "angzarr-bus-predecessor-missing";
+
+/// Whether history can be purged in this build: then the event a delivery
+/// carries is never handed as it came, but read again from the store.
+const PURGES: bool = cfg!(feature = "purge");
 
 /// What a handler is handed: one event of a stream.
 #[derive(Clone, Copy, Debug)]
@@ -257,6 +271,9 @@ pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
     draw: Draw<'h>,
     timer: Box<dyn Timer + 'h>,
     patience: Patience,
+    /// How often each subscription's scope is swept once caught up; never
+    /// when `None`.
+    sweep: Option<Duration>,
     pools: Vec<Pool<D::Projector, D::Policy>>,
     caught_up: CaughtUp,
 }
@@ -298,6 +315,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             draw: Box::new(|| 0.0),
             timer: Box::new(timer),
             patience: Patience::default(),
+            sweep: None,
             pools: Vec::new(),
             caught_up: CaughtUp::new(),
         }
@@ -319,6 +337,19 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     /// `patience` says.
     pub fn patient(mut self, patience: Patience) -> Self {
         self.patience = patience;
+        self
+    }
+
+    /// Each subscription's scope swept every `every` on its timer once it
+    /// is caught up: every stream the store holds past its mark is caught
+    /// up again, as at the start of the serve. What a transport never
+    /// delivers (an event its broker was never given, the last of its
+    /// stream, so that no later delivery reveals it) is handed within
+    /// `every`. A sweep costs a listing and a head per stream, so `every`
+    /// bounds the cost. A transport over a broker needs it; the store's own
+    /// needs none (its scan is the sweep).
+    pub fn sweeping(mut self, every: Duration) -> Self {
+        self.sweep = Some(every);
         self
     }
 
@@ -408,6 +439,7 @@ where
             draw: &*self.draw,
             timer: &*self.timer,
             patience: self.patience,
+            sweep: self.sweep,
             budget: self.patience.budget(self.transport.ack_wait()),
             stop: stop.clone(),
             caught_up: &self.caught_up,
@@ -556,6 +588,8 @@ struct Shared<'s, P, D, R> {
     /// What the hub waits on where it retries its own problems.
     timer: &'s dyn Timer,
     patience: Patience,
+    /// How often a subscription caught up is swept, if at all.
+    sweep: Option<Duration>,
     /// What the waits of one stream may add up to: a part of the
     /// transport's ack wait, if it has one.
     budget: Option<Duration>,
@@ -695,16 +729,19 @@ where
         unmarked: Start::Now,
     };
     let mut run = std::pin::pin!(transport.run(opening, sink, stop));
-    let mut catching = std::pin::pin!(sink.serve.catch_up(sink.at));
+    let (serve, at) = (sink.serve, sink.at);
+    let mut catching = std::pin::pin!(async move {
+        let whole = serve.catch_up(at).await;
+        serve.finished(at, whole);
+        serve.sweeps(at).await;
+    });
     let (mut caught, mut ran) = (false, false);
-    // The serve drains both: what the catch-up has in its handler finishes
-    // as a delivery does. The transport's error ends it at once.
+    // The serve drains both: what the catch-up (or a sweep) has in its
+    // handler finishes as a delivery does. The transport's error ends it at
+    // once.
     poll_fn(|cx| {
-        if !caught {
-            if let Poll::Ready(whole) = catching.as_mut().poll(cx) {
-                caught = true;
-                sink.serve.finished(sink.at, whole);
-            }
+        if !caught && catching.as_mut().poll(cx).is_ready() {
+            caught = true;
         }
         if !ran {
             match run.as_mut().poll(cx) {
@@ -952,6 +989,7 @@ where
             if waiting && self.backing_off(at, stream).await {
                 return Ok(());
             }
+            self.own_from(at, stream).await?;
             let step = run.with_lane(stream, |lane| {
                 let mark = lane.mark;
                 let below: Vec<u64> = lane.waiting.range(..mark).map(|(s, _)| *s).collect();
@@ -995,7 +1033,7 @@ where
         let counted = first.and_then(|waiter| waiter.attempt);
         let body = first.map_or(Body::Reference, |waiter| waiter.body.clone());
         let page = match body {
-            Body::Event(page) => Some(*page),
+            Body::Event(page) if !PURGES => Some(*page),
             _ => match self.resolved(at, stream, sequence).await {
                 Ok(page) => page,
                 Err(error) => return self.released(waiters, error),
@@ -1044,50 +1082,63 @@ where
         Ok(true)
     }
 
-    /// Where `stream`'s own timeline starts in `from..to`, the lane's mark
-    /// moved there: an edition stream reads its parent's events below its
-    /// fork (decision 14.107), which are the parent's, settled there and
-    /// never handed as the edition's; its own fork is the highest in the
-    /// range (one forked from an edition reads its ancestors' below it),
-    /// handed in its turn like any event. Read once a lane: past its fork,
-    /// nothing below it is read again.
-    async fn own_from(
+    /// `stream`'s lane moved to where the stream's own timeline starts, if
+    /// its mark is below it: an edition stream reads its parent's events
+    /// below its fork (decision 14.107), which are the parent's, settled
+    /// there and never handed as the edition's, whatever brought them (a
+    /// catch-up's reference at the fork, a transport new to the stream
+    /// delivering it from its first sequence, a broker's copy of the fork
+    /// waiting while what lies below it is filled). Its own fork is the
+    /// highest in the stream (one forked from an edition reads its
+    /// ancestors' below it), so the stream is read from the mark to its
+    /// head; none there, and the mark is on its own timeline already. The
+    /// fork is handed in its turn like any event. Read once a lane, before
+    /// anything of it is handed.
+    async fn own_from(&self, at: usize, stream: &Cover) -> Result<(), D::Error> {
+        let run = &self.runs[at];
+        let Some(from) = run.with_lane(stream, |lane| (!lane.own).then_some(lane.mark)) else {
+            return Ok(());
+        };
+        let fork = match stream.edition {
+            None => None,
+            Some(_) => {
+                let read = || self.highest_fork(stream, from);
+                self.patiently(at, stream, read).await?
+            }
+        };
+        run.with_lane(stream, |lane| {
+            lane.own = true;
+            lane.mark = lane.mark.max(fork.unwrap_or_default());
+        });
+        Ok(())
+    }
+
+    /// The sequence of the last fork page of `stream` from `from` to its
+    /// head, if any: a reference recovered is resolved to be judged.
+    async fn highest_fork(
         &self,
-        at: usize,
         stream: &Cover,
         from: u64,
-        to: u64,
-    ) -> Result<u64, D::Error> {
-        if stream.edition.is_none() || self.runs[at].with_lane(stream, |lane| lane.own) {
-            return Ok(from);
-        }
+    ) -> Result<Option<u64>, <R as Recover>::Error> {
         let reads = self.shared.reads;
-        let read = || async move {
-            let mut pages = reads.recover(stream, from, to);
-            let mut fork = None;
-            while let Some(recovered) = pages.next().await.transpose()? {
-                if matches!(&recovered.body, Body::Event(page) if is_fork(page)) {
-                    fork = Some(recovered.sequence);
-                }
+        let mut pages = reads.recover(stream, from, u64::MAX);
+        let mut fork = None;
+        while let Some(Recovered { sequence, body }) = pages.next().await.transpose()? {
+            let page = match body {
+                Body::Event(page) => Some(*page),
+                Body::Reference => reads.resolve(stream, sequence).await?,
+            };
+            if page.as_ref().is_some_and(is_fork) {
+                fork = Some(sequence);
             }
-            Ok(fork)
-        };
-        let start = self
-            .patiently(at, stream, read)
-            .await?
-            .map_or(from, |fork| fork.max(from));
-        self.runs[at].with_lane(stream, |lane| {
-            lane.own = true;
-            lane.mark = lane.mark.max(start);
-        });
-        Ok(start)
+        }
+        Ok(fork)
     }
 
     /// Recover `from..to` of `stream` and hand each in order, stopping where
     /// the stream is held. A short or skipping stream is a miss. A read that
     /// fails is retried in place, from the sequence it failed at.
     async fn recover(&self, at: usize, stream: &Cover, from: u64, to: u64) -> Result<(), D::Error> {
-        let from = self.own_from(at, stream, from, to).await?;
         let run = &self.runs[at];
         let mut pages = self.shared.reads.recover(stream, from, to);
         let mut expected = from;
@@ -1215,7 +1266,7 @@ where
             step = step.min(left);
         }
         waited.tries = waited.tries.saturating_add(1);
-        waited.spent += step;
+        waited.spent = waited.spent.saturating_add(step);
         run.lock().waited.insert(key(stream), waited);
         self.slept(step).await
     }
@@ -1508,6 +1559,53 @@ where
         if !self.attached(at).await {
             return false;
         }
+        self.heads_pass(at).await
+    }
+
+    /// Subscription `at`'s scope swept every [`Hub::sweeping`] period
+    /// until it closes (the serve stopped, or its transport's run
+    /// returned): each sweep the catch-up's pass again. Never, unless the
+    /// hub sweeps.
+    async fn sweeps(&self, at: usize) {
+        let Some(every) = self.shared.sweep else {
+            return;
+        };
+        while self.rested(at, every).await {
+            self.heads_pass(at).await;
+        }
+    }
+
+    /// Whether `every` passed on the hub's timer with subscription `at`
+    /// still open: false as soon as it closes.
+    async fn rested(&self, at: usize, every: Duration) -> bool {
+        let mut sleep = self.shared.timer.after(every);
+        loop {
+            let mut rung = std::pin::pin!(self.bell.wait());
+            let mut fired = std::pin::pin!(self.shared.stop.fired());
+            if self.closing(at) {
+                return false;
+            }
+            let slept = poll_fn(|cx| {
+                if fired.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(false);
+                }
+                if sleep.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(true);
+                }
+                rung.as_mut().poll(cx).map(|()| false)
+            })
+            .await;
+            if slept {
+                return !self.closing(at);
+            }
+        }
+    }
+
+    /// The catch-up's pass: every stream of subscription `at`'s scope the
+    /// store holds past its lane's mark, caught up through the lane, as
+    /// many at once as it has instances. Whether every one reached its
+    /// head, the serve not stopped first.
+    async fn heads_pass(&self, at: usize) -> bool {
         let run = &self.runs[at];
         let mut owed = VecDeque::new();
         for aggregate in run.pool.scope.aggregates() {

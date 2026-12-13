@@ -15,6 +15,7 @@
 //! | [`an_unsettled_delivery_is_delivered_again_after_reopening`] | no dequeue without a settlement |
 //! | [`a_transport_starts_each_stream_at_the_mark_it_is_opened_with`] | the opening's marks are where it starts, wherever the tracker keeps them |
 //! | [`two_editions_of_a_root_start_each_at_its_own_mark`] | marks are per edition stream |
+//! | [`an_edition_forked_after_the_transport_opened_is_delivered`] | the scope's streams as they come, an edition forked while it runs included |
 //! | [`a_handled_and_recorded_delivery_is_not_delivered_again`] | handled dequeues |
 //! | [`a_held_delivery_is_delivered_again_one_attempt_more`] | a nack redelivered, its attempt counted where the transport counts |
 //! | [`a_held_delivery_waits_out_its_delay`] | held with a delay honoured |
@@ -326,6 +327,40 @@ pub async fn two_editions_of_a_root_start_each_at_its_own_mark<H: TransportHarne
         [(main, 2), (edition, 4)],
         "each edition at its own mark, nothing below"
     );
+}
+
+/// Why: an edition forked while a subscription runs is a stream of the
+/// subscription's scope (its aggregate's), and its events are owed. A
+/// transport that fixes the streams or timelines it reads when it opens
+/// never delivers them, and its subscriber sees the edition only after a
+/// restart. Its stream may be delivered from its fork or from its start
+/// (the bus hands an edition stream its own pages, from its fork, either
+/// way); its own event is delivered.
+pub async fn an_edition_forked_after_the_transport_opened_is_delivered<H: TransportHarness>(
+    harness: H,
+) {
+    let main = stream(&harness.aggregate(), 1);
+    let edition = Cover {
+        edition: Some("what-if".to_string()),
+        ..main.clone()
+    };
+    append(&harness, &main, 2).await;
+    let transport = harness.transport(harness.carry());
+    let scope = Scope::aggregate(&harness.aggregate());
+    let sink = Taking::handling();
+    let delivered = |at: u64| {
+        (sink.received().iter()).any(|taken| taken.stream == edition && taken.sequence == at)
+    };
+    let steps = |_: StopHandle| async {
+        received(&harness, &sink, 2, "main's events, the transport open").await;
+        // Forked at main's head (2), its own event at 3.
+        append(&harness, &edition, 1).await;
+        until(&harness, &sink, "the forked edition's event", || {
+            delivered(3)
+        })
+        .await;
+    };
+    running(&harness, &transport, (&scope, credit(2), &[]), &sink, steps).await;
 }
 
 /// What `sink` received, as (stream, sequence), in a stable order.
@@ -640,6 +675,7 @@ macro_rules! transport_contract {
             an_unsettled_delivery_is_delivered_again_after_reopening,
             a_transport_starts_each_stream_at_the_mark_it_is_opened_with,
             two_editions_of_a_root_start_each_at_its_own_mark,
+            an_edition_forked_after_the_transport_opened_is_delivered,
             a_handled_and_recorded_delivery_is_not_delivered_again,
             a_held_delivery_is_delivered_again_one_attempt_more,
             a_held_delivery_waits_out_its_delay,
@@ -692,6 +728,7 @@ pub const CHECKS: &[&str] = &[
     "an_unsettled_delivery_is_delivered_again_after_reopening",
     "a_transport_starts_each_stream_at_the_mark_it_is_opened_with",
     "two_editions_of_a_root_start_each_at_its_own_mark",
+    "an_edition_forked_after_the_transport_opened_is_delivered",
     "a_handled_and_recorded_delivery_is_not_delivered_again",
     "a_held_delivery_is_delivered_again_one_attempt_more",
     "a_held_delivery_waits_out_its_delay",

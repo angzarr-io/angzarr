@@ -4,7 +4,8 @@
 //!
 //! - `SubscribeTransport`: angzarr-bus's push `Transport` over
 //!   `EventStreamService.Subscribe`, one subscription per aggregate of the
-//!   scope and timeline (`AggregateFrom`), opened at the subscriber's marks
+//!   scope, on every timeline (`AggregateFrom` with no `OneEdition`: an
+//!   edition forked later included), opened at the subscriber's marks
 //!   (`Opening::marks`, which the bus reads from the subscription's
 //!   tracker, wherever it keeps them). The writer catches each stream up
 //!   from there, then sends what commits after. The bus (`Hub`) on top of

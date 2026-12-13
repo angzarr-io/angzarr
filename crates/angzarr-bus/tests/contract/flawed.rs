@@ -91,6 +91,10 @@ enum Flaw {
     /// A transport keys its marks by aggregate and root, not by edition: an
     /// edition's mark is taken for main's.
     IgnoresEdition,
+    /// A transport reads only the timelines it knew of when it opened (main,
+    /// and each edition its marks name): an edition forked after is never
+    /// delivered.
+    FixedTimelines,
     /// A held delivery's delay is ignored.
     IgnoresDelay,
     // ---- stopping
@@ -747,6 +751,8 @@ struct Pulled<T> {
 struct PulledFeed<F> {
     inner: F,
     flaw: Option<Flaw>,
+    /// The editions it knew of when it opened, for [`Flaw::FixedTimelines`].
+    timelines: BTreeSet<Option<String>>,
     seen: Arc<Mutex<BTreeSet<(OrderingKey, u64)>>>,
     /// How many times each was delivered by this feed.
     delivered: Mutex<std::collections::BTreeMap<(OrderingKey, u64), u32>>,
@@ -783,9 +789,14 @@ impl<T: PullTransport> PullTransport for Pulled<T> {
             unmarked,
             ..opening
         };
+        let timelines = (opening.marks.iter())
+            .map(|(cover, _)| cover.edition.clone())
+            .chain([None])
+            .collect();
         Ok(PulledFeed {
             inner: self.inner.open(opened).await?,
             flaw: self.flaw,
+            timelines,
             seen: self.seen.clone(),
             delivered: Mutex::default(),
         })
@@ -811,6 +822,11 @@ where
                 }
                 yield_once().await;
                 self.seen.lock().unwrap().remove(&at);
+            }
+            let unknown = !self.timelines.contains(&delivery.stream.edition);
+            if self.flaw == Some(Flaw::FixedTimelines) && unknown {
+                self.inner.settle(token, Settle::Handled).await?;
+                continue;
             }
             let again = !self.seen.lock().unwrap().insert(at.clone());
             if self.flaw == Some(Flaw::Forgets) && again {
@@ -1162,10 +1178,19 @@ mod bus_checks {
         catches(Flaw::Skips, "in stream order, once each", check).await;
     }
 
+    /// The orphan is carried: as it came, it is handed after the invented
+    /// predecessor and the check waits for a letter that never comes.
+    /// Where history can be purged it is read from the store, which lacks
+    /// it: the stream is held and dead-lettered, with the invented
+    /// predecessor handed.
     #[tokio::test(start_paused = true)]
     async fn the_missing_predecessor_check_fails_a_bus_that_invents_it() {
         let check = kit::a_missing_predecessor_holds_and_is_never_skipped;
-        catches(Flaw::Fabricates, "timed out", check).await;
+        let failure = match cfg!(feature = "purge") {
+            true => "never handed past its gap",
+            false => "timed out",
+        };
+        catches(Flaw::Fabricates, failure, check).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1358,6 +1383,19 @@ mod transport_checks {
     async fn the_edition_check_fails_a_transport_that_keys_marks_without_the_edition() {
         let check = kit::two_editions_of_a_root_start_each_at_its_own_mark;
         catches(Flaw::IgnoresEdition, "each edition at its own mark", check).await;
+    }
+
+    /// Why: a transport that subscribes to the timelines it found when it
+    /// opened never delivers an edition forked after.
+    #[tokio::test(start_paused = true)]
+    async fn the_forked_check_fails_a_transport_that_fixes_its_timelines_when_it_opens() {
+        let check = kit::an_edition_forked_after_the_transport_opened_is_delivered;
+        catches(
+            Flaw::FixedTimelines,
+            "the forked edition's event: timed out",
+            check,
+        )
+        .await;
     }
 
     #[tokio::test(start_paused = true)]
