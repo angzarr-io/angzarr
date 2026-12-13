@@ -32,7 +32,7 @@ use angzarr_proto::Any;
 use crate::cpb;
 use crate::error::{call_handler, map_handler_error, AngzarrReason, CodedError, HandlerError};
 use crate::pb;
-use crate::rebuild::{fold_error, page_fold_error, FoldFailure, PageOrigin};
+use crate::rebuild::{fold_error, page_fold_error, run_fold, FoldFailure, PageOrigin};
 
 pub use crate::PageContext;
 
@@ -80,7 +80,9 @@ impl<P> ProjectorDispatch<P> {
 
     /// Folds through one batched `fold` instead of the per-type folds: a
     /// delivery whose aggregate the projector consumes hands it every page (and
-    /// the book's cover) in a single call, and none when there are none.
+    /// the book's cover) in a single call, and none when there are none. Its
+    /// failure, or its panic, fails the delivery as a handler bug
+    /// ([`fold_error`]; a panic's cause ANGZARR_REASON_HANDLER_PANICKED).
     pub fn with_fold(
         mut self,
         fold: impl Fn(&mut P, &[pb::EventPage], &pb::Cover) -> Result<(), FoldFailure>
@@ -172,7 +174,7 @@ impl<P> ProjectorDispatch<P> {
             // outside its projection can clear it.
             let pages = &events.pages[events.pages.iter().rposition(tombstone::is).unwrap_or(0)..];
             if !pages.is_empty() {
-                fold(&mut projection, pages, cover).map_err(|failure| {
+                run_fold(|| fold(&mut projection, pages, cover)).map_err(|failure| {
                     fold_error(
                         PageOrigin::Persisted,
                         pages,

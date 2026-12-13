@@ -166,22 +166,17 @@ fn run_applier<S>(
     }
 }
 
-/// Runs a batched fold: its panic is a failure at no known page, caused by
-/// ANGZARR_REASON_HANDLER_PANICKED ([`panicked_cause`]), answered rather than unwound into
-/// the host.
-fn run_fold<S>(
-    fold: &FoldFn<S>,
-    state: &mut S,
-    pages: &[pb::EventPage],
-    cover: Option<&pb::Cover>,
-) -> Result<(), FoldFailure> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fold(state, pages, cover)))
-        .unwrap_or_else(|_| {
-            Err(FoldFailure {
-                page_index: None,
-                cause: Some(panicked_cause()),
-            })
+/// Runs a batched fold, a state's or a projection's (`fold`, the call of
+/// it): its panic is a failure at no known page, caused by
+/// ANGZARR_REASON_HANDLER_PANICKED ([`panicked_cause`]), answered rather
+/// than unwound into the host.
+pub(crate) fn run_fold(fold: impl FnOnce() -> Result<(), FoldFailure>) -> Result<(), FoldFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(fold)).unwrap_or_else(|_| {
+        Err(FoldFailure {
+            page_index: None,
+            cause: Some(panicked_cause()),
         })
+    })
 }
 
 /// The type URL a component declares for the message `full_name`: "" (none
@@ -379,14 +374,16 @@ impl<S> Rebuilder<S> {
 
         if let Some(fold) = self.fold.as_ref() {
             if !live.pages.is_empty() {
-                run_fold(fold, &mut state, live.pages, book.cover.as_ref()).map_err(|failure| {
-                    fold_error(
-                        PageOrigin::Persisted,
-                        live.pages,
-                        &failure,
-                        &self.state_type_url,
-                    )
-                })?;
+                run_fold(|| fold(&mut state, live.pages, book.cover.as_ref())).map_err(
+                    |failure| {
+                        fold_error(
+                            PageOrigin::Persisted,
+                            live.pages,
+                            &failure,
+                            &self.state_type_url,
+                        )
+                    },
+                )?;
                 info.applied_count = live.pages.len();
             }
             return Ok((state, info));
@@ -434,7 +431,7 @@ impl<S> Rebuilder<S> {
             if pages.is_empty() {
                 return Ok(());
             }
-            return run_fold(fold, state, pages, cover)
+            return run_fold(|| fold(state, pages, cover))
                 .map_err(|failure| fold_error(origin, pages, &failure, &self.state_type_url));
         }
         for page in pages {
@@ -493,7 +490,7 @@ impl<S> Rebuilder<S> {
     ) -> Result<bool, CodedError> {
         if let Some(fold) = self.fold.as_ref() {
             let pages = std::slice::from_ref(page);
-            run_fold(fold, state, pages, cover)
+            run_fold(|| fold(state, pages, cover))
                 .map_err(|failure| fold_error(origin, pages, &failure, &self.state_type_url))?;
             return Ok(true);
         }

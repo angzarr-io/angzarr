@@ -450,6 +450,36 @@ fn a_batched_fold_failure_names_its_page_or_the_batchs_range() {
     );
 }
 
+// A batched fold is business code like any per-type fold: its panic is
+// answered, never unwound into the host. The fold names no page, so the
+// failure names the batch's range, its cause ANGZARR_REASON_HANDLER_PANICKED
+// (decision 14.37).
+#[test]
+fn a_panicking_batched_fold_is_a_fold_failure_caused_by_handler_panicked() {
+    let mut events = run("order", cover_pages("order", 2));
+    for (page, seq) in events.pages.iter_mut().zip(4..) {
+        page.sequence = Some(pb::Sequence::at(seq));
+    }
+    let err = ProjectorDispatch::new("write-model", Folded::default)
+        .with_projection_type("test.Board")
+        .with_fold(|_p, _pages, _cover| panic!("index out of bounds"))
+        .dispatch(&project(events))
+        .expect_err("the fold panicked");
+    assert_fold_failed(
+        &err,
+        "ANGZARR_REASON_FOLD_FAILED",
+        &[
+            (angzarr_proto::v1::reason_args::FIRST_SEQUENCE, "4"),
+            (angzarr_proto::v1::reason_args::LAST_SEQUENCE, "5"),
+        ],
+        "/test.Board",
+    );
+    assert_eq!(
+        err.extras.get("cause").map(String::as_str),
+        Some("ANGZARR_REASON_HANDLER_PANICKED")
+    );
+}
+
 // A tombstone (a purge's) puts the projection back to its default: what was
 // folded before it is gone, and the events after it are the projection's
 // alone.
