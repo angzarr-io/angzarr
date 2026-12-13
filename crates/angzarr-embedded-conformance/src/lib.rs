@@ -8,8 +8,10 @@
 //! tagged ([`tags`](lib.test.rs)): a divergence (angzarr-embedded's
 //! execution model differs from the spec here, deliberately), an
 //! unsupported surface (angzarr-embedded has nothing of the kind), or
-//! unbound (no binding yet). Tagged scenarios are not run; an untagged
-//! scenario that fails, or has a step with no binding, fails the run.
+//! unbound (no binding yet). An untagged scenario that fails, or has a
+//! step with no binding, fails the run; the tagged scenarios run apart,
+//! and one that passes fails the run too, naming the tag that no longer
+//! holds.
 
 #[cfg(test)]
 #[path = "lib.test.rs"]
