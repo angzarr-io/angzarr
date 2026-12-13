@@ -121,9 +121,9 @@
 //!   connection age, and a stream limit where tonic advertises none. Each is tonic's own knob.
 //! - [`status`]: a [`Coded`](angzarr_coordinator_base::Coded) or any
 //!   [`Refusal`](angzarr_coordinator_base::Refusal) as a `tonic::Status`:
-//!   its code, its key as the message, a `google.rpc.ErrorInfo` with the key
-//!   as reason and the args as metadata, then the typed refusal object
-//!   (`Coded::refusal`) as the next `Any` detail when there is one;
+//!   its code, its key as the message, and a `google.rpc.ErrorInfo` with
+//!   the key as reason and the args as metadata (a business refusal is
+//!   never a status: it is an OK answer's refused arm, decision 14.124);
 //!   [`unauthenticated`] for a
 //!   credential that is malformed.
 //! - [`bearer`]: the bearer credential read from a request's metadata,

@@ -1,9 +1,9 @@
 //! The bearer credential, read from a request's metadata.
 //!
 //! [`Bearer`] is opaque: its `Debug` never prints the secret, it has no
-//! `Display`, and nothing here logs a request's metadata. Turning it into
-//! the gate's credential, and comparing it, are the edge's (a later slice);
-//! this crate only extracts it.
+//! `Display`, and nothing here logs a request's metadata. This module only
+//! extracts it: the edge turns it into the gate's credential with each
+//! request's arrival, and the gate, the coordinator's, judges it.
 
 use std::fmt;
 
