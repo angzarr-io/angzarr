@@ -3,8 +3,8 @@ use file_system::Fs;
 use test_dir::TestDir;
 
 use super::{
-    AngzarrProtos, BuildError, EN_US, English, Includes, collect_python, error_samples, read_set,
-    rerun_directives, with_angzarr, with_siblings,
+    AngzarrProtos, BuildError, EN_US, English, Includes, Out, collect_python, error_samples,
+    read_set, rerun_directives, with_angzarr, with_siblings,
 };
 
 /// The real filesystem the tests' paths are on, a relative one resolved
@@ -163,10 +163,7 @@ fn a_rerun_directive_names_where_the_filesystem_keeps_the_proto() {
     let on_disk = rooted.root().join("held/shop/v1/shop.proto");
     assert_eq!(
         lines,
-        [
-            format!("cargo:rerun-if-changed={}", on_disk.display()),
-            "cargo:rerun-if-env-changed=PROTOC".to_string(),
-        ]
+        [format!("cargo:rerun-if-changed={}", on_disk.display())]
     );
 }
 
@@ -199,11 +196,17 @@ fn a_build_reruns_when_a_sibling_or_an_import_of_its_protos_changes() {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-reads"));
     let out = dir.join("out");
     let spec = angzarr_project::proto_dir().display().to_string();
+    let fs = real_fs();
+    let out = Out {
+        fs: &fs,
+        dir: &out,
+        protoc: std::path::Path::new("protoc"),
+    };
     let kinds = Includes::vendored(&[FIXTURES], &spec);
-    let (_, sibling) = read_set(&real_fs(), &out, &["kinds/v1/kinds.proto"], &kinds).unwrap();
+    let (_, sibling) = read_set(&out, &["kinds/v1/kinds.proto"], &kinds).unwrap();
     let ledger = ["reactors/ledger/v1/ledger.proto"];
     let embedded = Includes::embedded(&[FIXTURES]);
-    let (_, import) = read_set(&real_fs(), &out, &ledger, &embedded).unwrap();
+    let (_, import) = read_set(&out, &ledger, &embedded).unwrap();
     let unnamed: Vec<&str> = [
         (&sibling, "kinds/v1/kinds.proto"),
         (&sibling, "kinds/v1/one_source.proto"),
@@ -226,7 +229,7 @@ fn a_build_reruns_when_a_sibling_or_an_import_of_its_protos_changes() {
         }
     }
     let lines = [sibling, import].concat();
-    let written = real_fs().real_path(&out).unwrap().display().to_string();
+    let written = real_fs().real_path(out.dir).unwrap().display().to_string();
     assert!(
         lines.iter().all(|line| !line.contains(&written)),
         "{lines:?}"

@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use angzarr_build::{
-    AppSeed, BuildError, DomainCrate, Includes, Protoc, RetrySeed, Scaffolded, app_into,
+    AppSeed, BuildError, DomainCrate, Includes, Out, Protoc, RetrySeed, Scaffolded, app_into,
     app_scaffold_into, app_without_domain_into, lint_app,
 };
 use angzarr_codegen::{AppError, AppLint, CodegenError};
@@ -17,6 +17,16 @@ use test_dir::TestDir;
 /// against the crate's directory (Cargo's working directory for a test).
 fn real_fs() -> file_system::Os {
     file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// What a generation into `dir` on `fs` is handed: protoc as
+/// `std::process::Command` finds it on `PATH`.
+fn into<'a>(fs: &'a dyn file_system::Fs, dir: &'a Path) -> Out<'a> {
+    Out {
+        fs,
+        dir,
+        protoc: Path::new("protoc"),
+    }
 }
 
 const BUYIN: &[&str] = &[
@@ -71,6 +81,7 @@ fn scaffold(root: &Path, protos: &[&str], seed: &AppSeed) -> Vec<Scaffolded> {
         &Protoc {
             includes: Includes::embedded(&[&fixtures()]),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
         seed,
     )
@@ -183,6 +194,7 @@ fn a_build_script_without_the_marker_is_refused() {
         &Protoc {
             includes: Includes::embedded(&[&fixtures()]),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
         &seed(),
     );
@@ -267,6 +279,7 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
         &Protoc {
             includes: Includes::embedded(&[&fixtures()]),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
         &dealer,
     );
@@ -298,11 +311,11 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
     )
     .unwrap();
     app_into(
-        &real_fs(),
-        &out,
+        &into(&real_fs(), &out),
         &config,
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
+        "1.0.0",
     )
     .unwrap();
     for file in [
@@ -362,11 +375,11 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
     )
     .unwrap();
     app_without_domain_into(
-        &real_fs(),
-        &out,
+        &into(&real_fs(), &out),
         &config,
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
+        "1.0.0",
     )
     .unwrap();
     for file in [
@@ -436,6 +449,7 @@ fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
         &Protoc {
             includes: Includes::embedded(&[&fixtures()]),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
         &seed(),
     );
@@ -460,6 +474,7 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         &Protoc {
             includes: Includes::embedded(&[&fixtures()]),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
     )
     .unwrap();
@@ -484,6 +499,7 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
             &Protoc {
                 includes: Includes::embedded(&[&fixtures()]),
                 scratch: &scratch(),
+                program: Path::new("protoc"),
             }
         ),
         Err(BuildError::Io { .. })
