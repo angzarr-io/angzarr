@@ -205,6 +205,9 @@ enum Bug {
     ForkAboveHeadAccepted,
     /// A fork's parent is dropped: every stream is forked from main.
     ForkIgnoresParent,
+    /// A position on a stream of an edition no stream is forked in is
+    /// taken (and lost).
+    PositionInNoEditionAccepted,
     // ---- editions (the administration)
     /// `ListEditions` lists one fork per edition, its first stream's.
     ListsOneForkPerEdition,
@@ -222,9 +225,6 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge of an ended stream is refused `EditionEnded`.
     EndedRefusesPurge,
-    /// A position on a stream of an edition no stream is forked in is
-    /// taken (and lost).
-    PositionInNoEditionAccepted,
     // ---- read units
     /// Its read units read the live store.
     ReadUnitIsLive,
@@ -2713,6 +2713,18 @@ fn the_fork_point_checks_catch_a_store_that_moves_or_refuses_a_stated_fork() {
     );
 }
 
+/// Why: a store that takes a position on an edition no stream is forked in
+/// leaves a row of an edition that does not exist (decision 14.107); the
+/// rule is the base trait's, so a store with no `Editions` is held to it.
+#[test]
+fn the_base_edition_check_catches_a_position_in_no_edition() {
+    catches!(
+        only_a_fork_makes_an_edition,
+        broken,
+        PositionInNoEditionAccepted,
+    );
+}
+
 #[test]
 fn the_fork_from_an_edition_checks_catch_a_store_that_forks_from_main_alone() {
     catches!(
@@ -2756,11 +2768,6 @@ fn the_edition_checks_catch_a_wrong_list_or_end() {
         broken,
         EndedTakesEvents,
         EndedRefusesMarks,
-    );
-    catches!(
-        only_a_fork_makes_an_edition,
-        broken,
-        PositionInNoEditionAccepted,
     );
     catches!(
         a_what_if_edition_runs_beside_main_and_leaves_main_untouched,

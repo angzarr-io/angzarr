@@ -20,7 +20,8 @@
 //! Editions are per-stream forks (14.32), each forked explicitly (14.107):
 //! the base section holds every store to the fork rule (an unforked stream
 //! reads as main's, any other input to it is refused, a forked stream reads
-//! main below its fork, main is never written); `editions` adds the
+//! main below its fork, main is never written, a position on a stream of an
+//! edition no stream is forked in is refused); `editions` adds the
 //! administration (listing, ending by enumeration: decision 14.129) and the
 //! what-if scenario.
 //!
@@ -2120,10 +2121,7 @@ where
 /// nothing; once any stream of the edition is forked, a position on any
 /// stream of it lands, forked or not, and a fork's write may carry a
 /// position on its own stream.
-pub async fn only_a_fork_makes_an_edition<S>(store: S)
-where
-    S: Store + Editions,
-{
+pub async fn only_a_fork_makes_an_edition<S: Store>(store: S) {
     let (origin, other) = (
         edition_stream("player", 1, "what-if"),
         edition_stream("table", 1, "what-if"),
@@ -5104,7 +5102,6 @@ macro_rules! store_contract {
             ending_an_edition_again_ends_only_what_has_not_ended,
             ending_needs_an_edition_that_exists,
             an_ended_stream_takes_no_more_events,
-            only_a_fork_makes_an_edition,
             a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
         );
     };
@@ -5338,6 +5335,7 @@ macro_rules! store_contract {
             a_fork_above_mains_head_is_a_conflict,
             a_stream_forked_from_an_edition_reads_through_its_ancestors,
             a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
+            only_a_fork_makes_an_edition,
             find_command_finds_a_commands_events_on_its_stream,
             find_command_finds_a_retried_facts_events_by_its_id,
             find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
