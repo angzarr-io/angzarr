@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use angzarr_bus::{Body, Credit, Delivery, OrderingKey, Scope};
 use angzarr_ports::contract::{edition_stream, page};
 use angzarr_proto::v1::{Cover, EventBook};
-use angzarr_proto_transport_distributed::v1::{AggregateFrom, OneEdition};
+use angzarr_proto_transport_distributed::v1::AggregateFrom;
 use tonic::transport::Endpoint;
 
 use super::*;
@@ -43,13 +43,13 @@ fn book(stream: &Cover, sequences: std::ops::Range<u64>) -> EventBook {
     }
 }
 
-fn subscribed(aggregate: &str, seen: &[(&Cover, u64)], edition: Option<&str>) -> Asked {
+/// A subscription to every stream of `aggregate`, on every timeline (no
+/// `OneEdition`), from `seen`.
+fn subscribed(aggregate: &str, seen: &[(&Cover, u64)]) -> Asked {
     Asked::Subscribe(AggregateFrom {
         aggregate: aggregate.to_string(),
         seen: seen.iter().map(|(c, next)| cursor(c, *next)).collect(),
-        edition: Some(OneEdition {
-            name: edition.map(str::to_string),
-        }),
+        edition: None,
     })
 }
 
@@ -77,7 +77,7 @@ fn books_with(queue: Vec<Delivery>, settings: SubscribeSettings) -> Books<'stati
     };
     Books {
         store,
-        timelines: Vec::new(),
+        aggregates: Vec::new(),
         calls: AsyncMutex::new(StreamMap::new()),
         state: Mutex::new(state),
         changed: Notify::new(),
@@ -89,12 +89,15 @@ fn received(aggregate: &str, sequence: u64) -> Delivery {
     delivery(&cover(aggregate, 1), page(sequence, 1))
 }
 
-/// Why: a subscription is one aggregate on one timeline (`AggregateFrom`), so a
-/// scope is subscribed aggregate by aggregate, on main and on each edition the
-/// writer lists, each stream from its own mark: an edition's sequences are
-/// apart from main's.
+/// Why: an edition forked after a run opened is a timeline no listing at
+/// the open knew of, so a run subscribed edition by edition would never
+/// reach it. A scope is subscribed aggregate by aggregate, each once on
+/// every timeline (`AggregateFrom` with no `OneEdition`, decision 14.142:
+/// an edition forked later included, each edition stream from its fork),
+/// each stream from its own mark: an edition's sequences are apart from
+/// main's.
 #[tokio::test]
-async fn a_run_subscribes_each_aggregate_on_each_timeline_from_its_own_marks() {
+async fn a_run_subscribes_each_aggregate_once_on_every_timeline_from_its_own_marks() {
     let writer = Writer::default();
     let (a, ax, b) = (
         cover("a", 1),
@@ -116,13 +119,7 @@ async fn a_run_subscribes_each_aggregate_on_each_timeline_from_its_own_marks() {
     .unwrap();
     assert_eq!(
         writer.asked(),
-        [
-            Asked::ListStreams(Some("a".to_string())),
-            Asked::ListStreams(Some("b".to_string())),
-            subscribed("a", &[(&a, 3)], None),
-            subscribed("a", &[(&ax, 1)], Some("x")),
-            subscribed("b", &[], None),
-        ]
+        [subscribed("a", &[(&a, 3), (&ax, 1)]), subscribed("b", &[]),]
     );
 }
 
@@ -147,7 +144,7 @@ async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
     .unwrap();
     assert_eq!(
         subscriptions(&writer),
-        [subscribed("a", &[(&one, 1), (&two, 1)], None)]
+        [subscribed("a", &[(&one, 1), (&two, 1)])]
     );
 }
 
@@ -208,10 +205,7 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
     assert!(waited.is_err(), "nothing more is sent");
     assert_eq!(
         subscriptions(&writer),
-        [
-            subscribed("a", &[], None),
-            subscribed("a", &[(&a, 2)], None)
-        ]
+        [subscribed("a", &[]), subscribed("a", &[(&a, 2)])]
     );
 }
 
@@ -244,10 +238,7 @@ async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
     assert_eq!(sequences, [0, 1, 2, 3], "nothing lost, nothing repeated");
     assert_eq!(
         subscriptions(&writer),
-        [
-            subscribed("a", &[], None),
-            subscribed("a", &[(&a, 3)], None)
-        ]
+        [subscribed("a", &[]), subscribed("a", &[(&a, 3)])]
     );
 }
 
