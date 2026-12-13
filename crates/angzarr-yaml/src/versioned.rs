@@ -588,6 +588,15 @@ impl Loader {
         }
     }
 
+    /// Rename `doc`'s legacy stamp, if it has one, to the kind's key, in its
+    /// place.
+    fn rename_legacy(&self, doc: &mut crate::edit::Document) -> Result<(), crate::edit::EditError> {
+        match self.legacy_stamp(doc.value()) {
+            Ok(Some(legacy)) => doc.rename_key(&[], legacy, &self.key),
+            _ => Ok(()),
+        }
+    }
+
     /// `doc`'s stamp, read as this kind reads it: under its key, or under
     /// its legacy key when only that is set. A mapping with neither, and an
     /// empty, comment-only or null document, is the oldest generation:
@@ -758,12 +767,6 @@ impl Loader {
             return Ok(None);
         }
         let migrated = self.migrate(source, doc.value().clone())?;
-        // The legacy stamp is renamed where it stands, so the update has
-        // only its value left to change.
-        if let Ok(Some(legacy)) = self.legacy_stamp(doc.value()) {
-            let renamed = doc.rename_key(&[], legacy, &self.key);
-            debug_assert!(renamed.is_ok(), "{renamed:?}");
-        }
         // An empty or comment-only file has no entries to edit: its
         // comments, all it holds, go above the migrated tree.
         if *doc.value() == Value::Null {
@@ -777,7 +780,14 @@ impl Loader {
                 comments_kept: true,
             }));
         }
-        Ok(Some(match doc.update_to(&migrated, flow_depth) {
+        // The legacy stamp is renamed where it stands, so the update has
+        // only its value left to change. Either edit failing in place (a
+        // root written as a flow mapping has no entry line to rename) writes
+        // the whole tree.
+        let in_place = self
+            .rename_legacy(&mut doc)
+            .and_then(|()| doc.update_to(&migrated, flow_depth));
+        Ok(Some(match in_place {
             Ok(()) => Upgraded {
                 text: doc.into_string(),
                 comments_kept: true,

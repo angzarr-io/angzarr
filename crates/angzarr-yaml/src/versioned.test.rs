@@ -3,7 +3,7 @@
 
 use crate::versioned::{
     map_seq, move_key, remove_key, rename_key, set_default, version_at, version_of, BadVersion,
-    ChainError, ChainProblem, Fixture, LoadProblem, Loader, MigrationError, Migrations,
+    ChainError, ChainProblem, Fixture, LoadProblem, Loader, MigrationError, Migrations, Upgraded,
     DEFAULT_KEY,
 };
 use crate::{parse, write, Value};
@@ -798,6 +798,39 @@ fn a_legacy_key_is_renamed_to_the_kinds_key_before_the_stamp_is_read() {
         l.upgrade(None, "schema_version: 2\nhealth: 3\n", 2)
             .unwrap(),
         None
+    );
+}
+
+/// The legacy stamp is renamed in place when it can be, keeping its line's
+/// comment; when it can't (a root written as a flow mapping has no entry
+/// line to rename), `upgrade_keeping` writes the migrated tree whole, as
+/// for any edit it can't make in place: a valid document gets its upgrade,
+/// never a panic in the library.
+#[test]
+fn a_legacy_stamp_that_cannot_be_renamed_in_place_is_written_whole() {
+    let l = manifest();
+    let kept = l
+        .upgrade_keeping(None, "version: 2   # format\nhealth: 3\n", 2)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        kept,
+        Upgraded {
+            text: "schema_version: 2   # format\nhealth: 3\n".into(),
+            comments_kept: true
+        }
+    );
+    let flow = "{version: 1, hp: 3}  # a flow root\n";
+    assert_eq!(
+        l.upgrade_keeping(None, flow, 2).unwrap(),
+        Some(Upgraded {
+            text: l.upgrade(None, flow, 2).unwrap().unwrap(),
+            comments_kept: false
+        })
+    );
+    assert_eq!(
+        l.upgrade(None, flow, 2).unwrap().as_deref(),
+        Some("schema_version: 2\nhealth: 3\n")
     );
 }
 
