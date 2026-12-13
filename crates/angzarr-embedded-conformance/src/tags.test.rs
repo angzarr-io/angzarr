@@ -170,12 +170,17 @@ const UNBOUND: Tag = Tag {
     why: "no step binding drives it yet",
 };
 
-/// Wire versioning (a store stamped with its package, legacy detection, the
-/// frozen-package gates) is not built in angzarr-embedded or its stores: no
-/// binding drives it and no store stamps a version yet.
+/// Wire versioning (decision 14.113) is a persistent store's and the
+/// spec's: angzarr-store-sqlite stamps a store with its package, tells a
+/// legacy one by the shape of its rows and refuses one it cannot read
+/// (`stamp`, `probe::detect_wire`, under its own tests), and the
+/// frozen-package and breaking gates are angzarr-project's (`proto-frozen`,
+/// `proto-breaking`). This runner runs the kernel over angzarr-ports'
+/// MemoryStore, which keeps no rows to stamp or open, and no binding drives
+/// a SQLite store or a proto gate.
 const UNBOUND_WIRE_VERSIONING: Tag = Tag {
     name: "unbound_wire_versioning",
-    why: "store version stamping, legacy detection and the frozen-package gates are not implemented yet",
+    why: "the stamp, legacy detection and refusals are angzarr-store-sqlite's and the frozen and breaking gates angzarr-project's; this runner's in-memory store keeps no rows to stamp, and no binding drives a SQLite store or a proto gate",
 };
 
 /// A process manager is handed one stored event per step: the kernel runs
