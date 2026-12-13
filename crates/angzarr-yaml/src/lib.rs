@@ -774,6 +774,10 @@ impl<'a> Parser<'a> {
 
     /// Past the line [`Parser::peek`] gives.
     fn advance(&mut self) {
+        // Each step counted, with what it costs the line store, by the
+        // tests that hold the parser to linear time.
+        #[cfg(test)]
+        tests::stepped(self.lines.len(), self.at);
         if self.dash_rest.take().is_none() {
             self.at += 1;
         }

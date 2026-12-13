@@ -8,8 +8,7 @@
 check: check-untested tests
 
 # Every check but running the tests, the tests' build included: a failure
-# here is never a red test (the root justfile's
-# `core::check-shared-crates-commit`)
+# here is never a red test
 check-untested: fmt-check build lint wasm build-tests
 
 # Run the tests: a failure here is a red test

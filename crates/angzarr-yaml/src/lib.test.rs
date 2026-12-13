@@ -1074,33 +1074,57 @@ fn nesting_past_the_limit_is_refused_not_a_stack_overflow() {
         .unwrap();
 }
 
-/// A long sequence parses in time proportional to its length: sixteen
-/// times the items take about sixteen times as long, where moving every
-/// later line once per item took about 250 times. Judged by the ratio of
-/// the fastest of several runs of each size, interleaved, so a loaded
-/// machine slows both alike: no wall-clock threshold.
+thread_local! {
+    /// The parser's steps on this thread since [`steps_to_parse`] last
+    /// reset them, and its line store's length at the last step.
+    static STEPS: std::cell::Cell<(usize, Option<usize>)> =
+        const { std::cell::Cell::new((0, None)) };
+}
+
+/// One step of the parser ([`Parser::advance`]), its line store `held`
+/// lines long and its cursor at `at`: the line it passes, and, when the
+/// store's length changed since the last step, every line after the
+/// cursor, which a vector moves to open or close the gap.
+pub(super) fn stepped(held: usize, at: usize) {
+    STEPS.with(|steps| {
+        let (taken, before) = steps.get();
+        let moved = match before {
+            Some(before) if before != held => held.saturating_sub(at),
+            _ => 0,
+        };
+        steps.set((taken + 1 + moved, Some(held)));
+    });
+}
+
+/// The steps parsing `src` takes, `src` read without a fault.
+fn steps_to_parse(src: &str) -> usize {
+    STEPS.with(|steps| steps.set((0, None)));
+    assert!(parse(src).is_ok());
+    STEPS.with(|steps| steps.get().0)
+}
+
+/// A long sequence parses in time proportional to its length: each further
+/// block of items costs the parser as many steps as the block before, where
+/// moving every later line once per item cost each block more than the
+/// last. Counted in the parser's own steps (each line it passes, and each
+/// line a change of its line store moves), never by a clock, so a loaded
+/// machine cannot change the verdict.
 #[test]
-fn a_long_sequence_parses_in_time_proportional_to_its_length() {
-    use std::time::{Duration, Instant};
+fn a_long_sequence_parses_in_steps_proportional_to_its_length() {
     let doc = |n: usize| -> String {
         (0..n)
             .map(|i| format!("- name: item{i}\n  tags: [a, b]\n"))
             .collect()
     };
-    let (small, large) = (doc(1_000), doc(16_000));
-    let mut fastest = [Duration::MAX; 2];
-    for _ in 0..5 {
-        for (src, best) in [&small, &large].into_iter().zip(fastest.iter_mut()) {
-            let start = Instant::now();
-            let read = parse(src);
-            *best = (*best).min(start.elapsed());
-            assert!(read.is_ok());
-        }
-    }
-    let ratio = fastest[1].as_secs_f64() / fastest[0].as_secs_f64();
-    assert!(
-        ratio < 48.0,
-        "16 times the items took {ratio:.0} times as long: {fastest:?}"
+    let n = 500;
+    let [one, two, three] = [n, 2 * n, 3 * n].map(|items| steps_to_parse(&doc(items)));
+    assert!(one >= n, "each item is at least one step: {one}");
+    assert_eq!(
+        three - two,
+        two - one,
+        "the steps of {n}, {} and {} items: {one}, {two}, {three}",
+        2 * n,
+        3 * n
     );
 }
 

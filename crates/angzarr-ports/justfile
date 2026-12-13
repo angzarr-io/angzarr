@@ -73,16 +73,15 @@ wasm-test:
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test --locked -p angzarr-ports --target wasm32-unknown-unknown --all-features --test wasm
 
 # Mutation kill-rate threshold, percent, over viable mutants (caught or timed
-# out = killed; unviable mutants count neither way). The full pass killed
-# 271/284 (95%) on 2026-10-29, in angzarr-project; 90 is the org's bar.
+# out = killed; unviable mutants count neither way); 90 is the org's bar.
 MUTATION_THRESHOLD := "90"
 
 # No git hook runs mutation. The full pass runs weekly in CI
-# (.github/workflows/mutation.yml, its `ports` group); by hand, run it where a
-# mutated tree cannot leak (CI, or a throwaway container: angzarr-core
-# forbids host cargo-mutants in a working checkout). cargo-mutants copies
-# the workspace to a scratch directory and mutates the copy (never
-# --in-place). angzarr-proto is generated code (build.rs), not mutated.
+# (.github/workflows/mutation.yml, its `ports` group); by hand, through these
+# recipes only, never a host `cargo mutants` outside `just` (CLAUDE.md):
+# cargo-mutants copies the workspace to a scratch directory and mutates the
+# copy (never --in-place). A run mutates angzarr-ports alone: angzarr-proto
+# under it is judged in its own group (`proto`).
 
 # Mutation-test the whole crate, judged by MUTATION_THRESHOLD: the full pass.
 # mutants.out is target/mutants/mutants.out (in this crate's directory). The

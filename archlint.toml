@@ -4,20 +4,23 @@
 # module graph these rules are checked against.
 #
 # Crate layers, bottom to top:
-#   angzarr-proto               the io.angzarr.v1 wire types (angzarr-core's
-#                               crates/angzarr-proto, a git dependency: an
-#                               external crate, constrained by `deny` alone)
+#   angzarr-proto               the io.angzarr.v1 wire types
 #   angzarr-proto-component     the component contract's messages
-#                               (io.angzarr.component.v1; external, like
-#                               angzarr-proto)
-#   angzarr-ports               `MaybeSend`/`MaybeSync`/`BoxFuture` only
-#                               (core's crates/angzarr-ports, the same git
-#                               rev; external, like angzarr-proto)
+#                               (io.angzarr.component.v1)
+#   angzarr-ports               `MaybeSend`/`MaybeSync`/`BoxFuture` (send.rs:
+#                               re-exports of angzarr-proto's, one definition
+#                               with the store ports'); the tests also build
+#                               a purge's tombstone with `tombstone::page`
 #   angzarr_router              the engine: dispatch, component model, rebuild
 #   angzarr_router_conformance  the harness: drives the engine's public API
 #   archlint                    tooling; no product crate depends on it
 #
-# `allow` lists the ONLY workspace targets a module may reference (external
+# The three below the engine are this workspace's crates, path dependencies,
+# but `just archlint` analyses only angzarr-router and
+# angzarr-router-conformance (`--package`): to the rules every other crate
+# is external, like a crate from a registry.
+#
+# `allow` lists the ONLY analysed targets a module may reference (external
 # crates are constrained by `deny` alone); `self::**` is the module's own
 # subtree.
 
@@ -25,7 +28,7 @@
 
 [[rule]]
 name = "engine-is-the-bottom"
-why = "the engine never depends on the conformance harness, tooling, or C FFI types; its wire types come from angzarr-core's angzarr-proto crate"
+why = "the engine never depends on the conformance harness, tooling, or C FFI types; its wire types come from angzarr-proto"
 from = ["angzarr_router::**"]
 allow = ["angzarr_router::**"]
 deny = ["std::ffi::**", "core::ffi::**", "std::os::raw::**", "libc::**"]
