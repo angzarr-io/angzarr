@@ -334,6 +334,39 @@ fn an_event_of_an_instance_is_handed_its_history() {
     assert_eq!(pages(&store, &instance(None)).len(), 2);
 }
 
+/// The seconds each of the instance's events was recorded at.
+fn recorded_seconds(store: &MemoryStore) -> Vec<i64> {
+    (pages(store, &instance(None)).iter())
+        .map(|page| page.meta.as_ref().and_then(|m| m.recorded_at))
+        .map(|at| at.unwrap_or_default().seconds)
+        .collect()
+}
+
+/// A process manager's events are ordinary stored events, stamped as an
+/// aggregate's are: at the later of now and the instance stream's last
+/// `recorded_at` (identity-and-streams.md §5), the instant its handler is
+/// told. Here the host's clock steps back between two triggers (10s, then
+/// 5s). Guards an instance stream whose `recorded_at` goes backwards, so an
+/// as-of read of it is no prefix (review r3 F2).
+#[test]
+fn a_process_managers_events_are_never_recorded_before_its_streams_last() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    for (n, payload, seconds) in [(1, AccountCmd::Open, 10), (2, AccountCmd::Deposit(5), 5)] {
+        let (book, sampled) = (to_account(payload, n, None), at(seconds));
+        let handled = kernel.handle::<Account, _>(&store, book, &sampled);
+        handled.ready().unwrap();
+    }
+    assert_eq!(recorded_seconds(&store), [10, 10]);
+    let told: Vec<i64> = (handed.lock().unwrap().iter())
+        .map(|request| request.recorded_at.unwrap_or_default().seconds)
+        .collect();
+    assert_eq!(told, [10, 10], "the instant its events are stamped");
+}
+
 /// A non-starting event for a correlation with no instance is skipped:
 /// never handed over, nothing appended or dead-lettered, counted per
 /// process manager and event type, and the position moves past it
@@ -1259,6 +1292,36 @@ mod failing_destinations {
         assert_eq!(command.cover.unwrap().aggregate, "ledger");
         let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
         assert!(owed.is_empty(), "its entry is done: {owed:?}");
+    }
+
+    /// A refusal callback's events are stamped as React's are, at the
+    /// later of now and the instance stream's last `recorded_at`
+    /// (identity-and-streams.md §5), the instant the callback is told: here
+    /// React's command, owed (its ledger down at 10s), is refused when a
+    /// resume at 5s sends it. Guards the callback's event recorded before
+    /// React's, the instance's `recorded_at` going backwards (review r3 F2).
+    #[test]
+    fn a_refusal_callbacks_events_are_never_recorded_before_its_streams_last() {
+        let answers = Answers {
+            cents: crate::toys::LEDGER_LIMIT + 1,
+            ..Answers::default()
+        };
+        let refusals = Arc::clone(&answers.refusals);
+        let down_once = crate::toys::ledger_failing_first(down);
+        let (registry, _handed) = registered_on(down_once, OPENED, answers);
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries());
+        let book = to_account(AccountCmd::Open, 1, None);
+        let _owed = kernel.handle::<Account, _>(&store, book, &at(10)).ready();
+        assert_eq!(owed(&store), 1, "React's command is owed");
+        kernel.resume(&store, &at(5)).ready().unwrap();
+        let refusals = refusals.lock().unwrap().clone();
+        assert_eq!(refusals.len(), 1, "refused when sent");
+        assert_eq!(recorded_seconds(&store), [10, 10]);
+        let told = refusals[0].recorded_at.unwrap_or_default().seconds;
+        assert_eq!(told, 10, "the instant its events are stamped");
     }
 
     /// A v0 `Credited` stored as account 1's first event, under the
