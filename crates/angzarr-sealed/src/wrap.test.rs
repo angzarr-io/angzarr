@@ -6,7 +6,7 @@
 use super::*;
 use crate::testkit::{key_id, DATA, SECRET};
 use crate::Plaintext;
-use crate::{Aead, Algorithm};
+use crate::{Aead, Algorithm, Kdf, Kem};
 
 const SUBJECT: &[u8] = b"projects/p/sessions/s";
 
@@ -187,8 +187,8 @@ fn a_data_key_seal_names_its_algorithm_and_refuses_another() {
     assert_eq!(
         sealed.algorithm,
         Some(Algorithm {
-            kem: 0,
-            kdf: 0,
+            kem: Kem::Unspecified.into(),
+            kdf: Kdf::Unspecified.into(),
             aead: Aead::Chacha20Poly1305.into()
         })
     );
@@ -218,4 +218,32 @@ fn a_data_key_value_with_an_encapsulated_key_is_malformed() {
             why: "not empty"
         })
     );
+}
+
+/// Why: a data key's algorithm is bound into every value it seals (its
+/// encoding on the wire, its numbers in the aad), so its encoding must never
+/// change: a value sealed under a data key before any edit to how the
+/// algorithm is spelled still decodes, re-encodes to the same bytes, names
+/// the same algorithm, and opens.
+#[test]
+fn a_data_key_value_sealed_before_encodes_and_opens_the_same() {
+    use crate::testkit::unhex;
+    use prost::Message;
+    const ALGORITHM: &str = "1801";
+    const SEALED: &str = concat!(
+        "0a106c61756e636865722f323032362d313112021801220c8dad1289a59c80",
+        "37119a7a1c2a30c5d20426d29fa592fcdd1212b6566e737fb4d9d23d74c0cff7",
+        "0221facb2f9b1a3f0691168caad8350fa784b7ef7abd74",
+    );
+    assert_eq!(data_key_algorithm().encode_to_vec(), unhex(ALGORITHM));
+    let data = DataKey::from_bytes([5; 32]);
+    let fresh = data.seal(&key_id(), DATA, SECRET).expect("seal");
+    assert_eq!(
+        fresh.algorithm.expect("an algorithm").encode_to_vec(),
+        unhex(ALGORITHM)
+    );
+    let sealed = Sealed::decode(&unhex(SEALED)[..]).expect("a Sealed");
+    assert_eq!(sealed.encode_to_vec(), unhex(SEALED));
+    assert_eq!(sealed.algorithm, Some(data_key_algorithm()));
+    assert_eq!(data.open(&sealed, DATA), Ok(Plaintext::from(SECRET)));
 }

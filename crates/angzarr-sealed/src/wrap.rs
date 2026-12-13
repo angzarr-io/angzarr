@@ -10,7 +10,8 @@ use zeroize::Zeroizing;
 use crate::keys::{random, random_boxed};
 use crate::seal::{associated_data, length_word, too_long};
 use crate::{
-    Aead, Algorithm, KeyId, OpenError, Plaintext, SealError, Sealed, WrapError, WrappedKey,
+    Aead, Algorithm, Kdf, Kem, KeyId, OpenError, Plaintext, SealError, Sealed, WrapError,
+    WrappedKey,
 };
 
 /// The ChaCha20-Poly1305 nonce size.
@@ -24,8 +25,8 @@ pub const WRAP_LABEL: &[u8] = b"angzarr-sealed v1 wrap";
 /// The algorithm a data-key seal names: no kem, no kdf, ChaCha20-Poly1305.
 fn data_key_algorithm() -> Algorithm {
     Algorithm {
-        kem: 0,
-        kdf: 0,
+        kem: Kem::Unspecified.into(),
+        kdf: Kdf::Unspecified.into(),
         aead: Aead::Chacha20Poly1305.into(),
     }
 }
