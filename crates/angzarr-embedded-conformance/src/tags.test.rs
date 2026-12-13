@@ -77,17 +77,24 @@ const NO_EDITION_ADMIN: Tag = Tag {
     why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition, served by angzarr-embedded-serve)",
 };
 
-/// No query interface. angzarr-embedded serves no query RPC
-/// (EventQueryService, ListStreams, a TemporalQuery) and no Subscribe: an
-/// application reads its streams through its store, and the kernel loads
-/// them for itself. An application that serves its reads does it through
-/// angzarr-coordinator-grpc; the slow subscriber (C-0956) and the
-/// aggregate subscriptions across editions (C-1081, C-1082) are bound that
-/// way (`steps/subscriptions.test.rs`); the rest stay tagged here, some
-/// covered by that crate's own tests, cited by ID.
-const NO_QUERY: Tag = Tag {
-    name: "unsupported_query",
-    why: "no query interface (queries, ListStreams, Subscribe): streams are read through the store",
+/// A query is never answered with a snapshot. angzarr-embedded-serve
+/// serves GetEvents and Subscribe through angzarr-reads' engine, whose
+/// every book starts at sequence 0 or at the query's lower bound: it
+/// offers no snapshot, so it never judges one by the snapshot rule
+/// (rules version, state type) or by a temporal query's point. The rows
+/// whose answer holds no snapshot are bound (`steps/queries.test.rs`).
+const NO_QUERY_SNAPSHOT: Tag = Tag {
+    name: "unsupported_query_snapshot",
+    why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
+};
+
+/// No correlation read is served. angzarr-coordinator-grpc's edge answers
+/// GetCorrelatedEvents and a Subscribe naming a correlation
+/// (`CorrelationFrom`) UNIMPLEMENTED, malformed or not: neither the query
+/// nor the subscription of a correlation's streams exists to drive.
+const NO_CORRELATION_READS: Tag = Tag {
+    name: "unsupported_correlation_reads",
+    why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
 };
 
 /// No dead letter administration. Dead letters are written to the store's
@@ -251,8 +258,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0628", NO_EDITION_ADMIN),
     ("C-0631", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
-    ("C-0634", NO_QUERY),
-    ("C-0817", NO_QUERY),
+    ("C-0817#2", NO_CORRELATION_READS),
     ("C-0814", NO_EDITION_ADMIN),
     ("C-0636", NO_EDITION_ADMIN),
     ("C-0661", NO_EDITION_ADMIN),
@@ -275,17 +281,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
     ("C-0842", NO_CLOUDEVENTS),
-    // query_server.feature
-    ("C-0588", NO_QUERY),
-    ("C-0589", NO_QUERY),
     // root_fields.feature
     ("C-1104", UNBOUND_ROOT_FIELD),
     ("C-1107", IN_PROCESS_CHAIN),
     // rules_version.feature
-    ("C-0554", NO_QUERY),
-    ("C-0555", NO_QUERY),
-    ("C-0556", NO_QUERY),
-    ("C-0560", NO_QUERY),
+    ("C-0554#1", NO_QUERY_SNAPSHOT),
+    ("C-0555#1", NO_QUERY_SNAPSHOT),
+    ("C-0560#1", NO_QUERY_SNAPSHOT),
     ("C-0558#4", IN_PROCESS_CHAIN),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
@@ -310,39 +312,27 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0301", UNBOUND_FOLD),
     ("C-0302", UNBOUND_FOLD),
     // subscriptions.feature
-    ("C-0822", NO_QUERY),
-    ("C-0823", NO_QUERY),
-    ("C-0824", NO_QUERY),
-    ("C-0825", NO_QUERY),
-    ("C-0826", NO_QUERY),
-    ("C-0827", NO_QUERY),
-    ("C-0828", NO_QUERY),
-    ("C-0829", NO_QUERY),
-    ("C-0830", NO_QUERY),
-    ("C-0831", NO_QUERY),
-    ("C-0832", NO_QUERY),
-    ("C-0953", NO_QUERY),
-    ("C-0954", NO_QUERY),
-    ("C-0955", NO_QUERY),
-    ("C-0957", NO_QUERY),
+    ("C-0827", NO_CORRELATION_READS),
+    ("C-0828", NO_CORRELATION_READS),
+    ("C-0829", NO_CORRELATION_READS),
+    ("C-0830#4", NO_CORRELATION_READS),
+    ("C-0830#5", NO_CORRELATION_READS),
+    ("C-0830#6", NO_CORRELATION_READS),
+    ("C-0830#7", NO_CORRELATION_READS),
+    ("C-0830#8", NO_CORRELATION_READS),
+    ("C-0831#2", NO_CORRELATION_READS),
     // sync_modes.feature
     ("C-0425", IN_PROCESS_CHAIN),
     ("C-0427", IN_PROCESS_CHAIN),
     ("C-0429", IN_PROCESS_CHAIN),
     // temporal_query.feature
-    ("C-0402", NO_QUERY),
-    ("C-0403", NO_QUERY),
-    ("C-0404", NO_QUERY),
-    ("C-0405", NO_QUERY),
-    ("C-0406", NO_QUERY),
-    ("C-0408", NO_QUERY),
+    ("C-0402", NO_QUERY_SNAPSHOT),
+    ("C-0404", NO_QUERY_SNAPSHOT),
+    ("C-0405", NO_QUERY_SNAPSHOT),
     // upcasting.feature
-    ("C-0585", NO_QUERY),
     ("C-0586", UNBOUND),
     ("C-0681", UNBOUND_HOST),
-    ("C-1004", NO_QUERY),
     ("C-1007", NO_BOOK_INPUT),
-    ("C-1116#2", NO_QUERY),
     // wire_versioning.feature
     ("C-0883", UNBOUND_WIRE_VERSIONING),
     ("C-0884", UNBOUND_WIRE_VERSIONING),

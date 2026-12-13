@@ -13,8 +13,9 @@
 //!   retries and wait. Each aggregate is served at its exposure
 //!   ([`reach_of`]).
 //! - [`reads`]: the edge's read half, angzarr-reads' engine over the same
-//!   store, serving each aggregate at the [`Reach`] the application exposes
-//!   it at ([`exposed`]).
+//!   store, every page it answers upcast through the application's own
+//!   upcasters ([`AppUpcast`]), as the kernel's readers' are, serving each
+//!   aggregate at the [`Reach`] the application exposes it at ([`exposed`]).
 //! - [`coded`]: a kernel failure as the edge answers it.
 //! - [`edge`] puts the halves behind a gate, and [`serve`] adds the
 //!   command-handler, edition-admin, event-query and event-stream services
@@ -23,8 +24,8 @@
 //! Its dependencies, each with why, are in its Cargo.toml:
 //! angzarr-coordinator (the edge's halves, gate and `Coded`),
 //! angzarr-coordinator-grpc (the edge and its server), angzarr-embedded (the
-//! kernel's vocabulary), angzarr-embedded-host (the application served) and
-//! angzarr-reads (the read engine).
+//! kernel's vocabulary), angzarr-embedded-host (the application served and
+//! its upcasters) and angzarr-reads (the read engine).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -32,26 +33,38 @@ use std::sync::Arc;
 use angzarr_coordinator::{Coordinator, Gate, Reach};
 use angzarr_coordinator_grpc::{Edge, ServedReads, Server};
 use angzarr_embedded::Spawn;
+use angzarr_embedded_host::{App, Stores};
 use angzarr_reads::{ReadPorts, Reads};
 
 mod answer;
 mod served;
+mod upcast;
 
 /// The App [`ServedApp`] serves, so a dependent names the one this crate
 /// links.
 pub use angzarr_embedded_host;
 pub use answer::coded;
 pub use served::{exposed, reach_of, ServedApp};
+pub use upcast::AppUpcast;
 
 /// The edge over an application of stores `R`: its inputs and EndEdition
 /// ([`ServedApp`]), the reads `Q` (usually [`ServedReads`], from
 /// [`reads`]), behind gate `G`.
 pub type AppEdge<R, Q, G> = Edge<ServedApp<R>, Q, G>;
 
-/// The read half over `store`, serving each aggregate in `served` at its
-/// reach (an application's, [`exposed`]); any other is served nowhere.
-pub fn reads<S: ReadPorts>(store: S, served: BTreeMap<String, Reach>) -> ServedReads<S> {
-    ServedReads::new(Reads::new(store), served)
+/// The read half over `store`, `app`'s, serving each aggregate in `served`
+/// at its reach (an application's, [`exposed`]); any other is served
+/// nowhere. Every page it answers, to GetEvents and to Subscribe, is upcast
+/// through `app`'s upcasters ([`AppUpcast`]), so no client is handed a
+/// shape the store holds but the application no longer reads (decision
+/// 14.39).
+pub fn reads<S: ReadPorts, R: Stores + 'static>(
+    store: S,
+    served: BTreeMap<String, Reach>,
+    app: &Arc<App<R>>,
+) -> ServedReads<S> {
+    let upcast = Arc::new(AppUpcast::new(Arc::clone(app)));
+    ServedReads::new(Reads::new(store).with_upcast(upcast), served)
 }
 
 /// The command half `commands` and the reads `reads` behind `gate`: the

@@ -142,13 +142,24 @@ fn summary_descriptor() -> ComponentDescriptor {
 
 pub(crate) type TableApp = App<OneStore<MemoryStore>>;
 
-/// The table on `store`, exposed to loopback, with its projector.
-pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
+/// The table and its projector, registered.
+pub(crate) fn table_registry() -> Registry {
     let mut registry = Registry::new();
     registry
         .command_handler(AGGREGATE, Table, descriptor())
         .and_then(|registry| registry.described_projector(summary_descriptor(), Summary))
         .expect("registers");
+    registry
+}
+
+/// The table on `store`, exposed to loopback, with its projector.
+pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
+    app_on(store, table_registry()).await
+}
+
+/// The application of `registry` on `store`, the table exposed to
+/// loopback.
+pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableApp> {
     let app = App::builder(OneStore::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::current()))
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
