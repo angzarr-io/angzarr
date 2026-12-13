@@ -77,6 +77,7 @@ fn a_policy_naming_no_event_is_refused_by_the_descriptors_as_by_the_lint() {
     p.message("policies.Idle").component = Some(policy("idle", "order"));
     let refused = CodegenError::Markup(MarkupError::NoEvent {
         component: "policies.Idle".to_string(),
+        kind: "COMPONENT_KIND_POLICY".to_string(),
     });
     assert_eq!(describe(&p), Err(refused.clone()));
     assert_eq!(lint(&p), Err(refused));

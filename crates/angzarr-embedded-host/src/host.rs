@@ -234,7 +234,7 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
         if component.expose != Expose::None && component.kind != ComponentKindConfig::Aggregate {
             return Err(HostError::NotExposable {
                 aggregate: component.name.clone(),
-                kind: component.kind.as_str().to_string(),
+                kind: crate::error::component_kind(component.kind).to_string(),
             });
         }
         let upcasts = component.upcasts.clone().unwrap_or_default();
@@ -961,6 +961,10 @@ pub(crate) struct Hooks {
     /// watch reports before it is ready.
     #[cfg(test)]
     starting: Option<std::sync::mpsc::Sender<ServingStatus>>,
+    /// Told, by a supervisor, why a child it launched again (once its first
+    /// came up) did not come up or was refused, once it has stopped it.
+    #[cfg(test)]
+    relaunch_failed: Option<std::sync::mpsc::Sender<HostError>>,
 }
 
 impl Hooks {
@@ -993,6 +997,14 @@ impl Hooks {
         #[cfg(test)]
         if let Some(starting) = &self.starting {
             let _ = starting.send(status);
+        }
+    }
+
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn relaunch_failed(&self, error: &HostError) {
+        #[cfg(test)]
+        if let Some(failed) = &self.relaunch_failed {
+            let _ = failed.send(error.clone());
         }
     }
 
@@ -1093,6 +1105,7 @@ impl Supervisor {
                         let _ = up.send(Err(error));
                         return ChildExit::NotRunning;
                     }
+                    self.hooks.relaunch_failed(&error);
                     let multiplier = self.supervision.restart_backoff_multiplier;
                     backoff = next_backoff(backoff, multiplier, max);
                 }
@@ -1197,8 +1210,11 @@ impl Supervisor {
         }
         let mut registered = self.link.registered();
         if !first && !same_component(self.kind, &registered.descriptor, descriptor) {
+            let kind = |d| angzarr_embedded::kind_of(d).as_str_name().to_string();
             return Err(HostError::DescriptorChanged {
                 aggregate: self.aggregate.clone(),
+                registered: kind(&registered.descriptor),
+                described: kind(descriptor),
             });
         }
         if let Some(description) = &registered.description {

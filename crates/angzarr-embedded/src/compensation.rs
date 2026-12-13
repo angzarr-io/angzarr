@@ -43,7 +43,8 @@ use std::any::{Any, TypeId};
 use std::fmt;
 use std::sync::Arc;
 
-use coded_diagnostic::{code, Arg, Diagnostic};
+use angzarr_proto::v1::{reason_args, AngzarrReason};
+use coded_diagnostic::{Arg, Diagnostic};
 
 use super::markup::{DomainMessage, TypeName};
 use super::policy::CommandTarget;
@@ -191,6 +192,8 @@ impl<S, E, O, R> fmt::Debug for Compensation<S, E, O, R> {
 /// A step whose undo becomes one of its destination's commands, which the
 /// destination may refuse: refused when the step is registered (decision
 /// 14.83), so no undo is ever refused.
+/// `ANGZARR_REASON_UNDO_TARGETS_COMMAND`, naming the step and the command's
+/// type (decision 14.157).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct UndoTargetsCommand {
     /// The step, by the name it was registered under.
@@ -207,13 +210,13 @@ impl fmt::Display for UndoTargetsCommand {
 
 impl Diagnostic for UndoTargetsCommand {
     fn code(&self) -> &str {
-        code!("undo-targets-command")
+        AngzarrReason::UndoTargetsCommand.as_str_name()
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
         vec![
-            ("step", self.step.into()),
-            ("command", self.command.as_str().into()),
+            (reason_args::STEP, self.step.into()),
+            (reason_args::COMMAND_TYPE, self.command.as_str().into()),
         ]
     }
 }

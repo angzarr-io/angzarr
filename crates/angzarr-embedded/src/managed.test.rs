@@ -308,12 +308,12 @@ fn a_typed_process_manager_registers_by_its_descriptor() {
             .process_manager(descriptor, Tracking::default)
             .err()
     };
-    let no_aggregate = Some(Misconfigured::DescriptorNoAggregate {
+    let another = Some(Misconfigured::DescriptorNotItsComponent {
         component: NAME.to_string(),
         kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
     });
-    assert_eq!(refused(descriptor("elsewhere", &["account"])), no_aggregate);
-    assert_eq!(refused(descriptor(NAME, &["shelf"])), no_aggregate);
+    assert_eq!(refused(descriptor("elsewhere", &["account"])), another);
+    assert_eq!(refused(descriptor(NAME, &["shelf"])), another);
     let aggregate = crate::toys::generated::<crate::toys::Ledger>();
     assert_eq!(
         refused(aggregate),
@@ -340,7 +340,7 @@ fn a_typed_process_manager_is_served_by_a_bus_by_its_descriptor() {
     });
     assert_eq!(
         refused.err(),
-        Some(Misconfigured::DescriptorNoAggregate {
+        Some(Misconfigured::DescriptorNotItsComponent {
             component: NAME.to_string(),
             kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
         })

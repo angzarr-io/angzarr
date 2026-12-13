@@ -202,12 +202,72 @@ fn a_refusal_names_the_component_and_its_kind() {
     );
 }
 
-/// Why: no spec key covers an application started without the host's
-/// spawner, so its refusal is this crate's own code, stable once written
-/// (codes are never reused), with nothing to name but the refusal itself.
+/// Why: decision 14.157 refuses every misconfiguration a registration or
+/// a host declares under its spec key, never a code of angzarr-embedded's
+/// own, its args exactly the key's, in the key's order: an operator and a
+/// test read a refusal by its key, as every runtime answers it. Each such
+/// variant once: a policy's positions kept in memory, a hand-written
+/// component's name no descriptor declares, a descriptor that does not
+/// decode, one of another kind (naming the component alone), one of
+/// another component of its kind, and an application with no executor.
 #[test]
-fn an_application_without_a_spawner_is_refused_under_the_crates_own_code() {
-    let refusal = super::Misconfigured::NoSpawner;
-    assert_eq!(refusal.code(), "angzarr-embedded-no-spawner");
-    assert!(refusal.args().is_empty());
+fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
+    use super::Misconfigured as M;
+    use angzarr_proto::v1::AngzarrReason as R;
+    let s = |text: &str| text.to_string();
+    let cases = [
+        (
+            M::EphemeralPolicy {
+                component: s("bookkeeping"),
+            },
+            R::PositionsNotAtomic,
+            vec!["bookkeeping"],
+        ),
+        (
+            M::UnknownComponent {
+                component: s("ledgr"),
+            },
+            R::ComponentNotDeclared,
+            vec!["ledgr"],
+        ),
+        (
+            M::DescriptorUndecodable {
+                component: s("ledger"),
+                ext_err_txt: s("invalid wire type"),
+            },
+            R::DescriptorUndecodable,
+            vec!["ledger", "invalid wire type"],
+        ),
+        (
+            M::DescriptorOfAnotherKind {
+                component: s("account"),
+                kind: s("COMPONENT_KIND_AGGREGATE"),
+                expected: s("COMPONENT_KIND_POLICY"),
+            },
+            R::DescriptorNoKind,
+            vec!["account"],
+        ),
+        (
+            M::DescriptorNotItsComponent {
+                component: s("ledger"),
+                kind: s("COMPONENT_KIND_AGGREGATE"),
+            },
+            R::DescriptorNotItsComponent,
+            vec!["ledger", "COMPONENT_KIND_AGGREGATE"],
+        ),
+        (M::NoSpawner, R::NoExecutor, vec![]),
+    ];
+    for (refusal, key, values) in cases {
+        assert_eq!(refusal.code(), key.as_str_name(), "{refusal:?}");
+        let args: Vec<(&str, String)> = (refusal.args().into_iter())
+            .map(|(name, arg)| match arg {
+                coded_diagnostic::Arg::Str(text) => (name, text),
+                other => panic!("{name}: {other:?}"),
+            })
+            .collect();
+        let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names, key.args(), "{refusal:?}");
+        let given: Vec<&str> = args.iter().map(|(_, value)| value.as_str()).collect();
+        assert_eq!(given, values, "{refusal:?}");
+    }
 }

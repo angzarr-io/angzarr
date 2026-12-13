@@ -674,23 +674,47 @@ fn test_markup_domain_refuses_bytes_that_are_not_a_descriptor_set() {
     ));
 }
 
+/// Diagnostics, one of each.
+type Samples = Vec<Box<dyn coded_diagnostic::Diagnostic>>;
+
+/// The samples refused under a spec key (decision 14.157), and the rest,
+/// under this crate's codes.
+fn keyed_and_own() -> (Samples, Samples) {
+    angzarr_codegen::diagnostic_samples()
+        .into_iter()
+        .partition(|d| angzarr_proto::reason_key_args(d.code()).is_some())
+}
+
 #[test]
 fn test_every_error_has_a_catalog_message_with_its_args() {
-    let samples = angzarr_codegen::diagnostic_samples();
-    let problems = coded_diagnostic::catalog::check(
-        angzarr_codegen::EN_US.0,
-        angzarr_codegen::EN_US.1,
-        &samples,
-    );
+    let (keyed, own) = keyed_and_own();
+    let problems =
+        coded_diagnostic::catalog::check(angzarr_codegen::EN_US.0, angzarr_codegen::EN_US.1, &own);
     assert!(problems.is_empty(), "{problems:#?}");
     // Fluent's own parser and formatter agree: every message formats with
-    // exactly its error's args.
+    // exactly its error's args, a spec key's the spec's catalog's.
     let fluent =
-        presentation::Catalog::en_us(&[angzarr_codegen::EN_US]).expect("the catalog loads");
-    for sample in &samples {
+        presentation::Catalog::en_us(&[angzarr_codegen::EN_US, angzarr_proto::REASONS_EN_US])
+            .expect("the catalogs load");
+    for sample in keyed.iter().chain(&own) {
         fluent
             .render(&**sample)
             .unwrap_or_else(|e| panic!("{}: {e:?}", sample.code()));
+    }
+}
+
+/// Why: decision 14.157 refuses each generation failure the protos
+/// declare, and each `angzarr lint app` lint a host refuses at start, under
+/// its spec key, its args exactly the key's in the key's order, never a
+/// code of this crate's: one key for the condition wherever it is found.
+#[test]
+fn test_a_spec_keyed_refusal_gives_exactly_its_keys_args() {
+    let (keyed, _) = keyed_and_own();
+    assert!(!keyed.is_empty(), "the generator's refusals are keyed");
+    for sample in &keyed {
+        let declared = angzarr_proto::reason_key_args(sample.code()).unwrap();
+        let given: Vec<&str> = sample.args().iter().map(|(name, _)| *name).collect();
+        assert_eq!(given, declared, "{}", sample.code());
     }
 }
 
@@ -702,8 +726,8 @@ fn test_every_catalog_message_is_the_code_of_a_sample() {
         .filter_map(|line| line.split_once(" = ").map(|(id, _)| id))
         .collect();
     messages.sort_unstable();
-    let samples = angzarr_codegen::diagnostic_samples();
-    let mut codes: Vec<&str> = samples.iter().map(|d| d.code()).collect();
+    let (_, own) = keyed_and_own();
+    let mut codes: Vec<&str> = own.iter().map(|d| d.code()).collect();
     codes.sort_unstable();
     assert_eq!(codes, messages);
 }
@@ -714,8 +738,8 @@ fn test_every_catalog_message_is_the_code_of_a_sample() {
 #[test]
 fn test_every_error_displays_as_its_code_and_args() {
     let (krate, ftl) = angzarr_codegen::EN_US;
-    let problems =
-        coded_diagnostic::catalog::check(krate, ftl, &angzarr_codegen::diagnostic_samples());
+    let (_, own) = keyed_and_own();
+    let problems = coded_diagnostic::catalog::check(krate, ftl, &own);
     assert_eq!(problems, Vec::new());
 }
 

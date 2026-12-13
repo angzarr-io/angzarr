@@ -229,7 +229,7 @@ impl Registry {
     /// through `D` and offering and restoring snapshots through `D::State`),
     /// with `on_command` and `on_fact`. Refused as a child's descriptor is,
     /// for a descriptor of another aggregate than `D::NAME`
-    /// ([`Misconfigured::DescriptorNoAggregate`]), and for a process
+    /// ([`Misconfigured::DescriptorNotItsComponent`]), and for a process
     /// manager's, which takes no command and no fact (decision 14.118;
     /// [`Misconfigured::DescriptorOfAnotherKind`]): it registers by
     /// [`Registry::process_manager`].
@@ -259,8 +259,8 @@ impl Registry {
             its_own(&aggregate, upcaster)?;
         }
         if aggregate_of(&descriptor).is_some_and(|named| named != aggregate) {
-            return Err(Misconfigured::DescriptorNoAggregate {
-                component: descriptor.name.clone(),
+            return Err(Misconfigured::DescriptorNotItsComponent {
+                component: aggregate,
                 kind: super::misconfigured::kind_of(&descriptor)
                     .as_str_name()
                     .to_string(),
@@ -332,8 +332,8 @@ impl Registry {
     ) -> Result<Description, Misconfigured> {
         an_aggregates(&descriptor)?;
         if aggregate_of(&descriptor).is_some_and(|named| named != aggregate) {
-            return Err(Misconfigured::DescriptorNoAggregate {
-                component: descriptor.name.clone(),
+            return Err(Misconfigured::DescriptorNotItsComponent {
+                component: aggregate.to_string(),
                 kind: super::misconfigured::kind_of(&descriptor)
                     .as_str_name()
                     .to_string(),
@@ -426,7 +426,7 @@ impl Registry {
     /// runs every policy of a source in, for each of its events. Refused for
     /// a descriptor that is not a policy's
     /// ([`Misconfigured::DescriptorOfAnotherKind`]) or names another target
-    /// than `P`'s ([`Misconfigured::DescriptorNoAggregate`]), a name
+    /// than `P`'s ([`Misconfigured::DescriptorNotItsComponent`]), a name
     /// registered already ([`Misconfigured::ComponentRegistered`]) and a
     /// remote aggregate's events ([`Misconfigured::RemoteSource`]).
     pub fn policy<P: super::Policy>(
@@ -487,7 +487,7 @@ impl Registry {
     /// descriptor's (ruling R9), its handlers and folds `P`'s. Refused as
     /// [`Registry::described_process_manager`] refuses one, and for a
     /// descriptor naming another aggregate than `P::AGGREGATE` or a source
-    /// `P` does not read ([`Misconfigured::DescriptorNoAggregate`]).
+    /// `P` does not read ([`Misconfigured::DescriptorNotItsComponent`]).
     pub fn process_manager<P: super::ProcessManager>(
         &mut self,
         descriptor: ComponentDescriptor,

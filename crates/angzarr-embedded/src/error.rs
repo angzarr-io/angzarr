@@ -176,7 +176,8 @@ pub enum KernelError {
     /// its typed step run, but the registry does not hold `aggregate`: the
     /// application did not register it. A misconfiguration, unlike an
     /// incoming book for an unregistered aggregate
-    /// ([`Malformed::UnknownAggregate`], the caller's).
+    /// ([`Malformed::UnknownAggregate`], the caller's):
+    /// `ANGZARR_REASON_AGGREGATE_NOT_REGISTERED` (decision 14.157).
     UnregisteredAggregate {
         aggregate: String,
     },
@@ -200,7 +201,9 @@ pub enum KernelError {
     /// The registry holds `process_manager`, whose outputs go through the
     /// store's outbox, written with its events and position (decision
     /// 14.118), and the store keeps none: the call is refused before
-    /// anything runs. A misconfiguration, never run without one.
+    /// anything runs. A misconfiguration, never run without one:
+    /// `ANGZARR_REASON_STORE_NO_OUTBOX`, naming the process manager as its
+    /// `component` (decision 14.157).
     ProcessManagerWithoutOutbox {
         process_manager: String,
     },
@@ -486,12 +489,10 @@ impl KernelError {
             KernelError::Upcast { .. } => Own(code!("upcast")),
             KernelError::WrongAggregate { .. } => Own(code!("wrong-aggregate")),
             KernelError::BeforeSnapshot { .. } => Own(code!("before-snapshot")),
-            KernelError::UnregisteredAggregate { .. } => Own(code!("unregistered-aggregate")),
+            KernelError::UnregisteredAggregate { .. } => Spec(K::AggregateNotRegistered),
             KernelError::Unreadable { .. } => Own(code!("unreadable")),
             KernelError::PredecessorMissing { .. } => Own(code!("predecessor-missing")),
-            KernelError::ProcessManagerWithoutOutbox { .. } => {
-                Own(code!("process-manager-without-outbox"))
-            }
+            KernelError::ProcessManagerWithoutOutbox { .. } => Spec(K::StoreNoOutbox),
             KernelError::Malformed(m) => Wrapped(m.code()),
             KernelError::Replay(error) => Wrapped(error.code()),
             KernelError::Store(error) => Wrapped(error.code()),
@@ -723,7 +724,7 @@ impl KernelError {
             KernelError::WrongAggregate { expected, .. } => vec![("expected", (*expected).into())],
             KernelError::BeforeSnapshot { first, .. } => vec![("first", (*first).into())],
             KernelError::UnregisteredAggregate { aggregate } => {
-                vec![("aggregate", aggregate.as_str().into())]
+                vec![(args::AGGREGATE, aggregate.as_str().into())]
             }
             KernelError::Replay(error) => error.args(),
             KernelError::Unreadable {
@@ -739,7 +740,7 @@ impl KernelError {
                 ("missing", (*missing).into()),
             ],
             KernelError::ProcessManagerWithoutOutbox { process_manager } => {
-                vec![("process_manager", process_manager.as_str().into())]
+                vec![(args::COMPONENT, process_manager.as_str().into())]
             }
             KernelError::Store(error) => store_args(error),
             KernelError::Router(error) => error

@@ -47,16 +47,11 @@ downstream = a policy command down the chain failed, at depth { $depth }: { $err
 sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
 projector-panicked = the projector { $name } panicked: { $message }
 policy-output-no-body = a policy's output holds neither a command nor a fact
-unknown-component = no generated descriptor names the component "{ $component }"
-descriptor-undecodable = the generated descriptor of "{ $component }" does not decode: { $ext_err_txt }
-descriptor-of-another-kind = "{ $component }" is registered as a { $expected }, but its descriptor is a { $component_kind }
-no-spawner = the application was given no spawner: its tasks run on the host's executor only, and it starts none of its own
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
 upcast = upcasting a payload for stream { $stream } failed: { $error }
 wrong-aggregate = stream { $stream } was given to the { $expected } aggregate's code
 before-snapshot = stream { $stream } holds its events from { $first } on only, after its snapshot
-unregistered-aggregate = a stored { $aggregate } stream was read, but no aggregate "{ $aggregate }" is registered
 replay-out-of-sequence = page { $index } of the log claims sequence { $found }, not the one due
 replay-recorded-backwards = event { $sequence } was recorded before the event before it
 replay-incomplete-meta = event { $sequence }'s metadata lacks a well-formed { $field }
@@ -64,7 +59,6 @@ replay-wrong-aggregate = a { $found } log was given to the { $expected } aggrega
 
 unreadable = event { $sequence } of stream { $stream } cannot be replayed: { $reason }
 predecessor-missing = event { $sequence } of stream { $stream } waits on event { $missing }, which no source has
-process-manager-without-outbox = process manager { $process_manager } is registered over a store that keeps no outbox
 
 payload-unknown-type = no decoder for the type { $type_url }
 payload-decode = a payload of type { $type_url } does not decode
@@ -79,8 +73,3 @@ upcast-answer-keys = the upcaster answered other keys than the payloads asked: e
 upcast-lone-split = the upcast rules split a lone { $source } into { $parts } parts: a command or a fact cannot split
 upcast-answer-type = the upcaster answered a { $from_type } with a { $answered }, which its rules do not produce from it
 upcaster-undescribed = aggregate { $aggregate }'s upcaster sidecar is not described yet: it upcasts nothing until it is
-
-
-## A process manager's compensation (markup::Compensation, angzarr decision 14.74).
-
-undo-targets-command = the undo of step "{ $step }" becomes { $command }, a command its destination may refuse: an undo must become a fact

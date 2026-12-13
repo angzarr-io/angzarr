@@ -297,7 +297,7 @@ fn supervisor(
         languages
             .get(&component.language)
             .ok_or_else(|| HostError::UnknownLanguage {
-                key: "language".to_string(),
+                component: component.name.clone(),
                 language: component.language.clone(),
                 loaded: languages.names().collect::<Vec<_>>().join(","),
             })?;

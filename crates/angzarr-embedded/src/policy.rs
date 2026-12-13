@@ -834,7 +834,7 @@ fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
 /// aggregates are among `P`'s sources. Refused for a descriptor that is not
 /// a policy's ([`Misconfigured::DescriptorOfAnotherKind`]) and for one
 /// naming another target or a source `P` does not read
-/// ([`Misconfigured::DescriptorNoAggregate`]): the descriptor of another
+/// ([`Misconfigured::DescriptorNotItsComponent`]): the descriptor of another
 /// policy.
 pub(crate) fn described<P: Policy>(
     descriptor: ComponentDescriptor,
@@ -848,7 +848,7 @@ pub(crate) fn described<P: Policy>(
         .iter()
         .any(|input| !sources.iter().any(|(source, _)| source == input));
     if output_aggregate != target || unread {
-        return Err(Misconfigured::DescriptorNoAggregate {
+        return Err(Misconfigured::DescriptorNotItsComponent {
             component: described.name().to_string(),
             kind: ComponentKind::Policy.as_str_name().to_string(),
         });

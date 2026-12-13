@@ -105,6 +105,7 @@ fn names_an_event(d: &Declared) -> Result<(), MarkupError> {
     if c.kind != ComponentKind::Aggregate && c.events.is_empty() && c.handles.is_empty() {
         return Err(MarkupError::NoEvent {
             component: c.anchor.full_name().to_string(),
+            kind: c.kind.component_kind().to_string(),
         });
     }
     Ok(())

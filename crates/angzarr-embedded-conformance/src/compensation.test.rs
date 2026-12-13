@@ -450,14 +450,19 @@ fn registration_succeeds(w: &mut Shipment) {
 }
 
 #[then(
-    regex = r#"^registration is refused, naming the step "([^"]+)" and its undo's target, the command "([^"]+)"$"#
+    regex = r#"^registration is refused with reason ([A-Z_]+), naming the step "([^"]+)" and its undo's target, the command "([^"]+)"$"#
 )]
-fn registration_refused(w: &mut Shipment, name: String, command: String) {
+fn registration_refused(w: &mut Shipment, key: String, name: String, command: String) {
+    use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic as _};
     let Err(refused) = w.registration() else {
         panic!("registration succeeded: {w:?}");
     };
-    assert_eq!(
-        (refused.step, refused.command.as_str()),
-        (name.as_str(), command.as_str())
-    );
+    assert_eq!(refused.code(), key);
+    let args: Vec<(&str, String)> = (refused.args().into_iter())
+        .map(|(arg, value)| match value {
+            Arg::Str(text) => (arg, text),
+            other => panic!("{arg}: {other:?}"),
+        })
+        .collect();
+    assert_eq!(args, [("step", name), ("command_type", command)]);
 }

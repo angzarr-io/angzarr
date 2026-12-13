@@ -265,10 +265,6 @@ pub(crate) fn now() -> angzarr_embedded::Timestamp {
 }
 
 /// The `kind` a process manager is refused exposure under: not a
-/// `component` entry kind (an aggregate is an aggregate or a process manager),
-/// its descriptor's kind.
-const PROCESS_MANAGER: &str = "process_manager";
-
 /// Whether the component `name` is registered here as a process manager:
 /// an aggregate whose component name it is (decision 14.50), or a remote
 /// aggregate the host registered under its `component` entry name.
@@ -324,10 +320,11 @@ impl Registered {
 /// aggregate by its component name (an aggregate's own name, a process
 /// manager's `pmg-` and its aggregate: decision 14.50): a listed
 /// one registered of no such kind and name is [`HostError::NotRegistered`]
-/// (an upcaster's `upcasts` no aggregate registered at all), in the config's
-/// order; then one registered that no in-process `component` entry of its
-/// kind lists is [`HostError::NotListed`], aggregates first, then policies,
-/// then projectors.
+/// (an upcaster's `upcasts` no aggregate registered at all,
+/// [`HostError::UpcastsUnregistered`]), in the config's order; then one
+/// registered that no in-process `component` entry of its kind lists is
+/// [`HostError::NotListed`], aggregates first, then policies, then
+/// projectors, a process manager by its kind.
 fn listed(
     config: &HostConfig,
     languages: &Languages,
@@ -349,15 +346,12 @@ fn listed(
             Kind::Aggregate => local.aggregates.contains(&component.name),
             Kind::Policy => local.policies.contains(&component.name),
             Kind::Projector => local.projectors.contains(&component.name),
-            Kind::Upcaster => component
-                .upcasts
-                .as_deref()
-                .is_some_and(|aggregate| catalog.aggregates().any(|d| d == aggregate)),
+            Kind::Upcaster => upcasts_registered(component, catalog)?,
         };
         if !registered {
             return Err(HostError::NotRegistered {
                 aggregate: component.name.clone(),
-                kind: component.kind.as_str().to_string(),
+                kind: crate::error::component_kind(component.kind).to_string(),
             });
         }
     }
@@ -371,7 +365,11 @@ fn listed(
             })
             .map(|name| HostError::NotListed {
                 aggregate: name.clone(),
-                kind: kind.as_str().to_string(),
+                kind: match process_manager(catalog, name) {
+                    true => ComponentKind::ProcessManager.as_str_name(),
+                    false => crate::error::component_kind(kind),
+                }
+                .to_string(),
             })
     };
     match unlisted(&local.aggregates, Kind::Aggregate)
@@ -380,6 +378,26 @@ fn listed(
     {
         Some(error) => Err(error),
         None => Ok(()),
+    }
+}
+
+/// Whether the in-process upcaster `component` is registered: always, its
+/// aggregate the one its `upcasts` names; refused when no aggregate here
+/// is that one ([`HostError::UpcastsUnregistered`]), and, naming none, it
+/// is no upcaster registered.
+fn upcasts_registered(
+    component: &crate::config::ComponentConfig,
+    catalog: &Catalog,
+) -> Result<bool, HostError> {
+    let Some(aggregate) = component.upcasts.as_deref() else {
+        return Ok(false);
+    };
+    match catalog.aggregates().any(|d| d == aggregate) {
+        true => Ok(true),
+        false => Err(HostError::UpcastsUnregistered {
+            component: component.name.clone(),
+            aggregate: aggregate.to_string(),
+        }),
     }
 }
 
@@ -798,7 +816,7 @@ fn registered(
     {
         return Err(HostError::NotExposable {
             aggregate: name.clone(),
-            kind: PROCESS_MANAGER.to_string(),
+            kind: ComponentKind::ProcessManager.as_str_name().to_string(),
         });
     }
     Ok((registry, exposed))

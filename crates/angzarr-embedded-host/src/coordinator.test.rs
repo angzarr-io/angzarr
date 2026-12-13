@@ -196,13 +196,18 @@ async fn without_the_bearer_the_gate_refuses_and_nothing_is_written() {
 }
 
 /// WHY: an `authorization` header carries visible ASCII only. A secret it
-/// cannot carry is refused when the port is built, by a key, never sent
-/// mangled or dropped silently.
+/// cannot carry is refused when the port is built, under the spec's key
+/// (decision 14.157), never sent mangled or dropped silently.
 #[tokio::test]
 async fn a_secret_a_header_cannot_carry_is_refused_when_the_port_is_built() {
     let built = RemoteCoordinator::new(nowhere()).presenting("line\nbreak");
 
     assert_eq!(built.err(), Some(BearerNotText));
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&BearerNotText),
+        "ANGZARR_REASON_BEARER_NOT_TEXT"
+    );
+    assert!(coded_diagnostic::Diagnostic::args(&BearerNotText).is_empty());
 }
 
 /// WHY: a policy step into a remote aggregate goes by `Handle` too, with its

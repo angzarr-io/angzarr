@@ -257,8 +257,8 @@ fn described(
         }
     };
     if named != aggregate {
-        return Err(Misconfigured::DescriptorNoAggregate {
-            component: descriptor.name,
+        return Err(Misconfigured::DescriptorNotItsComponent {
+            component: aggregate.to_string(),
             kind: kind.as_str_name().to_string(),
         });
     }

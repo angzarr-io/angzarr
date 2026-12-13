@@ -1,43 +1,18 @@
 # Messages for this crate's diagnostics. Each id is a diagnostic's code
 # without the crate's name, which the build prefixes
-# (coded_diagnostic::build); the variables are its args.
+# (coded_diagnostic::build); the variables are its args. A condition the
+# spec keys is coded under its key, whose English is the spec's catalog
+# (angzarr_proto::REASONS_EN_US; decision 14.157), never here.
 
 descriptors = the descriptor set does not decode: { $detail }
 file-not-in-set = { $file } is not in the descriptor set
-unknown-component = { $message } names the component { $component }, which no message declares
-unknown-emit = { $command } emits { $event }, which is not a message of the descriptor set
-root-field-type = { $message } marks { $field } (root), which is neither a string nor an io.angzarr.v1.UUID, or is repeated, a map or a oneof member
-root-on-non-input = { $message } marks { $field } (root), but is neither a command nor a fact
-two-root-fields = { $message } marks both { $field } and { $other } (root): one field names its stream
-unknown-refusal = { $command } refuses { $refusal }, which is not a message of the descriptor set
-unowned-aggregate = { $policy } names the aggregate { $aggregate }, which no aggregate or process manager owns
-unsupported-kind = { $component } is a component of kind { $kind }, which this generator does not emit
-json-flatten = { $message }.{ $field } declares json_flatten, but only a singular message field written as an object can be flattened
-name-taken = { $first } and { $second } both take the name { $name } in the domain layer; rename one
-well-known-type = { $message }.{ $field } is a { $type_name }; only google.protobuf.Timestamp and google.protobuf.Duration are mapped
-enum-zero = { $enum_name }'s zero value is { $value }; name it *_UNSPECIFIED
 no-wire-path = no Rust path is given for the prost types of package { $package }
 no-domain-path = { $message } holds types of package { $package }, but no Rust path is given for its domain layer
-policy-name-taken = { $first } and { $second } are both named { $name }, which one generation declares once; rename one
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
-reserved-name = { $message } is named { $name }, which the generated domain layer gives the runtime's own { $name }; rename it
-component-name = { $component }'s name "{ $name }" is not lower-case letters, digits and -, starting with a letter; every component declares its component_name
-refusal-choice-name = { $message } is named { $name }, which the generated domain layer gives the refusals of { $command }; rename it
-interface-name = { $message } is named { $name }, which the generated domain layer gives { $component }'s interface or its facts; rename it, or name the component (its component option's name)
-state-name = { $message } is the state of an aggregate or a process manager, and its name does not end in State: its interface, named for it less that suffix, would take its name; name it { $name }
 scaffold-no-component = the scaffold's configuration takes snapshots of { $component }, which the protos declare as a policy or a projector: it holds no state
-input-mismatch = { $path } takes { $message } as { $found }, but the proto declares it a { $expected }
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
-app-config = the host config does not read as one: { $cause }
-app-refused = the host config has { $count } lints; nothing is written
 app-manifest = the manifest does not read as one: { $detail }
 app-domain-path = the domain crate's { $path } is no Rust path: name it as Rust does (examples_proto, not examples-proto)
-app-unknown-component = the { $kind } { $name } is no component of the protos
-app-duplicate-component = the component { $name } is listed more than once
-app-unlisted-aggregate = the protos declare the aggregate { $aggregate }, which the config does not list
-app-policy-source-absent = the policy { $policy } reads the aggregate { $aggregate }, which no component of the application owns
-app-policy-target-absent = the policy { $policy } sends to the aggregate { $aggregate }, which no component of the application owns; list it, remote if it runs elsewhere
-app-not-exposable = { $name } is a { $kind }, which cannot be exposed: only an aggregate is
 app-unknown-language = { $name } is in { $language }, which has no default launch; give it a launch
 app-empty-launch = { $name }'s launch names no program
 unapplied-emit = { $command } emits { $event }, which no (event) entry for its component names: nothing folds it
@@ -45,21 +20,6 @@ unowned-target = { $policy } sends to the aggregate { $aggregate }, which no agg
 unproduced-source = { $policy } reacts to the aggregate { $aggregate }, which no aggregate or process manager of the protos produces
 idle-component = { $component } is named by no (command), (fact) or (event) entry: it handles nothing
 no-starting-input = { $component } is a process manager listing no starting_types: it can never start an instance
-no-output-aggregate = the policy { $component } declares no output_aggregate; declare its one destination
-foreign-refusal = { $command } refuses { $refusal }, a message of another aggregate's package; refuse with the command's own aggregate's types
-foreign-input = the { $kind } { $message } is declared in { $package }, not in its aggregate's package { $aggregate_package }; declare it there
-no-event = { $component } names no event: an event handler handles the events its (event) entries name; add one
-override-on-owned = the (event) entry of { $component } for { $event } sets the aggregate { $aggregate }, but the event has an owner in the descriptor set; the override is for an owner outside it, so remove it
-event-folded-twice = { $event } is folded by two stateful components, { $first } and { $second }; one component folds an event, the aggregate that records it or the process manager whose own event it is
-event-without-source = { $component } names { $event }, which no aggregate or process manager folds and whose entry sets no aggregate; set the aggregate of the entry
-starting-type-not-handled = { $component } lists the starting type { $starting_type }, which is no event it handles; a process manager starts from an event of another aggregate its (event) entries name, so list one of those
-input-to-process-manager = { $message } is a { $kind } naming { $component }, a process manager; a process manager takes no { $kind }, only events, so name the aggregate that takes it
-sends-not-input = { $component } sends { $sends }, which is no command or fact of an aggregate; send one an aggregate declares
-duplicate-name = { $first } and { $second } are both named { $name }; a component's name seeds its derived ids and routing, so give each its own
-commuting-not-own = { $event } commutes with { $other }, which is no event of the same aggregate; a window holds one stream's events, so name one of its own
-commuting-one-sided = { $event } commutes with { $other }, but { $other } does not name { $event } back; commuting is symmetric, so add to { $other }: { $declaration }
-commutes-on-process-manager = { $event } declares (io.angzarr.v1.commutes_with), but { $component } is a process manager; conflict modes are an aggregate's, so remove it
-command-and-fact = { $message } carries both (io.angzarr.v1.command) and (io.angzarr.v1.fact); a message is one or the other
 never-refused = { $command } refuses nothing: it is never refused, so should this be a fact?
 cycle = the sends and subscriptions form the cycle { $cycle }; a game loop is a legitimate cycle, but check it is meant
 consumer-skipped = the consumer { $consumer } of { $event } is outside this generation and was skipped; cross-aggregate references generally should not exist, so check it

@@ -1,9 +1,13 @@
 //! The descriptor set as protobuf: bytes this generator cannot read, or
 //! types and names the generated domain layer cannot map. Each names the
-//! proto element to change.
+//! proto element to change. A name or type the domain layer derives from
+//! the protos that it cannot map is refused under its spec key and args
+//! (decision 14.157; reason-keys.md section 13.16 to 13.22); bytes that are
+//! no descriptor set keep this crate's code.
 
 use std::fmt;
 
+use angzarr_proto::v1::{AngzarrReason, reason_args as args};
 use coded_diagnostic::{Arg, Diagnostic, code};
 
 use super::{text, texts};
@@ -73,14 +77,14 @@ impl Diagnostic for ProtoError {
     fn code(&self) -> &'static str {
         match self {
             ProtoError::Descriptors { .. } => code!("descriptors"),
-            ProtoError::NameTaken { .. } => code!("name-taken"),
-            ProtoError::JsonFlatten { .. } => code!("json-flatten"),
-            ProtoError::WellKnownType { .. } => code!("well-known-type"),
-            ProtoError::EnumZero { .. } => code!("enum-zero"),
-            ProtoError::ReservedName { .. } => code!("reserved-name"),
-            ProtoError::RefusalChoiceName { .. } => code!("refusal-choice-name"),
-            ProtoError::InterfaceName { .. } => code!("interface-name"),
-            ProtoError::StateName { .. } => code!("state-name"),
+            ProtoError::NameTaken { .. }
+            | ProtoError::RefusalChoiceName { .. }
+            | ProtoError::InterfaceName { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
+            ProtoError::JsonFlatten { .. } => AngzarrReason::FlattenFieldUnusable.as_str_name(),
+            ProtoError::WellKnownType { .. } => AngzarrReason::WellKnownTypeUnmapped.as_str_name(),
+            ProtoError::EnumZero { .. } => AngzarrReason::EnumZeroNotUnspecified.as_str_name(),
+            ProtoError::ReservedName { .. } => AngzarrReason::NameReserved.as_str_name(),
+            ProtoError::StateName { .. } => AngzarrReason::StateNameWithoutSuffix.as_str_name(),
         }
     }
 
@@ -92,7 +96,21 @@ impl Diagnostic for ProtoError {
                 name,
                 first,
                 second,
-            } => texts![name, first, second],
+            }
+            | E::RefusalChoiceName {
+                name,
+                message: first,
+                command: second,
+            }
+            | E::InterfaceName {
+                name,
+                message: first,
+                component: second,
+            } => vec![
+                (args::NAME, name.as_str().into()),
+                (args::FIRST, first.as_str().into()),
+                (args::SECOND, second.as_str().into()),
+            ],
             E::JsonFlatten { message, field } => texts![message, field],
             E::WellKnownType {
                 message,
@@ -101,17 +119,10 @@ impl Diagnostic for ProtoError {
             } => texts![message, field, type_name],
             E::EnumZero { enum_name, value } => texts![enum_name, value],
             E::ReservedName { message, name } => texts![message, name],
-            E::RefusalChoiceName {
-                message,
-                name,
-                command,
-            } => texts![message, name, command],
-            E::InterfaceName {
-                message,
-                name,
-                component,
-            } => texts![message, name, component],
-            E::StateName { message, name } => texts![message, name],
+            E::StateName { message, name } => vec![
+                (args::MESSAGE, message.as_str().into()),
+                (args::SUGGESTED_NAME, name.as_str().into()),
+            ],
         }
     }
 }
@@ -146,18 +157,18 @@ pub(super) fn samples() -> Vec<ProtoError> {
             name: text("name"),
         },
         E::RefusalChoiceName {
-            message: text("message"),
+            message: text("first"),
             name: text("name"),
-            command: text("command"),
+            command: text("second"),
         },
         E::InterfaceName {
-            message: text("message"),
+            message: text("first"),
             name: text("name"),
-            component: text("component"),
+            component: text("second"),
         },
         E::StateName {
             message: text("message"),
-            name: text("name"),
+            name: text("suggested_name"),
         },
     ]
 }

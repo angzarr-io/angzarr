@@ -23,11 +23,12 @@
 use std::fmt;
 
 use angzarr_embedded::{Answered, Coordinated, CoordinatorPort};
+use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use angzarr_router::error::CodedError;
-use coded_diagnostic::{code, Arg, Diagnostic};
+use coded_diagnostic::{Arg, Diagnostic};
 use tonic::metadata::AsciiMetadataValue;
 use tonic::transport::Channel;
 use tonic::{Request, Response, Status};
@@ -141,6 +142,7 @@ fn accepted_of(accepted: Accepted) -> Answered {
 
 /// A bearer secret that is not visible ASCII, which an `authorization`
 /// header cannot carry. The secret is never in the error.
+/// `ANGZARR_REASON_BEARER_NOT_TEXT` (decision 14.157).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BearerNotText;
 
@@ -154,7 +156,7 @@ impl std::error::Error for BearerNotText {}
 
 impl Diagnostic for BearerNotText {
     fn code(&self) -> &str {
-        code!("bearer-not-text")
+        AngzarrReason::BearerNotText.as_str_name()
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {

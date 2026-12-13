@@ -4,7 +4,6 @@
 //! a root field is copied by its number and kind; a root field the
 //! generator cannot derive a root from fails generation.
 
-use angzarr_codegen::{CodegenError, MarkupError};
 use angzarr_proto::v1::RootKind;
 use coded_diagnostic::Diagnostic as _;
 use cucumber::{given, then};
@@ -199,8 +198,10 @@ fn input_root(w: &mut Generator, kind: String, input: String, number: String, ro
     }
 }
 
-#[then("generation fails naming the message and the field")]
-fn fails_naming(w: &mut Generator) {
+/// Refused under its spec key (decision 14.157), naming the message and
+/// the field.
+#[then(regex = r#"^generation fails with reason ([A-Z_]+) naming the message and the field$"#)]
+fn fails_naming(w: &mut Generator, key: String) {
     let (message, field) = w.marked.clone().expect("a marked field");
     let Some(Err(error)) = w.layers.as_ref() else {
         panic!(
@@ -208,17 +209,7 @@ fn fails_naming(w: &mut Generator) {
             w.layers.as_ref().map(|l| l.is_ok())
         );
     };
-    assert!(
-        matches!(
-            error,
-            CodegenError::Markup(
-                MarkupError::RootFieldType { .. }
-                    | MarkupError::RootOnNonInput { .. }
-                    | MarkupError::TwoRootFields { .. }
-            )
-        ),
-        "{error:?} is not a root field's"
-    );
+    assert_eq!(error.code(), key, "{error:?}");
     let args: Vec<String> = error.args().iter().map(|(_, a)| format!("{a:?}")).collect();
     assert!(args.iter().any(|a| a.contains(&message)), "{args:?}");
     assert!(args.iter().any(|a| a.contains(&field)), "{args:?}");

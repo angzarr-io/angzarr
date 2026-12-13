@@ -46,6 +46,19 @@ pub(crate) enum ComponentKind {
 }
 
 impl ComponentKind {
+    /// Its `ComponentKind` name, a `component_kind` arg's value
+    /// (`COMPONENT_KIND_AGGREGATE`).
+    pub(crate) fn component_kind(self) -> &'static str {
+        use angzarr_proto::v1::ComponentKind as Proto;
+        match self {
+            ComponentKind::Aggregate => Proto::Aggregate,
+            ComponentKind::Policy => Proto::Policy,
+            ComponentKind::ProcessManager => Proto::ProcessManager,
+            ComponentKind::Projector => Proto::Projector,
+        }
+        .as_str_name()
+    }
+
     /// The kind a `ComponentOptions` declares, by the arm of its `kind`
     /// oneof that is set, with that arm's declaration (decision 14.78);
     /// `None` when no arm is.
@@ -217,9 +230,11 @@ impl Component {
     /// A policy's target: the stateful component of `components` owning its
     /// output aggregate, refused when none does.
     pub fn target<'a>(&self, components: &'a [Component]) -> Result<&'a Component, MarkupError> {
-        owner(components, &self.output_aggregate).ok_or_else(|| MarkupError::UnownedAggregate {
-            policy: self.anchor.full_name().to_string(),
-            aggregate: self.output_aggregate.clone(),
+        owner(components, &self.output_aggregate).ok_or_else(|| {
+            MarkupError::UnownedOutputAggregate {
+                policy: self.anchor.full_name().to_string(),
+                aggregate: self.output_aggregate.clone(),
+            }
         })
     }
 
@@ -1094,6 +1109,8 @@ fn command_input(
                 return Err(MarkupError::ForeignRefusal {
                     command: command(),
                     refusal,
+                    package: found.package_name().to_string(),
+                    aggregate_package: message.package_name().to_string(),
                 });
             }
             Ok(found)

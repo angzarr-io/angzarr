@@ -189,19 +189,18 @@ impl Languages {
 
     /// Whether every component of `config` is in one of these languages:
     /// the first that is not is refused as [`HostError::UnknownLanguage`],
-    /// naming its key path (`component[1].language`) and the languages
-    /// loaded.
+    /// naming the component and the languages loaded.
     pub fn check(&self, config: &HostConfig) -> Result<(), HostError> {
         (0..config.components.len()).try_for_each(|index| self.of(config, index).map(|_| ()))
     }
 
     /// The language of `config`'s component `index`, or
-    /// [`HostError::UnknownLanguage`] naming its key path.
+    /// [`HostError::UnknownLanguage`] naming the component.
     pub(crate) fn of(&self, config: &HostConfig, index: usize) -> Result<&Language, HostError> {
         let component = &config.components[index];
         self.get(&component.language)
             .ok_or_else(|| HostError::UnknownLanguage {
-                key: format!("component[{index}].language"),
+                component: component.name.clone(),
                 language: component.language.clone(),
                 loaded: self.names().collect::<Vec<_>>().join(","),
             })

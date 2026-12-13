@@ -159,7 +159,7 @@ fn a_loaded_language_launches_by_its_default() {
 /// in name order; loading it admits it, and a language loaded again under
 /// a built-in's name replaces it.
 #[test]
-fn a_language_not_loaded_is_refused_with_its_key_path_and_the_loaded_languages() {
+fn a_language_not_loaded_is_refused_naming_its_component_and_the_loaded_languages() {
     let text = stamped(
         "component:\n  - name: table\n    kind: aggregate\n    language: rust\n  \
          - name: dealer\n    kind: aggregate\n    language: go\n    launch: [./bin/dealer]\n",
@@ -168,7 +168,7 @@ fn a_language_not_loaded_is_refused_with_its_key_path_and_the_loaded_languages()
     assert_eq!(
         Languages::builtin().check(&config),
         Err(HostError::UnknownLanguage {
-            key: "component[1].language".to_string(),
+            component: "dealer".to_string(),
             language: "go".to_string(),
             loaded: "python,rust".to_string(),
         })
@@ -218,7 +218,7 @@ fn exposing_anything_but_an_aggregate_is_refused_at_start() {
                 crate::Host::start_blocking(config).err(),
                 Some(HostError::NotExposable {
                     aggregate: "table-player".to_string(),
-                    kind: kind.as_str().to_string(),
+                    kind: crate::error::component_kind(kind).to_string(),
                 }),
                 "{kind:?} exposed {expose:?}"
             );

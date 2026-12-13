@@ -107,6 +107,10 @@ impl Diagnostic for CodegenError {
     fn args(&self) -> Vec<(&str, Arg)> {
         self.concern().args()
     }
+
+    fn related(&self) -> Vec<&dyn Diagnostic> {
+        self.concern().related()
+    }
 }
 
 /// One value of every error this crate defines, for the catalog test:
@@ -134,62 +138,5 @@ pub(crate) fn text(field: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use coded_diagnostic::{Arg, Diagnostic, code};
-
-    use super::{CodegenError, MarkupError, diagnostic_samples, text};
-
-    /// Each text arg of a sample is its own name, so a message showing one
-    /// arg in another's place reads wrong where it is rendered.
-    #[test]
-    fn every_samples_text_args_are_their_own_names() {
-        for sample in diagnostic_samples() {
-            for (name, arg) in sample.args() {
-                if let Arg::Str(value) = arg {
-                    assert_eq!(value, name, "{}", sample.code());
-                }
-            }
-        }
-    }
-
-    /// Each concern's error displays as its code and args on its own, as
-    /// it does as a [`CodegenError`].
-    #[test]
-    fn every_concern_displays_as_its_code_and_args() {
-        fn check<E: Diagnostic + Clone + Into<CodegenError>>(samples: Vec<E>) {
-            for concern in samples {
-                let shown = concern.to_string();
-                assert!(shown.starts_with(concern.code()), "{shown}");
-                assert_eq!(
-                    shown,
-                    Into::<CodegenError>::into(concern.clone()).to_string()
-                );
-            }
-        }
-        check(super::proto::samples());
-        check(super::markup::samples());
-        check(super::usage::samples());
-        check(super::app::samples());
-    }
-
-    /// A refusal displays as its concern's code and args, through the
-    /// wrapper as on its own.
-    #[test]
-    fn a_refusal_is_its_concerns_code_and_args() {
-        let concern = MarkupError::UnknownEmit {
-            command: text("command"),
-            event: text("event"),
-        };
-        let error = CodegenError::from(concern.clone());
-        assert!(matches!(
-            error,
-            CodegenError::Markup(MarkupError::UnknownEmit { .. })
-        ));
-        assert_eq!(error.code(), concern.code());
-        assert_eq!(error.to_string(), concern.to_string());
-        assert_eq!(
-            error.to_string(),
-            concat!(code!("unknown-emit"), " command=command event=event")
-        );
-    }
-}
+#[path = "mod.test.rs"]
+mod tests;

@@ -238,7 +238,7 @@ fn a_command_handler_registers_by_its_descriptor() {
             "hello",
             aggregate_of("elsewhere", Some(base_state()))
         )),
-        Some(Misconfigured::DescriptorNoAggregate {
+        Some(Misconfigured::DescriptorNotItsComponent {
             component: "hello".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
         }),
@@ -354,14 +354,26 @@ fn a_described_aggregate_is_replaced_whole_by_its_new_descriptor() {
             component: "hello".to_string()
         })
     );
-    assert!(
-        description
-            .replace(named(
-                "hello",
-                process_manager_of("hello", Some(base_state()), &[])
-            ))
-            .is_err(),
+    assert_eq!(
+        description.replace(named(
+            "hello",
+            process_manager_of("hello", Some(base_state()), &[])
+        )),
+        Err(Misconfigured::DescriptorNoKind {
+            component: "hello".to_string()
+        }),
         "another kind is no description of it again"
+    );
+    assert_eq!(
+        description.replace(named(
+            "hello",
+            aggregate_of("elsewhere", Some(base_state()))
+        )),
+        Err(Misconfigured::DescriptorNotItsComponent {
+            component: "hello".to_string(),
+            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        }),
+        "another aggregate's is no description of it again (decision 14.157)"
     );
     assert_eq!(
         registry.catalog().rules_version("hello").as_deref(),
