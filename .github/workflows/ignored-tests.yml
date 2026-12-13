@@ -2,8 +2,10 @@
 # (cargo-nextest, `--run-ignored only`). They are ignored from `just test` for
 # their cost (angzarr-build's local apps build and run against angzarr-embedded
 # fetched from github.com) or their needs (the full history), so no push runs
-# them; this is what does. The ones needing a host's own setup (uv and the
-# Python player's checkout) are left out by the recipe (`ignored_needs_host`).
+# them; this is what does. uv is set up for angzarr-codegen's generated Python
+# project, run against the client it pins, on the projects' Python floor. The
+# ones needing a host's own setup (the Python player's checkout) are left out
+# by the recipe (`ignored_needs_host`).
 #
 # Every action is pinned to a commit, its release in the comment; every tool
 # to a version.
@@ -23,6 +25,10 @@ env:
   CARGO_TERM_COLOR: never
   TOOLS: just@1.40.0,cargo-nextest@0.9.146
   MOLD_VERSION: '2.42.1'
+  UV_VERSION: '0.13.1'
+  # requires-python ">=3.11": the floor of the projects the generator writes
+  # and of the client they pin.
+  PYTHON_FLOOR: '3.11'
 
 jobs:
   ignored:
@@ -49,6 +55,13 @@ jobs:
         with:
           tool: ${{ env.TOOLS }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      # uv, and UV_PYTHON set to the floor (uv fetches that Python): angzarr-codegen's
+      # test_the_generated_project_runs_its_tests_against_the_pinned_client.
+      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: ${{ env.PYTHON_FLOOR }}
+          enable-cache: false
       - run: just test-ignored
       - name: The gate's log
         if: always()
