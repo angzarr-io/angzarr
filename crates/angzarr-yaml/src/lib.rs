@@ -1164,7 +1164,12 @@ fn plain_ok(s: &str, at: At) -> bool {
     let (Some(first), Some(last)) = (s.chars().next(), s.chars().next_back()) else {
         return false;
     };
+    // A marker before a space and more (`--- x`) is one at column 0, where
+    // a root key or scalar sits ([`no_document_marker`]); a tab after it is
+    // escaped below.
     if matches!(s, "~" | "null" | "---" | "...")
+        || s.starts_with("--- ")
+        || s.starts_with("... ")
         || first.is_whitespace()
         || last.is_whitespace()
         || s.chars().any(escaped)

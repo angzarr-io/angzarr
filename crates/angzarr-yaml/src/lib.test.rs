@@ -506,6 +506,8 @@ mod roundtrip {
         "--",
         "---",
         "...",
+        "--- x",
+        "... x",
         "- ",
         "-1/4",
         ",",
@@ -1051,6 +1053,27 @@ fn a_long_sequence_parses_in_time_proportional_to_its_length() {
         ratio < 48.0,
         "16 times the items took {ratio:.0} times as long: {fastest:?}"
     );
+}
+
+/// A root key or root scalar that starts like a marker with content
+/// (`--- x`, `... x`) is written quoted: written plain it would sit at
+/// column 0, where the reader refuses it as a document marker, and the
+/// writer's own output would not read back.
+#[test]
+fn a_root_key_or_scalar_like_a_marker_is_written_quoted() {
+    for text in ["--- x", "... x", "---  x", "... a: b", "--- [x]"] {
+        round_trips(&s(text));
+        round_trips(&Value::Map(vec![(text.into(), s("v"))]));
+        round_trips(&Value::Map(vec![("k".into(), s(text))]));
+        round_trips(&Value::Seq(vec![s(text)]));
+    }
+    assert_eq!(
+        write(&Value::Map(vec![("--- x".into(), s("v"))]), 2),
+        "\"--- x\": v\n"
+    );
+    assert_eq!(write(&s("... x"), 2), "\"... x\"\n");
+    // Not a marker: no space after it.
+    assert_eq!(write(&s("---x"), 2), "---x\n");
 }
 
 /// A comma may end a flow collection: `[a, b, ]` is two items, not a null
