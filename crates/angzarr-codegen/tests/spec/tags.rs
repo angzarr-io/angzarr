@@ -9,11 +9,17 @@
 //! - `pending_*`: a generated shape the embedded runtime or a client does
 //!   not take yet; the generator emits it with the runtime's rework.
 //!
+//! No kind promises a pass. The tagged scenarios run on their own after the
+//! rest ([`stale`]): one that passes fails the run, naming its tag, which
+//! no longer holds: bind its scenario, or, if angzarr-cli does not meet it,
+//! make the binding that let it pass assert what its line says.
+//!
 //! A tag names a scenario by its ID (`C-0517`) or one row of an outline's
 //! examples, counted from 1 across its tables (`C-0517#2`).
 
 use std::collections::BTreeMap;
 
+use cucumber::event::ScenarioFinished;
 use cucumber::feature::Ext as _;
 use cucumber::gherkin::{Feature, GherkinEnv, Scenario};
 
@@ -138,8 +144,9 @@ fn scenarios(features: &str) -> Vec<Scenario> {
         .collect()
 }
 
-/// What the run left out, by tag, and how many it ran.
-pub fn listing(features: &str) -> String {
+/// What the run left out, by tag, with how each tag's scenarios ended when
+/// run on their own (`ended`), and how many it ran.
+pub fn listing(features: &str, ended: &[Ended]) -> String {
     let all = scenarios(features);
     let mut by_tag: BTreeMap<&str, (Tag, Vec<String>)> = BTreeMap::new();
     for scenario in &all {
@@ -156,14 +163,69 @@ pub fn listing(features: &str) -> String {
         tagged
     );
     for (name, (tag, keys)) in by_tag {
+        let of_tag: Vec<&Ended> = ended.iter().filter(|(_, t, _)| t.name == name).collect();
         out += &format!(
-            "  @{name} ({}): {}\n    {}\n",
+            "  @{name} ({}): {}\n    {}\n    {}\n",
             keys.len(),
             tag.why,
-            keys.join(" ")
+            keys.join(" "),
+            ran(&of_tag)
         );
     }
     out
+}
+
+/// How a scenario ended when it was run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ending {
+    /// Every step passed.
+    Passed,
+    /// A step matched no binding.
+    Unbound,
+    /// A bound step failed.
+    Failed,
+}
+
+impl Ending {
+    /// How the scenario `finished` ended.
+    pub fn of(finished: &ScenarioFinished) -> Ending {
+        match finished {
+            ScenarioFinished::StepPassed => Ending::Passed,
+            ScenarioFinished::StepSkipped => Ending::Unbound,
+            ScenarioFinished::StepFailed(..) | ScenarioFinished::BeforeHookFailed(_) => {
+                Ending::Failed
+            }
+        }
+    }
+}
+
+/// A tagged scenario, run: its key, its tag and how it ended.
+pub type Ended = (String, Tag, Ending);
+
+/// The tags that no longer hold, each as the run names it: every tagged
+/// scenario that passed, whatever its kind (the module's header says what
+/// each kind promises: none promises a pass).
+pub fn stale(ended: &[Ended]) -> Vec<String> {
+    (ended.iter())
+        .filter(|(_, _, ending)| *ending == Ending::Passed)
+        .map(|(key, tag, _)| {
+            format!(
+                "{key} passes, so its tag @{} no longer holds: bind it (take its row out of tags::TAGGED)",
+                tag.name
+            )
+        })
+        .collect()
+}
+
+/// How the tagged scenarios of `ended` ended, counted.
+fn ran(ended: &[&Ended]) -> String {
+    let count = |wanted: Ending| ended.iter().filter(|(_, _, e)| *e == wanted).count();
+    format!(
+        "ran: {} at a step no binding matches, {} at a failing step, {} passed",
+        count(Ending::Unbound),
+        count(Ending::Failed),
+        count(Ending::Passed),
+    )
 }
 
 /// Every scenario carries one ID; every tag names a scenario, or one of

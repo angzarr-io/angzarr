@@ -8,13 +8,17 @@
 //! process manager's events land in its input's edition. angzarr-embedded
 //! serves no edition administration RPC (those are the distributed
 //! transport's): a scenario's "ForkStream" is the application forking the
-//! stream through its store, as `Coordinator::fork` writes it.
+//! stream through its store at the fork sequence it states, as
+//! `Coordinator::fork_from` writes it, and the request refused is the
+//! store's refusal, answered as angzarr-embedded-serve answers a store
+//! error ([`fork_answer`]).
 
 use cucumber::{given, then, when};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use angzarr_coordinator::angzarr_coordinator_base::Coded;
 use angzarr_embedded::angzarr_ports::{Cause, Editions, StoreError};
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
@@ -291,11 +295,36 @@ async fn was_refused(
     );
 }
 
+/// ForkStream from main (decision 14.107) at the fork sequence the scenario
+/// states, main's head when it states none: the store writes the fork, or
+/// refuses it (a second fork, one above main's head); what it came to is
+/// kept.
 #[when(
     regex = r#"^ForkStream forks "([\w-]+)" "([\w-]+)" into edition "([\w-]+)"(?: at fork_sequence (\d+))?$"#
 )]
 fn fork_stream(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: String) {
-    forked_into(w, aggregate, name, edition, at);
+    w.begin();
+    let main = w.cover(&aggregate, &name);
+    let at = (at.parse::<u64>()).unwrap_or_else(|_| w.pages(&main).len() as u64);
+    let cover = in_edition(&main, Some(&edition));
+    let forked = w.fork_from(&cover, None, at);
+    w.forked = Some((cover, forked));
+}
+
+/// The last ForkStream's stream and the store's refusal of it, as
+/// angzarr-embedded-serve answers a store error
+/// (`angzarr_embedded_serve::coded`, the coordinators' answer to every
+/// store error): a second fork ALREADY_EXISTS, a fork above its parent's
+/// head ABORTED, a parent edition with no fork of the stream
+/// FAILED_PRECONDITION `ANGZARR_REASON_EDITION_NOT_FORKED`.
+fn fork_answer(w: &Coordinator) -> (Cover, Coded) {
+    let (cover, forked) = w.forked.clone().expect("a ForkStream");
+    let refused = match forked {
+        Err(refused) => refused,
+        Ok(()) => panic!("the fork was written"),
+    };
+    let answer = angzarr_embedded_serve::coded(&angzarr_embedded::KernelError::Store(refused));
+    (cover, answer)
 }
 
 /// ForkStream from a parent edition (decision 14.142): the store writes
@@ -322,19 +351,14 @@ fn not_forked_into(w: &mut Coordinator, aggregate: String, name: String, edition
     has_no_fork(w, aggregate, name, edition);
 }
 
-/// The store's refusal of the fork, as ForkStream answers it: the
-/// kernel's status and reason for a store error.
+/// The store's refusal of the fork, as ForkStream answers it
+/// ([`fork_answer`]): its status, reason and edition.
 #[then(regex = r#"^the request is refused (\w+) with reason (\w+), naming edition "([\w-]+)"$"#)]
 fn fork_refused(w: &mut Coordinator, grpc: String, reason: String, edition: String) {
-    let (cover, forked) = w.forked.clone().expect("a ForkStream");
-    let refused = match forked {
-        Err(refused) => refused,
-        Ok(()) => panic!("the fork was written"),
-    };
-    let answer = Answered::of_kernel(&angzarr_embedded::KernelError::Store(refused));
-    assert_eq!(answer.status(), Some(status(&grpc)), "{answer:?}");
-    assert_eq!(answer.reason(), Some(reason.as_str()), "{answer:?}");
-    assert_eq!(answer.arg("edition"), Some(edition.as_str()), "{answer:?}");
+    let (cover, answer) = fork_answer(w);
+    assert_eq!(answer.code.name(), grpc, "{answer:?}");
+    assert_eq!(answer.key, reason, "{answer:?}");
+    assert_eq!(answer.args.get("edition"), Some(&edition), "{answer:?}");
     let editions = w.store.list_editions().ready().expect("the editions list");
     assert!(
         editions
@@ -342,6 +366,60 @@ fn fork_refused(w: &mut Coordinator, grpc: String, reason: String, edition: Stri
             .all(|e| cover.edition.as_ref() != Some(&e.name)),
         "no fork written: {editions:?}"
     );
+}
+
+/// The store's refusal of a second fork, or of one above main's head, as
+/// ForkStream answers it ([`fork_answer`]).
+#[then(regex = r"^the request is refused (ALREADY_EXISTS|ABORTED)$")]
+fn fork_refused_with(w: &mut Coordinator, grpc: String) {
+    let (_, answer) = fork_answer(w);
+    assert_eq!(answer.code.name(), grpc, "{answer:?}");
+}
+
+/// The stream's one fork, at `at`, in its page's meta-event arm.
+#[then(
+    regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" holds an EditionCreated event at sequence (\d+)$"#
+)]
+fn fork_at(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: u64) {
+    let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
+    let forks: Vec<u64> = (w.pages(&cover).iter())
+        .filter(|page| angzarr_embedded::angzarr_ports::is_fork(page))
+        .map(|page| page.plain_sequence())
+        .collect();
+    assert_eq!(forks, [at]);
+}
+
+/// The stream as its edition reads it (the store's read, the one the
+/// kernel loads a stream through): main's events up to `last_main`, then
+/// the fork at `fork`, and nothing after. It is the stream spoken of from
+/// here on.
+#[then(
+    regex = r#"^"([\w-]+)" "([\w-]+)" loaded in edition "([\w-]+)" is main's events 0 to (\d+), then the fork event at (\d+)$"#
+)]
+fn loaded_to_fork(
+    w: &mut Coordinator,
+    aggregate: String,
+    name: String,
+    edition: String,
+    last_main: usize,
+    fork: u64,
+) {
+    let main = w.cover(&aggregate, &name);
+    let cover = in_edition(&main, Some(&edition));
+    w.speak_of_stream(cover.clone());
+    let pages = w.pages(&cover);
+    let sequences: Vec<u64> = pages.iter().map(|p| p.plain_sequence()).collect();
+    assert_eq!(sequences, (0..=fork).collect::<Vec<_>>());
+    assert_eq!(pages[..=last_main], w.pages(&main)[..=last_main]);
+    let at = &pages[fork as usize];
+    assert!(angzarr_embedded::angzarr_ports::is_fork(at), "{at:?}");
+}
+
+/// No stream holds a fork of the edition: the store lists an edition while
+/// any fork of it exists.
+#[then(regex = r#"^no EditionCreated event of edition "([\w-]+)" exists anywhere$"#)]
+fn no_fork_of_edition(w: &mut Coordinator, edition: String) {
+    no_fork_anywhere(w, edition);
 }
 
 #[then(
@@ -498,8 +576,10 @@ fn holds_no_event_in(w: &mut Coordinator, aggregate: String, name: String, editi
     assert_eq!(w.pages(&cover), w.pages(&main), "it reads as main's");
 }
 
+/// The stream's one fork: ForkStream's, or the earlier one a refused
+/// second fork left alone.
 #[then(
-    regex = r#"^"([\w-]+)" "([^"]+)" in edition "([\w-]+)" holds exactly one EditionCreated event, the one ForkStream wrote$"#
+    regex = r#"^"([\w-]+)" "([^"]+)" in edition "([\w-]+)" (?:still )?holds exactly one EditionCreated event(?:, the one ForkStream wrote)?$"#
 )]
 fn one_fork(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
@@ -673,6 +753,9 @@ async fn loaded_for_command(w: &mut Coordinator, aggregate: String, name: String
 
 #[then("the EditionCreated is handed to no policy, process manager, aggregate or projector")]
 fn no_handler_given_fork(w: &mut Coordinator) {
+    // The EditionCreated is ForkStream's: a refused fork wrote none to hand.
+    let forked = w.forked.as_ref().map(|(_, forked)| forked);
+    assert!(matches!(forked, Some(Ok(()))), "{forked:?}");
     for def in &w.policies {
         let script = locked(&def.script);
         for source in &script.sources {

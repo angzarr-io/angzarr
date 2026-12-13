@@ -293,13 +293,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1051", SLICE_7D_FACT_STALL),
     ("C-1110", UNBOUND_PM_TRANSIENT),
     ("C-0628", NO_EDITION_ADMIN),
-    ("C-0631", NO_EDITION_ADMIN),
     ("C-0812", NO_EDITION_ADMIN),
     ("C-0817#2", NO_CORRELATION_READS),
     ("C-0814", NO_EDITION_ADMIN),
     ("C-0636", NO_EDITION_ADMIN),
-    ("C-0661", NO_EDITION_ADMIN),
-    ("C-0662", NO_EDITION_ADMIN),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     // fact_flow.feature
