@@ -53,6 +53,9 @@ enum Bug {
     EmptyAppendUnchecked,
     /// An empty append creates the stream.
     EmptyAppendCreates,
+    /// It checks the expected length, then lands the write at the head as
+    /// it is at a later await: two writes in flight both land.
+    ChecksThenLands,
     // ---- reads
     /// A read ignores its `to`.
     IgnoresTo,
@@ -667,10 +670,33 @@ impl Broken {
         if pages.first().is_some_and(is_fork) && stream.edition.is_some() {
             expected = self.bent_fork(stream, expected, &mut pages).await?;
         }
+        if self.is(Bug::ChecksThenLands) {
+            expected = self
+                .checked_then_landed(stream, expected, &mut pages)
+                .await?;
+        }
         if self.is(Bug::AcceptsAGap) {
             renumber(&mut pages, expected);
         }
         Ok(ControlFlow::Continue((stream, expected, pages)))
+    }
+
+    /// [`Bug::ChecksThenLands`]: the expected length checked, an await, and
+    /// then the pages renumbered to land at the head as it is by then.
+    async fn checked_then_landed(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        pages: &mut [EventPage],
+    ) -> Result<u64, StoreError> {
+        let head = self.inner.head(stream).await?.next_sequence;
+        if head != expected {
+            return Err(StoreError::conflict(stream, expected, head));
+        }
+        YieldOnce(false).await;
+        let head = self.inner.head(stream).await?.next_sequence;
+        renumber(pages, head);
+        Ok(head)
     }
 
     /// A fork's pages, as the bug bends them: the length now expected.
@@ -2481,6 +2507,18 @@ fn the_write_checks_catch_a_split_or_lost_write() {
         a_position_only_write_is_a_step_with_no_stream,
         broken,
         PositionOnlyDropped
+    );
+}
+
+/// Why: a store that checks the expected length and lands the write at a
+/// later await passes every check that awaits one write before the next,
+/// and lands both of two steps that read the stream together.
+#[test]
+fn the_writes_in_flight_check_catches_a_check_apart_from_its_landing() {
+    catches!(
+        two_writes_in_flight_at_one_expected_length_land_one,
+        broken,
+        ChecksThenLands
     );
 }
 

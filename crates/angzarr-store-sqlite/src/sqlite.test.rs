@@ -91,6 +91,19 @@ mod pair {
     angzarr_ports::store_contract!(pair, #[tokio::test], pair(&database()).await);
 }
 
+/// Why: on a file the calls' pool holds several connections, so two
+/// writes in flight on one handle run on two at once, each in its own
+/// SQLite transaction; the base section runs in memory, on one connection,
+/// where they cannot overlap. The write lock taken at `BEGIN IMMEDIATE`
+/// must still land exactly one.
+#[tokio::test]
+async fn two_writes_in_flight_on_a_file_land_one() {
+    angzarr_ports::contract::two_writes_in_flight_at_one_expected_length_land_one(
+        open(&database()).await.unwrap(),
+    )
+    .await;
+}
+
 #[cfg(feature = "purge")]
 mod purge {
     use super::*;

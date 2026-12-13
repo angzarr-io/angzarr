@@ -1211,6 +1211,47 @@ pub async fn a_writes_marks_are_its_owners_positions<S: Store>(store: S) {
     assert_eq!(store.position(key("order-wallet", s)).await, Ok(2));
 }
 
+// ------------------------------------------------- base: writes in flight
+
+/// Two writes in flight at once on ONE stream at one expected length, as
+/// two steps that read the stream together take them: exactly one lands;
+/// the other is a conflict, and nothing of it lands, not its position.
+/// The writes are joined, each polled in turn, so a store that checks the
+/// expected length and lands the write at a later await lets both past the
+/// check, and both land.
+pub async fn two_writes_in_flight_at_one_expected_length_land_one<S: Store>(store: S) {
+    let s = main_stream("account", 1);
+    let (ka, kb) = (
+        key("first", main_stream("order", 1)),
+        key("second", main_stream("order", 2)),
+    );
+    let (ma, mb) = ([mark(ka, 0, 1)], [mark(kb, 0, 1)]);
+    let (pa, pb) = ([page(0, 1)], [page(0, 2)]);
+    let (a, b) = futures_join(
+        store.write(Write {
+            marks: &ma,
+            ..Write::append(ka.handler, s, 0, &pa)
+        }),
+        store.write(Write {
+            marks: &mb,
+            ..Write::append(kb.handler, s, 0, &pb)
+        }),
+    )
+    .await;
+    let (landed, lost, loser): (&[EventPage], _, _) = match (&a, &b) {
+        (Ok(_), Err(_)) => (&pa, &b, kb),
+        (Err(_), Ok(_)) => (&pb, &a, ka),
+        _ => panic!("exactly one of two writes at one expected length lands: {a:?}, {b:?}"),
+    };
+    assert_eq!(*lost, Err(conflict(s, 0, 1)), "the other is a conflict");
+    assert_eq!(
+        store.read(s, 0, None).await.unwrap().pages,
+        landed,
+        "the stream holds the one that landed, densely"
+    );
+    assert_eq!(store.position(loser).await, Ok(0), "nothing of the loser");
+}
+
 // ------------------------------------------------------ base: units of work
 
 // ----------------------------------------- shared handles (two handles)
@@ -5308,6 +5349,7 @@ macro_rules! store_contract {
             a_write_lands_its_events_and_positions_together,
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,
+            two_writes_in_flight_at_one_expected_length_land_one,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
