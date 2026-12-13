@@ -455,18 +455,22 @@ impl Catalog {
     }
 
     /// List `aggregate` as a coordinator elsewhere's. Refused when the name is
-    /// taken, and when a policy or projector here reads its events.
-    pub(crate) fn list_remote(&mut self, aggregate: &str) -> Result<(), Misconfigured> {
+    /// taken, and when a reader here reads its events: a policy or projector
+    /// listed here, or `manager`, a process manager reading them (the
+    /// registry holds its sources).
+    pub(crate) fn list_remote(
+        &mut self,
+        aggregate: &str,
+        manager: Option<&str>,
+    ) -> Result<(), Misconfigured> {
         self.free(aggregate)?;
-        let reader = self
-            .policies
-            .iter()
-            .chain(&self.projectors)
-            .find(|reader| reads(reader, aggregate));
-        if let Some(reader) = reader {
+        let listed = (self.policies.iter().chain(&self.projectors))
+            .find(|reader| reads(reader, aggregate))
+            .map(|reader| reader.name.as_str());
+        if let Some(reader) = listed.or(manager) {
             return Err(Misconfigured::RemoteSource {
                 aggregate: aggregate.to_string(),
-                component: reader.name.clone(),
+                component: reader.to_string(),
             });
         }
         self.remotes.insert(aggregate.to_string());

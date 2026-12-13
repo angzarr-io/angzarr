@@ -16,7 +16,7 @@
 //! coordinator's own default), then handed to the port (the coordinator's
 //! `forward`);
 //! nothing of its stream is loaded, admitted, decided or written here, and
-//! no policy or projector here handles its events
+//! no policy, projector or process manager here handles its events
 //! ([`Misconfigured::RemoteSource`](super::Misconfigured::RemoteSource)). Its answer
 //! comes back as a local aggregate's would: its events, a duplicate, its
 //! refusal, or a failure under the class its status gives. A policy's step into a remote

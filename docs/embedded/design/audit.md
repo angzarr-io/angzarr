@@ -504,10 +504,10 @@ command id fixed before it leaves so a retry is deduplicated there, then
 handed to the port; nothing of its stream is loaded or written here.
 **Remote stays remote** (owner rulings, 2026-10-30): a correlation its
 sender left unset is forwarded unset, so the remote coordinator applies its
-own defaults (a process manager's root, decision 14.31); and a policy or
-projector here whose source is a remote aggregate is refused at registration,
-in either order (`Misconfigured::RemoteSource`), since that aggregate's events
-are never here. Its answer (`Answered`: accepted, with its events and
+own defaults (a process manager's root, decision 14.31); and a policy,
+projector or process manager here whose source is a remote aggregate is
+refused at registration, in either order (`Misconfigured::RemoteSource`),
+since that aggregate's events are never here. Its answer (`Answered`: accepted, with its events and
 its `DeliveryOutcome`, or refused, with the typed refusal) comes back as a
 local aggregate's: its events (in the chain's books, not among the steps
 written here), DUPLICATE, a refusal, or a failure by its status's class.

@@ -709,14 +709,18 @@ impl Registry {
     /// application's and every policy step's, is handed to the port, and
     /// nothing of it is loaded or written here. Refused for an aggregate
     /// registered already, here or remote, and for one whose events a
-    /// policy or projector here handles ([`Misconfigured::RemoteSource`]):
-    /// a remote aggregate stays remote, its events never here.
+    /// policy, projector or process manager here handles
+    /// ([`Misconfigured::RemoteSource`]), whichever registered first: a
+    /// remote aggregate stays remote, its events never here.
     pub fn remote(
         &mut self,
         aggregate: &str,
         coordinator: impl CoordinatorPort + 'static,
     ) -> Result<&mut Self, Misconfigured> {
-        self.catalog.list_remote(aggregate)?;
+        let manager = (self.managers.iter())
+            .find(|entry| entry.sources.iter().any(|source| source == aggregate))
+            .map(|entry| entry.name.as_str());
+        self.catalog.list_remote(aggregate, manager)?;
         self.remotes
             .insert(aggregate.to_string(), Box::new(coordinator));
         Ok(self)
