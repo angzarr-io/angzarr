@@ -18,10 +18,9 @@
 //!   `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its `cause` the status code's
 //!   name and the status's message, the child's own text, verbatim as the
 //!   cause's `ext_err_txt`, a third party's;
-//! - a business status (FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND,
-//!   ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED) is a refusal, and its
-//!   other detail, an `Any`, the typed refusal ([`CodedError::refusal`]);
-//!   any other status carries no typed refusal;
+//! - a refusal is never an error status: it is an OK answer's `refused`
+//!   arm, the typed refusal (decision 14.124), which the router reads from
+//!   the answer;
 //! - a child that is not running or whose health is not SERVING, a
 //!   connection that fails, and an UNAVAILABLE status with no details are
 //!   `ANGZARR_REASON_HANDLER_UNAVAILABLE`, which [`is_retryable`] says to
