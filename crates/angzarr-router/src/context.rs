@@ -1,13 +1,18 @@
 //! The context every command or fact handler is handed beside its input
 //! and rebuilt state ([`CommandContext`]), from the request the coordinator
 //! delivered: a command's `HandleRequest` ([`command_context`]) or a fact's
-//! `RecordRequest` ([`fact_context`]). It is the full angzarr context,
-//! read-only (decision 46, Q1), withholding nothing but what is truly
-//! internal. Kernel: every component dispatcher reads it, and a coordinator
-//! stamps a decision's events with its [`CommandContext::event_meta`].
+//! `RecordRequest` ([`fact_context`]); and the context an event handler's
+//! (a policy's or a process manager's) one refusal callback is handed
+//! beside the refused command and its refusal ([`RefusalContext`]), from a
+//! ReactToRefusal request's trigger book and command. Each is the full
+//! angzarr context, read-only (decision 46, Q1), withholding nothing but
+//! what is truly internal. Kernel: the component dispatchers read them, and
+//! a coordinator stamps a decision's events with its
+//! [`CommandContext::event_meta`].
 
 use crate::cpb;
 use crate::pb;
+use crate::PageContext;
 
 /// The input's kind, by the verb that delivered it (decision 14.121), with
 /// its provenance as delivered (decision 14.119): exactly one arm, unset
@@ -175,6 +180,63 @@ pub fn fact_context(req: &cpb::RecordRequest) -> CommandContext {
         correlation_id: page.and_then(|p| p.correlation_id.clone()),
         recorded_at: req.recorded_at,
         ..over(req.history.as_ref())
+    }
+}
+
+/// What an event handler's one refusal callback is handed beside the
+/// refused command's payload and its refusal: the full context, read-only
+/// (decision 46, Q1).
+#[derive(Debug, Clone, Copy)]
+pub struct RefusalContext<'a> {
+    /// The triggering event the handler reacted to: its cover, sequence and
+    /// metadata (the event the refused command's provenance names).
+    pub trigger: PageContext<'a>,
+    /// The refused command exactly as it was sent: its cover (the
+    /// destination and root), its provenance and the identity the
+    /// coordinator stamped.
+    pub command: &'a pb::CommandBook,
+}
+
+/// The page of `trigger` that caused `command`: the one at the sequence its
+/// produced provenance names, else the book's first. The coordinator hands
+/// a book holding it (policies.md §6).
+pub(crate) fn trigger_page<'a>(
+    trigger: &'a pb::EventBook,
+    command: &pb::CommandBook,
+) -> Option<&'a pb::EventPage> {
+    let cause = command
+        .page
+        .as_ref()
+        .and_then(|page| match &page.provenance {
+            Some(pb::command_page::Provenance::Produced(produced)) => produced.causation.as_ref(),
+            _ => None,
+        })
+        .and_then(|causation| causation.sequence);
+    trigger
+        .pages
+        .iter()
+        .find(|page| cause.is_some() && page.sequence == cause)
+        .or_else(|| trigger.pages.first())
+}
+
+/// The [`RefusalContext`] of a ReactToRefusal request's trigger book and
+/// command (either may be absent: the router guards no envelope).
+pub(crate) fn refusal_context<'a>(
+    trigger: Option<&'a pb::EventBook>,
+    command: &'a pb::CommandBook,
+) -> RefusalContext<'a> {
+    let page = trigger.and_then(|book| trigger_page(book, command));
+    let cover = trigger.and_then(|book| book.cover.as_ref());
+    RefusalContext {
+        trigger: match page {
+            Some(page) => PageContext::of(cover, page),
+            None => PageContext {
+                cover,
+                sequence: pb::Sequence::default(),
+                meta: None,
+            },
+        },
+        command,
     }
 }
 

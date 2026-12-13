@@ -101,6 +101,18 @@ pub fn decode_message<M: prost::Message + prost::Name + Default>(
     M::decode(bytes).map_err(|e| error::CodedError::undecodable(&M::full_name(), &e))
 }
 
+/// The ANGZARR_REASON_NO_REFUSAL_HANDLER of a hand-written event handler
+/// with no refusal callback, naming the refused command's type URL (C-0670).
+pub(crate) fn no_refusal_handler(command: &Any) -> error::CodedError {
+    error::CodedError::keyed(
+        error::AngzarrReason::NoRefusalHandler,
+        [(
+            angzarr_proto::v1::reason_args::COMMAND_TYPE.to_string(),
+            command.type_url.clone(),
+        )],
+    )
+}
+
 /// Where a folded or handled event sits: its book's cover (aggregate, root)
 /// and the page's sequence, with its part when an upcast split it
 /// (docs/design/upcasting.md §7). Projector folds, state appliers and event
@@ -177,6 +189,20 @@ impl<'a> PageContext<'a> {
             rules_version: rules_version.to_string(),
         }
     }
+}
+
+/// `outputs`, each naming `cause` as the handed event that caused it
+/// (policies.md §1): what its derived id and its produced provenance name.
+/// Business code never names a cause: the router names the event it handed
+/// the handler.
+pub fn caused_by(outputs: Vec<cpb::Output>, cause: pb::Sequence) -> Vec<cpb::Output> {
+    outputs
+        .into_iter()
+        .map(|output| cpb::Output {
+            cause: Some(cause),
+            ..output
+        })
+        .collect()
 }
 
 /// What the router reads of an event's meta (types.proto, EventMeta).

@@ -11,7 +11,7 @@
 //! every earlier page's events folded in, and answers a [`Reaction`]: its
 //! own events and its outputs; a page of an undeclared type answers
 //! nothing. Each output names the handed event that caused it
-//! ([`crate::policy::caused_by`]), as a policy's does.
+//! ([`crate::caused_by`]), as a policy's does.
 //!
 //! Its one refusal callback ([`ProcessManagerDispatch::on_refused`]) is
 //! handed the refused command's payload, the destination's typed refusal
@@ -28,12 +28,12 @@ use std::collections::HashMap;
 
 use angzarr_proto::Any;
 
+use crate::context::{refusal_context, RefusalContext};
 use crate::cpb;
 use crate::error::{call_handler, CodedError, HandlerError};
 use crate::pb;
-use crate::policy::{caused_by, no_refusal_handler, refusal_context, RefusalContext};
 use crate::rebuild::Rebuilder;
-use crate::PageContext;
+use crate::{caused_by, no_refusal_handler, PageContext};
 
 /// What a process manager's handler answers for one event, or its refusal
 /// callback for one refusal: its own events, payloads in order, for its own
