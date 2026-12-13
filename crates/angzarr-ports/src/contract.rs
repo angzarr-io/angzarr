@@ -32,10 +32,10 @@
 //! | `purge_not_enabled` | [`Purge`], a store built without its `purge` feature | a store |
 //! | `editions` | [`Editions`] | a store |
 //! | `editions_purge` | [`Editions`], [`Purge`] | a store |
-//! | `shared_handles` (was `pair`) | [`Store`] | two handles |
-//! | `shared_handles_read` (was `read`) | [`ReadStore`] | two handles |
-//! | `shared_handles_read_purge` (was `read_purge`) | [`ReadStore`], [`Purge`] | two handles |
-//! | `shared_handles_watch` (was `watch_pair`) | [`Watch`] | two handles |
+//! | `shared_handles` | [`Store`] | two handles |
+//! | `shared_handles_read` | [`ReadStore`] | two handles |
+//! | `shared_handles_read_purge` | [`ReadStore`], [`Purge`] | two handles |
+//! | `shared_handles_watch` | [`Watch`] | two handles |
 //! | `shared_handles_notify` | [`CommitNotify`] | two handles |
 //! | `read_one_handle` | [`ReadStore`] | a store |
 //! | `read_one_handle_purge` | [`ReadStore`], [`Purge`] | a store |
@@ -45,14 +45,15 @@
 //! | `until_time` | [`ReadUntilTime`] | a store |
 //! | `correlation` | [`ReadByCorrelation`] | a store |
 //! | `list_streams` | [`ListStreams`] | a store |
-//! | `processed` | [`Processed`] (and [`Purge`]) | a store |
+//! | `processed` | [`Processed`] | a store |
+//! | `processed_purge` | [`Processed`], [`Purge`], [`ListStreams`] | a store |
 //! | `outbox` | [`Outbox`] | a store |
 //! | `outbox_watch` | [`Outbox`], [`Watch`] | a store |
 //! | `dead_letters` | [`DeadLetterStore`] | a store |
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
 //! | `dead_letters_purge` | [`DeadLetterStore`], [`Purge`] | a store |
 //! | `export` | [`Export`] | a store |
-//! | `shared_handles_export` (was `export_pair`) | [`Export`] | two handles |
+//! | `shared_handles_export` | [`Export`] | two handles |
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `export_every_kind` | [`Export`], [`DeadLetterStore`], [`Outbox`] | a store |
 //! | `import` | [`Import`] | a store |
@@ -96,12 +97,12 @@
 //! write is seen through the first. The other `export*` sections take one
 //! store and are not the capability.
 //!
-//! The old names `pair`, `read`, `read_purge`, `watch_pair` and `export_pair`
-//! are PERMANENT aliases of `shared_handles`, `shared_handles_read`,
+//! `pair`, `read`, `read_purge`, `watch_pair` and `export_pair` are
+//! PERMANENT aliases of `shared_handles`, `shared_handles_read`,
 //! `shared_handles_read_purge`, `shared_handles_watch` and
-//! `shared_handles_export`: they run the same
-//! checks and are not deprecated. The capability is a choice of section at
-//! the call site, not a runtime flag.
+//! `shared_handles_export`: they run the same checks and are not
+//! deprecated. The capability is a choice of section at the call site, not
+//! a runtime flag.
 //!
 //! Every open migrates (the owner, 2026-10-31): reading and writing both
 //! run what is pending before they serve, and refuse a store newer than
@@ -1252,8 +1253,6 @@ pub async fn two_writes_in_flight_at_one_expected_length_land_one<S: Store>(stor
     );
     assert_eq!(store.position(loser).await, Ok(0), "nothing of the loser");
 }
-
-// ------------------------------------------------------ base: units of work
 
 // ----------------------------------------- shared handles (two handles)
 //
@@ -5034,7 +5033,8 @@ pub const SHARED_HANDLES: &[&str] = &[
 /// `store_contract!(<section>, #[tokio::test], $fresh)` any other (see the
 /// module's table). The `shared_handles*` sections are the capability a
 /// single-process store leaves out (the module's header); `pair`, `read`,
-/// `read_purge`, `watch_pair` and `export_pair` are their former names. Several attributes may be given, as
+/// `read_purge`, `watch_pair` and `export_pair` are aliases of them (the
+/// module's header). Several attributes may be given, as
 /// `#[tokio::test] #[ignore = "..."]`. Tests are named after their checks, so a backend runs
 /// each section in a module of its own.
 #[macro_export]
