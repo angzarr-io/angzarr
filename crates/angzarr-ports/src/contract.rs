@@ -120,9 +120,9 @@ use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{command_cause, fact_cause};
 use angzarr_proto::v1::{
-    event_page, meta_event, AngzarrDeadLetter, ClientCause, CommandCause, Cover, EditionCreated,
-    EditionSummary, EventBook, EventMeta, EventPage, EventRef, FactCause, FactOrigin, MetaEvent,
-    Sequence, Snapshot,
+    event_page, meta_event, AngzarrDeadLetter, ClientCause, CommandCause, ComponentKind, Cover,
+    EditionCreated, EditionSummary, EventBook, EventMeta, EventPage, EventRef, FactCause,
+    FactOrigin, MetaEvent, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 use prost::Message;
@@ -3278,7 +3278,7 @@ pub fn dead_letter(
             why: Some(Why::Reason(reason)),
             retry_count: u32::from(body),
             source_component: component.to_string(),
-            source_component_kind: 2,
+            source_component_kind: ComponentKind::Policy.into(),
             occurred_at: Some(Timestamp {
                 seconds: i64::from(body),
                 nanos: 0,
