@@ -1745,10 +1745,16 @@ impl Shape {
     }
 }
 
-/// `name` as an identifier, raw where it is a Rust keyword (`type`).
+/// `name` as an identifier, escaped as prost escapes it (prost-build's
+/// `sanitize_identifier`), so the generated code names prost's items: `_`
+/// after a keyword no raw identifier may be (`self_`, `Self_`), raw where
+/// it is any other Rust keyword (`r#type`).
 pub(crate) fn ident(name: &str) -> syn::Ident {
-    syn::parse_str::<syn::Ident>(name)
-        .unwrap_or_else(|_| syn::Ident::new_raw(name, Span::call_site()))
+    match name {
+        "_" | "super" | "self" | "Self" | "extern" | "crate" => format_ident!("{name}_"),
+        _ => syn::parse_str::<syn::Ident>(name)
+            .unwrap_or_else(|_| syn::Ident::new_raw(name, Span::call_site())),
+    }
 }
 
 /// `SHIPPED_LATE` as `ShippedLate`.
@@ -1769,7 +1775,9 @@ fn camel(screaming: &str) -> String {
 
 /// The modules of the prost types of `files`' packages (`<package>.rs` in
 /// `OUT_DIR`), nested as the packages are (`io::angzarr::examples::v1`) so
-/// prost's `super::` paths resolve, each package's module carrying the
+/// prost's `super::` paths resolve, each part, and the file prost writes
+/// for the package, escaped as prost escapes it (`acme::r#type::v1` in
+/// `acme.r#type.v1.rs`), each package's module carrying the
 /// allowance its output needs (its oneofs nest past the complexity gate's
 /// threshold): what a crate root `include!`s as its wire types, no
 /// allowance of its own. angzarr's own package is angzarr-proto's, never
@@ -1783,11 +1791,12 @@ pub(crate) fn wire_modules(packages: &[String]) -> String {
         package: Option<String>,
     }
     fn tokens(name: &str, node: &Node) -> TokenStream {
-        let ident = format_ident!("{name}");
+        let module = ident(name);
         let children = node.children.iter().map(|(n, child)| tokens(n, child));
         let (allow, include) = match &node.package {
             Some(package) => {
-                let file = format!("/{package}.rs");
+                let parts: Vec<String> = package.split('.').map(|p| ident(p).to_string()).collect();
+                let file = format!("/{}.rs", parts.join("."));
                 (
                     quote!(#[allow(clippy::excessive_nesting)]),
                     quote!(include!(concat!(env!("OUT_DIR"), #file));),
@@ -1797,7 +1806,7 @@ pub(crate) fn wire_modules(packages: &[String]) -> String {
         };
         quote! {
             #allow
-            pub mod #ident {
+            pub mod #module {
                 #include
                 #(#children)*
             }

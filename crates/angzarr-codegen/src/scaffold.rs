@@ -1533,7 +1533,7 @@ fn adapter_layers(packages: Vec<(String, TokenStream)>, domain: &[(&str, &str)])
         .into_iter()
         .map(|(package, items)| {
             let layer = path(&package);
-            let module = format_ident!("{}", package.replace('.', "_"));
+            let module = crate::rust::ident(&package.replace('.', "_"));
             let doc = format!(" The adapters of `{package}`'s components, reading its layer.");
             quote! {
                 #[doc = #doc]
