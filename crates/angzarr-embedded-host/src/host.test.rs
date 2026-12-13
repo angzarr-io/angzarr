@@ -746,15 +746,22 @@ fn threads() -> std::collections::BTreeSet<String> {
 /// 2026-12-12): angzarr starts no task of its own. Each child's
 /// supervisor, the copy of each of its streams the host routes into a
 /// writer, and each task its gRPC channel keeps are handed to the spawner
-/// the host gives, so the host decides where they run, and counts them:
-/// one child, both its streams captured, is its supervisor and two copies,
-/// and the seven its channel keeps by the time it is up (tonic's
-/// connection and request buffer and hyper's HTTP/2 connection, three;
-/// its two calls', the health watch and Describe, four); stopping it
-/// spawns none.
+/// the host gives, so the host decides where they run, and counts them.
+/// One child, both its streams captured, is its supervisor and two copies,
+/// three; its channel's connection is three more (tonic's connection and
+/// request buffer, hyper's HTTP/2 connection); and each of the two calls
+/// made by the time it is up, the health watch and Describe, is two
+/// (hyper's call, and the call's body, which waits on a task of its own
+/// until the HTTP/2 connection opens its stream). The runtime has one
+/// worker, so the connection cannot open a stream while a call is being
+/// sent and the count is exact. Stopping spawns none.
 #[test]
 fn supervisors_are_spawned_through_the_supplied_spawner() {
-    let runtime = fake_child::runtime();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the test's runtime builds");
     let counting = crate::counted::Counting::on(runtime.handle().clone());
     let output = fake_child::Captured::default();
     let host = runtime
@@ -765,14 +772,19 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
                 .start(),
         )
         .expect("the host starts");
+    let (supervision, connection, calls) = (3, 3, 2 * 2);
     assert_eq!(
         counting.spawned(),
-        3 + 7,
-        "its supervisor, the copies of its child's two streams, and its channel's"
+        supervision + connection + calls,
+        "its supervisor and the copies of its child's two streams, its channel's connection, and its two calls"
     );
-    let exits = host.shutdown_blocking();
+    let exits = runtime.block_on(host.shutdown());
     assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
-    assert_eq!(counting.spawned(), 3 + 7, "stopping spawns nothing");
+    assert_eq!(
+        counting.spawned(),
+        supervision + connection + calls,
+        "stopping spawns nothing"
+    );
 }
 
 /// F13: each child's stdout and stderr go where the host's
