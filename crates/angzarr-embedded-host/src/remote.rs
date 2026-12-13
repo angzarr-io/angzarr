@@ -652,22 +652,14 @@ impl ProjectorHandler for RemoteProjectorHandler {
 /// A non-OK status from the child's `Handle`, in the router's terms (see
 /// the module's docs).
 pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedError {
+    if let Some(text) = unreached(status) {
+        let mut error = unavailable(aggregate, causes::TRANSPORT);
+        error.extras.insert(args::EXT_ERR_TXT.to_string(), text);
+        return error;
+    }
     let details = RpcStatus::decode(status.details())
         .map(|rpc| rpc.details)
         .unwrap_or_default();
-    // A status the child never sent: the call failed on the way (the
-    // connection refused or reset, the child gone mid-call), which tonic
-    // reports with the transport's error as its source.
-    let transport = details.is_empty()
-        && (status.code() == Code::Unavailable
-            || (status.code() == Code::Unknown && std::error::Error::source(status).is_some()));
-    if transport {
-        let mut error = unavailable(aggregate, causes::TRANSPORT);
-        error
-            .extras
-            .insert(args::EXT_ERR_TXT.to_string(), transport_text(status));
-        return error;
-    }
     let is_info = |detail: &&prost_types::Any| {
         angzarr_router::type_name_from_url(&detail.type_url) == ERROR_INFO_NAME
     };
@@ -723,6 +715,17 @@ fn unclassified(status: &tonic::Status) -> std::collections::BTreeMap<String, St
         cause.insert(text, status.message().to_string());
     }
     cause
+}
+
+/// The transport's text, when `status` is one the child never sent: the
+/// call failed on the way (the connection refused or reset, the child gone
+/// mid-call), which tonic reports with no details and the transport's
+/// error as its source. `None` for a status the child answered.
+pub(crate) fn unreached(status: &tonic::Status) -> Option<String> {
+    let sent = RpcStatus::decode(status.details()).is_ok_and(|rpc| !rpc.details.is_empty());
+    let on_the_way = status.code() == Code::Unavailable
+        || (status.code() == Code::Unknown && std::error::Error::source(status).is_some());
+    (!sent && on_the_way).then(|| transport_text(status))
 }
 
 /// The transport's own text for a status the call failed with on the

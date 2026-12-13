@@ -204,7 +204,8 @@ fn a_wrapped_refusal_answers_the_key_it_wraps() {
 }
 
 /// Why: the machine around the host is no misconfiguration (decision
-/// 14.157): a program that cannot start, a `Describe` that failed, a config
+/// 14.157): a program that cannot start, a `Describe` that failed or never
+/// reached its child, a config
 /// file that cannot be read, a store that cannot be opened and a runtime
 /// gone keep this crate's codes, and their own args.
 #[test]
@@ -216,26 +217,48 @@ fn the_machine_around_the_host_keeps_its_own_codes() {
                 aggregate: s("player"),
                 program: s("uv"),
                 kind: s("NotFound"),
+                ext_err_txt: s("not found"),
             },
             vec![
                 ("aggregate", "player"),
                 ("program", "uv"),
                 ("kind", "NotFound"),
+                ("ext_err_txt", "not found"),
             ],
         ),
         (
             HostError::Describe {
                 aggregate: s("player"),
                 grpc_code: 14,
+                cause: Report::new("TABLE_CLOSED"),
             },
-            vec![("aggregate", "player"), ("grpc_code", "14")],
+            vec![
+                ("aggregate", "player"),
+                ("grpc_code", "14"),
+                ("cause", "TABLE_CLOSED"),
+            ],
+        ),
+        (
+            HostError::DescribeUnreached {
+                aggregate: s("player"),
+                ext_err_txt: s("connection refused"),
+            },
+            vec![
+                ("aggregate", "player"),
+                ("ext_err_txt", "connection refused"),
+            ],
         ),
         (
             HostError::ConfigUnreadable {
                 path: s("angzarr.yaml"),
                 kind: s("NotFound"),
+                ext_err_txt: s("not found"),
             },
-            vec![("path", "angzarr.yaml"), ("kind", "NotFound")],
+            vec![
+                ("path", "angzarr.yaml"),
+                ("kind", "NotFound"),
+                ("ext_err_txt", "not found"),
+            ],
         ),
         (
             HostError::Store {

@@ -60,6 +60,7 @@ pub fn read(path: &std::path::Path) -> Result<HostConfig, HostError> {
     let text = std::fs::read_to_string(path).map_err(|e| HostError::ConfigUnreadable {
         path: path.display().to_string(),
         kind: format!("{:?}", e.kind()),
+        ext_err_txt: e.to_string(),
     })?;
     parse(&text, &path.display().to_string())
 }

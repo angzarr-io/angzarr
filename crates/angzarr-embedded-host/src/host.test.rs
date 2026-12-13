@@ -302,6 +302,23 @@ fn a_child_that_exits_is_restarted_at_once() {
 /// A supervision wait no test outlasts.
 const AN_HOUR: std::num::NonZeroU64 = std::num::NonZeroU64::new(3_600_000).unwrap();
 
+/// review r4 F23: a describe that never reached its child (its connection
+/// refused or reset) has no reason of the child's to carry: it is the
+/// host's own `describe-unreached`, the transport's text verbatim. Read as
+/// a handler call's status is, it would be the router's unavailable key,
+/// which names a stream a describe has none of, and could not be rendered.
+#[test]
+fn a_describe_that_never_reached_its_child_carries_the_transports_text() {
+    let status = tonic::Status::unavailable("connection refused");
+    assert_eq!(
+        described_not("player", &status),
+        HostError::DescribeUnreached {
+            aggregate: "player".to_string(),
+            ext_err_txt: "connection refused".to_string(),
+        }
+    );
+}
+
 /// A child that never answers fails the call retryably once the call
 /// timeout passes, rather than blocking the caller; the child is left to
 /// its supervisor.
@@ -538,8 +555,56 @@ fn the_configured_launch_is_what_runs() {
             aggregate: "player".to_string(),
             program: "/nonexistent/angzarr-player".to_string(),
             kind: "NotFound".to_string(),
+            ext_err_txt: std::io::Error::from_raw_os_error(libc::ENOENT).to_string(),
         })
     );
+}
+
+/// Why (review r4 F23): a launch that cannot start says why in the
+/// system's words, not its error kind alone: a program that is there but
+/// not executable fails its start with the system's text verbatim as
+/// `ext_err_txt`, a third party's.
+#[test]
+fn a_launch_that_cannot_start_carries_the_systems_text() {
+    use coded_diagnostic::Diagnostic;
+    let dir = TestDir::new("angzarr-host-spawn");
+    let program = dir.join("player");
+    std::fs::write(&program, "not a program").unwrap();
+    let mut player = player(mode::SERVE);
+    player.launch = Some(vec![program.display().to_string()]);
+    let refused = Host::start_blocking(config(vec![player]))
+        .err()
+        .expect("refused");
+    let text = std::io::Error::from_raw_os_error(libc::EACCES).to_string();
+    let args: Vec<(&str, String)> = (refused.args().into_iter())
+        .map(|(name, arg)| (name, format!("{arg:?}")))
+        .collect();
+    assert!(
+        args.contains(&(
+            "ext_err_txt",
+            format!("{:?}", coded_diagnostic::Arg::from(text.as_str()))
+        )),
+        "{args:?}"
+    );
+}
+
+/// Why (review r4 F23): a `Describe` that fails says why as the child
+/// said it, not by its gRPC code alone: the child's reason and metadata
+/// are the refusal's `cause`.
+#[test]
+fn a_failed_describe_carries_the_childs_reason() {
+    use coded_diagnostic::Diagnostic;
+    use fake_child::DESCRIBE_FAILS_ENV;
+    let child = with(player(mode::SERVE), &[(DESCRIBE_FAILS_ENV, "TABLE_CLOSED")]);
+    let (started, _sockets) = start_on_the_clock(child, 0);
+    let refused = started.err().expect("the start fails");
+    assert_eq!(refused.code(), "angzarr-embedded-host-describe");
+    let cause = (refused.args().into_iter())
+        .find(|(name, _)| *name == "cause")
+        .map(|(_, cause)| format!("{cause:?}"))
+        .expect("a cause");
+    assert!(cause.contains("TABLE_CLOSED"), "{cause}");
+    assert!(cause.contains("seats"), "{cause}");
 }
 
 /// A handler is named by the component its child describes, and found by

@@ -145,6 +145,9 @@ pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
 /// Set: its health answers `Check` and refuses `Watch` (UNIMPLEMENTED), as
 /// a health server that serves only what child-protocol.md §2 requires.
 pub(crate) const NO_WATCH_ENV: &str = "ANGZARR_FAKE_NO_WATCH";
+/// A reason: its `Describe` fails FAILED_PRECONDITION under that key, its
+/// metadata `seats=6`.
+pub(crate) const DESCRIBE_FAILS_ENV: &str = "ANGZARR_FAKE_DESCRIBE_FAILS";
 /// A path: while a file is there, the fake describes itself as the
 /// component it names, its name and its aggregate both.
 pub(crate) const RENAMED_ENV: &str = "ANGZARR_FAKE_RENAMED";
@@ -746,6 +749,10 @@ impl ComponentService for Fake {
         _: Request<DescribeRequest>,
     ) -> Result<Response<pb::ComponentDescriptor>, Status> {
         use pb::component_descriptor::Kind;
+        if let Ok(reason) = std::env::var(DESCRIBE_FAILS_ENV) {
+            let code = tonic::Code::FailedPrecondition;
+            return Err(status(code, "not now", &reason, ("seats", "6"), None));
+        }
         let env = |name| std::env::var(name).unwrap_or_default();
         let renamed =
             std::env::var_os(RENAMED_ENV).and_then(|path| std::fs::read_to_string(path).ok());

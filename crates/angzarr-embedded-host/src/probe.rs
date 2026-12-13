@@ -263,12 +263,7 @@ fn not_run_after(mut steps: Vec<(Step, Outcome)>) -> Probed {
 async fn sidecar_described(component: &str, up: &Up, call_timeout: Duration) -> Result<(), Report> {
     let descriptor = crate::host::describe(&up.channel, call_timeout)
         .await
-        .map_err(|status| {
-            Report::of(&HostError::Describe {
-                aggregate: component.to_string(),
-                grpc_code: status.code() as i32,
-            })
-        })?;
+        .map_err(|status| Report::of(&crate::host::described_not(component, &status)))?;
     crate::host::check_kind(component, ComponentKindConfig::Upcaster, &descriptor)
         .map_err(|refused| Report::of(&refused))
 }

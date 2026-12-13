@@ -1379,6 +1379,7 @@ impl Supervisor {
             aggregate: aggregate(),
             program: self.launch.program.clone(),
             kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
         })?;
         let stdin = child.stdin.take();
         copied(&*self.spawn, child.stdout.take(), stdout_into);
@@ -1405,13 +1406,9 @@ impl Supervisor {
                 let descriptor = pb::ComponentDescriptor::default();
                 return Ok((channel, descriptor, serving, watch));
             }
-            let descriptor =
-                describe(&channel, call_timeout)
-                    .await
-                    .map_err(|status| HostError::Describe {
-                        aggregate: aggregate(),
-                        grpc_code: status.code() as i32,
-                    })?;
+            let descriptor = describe(&channel, call_timeout)
+                .await
+                .map_err(|status| described_not(&self.aggregate, &status))?;
             check_kind(&self.aggregate, self.kind, &descriptor)?;
             angzarr_embedded::validate_descriptor(&descriptor).map_err(|cause| {
                 HostError::Descriptor {
@@ -1439,6 +1436,31 @@ impl Supervisor {
                 Err(error)
             }
         }
+    }
+}
+
+/// `component`'s child's `Describe` failing with `status`
+/// ([`HostError::Describe`]): its code, and its reason and args as the host
+/// reads any status of a child's
+/// ([`status_to_coded`](crate::remote::status_to_coded)), text included;
+/// a call that never reached the child carries no reason of the child's,
+/// the transport's text alone ([`HostError::DescribeUnreached`]).
+pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostError {
+    if let Some(ext_err_txt) = crate::remote::unreached(status) {
+        return HostError::DescribeUnreached {
+            aggregate: component.to_string(),
+            ext_err_txt,
+        };
+    }
+    let coded = crate::remote::status_to_coded(component, status);
+    let cause = (coded.extras.into_iter()).fold(
+        coded_diagnostic::Report::new(coded.code),
+        |cause, (name, value)| cause.arg(name, value),
+    );
+    HostError::Describe {
+        aggregate: component.to_string(),
+        grpc_code: status.code() as i32,
+        cause,
     }
 }
 

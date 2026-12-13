@@ -61,15 +61,31 @@ pub enum HostError {
         loaded: String,
     },
     /// The launch command's program could not be started. `kind` is the I/O
-    /// error's `std::io::ErrorKind`, by name.
+    /// error's `std::io::ErrorKind`, by name, and `ext_err_txt` its text,
+    /// the system's, verbatim (`exec format error` beside `kind` `Other`).
     Spawn {
         aggregate: String,
         program: String,
         kind: String,
+        ext_err_txt: String,
     },
     /// `ComponentService.Describe` failed; `grpc_code` is the status's wire
-    /// code.
-    Describe { aggregate: String, grpc_code: i32 },
+    /// code, and `cause` the child's status as the host reads any status of
+    /// a child's (its `ErrorInfo`'s reason and metadata, else
+    /// `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR` with the status's code and
+    /// text).
+    Describe {
+        aggregate: String,
+        grpc_code: i32,
+        cause: Report,
+    },
+    /// `ComponentService.Describe` never reached the child: the call failed
+    /// on the way (its connection refused or reset, the child gone
+    /// mid-call), `ext_err_txt` the transport's text, verbatim.
+    DescribeUnreached {
+        aggregate: String,
+        ext_err_txt: String,
+    },
     /// A child that did not report its server's health (service `""`)
     /// SERVING on the socket path the host chose within the start limit
     /// (`timeout_ms`), or exited first (docs/design/child-protocol.md §2;
@@ -135,8 +151,13 @@ pub enum HostError {
     /// `EMBEDDED_REASON_SOCKET_DIR_TOO_LONG`.
     SocketDirTooLong { dir: String, max_bytes: u64 },
     /// The config file could not be read. `kind` is the I/O error's
-    /// `std::io::ErrorKind`, by name.
-    ConfigUnreadable { path: String, kind: String },
+    /// `std::io::ErrorKind`, by name, and `ext_err_txt` its text, the
+    /// system's, verbatim.
+    ConfigUnreadable {
+        path: String,
+        kind: String,
+        ext_err_txt: String,
+    },
     /// The config file does not load: YAML the reader does not take, a
     /// `schema_version` newer than this build reads or older than the
     /// oldest it reads (none is version 0), an unknown key, a missing one,
@@ -207,6 +228,7 @@ impl Diagnostic for HostError {
             HostError::Register { cause } => return cause.code(),
             HostError::Spawn { .. } => return code!("spawn"),
             HostError::Describe { .. } => return code!("describe"),
+            HostError::DescribeUnreached { .. } => return code!("describe-unreached"),
             HostError::ConfigUnreadable { .. } => return code!("config-unreadable"),
             HostError::Store { .. } => return code!("store"),
             HostError::RuntimeGone => return code!("runtime-gone"),
@@ -321,6 +343,7 @@ impl Diagnostic for HostError {
             HostError::NoRuntime => Vec::new(),
             HostError::Spawn { .. }
             | HostError::Describe { .. }
+            | HostError::DescribeUnreached { .. }
             | HostError::ConfigUnreadable { .. }
             | HostError::Store { .. }
             | HostError::RuntimeGone => self.environment_args(),
@@ -339,21 +362,38 @@ impl HostError {
                 aggregate,
                 program,
                 kind,
+                ext_err_txt,
             } => vec![
                 ("aggregate", text(aggregate)),
                 ("program", text(program)),
                 ("kind", text(kind)),
+                (core_args::EXT_ERR_TXT, text(ext_err_txt)),
             ],
             HostError::Describe {
                 aggregate,
                 grpc_code,
+                cause,
             } => vec![
                 ("aggregate", text(aggregate)),
                 ("grpc_code", (*grpc_code).into()),
+                ("cause", Arg::nested(cause)),
             ],
-            HostError::ConfigUnreadable { path, kind } => {
-                vec![("path", text(path)), ("kind", text(kind))]
-            }
+            HostError::DescribeUnreached {
+                aggregate,
+                ext_err_txt,
+            } => vec![
+                ("aggregate", text(aggregate)),
+                (core_args::EXT_ERR_TXT, text(ext_err_txt)),
+            ],
+            HostError::ConfigUnreadable {
+                path,
+                kind,
+                ext_err_txt,
+            } => vec![
+                ("path", text(path)),
+                ("kind", text(kind)),
+                (core_args::EXT_ERR_TXT, text(ext_err_txt)),
+            ],
             HostError::Store { cause } => vec![("cause", Arg::nested(cause))],
             _ => Vec::new(),
         }
@@ -387,10 +427,21 @@ fn component_samples() -> Vec<HostError> {
             aggregate: d(),
             program: "uv".to_string(),
             kind: "NotFound".to_string(),
+            ext_err_txt: "No such file or directory (os error 2)".to_string(),
         },
         HostError::Describe {
             aggregate: d(),
-            grpc_code: 14,
+            grpc_code: 13,
+            cause: Report::new("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR")
+                .arg("cause", "INTERNAL")
+                .arg(
+                    "cause.ext_err_txt",
+                    "Exception calling application: KeyError('x')",
+                ),
+        },
+        HostError::DescribeUnreached {
+            aggregate: d(),
+            ext_err_txt: "transport error".to_string(),
         },
         HostError::NotServing {
             component: d(),
@@ -461,6 +512,7 @@ fn host_samples() -> Vec<HostError> {
         HostError::ConfigUnreadable {
             path: "angzarr.yaml".to_string(),
             kind: "NotFound".to_string(),
+            ext_err_txt: "No such file or directory (os error 2)".to_string(),
         },
         HostError::ConfigInvalid {
             path: "angzarr.yaml".to_string(),
