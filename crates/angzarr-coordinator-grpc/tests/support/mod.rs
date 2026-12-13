@@ -13,9 +13,12 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use angzarr_coordinator_grpc::arrival_of;
+use angzarr_ports::{BoxFuture, Spawn};
 use hyper_util::rt::TokioIo;
 use tonic::codegen::http::{self, Uri};
 use tonic::codegen::{Body, Service, StdError};
@@ -159,4 +162,28 @@ pub fn socket_in(dir: &test_dir::TestDir, name: &str) -> PathBuf {
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
         .expect("the test directory is ours");
     dir.path().join(name)
+}
+
+/// The host's spawner as a test hands it in: each task counted, then run
+/// on the runtime the test runs on.
+#[derive(Default)]
+pub struct Counting(AtomicUsize);
+
+impl Counting {
+    /// How many tasks were handed to it.
+    pub fn handed(&self) -> usize {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl Spawn for Counting {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        drop(tokio::spawn(task));
+    }
+}
+
+/// The host's spawner on the test's runtime, uncounted.
+pub fn spawner() -> Arc<dyn Spawn> {
+    Arc::new(Counting::default())
 }

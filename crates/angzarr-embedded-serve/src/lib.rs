@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 use angzarr_coordinator::{Coordinator, Gate, Reach};
 use angzarr_coordinator_grpc::{Edge, ServedReads, Server};
+use angzarr_embedded::Spawn;
 use angzarr_reads::{ReadPorts, Reads};
 
 mod answer;
@@ -54,9 +55,10 @@ pub fn reads<S: ReadPorts>(store: S, served: BTreeMap<String, Reach>) -> ServedR
 }
 
 /// The command half `commands` and the reads `reads` behind `gate`: the
-/// edge [`serve`] serves.
-pub fn edge<C, Q, G: Gate>(commands: C, reads: Q, gate: G) -> Edge<C, Q, G> {
-    Edge::new(Arc::new(Coordinator::new(commands, reads, gate)))
+/// edge [`serve`] serves, each task it starts (a subscription's served
+/// half) handed to `spawn`, the host's spawner.
+pub fn edge<C, Q, G: Gate>(commands: C, reads: Q, gate: G, spawn: Arc<dyn Spawn>) -> Edge<C, Q, G> {
+    Edge::new(Arc::new(Coordinator::new(commands, reads, gate)), spawn)
 }
 
 /// `server`, serving `edge` as the command-handler, edition-admin,

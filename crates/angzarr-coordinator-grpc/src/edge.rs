@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use angzarr_coordinator::{Coordinator, Credential, Gate, Session, Unimplemented};
+use angzarr_ports::Spawn;
 use tonic::{Request, Status};
 
 use crate::{arrival_of, bearer, status, Arrival};
@@ -10,19 +11,25 @@ use crate::{arrival_of, bearer, status, Arrival};
 /// A [`Coordinator`] (commands, reads and gate) as the tonic services of
 /// this crate. The arrival of a request is its listener's declaration and
 /// the credential is its `authorization` bearer: nothing of either is held
-/// here.
+/// here. What it serves beyond a call (a subscription's served half) runs
+/// on a task handed to the host's spawner.
 pub struct Edge<C, R, G: Gate> {
     pub(crate) coordinator: Arc<Coordinator<C, R, G>>,
+    /// The host's spawner: what runs each task the edge starts.
+    pub(crate) spawn: Arc<dyn Spawn>,
     /// How a subscription follows its stream once caught up.
     #[cfg(feature = "subscribe")]
     pub(crate) follow: crate::Follow,
 }
 
 impl<C, R, G: Gate> Edge<C, R, G> {
-    /// `coordinator`, served (a subscription follows by [`Follow::DEFAULT`](crate::Follow::DEFAULT)).
-    pub fn new(coordinator: Arc<Coordinator<C, R, G>>) -> Edge<C, R, G> {
+    /// `coordinator`, served, each task it starts (with `subscribe`, each
+    /// subscription's served half) handed to `spawn`, the host's spawner (a
+    /// subscription follows by [`Follow::DEFAULT`](crate::Follow::DEFAULT)).
+    pub fn new(coordinator: Arc<Coordinator<C, R, G>>, spawn: Arc<dyn Spawn>) -> Edge<C, R, G> {
         Edge {
             coordinator,
+            spawn,
             #[cfg(feature = "subscribe")]
             follow: crate::Follow::DEFAULT,
         }
@@ -96,6 +103,7 @@ impl<C, R, G: Gate> Clone for Edge<C, R, G> {
     fn clone(&self) -> Self {
         Edge {
             coordinator: Arc::clone(&self.coordinator),
+            spawn: Arc::clone(&self.spawn),
             #[cfg(feature = "subscribe")]
             follow: self.follow,
         }

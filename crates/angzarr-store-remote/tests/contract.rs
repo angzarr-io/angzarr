@@ -17,7 +17,7 @@ use angzarr_bus::contract::{Brokerish, Carry};
 use angzarr_coordinator::{Coordinator, NoCommands, Reach, Trusted};
 use angzarr_coordinator_grpc::{BoundEndpoint, Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::{EventRead, EventStore, Purge, StreamRef, Write};
+use angzarr_ports::{BoxFuture, EventRead, EventStore, Purge, Spawn, StreamRef, Write};
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
     command_cause, event_page, meta_event, ClientCause, CommandCause, Cover, EditionCreated,
@@ -26,6 +26,7 @@ use angzarr_proto::v1::{
 use angzarr_proto::Any;
 use angzarr_reads::Reads;
 use angzarr_store_remote::{RemoteStore, SubscribeTransport};
+use tokio::runtime::Handle;
 use tonic::transport::Endpoint;
 
 /// The aggregate the checks append to.
@@ -44,14 +45,28 @@ struct Served {
     _running: Running,
 }
 
+/// The host's spawner, as this test (the host) gives it to the edge and
+/// its server: each task on the tokio runtime the test runs on.
+struct OnTestRuntime(Handle);
+
+impl Spawn for OnTestRuntime {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        drop(self.0.spawn(task));
+    }
+}
+
 impl Served {
     /// The edge over a fresh store, on a free loopback port.
     async fn start() -> Served {
         let store = Arc::new(MemoryStore::new());
         let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
         let reads = ServedReads::new(Reads::new(Arc::clone(&store)), served);
-        let edge = Edge::new(Arc::new(Coordinator::new(NoCommands, reads, Trusted)));
-        let running = Server::builder()
+        let spawn: Arc<dyn Spawn> = Arc::new(OnTestRuntime(Handle::current()));
+        let edge = Edge::new(
+            Arc::new(Coordinator::new(NoCommands, reads, Trusted)),
+            spawn.clone(),
+        );
+        let running = Server::builder(spawn)
             .add_edge(edge.clone())
             .add_event_stream(edge)
             .listen(Listener::tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))

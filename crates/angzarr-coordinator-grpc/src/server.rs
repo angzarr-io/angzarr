@@ -3,12 +3,13 @@
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use angzarr_ports::Spawn;
 use tokio::net::TcpListener;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
+use tokio::sync::{oneshot, watch};
 use tokio_stream::wrappers::TcpListenerStream;
 #[cfg(unix)]
 use tokio_stream::wrappers::UnixListenerStream;
@@ -389,16 +390,22 @@ pub struct Server {
     routes: Routes,
     health: HealthReporter,
     listeners: Vec<Listener>,
+    spawn: Arc<dyn Spawn>,
 }
 
 impl Server {
-    /// A server with the health service and no listener.
-    pub fn builder() -> Server {
+    /// A server with the health service and no listener, whose listeners
+    /// are each served on a task handed to `spawn`, the host's spawner: the
+    /// host's executor, never one this crate looks up. tonic serves each
+    /// connection on tokio from within that task, so `spawn` runs its tasks
+    /// on a tokio runtime (angzarr-embedded-host's `TokioSpawn`).
+    pub fn builder(spawn: Arc<dyn Spawn>) -> Server {
         let (health, service) = tonic_health::server::health_reporter();
         Server {
             routes: Routes::new(service),
             health,
             listeners: Vec::new(),
+            spawn,
         }
     }
 
@@ -443,6 +450,7 @@ impl Server {
             health: self.health,
             stop,
             severance: Severance::new(),
+            spawn: self.spawn,
             tasks: Vec::new(),
             #[cfg(unix)]
             sockets: Vec::new(),
@@ -557,12 +565,23 @@ impl Health {
 /// call cut by the stop is cut with its connection, and what the services
 /// hold is released (at once after a shutdown returns; as the cut
 /// connections' tasks end, which nothing waits for, after a drop).
+///
+/// Each listener is served on a task handed to the host's spawner
+/// ([`Server::builder`]). Within it, tonic (0.14.9) serves each connection,
+/// and does each TLS handshake, on a task of its own that it starts with
+/// tokio (`tokio::spawn`, hyper-util's `TokioExecutor`, a `JoinSet`), so on
+/// the tokio runtime the spawner runs the listener's task on: tonic's
+/// server builder has no executor of its own to give.
 pub struct Running {
     bound: Bound,
     health: HealthReporter,
     stop: watch::Sender<bool>,
     severance: Severance,
-    tasks: Vec<JoinHandle<Result<(), tonic::transport::Error>>>,
+    /// The host's spawner, which runs each listener's task.
+    spawn: Arc<dyn Spawn>,
+    /// Each listener's end: what its task sends when it ends; nothing,
+    /// when the host's executor dropped it first.
+    tasks: Vec<oneshot::Receiver<Result<(), tonic::transport::Error>>>,
     #[cfg(unix)]
     sockets: Vec<OwnedSocket>,
 }
@@ -607,9 +626,12 @@ impl Running {
         let builder = limits.apply(builder);
         let lease = self.severance.lease();
         let incoming = incoming.map(move |io| io.map(|io| Severable::new(io, lease.clone())));
-        self.tasks.push(tokio::spawn(
-            builder.serve_with_incoming_shutdown(service, incoming, signal),
-        ));
+        let serving = builder.serve_with_incoming_shutdown(service, incoming, signal);
+        let (ended, joined) = oneshot::channel();
+        self.spawn.spawn(Box::pin(async move {
+            let _ = ended.send(serving.await);
+        }));
+        self.tasks.push(joined);
         Ok(())
     }
 
@@ -668,8 +690,10 @@ impl Running {
     }
 
     /// Returns once every listener's task has ended and every lease is
-    /// released, the first failure in `outcome`. Cancelled, it may be called
-    /// again: the tasks already joined are gone, their failure kept.
+    /// released, the first failure in `outcome`: a listener that failed, or
+    /// whose task the host's executor dropped before it ended. Cancelled, it
+    /// may be called again: the tasks already joined are gone, their failure
+    /// kept.
     async fn stopped(&mut self, outcome: &mut Result<(), ListenError>) {
         while let Some(task) = self.tasks.last_mut() {
             let result = match task.await {
@@ -677,8 +701,8 @@ impl Running {
                 Ok(Err(error)) => Err(ListenError::io("serve", "listener")(std::io::Error::other(
                     error,
                 ))),
-                Err(error) => Err(ListenError::io("serve", "listener")(std::io::Error::other(
-                    error,
+                Err(dropped) => Err(ListenError::io("serve", "listener")(std::io::Error::other(
+                    dropped,
                 ))),
             };
             self.tasks.pop();
@@ -689,3 +713,7 @@ impl Running {
         self.severance.released().await;
     }
 }
+
+#[cfg(test)]
+#[path = "server.test.rs"]
+mod tests;

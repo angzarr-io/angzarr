@@ -15,7 +15,7 @@ use std::slice::from_ref;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_coordinator::{Coordinator, Gate, ReadOp, Session, Unauthenticated};
+use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
 use angzarr_ports::{
     BoxFuture, ChangeToken, CommitNotify, CommitWait, MaybeSend, MaybeSync, Watch,
 };
@@ -620,14 +620,14 @@ async fn known_edition<R: Follows>(
     )))
 }
 
-/// The served half of a subscription, on a task of its own.
+/// The served half of a subscription, on a task of its own handed to the
+/// spawner `edge` was given, the host's; it follows by `edge`'s policy.
 fn spawn_serve<C, R, G>(
-    coordinator: Arc<Coordinator<C, R, G>>,
+    edge: &Edge<C, R, G>,
     arrival: angzarr_coordinator::Arrival,
     principal: angzarr_coordinator::Principal<G::Identity>,
     followed: Followed,
     caught_up: Vec<EventBook>,
-    follow: Follow,
     subscriber: Subscriber,
 ) where
     C: Send + Sync + 'static,
@@ -635,7 +635,9 @@ fn spawn_serve<C, R, G>(
     G: Gate + 'static,
     G::Identity: 'static,
 {
-    tokio::spawn(async move {
+    let coordinator = Arc::clone(&edge.coordinator);
+    let follow = edge.follow;
+    edge.spawn.spawn(Box::pin(async move {
         let session = coordinator.open_as(arrival, principal);
         serve(
             session,
@@ -646,7 +648,7 @@ fn spawn_serve<C, R, G>(
             subscriber,
         )
         .await;
-    });
+    }));
 }
 
 #[tonic::async_trait]
@@ -712,12 +714,11 @@ where
         };
         let (subscriber, rx) = Subscriber::channel(self.follow);
         spawn_serve(
-            Arc::clone(&self.coordinator),
+            self,
             presented.arrival,
             session.into_principal(),
             followed,
             caught_up,
-            self.follow,
             subscriber,
         );
         Ok(Response::new(Box::pin(

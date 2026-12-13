@@ -32,7 +32,7 @@ async fn within<F: Future>(what: &str, future: F) -> F::Output {
 }
 
 async fn serve(listener: Listener) -> Running {
-    Server::builder()
+    Server::builder(support::spawner())
         .add_service(support::Probe)
         .listen(listener)
         .bind()
@@ -259,7 +259,7 @@ async fn a_call_open_past_the_age_and_grace_is_closed_with_its_connection() {
 #[tokio::test]
 async fn a_zero_connection_age_grace_is_refused_at_bind() {
     let bind = |listener: Listener| {
-        Server::builder()
+        Server::builder(support::spawner())
             .add_service(support::Probe)
             .listen(listener.max_connection_age_grace(Duration::ZERO))
             .bind()

@@ -40,7 +40,8 @@ angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 angzarr-coordinator = { path = "../angzarr-coordinator", default-features = false }
 # Every error is a Diagnostic; the catalog's parity test is this crate's.
 coded-diagnostic = { workspace = true }
-# The ports' BoxFuture.
+# The ports' BoxFuture, and Spawn: the host's executor, which runs every
+# task the server and the edge start.
 angzarr-ports = { path = "../angzarr-ports" }
 # The wire messages the services speak.
 angzarr-proto = { path = "../angzarr-proto" }
