@@ -3079,8 +3079,9 @@ mod migrations {
     use angzarr_ports::memory::{BackupSlot, MemoryStore};
     use angzarr_ports::migrate::{latest, plan_run, plan_undo, validate};
     use angzarr_ports::{
-        AppliedMigration, Backup, EventStore, Migration, Migrations, PositionKey, PositionStore,
-        Slice, SnapshotStore, StoreError, StreamRef, Uuid, Write, Written,
+        AppliedMigration, Backup, ChangeCursor, Changed, Changes, EventStore, Migration,
+        Migrations, PositionKey, PositionStore, Slice, SnapshotStore, StoreError, StreamRef, Uuid,
+        Write, Written,
     };
     use prost_types::Timestamp;
 
@@ -3105,6 +3106,9 @@ mod migrations {
         BackupDropsLedger,
         /// A backup overwrites what is at its target.
         BackupOverwrites,
+        /// A backup keeps the change feed of the store it copies, so it
+        /// takes that store's cursors as its own.
+        BackupKeepsFeed,
         // ---- opens
         /// An open leaves the last pending migration unapplied.
         OpenLeavesOnePending,
@@ -3170,6 +3174,9 @@ mod migrations {
         data: MemoryStore,
         /// The places of the backups taken of it, oldest first.
         backups: Vec<usize>,
+        /// The change feed its cursors name, when not its own place's:
+        /// the store's a backup kept ([`MBug::BackupKeepsFeed`]).
+        feed: Option<u64>,
     }
 
     /// The simulated backend: its places, and a clock for install times.
@@ -3231,6 +3238,7 @@ mod migrations {
                     ledger,
                     data,
                     backups: Vec::new(),
+                    feed: None,
                 });
                 dbs.len() - 1
             })
@@ -3242,6 +3250,12 @@ mod migrations {
 
         fn data_at(&self, at: usize) -> MemoryStore {
             self.with(|dbs| dbs[at].data.clone())
+        }
+
+        /// The change feed the cursors of the store at `at` name: its
+        /// place's own, unless a backup kept another's.
+        fn feed_of(&self, at: usize) -> u64 {
+            self.with(|dbs| dbs[at].feed.unwrap_or(at as u64 + 1))
         }
 
         /// Copy the store at `at` to `target`, as [`Backup`] does.
@@ -3265,12 +3279,14 @@ mod migrations {
             } else {
                 self.ledger_at(at)
             };
+            let feed = self.is(MBug::BackupKeepsFeed).then(|| self.feed_of(at));
             self.with(|dbs| {
                 dbs[target] = Db {
                     filled: true,
                     ledger,
                     data,
                     backups: Vec::new(),
+                    feed,
                 }
             });
             Ok(())
@@ -3535,6 +3551,48 @@ mod migrations {
         }
     }
 
+    /// The data's feed, its cursors naming the place's feed
+    /// ([`Sim::feed_of`]): a cursor naming another is not understood.
+    impl Changes for SimStore {
+        async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
+            let inner = self.data.changes_cursor().await?;
+            Ok(self.outer(&inner))
+        }
+
+        async fn changed_since(
+            &self,
+            since: &ChangeCursor,
+            limit: usize,
+        ) -> Result<Changed, StoreError> {
+            let own = self.data.changes_cursor().await?.parts();
+            let inner = match (since.parts(), own) {
+                (Some((feed, position)), Some((identity, _)))
+                    if feed == self.sim.feed_of(self.at) =>
+                {
+                    ChangeCursor::at(identity, position)
+                }
+                _ => ChangeCursor::default(),
+            };
+            Ok(match self.data.changed_since(&inner, limit).await? {
+                Changed::Streams { changes, next } => Changed::Streams {
+                    changes,
+                    next: self.outer(&next),
+                },
+                Changed::Overflow { next } => Changed::Overflow {
+                    next: self.outer(&next),
+                },
+            })
+        }
+    }
+
+    impl SimStore {
+        /// The data's cursor `inner`, naming the place's feed.
+        fn outer(&self, inner: &ChangeCursor) -> ChangeCursor {
+            let position = inner.parts().map_or(0, |(_, position)| position);
+            ChangeCursor::at(self.sim.feed_of(self.at), position)
+        }
+    }
+
     impl Backup for SimStore {
         type Target = usize;
 
@@ -3625,6 +3683,7 @@ mod migrations {
                 ledger,
                 data: data.clone(),
                 backups: Vec::new(),
+                feed: None,
             });
             dbs.len() - 1
         });
@@ -3674,6 +3733,18 @@ mod migrations {
             BackupDropsLedger
         );
         catches!(a_backup_never_overwrites, sim, BackupOverwrites);
+    }
+
+    /// Why: a backup copies the store's change feed, so unless it is given
+    /// one of its own it takes the store's cursors, and a follower of the
+    /// store handed its restore is told a part of what changed, silently.
+    #[test]
+    fn the_backup_feed_check_catches_a_backup_keeping_its_stores_feed() {
+        catches!(
+            a_backup_understands_no_cursor_of_the_store_it_was_taken_from,
+            sim,
+            BackupKeepsFeed
+        );
     }
 
     #[test]
