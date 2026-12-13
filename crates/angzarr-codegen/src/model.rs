@@ -865,9 +865,10 @@ impl<'a> Markup<'a> {
         owners
     }
 
-    /// The component `message` declares, refusing a kind outside `kinds`;
-    /// `None` when it declares none, or is a projector and `kinds` takes
-    /// none.
+    /// The component `message` declares; `None` when it declares none, or
+    /// one of a kind outside `kinds` (a projector beside the markup, the
+    /// write side). Refused: a declaration setting no kind, and a policy
+    /// naming no output aggregate.
     fn declared(
         &self,
         message: &MessageDescriptor,

@@ -668,7 +668,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              callback, required when a command it sends can refuse, takes the command \
              refused, a choice of exactly those commands, and the refusal, a choice of \
              exactly their refusal messages (a missing arm does not compile), and answers \
-             one of the source's facts, or its `Bug`: it cannot decline."
+             as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it \
+             cannot decline."
         }
         ComponentKind::Aggregate => {
             "The implementation is its state. Each handler is pure: it reads the state as \
