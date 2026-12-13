@@ -1561,6 +1561,16 @@ impl angzarr_ports::Purge for SqliteStore {
     }
 }
 
+/// Without the `purge` feature purge is not enabled: the port refuses
+/// ([`StoreError::PurgeNotEnabled`]) with no statement sent, and the
+/// statements that remove history are not compiled in.
+#[cfg(not(feature = "purge"))]
+impl angzarr_ports::Purge for SqliteStore {
+    async fn purge(&self, _stream: StreamRef<'_>, _expected: u64) -> Result<u64, StoreError> {
+        Err(StoreError::PurgeNotEnabled)
+    }
+}
+
 /// Reads are one statement each; a drain is one `BEGIN IMMEDIATE`
 /// transaction, as a write's, so what it answers is what it removed.
 impl DeadLetterStore for SqliteStore {

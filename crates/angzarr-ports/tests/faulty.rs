@@ -12,7 +12,6 @@ use std::sync::Arc;
 use angzarr_ports::contract::{command, dead_letter, main_stream, page, snapshot};
 use angzarr_ports::faulty::{At, Fault, FaultyStore, WriteRecord, INJECTED};
 use angzarr_ports::memory::MemoryStore;
-#[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Cause, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams, Mark,
@@ -149,6 +148,22 @@ async fn a_purge_takes_the_next_fault_and_counts_as_an_attempt() {
     assert_eq!(store.attempts(), 2);
 }
 
+/// Why: the wrapper passes the purge port through in every build (the
+/// owner's rule, 2026-12-12: the port is visible where purge is not
+/// enabled). There the store underneath refuses and keeps the stream, and
+/// the wrapper answers its refusal unchanged and counts it as an attempt.
+#[cfg(not(feature = "purge"))]
+#[tokio::test]
+async fn a_purge_where_it_is_not_enabled_answers_the_refusal_underneath() {
+    let store = holding(2).await;
+    assert_eq!(
+        store.purge(stream(), 2).await,
+        Err(StoreError::PurgeNotEnabled)
+    );
+    assert_eq!(length(store.inner(), stream()).await, 2, "nothing removed");
+    assert_eq!(store.attempts(), 1);
+}
+
 #[cfg(feature = "purge")]
 #[tokio::test]
 async fn a_purge_conflict_names_the_purged_stream() {
@@ -224,13 +239,19 @@ async fn an_interleaving_waits_for_the_nth_call() {
     assert!(store.ran(At::Read));
 }
 
+/// What a purge of a stream holding `n` events at its head answers: `n`,
+/// or, where purge is not enabled, its refusal.
+fn purged(n: u64) -> Result<u64, StoreError> {
+    if cfg!(feature = "purge") {
+        Ok(n)
+    } else {
+        Err(StoreError::PurgeNotEnabled)
+    }
+}
+
 #[tokio::test]
 async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
-    #[cfg(feature = "purge")]
-    let calls = [At::Read, At::Write, At::Purge];
-    #[cfg(not(feature = "purge"))]
-    let calls = [At::Read, At::Write];
-    for call in calls {
+    for call in [At::Read, At::Write, At::Purge] {
         let store = holding(1).await;
         let runs = Arc::new(AtomicU32::new(0));
         store.before(At::Any, appending(&runs));
@@ -245,10 +266,7 @@ async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
         match call {
             At::Read => drop(store.read(stream(), 0, None).await.unwrap()),
             At::Write => append(&store, stream(), 1).await.unwrap(),
-            #[cfg(feature = "purge")]
-            _ => drop(store.purge(stream(), 1).await.unwrap()),
-            #[cfg(not(feature = "purge"))]
-            _ => unreachable!("only a read and a write are made"),
+            _ => assert_eq!(store.purge(stream(), 1).await, purged(1)),
         }
         assert_eq!(runs.load(Ordering::SeqCst), 1, "{call:?}");
         assert!(store.ran(At::Any));

@@ -11,7 +11,9 @@
 //! [`PositionStore`](angzarr_ports::PositionStore) (a step's one
 //! [`write`](angzarr_ports::EventStore::write) is a `BEGIN IMMEDIATE`
 //! transaction, begun and committed inside the call),
-//! `Purge` (angzarr_ports; only with the `purge` feature),
+//! [`Purge`](angzarr_ports::Purge) (enabled by the `purge` feature;
+//! without it the port refuses, `PurgeNotEnabled`, with no statement that
+//! removes history compiled in),
 //! [`ReadStore`](angzarr_ports::ReadStore), [`Watch`](angzarr_ports::Watch),
 //! [`CommitNotify`](angzarr_ports::CommitNotify) (a push after every commit,
 //! shared by every store over the same connections; a commit over other
@@ -141,13 +143,3 @@ mod test_database;
 #[cfg(test)]
 #[path = "wire.test.rs"]
 mod wire_tests;
-
-/// Without the `purge` feature the store is append-only: it implements no
-/// purge port.
-///
-/// ```compile_fail
-/// fn purges<T: angzarr_ports::Purge>() {}
-/// purges::<angzarr_store_sqlite::SqliteStore>();
-/// ```
-#[cfg(not(feature = "purge"))]
-pub mod without_purge {}

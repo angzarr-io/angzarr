@@ -43,21 +43,31 @@ staged_tree := "target/staged-tree"
 # No crate needs a feature turned on, or a step run, to be tested.
 feature_rules := ""
 features_prepare := ""
+test_also := "test-plain"
+
+# The features `lint-purge` and `test-purge` turn on across the workspace: the
+# flavour with every optional capability on, `purge` and angzarr-coordinator-
+# grpc's `tls`, which no crate turns on (ring is its one crypto provider; it
+# needs a C compiler, no cmake or nasm).
+purge_flavour := "purge angzarr-coordinator-grpc/tls"
 
 # List the recipes.
 default:
     @just --list
 
 # Every gate the Linux CI job runs after the build, stopping at the first failure.
-# Tests and lint run in BOTH flavours: the default (append-only, no purge
-# capability) and the `purge` feature (the owner's rule: both are built and
+# Tests and lint run in BOTH flavours: the default (every purge refused, no
+# code that removes history) and the `purge` feature with every other
+# optional capability (`purge_flavour`; the owner's rule: both are built and
 # released, and CI runs every suite in both).
 check: fmt-check lint lint-purge archlint lint-deps plain-purge router-no-grpc test test-purge selftest
 
-# The default build has no purge: angzarr-embedded and angzarr-embedded-host
-# built without dev-dependencies (a probe crate on their default features)
-# have no `Purge`, `Kernel::purge`, `App::purge` or `App::purge_in`. Their own
-# tests build with purge on, so only this sees the plain build.
+# The default build refuses every purge and keeps all history: on
+# angzarr-embedded, angzarr-embedded-host and angzarr-store-sqlite built
+# without dev-dependencies (a probe crate on their default features, run),
+# `Purge::purge`, `Kernel::purge`, `App::purge` and `App::purge_in` each answer
+# `PurgeNotEnabled` and leave the stream as it was. Their own tests build with
+# purge on, so only this sees the plain build.
 [no-exit-message]
 plain-purge:
     @just _run plain-purge workspace cargo {{justfile_directory()}}/scripts/plain-purge-check.sh
@@ -81,18 +91,25 @@ build:
 
 # Lint the Rust, and check the licence lists: the pre-commit clippy gate.
 # The complexity gate is among its lints (Cargo.toml's
-# [workspace.lints.clippy] and clippy.toml), denied with every warning.
+# [workspace.lints.clippy] and clippy.toml), denied with every warning. The
+# workspace pass builds every target, so what the dev-dependencies and defaults
+# turn on is on in it (`purge`, and angzarr-embedded's `opentelemetry` by the
+# host's default); the plain pass (`_lint`) lints the bodies those compile out.
 [no-exit-message]
 lint:
     @just _run lint workspace cargo just _lint
 
-# `lint` with the `purge` feature on across the workspace.
+# `lint` with `purge_flavour`'s features on across the workspace.
 [no-exit-message]
 lint-purge:
-    @GATE_FEATURES=purge just _run lint-purge workspace cargo just _lint
+    @GATE_FEATURES='{{purge_flavour}}' just _run lint-purge workspace cargo just _lint
 
 # Clippy, warnings denied, over the workspace. `GATE_FEATURES` (a space
-# separated list) turns a flavour's features on.
+# separated list) turns a flavour's features on. With none (the plain flavour)
+# a second pass, scripts/plain-lint.sh, lints every crate with a
+# `cfg(not(feature = "X"))` body outside its tests on its library alone (no
+# test target, so no dev-dependency) in a build where X is off; a crate no
+# group of that script lints with X off fails the gate.
 [no-exit-message]
 _lint:
     #!/usr/bin/env bash
@@ -102,6 +119,9 @@ _lint:
     features=()
     for extra in ${GATE_FEATURES:-}; do features+=(--features "$extra"); done
     cargo clippy "${terse[@]}" --workspace --all-targets ${features[@]+"${features[@]}"} -- -D warnings
+    if [ -z "${GATE_FEATURES:-}" ]; then
+        scripts/plain-lint.sh
+    fi
     just licence-check
 
 # Hold every crate to licences.tsv: its Cargo `license` (Apache-2.0 OR
@@ -200,6 +220,15 @@ wasm-router:
 [no-exit-message]
 test-pkg +packages: (_require-nextest "test-pkg")
     @just _run test-pkg "{{packages}}" tests just _tests {{packages}}
+
+# The tests a feature compiles out (`cfg(not(feature = "X"))` in a crate's
+# tests), which `test`'s build of the whole workspace, its dev-dependencies'
+# features on, cannot hold: scripts/plain-test.sh runs the crates holding them
+# alone, as `test-pkg` does, and fails if one of them is built with its X on.
+# `test` runs it after the workspace's tests (`test_also`).
+[no-exit-message]
+test-plain: (_require-nextest "test-plain")
+    @just _run test-plain "feature-off tests" tests scripts/plain-test.sh
 
 # The workspace's `#[ignore]`d tests, by cargo-nextest (`--run-ignored only`):
 # slow ones (angzarr-build's local apps, built and run against angzarr-embedded

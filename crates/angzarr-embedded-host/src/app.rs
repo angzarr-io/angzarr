@@ -1003,14 +1003,35 @@ impl<R: Stores> App<R> {
         .await
     }
 
+    /// **Enabled by the `purge` feature, visible in every build.** Without
+    /// the feature, purge is not enabled: the call answers
+    /// [`Failure::Kernel`] holding [`StoreError::PurgeNotEnabled`] at once,
+    /// opening no store, and removes nothing. Build with the `purge` feature
+    /// to purge; what follows is a purge where it is enabled.
+    ///
     /// Purges the stream `cover` names in the store of `key` of the events
     /// after its last tombstone, guarded by the head `expected` the caller
     /// read, and announces the tombstone to the registry's projectors
     /// ([`Kernel::purge`]). The purge an embedder makes, never
     /// [`Purge::purge`] on [`App::stores`]' store, which no projector hears.
     /// Answers how many events were removed.
-    #[cfg(feature = "purge")]
     pub async fn purge_in(
+        &self,
+        key: &R::Key,
+        cover: &Cover,
+        expected: u64,
+        sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>>
+    where
+        R::Store: angzarr_embedded::Purge,
+    {
+        self.purge_in_as_built(key, cover, expected, sampled).await
+    }
+
+    /// [`App::purge_in`] where purge is enabled: the kernel's purge in the
+    /// store of `key`.
+    #[cfg(feature = "purge")]
+    async fn purge_in_as_built(
         &self,
         key: &R::Key,
         cover: &Cover,
@@ -1029,6 +1050,24 @@ impl<R: Stores> App<R> {
             kernel.purge(&store, stream, expected, sampled),
         )
         .await
+    }
+
+    /// [`App::purge_in`] where purge is not enabled: refused at once, no
+    /// store opened.
+    #[cfg(not(feature = "purge"))]
+    async fn purge_in_as_built(
+        &self,
+        _key: &R::Key,
+        _cover: &Cover,
+        _expected: u64,
+        _sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>>
+    where
+        R::Store: angzarr_embedded::Purge,
+    {
+        Err(Failure::Kernel(KernelError::Store(
+            StoreError::PurgeNotEnabled,
+        )))
     }
 
     /// `EndEdition` in the store of `key` (decision 14.129): one
@@ -1231,8 +1270,8 @@ impl<R: Stores<Key = ()>> App<R> {
         self.record_sync_in(&(), book, projectors, sampled).await
     }
 
-    /// [`App::purge_in`] the one store.
-    #[cfg(feature = "purge")]
+    /// [`App::purge_in`] the one store: without the `purge` feature,
+    /// refused ([`StoreError::PurgeNotEnabled`]), nothing removed.
     pub async fn purge(
         &self,
         cover: &Cover,

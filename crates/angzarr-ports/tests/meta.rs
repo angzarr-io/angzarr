@@ -29,7 +29,6 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
-#[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
@@ -169,6 +168,15 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge of an edition stream with no row of its own purges main's.
     PurgeUnforkedTakesMain,
+    #[cfg(not(feature = "purge"))]
+    /// A purge where it is not enabled answers as if it purged.
+    UnenabledPurgeAnswers,
+    #[cfg(not(feature = "purge"))]
+    /// A purge where it is not enabled appends a tombstone, then refuses.
+    UnenabledPurgeAppends,
+    #[cfg(not(feature = "purge"))]
+    /// A purge where it is not enabled replaces the snapshot, then refuses.
+    UnenabledPurgeTakesSnapshot,
     // ---- editions' forks (every store)
     /// An unforked edition stream reads empty, not as main's.
     UnforkedReadsEmpty,
@@ -1233,6 +1241,28 @@ impl Purge for Broken {
         let zeroed = taken.into_iter().map(|(handler, _)| (handler, 0));
         self.put_positions(stream, zeroed.collect()).await?;
         Ok(deleted)
+    }
+}
+
+/// Where purge is not enabled the store underneath refuses and keeps
+/// everything; each bug lies about it or changes what it was to keep.
+#[cfg(not(feature = "purge"))]
+impl Purge for Broken {
+    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+        match self.bug {
+            Bug::UnenabledPurgeAnswers => return Ok(0),
+            Bug::UnenabledPurgeAppends => {
+                let tombstone = [angzarr_ports::tombstone::page(expected)];
+                let write = Write::append(stream.aggregate, stream, expected, &tombstone);
+                self.inner.write(write).await?;
+            }
+            Bug::UnenabledPurgeTakesSnapshot => {
+                let purged = contract::snapshot(0, "purged");
+                self.inner.write_snapshot(stream, &purged).await?;
+            }
+            _ => {}
+        }
+        self.inner.purge(stream, expected).await
     }
 }
 
@@ -2489,6 +2519,22 @@ fn the_purge_checks_catch_what_a_purge_leaves() {
         a_purge_of_an_unforked_edition_stream_removes_nothing,
         broken,
         PurgeUnforkedTakesMain
+    );
+}
+
+/// Why: without the `purge` feature the port is visible and must refuse
+/// and keep everything (the owner's rule, 2026-12-12): a store that answers
+/// as if it purged, or that changes the stream or its snapshot before
+/// refusing, fails the check.
+#[cfg(not(feature = "purge"))]
+#[test]
+fn the_not_enabled_check_catches_a_purge_that_answers_or_changes_history() {
+    catches!(
+        a_purge_is_not_enabled_and_removes_nothing,
+        broken,
+        UnenabledPurgeAnswers,
+        UnenabledPurgeAppends,
+        UnenabledPurgeTakesSnapshot,
     );
 }
 

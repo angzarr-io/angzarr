@@ -182,6 +182,11 @@ pub enum StoreError {
     /// of that package, which are not mapped: refused at open, untouched,
     /// until they are cleared.
     WireLegacyTransient { outbox: u64, dead_letters: u64 },
+    /// A purge ([`Purge`](crate::Purge)) in a build without the `purge`
+    /// feature: the port is in every build, and where purge is not enabled
+    /// it refuses. Nothing was removed; the build has no code that
+    /// removes history. A build with the feature purges.
+    PurgeNotEnabled,
 }
 
 impl From<crate::stream::StreamRef<'_>> for Cover {
@@ -321,7 +326,8 @@ impl StoreError {
             | StoreError::ImportTargetNotEmpty
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::WireUnknownVersion { .. }
-            | StoreError::WireLegacyTransient { .. } => None,
+            | StoreError::WireLegacyTransient { .. }
+            | StoreError::PurgeNotEnabled => None,
             StoreError::WireUnrecognised { stream, .. } => Some(stream),
         }
     }
@@ -442,6 +448,7 @@ impl StoreError {
             StoreError::WireUnrecognised { .. } => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
             StoreError::WireLegacyTransient { .. } => code!("store-wire-legacy-transient"),
+            StoreError::PurgeNotEnabled => code!("store-purge-not-enabled"),
         }
     }
 
@@ -514,7 +521,7 @@ impl StoreError {
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. } => self.migration_args(),
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
-            StoreError::ImportTargetNotEmpty => Vec::new(),
+            StoreError::ImportTargetNotEmpty | StoreError::PurgeNotEnabled => Vec::new(),
             StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
                 self.import_args()
             }
@@ -615,7 +622,8 @@ impl StoreError {
             | StoreError::MigrationUnknown { .. }
             | StoreError::MigrationIrreversible { .. }
             | StoreError::WireNewerThanBuild { .. }
-            | StoreError::WireLegacyTransient { .. } => Recovery::Invalid,
+            | StoreError::WireLegacyTransient { .. }
+            | StoreError::PurgeNotEnabled => Recovery::Invalid,
             StoreError::WireUnrecognised { .. } | StoreError::WireUnknownVersion { .. } => {
                 Recovery::Bug
             }
@@ -743,5 +751,6 @@ pub(crate) fn samples() -> Vec<StoreError> {
             outbox: 2,
             dead_letters: 1,
         },
+        StoreError::PurgeNotEnabled,
     ]
 }

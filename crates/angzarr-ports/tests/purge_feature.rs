@@ -1,17 +1,23 @@
-//! The `purge` feature: PURGING exists only with it; READING a tombstone
-//! is in every build, so a default build folds a store an older or a purge
-//! build wrote. (The absence in a default build is the `compile_fail`
-//! example on `angzarr_ports::without_purge`.)
+//! The `purge` feature: PURGING happens only with it; the port is in every
+//! build, and without the feature every store here refuses it
+//! (`StoreError::PurgeNotEnabled`, the suite's `purge_not_enabled`
+//! section). READING a tombstone is in every build, so a default build
+//! folds a store an older or a purge build wrote.
 
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{tombstone, EventStore};
 
-#[cfg(feature = "purge")]
+/// Why: the owner's rule (2026-12-12) is that a history-destroying
+/// operation is visible in every build, refusing where it is not enabled:
+/// a caller written against the port compiles in either flavour, and a
+/// store that dropped its implementation from one flavour fails here.
 #[test]
-fn a_purge_build_offers_the_purge_port() {
+fn every_build_offers_the_purge_port() {
     fn purges<T: angzarr_ports::Purge>() {}
     purges::<MemoryStore>();
+    purges::<std::sync::Arc<MemoryStore>>();
+    purges::<angzarr_ports::faulty::FaultyStore<MemoryStore>>();
 }
 
 #[tokio::test]

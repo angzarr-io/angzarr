@@ -239,7 +239,6 @@ pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
 pub use spawn::Spawn;
-#[cfg(feature = "purge")]
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
@@ -499,8 +498,9 @@ fn replay_samples() -> Vec<ReplayError> {
 }
 
 /// The store's errors, angzarr-ports': forwarded under their own codes,
-/// every one a step's reads and write, or an open migrating the store, can
-/// meet (an edition's fork and removal are the application's).
+/// every one a step's reads and write, an open migrating the store, or a
+/// purge where it is not enabled can meet (an edition's fork and removal
+/// are the application's).
 fn store_samples() -> Vec<StoreError> {
     use angzarr_ports::Cause;
     vec![
@@ -559,6 +559,7 @@ fn store_samples() -> Vec<StoreError> {
         StoreError::BackupExists {
             target: "/p/state.db.pre-4-20261031T120000.000Z".to_string(),
         },
+        StoreError::PurgeNotEnabled,
     ]
 }
 
@@ -713,11 +714,3 @@ fn wire_samples() -> Vec<WireError> {
         },
     ]
 }
-
-/// Without the `purge` feature the kernel's surface has no purge port.
-///
-/// ```compile_fail,E0432
-/// use angzarr_embedded::Purge;
-/// ```
-#[cfg(not(feature = "purge"))]
-pub mod without_purge {}

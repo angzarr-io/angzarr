@@ -77,7 +77,13 @@ fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
 
 /// One of every variant, with its pinned code and recovery.
 fn every() -> Vec<(StoreError, &'static str, Recovery)> {
-    [stream_errors(), edition_errors(), migration_errors()].concat()
+    [
+        stream_errors(),
+        edition_errors(),
+        migration_errors(),
+        purge_errors(),
+    ]
+    .concat()
 }
 
 /// The errors of a stream's reads and writes, and the store's own.
@@ -163,6 +169,18 @@ fn edition_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
     ]
+}
+
+/// A purge's refusal in a build without the `purge` feature: the port is
+/// visible there and refuses, so a caller learns the build cannot purge
+/// rather than meeting a missing method. Not a retry: no attempt of this
+/// build ever purges.
+fn purge_errors() -> Vec<(StoreError, &'static str, Recovery)> {
+    vec![(
+        StoreError::PurgeNotEnabled,
+        code!("store-purge-not-enabled"),
+        Recovery::Invalid,
+    )]
 }
 
 /// The errors of opening a store: its migrations and backups.
@@ -321,6 +339,7 @@ fn args_carry_the_data_by_name() {
         vec![("cause", Arg::Cause(io()))]
     );
     assert_eq!(StoreError::EditionNameRequired.args(), vec![]);
+    assert_eq!(StoreError::PurgeNotEnabled.args(), vec![]);
     assert_eq!(
         StoreError::NewerThanBuild {
             applied: 6,
@@ -481,6 +500,7 @@ fn the_stream_is_read_without_the_box() {
         Some(&other())
     );
     assert_eq!(StoreError::EditionNameRequired.stream(), None);
+    assert_eq!(StoreError::PurgeNotEnabled.stream(), None);
 }
 
 /// The error is an `coded_diagnostic::Diagnostic`, with the same code and

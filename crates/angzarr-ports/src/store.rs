@@ -363,7 +363,13 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 
 // ================================================================== purge
 
-/// Opt-in: delete a stream's events, its snapshot, its command ids and the
+/// **Enabled by the `purge` feature, visible in every build.** Without the
+/// feature, purge is not enabled: every implementation in angzarr answers
+/// [`StoreError::PurgeNotEnabled`] and removes nothing, and the code that
+/// deletes history is not compiled in. Build with the `purge` feature to
+/// purge; what follows is a purge where it is enabled.
+///
+/// Delete a stream's events, its snapshot, its command ids and the
 /// dead letters about it ([`DeadLetterStore`]), and keep the stream: ONE
 /// tombstone ([`crate::tombstone`]) is appended at its next sequence, so
 /// sequence numbers never restart and a later write continues after it. A
@@ -415,7 +421,6 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes
 /// nothing).
-#[cfg(feature = "purge")]
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(
         &self,
@@ -425,7 +430,6 @@ pub trait Purge: MaybeSend + MaybeSync {
 }
 
 /// A shared handle purges as the store it holds does.
-#[cfg(feature = "purge")]
 impl<T: Purge + ?Sized> Purge for Arc<T> {
     fn purge(
         &self,

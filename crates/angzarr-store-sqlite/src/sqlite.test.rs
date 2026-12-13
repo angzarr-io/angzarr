@@ -25,7 +25,6 @@ use angzarr_ports::contract::{
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
-#[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Arg, ChangeCursor, Changed, Changes, CommitNotify, CommitWait, EventStore, Export, ExportRow,
@@ -97,6 +96,19 @@ mod purge {
     use super::*;
     angzarr_ports::store_contract!(
         purge,
+        #[tokio::test],
+        open_in_memory().await.unwrap()
+    );
+}
+
+/// Without the `purge` feature the store refuses every purge and keeps the
+/// stream (the owner's rule, 2026-12-12: the port is visible, no code that
+/// removes history ships).
+#[cfg(not(feature = "purge"))]
+mod purge_not_enabled {
+    use super::*;
+    angzarr_ports::store_contract!(
+        purge_not_enabled,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -2033,6 +2045,24 @@ async fn a_database_whose_schema_is_beyond_reading_is_damaged_however_it_is_open
 }
 
 // ------------------------------------------------------------------ purge
+
+/// Why: where purge is not enabled the refusal is the build's, decided
+/// before the store is reached: a purge sends SQLite no statement at all
+/// (no transaction begun, no head read), so no code path that could remove
+/// history runs, whatever the stream holds.
+#[cfg(not(feature = "purge"))]
+#[tokio::test]
+async fn a_purge_where_it_is_not_enabled_sends_no_statement() {
+    let store = open_in_memory().await.unwrap();
+    let s = stream(1);
+    append(&store, s, 0, &[page(0, 1), page(1, 2)])
+        .await
+        .unwrap();
+    let before = store.round_trips();
+    assert_eq!(store.purge(s, 2).await, Err(StoreError::PurgeNotEnabled));
+    assert_eq!(store.round_trips(), before, "no statement sent");
+    assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
+}
 
 #[cfg(feature = "purge")]
 /// A store on `path` holding `s` with two events and a snapshot, and a

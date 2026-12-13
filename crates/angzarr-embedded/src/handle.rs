@@ -111,7 +111,6 @@ use super::policy::{
 use super::registry::{PolicyEntry, ProjectorEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
-#[cfg(feature = "purge")]
 use super::store::StreamRef;
 use super::store::{
     write_owned_letters, Advance, DeadLetter, Port, Store, StoreError, StorePort, Write,
@@ -1204,6 +1203,13 @@ impl<'k> Kernel<'k> {
         }
     }
 
+    /// **Enabled by the `purge` feature, visible in every build.** Without
+    /// the feature, purge is not enabled: the call answers
+    /// [`Failure::Kernel`] holding [`StoreError::PurgeNotEnabled`] at once,
+    /// reaching neither the store nor a projector, and removes nothing; the
+    /// code that removes history is not compiled in. Build with the `purge`
+    /// feature to purge; what follows is a purge where it is enabled.
+    ///
     /// Purge `stream` of the events after its last tombstone, guarded by
     /// the head the caller read (`expected`, as [`Purge::purge`] takes it),
     /// and ANNOUNCE it: the tombstone the purge appended is handed, as a
@@ -1220,8 +1226,22 @@ impl<'k> Kernel<'k> {
     ///
     /// [`Purge::purge`] called on a store directly is not announced to any
     /// projector: an application that folds inline purges here.
-    #[cfg(feature = "purge")]
+    ///
+    /// [`Purge::purge`]: angzarr_ports::Purge::purge
     pub async fn purge<S: Store + angzarr_ports::Purge>(
+        &self,
+        store: &S,
+        stream: StreamRef<'_>,
+        expected: u64,
+        sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>> {
+        self.purge_as_built(store, stream, expected, sampled).await
+    }
+
+    /// [`Kernel::purge`] where purge is enabled: the store's purge, then
+    /// its tombstone announced.
+    #[cfg(feature = "purge")]
+    async fn purge_as_built<S: Store + angzarr_ports::Purge>(
         &self,
         store: &S,
         stream: StreamRef<'_>,
@@ -1252,6 +1272,21 @@ impl<'k> Kernel<'k> {
             .await;
         lettered(announced, letters.take())?;
         Ok(removed)
+    }
+
+    /// [`Kernel::purge`] where purge is not enabled: refused at once, the
+    /// store and the projectors untouched.
+    #[cfg(not(feature = "purge"))]
+    async fn purge_as_built<S: Store + angzarr_ports::Purge>(
+        &self,
+        _store: &S,
+        _stream: StreamRef<'_>,
+        _expected: u64,
+        _sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>> {
+        Err(Failure::Kernel(KernelError::Store(
+            StoreError::PurgeNotEnabled,
+        )))
     }
 
     /// [`Kernel::resume`] on `port`.

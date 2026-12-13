@@ -65,7 +65,6 @@ pub enum At {
     /// A [`EventStore::write`].
     Write,
     /// A `Purge::purge`.
-    #[cfg(feature = "purge")]
     Purge,
     /// A stream read ([`EventStore::read`], and the `head` that reads).
     Read,
@@ -75,7 +74,7 @@ pub enum At {
     /// policy's run reads before it reads its stream, so another writer
     /// can run between a commit and the run it sets off.
     Position,
-    /// Whichever comes first of a write, a purge (with the `purge` feature) and a stream read.
+    /// Whichever comes first of a write, a purge and a stream read.
     Any,
 }
 
@@ -441,7 +440,9 @@ impl<S: PositionStore> PositionStore for FaultyStore<S> {
     }
 }
 
-#[cfg(feature = "purge")]
+/// The store underneath's purge, as faults allow, in every build: where
+/// purge is not enabled the store underneath refuses, and that refusal is
+/// answered.
 impl<S: crate::Purge> crate::Purge for FaultyStore<S> {
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
         self.interleave(At::Purge);

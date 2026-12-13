@@ -1179,10 +1179,13 @@ as `ext_err_txt` and SQLite's primary result code as `errno`.
 **Opt-in capabilities**, each a trait of its own with its own section of
 the suite: `Purge` (a stream, its snapshot, its command ids and its dead
 letters, in one call; the positions on it stay, decision 14.68; it is a
-**compile-time feature**, `purge`, off by default: the default build is
-append-only and has no purge API, the trait and every store's
-implementation being absent, not refusing; both flavours are built and
-released, and the suites run in both. READING a tombstone is in every
+**compile-time feature**, `purge`, off by default: the default build keeps
+all history, and its purge API is visible and refusing (the owner's ruling,
+2026-12-12): the trait, every store's implementation, `Kernel::purge`,
+`App::purge` and `App::purge_in` answer `StoreError::PurgeNotEnabled`,
+removing nothing, and no code that removes history is compiled in
+(`just plain-purge` runs them on the plain build); both flavours are built
+and released, and the suites run in both. READING a tombstone is in every
 build, so a default build folds a store a purge build wrote), `ReadStore` (a read-only unit whose reads
 all see the moment it began, so a reader listing `covers` and reading each
 stream never mixes two moments), `Watch` (a change token: equal tokens

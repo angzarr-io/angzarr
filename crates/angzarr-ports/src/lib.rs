@@ -23,7 +23,7 @@
 //! | [`SnapshotStore`] | the snapshot last written per stream; the caller judges it | base |
 //! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
 //! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length, with the step's marks, outbox entries and dead letters; there is no unit of work | base |
-//! | `Purge` (the `purge` feature, off by default) | delete a stream, never the positions on it; absent from a default build, which is append-only (reading a tombstone is in every build) | opt-in, feature |
+//! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
 //! | [`Editions`] | per-stream forks' administration: `ListEditions` and `EndEdition` | opt-in |
 //! | [`EditionKnown`] | does a fork of an edition exist: the one question a reader of editions asks, with no write; every [`Editions`] store has it | opt-in |
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |
@@ -86,15 +86,6 @@
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 
-/// A build without the `purge` feature has no purge port at all: the trait
-/// is absent, not refusing.
-///
-/// ```compile_fail,E0432
-/// use angzarr_ports::Purge;
-/// ```
-#[cfg(not(feature = "purge"))]
-pub mod without_purge {}
-
 mod changes;
 mod error;
 pub mod import;
@@ -127,7 +118,6 @@ pub use migrate::{
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
 pub use send::{MaybeSend, MaybeSync};
-#[cfg(feature = "purge")]
 pub use store::Purge;
 pub use store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
