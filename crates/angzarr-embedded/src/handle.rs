@@ -1979,6 +1979,13 @@ async fn project_once(
     Err((error, retryable))
 }
 
+/// Whether `page` is owed by a policy at one of `positions` on a stream
+/// whose own fork is at `fork` (0 on main): at or past the position, and
+/// never below the fork, which is the parent's timeline (decision 14.107).
+fn owed_by(page: &EventPage, positions: &[u64], fork: u64) -> bool {
+    (positions.iter()).any(|held| page.plain_sequence() >= (*held).max(fork))
+}
+
 /// Whether `failure` is a step given up at a cap, dead-lettered already:
 /// its policy's position does what a bug's does.
 fn given_up(failure: &Failure<Rejected>) -> bool {
@@ -2240,7 +2247,9 @@ impl<'k> Run<'k> {
     /// event has handled it. Every stream is settled, an edition's as main's: the
     /// policies of its source aggregate react in the edition (decision
     /// 14.107), from its fork on, never to the parent's events below it. A framework meta-event (an edition's fork) is never a
-    /// trigger: no policy is called for it (decision 14.106).
+    /// trigger: no policy is called for it (decision 14.106). Only an event
+    /// a policy is handed is upcast ([`Run::parts`]), one stored event at a
+    /// time: the parent's below an edition's fork, read with it, never is.
     async fn settle_stream<P: Port>(
         &mut self,
         port: &mut P,
@@ -2271,9 +2280,12 @@ impl<'k> Run<'k> {
             if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
                 continue;
             }
+            if !owed_by(page, &positions, fork) {
+                continue;
+            }
             let parts = self.parts(source, page, path).await?;
             for (k, policy) in policies.iter().enumerate() {
-                if page.plain_sequence() < positions[k].max(fork) {
+                if !owed_by(page, &positions[k..=k], fork) {
                     continue;
                 }
                 let trigger = (positions[k], parts.as_slice());

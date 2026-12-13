@@ -482,6 +482,83 @@ fn an_editions_policy_starts_at_its_fork_not_at_mains_earlier_events() {
     );
 }
 
+/// How many stored v0 `Credited` events [`counted_credited`] has upcast.
+static CREDITED_UPCAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The account's rule bringing a v0 `Credited` to a `Deposited`, counted.
+fn counted_credited(
+    credited: crate::toys::account::v0::Credited,
+) -> Result<crate::toys::account::Deposited, coded_diagnostic::Report> {
+    CREDITED_UPCAST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(crate::toys::account::Deposited {
+        cents: credited.euros * 100,
+    })
+}
+
+/// An edition's policies settle from its fork, and only the events a
+/// policy is handed are upcast: main's events below the fork, read with
+/// the edition's stream, are no policy's (decision 14.107) and never sent
+/// to the upcaster. Here main holds a stored v0 `Credited` below the
+/// edition's fork, and `bookkeeping` settles the edition from 0. Guards an
+/// upcast per page no policy is owed: a sidecar's round trip each, and its
+/// failure failing a settle that needed none of them (review r3 F12).
+#[test]
+fn an_editions_settle_upcasts_only_the_events_a_policy_is_handed() {
+    use crate::v1::{command_cause, ClientCause, CommandCause, EventPage};
+    let plain = crate::toys::registry_with_upcasters();
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 10);
+    let main = cover("account", 1);
+    let credited = crate::pack(&crate::toys::account::v0::Credited { euros: 2 });
+    let stored = EventPage {
+        body: Some(crate::v1::event_page::Body::Event(credited)),
+        meta: Some(EventMeta {
+            causation: Some(Causation::Command(CommandCause {
+                command_id: Some(crate::toys::command_id(77)),
+                provenance: Some(command_cause::Provenance::Client(ClientCause {})),
+            })),
+            correlation_id: Some(crate::toys::command_id(77)),
+            recorded_at: Some(crate::toys::instant(12)),
+            rules_version: "v2".to_string(),
+        }),
+        sequence: Some(Sequence::at(2)),
+    };
+    let write = crate::Write::append("account", sref(&main), 2, std::slice::from_ref(&stored));
+    store.write(write).ready().unwrap();
+    let account = cover_in("account", 1, "what-if");
+    crate::toys::fork(&store, &account);
+    let ledger = crate::target_cover::<Bookkeeping>(&account, &ledger_root());
+    crate::toys::fork(&store, &ledger);
+    let deposit = command(account, AccountCmd::Deposit(5).to_any());
+    crate::toys::handle::<Account>(&store, &plain, deposit, &at(30)).expect("decided");
+
+    let mut registry = crate::Registry::new();
+    let upcaster = crate::Upcaster::new("account-upcaster", "account")
+        .rule::<crate::toys::account::v0::Credited, crate::toys::account::Deposited>(
+        counted_credited,
+    );
+    crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
+    let ledger_upcaster = crate::Upcaster::new("ledger-upcaster", "ledger");
+    crate::toys::register::<Ledger>(&mut registry, ledger_upcaster).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
+    crate::toys::caught_up(&store, &registry, &main);
+    let before = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst);
+    Kernel::new(&registry)
+        .resume(&store, &at(40))
+        .ready()
+        .unwrap();
+    let upcast = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst) - before;
+    assert_eq!(upcast, 0, "main's events below the fork are no policy's");
+    let recorded: Vec<i64> = (pages(&store, &ledger).iter())
+        .filter_map(crate::angzarr_router::page_event)
+        .map(|event| {
+            let recorded = <ledger::Recorded as crate::Payload>::from_any(event);
+            recorded.unwrap().cents
+        })
+        .collect();
+    assert_eq!(recorded, [5], "the edition's own deposit, as before");
+}
+
 #[test]
 fn a_policys_target_is_in_its_sources_edition() {
     let target =
