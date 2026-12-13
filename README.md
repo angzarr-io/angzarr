@@ -99,7 +99,8 @@ just --list          # the rest (mutation, wasm); core's recipes: `just core::`
 ```
 
 The Linux builds link with mold and clang (`.cargo/config.toml`). The wasm
-checks need the `wasm32-unknown-unknown` target; core's per-crate checks
+checks need the `wasm32-unknown-unknown` target; the router's wasm32 test
+(`just wasm-router-test`) and core's per-crate checks
 (`just core::check-shared-crates`) also need wasm-bindgen-test-runner and node.
 
 ## Versions and tags

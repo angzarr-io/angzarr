@@ -7,8 +7,9 @@
 //! future (which holds the `Rc` across an await) is `Send`.
 //!
 //! This file is compiled only for wasm32 (the native build of the same
-//! traits asks `Send`, and these impls would not compile there); `just wasm`
-//! runs it under node with wasm-bindgen-test-runner.
+//! traits asks `Send`, and these impls would not compile there):
+//! `just wasm-router-test` runs it under node with wasm-bindgen-test-runner,
+//! in CI's wasm job.
 
 #![cfg(target_arch = "wasm32")]
 
@@ -98,7 +99,7 @@ impl PolicyComponent for RcPolicy {
     }
     async fn react_to_refusal(
         &self,
-        _req: &crate::pb::RefusedCommand,
+        _req: &angzarr_router::pb::RefusedCommand,
     ) -> Result<cpb::ReactResponse, CodedError> {
         across_an_await(Rc::clone(&self.0)).await;
         Ok(cpb::ReactResponse::default())
@@ -118,7 +119,7 @@ impl ProjectorHandler for RcProjector {
         Ok(cpb::ProjectResponse {
             projection: Some(angzarr_proto::Any {
                 type_url: across_an_await(Rc::clone(&self.0)).await,
-                value: Vec::new(),
+                value: Default::default(),
             }),
         })
     }
