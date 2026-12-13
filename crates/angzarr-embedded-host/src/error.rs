@@ -146,6 +146,11 @@ pub enum HostError {
     /// command for a policy, a book of events for an aggregate): the spec's
     /// `EMBEDDED_REASON_PROBE_INPUT`.
     ProbeInput { component: String, kind: String },
+    /// A probed aggregate answered the probe's command with its typed
+    /// refusal (`type_url`, the refusal's type) where the probe's handle
+    /// step needs the input handled ([`crate::probe::Step::Handle`]): a
+    /// child that refuses every command does not pass.
+    ProbeRefused { component: String, type_url: String },
     /// The configured `socket_dir` is too long for a Unix socket path to
     /// hold the host's socket names in it: at most `max_bytes` bytes.
     /// `EMBEDDED_REASON_SOCKET_DIR_TOO_LONG`.
@@ -227,6 +232,7 @@ impl Diagnostic for HostError {
             HostError::Descriptor { cause, .. } => return cause.code(),
             HostError::Register { cause } => return cause.code(),
             HostError::Spawn { .. } => return code!("spawn"),
+            HostError::ProbeRefused { .. } => return code!("probe-refused"),
             HostError::Describe { .. } => return code!("describe"),
             HostError::DescribeUnreached { .. } => return code!("describe-unreached"),
             HostError::ConfigUnreadable { .. } => return code!("config-unreadable"),
@@ -341,6 +347,13 @@ impl Diagnostic for HostError {
                 (core_args::CAUSE, Arg::nested(cause)),
             ],
             HostError::NoRuntime => Vec::new(),
+            HostError::ProbeRefused {
+                component: c,
+                type_url,
+            } => vec![
+                component(c),
+                (core_args::TYPE_URL, type_url.as_str().into()),
+            ],
             HostError::Spawn { .. }
             | HostError::Describe { .. }
             | HostError::DescribeUnreached { .. }
@@ -485,6 +498,10 @@ fn component_samples() -> Vec<HostError> {
         HostError::ProbeInput {
             component: d(),
             kind: "policy".to_string(),
+        },
+        HostError::ProbeRefused {
+            component: d(),
+            type_url: "type.googleapis.com/examples.blackjack.SeatTaken".to_string(),
         },
         HostError::NotRegistered {
             aggregate: d(),

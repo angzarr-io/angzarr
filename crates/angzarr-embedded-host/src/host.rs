@@ -622,7 +622,7 @@ fn hosted(
 
 /// Whether `descriptor` is a process manager's: its child serves
 /// `ProcessManagerService`, handed events only (decision 14.136).
-fn is_process_manager(descriptor: &pb::ComponentDescriptor) -> bool {
+pub(crate) fn is_process_manager(descriptor: &pb::ComponentDescriptor) -> bool {
     angzarr_embedded::kind_of(descriptor) == pb::ComponentKind::ProcessManager
 }
 
