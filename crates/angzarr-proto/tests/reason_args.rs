@@ -81,6 +81,75 @@ fn a_keys_args_are_its_options() {
     );
 }
 
+/// Decision 14.157: every misconfiguration is refused under a key, each
+/// INTERNAL (a bug the operator or the author fixes, never a retry), and
+/// its args are what the decision names, in its order, so a host, a build
+/// tool and an alert read one refusal alike whichever runtime raised it.
+/// A key that lost or reordered an arg would break every runtime's
+/// refusal under it.
+#[test]
+fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
+    use reason_args::*;
+    use AngzarrReason as R;
+    let pinned: &[(AngzarrReason, &[&str])] = &[
+        (R::UndoTargetsCommand, &[STEP, COMMAND_TYPE]),
+        (R::ComponentNotDeclared, &[COMPONENT]),
+        (R::DescriptorUndecodable, &[COMPONENT, EXT_ERR_TXT]),
+        (R::DescriptorNotItsComponent, &[COMPONENT, COMPONENT_KIND]),
+        (R::PositionsNotAtomic, &[COMPONENT]),
+        (R::StoreNoOutbox, &[COMPONENT]),
+        (R::AggregateNotRegistered, &[AGGREGATE]),
+        (R::NoExecutor, &[]),
+        (R::ConfigInvalid, &[PATH, CAUSE]),
+        (R::ConfiguredNotRegistered, &[COMPONENT, COMPONENT_KIND]),
+        (R::RegisteredNotConfigured, &[COMPONENT, COMPONENT_KIND]),
+        (R::ExposedNotAggregate, &[COMPONENT, COMPONENT_KIND]),
+        (R::ListenerNotLoopback, &[ADDRESS]),
+        (R::ListenerTlsOnUnixSocket, &[PATH]),
+        (R::ListenerTlsInvalid, &[EXT_ERR_TXT]),
+        (R::ListenerAgeGraceZero, &[]),
+        (R::ListenerSocketNoDirectory, &[PATH]),
+        (R::BearerNotText, &[]),
+        (R::InputAggregateAbsent, &[COMPONENT, AGGREGATE]),
+        (R::OutputAggregateAbsent, &[COMPONENT, AGGREGATE]),
+        (R::TypeReferenceUnresolved, &[MESSAGE, TYPE_NAME]),
+        (R::RootFieldUnusable, &[MESSAGE, FIELD]),
+        (R::ComponentNameInvalid, &[MESSAGE, COMPONENT_NAME]),
+        (R::EventHandlerNoEvent, &[COMPONENT, COMPONENT_KIND]),
+        (R::OverrideOnOwnedEvent, &[EVENT_TYPE, COMPONENT, AGGREGATE]),
+        (R::EventFoldedTwice, &[EVENT_TYPE, FIRST, SECOND]),
+        (R::EventSourceUnknown, &[COMPONENT, EVENT_TYPE]),
+        (R::StartingTypeNotHandled, &[COMPONENT, STARTING_TYPE]),
+        (R::InputForProcessManager, &[MESSAGE, COMPONENT, INPUT_KIND]),
+        (R::CommandAndFact, &[MESSAGE]),
+        (
+            R::OutsideAggregatePackage,
+            &[MESSAGE, PACKAGE, AGGREGATE_PACKAGE],
+        ),
+        (R::SendsNotInput, &[COMPONENT, OUTPUT_TYPE]),
+        (R::CommutingNotOwnEvent, &[EVENT_TYPE, OTHER_TYPE]),
+        (R::CommutingOneSided, &[EVENT_TYPE, OTHER_TYPE, DECLARATION]),
+        (R::CommutingOnProcessManager, &[EVENT_TYPE, COMPONENT]),
+        (R::GeneratedNameTaken, &[NAME, FIRST, SECOND]),
+        (R::NameReserved, &[MESSAGE, NAME]),
+        (R::FlattenFieldUnusable, &[MESSAGE, FIELD]),
+        (R::WellKnownTypeUnmapped, &[MESSAGE, FIELD, TYPE_NAME]),
+        (R::EnumZeroNotUnspecified, &[ENUM_NAME, VALUE]),
+        (R::StateNameWithoutSuffix, &[MESSAGE, SUGGESTED_NAME]),
+        (R::HandlerKindMismatch, &[MESSAGE, INPUT_KIND, HANDLER_KIND]),
+    ];
+    assert_eq!(pinned.len(), 42, "the decision's forty-two core keys");
+    for (n, (key, args)) in pinned.iter().enumerate() {
+        assert_eq!(*key as i32, 57 + i32::try_from(n).unwrap(), "{key:?}");
+        assert_eq!(key.args(), *args, "{key:?}");
+        assert_eq!(
+            key.surface(),
+            Some(ReasonSurface::GrpcStatus(Code::Internal)),
+            "{key:?}"
+        );
+    }
+}
+
 #[test]
 fn a_key_with_no_args_and_unspecified_have_none() {
     assert!(AngzarrReason::HandlerPanicked.args().is_empty());
@@ -158,6 +227,26 @@ fn every_declared_name_has_its_constant() {
         reason_args::UPCAST_TYPE_URL,
         reason_args::UPCASTER,
         reason_args::WINDOW_EVENT_TYPES,
+        // Decision 14.157's misconfigurations.
+        reason_args::ADDRESS,
+        reason_args::AGGREGATE_PACKAGE,
+        reason_args::COMPONENT_NAME,
+        reason_args::DECLARATION,
+        reason_args::ENUM_NAME,
+        reason_args::FIRST,
+        reason_args::HANDLER_KIND,
+        reason_args::INPUT_KIND,
+        reason_args::MESSAGE,
+        reason_args::NAME,
+        reason_args::OTHER_TYPE,
+        reason_args::PACKAGE,
+        reason_args::PATH,
+        reason_args::SECOND,
+        reason_args::STARTING_TYPE,
+        reason_args::STEP,
+        reason_args::SUGGESTED_NAME,
+        reason_args::TYPE_NAME,
+        reason_args::VALUE,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }

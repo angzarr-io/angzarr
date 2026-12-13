@@ -83,8 +83,19 @@
 
 pub mod io {
     pub mod angzarr {
-        // The spec's proto comments are prose, not rustdoc lists.
-        #[allow(clippy::doc_overindented_list_items, clippy::doc_lazy_continuation)]
+        // The spec's proto comments are prose, not rustdoc lists; and the
+        // generated code, prost's and build.rs's, not hand-written, whose
+        // one match per reason key (`as_str_name`, `from_str_name`, `args`,
+        // `surface`) is as long as the spec's list of keys and trips the
+        // shared crates' `too_many_lines` (the root Cargo.toml's
+        // [workspace.lints]). The one stated exemption, at its include site,
+        // as angzarr-proto-component's and
+        // angzarr-proto-transport-distributed's generated code has it.
+        #[allow(
+            clippy::doc_overindented_list_items,
+            clippy::doc_lazy_continuation,
+            clippy::too_many_lines
+        )]
         pub mod v1 {
             include!(concat!(env!("OUT_DIR"), "/io.angzarr.v1.rs"));
             // Each reason key's args and surface (`AngzarrReason::args`,

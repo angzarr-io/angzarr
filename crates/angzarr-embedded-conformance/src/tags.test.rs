@@ -119,6 +119,19 @@ const UNBOUND_HOST: Tag = Tag {
     why: "the host's: a child's discovery and serving status; no binding runs a child process yet",
 };
 
+/// The embedded runtime takes a component's shape (its name, kind and
+/// routing) only when it starts: its kernel routes by it for good. A
+/// restarted child describing another component than its first child did
+/// is refused (`ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`, or
+/// `ANGZARR_REASON_DESCRIPTOR_NO_KIND` for another kind), stopped, and the
+/// component stays registered as the first child described it (C-1128,
+/// angzarr-embedded-host's). A distributed coordinator takes a reconnected
+/// business process's new description instead (decision 14.10).
+const SHAPE_AT_START: Tag = Tag {
+    name: "divergence_shape_at_start",
+    why: "embedded takes a component's shape only at start (decision 14.157)",
+};
+
 /// The fold is business code's: angzarr-router's, which runs the
 /// handler-contract tier for it. A binding here needs a typed aggregate of
 /// its own; the kernel's part, the history it delivers, is C-0287's.
@@ -222,6 +235,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
     ("C-0563", UNBOUND_HOST),
+    ("C-1127", SHAPE_AT_START),
     ("C-0564", UNBOUND_HOST),
     ("C-0687", UNBOUND_HOST),
     ("C-0836", UNBOUND_HOST),

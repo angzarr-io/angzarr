@@ -52,12 +52,38 @@ const PENDING_CLIENT_ANSWER: Tag = Tag {
     why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
 };
 
+/// A refusal the tier names by its spec key (decision 14.157): the
+/// generator answers its crate's own code for it until its errors move to
+/// the keys.
+const UNBOUND_REASON_KEY: Tag = Tag {
+    name: "unbound_reason_key",
+    why: "the refusal's spec key (decision 14.157): the generator still answers its crate's code",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
+    ("C-1037", UNBOUND_REASON_KEY),
+    ("C-0855", UNBOUND_REASON_KEY),
+    ("C-0857", UNBOUND_REASON_KEY),
+    ("C-0582", UNBOUND_REASON_KEY),
+    ("C-0859", UNBOUND_REASON_KEY),
+    ("C-1039", UNBOUND_REASON_KEY),
+    ("C-1040", UNBOUND_REASON_KEY),
+    ("C-1041", UNBOUND_REASON_KEY),
+    ("C-1111", UNBOUND_REASON_KEY),
+    ("C-0879", UNBOUND_REASON_KEY),
+    ("C-1043", UNBOUND_REASON_KEY),
     ("C-1047", PENDING_CLIENT_ANSWER),
+    ("C-1049", UNBOUND_REASON_KEY),
+    ("C-1070", UNBOUND_REASON_KEY),
+    ("C-1050", UNBOUND_REASON_KEY),
+    ("C-0626", UNBOUND_REASON_KEY),
+    ("C-0627", UNBOUND_REASON_KEY),
+    ("C-0865", UNBOUND_REASON_KEY),
     ("C-0876", UNBOUND_BUILT),
     ("C-0877", UNBOUND_HANDWRITTEN),
+    ("C-1102", UNBOUND_REASON_KEY),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
 ];

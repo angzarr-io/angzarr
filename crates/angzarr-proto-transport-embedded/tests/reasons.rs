@@ -28,6 +28,11 @@ fn the_keys_are_the_childs() {
             "EMBEDDED_REASON_CHILD_EXIT_STATUS",
             "EMBEDDED_REASON_CHILD_NOT_EXITED",
             "EMBEDDED_REASON_PROBE_INPUT",
+            // Decision 14.157: a configuration that cannot launch a child.
+            "EMBEDDED_REASON_LANGUAGE_NOT_LOADED",
+            "EMBEDDED_REASON_NO_LAUNCH",
+            "EMBEDDED_REASON_LAUNCH_EMPTY",
+            "EMBEDDED_REASON_SOCKET_DIR_TOO_LONG",
         ]
     );
     assert_eq!(
@@ -59,6 +64,36 @@ fn a_keys_args_are_its_options() {
         EmbeddedReason::ProbeInput.args(),
         &["component", reason_args::KIND]
     );
+    // Decision 14.157: a launch the configuration cannot make names the
+    // component and what of its configuration is wrong; each is a bug,
+    // INTERNAL, the operator fixes.
+    assert_eq!(
+        EmbeddedReason::LanguageNotLoaded.args(),
+        &["component", reason_args::LANGUAGE, reason_args::LOADED]
+    );
+    assert_eq!(
+        EmbeddedReason::NoLaunch.args(),
+        &["component", reason_args::LANGUAGE]
+    );
+    assert_eq!(EmbeddedReason::LaunchEmpty.args(), &["component"]);
+    assert_eq!(
+        EmbeddedReason::SocketDirTooLong.args(),
+        &[reason_args::SOCKET_DIR, reason_args::MAX_BYTES]
+    );
+    for key in [
+        EmbeddedReason::LanguageNotLoaded,
+        EmbeddedReason::NoLaunch,
+        EmbeddedReason::LaunchEmpty,
+        EmbeddedReason::SocketDirTooLong,
+    ] {
+        assert_eq!(
+            key.surface(),
+            Some(angzarr_proto::ReasonSurface::GrpcStatus(
+                angzarr_proto::google::rpc::Code::Internal
+            )),
+            "{key:?}"
+        );
+    }
     assert!(EmbeddedReason::Unspecified.args().is_empty());
 }
 
