@@ -1052,18 +1052,19 @@ reads the predecessors from the store and hands them first.
   failure run again) is relayed when the policy is next served
   (`Kernel::relay_pending`), as a served process manager's owed output
   is sent (`Kernel::relay_owed_served`), before its subscription is
-  served. A store failure there, a relayed step's included, fails the
-  serve (owner's rulings, 2026-12-12): the entry stays pending (unless its
-  step gave up at the retry cap) and a transient failure is not retried in
-  place. Of several failures, a store failure is answered whatever failed
-  before it, as everywhere a step's outputs or owed entries are walked:
-  a served step's outputs, a refused command's replacements, a process
-  manager's outputs, and `Kernel::resume`'s owed outputs and the steps
-  after them; and a store failure keeping a served step's dead letters is
-  its answer over the step's own failure (owner's ruling "store wins
-  everywhere", 2026-12-12). A relayed step's own failure is the kernel's,
-  dead-lettered or its entry left pending, and the subscription is served.
-  `Kernel::resume` never touches a bus's policy.
+  served. A store failure there, a relayed step's or one keeping its dead
+  letters included, fails the serve (owner's rulings, 2026-12-12): the
+  entry stays pending (unless its step gave up at the retry cap) and a
+  transient failure is not retried in place. Of several failures, a store
+  failure is answered whatever failed before it, as everywhere a step's
+  outputs or owed entries are walked: a served step's outputs, a refused
+  command's replacements, a process manager's outputs, and
+  `Kernel::resume`'s owed outputs, the steps after them and its
+  projectors' catch-up; and a store failure keeping a served step's dead
+  letters is its answer over the step's own failure (owner's ruling
+  "store wins everywhere", 2026-12-12). A relayed step's own failure is
+  the kernel's, dead-lettered or its entry left pending, and the
+  subscription is served. `Kernel::resume` never touches a bus's policy.
 - **Woken by a commit** (the store's `CommitNotify`, armed before each
   read), with the store's `Watch` token polled on the host's timer as
   the fallback, which a store without push has alone. A pool reads its

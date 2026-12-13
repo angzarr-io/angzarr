@@ -121,11 +121,12 @@ impl<'k> Kernel<'k> {
     /// Relay every entry `policy` left pending in the outbox (written with
     /// its position, not yet delivered: a crash, or a step that failed and
     /// may be run again), each as [`Kernel::react_served`] relays one, at
-    /// `now`. Only a store failure is answered, the relay's reads' or one
-    /// inside a relayed step, whatever failed before it (owner's rulings,
-    /// 2026-12-12); the entry stays pending unless the step gave up at the
-    /// retry cap. A step's own failure is the kernel's, dead-lettered or
-    /// left pending, and answered `Ok`.
+    /// `now`. Only a store failure is answered, the relay's reads', one
+    /// inside a relayed step or one keeping its dead letters, whatever
+    /// failed before it ([`Self::settled_on_open`]); the entry stays
+    /// pending unless the step gave up at the retry cap. A step's own
+    /// failure is the kernel's, dead-lettered or left pending, and answered
+    /// `Ok`.
     pub(crate) async fn relay_pending<S: Store + Outbox>(
         &self,
         store: &S,
@@ -164,15 +165,27 @@ impl<'k> Kernel<'k> {
             }
         }
         let relayed = failed.map_or(Ok(()), Err);
-        match self.settled(run, &mut port, relayed).await {
+        self.settled_on_open(run, &mut port, relayed).await
+    }
+
+    /// What opening a subscription answers of `relayed`, the owed work it
+    /// relayed in `run`, once settled ([`Self::settled`]): only a store
+    /// failure, a relayed step's or one keeping the dead letters the steps
+    /// raised, whatever failed before it (owner's rulings, 2026-12-12,
+    /// "store wins everywhere"). A step's own failure is the kernel's,
+    /// dead-lettered or left owed, and answered `Ok`.
+    async fn settled_on_open<P: Port>(
+        &self,
+        run: Run<'_>,
+        port: &mut P,
+        relayed: Result<(), Failed>,
+    ) -> Result<(), KernelError> {
+        match self.settled(run, port, relayed).await {
             Err(Failure::Downstream {
                 error: StepError::Kernel(error @ KernelError::Store(_)),
                 ..
             }) => Err(error),
-            _ => {
-                let _unkept = port.write_letters(None).await;
-                Ok(())
-            }
+            _ => port.write_letters(None).await.map_err(KernelError::Store),
         }
     }
 
@@ -317,11 +330,11 @@ impl<'k> Kernel<'k> {
     /// Send every output `manager`, a process manager a bus serves, left
     /// owed in the outbox, each as [`Kernel::manage_served`] sends one, at
     /// `now`, then settle what they wrote. Only a store failure is
-    /// answered, the relay's reads' or one inside a sent step, whatever
-    /// failed before it ([`Run::relay_owed_of`]; owner's rulings,
-    /// 2026-12-12); the output stays owed unless its step gave up at the
-    /// retry cap. A step's own failure is the kernel's, dead-lettered or
-    /// left owed, and answered `Ok`.
+    /// answered, the relay's reads', one inside a sent step or one keeping
+    /// its dead letters, whatever failed before it ([`Run::relay_owed_of`],
+    /// [`Self::settled_on_open`]); the output stays owed unless its step
+    /// gave up at the retry cap. A step's own failure is the kernel's,
+    /// dead-lettered or left owed, and answered `Ok`.
     pub(crate) async fn relay_owed_served<S: Store + Outbox>(
         &self,
         store: &S,
@@ -333,16 +346,7 @@ impl<'k> Kernel<'k> {
         let mut port = StorePort::new(store, &letters, self.publish);
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, manager).await;
-        match self.settled(run, &mut port, relayed).await {
-            Err(Failure::Downstream {
-                error: StepError::Kernel(error @ KernelError::Store(_)),
-                ..
-            }) => Err(error),
-            _ => {
-                let _unkept = port.write_letters(None).await;
-                Ok(())
-            }
-        }
+        self.settled_on_open(run, &mut port, relayed).await
     }
 
     /// Keep the dead letter of `component`'s (a subscription's) delivery at

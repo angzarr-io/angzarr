@@ -2875,6 +2875,37 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
     assert!(ledger_records(store.inner()).is_empty());
 }
 
+/// A relayed step's dead letter the store cannot keep fails the open
+/// (owner's ruling "store wins everywhere", 2026-12-12): here a pending
+/// bad fact, under [`crate::OnPolicyBug::Stay`], dead-letters its trigger
+/// again and stays pending, and the letter's write fails. Guards the lost
+/// letter hidden behind the step's own failure, which opening answers
+/// `Ok`: the subscription opened as if the trigger's letter were kept.
+#[tokio::test]
+async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 0);
+    let kernel = kernel(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let bad = crate::toys::bus_component(BadFact, "account");
+    let page = account_page(store.inner(), 0);
+    // The step's write lands; its letter's fails: pending, its letter unkept.
+    store.fail([Fault::Sound, Fault::Unavailable]);
+    let at = (&cover("account", 1), 0);
+    let stepped = kernel.react_served(&store, entry_of(&bad), at, &page, clock());
+    assert!(stepped.await.is_err(), "its letter unkept");
+    assert_eq!(relayed_on_open::pending(store.inner()), 1, "pending");
+    store.fail([Fault::Unavailable]);
+    let relayed = (kernel.relay_pending(&store, entry_of(&bad), clock())).await;
+    assert!(
+        matches!(relayed, Err(crate::KernelError::Store(_))),
+        "the store's failure answered: {relayed:?}"
+    );
+    assert_eq!(relayed_on_open::pending(store.inner()), 1, "still pending");
+    assert!(stored_letters(store.inner()).is_empty(), "never kept");
+}
+
 /// Whether `stepped`, a served step's answer, is the store's failure.
 fn store_failed(
     stepped: &Result<crate::Recorded, crate::Failure<std::convert::Infallible>>,

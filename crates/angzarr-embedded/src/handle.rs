@@ -1177,9 +1177,10 @@ impl<'k> Kernel<'k> {
     /// a step that landed before a crash is not repeated; one write each,
     /// its position in its own write). First, each output a process
     /// manager's write left in the outbox is sent, its entry cleared
-    /// (decision 14.118). Of the failures, those sending the owed outputs
-    /// and the steps' after them, a store failure is answered whatever
-    /// failed before it, else the first (owner's rulings, 2026-12-12).
+    /// (decision 14.118). Of the failures, those sending the owed outputs,
+    /// the steps' after them and the projectors' catch-up's below, a store
+    /// failure is answered whatever failed before it, else the first
+    /// (owner's rulings, 2026-12-12).
     /// What an application runs at start, after a
     /// crash, or after adding a policy to an aggregate with history. Over a
     /// store that keeps no outbox, a registry holding a process manager is
@@ -1291,8 +1292,13 @@ impl<'k> Kernel<'k> {
         // Every projector from its position on, what the steps wrote
         // included: they are in the store.
         let caught = self.catch_up_projectors(port, letters).await;
-        settled?;
-        let failures = caught.map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
+        let failures = match caught {
+            Ok(failures) => settled.map(|()| failures)?,
+            Err(e) => {
+                let unread = Failure::Kernel(KernelError::Store(e));
+                return Err(keep_failure(settled.err(), unread));
+            }
+        };
         if failures.is_empty() {
             return Ok(recorded);
         }
