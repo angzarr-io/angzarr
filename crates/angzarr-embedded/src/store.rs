@@ -363,7 +363,9 @@ impl<S: Store> Port for StorePort<'_, S> {
         );
         let written = self.store.write(write).await?;
         if let (Some(publish), false) = (self.publish, pages.is_empty()) {
-            // Committed: a publish that fails loses nothing (crate::publish).
+            // Committed: a failed publish is recoverable by design, not the
+            // step's failure: the store holds the events, and a bus reaches
+            // them by catching up and sweeping (crate::publish).
             let _taken = publish.publish_committed(stream, pages).await;
         }
         if !positions.is_empty() {
@@ -494,7 +496,9 @@ impl<S: Store> Port for StorePort<'_, S> {
         let stepped = step_write(self.store, write).await?;
         if let (Stepped::Landed, Some(publish), false) = (&stepped, self.publish, pages.is_empty())
         {
-            // Committed: a publish that fails loses nothing (crate::publish).
+            // Committed: a failed publish is recoverable by design, not the
+            // step's failure: the store holds the events, and a bus reaches
+            // them by catching up and sweeping (crate::publish).
             let _taken = publish.publish_committed(stream, pages).await;
         }
         Ok(stepped)

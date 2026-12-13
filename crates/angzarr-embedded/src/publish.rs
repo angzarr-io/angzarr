@@ -5,7 +5,9 @@
 //! write log could drive the same call. A publish that fails, or never
 //! happens (a crash between the commit and it), loses nothing: the events
 //! are in the store, and a subscription reaches them by catching up from
-//! it. So the commit stands whatever the publish answers.
+//! it, at the start of its serve and at each sweep of a bus over a broker
+//! ([`crate::Bus::over`]). So the commit stands whatever the publish
+//! answers.
 
 use angzarr_bus::Publish;
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
