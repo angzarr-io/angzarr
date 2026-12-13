@@ -410,3 +410,53 @@ async fn a_delay_past_any_instant_holds_the_delivery_as_long_as_one_can() {
     let year = Duration::from_secs(365 * 24 * 3600);
     assert!(due >= settled + year, "held far off: {due:?}");
 }
+
+/// Why: a writer that ends a subscription again and again with nothing
+/// new between (its live reads failing while it still answers the call)
+/// is not dropping a slow subscriber. Subscribed again at once each time,
+/// the run would spin at network speed, and the host would never be told
+/// why. Each end in a row waits the host's resubscription policy's next
+/// delay, and at its cap the run ends in the writer's status.
+#[tokio::test]
+async fn a_subscription_ended_again_and_again_backs_off_then_ends_the_run_in_its_status() {
+    let writer = Writer::default();
+    for _ in 0..4 {
+        writer.answers(Vec::new(), Then::TooSlow);
+    }
+    let store = writer.serve(None).await;
+    let scope = Scope::aggregate("a");
+    let settings = SubscribeSettings {
+        resubscribe: angzarr_bus::RetryPolicy {
+            cap: Some(2),
+            initial: Duration::from_millis(20),
+            multiplier: 2.0,
+            max: Duration::from_millis(40),
+            jitter: 0.0,
+        },
+        ..SubscribeSettings::default()
+    };
+    let transport = Subscribed { store, settings };
+    let feed = transport
+        .open(opening(&scope, &[], Start::Beginning))
+        .await
+        .unwrap();
+    let began = Instant::now();
+    let ended = tokio::time::timeout(Duration::from_secs(5), feed.next()).await;
+    let Ok(Err(StoreError::Unavailable(cause))) = ended else {
+        panic!("the run ends in the writer's status, not {ended:?}");
+    };
+    assert!(
+        cause.to_string().contains("SUBSCRIBER_TOO_SLOW"),
+        "the writer's status: {cause}"
+    );
+    assert_eq!(
+        subscriptions(&writer).len(),
+        3,
+        "subscribed, then again at each end below the cap"
+    );
+    let waited = began.elapsed();
+    assert!(
+        waited >= Duration::from_millis(60),
+        "backed off: {waited:?}"
+    );
+}

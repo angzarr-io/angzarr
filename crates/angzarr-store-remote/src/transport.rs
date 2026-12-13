@@ -13,11 +13,11 @@ use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::remote::cursor;
+use crate::remote::{cursor, unavailable};
 use crate::RemoteStore;
 use angzarr_bus::{
-    Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, Settle, Sink,
-    Start, Stop, Transport,
+    Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, RetryPolicy,
+    Settle, Sink, Start, Stop, Transport,
 };
 use angzarr_ports::{EventRead, ListStreams, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
@@ -27,7 +27,7 @@ use tonic::Status;
 
 /// How a [`SubscribeTransport`] paces its reads: each a host's to set,
 /// each at its documented default until set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubscribeSettings {
     /// How many received events a run holds unhandled before it stops
     /// reading its subscriptions: the transport's own flow control then
@@ -40,6 +40,16 @@ pub struct SubscribeSettings {
     /// How long a delivery held without a delay of its own waits before it
     /// is offered again. Default [`SubscribeSettings::DEFAULT_HELD`].
     pub held: Duration,
+    /// How a subscription the writer ended is subscribed again, by the
+    /// bus's retry policy: the `n`th end in a row with no new event
+    /// received since waits the policy's delay after attempt `n` (no
+    /// jitter: the transport draws none), and an end with the writer's
+    /// status at the policy's cap ends the run in that status, so the host
+    /// is told why the writer keeps ending it. An end without a status
+    /// never ends the run: it is subscribed again after the same delays,
+    /// and a writer gone refuses that call, which ends the run. Default
+    /// [`SubscribeSettings::DEFAULT_RESUBSCRIBE`].
+    pub resubscribe: RetryPolicy,
 }
 
 impl SubscribeSettings {
@@ -50,6 +60,17 @@ impl SubscribeSettings {
     };
     /// The wait of a delivery held without a delay, by default: 50 ms.
     pub const DEFAULT_HELD: Duration = Duration::from_millis(50);
+    /// The resubscription by default: 100 ms doubling to 5 s, and the run
+    /// ended at the eighth end in a row with nothing new (about eleven
+    /// seconds of trying). A writer dropping a subscriber too slow sent it
+    /// events first, so that is never a run's end.
+    pub const DEFAULT_RESUBSCRIBE: RetryPolicy = RetryPolicy {
+        cap: Some(7),
+        initial: Duration::from_millis(100),
+        multiplier: 2.0,
+        max: Duration::from_secs(5),
+        jitter: 0.0,
+    };
 }
 
 impl Default for SubscribeSettings {
@@ -57,6 +78,7 @@ impl Default for SubscribeSettings {
         SubscribeSettings {
             hold: SubscribeSettings::DEFAULT_HOLD,
             held: SubscribeSettings::DEFAULT_HELD,
+            resubscribe: SubscribeSettings::DEFAULT_RESUBSCRIBE,
         }
     }
 }
@@ -74,8 +96,10 @@ impl Default for SubscribeSettings {
 /// connection ends, the run subscribes again from the next sequence of
 /// each stream it has not received: what it missed is recovered from the
 /// writer's store by the bus, never lost, and what it already handled is
-/// de-duplicated by stream sequence. A stop takes nothing new once the
-/// delivery in its handler settles.
+/// de-duplicated by stream sequence. Ended again and again with nothing new
+/// between, it backs off ([`SubscribeSettings::resubscribe`]), and at the
+/// policy's cap the run ends in the writer's status. A stop takes nothing
+/// new once the delivery in its handler settles.
 pub struct SubscribeTransport {
     pumped: Pumped<Subscribed>,
 }
@@ -187,6 +211,9 @@ struct State {
     queue: VecDeque<(Delivery, Option<Instant>)>,
     /// The streams with a delivery out, unsettled.
     out: BTreeSet<OrderingKey>,
+    /// Each subscription's ends in a row (by index) with no new event
+    /// received since.
+    ended: BTreeMap<usize, u32>,
 }
 
 /// One run's deliveries.
@@ -289,21 +316,54 @@ impl Books<'_> {
     }
 
     /// Queue the events of a received `book` not received before, each
-    /// stream's cursor moved past them.
-    fn received(&self, book: EventBook) {
-        let Some(stream) = book.cover else { return };
+    /// stream's cursor moved past them: whether any was new.
+    fn received(&self, book: EventBook) -> bool {
+        let Some(stream) = book.cover else {
+            return false;
+        };
         let key = OrderingKey::of(&stream);
         let mut state = self.state();
         let mut next = state.received.get(&key).map_or(0, |(_, next)| *next);
+        let mut new = false;
         for page in book.pages {
             let sequence = page.plain_sequence();
             if sequence < next {
                 continue;
             }
             next = sequence + 1;
+            new = true;
             state.queue.push_back((delivery(&stream, page), None));
         }
         state.received.insert(key, (stream, next));
+        new
+    }
+
+    /// A `book` received on subscription `at`: queued, and, if it held a
+    /// new event, the subscription's ends in a row forgotten.
+    fn took(&self, at: usize, book: EventBook) {
+        if self.received(book) {
+            self.state().ended.remove(&at);
+        }
+    }
+
+    /// Subscribe to aggregate `at` again after the writer ended it
+    /// (`status`: why, if it said), once the settings' resubscription
+    /// delay for its ends in a row has passed; at the policy's cap, an end
+    /// with a status ends the run in it.
+    async fn rejoin(&self, at: usize, status: Option<Status>) -> Result<(), StoreError> {
+        let policy = self.settings.resubscribe;
+        let ends = {
+            let mut state = self.state();
+            let ends = state.ended.entry(at).or_default();
+            let before = *ends;
+            *ends = before.saturating_add(1);
+            before
+        };
+        if let Some(status) = status.filter(|_| policy.last(ends)) {
+            return Err(unavailable(&status));
+        }
+        tokio::time::sleep(policy.after(ends, 0.0)).await;
+        self.join(at).await
     }
 }
 
@@ -334,20 +394,22 @@ impl Feed for Books<'_> {
                 () = self.changed.notified() => None,
                 () = delay => None,
                 answer = calls.next(), if reading => match answer {
-                    Some((_, Some(Ok(book)))) => {
-                        self.received(book);
+                    Some((at, Some(Ok(book)))) => {
+                        self.took(at, book);
                         None
                     }
-                    // Ended, dropped or refused: subscribe again from the
-                    // cursors; a refusal surfaces from that subscription.
-                    Some((at, Some(Err(_)) | None)) => Some(at),
+                    // Ended or dropped: subscribe again from the cursors,
+                    // backing off while nothing new comes between; a
+                    // refusal surfaces from that subscription.
+                    Some((at, Some(Err(status)))) => Some((at, Some(status))),
+                    Some((at, None)) => Some((at, None)),
                     None => None,
                 },
             };
-            if let Some(at) = ended {
+            if let Some((at, status)) = ended {
                 calls.remove(&at);
                 drop(calls);
-                self.join(at).await?;
+                self.rejoin(at, status).await?;
             }
         }
     }
