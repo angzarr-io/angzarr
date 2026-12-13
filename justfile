@@ -44,6 +44,13 @@ staged_tree := "target/staged-tree"
 feature_rules := ""
 features_prepare := ""
 
+# The crates with bodies only the default build compiles (`cfg(not(feature =
+# "purge"))` outside their tests), which `lint`'s plain pass lints on their own,
+# and the features that pass turns on: angzarr-ports' `contract`, `memory` and
+# `faulty` hold such bodies, and none of them is `purge`.
+plain_lint_crates := "angzarr-ports angzarr-store-sqlite angzarr-embedded angzarr-embedded-host"
+plain_lint_features := "angzarr-ports/contract,angzarr-ports/memory,angzarr-ports/faulty"
+
 # List the recipes.
 default:
     @just --list
@@ -83,7 +90,10 @@ build:
 
 # Lint the Rust, and check the licence lists: the pre-commit clippy gate.
 # The complexity gate is among its lints (Cargo.toml's
-# [workspace.lints.clippy] and clippy.toml), denied with every warning.
+# [workspace.lints.clippy] and clippy.toml), denied with every warning. The
+# workspace pass builds every target, so the dev-dependencies that turn `purge`
+# on are in it and it lints the purge build; the plain pass (`_lint`) lints the
+# default build's own bodies.
 [no-exit-message]
 lint:
     @just _run lint workspace cargo just _lint
@@ -94,7 +104,11 @@ lint-purge:
     @GATE_FEATURES=purge just _run lint-purge workspace cargo just _lint
 
 # Clippy, warnings denied, over the workspace. `GATE_FEATURES` (a space
-# separated list) turns a flavour's features on.
+# separated list) turns a flavour's features on. With none (the plain flavour)
+# a second pass lints `plain_lint_crates`' libraries alone, no test target and
+# so no dev-dependency, with `plain_lint_features`: a build with `purge` off,
+# where the bodies only the default build compiles are linted. A crate holding
+# such a body outside its tests and missing from the list fails the gate.
 [no-exit-message]
 _lint:
     #!/usr/bin/env bash
@@ -104,6 +118,19 @@ _lint:
     features=()
     for extra in ${GATE_FEATURES:-}; do features+=(--features "$extra"); done
     cargo clippy "${terse[@]}" --workspace --all-targets ${features[@]+"${features[@]}"} -- -D warnings
+    if [ -z "${GATE_FEATURES:-}" ]; then
+        read -ra plain <<< "{{plain_lint_crates}}"
+        while IFS= read -r crate; do
+            if [[ " ${plain[*]} " != *" $crate "* ]]; then
+                echo "lint: $crate has a body only the default build compiles; add it to plain_lint_crates"
+                exit 1
+            fi
+        done < <(grep -rlE --include='*.rs' 'cfg\(not\(feature *= *"purge"\)\)' crates/*/src \
+            | grep -v '\.test\.rs$' | cut -d/ -f2 | sort -u)
+        packages=()
+        for crate in "${plain[@]}"; do packages+=(-p "$crate"); done
+        cargo clippy "${terse[@]}" "${packages[@]}" --lib --features '{{plain_lint_features}}' -- -D warnings
+    fi
     just licence-check
 
 # Hold every crate to licences.tsv: its Cargo `license` (Apache-2.0 OR
