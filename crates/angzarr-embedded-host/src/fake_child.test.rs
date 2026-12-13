@@ -111,8 +111,9 @@ use tonic_health::pb::{HealthCheckRequest, HealthCheckResponse};
 
 /// The variable naming the fake's mode.
 pub(crate) const MODE_ENV: &str = "ANGZARR_FAKE_CHILD";
-/// The variable naming a file the fake writes when it exits on stdin's end,
-/// and only then: a kill leaves no mark.
+/// The variable naming a file the fake adds a line to (its pid) when it
+/// exits on stdin's end, and only then: a kill or a signal leaves no mark,
+/// so the file has one line per child stopped by its stdin's end.
 pub(crate) const EOF_MARK_ENV: &str = "ANGZARR_FAKE_EOF_MARK";
 /// The variable naming the component it describes.
 pub(crate) const NAME_ENV: &str = "ANGZARR_FAKE_NAME";
@@ -480,7 +481,12 @@ fn entry() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             if let Some(mark) = std::env::var_os(EOF_MARK_ENV) {
-                std::fs::write(mark, b"eof").unwrap();
+                let mut marked = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(mark)
+                    .unwrap();
+                writeln!(marked, "{}", std::process::id()).unwrap();
             }
             std::process::exit(0);
         });

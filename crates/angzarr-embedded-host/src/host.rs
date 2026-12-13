@@ -1071,7 +1071,7 @@ impl Supervisor {
                 Ok(mut child) => match self.registered_by(&child.descriptor, up.is_some()) {
                     Ok(()) => Ok(child),
                     Err(error) => {
-                        let _ = child.child.kill().await;
+                        self.stop_child(&mut child).await;
                         Err(error)
                     }
                 },
@@ -1298,17 +1298,25 @@ impl Supervisor {
     /// then kills it.
     pub(crate) async fn stop_child(&self, up: &mut Up) -> ChildExit {
         drop(up.health.take());
-        drop(up.stdin.take());
+        self.stop_process(&mut up.child, up.stdin.take()).await
+    }
+
+    /// `child`, whose stdin is `stdin`, stopped by the child protocol's
+    /// three steps (docs/design/child-protocol.md §5): its stdin closed and
+    /// a grace waited for it to exit, then SIGTERM and a second grace, then
+    /// SIGKILL. How it ended.
+    async fn stop_process(&self, child: &mut Child, stdin: Option<ChildStdin>) -> ChildExit {
+        drop(stdin);
         let grace = Duration::from_millis(self.supervision.shutdown_grace_ms);
-        if let Ok(Ok(status)) = tokio::time::timeout(grace, up.child.wait()).await {
+        if let Ok(Ok(status)) = tokio::time::timeout(grace, child.wait()).await {
             return ChildExit::Exited(status.code());
         }
-        terminate(&mut up.child);
+        terminate(child);
         let grace = Duration::from_millis(self.supervision.terminate_grace_ms);
-        if let Ok(Ok(_)) = tokio::time::timeout(grace, up.child.wait()).await {
+        if let Ok(Ok(_)) = tokio::time::timeout(grace, child.wait()).await {
             return ChildExit::Terminated;
         }
-        let _ = up.child.kill().await;
+        let _ = child.kill().await;
         ChildExit::Killed
     }
 
@@ -1321,8 +1329,8 @@ impl Supervisor {
     /// full pipe. Its environment is its launch's
     /// `env` and `ANGZARR_SOCKET`, beside the host's own only when its
     /// launch inherits it. On a failure the child, if one started, is
-    /// killed and reaped, and its socket file removed, before the error is
-    /// returned.
+    /// stopped ([`Supervisor::stop_child`]'s three steps) and reaped, and
+    /// its socket file removed, before the error is returned.
     pub(crate) async fn come_up(&self) -> Result<Up, HostError> {
         let aggregate = || self.aggregate.clone();
         let socket = SocketFile::fresh(&self.socket_dir);
@@ -1398,8 +1406,10 @@ impl Supervisor {
                 serving,
                 health,
             }),
+            // Refused, it is stopped as any child is (child-protocol.md
+            // §7), never killed outright.
             Err(error) => {
-                let _ = child.kill().await;
+                self.stop_process(&mut child, stdin).await;
                 Err(error)
             }
         }

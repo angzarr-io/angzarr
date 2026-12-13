@@ -1895,6 +1895,33 @@ fn a_child_describing_another_kind_than_configured_fails_its_start() {
     assert_eq!(files_in(&sockets), 0, "the socket file is removed");
 }
 
+/// child-protocol.md §7 (review r4 F5): a child refused at its start (here
+/// described as another kind than configured) is then stopped as §5 stops
+/// a child, its stdin closed first, so a child that exits on its stdin's
+/// end does: never killed outright, it is let finish its calls and remove
+/// its own socket.
+#[test]
+fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
+    use fake_child::{kind, EOF_MARK_ENV, INPUT_ENV, KIND_ENV, TARGET_ENV};
+    let mark = TestFile::new("angzarr-host-refused", "eof");
+    let child = with(
+        player(mode::SERVE),
+        &[
+            (KIND_ENV, kind::POLICY),
+            (INPUT_ENV, "table"),
+            (TARGET_ENV, "wallet"),
+            (EOF_MARK_ENV, mark.to_str().unwrap()),
+        ],
+    );
+    let (started, _sockets) = start_on_the_clock(child, 0);
+    assert!(started.is_err(), "the start fails");
+    assert_eq!(
+        std::fs::read_to_string(&*mark).map_or(0, |text| text.lines().count()),
+        1,
+        "the child exited on its stdin's end"
+    );
+}
+
 /// C-1128: a restarted child is held to the first child's description,
 /// the host taking its component's shape only when it starts (decision
 /// 14.157): one describing another component of its kind (here aggregate
@@ -1907,9 +1934,10 @@ fn a_child_describing_another_kind_than_configured_fails_its_start() {
 fn a_restarted_child_describing_another_component_is_refused() {
     use crate::vitals::Verdict;
     use coded_diagnostic::Diagnostic;
-    use fake_child::{CONTROL_ENV, RENAMED_ENV};
+    use fake_child::{CONTROL_ENV, EOF_MARK_ENV, RENAMED_ENV};
     let tag = format!("renamed-{}", std::process::id());
     let renamed = scratch("renamed");
+    let mark = scratch("rneof");
     let socket = scratch("rnctl.sock");
     let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let child = with(
@@ -1917,6 +1945,7 @@ fn a_restarted_child_describing_another_component_is_refused() {
         &[
             (CONTROL_ENV, socket.to_str().unwrap()),
             (RENAMED_ENV, renamed.to_str().unwrap()),
+            (EOF_MARK_ENV, mark.to_str().unwrap()),
             (TAG_ENV, &tag),
         ],
     );
@@ -1949,6 +1978,13 @@ fn a_restarted_child_describing_another_component_is_refused() {
         ]
     );
     assert_eq!(running_with_tag(&tag), 0, "the new child is stopped");
+    // Stopped as §5 stops a child (review r4 F5): the first for its
+    // health, then the refused one, each by its stdin's end.
+    assert_eq!(
+        std::fs::read_to_string(&mark).map_or(0, |text| text.lines().count()),
+        2,
+        "both children exited on their stdin's end"
+    );
     assert_eq!(supervised.handler().descriptor(), first, "the first kept");
     let _ = std::fs::remove_file(&socket);
     supervised.host.shutdown_blocking();
