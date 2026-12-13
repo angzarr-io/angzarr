@@ -312,7 +312,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0554#1", NO_QUERY_SNAPSHOT),
     ("C-0555#1", NO_QUERY_SNAPSHOT),
     ("C-0560#1", NO_QUERY_SNAPSHOT),
-    ("C-0558#4", IN_PROCESS_CHAIN),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
     ("C-0282", UNBOUND_FOLD),
@@ -351,7 +350,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0405", NO_QUERY_SNAPSHOT),
     // upcasting.feature
     ("C-0586", UNBOUND),
-    ("C-0681", UNBOUND_HOST),
     ("C-1007", NO_BOOK_INPUT),
     // wire_versioning.feature
     ("C-0883", UNBOUND_WIRE_VERSIONING),

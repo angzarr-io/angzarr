@@ -694,11 +694,16 @@ fn answered_error(w: &mut Coordinator) {
     assert!(w.answer().status().is_some(), "{:?}", w.answer());
 }
 
+/// The readiness the kernel holds for the aggregate's upcaster, which its
+/// coordinator reports (decision 14.155; upcasting.md section 5): a
+/// sidecar configured but unreachable never described its rules, so it is
+/// not ready, and the coordinator is not serving what needs it. As "the
+/// coordinator reports itself not ready" reads it.
 #[then(regex = r#"^the "(\w+)" coordinator reports NOT_SERVING$"#)]
 fn reports_not_serving(w: &mut Coordinator, aggregate: String) {
-    // The kernel answers what needs the sidecar UNAVAILABLE while it is
-    // down: its readiness is the host's to report (C-0681, the host's).
-    assert!(w.sidecar(&aggregate).down);
+    let now = readiness(w, &aggregate);
+    assert!(now.is_some(), "{aggregate} has an upcaster");
+    assert_ne!(now, Some(UpcasterReadiness::Ready));
 }
 
 #[given(regex = r#"^the "(\w+)" upcaster sidecar splits (\w+) into (\w+) and (\w+)$"#)]
