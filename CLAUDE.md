@@ -58,7 +58,8 @@ runtime is retired and to be brought back (README, "Retired").
 - The codegen constants `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV` name a
   commit already on main: a generated app is an external consumer. Move them in
   a later commit, and only when generated output changes
-  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen --test app` rewrites the goldens).
+  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites the goldens, every
+  test target's).
 - Each package-level field (`edition`, `rust-version`, `version`, `authors`) is set
   in the crate's own manifest; families differ (editions 2021 and 2024). Keep
   resolver 2.
@@ -140,9 +141,9 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   over the staged diff) or `mutants-push` (**Cherenkov**, debugger-driven,
   `cherenkov run`, over the `.rs` files a push changes). The full pass,
   `just mutants-all` (Cherenkov over every source file of every crate under
-  crates/; `MUTANTS_ONLY="crate ..."` for a few), runs **weekly in CI**
-  (`.github/workflows/mutation.yml`, one job per group; every crate must be in a
-  group) and is what holds every crate to its threshold. Cherenkov is scoped by
+  crates/ and every tool under tools/; `MUTANTS_ONLY="crate ..."` for a few),
+  runs **weekly in CI** (`.github/workflows/mutation.yml`, one job per group;
+  every crate and tool must be in a group) and is what holds every crate to its threshold. Cherenkov is scoped by
   FILE (`-f` per file, never `--in-diff`, which mutated files outside its diff),
   per family with the family's `.cargo/mutants*.toml`; a run fails if a mutant is
   judged outside its files or the tree is changed beyond `target/`. The verdict:
