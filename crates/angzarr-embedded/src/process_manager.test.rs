@@ -1160,6 +1160,39 @@ mod failing_destinations {
         assert_eq!(landed.len(), 1, "the second landed");
     }
 
+    /// A resume answers a store failure met settling the streams whatever
+    /// failed sending the owed outputs before it (owner's ruling "store
+    /// wins everywhere", 2026-12-12): here the owed `Record` fails on its
+    /// own (the ledger down, retries off) and `bookkeeping`'s step, owed by
+    /// its position, then meets the store's failure writing. Guards the
+    /// store's failure lost behind the owed output's. The output stays
+    /// owed, and the policy's position at its trigger.
+    #[test]
+    fn a_store_failure_settling_after_an_owed_outputs_own_failure_is_resumes_answer() {
+        use angzarr_ports::faulty::{Fault, FaultyStore};
+        let (registry, _handed) = registered(OPENED, Answers::default());
+        let store = FaultyStore::new(MemoryStore::new());
+        // The account's write, `onboarding`'s write, its send failing.
+        store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
+        let kernel = Kernel::new(&registry).on_retryable(no_retries());
+        let _answered = kernel
+            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        assert_eq!(owed(store.inner()), 1, "{:?}", store.writes());
+        let mut down_once = crate::toys::ledger_failing_first(down);
+        down_once.declared_policy(crate::toys::Bookkeeping).unwrap();
+        let (down_once, _handed) = registered_as(down_once, NAME, OPENED, Answers::default());
+        let kernel = Kernel::new(&down_once).on_retryable(no_retries());
+        // The owed output fails before writing; `bookkeeping`'s write fails.
+        store.fail([Fault::Unavailable]);
+        let failure = kernel.resume(&store, &at(2)).ready().err();
+        assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
+        assert_eq!(owed(store.inner()), 1, "still owed");
+        let account = cover("account", 1);
+        assert_eq!(position(store.inner(), "bookkeeping", &account), 0, "held");
+        assert_eq!(pages(store.inner(), &ledger_cover()), [], "nothing landed");
+    }
+
     /// A command the process manager sent whose destination's handler
     /// faults is that handler's bug: dead-lettered once (its dispatch
     /// raised the letter; a second would alert an operator twice for one

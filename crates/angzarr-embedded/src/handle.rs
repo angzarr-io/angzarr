@@ -1177,9 +1177,10 @@ impl<'k> Kernel<'k> {
     /// a step that landed before a crash is not repeated; one write each,
     /// its position in its own write). First, each output a process
     /// manager's write left in the outbox is sent, its entry cleared
-    /// (decision 14.118); of their failures, a store failure is answered
-    /// whatever failed before it (owner's ruling, 2026-12-12), else the
-    /// first. What an application runs at start, after a
+    /// (decision 14.118). Of the failures, those sending the owed outputs
+    /// and the steps' after them, a store failure is answered whatever
+    /// failed before it, else the first (owner's rulings, 2026-12-12).
+    /// What an application runs at start, after a
     /// crash, or after adding a policy to an aggregate with history. Over a
     /// store that keeps no outbox, a registry holding a process manager is
     /// refused ([`KernelError::ProcessManagerWithoutOutbox`]).
@@ -1281,8 +1282,11 @@ impl<'k> Kernel<'k> {
                 run.queue.push_back((cover, Vec::new()));
             }
         }
-        let owed = run.relay_owed(port).await.map_err(downstream);
-        let settled = owed.and(run.settle(port).await.map_err(downstream));
+        let mut failed = run.relay_owed(port).await.err();
+        if let Err(met) = run.settle(port).await {
+            keep_failure(&mut failed, met);
+        }
+        let settled = failed.map_or(Ok(()), Err).map_err(downstream);
         let recorded = run.recorded;
         // Every projector from its position on, what the steps wrote
         // included: they are in the store.

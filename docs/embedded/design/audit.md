@@ -1054,9 +1054,9 @@ reads the predecessors from the store and hands them first.
   place. Of several failures, a store failure is answered whatever failed
   before it, as everywhere a step's outputs or owed entries are walked:
   a served step's outputs, a refused command's replacements, a process
-  manager's outputs, and `Kernel::resume`'s owed outputs (owner's ruling
-  "store wins everywhere", 2026-12-12). A relayed step's own failure is
-  the kernel's,
+  manager's outputs, and `Kernel::resume`'s owed outputs and the steps
+  after them (owner's ruling "store wins everywhere", 2026-12-12). A
+  relayed step's own failure is the kernel's,
   dead-lettered or its entry left pending, and the subscription is served.
   `Kernel::resume` never touches a bus's policy.
 - **Woken by a commit** (the store's `CommitNotify`, armed before each
