@@ -114,13 +114,18 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Contract tests must break the build: `angzarr-ports` carries the conformance
   suite every store runs; `angzarr-bus` the bus's; the spec's features run under
   cucumber (`angzarr-router-conformance`, `angzarr-embedded-conformance`).
-- The generator's end-to-end apps run in two places. `angzarr-build-buyin-app`,
+- The generator's end-to-end apps run in three places. `angzarr-build-buyin-app`,
   `-kinds-app` and `-surface-app` are test-only workspace members (in the
   `build` mutation group) on path dependencies: their tests run in
   `test-pkg`, the hooks and `check` against this tree. angzarr-build's
   `tests/local` apps (blackjack, bare, shapes, json, anchors) build at the
   pinned revs, as an application outside this repository does, and are
-  `#[ignore]`d (weekly).
+  `#[ignore]`d (weekly). angzarr-codegen's
+  `test_the_generated_project_runs_its_tests_against_the_pinned_client`
+  (`tests/python.rs`) generates the Python player project, installs
+  angzarr-client at `CLIENT_PYTHON_REV` into the project's own uv
+  environment and runs the project's tests (`tests/python_run`) there; it is
+  `#[ignore]`d (weekly, uv and Python 3.11 set up by `ignored-tests.yml`).
 - **Every embedded scenario is bound or tagged** (`tags.test.rs`): a divergence from
   the distributed design is a tag with its reason, never prose. Moving the spec is
   a new `rev` of `angzarr-project` in the root `Cargo.toml`, then bind or tag what is new.

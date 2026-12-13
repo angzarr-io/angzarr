@@ -1,7 +1,8 @@
 //! The Python scaffold: one aggregate's uv project, the user's logic
 //! interface and implementation written once over the aggregate's plain types,
 //! the plain types, the dispatch and the harness glue the CLI's. Pinned by golden files (`tests/golden/python/player`), the
-//! blackjack player of spec decision 14.38.
+//! blackjack player of spec decision 14.38, and run, ignored: its user's
+//! tests (`tests/python_run`) against the client it pins.
 
 mod common;
 
@@ -209,6 +210,128 @@ fn test_scaffold_python_pins_the_client_by_the_one_constant() {
         )),
         "{pyproject}"
     );
+}
+
+/// The tests a user writes in the player's project (`tests/python_run`):
+/// its generated host, dispatch and descriptor served over the client it
+/// pins.
+const PLAYER_TESTS: &str = include_str!("python_run/test_player.py");
+
+/// What compiles the project's message types in place of buf's
+/// `protocolbuffers/python` plugin: grpcio-tools' protoc, in the range
+/// angzarr-client builds its own with, which writes protobuf 7's gencode as
+/// the plugin's v35.1 does.
+const GRPCIO_TOOLS: &str = "grpcio-tools>=1.84,<1.85";
+
+/// Where the player's project keeps its generated modules.
+const PLAYER_GEN: &str = "src/angzarr_player/_gen";
+
+/// `uv <args>` in `dir`, which succeeds.
+fn uv(dir: &std::path::Path, args: &[&str]) {
+    let out = std::process::Command::new("uv")
+        .args(args)
+        .current_dir(dir)
+        // The project's own environment, never the caller's.
+        .env_remove("VIRTUAL_ENV")
+        .output()
+        .expect("uv on PATH");
+    assert!(
+        out.status.success(),
+        "uv {args:?}:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The protos buf compiles for the project of `files`, each named by the
+/// message module the scaffold leaves to buf: `io/angzarr/examples/v1/player`
+/// for `<_gen>/io/angzarr/examples/v1/player_pb2.py`.
+fn buf_modules(files: &[ScaffoldFile]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|f| f.owner == Owner::External)
+        .filter_map(|f| {
+            let module = f.path.strip_prefix(PLAYER_GEN)?.strip_prefix('/')?;
+            Some(module.strip_suffix("_pb2.py")?.to_string())
+        })
+        .collect()
+}
+
+/// buf's message types for `modules`, compiled into `root`'s `_gen` from
+/// the spec's protos (the ones the scaffold's descriptors are built from)
+/// and rerooted as angzarr-build's `proto_gen_python` reroots them: the
+/// project's relative, angzarr's from `angzarr_client.proto`.
+fn write_message_types(root: &std::path::Path, modules: &[String]) {
+    let spec = spec().display().to_string();
+    let protos: Vec<String> = modules.iter().map(|m| format!("{m}.proto")).collect();
+    let mut protoc = vec![
+        "run",
+        "--no-project",
+        "--with",
+        GRPCIO_TOOLS,
+        "python",
+        "-m",
+        "grpc_tools.protoc",
+        "-I",
+        &spec,
+        "--python_out",
+        PLAYER_GEN,
+        "--pyi_out",
+        PLAYER_GEN,
+    ];
+    protoc.extend(protos.iter().map(String::as_str));
+    uv(root, &protoc);
+    let package = |m: &str| {
+        m.rsplit_once('/')
+            .map_or("", |(dir, _)| dir)
+            .replace('/', ".")
+    };
+    let mut packages: Vec<String> = modules.iter().map(|m| package(m)).collect();
+    packages.sort();
+    packages.dedup();
+    let rules = python_reroots(&packages.iter().map(String::as_str).collect::<Vec<_>>());
+    for module in modules {
+        for ext in ["py", "pyi"] {
+            let path = root.join(format!("{PLAYER_GEN}/{module}_pb2.{ext}"));
+            let source = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(&path, reroot_python(&source, &rules, &package(module))).unwrap();
+        }
+    }
+}
+
+/// The player's project in `root` as `angzarr scaffold python` leaves it
+/// (the scaffold's files, then buf's message types), and the user's tests
+/// in its `tests`.
+fn write_player_project(root: &std::path::Path) {
+    let files = player();
+    for f in files
+        .iter()
+        .filter(|f| matches!(f.owner, Owner::User | Owner::Generated))
+    {
+        let path = root.join(&f.path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, &f.source).unwrap();
+    }
+    write_message_types(root, &buf_modules(&files));
+    std::fs::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
+}
+
+/// The codegen contract, proved from angzarr's side (owner ruling
+/// 2026-12-12: proved on both sides). The player's project, generated,
+/// runs its user's tests in an environment of its own, angzarr-client
+/// installed there from the commit its pyproject.toml pins
+/// ([`angzarr_codegen::CLIENT_PYTHON_REV`]): a pinned client lacking or
+/// reshaping what the generated code imports or calls fails it, and so does
+/// generated code the pinned client cannot run. Ignored: it needs uv and
+/// the network (the client from GitHub, the rest from PyPI); `just
+/// test-ignored` runs it, weekly in CI (`ignored-tests.yml` sets uv up on
+/// the projects' floor, Python 3.11).
+#[test]
+#[ignore = "needs uv and the network: the client from GitHub, the rest from PyPI; `just test-ignored`"]
+fn test_the_generated_project_runs_its_tests_against_the_pinned_client() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-run"));
+    write_player_project(&root);
+    uv(&root, &["run", "pytest", "-q", "-p", "no:cacheprovider"]);
 }
 
 #[test]
