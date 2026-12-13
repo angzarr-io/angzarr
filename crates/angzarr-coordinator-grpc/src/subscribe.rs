@@ -562,11 +562,7 @@ async fn follow_live<C: Sync, R: Follows, G: Gate>(
         let Some(follower) = followed.take() else {
             return Ending::Gone;
         };
-        let may = |cover: &Cover| {
-            session
-                .authorize_streams(ReadOp::Subscribe, from_ref(cover))
-                .is_ok()
-        };
+        let may = |cover: &Cover| session.may_see(ReadOp::Subscribe, cover);
         match Follower::read(reads, follower.watched, &may).await {
             Ok((next, read)) => {
                 followed = Some(next);
@@ -700,11 +696,7 @@ where
         let (followed, caught_up) = match followed {
             Some(mut watched) => {
                 admit_named(&session, &mut watched)?;
-                let may = |cover: &Cover| {
-                    session
-                        .authorize_streams(ReadOp::Subscribe, from_ref(cover))
-                        .is_ok()
-                };
+                let may = |cover: &Cover| session.may_see(ReadOp::Subscribe, cover);
                 let (follower, books) = Follower::read(self.coordinator.reads(), watched, &may)
                     .await
                     .map_err(|failure| status_of(&failure))?;

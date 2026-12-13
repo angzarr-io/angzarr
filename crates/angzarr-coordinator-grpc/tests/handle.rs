@@ -549,6 +549,45 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
     );
 }
 
+/// Why: a listing is a filter, not a request (review r4 F15): a caller
+/// answered OK with the streams it owns was refused nothing, so the audit
+/// sink, the record of refusals, is told nothing of the streams filtered
+/// out; otherwise every listing writes one refusal per foreign stream,
+/// burying the real ones. A caller that may not list at all is refused,
+/// and that refusal is audited.
+#[tokio::test]
+async fn a_filtered_listing_is_not_audited_and_a_refused_one_is() {
+    use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
+    use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
+    use tokio_stream::StreamExt;
+
+    let dir = TestDir::new("list-audit");
+    let harness = serve(socket(&dir)).await;
+    let channel = support::uds(&harness.path).await;
+    for n in [7, 8, 9] {
+        commands(&channel)
+            .record(bearing(counted(n, "o"), WRITER))
+            .await
+            .expect("applied");
+    }
+    let mut q = EventQueryServiceClient::new(channel.clone());
+    let listed: Vec<_> = q
+        .list_streams(bearing(ListStreamsRequest { aggregate: None }, SEVEN))
+        .await
+        .expect("listed")
+        .into_inner()
+        .collect::<Result<Vec<_>, _>>()
+        .await
+        .expect("streamed");
+    assert_eq!(listed, [cover(7)]);
+    assert_eq!(harness.tokens.denied(), Vec::<String>::new());
+    q.list_streams(bearing(ListStreamsRequest { aggregate: None }, READER))
+        .await
+        .map(|_| ())
+        .expect_err("a reader may not list");
+    assert_eq!(harness.tokens.denied().len(), 1, "the refusal, audited");
+}
+
 /// Why: the RPCs not served say so with a typed status (key and
 /// operation), never answering as if they had run.
 #[tokio::test]
