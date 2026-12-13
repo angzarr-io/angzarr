@@ -895,3 +895,46 @@ fn a_snapshot_older_than_the_tombstone_is_no_prior_history() {
     assert!(state.applied.is_empty(), "the snapshot predates the purge");
     assert!(!info.had_prior_events);
 }
+
+/// The tombstone at `sequence` packed under another type-URL prefix, as a
+/// coordinator that packs under `type.googleapis.com/` delivers it.
+fn prefixed_tombstone(sequence: u64) -> pb::EventPage {
+    let mut page = angzarr_ports::tombstone::page(sequence);
+    if let Some(pb::event_page::Body::Event(event)) = page.body.as_mut() {
+        event.type_url = format!("type.googleapis.com{}", event.type_url);
+    }
+    page
+}
+
+// An incoming type matches by the fully-qualified name after the last `/`,
+// whatever the prefix (architecture.md, "Type URLs"): a tombstone packed
+// under a resolver host is a tombstone, so what came before it is not
+// folded and it alone is no prior history.
+#[test]
+fn a_tombstone_under_any_type_url_prefix_resets_the_fold() {
+    let r = cover_applier(fresh_rebuilder());
+    let book = pb::EventBook {
+        pages: vec![
+            sequenced_event_page(0, cover_any("old")),
+            prefixed_tombstone(1),
+            sequenced_event_page(2, cover_any("new")),
+        ],
+        next_sequence: Some(pb::Sequence::at(3)),
+        ..Default::default()
+    };
+    let (state, info) = r.rebuild(Some(&book)).expect("rebuild");
+    assert_eq!(state.applied, vec!["new"], "nothing before the tombstone");
+    assert_eq!(info.applied_count, 1);
+
+    let destroyed = pb::EventBook {
+        pages: vec![
+            sequenced_event_page(0, cover_any("old")),
+            prefixed_tombstone(1),
+        ],
+        next_sequence: Some(pb::Sequence::at(2)),
+        ..Default::default()
+    };
+    let (state, info) = r.rebuild(Some(&destroyed)).expect("rebuild");
+    assert!(state.applied.is_empty());
+    assert!(!info.had_prior_events, "a tombstone alone is no history");
+}

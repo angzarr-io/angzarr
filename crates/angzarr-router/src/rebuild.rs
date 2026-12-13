@@ -514,8 +514,23 @@ impl<S> Rebuilder<S> {
 #[path = "rebuild.test.rs"]
 mod rebuild_tests;
 
+/// Whether `page` is a tombstone (angzarr-ports'
+/// [`tombstone`](angzarr_ports::tombstone), what a purge leaves of a
+/// stream): its event a [`pb::StreamClosed`], its type matched as every
+/// incoming type is, by the fully-qualified name after the last `/`,
+/// whatever the prefix.
+pub(crate) fn is_tombstone(page: &pb::EventPage) -> bool {
+    use prost::Name;
+    crate::page_event(page).is_some_and(|event| {
+        crate::type_name_from_url(&event.type_url)
+            .strip_prefix(pb::StreamClosed::PACKAGE)
+            .and_then(|name| name.strip_prefix('.'))
+            == Some(pb::StreamClosed::NAME)
+    })
+}
+
 /// What of a book counts as history: the part after its latest tombstone
-/// (angzarr-ports' [`tombstone`](angzarr_ports::tombstone), a purge's).
+/// ([`is_tombstone`], a purge's).
 /// A tombstone only marks that events were here once; what was folded
 /// before it is gone and writes resume from its sequence, so the stream
 /// has no prior events until one follows it. A starting state older than
@@ -532,7 +547,7 @@ pub struct Live<'a> {
 impl<'a> Live<'a> {
     /// The live part of `book`.
     pub fn of(book: &'a pb::EventBook) -> Self {
-        let closed = book.pages.iter().rposition(angzarr_ports::tombstone::is);
+        let closed = book.pages.iter().rposition(is_tombstone);
         let Some(at) = closed else {
             return Live {
                 snapshot: book.snapshot.as_ref(),

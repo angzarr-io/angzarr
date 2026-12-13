@@ -571,3 +571,28 @@ fn a_batched_fold_is_handed_the_pages_from_the_latest_tombstone() {
     );
     assert_eq!(count(&proj), 3);
 }
+
+// An incoming type matches by the fully-qualified name after the last `/`,
+// whatever the prefix (architecture.md, "Type URLs"): a tombstone packed
+// under a resolver host resets the projection, per-type and batched alike.
+#[test]
+fn a_tombstone_under_any_type_url_prefix_resets_the_projection() {
+    let mut pages = purged_run(3, 2);
+    if let Some(pb::event_page::Body::Event(event)) = pages[3].body.as_mut() {
+        event.type_url = format!("type.googleapis.com{}", event.type_url);
+    }
+    let proj = counting_projector(None)
+        .dispatch(&book("order", pages.clone()))
+        .expect("dispatch");
+    assert_eq!(count(&proj), 2, "only what follows the tombstone is folded");
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    batched(calls.clone())
+        .dispatch(&book("order", pages))
+        .expect("dispatch");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![(vec![3, 4, 5], "order".to_string())],
+        "the tombstone first, nothing before it"
+    );
+}

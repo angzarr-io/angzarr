@@ -26,13 +26,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use angzarr_ports::tombstone;
 use angzarr_proto::Any;
 
 use crate::cpb;
 use crate::error::{call_handler, map_handler_error, AngzarrReason, CodedError, HandlerError};
 use crate::pb;
-use crate::rebuild::{fold_error, page_fold_error, run_fold, FoldFailure, PageOrigin};
+use crate::rebuild::{
+    fold_error, is_tombstone, page_fold_error, run_fold, FoldFailure, PageOrigin,
+};
 
 pub use crate::PageContext;
 
@@ -172,7 +173,7 @@ impl<P> ProjectorDispatch<P> {
             // the latest one is not folded, and the fold is handed the
             // tombstone itself, first, so a projector that keeps state
             // outside its projection can clear it.
-            let pages = &events.pages[events.pages.iter().rposition(tombstone::is).unwrap_or(0)..];
+            let pages = &events.pages[events.pages.iter().rposition(is_tombstone).unwrap_or(0)..];
             if !pages.is_empty() {
                 run_fold(|| fold(&mut projection, pages, cover)).map_err(|failure| {
                     fold_error(
@@ -188,15 +189,15 @@ impl<P> ProjectorDispatch<P> {
                 let Some(event_any) = crate::page_event(page) else {
                     continue;
                 };
-                let is_tombstone = tombstone::is(page);
-                if is_tombstone {
+                let closes = is_tombstone(page);
+                if closes {
                     projection = (self.factory)();
                 }
                 let Some(thunk) = self
                     .handlers
                     .get(crate::type_name_from_url(&event_any.type_url))
                 else {
-                    if is_tombstone {
+                    if closes {
                         continue;
                     }
                     // Parity with the Go engine's projectorLogger.Warn.
