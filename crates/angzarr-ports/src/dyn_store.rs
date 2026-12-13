@@ -9,9 +9,6 @@
 //! unchanged. The cost is one allocation and one indirect call per
 //! operation; annals stays generic and pays nothing.
 
-use std::future::Future;
-use std::pin::Pin;
-
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EditionSummary, EventBook, EventMeta, EventPage, Snapshot};
 use prost_types::Timestamp;
@@ -24,12 +21,8 @@ use crate::store::{
 };
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
 
-/// A boxed future: `Send` on every target but `wasm32`.
-#[cfg(not(target_arch = "wasm32"))]
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-/// A boxed future: `Send` on every target but `wasm32`.
-#[cfg(target_arch = "wasm32")]
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+/// A boxed future: `Send` on every target but `wasm32` (angzarr-proto's).
+pub use angzarr_proto::BoxFuture;
 
 /// [`EventStore`], object-safe.
 pub trait DynEventStore: MaybeSend + MaybeSync {

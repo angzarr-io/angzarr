@@ -82,8 +82,8 @@ fully-qualified type name.
   runtime hold a component
   of its own (one in another process, say). They are kernel-facing and
   async (owner ruling 2026-10-30): their dispatch returns a future, `Send`
-  on every target but wasm32 (`send::MaybeSend`, angzarr-ports' own,
-  re-exported), and so do the `Router`'s `dispatch_*`. The router's own
+  on every target but wasm32 (`send::MaybeSend`, angzarr-proto's,
+  re-exported through angzarr-ports), and so do the `Router`'s `dispatch_*`. The router's own
   components answer at once, a ready future
   around the business code's synchronous functions; business code is never
   async. Each trait has an object-safe twin (`DynCommandHandler`,

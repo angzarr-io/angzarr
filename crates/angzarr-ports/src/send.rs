@@ -7,29 +7,11 @@
 //! backend (IndexedDB, whose handles are not `Send`) implements the same
 //! ports. There is one trait set; only these two bounds change.
 //!
+//! The bounds are angzarr-proto's, re-exported at this crate's root: one
+//! definition for the store ports, the dispatch traits and the proto crates'
+//! code, so a type that is `MaybeSend` for one is for every other.
+//!
 //! **Not supported:** a native backend whose futures are not `Send`. On a
 //! native target the ports require `Send`, and there is no second set.
 
-/// `Send`, except on `wasm32`.
-#[cfg(not(target_arch = "wasm32"))]
-pub trait MaybeSend: Send {}
-#[cfg(not(target_arch = "wasm32"))]
-impl<T: Send + ?Sized> MaybeSend for T {}
-
-/// `Send`, except on `wasm32`.
-#[cfg(target_arch = "wasm32")]
-pub trait MaybeSend {}
-#[cfg(target_arch = "wasm32")]
-impl<T: ?Sized> MaybeSend for T {}
-
-/// `Sync`, except on `wasm32`.
-#[cfg(not(target_arch = "wasm32"))]
-pub trait MaybeSync: Sync {}
-#[cfg(not(target_arch = "wasm32"))]
-impl<T: Sync + ?Sized> MaybeSync for T {}
-
-/// `Sync`, except on `wasm32`.
-#[cfg(target_arch = "wasm32")]
-pub trait MaybeSync {}
-#[cfg(target_arch = "wasm32")]
-impl<T: ?Sized> MaybeSync for T {}
+pub use angzarr_proto::{MaybeSend, MaybeSync};
