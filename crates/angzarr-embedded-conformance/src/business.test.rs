@@ -149,6 +149,9 @@ pub(crate) struct Answer {
     /// The types of the events recorded, if not the one named for the
     /// input.
     pub(crate) events: Option<Vec<String>>,
+    /// Never answered: business code is still deciding when its caller
+    /// gives the call up.
+    pub(crate) stall: bool,
 }
 
 /// The router's refusal of a command of a type no handler takes:
@@ -486,6 +489,12 @@ impl Business {
         script.nth.insert(n, answer);
     }
 
+    /// The next delivery is never answered ([`Answer::stall`]).
+    pub(crate) fn stall_next(&self) {
+        let next = locked(&self.seen).len() + 1;
+        self.nth(next, |answer| answer.stall = true);
+    }
+
     /// The scenario's first when begins: what was delivered before it was
     /// the givens'.
     pub(crate) fn begin(&self) {
@@ -653,6 +662,9 @@ impl Process {
             seen.len()
         };
         let answer = business.answer(n);
+        if answer.stall {
+            std::future::pending::<()>().await;
+        }
         let stream = (delivered.history())
             .and_then(|events| events.cover.clone())
             .unwrap_or_default();

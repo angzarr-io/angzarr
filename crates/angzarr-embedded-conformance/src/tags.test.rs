@@ -170,6 +170,22 @@ const SLICE_7D_FACT_STALL: Tag = Tag {
     why: "transient bound built with policies on their own tasks (gloomy-widget)",
 };
 
+/// A component's admission (decision 14.156): its bounded inbox, shedding
+/// a call that finds it full (`ANGZARR_REASON_COMPONENT_BUSY`), its stop,
+/// serving what it accepted and refusing what comes after
+/// (`ANGZARR_REASON_COMPONENT_STOPPED`), a caller's deadline
+/// (`ANGZARR_REASON_DEADLINE_PASSED`), and a step whose write has begun
+/// completed though its caller is gone, are the local dispatcher's, slice
+/// S2 of components on their own tasks (task gloomy-widget), which the
+/// components are served through from S4 and S5. Until then a call is its
+/// caller's own future, run in process: it has no inbox to fill, no stop
+/// to find and no deadline, and nothing completes a write its caller
+/// dropped. A call dropped before its write begins is bound (C-1124#2).
+const UNBOUND_COMPONENT_TASKS: Tag = Tag {
+    name: "unbound_component_tasks",
+    why: "the inbox, the stop and the caller's deadline are the local dispatcher's (slice S2 of components on their own tasks, gloomy-widget), which components are served through from S4 and S5: until then a call is its caller's own future, with no inbox, no stop, no deadline, and nothing to complete a begun write its caller dropped",
+};
+
 /// angzarr-embedded takes no event book from outside: every book it hands
 /// a handler it builds itself, from the store, splicing its upcaster's
 /// answer (angzarr-proto's `split::splice`), which refuses a split not
@@ -191,6 +207,17 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
+    // component_admission.feature
+    ("C-1119", UNBOUND_COMPONENT_TASKS),
+    ("C-1120", UNBOUND_COMPONENT_TASKS),
+    ("C-1121", UNBOUND_COMPONENT_TASKS),
+    // The bus pulls a subscription only within its credit and sheds
+    // nothing (angzarr-bus's contract, credit_bounds_what_is_in_flight); no
+    // step holds a bus subscription full yet.
+    ("C-1122", UNBOUND),
+    ("C-1123", UNBOUND_COMPONENT_TASKS),
+    ("C-1124#1", UNBOUND_COMPONENT_TASKS),
+    ("C-1125", UNBOUND_COMPONENT_TASKS),
     // component_discovery.feature
     ("C-0561", UNBOUND_HOST),
     ("C-0562", UNBOUND_HOST),
