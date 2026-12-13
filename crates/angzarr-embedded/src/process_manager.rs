@@ -40,10 +40,13 @@ struct Managed {
 impl Run<'_> {
     /// Send each output a process manager left in the outbox (its write
     /// landed, its send did not: a crash, or a failure run again), as its
-    /// step sends one, its entry cleared once done (decision 14.118); the
-    /// first failure, but a store failure wins over a step's own, whatever
-    /// failed before it (owner's ruling, 2026-12-12). An entry whose
-    /// trigger is no longer read is left.
+    /// step sends one, handed its trigger upcast as the step was (decision
+    /// 14.39: the event, or its split's parts), its entry cleared once done
+    /// (decision 14.118); the first failure, but a store failure wins over
+    /// a step's own, whatever failed before it (owner's ruling,
+    /// 2026-12-12). An entry whose trigger is no longer read is left; one
+    /// whose trigger does not upcast is left too, its failure answered, as
+    /// a step's on that trigger is ([`Run::settle_managers`]).
     pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
         let registry = self.registry;
         let mut failed = None;
@@ -73,9 +76,16 @@ impl Run<'_> {
             let Some(page) = slice.pages.into_iter().next() else {
                 continue;
             };
+            let parts = match self.parts(&source, &page, &[]).await {
+                Ok(parts) => parts,
+                Err(error) => {
+                    failed = Some(keep_failure(failed, error));
+                    continue;
+                }
+            };
             let book = EventBook {
                 cover: Some(source),
-                pages: vec![page],
+                pages: parts,
                 ..EventBook::default()
             };
             let entries = std::slice::from_ref(&entry);
@@ -523,9 +533,10 @@ impl Run<'_> {
 impl Run<'_> {
     /// `delivered`, a command `manager` sent for `book`, refused with
     /// `rejected`, back to its ReactToRefusal (decision 14.136): handed the
-    /// refused command with its instance's stream set, the instance's
-    /// history as loaded now and the time, its answer checked and stamped
-    /// as React's ([`Run::checked`]), its outputs' ids the refused
+    /// refused command with its instance's stream set (the one its
+    /// correlation, its trigger's, roots: process-managers.md §3), the
+    /// instance's history as loaded now and the time, its answer checked
+    /// and stamped as React's ([`Run::checked`]), its outputs' ids the refused
     /// command's (decision 14.145); its events and outputs in one write,
     /// run again on the new head while it loses the race, then its outputs
     /// sent. Its failure, an answer failing its checks included, is its
@@ -543,10 +554,9 @@ impl Run<'_> {
         let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))));
         let trigger = delivered.causation().cloned().unwrap_or_default();
         let source = trigger.stream.clone().unwrap_or_default();
-        let page = (book.pages.iter()).find(|page| page.sequence == trigger.sequence);
-        let Some(instance) = page.and_then(|page| instance_of(manager, &source, page)) else {
-            return (true, None);
-        };
+        // Its correlation is its trigger's, as every output's is
+        // (process-managers.md §2): the instance's root (§3).
+        let instance = cover_in(&manager.aggregate, &source, delivered.correlation_id());
         let refused = angzarr_router::pb::RefusedCommand {
             trigger: Some(book.clone()),
             command: delivered.to_command(),

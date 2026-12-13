@@ -667,9 +667,18 @@ pub fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Regis
 /// to it, the first fails on its own, before any write, and only the
 /// second reaches the store.
 pub fn ledger_failing_first(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
+    let account = Upcaster::new("account-upcaster", "account");
+    ledger_failing_first_upcasting(how, account)
+}
+
+/// [`ledger_failing_first`], the account upcasting through `account`.
+pub fn ledger_failing_first_upcasting(
+    how: fn() -> angzarr_router::error::HandlerError,
+    account: Upcaster,
+) -> Registry {
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut registry = Registry::new();
-    register::<Account>(&mut registry, Upcaster::new("account-upcaster", "account")).unwrap();
+    register::<Account>(&mut registry, account).unwrap();
     let failed = std::sync::Arc::new(AtomicBool::new(false));
     let upcaster = Upcaster::new("ledger-upcaster", "ledger");
     registry

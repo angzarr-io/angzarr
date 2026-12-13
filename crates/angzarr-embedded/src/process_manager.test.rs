@@ -1261,6 +1261,121 @@ mod failing_destinations {
         assert!(owed.is_empty(), "its entry is done: {owed:?}");
     }
 
+    /// A v0 `Credited` stored as account 1's first event, under the
+    /// instance's correlation: a stored shape the account's upcaster brings
+    /// to its current one.
+    fn stored_credited(store: &MemoryStore) {
+        use crate::v1::{command_cause, ClientCause, CommandCause, EventMeta, EventPage};
+        let credited = crate::pack(&crate::toys::account::v0::Credited { euros: 2 });
+        let page = EventPage {
+            body: Some(crate::v1::event_page::Body::Event(credited)),
+            meta: Some(EventMeta {
+                causation: Some(event_meta::Causation::Command(CommandCause {
+                    command_id: Some(crate::toys::command_id(1)),
+                    provenance: Some(command_cause::Provenance::Client(ClientCause {})),
+                })),
+                correlation_id: Some(correlation()),
+                recorded_at: Some(crate::toys::instant(1)),
+                rules_version: VERSION.to_string(),
+            }),
+            sequence: Some(Sequence::at(0)),
+        };
+        let account = cover("account", 1);
+        let pages = [page];
+        let write = crate::Write::append("account", sref(&account), 0, &pages);
+        store.write(write).ready().unwrap();
+    }
+
+    /// The pages' types of each trigger `onboarding`'s refusal callback
+    /// was handed, when its `Record` (started by `starting`), left owed by
+    /// the ledger down, is refused as a resume sends it: its trigger a v0
+    /// `Credited` the account's `upcaster` brings to its current shape.
+    /// Each refusal is answered: nothing owed after, nothing dead-lettered.
+    fn handed_when_relayed(upcaster: crate::Upcaster, starting: &str) -> Vec<Vec<String>> {
+        let answers = Answers {
+            cents: crate::toys::LEDGER_LIMIT + 1,
+            ..Answers::default()
+        };
+        let refusals = Arc::clone(&answers.refusals);
+        let down_once = crate::toys::ledger_failing_first_upcasting(down, upcaster);
+        let (registry, _handed) = registered_on(down_once, starting, answers);
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        stored_credited(&store);
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries());
+        let _owed = kernel.resume(&store, &at(2)).ready();
+        assert_eq!(owed(&store), 1, "its Record is owed: {:?}", log.letters());
+        let resumed = kernel.resume(&store, &at(3)).ready();
+        assert!(resumed.is_ok(), "{:?}", resumed.err());
+        assert_eq!(owed(&store), 0, "the refused Record's entry is done");
+        assert!(log.letters().is_empty(), "{:?}", log.letters());
+        let handed = refusals.lock().unwrap().clone();
+        (handed.into_iter())
+            .map(|request| {
+                let trigger = request.refused.and_then(|refused| refused.trigger);
+                (trigger.unwrap_or_default().pages.iter())
+                    .filter_map(crate::angzarr_router::page_event)
+                    .map(|event| crate::type_name(&event.type_url).to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// An owed output's refusal is handed its trigger upcast, as every
+    /// reader is handed events (decision 14.39): here a 1:1 rule brings the
+    /// stored v0 `Credited` to an `Opened`. Guards the callback deciding on
+    /// a stored shape, or failing to decode it (review r3 F3).
+    #[test]
+    fn an_owed_outputs_refusal_is_handed_its_trigger_upcast() {
+        let upcaster = crate::Upcaster::new("account-upcaster", "account")
+            .rule::<crate::toys::account::v0::Credited, crate::toys::account::Opened>(
+            |_| Ok(crate::toys::account::Opened {}),
+        );
+        assert_eq!(handed_when_relayed(upcaster, OPENED), [[OPENED]]);
+    }
+
+    /// The account's upcaster splitting the stored v0 `Credited` into the
+    /// parts named `parts`, in order.
+    fn splitting(parts: [&'static str; 2]) -> crate::Upcaster {
+        type Split = fn(
+            crate::toys::account::v0::Credited,
+        ) -> Result<Vec<angzarr_proto::Any>, coded_diagnostic::Report>;
+        fn part(name: &str) -> angzarr_proto::Any {
+            match name {
+                OPENED => crate::pack(&crate::toys::account::Opened {}),
+                _ => crate::pack(&crate::toys::account::Deposited { cents: 1 }),
+            }
+        }
+        let split: Split = match parts[0] {
+            OPENED => |_| Ok(vec![part(OPENED), part(DEPOSITED)]),
+            _ => |_| Ok(vec![part(DEPOSITED), part(OPENED)]),
+        };
+        crate::Upcaster::new("account-upcaster", "account")
+            .split::<crate::toys::account::v0::Credited>(&parts, split)
+    }
+
+    /// An owed output whose trigger is a split's part (decision 14.123),
+    /// here its second, `Opened`, is handed its refusal with the split's
+    /// parts. Guards the refusal lost with no trace: no page of the stored
+    /// book named the part, and the entry was cleared with no callback and
+    /// no letter (review r3 F3).
+    #[test]
+    fn an_owed_outputs_refusal_triggered_by_a_splits_later_part_is_answered() {
+        let upcaster = splitting([DEPOSITED, OPENED]);
+        let handed = handed_when_relayed(upcaster, DEPOSITED);
+        assert_eq!(handed, [[DEPOSITED, OPENED]]);
+    }
+
+    /// As for a later part, the split's first: a stored page is no part
+    /// (its sequence carries no part count), so its first part was lost
+    /// alike (review r3 F3).
+    #[test]
+    fn an_owed_outputs_refusal_triggered_by_a_splits_first_part_is_answered() {
+        let handed = handed_when_relayed(splitting([OPENED, DEPOSITED]), OPENED);
+        assert_eq!(handed, [[OPENED, DEPOSITED]]);
+    }
+
     /// A command the process manager sent whose destination's handler is
     /// down, with retrying off, is neither its bug nor given up: nothing is
     /// dead-lettered and its entry stays owed, for a resume to send again.
