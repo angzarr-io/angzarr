@@ -48,8 +48,8 @@ use coded_diagnostic::{code, Arg, Diagnostic, Report};
 use crate::{parse, write, Error, Value};
 
 /// The stamp key every kind uses unless it names its own: a root
-/// `schema_version`, as Go ctxloom's `schemaver.Key` (owner ruling,
-/// 2026-10-31: one key, a monotonically increasing unsigned integer).
+/// `schema_version`, as Go ctxloom's `schemaver.Key`: one key, a
+/// monotonically increasing unsigned integer.
 pub const DEFAULT_KEY: &str = "schema_version";
 
 /// A migration step: edits a document at version `N` into version `N + 1`.

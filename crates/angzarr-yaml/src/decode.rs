@@ -9,8 +9,8 @@
 //!   null: an `Option` reads it as `None`, `()` as itself, and nothing else
 //!   takes it.
 //! - **Unknown keys are refused,** whether or not the type says
-//!   `#[serde(deny_unknown_fields)]` (strict for all, owner ruling
-//!   2026-10-31: there is no keep-unknown mode). With it, the error lists the
+//!   `#[serde(deny_unknown_fields)]` (strict for all: there is no
+//!   keep-unknown mode). With it, the error lists the
 //!   keys the mapping could have had.
 //! - **Enums** are a scalar for a unit variant, or a mapping of one key, the
 //!   variant, to its content.
@@ -21,7 +21,7 @@
 //!   ([`DecodeError::key_path`], `component[1].kind`), what was expected
 //!   ([`Expected`]) and what was found, and never English. A type's own
 //!   refusal (`de::Error::custom`) keeps its text verbatim as the arg
-//!   `ext_err_txt` (the platform's rule for a third party's text, 2026-10-29).
+//!   `ext_err_txt` (the platform's rule for a third party's text).
 
 use std::cell::Cell;
 use std::fmt;
