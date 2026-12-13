@@ -4,7 +4,8 @@ use std::fmt;
 
 use coded_diagnostic::{code, Arg, Diagnostic};
 
-/// What went wrong, and on which line (1-based; 0 for the end of input).
+/// What went wrong, and on which line (1-based): for a flow collection split
+/// across lines, the line the fault is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub line: usize,

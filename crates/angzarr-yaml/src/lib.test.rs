@@ -832,14 +832,14 @@ fn a_flow_collection_may_span_lines() {
 }
 
 /// The strict subset's refusals hold inside a split collection, and one
-/// that never closes is refused on its first line.
+/// that never closes is refused on the line its reading stops at, the last.
 #[test]
 fn a_flow_collection_across_lines_keeps_the_refusals() {
     for (src, line, problem) in [
-        ("a: [1,\n    2\n", 1, ParseProblem::ExpectedSeqSeparator),
+        ("a: [1,\n    2\n", 2, ParseProblem::ExpectedSeqSeparator),
         (
             "a: {b: 1,\n    c: 2\n",
-            1,
+            2,
             ParseProblem::ExpectedMapSeparator,
         ),
         (
@@ -864,6 +864,55 @@ fn a_flow_collection_across_lines_keeps_the_refusals() {
             parse(&src.replace(",\n   ", ",")).map_err(|e| e.problem),
             "{src:?}"
         );
+    }
+}
+
+/// An error inside a flow collection split across lines names the line the
+/// fault is on, not the collection's first: in a long list the operator is
+/// sent to the entry to fix. Every error is on a line of the document
+/// (1-based), never a line 0.
+#[test]
+fn an_error_in_a_split_flow_collection_names_its_own_line() {
+    let found = |s: &str| s.to_string();
+    for (src, line, problem) in [
+        (
+            "a: [x,\n  y,\n  \"z\" w,\n  v]\n",
+            3,
+            ParseProblem::ExpectedSeqSeparator,
+        ),
+        (
+            "a: {b: 1,\n  c: 2,\n  c: 3}\n",
+            3,
+            ParseProblem::DuplicateKey { key: found("c") },
+        ),
+        ("a: {b: 1,\n  ~: 2}\n", 2, ParseProblem::KeyNotScalar),
+        ("a: {b: 1,\n  c 2}\n", 2, ParseProblem::ExpectedColon),
+        ("a: [x,\n  y,\n  &z]\n", 3, ParseProblem::Anchor),
+        (
+            "a: [x,\n\n  # note\n  , y]\n",
+            4,
+            ParseProblem::EmptyFlowEntry,
+        ),
+        (
+            "a: [x,\n  \"\\q\"]\n",
+            2,
+            ParseProblem::UnknownEscape {
+                escape: found("\\q"),
+            },
+        ),
+        (
+            "- [a,\n   [b,\n    c]] d\n",
+            3,
+            ParseProblem::Unexpected { found: found("d") },
+        ),
+        (
+            "k:\n  - - [a,\n      \"b\" c]\n",
+            3,
+            ParseProblem::ExpectedSeqSeparator,
+        ),
+        ("a: [x, y\nb: 1\n", 2, ParseProblem::ExpectedSeqSeparator),
+    ] {
+        assert_eq!(parse(src), Err(Error { line, problem }), "{src:?}");
     }
 }
 

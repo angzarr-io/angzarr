@@ -4,7 +4,7 @@
 # Display, so they read well inside another message. A literal brace is
 # written {"{"} or {"}"}.
 
-## Parsing. Every parse error has $line, 1-based (0 for the end of input).
+## Parsing. Every parse error has $line, 1-based.
 
 lone-carriage-return = line { $line }: a carriage return without a line feed: lines end in \n or \r\n
 tab-indent = line { $line }: tabs can't indent
