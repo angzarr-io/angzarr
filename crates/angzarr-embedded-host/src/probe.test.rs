@@ -174,13 +174,16 @@ fn an_in_process_component_fails_the_launch() {
     table.language = "rust".to_string();
     table.launch = None;
     let in_process = probed(table, command("table", any("/examples.blackjack.SitDown")));
-    assert_eq!(outcomes(&in_process), expect(0, Some(code!("no-launch"))));
+    assert_eq!(
+        outcomes(&in_process),
+        expect(0, Some("EMBEDDED_REASON_NO_LAUNCH"))
+    );
     let mut cobol = aggregate("table", "table", mode::SERVE);
     cobol.language = "cobol".to_string();
     let unknown = probed(cobol, command("table", any("/examples.blackjack.SitDown")));
     assert_eq!(
         outcomes(&unknown),
-        expect(0, Some(code!("unknown-language")))
+        expect(0, Some("EMBEDDED_REASON_LANGUAGE_NOT_LOADED"))
     );
 }
 
@@ -225,7 +228,10 @@ fn a_child_of_another_kind_fails_the_describe_step() {
         player,
         command("player", any("/examples.blackjack.SitDown")),
     );
-    assert_eq!(outcomes(&probed), expect(2, Some(code!("kind-mismatch"))));
+    assert_eq!(
+        outcomes(&probed),
+        expect(2, Some("ANGZARR_REASON_DESCRIPTOR_NO_KIND"))
+    );
 }
 
 /// An input the child does not answer (it exits mid-call) fails the

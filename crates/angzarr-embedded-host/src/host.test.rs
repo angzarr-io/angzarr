@@ -1201,7 +1201,9 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
     assert_eq!(
         order.registered_by(&renamed, false),
         Err(HostError::DescriptorChanged {
-            aggregate: "order".to_string()
+            aggregate: "order".to_string(),
+            registered: "COMPONENT_KIND_AGGREGATE".to_string(),
+            described: "COMPONENT_KIND_AGGREGATE".to_string(),
         })
     );
     assert_eq!(order.link.registered().descriptor, first, "the old kept");
@@ -1369,6 +1371,8 @@ struct OnTheClock {
     host: Host,
     clock: Arc<crate::clock::ManualClock>,
     judged: mpsc::Receiver<crate::vitals::Verdict>,
+    /// Why each child launched again did not come up, once it is stopped.
+    relaunch_failed: mpsc::Receiver<HostError>,
     sockets: TestDir,
 }
 
@@ -1380,18 +1384,32 @@ impl OnTheClock {
     /// [`OnTheClock::start`], its restart count clearing after `reset`
     /// healthy.
     fn resetting(player: ComponentConfig, limit: u32, reset: Duration) -> OnTheClock {
+        OnTheClock::configured(player, limit, |config| {
+            config.supervision.unhealthy_reset_ms = reset.as_millis() as u64;
+        })
+    }
+
+    /// [`OnTheClock::start`], its config then `adjusted`.
+    fn configured(
+        player: ComponentConfig,
+        limit: u32,
+        adjusted: impl FnOnce(&mut crate::config::HostConfig),
+    ) -> OnTheClock {
         let sockets = for_sockets("angzarr-sockets");
         let mut config = config(vec![player]);
-        config.supervision.unhealthy_reset_ms = reset.as_millis() as u64;
+        config.supervision.unhealthy_reset_ms = 3_600_000;
         config.supervision.health_check_interval_ms = INTERVAL.as_millis() as u64;
         config.supervision.health_check_deadline_ms = DEADLINE.as_millis() as u64;
         config.supervision.unhealthy_grace_ms = GRACE_MS;
         config.supervision.unhealthy_restart_limit = limit;
+        adjusted(&mut config);
         let clock = crate::clock::ManualClock::new();
         let (judge, judged) = mpsc::channel();
+        let (fail, relaunch_failed) = mpsc::channel();
         let hooks = Hooks {
             clock: Some(clock.clone()),
             judged: Some(judge),
+            relaunch_failed: Some(fail),
             ..Hooks::default()
         };
         let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
@@ -1399,6 +1417,7 @@ impl OnTheClock {
             host,
             clock,
             judged,
+            relaunch_failed,
             sockets,
         }
     }
@@ -1800,6 +1819,100 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
             "the socket file is removed: {status}"
         );
     }
+}
+
+/// C-1126: a child describing itself as another kind than its
+/// configuration names is not that component (decision 14.157): its start
+/// fails under `ANGZARR_REASON_DESCRIPTOR_NO_KIND`, naming the component
+/// alone, and the child is stopped and its socket file removed.
+#[test]
+fn a_child_describing_another_kind_than_configured_fails_its_start() {
+    use coded_diagnostic::Diagnostic;
+    use fake_child::{kind, INPUT_ENV, KIND_ENV, TARGET_ENV};
+    let tag = format!("another-kind-{}", std::process::id());
+    let child = with(
+        player(mode::SERVE),
+        &[
+            (KIND_ENV, kind::POLICY),
+            (INPUT_ENV, "table"),
+            (TARGET_ENV, "wallet"),
+            (TAG_ENV, &tag),
+        ],
+    );
+    let (started, sockets) = start_on_the_clock(child, 0);
+    let refused = started.err().expect("the start fails");
+    assert_eq!(refused.code(), "ANGZARR_REASON_DESCRIPTOR_NO_KIND");
+    let args: Vec<(&str, String)> = (refused.args().into_iter())
+        .map(|(name, arg)| (name, format!("{arg:?}")))
+        .collect();
+    assert_eq!(
+        args,
+        [(
+            "component",
+            format!("{:?}", coded_diagnostic::Arg::from("player"))
+        )]
+    );
+    assert_eq!(running_with_tag(&tag), 0, "the child is stopped");
+    assert_eq!(files_in(&sockets), 0, "the socket file is removed");
+}
+
+/// C-1128: a restarted child is held to the first child's description,
+/// the host taking its component's shape only when it starts (decision
+/// 14.157): one describing another component of its kind (here aggregate
+/// `invoice`) is refused under `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`,
+/// naming the component and its kind, and stopped; the component stays
+/// registered as its first child described it. The refusal is told to the
+/// test's supervision hook; nothing is relaunched within the test, its
+/// backoff an hour.
+#[test]
+fn a_restarted_child_describing_another_component_is_refused() {
+    use crate::vitals::Verdict;
+    use coded_diagnostic::Diagnostic;
+    use fake_child::{CONTROL_ENV, RENAMED_ENV};
+    let tag = format!("renamed-{}", std::process::id());
+    let renamed = scratch("renamed");
+    let socket = scratch("rnctl.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let child = with(
+        player(mode::SERVE),
+        &[
+            (CONTROL_ENV, socket.to_str().unwrap()),
+            (RENAMED_ENV, renamed.to_str().unwrap()),
+            (TAG_ENV, &tag),
+        ],
+    );
+    let supervised = OnTheClock::configured(child, 3, |config| {
+        config.supervision.initial_backoff_ms = 3_600_000;
+    });
+    let (mut fake, _) = control.accept().unwrap();
+    let first = supervised.handler().descriptor();
+    std::fs::write(&renamed, "invoice").unwrap();
+    std::io::Write::write_all(&mut fake, b"0").unwrap();
+    assert_eq!(supervised.verdict(), Verdict::Down, "its watch, at 0 ms");
+    assert_eq!(supervised.check(true), Verdict::Down, "1000 ms");
+    assert_eq!(supervised.check(true), Verdict::Restart, "2000 ms");
+    let refused = (supervised.relaunch_failed)
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the new child is refused");
+    assert_eq!(
+        refused.code(),
+        "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT"
+    );
+    let args: Vec<(&str, String)> = (refused.args().into_iter())
+        .map(|(name, arg)| (name, format!("{arg:?}")))
+        .collect();
+    let text = |value: &str| format!("{:?}", coded_diagnostic::Arg::from(value));
+    assert_eq!(
+        args,
+        [
+            ("component", text("player")),
+            ("component_kind", text("COMPONENT_KIND_AGGREGATE")),
+        ]
+    );
+    assert_eq!(running_with_tag(&tag), 0, "the new child is stopped");
+    assert_eq!(supervised.handler().descriptor(), first, "the first kept");
+    let _ = std::fs::remove_file(&socket);
+    supervised.host.shutdown_blocking();
 }
 
 /// C-0870: a child that exits before it reports SERVING fails its start at

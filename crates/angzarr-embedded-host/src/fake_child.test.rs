@@ -140,6 +140,9 @@ pub(crate) const CONTROL_ENV: &str = "ANGZARR_FAKE_CONTROL";
 pub(crate) const AGGREGATE_ENV: &str = "ANGZARR_FAKE_AGGREGATE";
 /// A path: while a file is there, a health `Check` never answers.
 pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
+/// A path: while a file is there, the fake describes itself as the
+/// component it names, its name and its aggregate both.
+pub(crate) const RENAMED_ENV: &str = "ANGZARR_FAKE_RENAMED";
 
 /// What the fake writes on its control socket when a `...Hang` command
 /// reaches it.
@@ -731,11 +734,15 @@ impl ComponentService for Fake {
     ) -> Result<Response<pb::ComponentDescriptor>, Status> {
         use pb::component_descriptor::Kind;
         let env = |name| std::env::var(name).unwrap_or_default();
-        // The aggregate it serves: its component entry's name
+        let renamed =
+            std::env::var_os(RENAMED_ENV).and_then(|path| std::fs::read_to_string(path).ok());
+        // The aggregate it serves: the one it is renamed to
+        // ([`RENAMED_ENV`]), else its component entry's name
         // ([`AGGREGATE_ENV`]), else its described name.
-        let aggregate = match env(AGGREGATE_ENV) {
-            named if !named.is_empty() => named,
-            _ => self.name.clone(),
+        let aggregate = match (&renamed, env(AGGREGATE_ENV)) {
+            (Some(renamed), _) => renamed.clone(),
+            (None, named) if !named.is_empty() => named,
+            (None, _) => self.name.clone(),
         };
         let state = Some(pb::StateDescriptor {
             type_name: "test.player.v1.State".to_string(),
@@ -792,7 +799,7 @@ impl ComponentService for Fake {
             }),
         };
         Ok(Response::new(pb::ComponentDescriptor {
-            name: self.name.clone(),
+            name: renamed.unwrap_or_else(|| self.name.clone()),
             rules_version: rules_version(),
             kind: Some(kind),
         }))

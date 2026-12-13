@@ -492,7 +492,7 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
     assert_eq!(
         refused,
         Some(HostError::UnknownLanguage {
-            key: "component[0].language".to_string(),
+            component: "table".to_string(),
             language: "rustacean".to_string(),
             loaded: "python,rust".to_string(),
         })
@@ -1290,7 +1290,7 @@ mod exposure_edges {
                 .err(),
             Some(HostError::NotExposable {
                 aggregate: "pmg-quiet".to_string(),
-                kind: "process_manager".to_string(),
+                kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
             })
         );
         let hidden = quiet(ComponentKind::ProcessManager, Expose::None).await;
@@ -1313,7 +1313,7 @@ mod exposure_edges {
                 .err(),
             Some(HostError::NotRegistered {
                 aggregate: "quiet".to_string(),
-                kind: "aggregate".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             })
         );
         assert_eq!(
@@ -1322,7 +1322,7 @@ mod exposure_edges {
                 .err(),
             Some(HostError::NotRegistered {
                 aggregate: "pmg-quiet".to_string(),
-                kind: "aggregate".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             })
         );
     }
@@ -1469,11 +1469,17 @@ mod listing {
     async fn a_listed_component_nobody_registered_is_refused() {
         let left = || listed("left", ComponentKindConfig::Aggregate);
         for (component, kind) in [
-            (listed("right", ComponentKindConfig::Aggregate), "aggregate"),
-            (listed("left-right", ComponentKindConfig::Policy), "policy"),
+            (
+                listed("right", ComponentKindConfig::Aggregate),
+                "COMPONENT_KIND_AGGREGATE",
+            ),
+            (
+                listed("left-right", ComponentKindConfig::Policy),
+                "COMPONENT_KIND_POLICY",
+            ),
             (
                 listed("left-view", ComponentKindConfig::Projector),
-                "projector",
+                "COMPONENT_KIND_PROJECTOR",
             ),
         ] {
             let name = component.name.clone();
@@ -1498,9 +1504,9 @@ mod listing {
         nowhere.upcasts = Some("nowhere".to_string());
         assert_eq!(
             ran(vec![left(), nowhere], With::default()).await.err(),
-            Some(HostError::NotRegistered {
-                aggregate: "upcaster".to_string(),
-                kind: "upcaster".to_string(),
+            Some(HostError::UpcastsUnregistered {
+                component: "upcaster".to_string(),
+                aggregate: "nowhere".to_string(),
             })
         );
         let none = listed("upcaster", ComponentKindConfig::Upcaster);
@@ -1520,7 +1526,7 @@ mod listing {
             ran(Vec::new(), With::default()).await.err(),
             Some(HostError::NotListed {
                 aggregate: "left".to_string(),
-                kind: "aggregate".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             })
         );
         let aggregates = || {
@@ -1542,7 +1548,7 @@ mod listing {
             .err(),
             Some(HostError::NotListed {
                 aggregate: "left-right".to_string(),
-                kind: "policy".to_string(),
+                kind: "COMPONENT_KIND_POLICY".to_string(),
             })
         );
         assert_eq!(
@@ -1558,7 +1564,7 @@ mod listing {
             .err(),
             Some(HostError::NotListed {
                 aggregate: "left-view".to_string(),
-                kind: "projector".to_string(),
+                kind: "COMPONENT_KIND_PROJECTOR".to_string(),
             })
         );
     }
@@ -1592,7 +1598,7 @@ mod listing {
             refused,
             Some(HostError::NotListed {
                 aggregate: "right".to_string(),
-                kind: "policy".to_string(),
+                kind: "COMPONENT_KIND_POLICY".to_string(),
             })
         );
     }
@@ -1610,7 +1616,7 @@ mod listing {
             .err(),
             Some(HostError::NotRegistered {
                 aggregate: "left".to_string(),
-                kind: "policy".to_string(),
+                kind: "COMPONENT_KIND_POLICY".to_string(),
             })
         );
     }
@@ -2179,7 +2185,7 @@ mod hosted {
             Some(
                 HostError::NotRegistered {
                     aggregate: "table".to_string(),
-                    kind: "aggregate".to_string(),
+                    kind: "COMPONENT_KIND_AGGREGATE".to_string(),
                 }
                 .to_string()
             )
