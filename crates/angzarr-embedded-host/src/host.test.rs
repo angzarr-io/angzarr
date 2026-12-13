@@ -275,8 +275,8 @@ fn a_dead_child_is_retryable_then_restarted() {
 #[test]
 fn a_child_that_exits_is_restarted_at_once() {
     let mut config = config(vec![player(mode::SERVE)]);
-    config.supervision.initial_backoff_ms = 3_600_000;
-    config.supervision.max_backoff_ms = 3_600_000;
+    config.supervision.initial_backoff_ms = AN_HOUR;
+    config.supervision.max_backoff_ms = AN_HOUR;
     let host = Host::start_blocking(config).unwrap();
     let handler = host.handler("player").unwrap();
     let mut generations = handler.generations();
@@ -298,6 +298,9 @@ fn a_child_that_exits_is_restarted_at_once() {
     assert_eq!(restarted, Ok(true), "the child was restarted at once");
     host.shutdown_blocking();
 }
+
+/// A supervision wait no test outlasts.
+const AN_HOUR: std::num::NonZeroU64 = std::num::NonZeroU64::new(3_600_000).unwrap();
 
 /// A child that never answers fails the call retryably once the call
 /// timeout passes, rather than blocking the caller; the child is left to
@@ -334,7 +337,7 @@ fn a_hung_child_times_out_retryably() {
 #[test]
 fn the_backoff_multiplies_up_to_its_most() {
     let ms = Duration::from_millis;
-    let twice = Supervision::default().restart_backoff_multiplier;
+    let twice = Supervision::default().restart_backoff_multiplier.get();
     assert_eq!(twice, 2);
     assert_eq!(next_backoff(ms(100), twice, ms(5_000)), ms(200));
     assert_eq!(next_backoff(ms(3_000), twice, ms(5_000)), ms(5_000));
@@ -1392,6 +1395,11 @@ fn a_graceful_child_is_not_held_up_by_the_hosts_health_watch() {
 
 const INTERVAL: Duration = Duration::from_millis(1_000);
 const DEADLINE: Duration = Duration::from_millis(100);
+
+/// `duration` as a supervision value: whole milliseconds, never 0.
+fn millis(duration: Duration) -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(duration.as_millis() as u64).expect("not 0")
+}
 const GRACE_MS: u64 = 1_500;
 
 /// A host of `player` whose supervisor runs on a clock the test moves,
@@ -1429,8 +1437,8 @@ impl OnTheClock {
         let sockets = for_sockets("angzarr-sockets");
         let mut config = config(vec![player]);
         config.supervision.unhealthy_reset_ms = 3_600_000;
-        config.supervision.health_check_interval_ms = INTERVAL.as_millis() as u64;
-        config.supervision.health_check_deadline_ms = DEADLINE.as_millis() as u64;
+        config.supervision.health_check_interval_ms = millis(INTERVAL);
+        config.supervision.health_check_deadline_ms = millis(DEADLINE);
         config.supervision.unhealthy_grace_ms = GRACE_MS;
         config.supervision.unhealthy_restart_limit = limit;
         adjusted(&mut config);
@@ -1780,8 +1788,8 @@ fn start_seeing(
     let mut config = config(vec![player]);
     let dir = sockets.to_path_buf();
     config.supervision.handshake_timeout_ms = START_LIMIT_MS;
-    config.supervision.health_check_interval_ms = INTERVAL.as_millis() as u64;
-    config.supervision.health_check_deadline_ms = DEADLINE.as_millis() as u64;
+    config.supervision.health_check_interval_ms = millis(INTERVAL);
+    config.supervision.health_check_deadline_ms = millis(DEADLINE);
     let clock = crate::clock::ManualClock::new();
     let (saw, seen) = mpsc::channel();
     let hooks = Hooks {
@@ -1913,7 +1921,7 @@ fn a_restarted_child_describing_another_component_is_refused() {
         ],
     );
     let supervised = OnTheClock::configured(child, 3, |config| {
-        config.supervision.initial_backoff_ms = 3_600_000;
+        config.supervision.initial_backoff_ms = AN_HOUR;
     });
     let (mut fake, _) = control.accept().unwrap();
     let first = supervised.handler().descriptor();

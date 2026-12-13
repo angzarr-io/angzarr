@@ -74,6 +74,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_TYPE_URL};
@@ -431,15 +432,15 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
         components: aggregates,
         supervision: Supervision {
             handshake_timeout_ms: 20_000,
-            initial_backoff_ms: 50,
-            max_backoff_ms: 200,
+            initial_backoff_ms: NonZeroU64::new(50).unwrap(),
+            max_backoff_ms: NonZeroU64::new(200).unwrap(),
             shutdown_grace_ms: 3_000,
             terminate_grace_ms: 3_000,
             call_timeout_ms: 20_000,
             // No test waits for a check: one that is about checks holds
             // the supervisor's clock (`Hooks::clock`) and moves it itself.
-            health_check_interval_ms: 3_600_000,
-            health_check_deadline_ms: 3_600_000,
+            health_check_interval_ms: NonZeroU64::new(3_600_000).unwrap(),
+            health_check_deadline_ms: NonZeroU64::new(3_600_000).unwrap(),
             unhealthy_grace_ms: 3_600_000,
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 3_600_000,

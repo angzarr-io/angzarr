@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use angzarr_yaml::versioned::LoadProblem;
@@ -133,14 +134,14 @@ fn a_current_file_loads() {
             components: vec![table, policy, player, table_player, upcaster, dealer],
             supervision: Supervision {
                 handshake_timeout_ms: 10_000,
-                health_check_interval_ms: 1_000,
-                health_check_deadline_ms: 500,
+                health_check_interval_ms: ms(1_000),
+                health_check_deadline_ms: ms(500),
                 unhealthy_grace_ms: 10_000,
                 unhealthy_restart_limit: 5,
                 unhealthy_reset_ms: 300_000,
                 socket_dir: Some(PathBuf::from("/run/user/1000")),
-                start_poll_ms: 50,
-                restart_backoff_multiplier: 3,
+                start_poll_ms: ms(50),
+                restart_backoff_multiplier: NonZeroU32::new(3).unwrap(),
                 ..Supervision::default()
             },
             store: StoreConfig {
@@ -206,21 +207,48 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
         Supervision::default(),
         Supervision {
             handshake_timeout_ms: 30_000,
-            initial_backoff_ms: 100,
-            max_backoff_ms: 5_000,
+            initial_backoff_ms: ms(100),
+            max_backoff_ms: ms(5_000),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
             call_timeout_ms: 30_000,
-            health_check_interval_ms: 5_000,
-            health_check_deadline_ms: 2_000,
+            health_check_interval_ms: ms(5_000),
+            health_check_deadline_ms: ms(2_000),
             unhealthy_grace_ms: 15_000,
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
-            start_poll_ms: 20,
-            restart_backoff_multiplier: 2,
+            start_poll_ms: ms(20),
+            restart_backoff_multiplier: NonZeroU32::new(2).unwrap(),
         }
     );
+}
+
+/// Why (review r4 F7): a supervision value of 0 where 0 has no sense
+/// would spin: no wait between failed restarts (`initial_backoff_ms`,
+/// `max_backoff_ms`, a `restart_backoff_multiplier` taking the wait to
+/// nothing), no pause between checks (`health_check_interval_ms`) or
+/// socket tries (`start_poll_ms`), or no time for any check to pass
+/// (`health_check_deadline_ms`). Each is refused at its key, as a value
+/// outside its range, never run.
+#[test]
+fn a_supervision_value_that_would_spin_is_refused_at_its_key() {
+    for key in [
+        "initial_backoff_ms",
+        "max_backoff_ms",
+        "restart_backoff_multiplier",
+        "health_check_interval_ms",
+        "health_check_deadline_ms",
+        "start_poll_ms",
+    ] {
+        let (_, path) = refused_at(&format!("supervision:\n  {key}: 0\n"));
+        assert!(
+            path.starts_with(&format!("supervision.{key}")),
+            "{key}: refused at {path}"
+        );
+        let one = read(&format!("supervision:\n  {key}: 1\n"));
+        assert!(one.is_ok(), "{key}: 1 is in range: {one:?}");
+    }
 }
 
 /// A file written by a newer build is refused, not half-read, with the
@@ -503,8 +531,8 @@ fn a_version_1_file_loads_with_the_health_keys_defaulted() {
     assert_eq!(
         old.supervision,
         Supervision {
-            health_check_interval_ms: 5_000,
-            health_check_deadline_ms: 2_000,
+            health_check_interval_ms: ms(5_000),
+            health_check_deadline_ms: ms(2_000),
             unhealthy_grace_ms: 15_000,
             unhealthy_restart_limit: 3,
             ..new.supervision.clone()
@@ -645,8 +673,8 @@ fn a_version_4_file_loads_with_its_children_inheriting_the_hosts_environment() {
     assert_eq!(
         old.supervision,
         Supervision {
-            start_poll_ms: 20,
-            restart_backoff_multiplier: 2,
+            start_poll_ms: ms(20),
+            restart_backoff_multiplier: NonZeroU32::new(2).unwrap(),
             ..new.supervision.clone()
         }
     );

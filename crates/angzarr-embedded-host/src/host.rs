@@ -878,9 +878,9 @@ async fn ready(
     ready_at_any: bool,
 ) -> Result<(Watched, bool), HostError> {
     let limit = Duration::from_millis(supervision.handshake_timeout_ms);
-    let interval = Duration::from_millis(supervision.health_check_interval_ms);
-    let deadline = Duration::from_millis(supervision.health_check_deadline_ms);
-    let start_poll = Duration::from_millis(supervision.start_poll_ms);
+    let interval = Duration::from_millis(supervision.health_check_interval_ms.get());
+    let deadline = Duration::from_millis(supervision.health_check_deadline_ms.get());
+    let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
     let started = clock.now();
     let mut seen: Option<ServingStatus> = None;
     let not_serving = |seen: Option<ServingStatus>| HostError::NotServing {
@@ -1055,8 +1055,8 @@ impl Supervisor {
         up: oneshot::Sender<Result<pb::ComponentDescriptor, HostError>>,
     ) -> ChildExit {
         let mut up = Some(up);
-        let initial = Duration::from_millis(self.supervision.initial_backoff_ms);
-        let max = Duration::from_millis(self.supervision.max_backoff_ms);
+        let initial = Duration::from_millis(self.supervision.initial_backoff_ms.get());
+        let max = Duration::from_millis(self.supervision.max_backoff_ms.get());
         let mut backoff = initial;
         let clock = self.hooks.clock();
         let mut vitals = Vitals::new(&self.supervision);
@@ -1107,7 +1107,7 @@ impl Supervisor {
                     }
                     self.hooks.relaunch_failed(&error);
                     let wait = backoff;
-                    let multiplier = self.supervision.restart_backoff_multiplier;
+                    let multiplier = self.supervision.restart_backoff_multiplier.get();
                     backoff = next_backoff(backoff, multiplier, max);
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
@@ -1174,8 +1174,8 @@ impl Supervisor {
     /// The child's health, by a `Check` once the check interval has passed
     /// on `clock`, given its deadline: whether it answered SERVING.
     async fn checked(&self, channel: tonic::transport::Channel, clock: Clock) -> bool {
-        let interval = Duration::from_millis(self.supervision.health_check_interval_ms);
-        let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms);
+        let interval = Duration::from_millis(self.supervision.health_check_interval_ms.get());
+        let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
         clock.sleep(interval).await;
         check(&channel, deadline, &clock).await
     }

@@ -106,7 +106,7 @@
 //! `UpcasterService` and gRPC health).
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 
 use angzarr_yaml::versioned::{Fixture, LoadError, Loader, Migrations};
@@ -577,10 +577,11 @@ pub struct Supervision {
     /// The wait after a restart that fails, before the next: a child that
     /// exits is restarted at once, and each restart that fails multiplies
     /// this by `restart_backoff_multiplier`, up to `max_backoff_ms`; a
-    /// child that comes up resets it.
-    pub initial_backoff_ms: u64,
-    /// The longest wait between restarts.
-    pub max_backoff_ms: u64,
+    /// child that comes up resets it. At least 1: no wait would relaunch a
+    /// failing child in a hot loop.
+    pub initial_backoff_ms: NonZeroU64,
+    /// The longest wait between restarts, at least 1.
+    pub max_backoff_ms: NonZeroU64,
     /// How long a child has, once its stdin is closed at shutdown, to exit
     /// before it is sent SIGTERM.
     pub shutdown_grace_ms: u64,
@@ -591,12 +592,14 @@ pub struct Supervision {
     /// fails retryably (`cause = timeout`).
     pub call_timeout_ms: u64,
     /// How often the host sends each child a grpc.health.v1 `Check` of
-    /// its overall server, once it is serving (the child protocol's
-    /// supervision, decision 14.63).
-    pub health_check_interval_ms: u64,
+    /// its overall server (the child protocol's supervision, decision
+    /// 14.63), and a starting child one until it is serving; at least 1,
+    /// as checks with no pause between them would be a hot loop.
+    pub health_check_interval_ms: NonZeroU64,
     /// How long a `Check` has to be answered; past it, the child is
-    /// unhealthy, as it is when the check answers other than SERVING.
-    pub health_check_deadline_ms: u64,
+    /// unhealthy, as it is when the check answers other than SERVING. At
+    /// least 1: none would fail every check.
+    pub health_check_deadline_ms: NonZeroU64,
     /// How long a child may stay unhealthy, unbroken, before it is
     /// restarted: judged each time its health is seen, so at the first
     /// check (or health watch report) at or after it.
@@ -620,32 +623,38 @@ pub struct Supervision {
     /// names.
     pub socket_dir: Option<PathBuf>,
     /// How often a starting child's socket is tried, beside its check
-    /// interval, while nothing listens there.
-    pub start_poll_ms: u64,
+    /// interval, while nothing listens there; at least 1.
+    pub start_poll_ms: NonZeroU64,
     /// What each restart that fails multiplies the wait before the next
-    /// by (`initial_backoff_ms`, up to `max_backoff_ms`).
-    pub restart_backoff_multiplier: u32,
+    /// by (`initial_backoff_ms`, up to `max_backoff_ms`); at least 1, as
+    /// none would take the wait to nothing.
+    pub restart_backoff_multiplier: NonZeroU32,
 }
 
 impl Default for Supervision {
     fn default() -> Self {
         Supervision {
             handshake_timeout_ms: 30_000,
-            initial_backoff_ms: 100,
-            max_backoff_ms: 5_000,
+            initial_backoff_ms: ms(100),
+            max_backoff_ms: ms(5_000),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
             call_timeout_ms: 30_000,
-            health_check_interval_ms: 5_000,
-            health_check_deadline_ms: 2_000,
+            health_check_interval_ms: ms(5_000),
+            health_check_deadline_ms: ms(2_000),
             unhealthy_grace_ms: 15_000,
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
-            start_poll_ms: 20,
-            restart_backoff_multiplier: 2,
+            start_poll_ms: ms(20),
+            restart_backoff_multiplier: NonZeroU32::new(2).expect("2 is not 0"),
         }
     }
+}
+
+/// A default of `millis`, never 0.
+fn ms(millis: u64) -> NonZeroU64 {
+    NonZeroU64::new(millis).expect("a default is not 0")
 }
 
 #[cfg(test)]
