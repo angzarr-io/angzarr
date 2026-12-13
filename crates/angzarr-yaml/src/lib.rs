@@ -81,8 +81,10 @@
 //! with its en-US messages in `locales/en-US/messages.ftl` ([`EN_US`]).
 //!
 //! [`decode`] turns a [`Value`] into any serde type, strictly: scalars parsed
-//! only as the type asks, unknown keys refused, every failure a key path and a
-//! code. [`write_back`] is the family's one `--write-upgrades` helper.
+//! only as the type asks, unknown keys refused (under an untagged enum or
+//! `#[serde(flatten)]`, only as strictly as the types under them), every
+//! failure a key path and a code. [`write_back`] is the family's one
+//! `--write-upgrades` helper.
 //! [`versioned`] loads documents stamped with a root `schema_version` (or a
 //! key the kind names), running registered migrations up to the version the
 //! code reads. [`edit`] changes

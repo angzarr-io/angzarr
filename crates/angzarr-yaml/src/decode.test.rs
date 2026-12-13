@@ -730,6 +730,62 @@ fn any_sees_scalars_as_text() {
     assert_eq!(l("\n"), Loose::Nothing(()));
 }
 
+/// The refusal of unknown keys is this decoder's own, and serde reads an
+/// untagged enum or a `#[serde(flatten)]` field from its own buffer, where
+/// the refusal does not reach: there a key no field claims is dropped
+/// unless the type under the untagged enum says `deny_unknown_fields`
+/// (`flatten` cannot take it). The crate's doc states this limit; pinned
+/// both ways, so a change in either is seen and the doc follows it.
+#[test]
+fn under_untagged_or_flatten_only_deny_unknown_fields_refuses_an_unknown_key() {
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(untagged)]
+    enum Loose {
+        Apt { package: String },
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Apt {
+        package: String,
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    #[serde(untagged)]
+    enum Strict {
+        Apt(Apt),
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Port {
+        port: String,
+    }
+    #[derive(Debug, PartialEq, Deserialize)]
+    struct Flat {
+        name: String,
+        #[serde(flatten)]
+        port: Port,
+    }
+    let typo = doc("package: x\npackge: y\n");
+    assert_eq!(
+        decode::<Loose>(&typo),
+        Ok(Loose::Apt {
+            package: "x".into()
+        })
+    );
+    assert!(decode::<Strict>(&typo).is_err());
+    assert_eq!(
+        decode::<Strict>(&doc("package: x\n")),
+        Ok(Strict::Apt(Apt {
+            package: "x".into()
+        }))
+    );
+    assert_eq!(
+        decode::<Flat>(&doc("name: a\nport: 1\nzzz: 2\n")),
+        Ok(Flat {
+            name: "a".into(),
+            port: Port { port: "1".into() }
+        })
+    );
+}
+
 #[test]
 fn map_keys_are_parsed_as_their_type_asks() {
     let v = doc("1: a\n20: b\n");
