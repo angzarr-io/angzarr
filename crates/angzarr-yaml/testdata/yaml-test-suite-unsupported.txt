@@ -15,13 +15,15 @@
 4ABK misread: a flow mapping key ends at its first `:`, so the key `http://foo.com` is read as `http` with the value `//foo.com`
 M2N8/00 misread: an explicit key (`- ? : x`) is read as the key `?`
 M2N8/01 misread: an explicit key (`? []: x`) is read as the key `? []`
-WZ62 misread: a tag inside a flow collection (`!!str`) is read as text, not refused
 Y79Y/010 misread: a tab after a dash (`-\t-1`) is no separation here: the line is read as the text `-\t-1`, not an item
 5LLU accepts-invalid: a block scalar's leading lines of spaces deeper than its first content line are taken as empty, not refused
+9C9N accepts-invalid: a flow collection's lines at its parent's indent are joined, not refused
 9MMA accepts-invalid: a directive alone (`%YAML 1.2`) is read as plain text: `%` cannot start a plain scalar in YAML
 CML9 accepts-invalid: a comment between the lines of a plain scalar in a flow collection is skipped, not refused
+G5U8 accepts-invalid: a dash alone in a flow sequence (`[-, -]`) is read as text, not refused
 S98Z accepts-invalid: a block scalar's leading lines of spaces deeper than its first content line are taken as empty, not refused
 VJP3/00 accepts-invalid: a flow collection's lines at its parent's indent are joined, not refused
+W9L4 accepts-invalid: a block scalar's leading lines of spaces deeper than its first content line are taken as empty, not refused
 Y79Y/000 accepts-invalid: a block scalar's line of a tab alone is taken as empty, not refused
 Y79Y/004 accepts-invalid: a tab after a dash (`-\t-`) is read as text, not refused
 Y79Y/005 accepts-invalid: a tab before an indicator (`- \t-`) is read as text, not refused
@@ -210,7 +212,8 @@ V55R refused: an anchor (&): not supported
 V9D5 refused: an explicit key (`? `): not supported
 W4TN refused: a directive (%YAML, %TAG): directives are not supported
 W5VH refused: an anchor (&): not supported
-X38W refused: a key that is a collection: keys are scalars here
+WZ62 refused: a tag (!): not supported
+X38W refused: an anchor (&): not supported
 X8DW refused: an explicit key (`? `): not supported
 XV9V refused: a quoted scalar over several lines: a quoted scalar stays on one line here
 XW4D refused: an anchor (&): not supported

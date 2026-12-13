@@ -4,7 +4,8 @@ use std::fmt;
 
 use coded_diagnostic::{code, Arg, Diagnostic};
 
-/// What went wrong, and on which line (1-based; 0 for the end of input).
+/// What went wrong, and on which line (1-based): for a flow collection split
+/// across lines, the line the fault is on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     pub line: usize,
@@ -30,8 +31,17 @@ pub enum ParseProblem {
     /// `!`: a tag.
     Tag,
     /// `|` or `>` where a block scalar is not read: with an indentation
-    /// indicator (`|2`), another character after it, or alone on its line.
+    /// indicator (`|2`), another character after it, alone on its line, or
+    /// inside a flow collection.
     BlockScalar,
+    /// `#` with no space or tab before it starting a value inside a flow
+    /// collection (`[a,#b]`): no comment, and no plain scalar starts with it.
+    UnspacedComment,
+    /// An entry of a flow collection with nothing in it (`[a, , b]`).
+    EmptyFlowEntry,
+    /// A collection nested deeper than `limit` collections, block and flow
+    /// levels counted together.
+    NestedTooDeep { limit: usize },
     /// A line indented deeper than its block.
     UnexpectedIndent,
     /// A line in a mapping that is not `key: value`.
@@ -80,6 +90,9 @@ impl Diagnostic for Error {
             ParseProblem::Alias => code!("alias"),
             ParseProblem::Tag => code!("tag"),
             ParseProblem::BlockScalar => code!("block-scalar"),
+            ParseProblem::UnspacedComment => code!("unspaced-comment"),
+            ParseProblem::EmptyFlowEntry => code!("empty-flow-entry"),
+            ParseProblem::NestedTooDeep { .. } => code!("nested-too-deep"),
             ParseProblem::UnexpectedIndent => code!("unexpected-indent"),
             ParseProblem::ExpectedKeyValue { .. } => code!("expected-key-value"),
             ParseProblem::KeyNotScalar => code!("key-not-scalar"),
@@ -107,6 +120,7 @@ impl Diagnostic for Error {
                 args.push(("found", found.as_str().into()))
             }
             ParseProblem::DuplicateKey { key } => args.push(("key", key.as_str().into())),
+            ParseProblem::NestedTooDeep { limit } => args.push(("limit", Arg::from(*limit))),
             ParseProblem::BadUnicodeEscape { escape } | ParseProblem::UnknownEscape { escape } => {
                 args.push(("escape", escape.as_str().into()))
             }
@@ -116,6 +130,8 @@ impl Diagnostic for Error {
             | ParseProblem::Alias
             | ParseProblem::Tag
             | ParseProblem::BlockScalar
+            | ParseProblem::UnspacedComment
+            | ParseProblem::EmptyFlowEntry
             | ParseProblem::UnexpectedIndent
             | ParseProblem::KeyNotScalar
             | ParseProblem::ExpectedSeqSeparator

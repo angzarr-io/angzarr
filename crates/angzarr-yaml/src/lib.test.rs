@@ -506,6 +506,8 @@ mod roundtrip {
         "--",
         "---",
         "...",
+        "--- x",
+        "... x",
         "- ",
         "-1/4",
         ",",
@@ -830,14 +832,14 @@ fn a_flow_collection_may_span_lines() {
 }
 
 /// The strict subset's refusals hold inside a split collection, and one
-/// that never closes is refused on its first line.
+/// that never closes is refused on the line its reading stops at, the last.
 #[test]
 fn a_flow_collection_across_lines_keeps_the_refusals() {
     for (src, line, problem) in [
-        ("a: [1,\n    2\n", 1, ParseProblem::ExpectedSeqSeparator),
+        ("a: [1,\n    2\n", 2, ParseProblem::ExpectedSeqSeparator),
         (
             "a: {b: 1,\n    c: 2\n",
-            1,
+            2,
             ParseProblem::ExpectedMapSeparator,
         ),
         (
@@ -862,6 +864,55 @@ fn a_flow_collection_across_lines_keeps_the_refusals() {
             parse(&src.replace(",\n   ", ",")).map_err(|e| e.problem),
             "{src:?}"
         );
+    }
+}
+
+/// An error inside a flow collection split across lines names the line the
+/// fault is on, not the collection's first: in a long list the operator is
+/// sent to the entry to fix. Every error is on a line of the document
+/// (1-based), never a line 0.
+#[test]
+fn an_error_in_a_split_flow_collection_names_its_own_line() {
+    let found = |s: &str| s.to_string();
+    for (src, line, problem) in [
+        (
+            "a: [x,\n  y,\n  \"z\" w,\n  v]\n",
+            3,
+            ParseProblem::ExpectedSeqSeparator,
+        ),
+        (
+            "a: {b: 1,\n  c: 2,\n  c: 3}\n",
+            3,
+            ParseProblem::DuplicateKey { key: found("c") },
+        ),
+        ("a: {b: 1,\n  ~: 2}\n", 2, ParseProblem::KeyNotScalar),
+        ("a: {b: 1,\n  c 2}\n", 2, ParseProblem::ExpectedColon),
+        ("a: [x,\n  y,\n  &z]\n", 3, ParseProblem::Anchor),
+        (
+            "a: [x,\n\n  # note\n  , y]\n",
+            4,
+            ParseProblem::EmptyFlowEntry,
+        ),
+        (
+            "a: [x,\n  \"\\q\"]\n",
+            2,
+            ParseProblem::UnknownEscape {
+                escape: found("\\q"),
+            },
+        ),
+        (
+            "- [a,\n   [b,\n    c]] d\n",
+            3,
+            ParseProblem::Unexpected { found: found("d") },
+        ),
+        (
+            "k:\n  - - [a,\n      \"b\" c]\n",
+            3,
+            ParseProblem::ExpectedSeqSeparator,
+        ),
+        ("a: [x, y\nb: 1\n", 2, ParseProblem::ExpectedSeqSeparator),
+    ] {
+        assert_eq!(parse(src), Err(Error { line, problem }), "{src:?}");
     }
 }
 
@@ -917,6 +968,161 @@ fn a_marker_with_content_at_column_0_is_refused() {
         parse("a: b\n  --- c\n").unwrap().get("a"),
         Some(&s("b --- c"))
     );
+}
+
+/// Inside a flow collection the crate's refusals hold as they do outside
+/// one: an anchor, an alias, a tag or a block scalar's indicator starting
+/// an item, a key or a value is refused, never read as text a `Vec<String>`
+/// field would then take as data. A `#` with no space before it starts no
+/// comment, and YAML lets no plain scalar start with it: refused, never the
+/// text `#note`. An empty entry (`[a, , b]`) is invalid YAML, refused rather
+/// than read as a null.
+#[test]
+fn inside_a_flow_collection_the_refusals_hold() {
+    for (src, problem) in [
+        ("tags: [&a x, *a]\n", ParseProblem::Anchor),
+        ("k: [x, *a]\n", ParseProblem::Alias),
+        ("k: [!!str 1]\n", ParseProblem::Tag),
+        ("k: {a: &x 1}\n", ParseProblem::Anchor),
+        ("k: {&x a: 1}\n", ParseProblem::Anchor),
+        ("k: {a: !t 1}\n", ParseProblem::Tag),
+        ("k: [[*a]]\n", ParseProblem::Alias),
+        ("k: [|]\n", ParseProblem::BlockScalar),
+        ("k: [a, >]\n", ParseProblem::BlockScalar),
+        ("k: [a,#note]\n", ParseProblem::UnspacedComment),
+        ("k: {a: 1,#note}\n", ParseProblem::UnspacedComment),
+        ("k: [a, , b]\n", ParseProblem::EmptyFlowEntry),
+        ("k: [ , a]\n", ParseProblem::EmptyFlowEntry),
+        ("k: [,]\n", ParseProblem::EmptyFlowEntry),
+        ("k: [a, b, , ]\n", ParseProblem::EmptyFlowEntry),
+        ("k: {a: 1, , b: 2}\n", ParseProblem::EmptyFlowEntry),
+        ("k: { , a: 1}\n", ParseProblem::EmptyFlowEntry),
+        ("- [a, [ , b]]\n", ParseProblem::EmptyFlowEntry),
+    ] {
+        assert_eq!(parse(src), Err(Error { line: 1, problem }), "{src:?}");
+    }
+    // What stays: a `#` inside text, a trailing comma, a quoted indicator,
+    // and an empty value in a mapping, which YAML reads as null.
+    assert_eq!(
+        parse("k: [a#b, '&c', \"*d\", e, ]\n").unwrap().get("k"),
+        Some(&Value::Seq(vec![s("a#b"), s("&c"), s("*d"), s("e")]))
+    );
+    assert_eq!(
+        parse("k: {a: , b: 1}\n").unwrap().get("k"),
+        Some(&Value::Map(vec![
+            ("a".into(), Value::Null),
+            ("b".into(), s("1"))
+        ]))
+    );
+}
+
+/// Collections nest at most `MAX_DEPTH` deep, block and flow levels counted
+/// together: past it a document is refused with an error, where a read
+/// recursing without bound ran out of stack and aborted the process (a host
+/// given a config would die instead of answering). On a thread with a small
+/// stack, inputs a million levels deep are refused; at the limit, block and
+/// flow together, a document still reads.
+#[test]
+fn nesting_past_the_limit_is_refused_not_a_stack_overflow() {
+    let too_deep = |line| {
+        Err(Error {
+            line,
+            problem: ParseProblem::NestedTooDeep { limit: MAX_DEPTH },
+        })
+    };
+    // `levels` mappings nested by indentation, the last holding `value`.
+    let block = |levels: usize, value: &str| -> String {
+        let mut out: String = (0..levels - 1)
+            .map(|i| format!("{}k:\n", "  ".repeat(i)))
+            .collect();
+        out.push_str(&format!("{}k: {value}\n", "  ".repeat(levels - 1)));
+        out
+    };
+    let brackets = |n: usize| format!("{}x{}", "[".repeat(n), "]".repeat(n));
+    let run = move || {
+        let deep = 1_000_000;
+        for src in [
+            format!("a: {}\n", brackets(deep)),
+            format!("{}x\n", "- ".repeat(deep)),
+            format!("{}x{}\n", "{a: ".repeat(deep), "}".repeat(deep)),
+        ] {
+            assert_eq!(parse(&src), too_deep(1), "{}...", &src[..12]);
+        }
+        // Flow alone: the limit reads, one more is refused.
+        assert!(parse(&brackets(MAX_DEPTH)).is_ok());
+        assert_eq!(parse(&brackets(MAX_DEPTH + 1)), too_deep(1));
+        // Block alone: refused on the line of the collection past it.
+        assert!(parse(&block(MAX_DEPTH, "v")).is_ok());
+        assert_eq!(parse(&block(MAX_DEPTH + 1, "v")), too_deep(MAX_DEPTH + 1));
+        // Block and flow counted together, and dashes as levels too.
+        assert!(parse(&block(MAX_DEPTH - 4, &brackets(4))).is_ok());
+        assert_eq!(
+            parse(&block(MAX_DEPTH - 4, &brackets(5))),
+            too_deep(MAX_DEPTH - 4)
+        );
+        assert!(parse(&format!("{}x\n", "- ".repeat(MAX_DEPTH))).is_ok());
+        assert_eq!(
+            parse(&format!("{}x\n", "- ".repeat(MAX_DEPTH + 1))),
+            too_deep(1)
+        );
+    };
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A long sequence parses in time proportional to its length: sixteen
+/// times the items take about sixteen times as long, where moving every
+/// later line once per item took about 250 times. Judged by the ratio of
+/// the fastest of several runs of each size, interleaved, so a loaded
+/// machine slows both alike: no wall-clock threshold.
+#[test]
+fn a_long_sequence_parses_in_time_proportional_to_its_length() {
+    use std::time::{Duration, Instant};
+    let doc = |n: usize| -> String {
+        (0..n)
+            .map(|i| format!("- name: item{i}\n  tags: [a, b]\n"))
+            .collect()
+    };
+    let (small, large) = (doc(1_000), doc(16_000));
+    let mut fastest = [Duration::MAX; 2];
+    for _ in 0..5 {
+        for (src, best) in [&small, &large].into_iter().zip(fastest.iter_mut()) {
+            let start = Instant::now();
+            let read = parse(src);
+            *best = (*best).min(start.elapsed());
+            assert!(read.is_ok());
+        }
+    }
+    let ratio = fastest[1].as_secs_f64() / fastest[0].as_secs_f64();
+    assert!(
+        ratio < 48.0,
+        "16 times the items took {ratio:.0} times as long: {fastest:?}"
+    );
+}
+
+/// A root key or root scalar that starts like a marker with content
+/// (`--- x`, `... x`) is written quoted: written plain it would sit at
+/// column 0, where the reader refuses it as a document marker, and the
+/// writer's own output would not read back.
+#[test]
+fn a_root_key_or_scalar_like_a_marker_is_written_quoted() {
+    for text in ["--- x", "... x", "---  x", "... a: b", "--- [x]"] {
+        round_trips(&s(text));
+        round_trips(&Value::Map(vec![(text.into(), s("v"))]));
+        round_trips(&Value::Map(vec![("k".into(), s(text))]));
+        round_trips(&Value::Seq(vec![s(text)]));
+    }
+    assert_eq!(
+        write(&Value::Map(vec![("--- x".into(), s("v"))]), 2),
+        "\"--- x\": v\n"
+    );
+    assert_eq!(write(&s("... x"), 2), "\"... x\"\n");
+    // Not a marker: no space after it.
+    assert_eq!(write(&s("---x"), 2), "---x\n");
 }
 
 /// A comma may end a flow collection: `[a, b, ]` is two items, not a null

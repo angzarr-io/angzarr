@@ -10,11 +10,14 @@
 //! plain and quoted scalars, block scalars as a key's or an item's value (literal `|`,
 //! folded `>`, each with `-` to strip the final line break or `+` to keep
 //! the empty lines after it), `#` comments, and an empty value as null. Not
-//! supported, and refused rather than misread: anchors and aliases, tags,
-//! a block scalar's indentation indicator (`|2`) or one standing alone on
-//! its line, multiple documents and document markers (`---`, `...`, and at
-//! column 0 either one before a space and more: `--- text`), tabs for
-//! indentation. Its tests hold it to the official YAML test suite
+//! supported, and refused rather than misread, inside a flow collection as
+//! outside one: anchors and aliases, tags, a block scalar's indentation
+//! indicator (`|2`) or one standing alone on its line or in a flow
+//! collection, multiple documents and document markers (`---`, `...`, and
+//! at column 0 either one before a space and more: `--- text`), tabs for
+//! indentation. In a flow collection an empty entry (`[a, , b]`) and a `#`
+//! with no space before it (`[a,#b]`) are refused too, as YAML refuses
+//! them. Its tests hold it to the official YAML test suite
 //! (`conformance.test.rs`, `testdata/yaml-test-suite-unsupported.txt`).
 //!
 //! A plain scalar may go on onto the lines under it (YAML 1.2 §7.3.3):
@@ -52,7 +55,16 @@
 //! style is written as a literal block scalar (`|`, `|-` or `|+`) when that
 //! reads back the same: nothing escaped but its line breaks, and a first
 //! line of text that does not start with a space. Every written document
-//! parses back to the value written.
+//! parses back to the value written, if that value nests no deeper than
+//! the reader reads.
+//!
+//! Collections nest at most 64 deep ([`MAX_DEPTH`]), block and flow
+//! levels counted together (`a: [[x]]` is three): a deeper document is
+//! refused ([`ParseProblem::NestedTooDeep`]), never read by a recursion
+//! that could run out of stack and abort the process. A file a person
+//! edits nests a handful of levels; 64 is far past any, and reading 64
+//! levels takes little of even a small thread's stack. A block sequence
+//! is read in time in proportion to its length.
 //!
 //! Every scalar is kept as its text: there is no type coercion, so `no`
 //! stays `"no"` and `1.10` stays `"1.10"`. The reader of a value decides what
@@ -69,8 +81,10 @@
 //! with its en-US messages in `locales/en-US/messages.ftl` ([`EN_US`]).
 //!
 //! [`decode`] turns a [`Value`] into any serde type, strictly: scalars parsed
-//! only as the type asks, unknown keys refused, every failure a key path and a
-//! code. [`write_back`] is the family's one `--write-upgrades` helper.
+//! only as the type asks, unknown keys refused (under an untagged enum or
+//! `#[serde(flatten)]`, only as strictly as the types under them), every
+//! failure a key path and a code. [`write_back`] is the family's one
+//! `--write-upgrades` helper.
 //! [`versioned`] loads documents stamped with a root `schema_version` (or a
 //! key the kind names), running registered migrations up to the version the
 //! code reads. [`edit`] changes
@@ -203,13 +217,16 @@ impl Value {
 /// it, and `last` is the last of them that carries the value (text, or an
 /// empty line a `+` keeps). A line opening a flow collection it does not
 /// close holds the lines up to the one that closes it, joined, and `last`
-/// is that one. Otherwise `last` is `no`.
+/// is that one; `breaks` says where in `text` each later line's piece
+/// starts, and that line's number, so an error names the line it is on.
+/// Otherwise `last` is `no` and `breaks` is empty.
 struct Line<'a> {
     no: usize,
     last: usize,
     indent: usize,
     text: Cow<'a, str>,
     block: Option<String>,
+    breaks: Vec<(usize, usize)>,
 }
 
 /// A block scalar's header: literal (`|`) or folded (`>`), and its chomping.
@@ -462,6 +479,7 @@ fn meaningful(no: usize, raw_line: &str) -> Result<Option<Line<'_>>, Error> {
         indent,
         text: Cow::Borrowed(text),
         block: None,
+        breaks: Vec::new(),
     }))
 }
 
@@ -548,6 +566,7 @@ impl<'a> Raw<'a> {
             if !content.is_empty() {
                 let joined = joined.get_or_insert_with(|| line.text.to_string());
                 joined.push(' ');
+                line.breaks.push((joined.len(), next_no));
                 joined.push_str(content);
                 line.last = next_no;
             }
@@ -685,18 +704,41 @@ pub fn parse(src: &str) -> Result<Value, Error> {
     if lines.is_empty() {
         return Ok(Value::Null);
     }
-    let mut p = Parser { lines, at: 0 };
+    let mut p = Parser {
+        lines,
+        at: 0,
+        dash_rest: None,
+    };
     let indent = p.lines[0].indent;
-    let v = p.block(indent)?;
-    if let Some(l) = p.lines.get(p.at) {
+    let v = p.block(indent, 0)?;
+    if let Some(l) = p.peek() {
         return err(l.no, ParseProblem::UnexpectedIndent);
     }
     Ok(v)
 }
 
+/// How deep collections may nest, block and flow levels counted together:
+/// past it a document is refused ([`ParseProblem::NestedTooDeep`]). Far past
+/// what a person writes by hand, and shallow enough that reading it takes
+/// little stack.
+const MAX_DEPTH: usize = 64;
+
+/// The depth inside a collection opening on line `no` within `depth`
+/// others: `depth + 1`, refused past [`MAX_DEPTH`].
+fn nest(no: usize, depth: usize) -> Result<usize, Error> {
+    if depth >= MAX_DEPTH {
+        return err(no, ParseProblem::NestedTooDeep { limit: MAX_DEPTH });
+    }
+    Ok(depth + 1)
+}
+
+/// The lines, and the next one to read. `dash_rest` is the rest of the
+/// item's dash line just read (`- key: value` gives `key: value`), at its
+/// content's indent: it is read next, before `lines[at]`.
 struct Parser<'a> {
     lines: Vec<Line<'a>>,
     at: usize,
+    dash_rest: Option<Line<'a>>,
 }
 
 /// Split `key: rest` at the first `:` followed by a space, a tab or the end
@@ -727,28 +769,38 @@ fn split_key(s: &str) -> Option<(&str, &str)> {
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<&Line<'a>> {
-        self.lines.get(self.at)
+        self.dash_rest.as_ref().or_else(|| self.lines.get(self.at))
     }
 
-    /// A block at exactly `indent`: a sequence if it starts with `- `, else a
-    /// mapping, else a single scalar line.
-    fn block(&mut self, indent: usize) -> Result<Value, Error> {
+    /// Past the line [`Parser::peek`] gives.
+    fn advance(&mut self) {
+        if self.dash_rest.take().is_none() {
+            self.at += 1;
+        }
+    }
+
+    /// A block at exactly `indent`, within `depth` collections: a sequence
+    /// if it starts with `- `, else a mapping, else a single scalar line.
+    fn block(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         let first = self.peek().expect("a line");
         if is_item(&first.text) {
-            self.seq(indent)
+            self.seq(indent, nest(first.no, depth)?)
         } else if split_key(&first.text).is_some() {
-            self.map(indent)
+            self.map(indent, nest(first.no, depth)?)
         } else {
             let (no, text, block) = (first.no, first.text.clone(), first.block.clone());
-            self.at += 1;
+            let breaks = first.breaks.clone();
+            self.advance();
             match block {
                 Some(value) => Ok(Value::Scalar(value)),
-                None => inline(&text, no),
+                None => inline(&text, Origin::of(no, &breaks, 0), depth),
             }
         }
     }
 
-    fn seq(&mut self, indent: usize) -> Result<Value, Error> {
+    /// A block sequence at `indent`, `depth` collections deep counting
+    /// itself.
+    fn seq(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         let mut items = Vec::new();
         while let Some(l) = self.peek() {
             if l.indent < indent {
@@ -765,36 +817,38 @@ impl<'a> Parser<'a> {
             let rest = &text[skip..];
             let inner = indent + skip;
             let (last, block) = (l.last, l.block.clone());
-            self.at += 1;
+            let breaks = l.breaks.iter().map(|&(at, n)| (at - skip, n)).collect();
+            self.advance();
             if rest.is_empty() {
-                items.push(self.nested(indent, no)?);
+                items.push(self.nested(indent, depth)?);
             } else if let (Some(value), Some(_)) = (&block, header(rest)) {
                 items.push(Value::Scalar(value.clone()));
             } else {
                 // The rest of the dash line is a block at the item's own
                 // indent: `- key: value` starts a mapping (or `- - x` a
                 // sequence) whose further lines sit there, and anything else
-                // is that one line's value.
-                self.lines.insert(
-                    self.at,
-                    Line {
-                        no,
-                        last,
-                        indent: inner,
-                        text: match text {
-                            Cow::Borrowed(t) => Cow::Borrowed(&t[skip..]),
-                            Cow::Owned(t) => Cow::Owned(t[skip..].to_string()),
-                        },
-                        block,
+                // is that one line's value. It is read next, in place: no
+                // line moves.
+                self.dash_rest = Some(Line {
+                    no,
+                    last,
+                    indent: inner,
+                    text: match text {
+                        Cow::Borrowed(t) => Cow::Borrowed(&t[skip..]),
+                        Cow::Owned(t) => Cow::Owned(t[skip..].to_string()),
                     },
-                );
-                items.push(self.block(inner)?);
+                    block,
+                    breaks,
+                });
+                items.push(self.block(inner, depth)?);
             }
         }
         Ok(Value::Seq(items))
     }
 
-    fn map(&mut self, indent: usize) -> Result<Value, Error> {
+    /// A block mapping at `indent`, `depth` collections deep counting
+    /// itself.
+    fn map(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         let mut entries: Vec<(String, Value)> = Vec::new();
         while let Some(l) = self.peek() {
             if l.indent < indent {
@@ -807,6 +861,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             let (no, block, text) = (l.no, l.block.clone(), l.text.clone());
+            let breaks = l.breaks.clone();
             let Some((key, rest)) = split_key(&text) else {
                 return err(
                     no,
@@ -815,36 +870,43 @@ impl<'a> Parser<'a> {
                     },
                 );
             };
-            let key = match inline(key, no)? {
+            let key = match inline(key, Origin::of(no, &breaks, 0), depth)? {
                 Value::Scalar(k) => k,
                 _ => return err(no, ParseProblem::KeyNotScalar),
             };
             if entries.iter().any(|(k, _)| *k == key) {
                 return err(no, ParseProblem::DuplicateKey { key });
             }
-            self.at += 1;
+            self.advance();
             let value = if rest.is_empty() {
                 // A sequence may sit at the key's own indent.
                 match self.peek() {
-                    Some(n) if n.indent == indent && is_item(&n.text) => self.seq(indent)?,
-                    _ => self.nested(indent, no)?,
+                    Some(n) if n.indent == indent && is_item(&n.text) => {
+                        self.seq(indent, nest(n.no, depth)?)?
+                    }
+                    _ => self.nested(indent, depth)?,
                 }
             } else if let Some(value) = block {
                 Value::Scalar(value)
             } else {
-                inline(rest, no)?
+                inline(
+                    rest,
+                    Origin::of(no, &breaks, text.len() - rest.len()),
+                    depth,
+                )?
             };
             entries.push((key, value));
         }
         Ok(Value::Map(entries))
     }
 
-    /// The block under a line at `indent`, or null if nothing is deeper.
-    fn nested(&mut self, indent: usize, _no: usize) -> Result<Value, Error> {
+    /// The block under a line at `indent`, within `depth` collections, or
+    /// null if nothing is deeper.
+    fn nested(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         match self.peek() {
             Some(n) if n.indent > indent => {
                 let i = n.indent;
-                self.block(i)
+                self.block(i, depth)
             }
             _ => Ok(Value::Null),
         }
@@ -855,28 +917,64 @@ fn is_item(text: &str) -> bool {
     text == "-" || text.starts_with("- ")
 }
 
-/// The feature a line or value starts with that this reader refuses.
+/// The feature a line or value starts with that this reader refuses. A
+/// `#` starts one only inside a flow collection (`[a,#b]`): anywhere else
+/// a `#` that starts a value follows a space and is a comment.
 fn unsupported(text: &str) -> Option<ParseProblem> {
     match text.as_bytes().first()? {
         b'&' => Some(ParseProblem::Anchor),
         b'*' => Some(ParseProblem::Alias),
         b'!' => Some(ParseProblem::Tag),
         b'|' | b'>' => Some(ParseProblem::BlockScalar),
+        b'#' => Some(ParseProblem::UnspacedComment),
         _ => None,
     }
 }
 
-/// A value written on one line: a flow collection or a scalar.
-fn inline(text: &str, no: usize) -> Result<Value, Error> {
-    if let Some(problem) = unsupported(text) {
-        return err(no, problem);
+/// Where a value's text is: the line its line starts on, and where each
+/// later line's piece starts in that line's text ([`Line`]'s `breaks`),
+/// the value starting `offset` bytes in.
+#[derive(Clone, Copy)]
+struct Origin<'b> {
+    no: usize,
+    breaks: &'b [(usize, usize)],
+    offset: usize,
+}
+
+impl<'b> Origin<'b> {
+    fn of(no: usize, breaks: &'b [(usize, usize)], offset: usize) -> Origin<'b> {
+        Origin { no, breaks, offset }
     }
-    let mut f = Flow { s: text, at: 0, no };
-    let v = f.value()?;
+
+    /// A value alone on line `no`.
+    fn on(no: usize) -> Origin<'static> {
+        Origin::of(no, &[], 0)
+    }
+
+    /// The line byte `at` of the value is on.
+    fn line(&self, at: usize) -> usize {
+        let at = self.offset + at;
+        self.breaks
+            .iter()
+            .rev()
+            .find(|(start, _)| *start <= at)
+            .map_or(self.no, |&(_, no)| no)
+    }
+}
+
+/// A value written on one line, within `depth` collections: a flow
+/// collection or a scalar. `origin` says which line each byte of it is on.
+fn inline(text: &str, origin: Origin<'_>, depth: usize) -> Result<Value, Error> {
+    let mut f = Flow {
+        s: text,
+        at: 0,
+        origin,
+    };
+    let v = f.value(depth)?;
     f.space();
     if f.at != f.s.len() {
         return err(
-            no,
+            f.line(),
             ParseProblem::Unexpected {
                 found: f.s[f.at..].to_string(),
             },
@@ -888,12 +986,17 @@ fn inline(text: &str, no: usize) -> Result<Value, Error> {
 struct Flow<'a> {
     s: &'a str,
     at: usize,
-    no: usize,
+    origin: Origin<'a>,
 }
 
 impl<'a> Flow<'a> {
     fn rest(&self) -> &'a str {
         &self.s[self.at..]
+    }
+
+    /// The line the reading is on: an error is said there.
+    fn line(&self) -> usize {
+        self.origin.line(self.at)
     }
 
     fn space(&mut self) {
@@ -910,20 +1013,23 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn value(&mut self) -> Result<Value, Error> {
+    /// A value within `depth` collections.
+    fn value(&mut self, depth: usize) -> Result<Value, Error> {
         self.space();
         if self.eat('[') {
+            let depth = nest(self.line(), depth)?;
             let mut items = Vec::new();
             if self.eat(']') {
                 return Ok(Value::Seq(items));
             }
             loop {
-                items.push(self.value()?);
+                self.no_empty_entry()?;
+                items.push(self.value(depth)?);
                 if self.eat(']') {
                     return Ok(Value::Seq(items));
                 }
                 if !self.eat(',') {
-                    return err(self.no, ParseProblem::ExpectedSeqSeparator);
+                    return err(self.line(), ParseProblem::ExpectedSeqSeparator);
                 }
                 // A comma may end the sequence: `[a, b, ]` is two items.
                 if self.eat(']') {
@@ -932,28 +1038,31 @@ impl<'a> Flow<'a> {
             }
         }
         if self.eat('{') {
+            let depth = nest(self.line(), depth)?;
             let mut entries: Vec<(String, Value)> = Vec::new();
             if self.eat('}') {
                 return Ok(Value::Map(entries));
             }
             loop {
+                self.no_empty_entry()?;
+                let key_line = self.line();
                 let key = match self.scalar(true)? {
                     Value::Scalar(k) => k,
-                    _ => return err(self.no, ParseProblem::KeyNotScalar),
+                    _ => return err(key_line, ParseProblem::KeyNotScalar),
                 };
                 if !self.eat(':') {
-                    return err(self.no, ParseProblem::ExpectedColon);
+                    return err(self.line(), ParseProblem::ExpectedColon);
                 }
-                let v = self.value()?;
+                let v = self.value(depth)?;
                 if entries.iter().any(|(k, _)| *k == key) {
-                    return err(self.no, ParseProblem::DuplicateKey { key });
+                    return err(key_line, ParseProblem::DuplicateKey { key });
                 }
                 entries.push((key, v));
                 if self.eat('}') {
                     return Ok(Value::Map(entries));
                 }
                 if !self.eat(',') {
-                    return err(self.no, ParseProblem::ExpectedMapSeparator);
+                    return err(self.line(), ParseProblem::ExpectedMapSeparator);
                 }
                 if self.eat('}') {
                     return Ok(Value::Map(entries));
@@ -967,13 +1076,28 @@ impl<'a> Flow<'a> {
     /// collection, up to `,` `]` `}`, and `:` for a key or, for a value, a
     /// `:` before a space, a tab, `,` `]` `}` or the end (YAML's `: ` ends a
     /// plain scalar there: `[a: b]` is refused, never the text `a: b`).
+    /// A plain scalar starts with no indicator this reader refuses
+    /// ([`unsupported`]), in a flow collection as outside one.
     fn scalar(&mut self, key: bool) -> Result<Value, Error> {
         self.space();
         match self.rest().chars().next() {
             Some(q @ ('"' | '\'')) => self.quoted(q),
             None => Ok(Value::Null),
-            Some(_) => Ok(self.plain(key)),
+            Some(_) => match unsupported(self.rest()) {
+                Some(problem) => err(self.line(), problem),
+                None => Ok(self.plain(key)),
+            },
         }
+    }
+
+    /// The next entry of a flow collection is not an empty one (`[a, , b]`,
+    /// `[ , a]`): YAML refuses it, so it is never read as a null.
+    fn no_empty_entry(&mut self) -> Result<(), Error> {
+        self.space();
+        if self.rest().starts_with(',') {
+            return err(self.line(), ParseProblem::EmptyFlowEntry);
+        }
+        Ok(())
     }
 
     /// The scalar quoted by `q`, which opens it: inside `"`, a backslash
@@ -990,12 +1114,12 @@ impl<'a> Flow<'a> {
                 }
                 '\\' if q == '"' => match unescape(&mut chars) {
                     Ok(c) => out.push(c),
-                    Err(problem) => return err(self.no, problem),
+                    Err(problem) => return err(self.line(), problem),
                 },
                 c => out.push(c),
             }
         }
-        err(self.no, ParseProblem::UnterminatedQuote)
+        err(self.line(), ParseProblem::UnterminatedQuote)
     }
 
     /// A plain scalar: `~`, `null` and nothing are null.
@@ -1096,7 +1220,12 @@ fn plain_ok(s: &str, at: At) -> bool {
     let (Some(first), Some(last)) = (s.chars().next(), s.chars().next_back()) else {
         return false;
     };
+    // A marker before a space and more (`--- x`) is one at column 0, where
+    // a root key or scalar sits ([`no_document_marker`]); a tab after it is
+    // escaped below.
     if matches!(s, "~" | "null" | "---" | "...")
+        || s.starts_with("--- ")
+        || s.starts_with("... ")
         || first.is_whitespace()
         || last.is_whitespace()
         || s.chars().any(escaped)
@@ -1337,6 +1466,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         ParseProblem::Alias,
         ParseProblem::Tag,
         ParseProblem::BlockScalar,
+        ParseProblem::UnspacedComment,
+        ParseProblem::EmptyFlowEntry,
+        ParseProblem::NestedTooDeep { limit: MAX_DEPTH },
         ParseProblem::UnexpectedIndent,
         ParseProblem::ExpectedKeyValue { found: text("b") },
         ParseProblem::KeyNotScalar,

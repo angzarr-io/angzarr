@@ -4,7 +4,7 @@
 # Display, so they read well inside another message. A literal brace is
 # written {"{"} or {"}"}.
 
-## Parsing. Every parse error has $line, 1-based (0 for the end of input).
+## Parsing. Every parse error has $line, 1-based.
 
 lone-carriage-return = line { $line }: a carriage return without a line feed: lines end in \n or \r\n
 tab-indent = line { $line }: tabs can't indent
@@ -14,6 +14,9 @@ anchor = line { $line }: anchors (&) aren't supported
 alias = line { $line }: aliases (*) aren't supported
 tag = line { $line }: tags (!) aren't supported
 block-scalar = line { $line }: a block scalar is read only after a key or a dash, with | or > then -, + or nothing (no indentation indicator)
+unspaced-comment = line { $line }: a comment's # follows a space or a tab; in a flow collection no value starts with #
+empty-flow-entry = line { $line }: an empty entry in a flow collection: write ~ or null for a null
+nested-too-deep = line { $line }: collections nest deeper than { $limit } levels
 unexpected-indent = line { $line }: unexpected indentation
 expected-key-value = line { $line }: expected `key: value`, found "{ $found }"
 key-not-scalar = line { $line }: keys must be scalars

@@ -34,7 +34,7 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 
 use crate::{
     flow, inline, is_item, lines, parse, scalar_text, split_key, strip_comment, write, At, Error,
-    Value,
+    Origin, Value,
 };
 
 /// A document's text and the value it reads as.
@@ -172,7 +172,8 @@ impl Document {
     }
 
     /// Take `key` out of the mapping at `path`, with the comment lines directly
-    /// above it and the deeper ones directly below it.
+    /// above it (no deeper than its key) and the deeper ones directly below
+    /// it.
     pub fn remove_key(&mut self, path: &[Seg<'_>], key: &str) -> Result<(), EditError> {
         self.map_edit(path, key, MapOp::Remove)
     }
@@ -188,14 +189,12 @@ impl Document {
             path: seg_path(&full),
             problem,
         };
-        let body = self.body();
-        let meaningful = Meaningful::of(&body);
-        let view = View::descend(&meaningful, path).map_err(|p| EditError {
+        let view = View::descend(&self.body(), path).map_err(|p| EditError {
             path: seg_path(path),
             problem: p,
         })?;
-        let (at, _) = view
-            .entry(from)
+        let at = view
+            .key_line(from)
             .map_err(fail)?
             .ok_or_else(|| fail(EditProblem::NotFound))?;
         if at == 0 && view.dash_first {
@@ -340,16 +339,14 @@ impl Document {
             path: seg_path(&full),
             problem,
         };
-        let body = self.body();
-        let meaningful = Meaningful::of(&body);
-        let view = View::descend(&meaningful, path).map_err(|p| EditError {
+        let view = View::descend(&self.body(), path).map_err(|p| EditError {
             path: seg_path(path),
             problem: p,
         })?;
 
         let mut expected = self.value.clone();
         let parent = value_at(&mut expected, path).ok_or_else(|| fail(EditProblem::NotAMapping))?;
-        let found = view.entry(key).map_err(fail)?;
+        let found = view.entry(key, &self.lines).map_err(fail)?;
         if found.is_some_and(|(at, _)| at == 0 && view.dash_first) {
             return Err(fail(EditProblem::ItemFirstKey));
         }
@@ -424,10 +421,15 @@ impl Document {
             path: path.iter().map(|k| k.to_string()).collect(),
             problem,
         };
-        let body = self.body();
-        let meaningful = Meaningful::of(&body);
-        let place = meaningful
-            .locate(path, matches!(op, Op::Push(..)))
+        // The mappings on the way are found as a mapping edit finds them;
+        // the last key is the sequence's.
+        let (parents, key) = match path.split_last() {
+            Some((key, parents)) => (parents, Some(*key)),
+            None => (path, None),
+        };
+        let parents: Vec<Seg<'_>> = parents.iter().map(|k| Seg::Key(k)).collect();
+        let place = View::descend(&self.body(), &parents)
+            .and_then(|view| view.sequence(key, matches!(op, Op::Push(..)), &self.lines))
             .map_err(fail)?;
 
         let mut expected = self.value.clone();
@@ -446,7 +448,7 @@ impl Document {
         let items = seq.clone();
 
         let mut lines = self.lines.clone();
-        splice(&mut lines, &meaningful, &place, &op, &items);
+        splice(&mut lines, &place, &op, &items);
         let edited = Document {
             bom: self.bom,
             lines: normalize_eol(lines, &self.lines),
@@ -477,7 +479,8 @@ enum Op<'a> {
 }
 
 /// The sequence at `path` in `v`, made one if the last key is missing or
-/// null. `locate` has already checked the path, so this does not fail.
+/// null. [`View::sequence`] has already checked the path, so this does not
+/// fail.
 fn expected_seq<'v>(v: &'v mut Value, path: &[&str]) -> &'v mut Vec<Value> {
     let mut at = v;
     for key in path {
@@ -557,23 +560,24 @@ fn comment_only(text: &str) -> Option<usize> {
         .then(|| indent_of(text))
 }
 
-/// The lines that carry content (not blank, not comment-only): where each is
-/// in the text, its indent, and its text without the comment.
-struct Meaningful {
-    lines: Vec<(usize, usize, String, usize)>,
-}
-
-/// Where the sequence an edit works on is.
+/// Where the sequence an edit works on is, by raw line.
 enum Place {
-    /// A block sequence: its items' indent, and each item's first and last
-    /// meaningful line. `key` is the line of the key it is the value of.
+    /// A block sequence: its items' indent, and each item's first raw line
+    /// and the last raw line of its last meaningful line. `key` is the line
+    /// of the key it is the value of.
     Block {
         key: Option<usize>,
         indent: usize,
         items: Vec<(usize, usize)>,
     },
-    /// A value on the key's own line (a flow sequence, or null written `~`).
-    Inline { key: usize },
+    /// A value on the key's own line (a flow sequence, or null written `~`),
+    /// its last line `end` (a flow sequence split across lines ends below),
+    /// and the key's indent.
+    Inline {
+        key: usize,
+        end: usize,
+        indent: usize,
+    },
     /// A key with nothing under it.
     Empty { key: usize, indent: usize },
     /// A key that is not there yet: it goes after line `after`, at `indent`.
@@ -584,137 +588,24 @@ enum Place {
     },
 }
 
-impl Meaningful {
-    fn of(body: &str) -> Meaningful {
-        let lines = lines(body).expect("the document parsed when it was read");
-        Meaningful {
-            lines: lines
-                .into_iter()
-                .map(|l| (l.no - 1, l.indent, l.text.to_string(), l.last - 1))
-                .collect(),
-        }
-    }
-
-    fn raw(&self, m: usize) -> usize {
-        self.lines[m].0
-    }
-
-    /// The raw line meaningful line `m` ends on: its own, or a block
-    /// scalar's last.
-    fn end(&self, m: usize) -> usize {
-        self.lines[m].3
-    }
-
-    fn indent(&self, m: usize) -> usize {
-        self.lines[m].1
-    }
-
-    fn text(&self, m: usize) -> &str {
-        &self.lines[m].2
-    }
-
-    /// The meaningful lines `lo..hi` hold a mapping at their first line's
-    /// indent; find `key` in it, giving the key's line and the lines of its
-    /// value under it.
-    fn entry(&self, lo: usize, hi: usize, key: &str) -> Option<(usize, usize, usize)> {
-        let indent = self.indent(lo);
-        let at = (lo..hi).find(|&i| {
-            self.indent(i) == indent
-                && !is_item(self.text(i))
-                && split_key(self.text(i)).is_some_and(|(k, _)| {
-                    inline(k, 0).ok().as_ref().and_then(Value::as_str) == Some(key)
-                })
-        })?;
-        let mut end = at + 1;
-        let same_indent_seq = end < hi && self.indent(end) == indent && is_item(self.text(end));
-        while end < hi
-            && (self.indent(end) > indent
-                || same_indent_seq && self.indent(end) == indent && is_item(self.text(end)))
-        {
-            end += 1;
-        }
-        Some((at, at + 1, end))
-    }
-
-    fn locate(&self, path: &[&str], push: bool) -> Result<Place, EditProblem> {
-        let (mut lo, mut hi, mut key) = (0, self.lines.len(), None);
-        for (depth, k) in path.iter().enumerate() {
-            if let Some(at) = key {
-                let (_, rest) = split_key(self.text(at)).expect("a key line");
-                if !rest.is_empty() {
-                    return Err(if rest.starts_with('{') {
-                        EditProblem::InsideFlow
-                    } else {
-                        EditProblem::NotAMapping
-                    });
-                }
-            }
-            if lo == hi {
-                return Err(EditProblem::NotAMapping);
-            }
-            if is_item(self.text(lo)) || split_key(self.text(lo)).is_none() {
-                return Err(EditProblem::NotAMapping);
-            }
-            match self.entry(lo, hi, k) {
-                Some((at, vlo, vhi)) => (key, lo, hi) = (Some(at), vlo, vhi),
-                None if push && depth + 1 == path.len() => {
-                    return Ok(Place::Missing {
-                        key: k.to_string(),
-                        after: self.end(hi - 1),
-                        indent: self.indent(lo),
-                    })
-                }
-                None => return Err(EditProblem::NotFound),
-            }
-        }
-        if let Some(at) = key {
-            let (_, rest) = split_key(self.text(at)).expect("a key line");
-            if !rest.is_empty() {
-                return match inline(rest, 0) {
-                    Ok(Value::Seq(_) | Value::Null) => Ok(Place::Inline { key: at }),
-                    _ => Err(EditProblem::NotASequence),
-                };
-            }
-            if lo == hi {
-                return Ok(Place::Empty {
-                    key: at,
-                    indent: self.indent(at),
-                });
-            }
-        }
-        if lo == hi || !is_item(self.text(lo)) {
-            return Err(EditProblem::NotASequence);
-        }
-        let indent = self.indent(lo);
-        let starts: Vec<usize> = (lo..hi)
-            .filter(|&i| self.indent(i) == indent && is_item(self.text(i)))
-            .collect();
-        let items = starts
-            .iter()
-            .enumerate()
-            .map(|(n, &s)| (s, starts.get(n + 1).map_or(hi, |&e| e) - 1))
-            .collect();
-        Ok(Place::Block { key, indent, items })
-    }
-}
-
-/// The first line of item `(first, last)` with the comments above it, and its
-/// last line with the deeper comments below it.
-fn item_span(
-    lines: &[Raw],
-    m: &Meaningful,
-    (first, last): (usize, usize),
-    indent: usize,
-) -> (usize, usize) {
-    let mut start = m.raw(first);
+/// The first raw line of the item `(first, end)` with the comments above
+/// it, and its last with the deeper comments below it.
+fn item_span(lines: &[Raw], (first, end): (usize, usize), indent: usize) -> (usize, usize) {
+    let mut start = first;
     while start > 0 && comment_only(&lines[start - 1].text).is_some_and(|i| i <= indent) {
         start -= 1;
     }
-    let mut end = m.end(last);
+    (start, with_deeper_comments(lines, end, indent))
+}
+
+/// Raw line `end`, or the last of the comment lines directly below it
+/// indented deeper than `indent`: they belong to what ends at `end` (an
+/// item, an entry), not to what follows.
+fn with_deeper_comments(lines: &[Raw], mut end: usize, indent: usize) -> usize {
     while end + 1 < lines.len() && comment_only(&lines[end + 1].text).is_some_and(|i| i > indent) {
         end += 1;
     }
-    (start, end)
+    end
 }
 
 /// `item` written as a block sequence item at `indent`.
@@ -751,7 +642,7 @@ fn line(text: String) -> Raw {
     }
 }
 
-fn splice(lines: &mut Vec<Raw>, m: &Meaningful, place: &Place, op: &Op, items: &[Value]) {
+fn splice(lines: &mut Vec<Raw>, place: &Place, op: &Op, items: &[Value]) {
     match place {
         Place::Block {
             key,
@@ -761,14 +652,13 @@ fn splice(lines: &mut Vec<Raw>, m: &Meaningful, place: &Place, op: &Op, items: &
             Op::Push(item, flow_depth) => {
                 let (_, end) = item_span(
                     lines,
-                    m,
                     *spans.last().expect("a block sequence has an item"),
                     *indent,
                 );
                 let mut new = Vec::new();
                 if spans.len() >= 2 {
-                    let (_, prev_end) = item_span(lines, m, spans[spans.len() - 2], *indent);
-                    let (start, _) = item_span(lines, m, spans[spans.len() - 1], *indent);
+                    let (_, prev_end) = item_span(lines, spans[spans.len() - 2], *indent);
+                    let (start, _) = item_span(lines, spans[spans.len() - 1], *indent);
                     // From the previous item's last line, which is never
                     // blank, to this one's first.
                     if lines[prev_end..start].iter().any(|l| blank(&l.text)) {
@@ -779,16 +669,15 @@ fn splice(lines: &mut Vec<Raw>, m: &Meaningful, place: &Place, op: &Op, items: &
                 lines.splice(end + 1..end + 1, new);
             }
             Op::Replace(index, item, flow_depth) => {
-                let (_, end) = item_span(lines, m, spans[index], *indent);
-                let first = m.raw(spans[index].0);
-                lines.splice(first..=end, item_lines(item, *indent, flow_depth));
+                let (_, end) = item_span(lines, spans[index], *indent);
+                lines.splice(spans[index].0..=end, item_lines(item, *indent, flow_depth));
             }
             Op::Remove(index) => {
-                let (start, end) = item_span(lines, m, spans[index], *indent);
+                let (start, end) = item_span(lines, spans[index], *indent);
                 lines.drain(start..=end);
                 if items.is_empty() {
                     match key {
-                        Some(k) => lines[m.raw(*k)].text = rekey(&lines[m.raw(*k)].text, "[]"),
+                        Some(k) => lines[*k].text = rekey(&lines[*k].text, "[]"),
                         None => lines.insert(start, line(format!("{}[]", " ".repeat(*indent)))),
                     }
                 }
@@ -804,12 +693,11 @@ fn splice(lines: &mut Vec<Raw>, m: &Meaningful, place: &Place, op: &Op, items: &
                 }
             }
         },
-        Place::Inline { key } => {
-            let k = m.raw(*key);
-            let indent = m.indent(*key);
+        Place::Inline { key, end, indent } => {
+            let (k, indent) = (*key, *indent);
             // A flow sequence split across lines is written back on the
             // key's line: its other lines go.
-            lines.drain(k + 1..=m.end(*key));
+            lines.drain(k + 1..=*end);
             let whole = Value::Seq(items.to_vec());
             match flow(&whole).filter(|t| !t.is_empty()) {
                 Some(text) => lines[k].text = rekey(&lines[k].text, &text),
@@ -824,7 +712,7 @@ fn splice(lines: &mut Vec<Raw>, m: &Meaningful, place: &Place, op: &Op, items: &
             }
         }
         Place::Empty { key, indent } => {
-            let k = m.raw(*key);
+            let k = *key;
             let new: Vec<Raw> = items
                 .iter()
                 .flat_map(|i| item_lines(i, indent + 2, depth_of(op)))
@@ -930,12 +818,19 @@ struct View {
 }
 
 impl View {
-    fn descend(m: &Meaningful, path: &[Seg<'_>]) -> Result<View, EditProblem> {
+    /// The view `path` leads to in the document `body` (its text without a
+    /// byte-order mark), which parsed when it was read.
+    fn descend(body: &str, path: &[Seg<'_>]) -> Result<View, EditProblem> {
+        let lines: Vec<_> = lines(body)
+            .expect("the document parsed when it was read")
+            .into_iter()
+            .map(|l| (l.no - 1, l.indent, l.text.to_string(), l.last - 1))
+            .collect();
         let mut view = View {
-            lines: m.lines.clone(),
             dash_first: false,
-            indent: m.lines.first().map_or(0, |l| l.1),
-            after: m.lines.last().map_or(0, |l| l.3),
+            indent: lines.first().map_or(0, |l| l.1),
+            after: lines.last().map_or(0, |l| l.3),
+            lines,
         };
         for seg in path {
             view = match seg {
@@ -956,26 +851,39 @@ impl View {
             .is_some_and(|(_, _, t, _)| !is_item(t) && split_key(t).is_some())
     }
 
-    /// `key`'s line in this mapping and the last raw line of its entry (its
-    /// value's lines and the deeper comments directly below them). `None`
-    /// when the key isn't there.
-    fn entry(&self, key: &str) -> Result<Option<(usize, usize)>, EditProblem> {
+    /// `key`'s line in this mapping, `None` when the key isn't there.
+    fn key_line(&self, key: &str) -> Result<Option<usize>, EditProblem> {
         if !self.is_mapping() {
             return Err(EditProblem::NotAMapping);
         }
         let indent = self.lines[0].1;
-        let Some(at) = (0..self.lines.len()).find(|&i| {
+        Ok((0..self.lines.len()).find(|&i| {
             let (_, ind, text, _) = &self.lines[i];
             *ind == indent
                 && !is_item(text)
                 && split_key(text).is_some_and(|(k, _)| {
-                    inline(k, 0).ok().as_ref().and_then(Value::as_str) == Some(key)
+                    inline(k, Origin::on(0), 0)
+                        .ok()
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        == Some(key)
                 })
-        }) else {
+        }))
+    }
+
+    /// `key`'s line in this mapping and the last raw line of its entry, in
+    /// `lines` (the document's): its value's lines and the deeper comments
+    /// directly below them. `None` when the key isn't there.
+    fn entry(&self, key: &str, lines: &[Raw]) -> Result<Option<(usize, usize)>, EditProblem> {
+        let Some(at) = self.key_line(key)? else {
             return Ok(None);
         };
         // The key's line is the last when its value has none of its own.
-        Ok(Some((at, self.lines[self.value_end(at) - 1].3)))
+        let end = self.lines[self.value_end(at) - 1].3;
+        Ok(Some((
+            at,
+            with_deeper_comments(lines, end, self.lines[at].1),
+        )))
     }
 
     /// One past the last line of the value of the key at `at`: `at + 1` when
@@ -998,7 +906,7 @@ impl View {
         if !self.is_mapping() {
             return Err(EditProblem::NotAMapping);
         }
-        let (at, _) = self.entry(key)?.ok_or(EditProblem::NotFound)?;
+        let at = self.key_line(key)?.ok_or(EditProblem::NotFound)?;
         let (_, rest) = split_key(&self.lines[at].2).expect("a key line");
         if !rest.is_empty() {
             return Err(if rest.starts_with('{') || rest.starts_with('[') {
@@ -1059,16 +967,82 @@ impl View {
         View::of(lines, dash_first)
     }
 
+    /// Where the sequence a sequence edit works on is: the value of `key` in
+    /// this mapping, or, with no key, this view itself. With `push`, a
+    /// missing key is a place to add it, after the mapping's last entry and
+    /// the deeper comments below it, as [`Document::set`] adds one.
+    fn sequence(&self, key: Option<&str>, push: bool, lines: &[Raw]) -> Result<Place, EditProblem> {
+        let Some(key) = key else {
+            return Self::block_sequence(&self.lines, None);
+        };
+        let Some(at) = self.key_line(key)? else {
+            if !push {
+                return Err(EditProblem::NotFound);
+            }
+            return Ok(Place::Missing {
+                key: key.to_string(),
+                after: self.append_after(lines),
+                indent: self.indent,
+            });
+        };
+        let (raw, indent, text, end) = &self.lines[at];
+        let (_, rest) = split_key(text).expect("a key line");
+        if !rest.is_empty() {
+            return match inline(rest, Origin::on(0), 0) {
+                Ok(Value::Seq(_) | Value::Null) => Ok(Place::Inline {
+                    key: *raw,
+                    end: *end,
+                    indent: *indent,
+                }),
+                _ => Err(EditProblem::NotASequence),
+            };
+        }
+        let value = &self.lines[at + 1..self.value_end(at)];
+        if value.is_empty() {
+            return Ok(Place::Empty {
+                key: *raw,
+                indent: *indent,
+            });
+        }
+        Self::block_sequence(value, Some(*raw))
+    }
+
+    /// `value`, some of this view's lines, as a block sequence, the value
+    /// of the key on raw line `key`.
+    fn block_sequence(
+        value: &[(usize, usize, String, usize)],
+        key: Option<usize>,
+    ) -> Result<Place, EditProblem> {
+        let Some((_, indent, first, _)) = value.first() else {
+            return Err(EditProblem::NotASequence);
+        };
+        if !is_item(first) {
+            return Err(EditProblem::NotASequence);
+        }
+        let starts: Vec<usize> = (0..value.len())
+            .filter(|&i| value[i].1 == *indent && is_item(&value[i].2))
+            .collect();
+        let items = starts
+            .iter()
+            .enumerate()
+            .map(|(n, &s)| {
+                (
+                    value[s].0,
+                    value[starts.get(n + 1).map_or(value.len(), |&e| e) - 1].3,
+                )
+            })
+            .collect();
+        Ok(Place::Block {
+            key,
+            indent: *indent,
+            items,
+        })
+    }
+
     /// The raw line a new key goes after: the view's last line and the
     /// deeper comment lines directly below it.
     fn append_after(&self, lines: &[Raw]) -> usize {
-        let mut after = self.after;
-        while after + 1 < lines.len()
-            && comment_only(&lines[after + 1].text).is_some_and(|i| i > self.indent)
-        {
-            after += 1;
-        }
-        after
+        with_deeper_comments(lines, self.after, self.indent)
     }
 }
 

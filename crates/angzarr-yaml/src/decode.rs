@@ -11,7 +11,12 @@
 //! - **Unknown keys are refused,** whether or not the type says
 //!   `#[serde(deny_unknown_fields)]` (strict for all, owner ruling
 //!   2026-10-31: there is no keep-unknown mode). With it, the error lists the
-//!   keys the mapping could have had.
+//!   keys the mapping could have had. The refusal is this decoder's, so it
+//!   holds where the decoder reads the type. Under an untagged enum or a
+//!   `#[serde(flatten)]` field, serde reads the mapping from its own buffer
+//!   and drops a key no field claims: there only `deny_unknown_fields` on the
+//!   type under the untagged enum refuses it (`flatten` cannot take it), so
+//!   a type with either is as strict as the types under it.
 //! - **Enums** are a scalar for a unit variant, or a mapping of one key, the
 //!   variant, to its content.
 //! - **Untyped targets** (an untagged enum, `#[serde(flatten)]`, serde's own
