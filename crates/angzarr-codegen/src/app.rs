@@ -34,6 +34,7 @@ use angzarr_embedded_host_config::angzarr_yaml::{self, Value};
 use angzarr_embedded_host_config::{
     ComponentConfig, ComponentKindConfig as Kind, Expose, FILE_NAME, HostConfig, KEY,
 };
+use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
 
@@ -157,9 +158,10 @@ pub fn app(
         Some(text) => text.to_string(),
         None => crate::headed(FILE_NAME, seeded_config(&components, seed)),
     };
-    let lints = lint(&read(&config_text)?, &components);
-    if !lints.is_empty() {
-        return Err(AppError::Refused { lints }.into());
+    let mut lints = lint(&read(&config_text)?, &components).into_iter();
+    if let Some(first) = lints.next() {
+        let more = lints.collect();
+        return Err(AppError::Refused { first, more }.into());
     }
     let host = read(&config_text)?;
     // The manifest as this CLI writes it: created when there is none, and
@@ -336,26 +338,36 @@ pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> 
         .collect())
 }
 
-/// What [`lint_app`] finds wrong with a host config against the protos.
+/// What [`lint_app`] finds wrong with a host config against the protos,
+/// each under the spec key a runtime's host answers for the same condition
+/// at start (decision 14.157; reason-keys.md section 10), but the launch
+/// lints, which keep this crate's codes. A `kind` is a `ComponentKind`'s
+/// name (`COMPONENT_KIND_POLICY`) where the lint names it as its
+/// `component_kind`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AppLint {
     /// A component no component of the protos is: an `aggregate` no aggregate
-    /// or process manager is named, a `policy` no policy is.
+    /// or process manager is named, a `policy` no policy is (`kind` its
+    /// config kind). `ANGZARR_REASON_COMPONENT_NOT_DECLARED`.
     UnknownComponent { name: String, kind: String },
     /// Two components of one name, whatever their kinds.
+    /// `ANGZARR_REASON_DUPLICATE_COMPONENT`.
     DuplicateComponent { name: String },
-    /// An aggregate an aggregate or process manager of the protos owns, which
-    /// the config does not list.
-    UnlistedAggregate { aggregate: String },
+    /// An aggregate or process manager of the protos (`kind`), by its
+    /// component name, which the config does not list.
+    /// `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
+    UnlistedAggregate { aggregate: String, kind: String },
     /// A policy the config lists whose source aggregate no component of the
     /// application owns: nothing would ever trigger it.
+    /// `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
     PolicySourceAbsent { policy: String, aggregate: String },
     /// A policy the config lists whose target aggregate no component of the
     /// application owns, in process or declared remote: its commands would
-    /// go nowhere.
+    /// go nowhere. `ANGZARR_REASON_OUTPUT_AGGREGATE_ABSENT`.
     PolicyTargetAbsent { policy: String, aggregate: String },
-    /// An `expose` on what is not an aggregate: a policy, projector or
-    /// upcaster (`kind` its config kind) or a process manager.
+    /// An `expose` on what is not an aggregate: a policy, projector,
+    /// upcaster or process manager (`kind`).
+    /// `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
     NotExposable { name: String, kind: String },
     /// A component in a language the host has no launch for, and no
     /// `launch`.
@@ -373,54 +385,76 @@ impl fmt::Display for AppLint {
 
 impl Diagnostic for AppLint {
     fn code(&self) -> &'static str {
-        match self {
-            AppLint::UnknownComponent { .. } => code!("app-unknown-component"),
-            AppLint::DuplicateComponent { .. } => code!("app-duplicate-component"),
-            AppLint::UnlistedAggregate { .. } => code!("app-unlisted-aggregate"),
-            AppLint::PolicySourceAbsent { .. } => code!("app-policy-source-absent"),
-            AppLint::PolicyTargetAbsent { .. } => code!("app-policy-target-absent"),
-            AppLint::NotExposable { .. } => code!("app-not-exposable"),
-            AppLint::UnknownLanguage { .. } => code!("app-unknown-language"),
-            AppLint::EmptyLaunch { .. } => code!("app-empty-launch"),
-        }
+        use AngzarrReason as K;
+        let key = match self {
+            AppLint::UnknownComponent { .. } => K::ComponentNotDeclared,
+            AppLint::DuplicateComponent { .. } => K::DuplicateComponent,
+            AppLint::UnlistedAggregate { .. } => K::RegisteredNotConfigured,
+            AppLint::PolicySourceAbsent { .. } => K::InputAggregateAbsent,
+            AppLint::PolicyTargetAbsent { .. } => K::OutputAggregateAbsent,
+            AppLint::NotExposable { .. } => K::ExposedNotAggregate,
+            AppLint::UnknownLanguage { .. } => return code!("app-unknown-language"),
+            AppLint::EmptyLaunch { .. } => return code!("app-empty-launch"),
+        };
+        key.as_str_name()
     }
 
     fn args(&self) -> Vec<(&'static str, Arg)> {
+        use angzarr_proto::v1::reason_args as args;
+        let named = |pairs: &[(&'static str, &str)]| -> Vec<(&'static str, Arg)> {
+            pairs
+                .iter()
+                .map(|(name, value)| (*name, Arg::from(*value)))
+                .collect()
+        };
         match self {
-            AppLint::UnknownComponent { name, kind } | AppLint::NotExposable { name, kind } => {
-                texts![name, kind]
+            AppLint::UnknownComponent { name, .. } => named(&[(args::COMPONENT, name)]),
+            AppLint::DuplicateComponent { name } => {
+                named(&[(args::REGISTERED, name), (args::REFUSED, name)])
             }
-            AppLint::DuplicateComponent { name } | AppLint::EmptyLaunch { name } => texts![name],
-            AppLint::UnlistedAggregate { aggregate } => texts![aggregate],
+            AppLint::UnlistedAggregate {
+                aggregate: name,
+                kind,
+            }
+            | AppLint::NotExposable { name, kind } => {
+                named(&[(args::COMPONENT, name), (args::COMPONENT_KIND, kind)])
+            }
             AppLint::PolicySourceAbsent { policy, aggregate }
-            | AppLint::PolicyTargetAbsent { policy, aggregate } => texts![policy, aggregate],
+            | AppLint::PolicyTargetAbsent { policy, aggregate } => {
+                named(&[(args::COMPONENT, policy), (args::AGGREGATE, aggregate)])
+            }
+            AppLint::EmptyLaunch { name } => texts![name],
             AppLint::UnknownLanguage { name, language } => texts![name, language],
         }
     }
 }
 
-/// One value of every lint, for the catalog test.
+/// One value of every lint, for the catalog test, each text field the name
+/// of the arg it fills.
 pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
     vec![
         Box::new(AppLint::UnknownComponent {
-            name: text("name"),
+            name: text("component"),
             kind: text("kind"),
         }),
-        Box::new(AppLint::DuplicateComponent { name: text("name") }),
+        Box::new(AppLint::DuplicateComponent {
+            name: text("registered"),
+        }),
         Box::new(AppLint::UnlistedAggregate {
-            aggregate: text("aggregate"),
+            aggregate: text("component"),
+            kind: text("component_kind"),
         }),
         Box::new(AppLint::PolicySourceAbsent {
-            policy: text("policy"),
+            policy: text("component"),
             aggregate: text("aggregate"),
         }),
         Box::new(AppLint::PolicyTargetAbsent {
-            policy: text("policy"),
+            policy: text("component"),
             aggregate: text("aggregate"),
         }),
         Box::new(AppLint::NotExposable {
-            name: text("name"),
-            kind: text("kind"),
+            name: text("component"),
+            kind: text("component_kind"),
         }),
         Box::new(AppLint::UnknownLanguage {
             name: text("name"),
@@ -462,6 +496,7 @@ pub fn lint_app(
 /// schema's loader, strictly, the reader's error kept as the cause.
 pub(crate) fn read(text: &str) -> Result<HostConfig, AppError> {
     HostConfig::from_yaml(text, FILE_NAME).map_err(|e| AppError::Config {
+        path: FILE_NAME.to_string(),
         cause: Report::of(&e),
     })
 }
@@ -474,6 +509,19 @@ fn in_process(component: &ComponentConfig) -> bool {
 /// A language the host launches with no `launch` given.
 fn has_default_launch(language: &str) -> bool {
     language == "python"
+}
+
+/// `kind`'s `ComponentKind` name, a `component_kind` arg's value: a
+/// config's `aggregate` is `COMPONENT_KIND_AGGREGATE`.
+fn kind_name(kind: Kind) -> &'static str {
+    use angzarr_proto::v1::ComponentKind as Proto;
+    match kind {
+        Kind::Aggregate => Proto::Aggregate,
+        Kind::Policy => Proto::Policy,
+        Kind::Projector => Proto::Projector,
+        Kind::Upcaster => Proto::Upcaster,
+    }
+    .as_str_name()
 }
 
 /// The kind a component of the protos is listed as in a host config.
@@ -526,7 +574,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                 {
                     lints.push(AppLint::NotExposable {
                         name: listed.name.clone(),
-                        kind: "process_manager".to_string(),
+                        kind: pm.kind.component_kind().to_string(),
                     });
                 }
                 Some(_) => {}
@@ -555,7 +603,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
         if listed.kind != Kind::Aggregate && listed.expose != Expose::None {
             lints.push(AppLint::NotExposable {
                 name: listed.name.clone(),
-                kind: listed.kind.as_str().to_string(),
+                kind: kind_name(listed.kind).to_string(),
             });
         }
         match &listed.launch {
@@ -578,6 +626,7 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
         if !listed {
             lints.push(AppLint::UnlistedAggregate {
                 aggregate: component.component_name.clone(),
+                kind: component.kind.component_kind().to_string(),
             });
         }
     }

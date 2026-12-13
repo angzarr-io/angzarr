@@ -3,19 +3,28 @@
 
 use std::fmt;
 
+use angzarr_proto::v1::{AngzarrReason, reason_args as args};
 use coded_diagnostic::{Arg, Diagnostic, code};
 
 use super::{text, texts};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AppError {
-    /// A host config that does not load: `cause` is the reader's error,
-    /// naming for a decode the key path where it goes wrong
-    /// (`component[1].kind`).
-    Config { cause: coded_diagnostic::Report },
-    /// The host config has lints ([`crate::AppLint`]), each reported on its
-    /// own.
-    Refused { lints: Vec<crate::AppLint> },
+    /// A host config, at `path`, that does not load: `cause` is the
+    /// reader's error, naming for a decode the key path where it goes wrong
+    /// (`component[1].kind`). `ANGZARR_REASON_CONFIG_INVALID`.
+    Config {
+        path: String,
+        cause: coded_diagnostic::Report,
+    },
+    /// The host config has lints ([`crate::AppLint`]): `first`, and `more`.
+    /// Answered as each lint under its own key (decision 14.157), never a
+    /// code of its own: `first`'s code and args, `more` its related
+    /// diagnostics.
+    Refused {
+        first: crate::AppLint,
+        more: Vec<crate::AppLint>,
+    },
     /// A manifest that does not read as one, or whose
     /// `[package.metadata.angzarr.domain]` is malformed.
     Manifest { detail: String },
@@ -32,26 +41,31 @@ impl fmt::Display for AppError {
 impl std::error::Error for AppError {}
 
 impl Diagnostic for AppError {
-    fn code(&self) -> &'static str {
+    fn code(&self) -> &str {
         match self {
-            AppError::Config { .. } => code!("app-config"),
-            AppError::Refused { .. } => code!("app-refused"),
+            AppError::Config { .. } => AngzarrReason::ConfigInvalid.as_str_name(),
+            AppError::Refused { first, .. } => first.code(),
             AppError::Manifest { .. } => code!("app-manifest"),
             AppError::DomainPath { .. } => code!("app-domain-path"),
         }
     }
 
-    fn args(&self) -> Vec<(&'static str, Arg)> {
+    fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            AppError::Config { cause } => vec![("cause", Arg::nested(cause))],
-            AppError::Refused { lints } => {
-                vec![(
-                    "count",
-                    i64::try_from(lints.len()).unwrap_or(i64::MAX).into(),
-                )]
-            }
+            AppError::Config { path, cause } => vec![
+                (args::PATH, path.as_str().into()),
+                (args::CAUSE, Arg::nested(cause)),
+            ],
+            AppError::Refused { first, .. } => first.args(),
             AppError::Manifest { detail } => texts![detail],
             AppError::DomainPath { path } => texts![path],
+        }
+    }
+
+    fn related(&self) -> Vec<&dyn Diagnostic> {
+        match self {
+            AppError::Refused { more, .. } => more.iter().map(|lint| lint as _).collect(),
+            _ => Vec::new(),
         }
     }
 }
@@ -59,9 +73,21 @@ impl Diagnostic for AppError {
 /// One value of every [`AppError`].
 pub(super) fn samples() -> Vec<AppError> {
     vec![
-        // The reader's own error, so no other crate's code is spelled here.
-        crate::app::read("[]").expect_err("a sequence is no host config"),
-        AppError::Refused { lints: Vec::new() },
+        // The reader's own error, so no other crate's code is spelled here;
+        // its path the arg's name.
+        match crate::app::read("[]").expect_err("a sequence is no host config") {
+            AppError::Config { cause, .. } => AppError::Config {
+                path: text("path"),
+                cause,
+            },
+            other => other,
+        },
+        AppError::Refused {
+            first: crate::AppLint::DuplicateComponent {
+                name: text("registered"),
+            },
+            more: vec![crate::AppLint::EmptyLaunch { name: text("name") }],
+        },
         AppError::Manifest {
             detail: text("detail"),
         },

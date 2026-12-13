@@ -513,10 +513,11 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
     assert_eq!(
         app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None),
         Err(CodegenError::App(AppError::Refused {
-            lints: vec![AppLint::UnknownComponent {
+            first: AppLint::UnknownComponent {
                 name: "dealer".to_string(),
                 kind: "aggregate".to_string(),
-            }]
+            },
+            more: Vec::new(),
         }))
     );
 }
@@ -531,10 +532,11 @@ fn a_seed_exposing_a_process_manager_is_refused() {
     assert_eq!(
         app(&descriptors(BUYIN), BUYIN, &buyin, None, None),
         Err(CodegenError::App(AppError::Refused {
-            lints: vec![AppLint::NotExposable {
+            first: AppLint::NotExposable {
                 name: "pmg-buyin".to_string(),
-                kind: "process_manager".to_string(),
-            }]
+                kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+            },
+            more: Vec::new(),
         }))
     );
 }
@@ -555,7 +557,7 @@ fn an_existing_config_with_lints_is_refused() {
         None,
     );
     assert!(
-        matches!(&refused, Err(CodegenError::App(AppError::Refused { lints })) if !lints.is_empty()),
+        matches!(&refused, Err(CodegenError::App(AppError::Refused { .. }))),
         "{refused:?}"
     );
 }
@@ -602,7 +604,8 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
                 kind: "aggregate".to_string(),
             },
             AppLint::UnlistedAggregate {
-                aggregate: "player".to_string()
+                aggregate: "player".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             },
         ]
     );
@@ -711,7 +714,8 @@ fn lint_app_flags_a_policy_whose_target_is_not_in_the_app_unless_declared_remote
                 aggregate: "wallet".to_string(),
             },
             AppLint::UnlistedAggregate {
-                aggregate: "wallet".to_string()
+                aggregate: "wallet".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             },
         ]
     );
@@ -747,11 +751,11 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
         [
             AppLint::NotExposable {
                 name: "policy-table-player".to_string(),
-                kind: "policy".to_string(),
+                kind: "COMPONENT_KIND_POLICY".to_string(),
             },
             AppLint::NotExposable {
                 name: "table-view".to_string(),
-                kind: "projector".to_string(),
+                kind: "COMPONENT_KIND_PROJECTOR".to_string(),
             },
         ],
         "an exposed aggregate is fine; a projector is not checked against the protos"
@@ -773,7 +777,7 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
         lint_app(buyin, &descriptors(BUYIN), BUYIN).unwrap().lints,
         [AppLint::NotExposable {
             name: "pmg-buyin".to_string(),
-            kind: "process_manager".to_string(),
+            kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
         }]
     );
 }
@@ -1093,10 +1097,11 @@ fn an_exposure_lands_on_its_component_alone_and_one_naming_none_is_a_lint() {
     assert_eq!(
         app(&descriptors(BLACKJACK), BLACKJACK, &nowhere, None, None),
         Err(CodegenError::App(AppError::Refused {
-            lints: vec![AppLint::UnknownComponent {
+            first: AppLint::UnknownComponent {
                 name: "nowhere".to_string(),
                 kind: "aggregate".to_string(),
-            }]
+            },
+            more: Vec::new(),
         }))
     );
 }
@@ -1226,10 +1231,11 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
     assert_eq!(
         app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None),
         Err(CodegenError::App(AppError::Refused {
-            lints: vec![AppLint::UnknownLanguage {
+            first: AppLint::UnknownLanguage {
                 name: "policy-table-player".to_string(),
                 language: "go".to_string(),
-            }]
+            },
+            more: Vec::new(),
         }))
     );
 }

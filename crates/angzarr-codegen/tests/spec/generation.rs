@@ -166,10 +166,15 @@ fn non_zero(w: &mut Generator) {
     let _ = w.refused();
 }
 
-#[then(regex = r#"^lint reports an error naming "([^"]+)"(.*)$"#)]
-fn error_naming(w: &mut Generator, name: String, rest: String) {
+/// The refusal is the one the scenario describes: refused under its spec
+/// key (decision 14.157), naming each declaration the scenario quotes.
+#[then(
+    regex = r#"^lint reports an error with reason ([A-Z_]+) naming (?:the component_name |the refuses type )?"([^"]+)"(.*)$"#
+)]
+fn error_naming(w: &mut Generator, key: String, name: String, rest: String) {
     let named = w.named(&name);
     let error = w.refused();
+    assert_eq!(error.code(), key, "{error:?}");
     assert!(
         names(error, &named) || names(error, &name),
         "{error:?} names no {name}"
@@ -181,58 +186,6 @@ fn error_naming(w: &mut Generator, name: String, rest: String) {
             "{error:?} names no {quoted}"
         );
     }
-    // The error is the one the scenario describes, not another that names
-    // the same declaration.
-    let why = |is: fn(&MarkupError) -> bool| matches!(error, CodegenError::Markup(m) if is(m));
-    let expected = if rest.contains("and the component_name") {
-        Some(why(|m| matches!(m, MarkupError::DuplicateName { .. })))
-    } else if rest.contains("its component_name") {
-        Some(why(|m| matches!(m, MarkupError::ComponentName { .. })))
-    } else if rest.contains("its missing output_aggregate") {
-        Some(why(|m| matches!(m, MarkupError::NoOutputAggregate { .. })))
-    } else if rest.contains("unresolved refuses type") {
-        Some(why(|m| matches!(m, MarkupError::UnknownRefusal { .. })))
-    } else if rest.contains("its refuses type") {
-        Some(why(|m| matches!(m, MarkupError::ForeignRefusal { .. })))
-    } else if rest.contains("its aggregate's package") {
-        Some(why(|m| {
-            matches!(
-                m,
-                MarkupError::ForeignInput { .. } | MarkupError::ForeignRefusal { .. }
-            )
-        }))
-    } else if rest.contains(": it names no event") {
-        Some(why(|m| matches!(m, MarkupError::NoEvent { .. })))
-    } else if rest.contains(": it has no owner") {
-        Some(why(|m| matches!(m, MarkupError::EventWithoutSource { .. })))
-    } else if rest.contains("its sends entry") {
-        Some(why(|m| matches!(m, MarkupError::SendsNotInput { .. })))
-    } else if rest.contains("its commuting event") {
-        Some(why(|m| matches!(m, MarkupError::CommutingNotOwn { .. })))
-    } else if rest.contains("declared on one side only") {
-        Some(why(|m| matches!(m, MarkupError::CommutingOneSided { .. })))
-    } else if rest.contains("conflict modes are an aggregate's") {
-        Some(why(|m| {
-            matches!(m, MarkupError::CommutesOnProcessManager { .. })
-        }))
-    } else if rest.contains("the override on its entry") {
-        Some(why(|m| matches!(m, MarkupError::OverrideOnOwned { .. })))
-    } else if rest.contains("its two stateful consumers") {
-        Some(why(|m| matches!(m, MarkupError::EventFoldedTwice { .. })))
-    } else if rest.contains("its starting type") {
-        Some(why(|m| {
-            matches!(m, MarkupError::StartingTypeNotHandled { .. })
-        }))
-    } else if rest.contains("a process manager takes no") {
-        Some(why(|m| {
-            matches!(m, MarkupError::InputToProcessManager { .. })
-        }))
-    } else if rest.contains("both its options") {
-        Some(why(|m| matches!(m, MarkupError::CommandAndFact { .. })))
-    } else {
-        None
-    };
-    assert_ne!(expected, Some(false), "{error:?} is not the error of{rest}");
 }
 
 #[then(regex = r#"^lint reports no error naming "([^"]+)"$"#)]

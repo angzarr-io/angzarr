@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+use angzarr_proto::v1::{AngzarrReason, reason_args as args};
 use coded_diagnostic::{Arg, Diagnostic, code};
 
 use super::{text, texts};
@@ -65,9 +66,9 @@ impl Diagnostic for UseError {
             UseError::NoDomainPath { .. } => code!("no-domain-path"),
             UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
-            UseError::InputMismatch { .. } => code!("input-mismatch"),
+            UseError::InputMismatch { .. } => AngzarrReason::HandlerKindMismatch.as_str_name(),
             UseError::ScaffoldNoComponent { .. } => code!("scaffold-no-component"),
-            UseError::PolicyNameTaken { .. } => code!("policy-name-taken"),
+            UseError::PolicyNameTaken { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
         }
     }
 
@@ -80,11 +81,22 @@ impl Diagnostic for UseError {
             E::PythonNoAggregate { aggregate } => texts![aggregate],
             E::ScaffoldImplNotFound { path, component } => texts![path, component],
             E::InputMismatch {
-                path,
                 message,
                 expected,
                 found,
-            } => texts![path, message, expected, found],
+                ..
+            } => {
+                // A parameter's name as the kind of input it takes.
+                let kind = |param: &str| match param {
+                    "cmd" => "command".to_string(),
+                    other => other.to_string(),
+                };
+                vec![
+                    (args::MESSAGE, message.as_str().into()),
+                    (args::INPUT_KIND, kind(expected).into()),
+                    (args::HANDLER_KIND, kind(found).into()),
+                ]
+            }
             E::ScaffoldNoComponent { component } => texts![component],
             E::PolicyNameTaken {
                 name,
@@ -117,8 +129,8 @@ pub(super) fn samples() -> Vec<UseError> {
         E::InputMismatch {
             path: text("path"),
             message: text("message"),
-            expected: text("expected"),
-            found: text("found"),
+            expected: text("input_kind"),
+            found: text("handler_kind"),
         },
         E::ScaffoldNoComponent {
             component: text("component"),

@@ -273,7 +273,7 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
     assert!(
         matches!(
             &refused,
-            Err(BuildError::Codegen(CodegenError::App(AppError::Refused { lints }))) if lints.len() == 1
+            Err(BuildError::Codegen(CodegenError::App(AppError::Refused { more, .. }))) if more.is_empty()
         ),
         "{refused:?}"
     );
@@ -471,7 +471,8 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
                 kind: "aggregate".to_string()
             },
             AppLint::UnlistedAggregate {
-                aggregate: "carts".to_string()
+                aggregate: "carts".to_string(),
+                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             },
         ]
     );

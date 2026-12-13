@@ -13,9 +13,11 @@ fn real_fs() -> file_system::Os {
     file_system::Os::new(os::host(), std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-/// Every crate's catalog a build script shows, in Fluent.
+/// Every crate's catalog a build script shows, in Fluent, the spec's for
+/// a refusal under a spec key.
 fn fluent() -> presentation::Catalog {
-    presentation::Catalog::en_us(&[angzarr_codegen::EN_US, EN_US]).expect("the catalogs load")
+    presentation::Catalog::en_us(&[angzarr_codegen::EN_US, EN_US, angzarr_proto::REASONS_EN_US])
+        .expect("the catalogs load")
 }
 
 /// `d` as Fluent renders it, strictly: a code with no message, or a
@@ -39,7 +41,12 @@ fn a_build_scripts_english_is_the_catalogs_for_every_error() {
         );
     }
     for refusal in angzarr_codegen::diagnostic_samples() {
-        let shown = English(angzarr_codegen::EN_US.1, &*refusal).to_string();
+        // A refusal under a spec key (decision 14.157) in the spec's English.
+        let text = match angzarr_proto::reason_key_args(refusal.code()) {
+            Some(_) => angzarr_proto::REASONS_EN_US.1,
+            None => angzarr_codegen::EN_US.1,
+        };
+        let shown = English(text, &*refusal).to_string();
         assert_eq!(shown, rendered(&catalog, &*refusal), "{}", refusal.code());
     }
 }
