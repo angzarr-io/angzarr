@@ -538,11 +538,12 @@ impl Run<'_> {
     /// `rejected`, back to its ReactToRefusal (decision 14.136): handed the
     /// refused command with its instance's stream set (the one its
     /// correlation, its trigger's, roots: process-managers.md §3), the
-    /// instance's history as loaded now and the time, its answer checked
-    /// and stamped as React's ([`Run::checked`]), its outputs' ids the refused
-    /// command's (decision 14.145); its events and outputs in one write,
-    /// run again on the new head while it loses the race, then its outputs
-    /// sent. Its failure, an answer failing its checks included, is its
+    /// instance's history as loaded now with its head (`next_sequence`,
+    /// where its events are stored from, as React's is) and the time, its
+    /// answer checked and stamped as React's ([`Run::checked`]), its
+    /// outputs' ids the refused command's (decision 14.145); its events and
+    /// outputs in one write, run again on the new head while it loses the
+    /// race, then its outputs sent. Its failure, an answer failing its checks included, is its
     /// bug: the refused command dead-lettered rejected_refusal, its
     /// instance named (decision 14.151). What came of it: whether the
     /// refused command's entry is done (a store's failure leaves it
@@ -578,6 +579,7 @@ impl Run<'_> {
                 refused: Some(refused.clone()),
                 history: Some(EventBook {
                     cover: Some(instance.clone()),
+                    next_sequence: Some(Sequence::at(head)),
                     pages: history.pages,
                     ..EventBook::default()
                 }),
