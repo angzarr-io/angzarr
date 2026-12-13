@@ -42,7 +42,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let run = Run::new(self, &sampled, &letters);
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(store, &mut port, run, policy, marked)).await;
@@ -144,7 +144,7 @@ impl<'k> Kernel<'k> {
         }
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let mut run = Run::new(self, &sampled, &letters);
         let mut failed = None;
         for entry in &ours {
@@ -291,7 +291,7 @@ impl<'k> Kernel<'k> {
             true => write_at_cap(&letters, payload, component, Cause::Kernel(&error), attempt),
             false => dead_letter::write(&letters, payload, component, Cause::Kernel(&error)),
         }
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         match port.write_letters(at).await {
             Ok(()) => Err((failure, true)),
             Err(error) => Err((Report::of(&KernelError::Store(error)), false)),
@@ -317,7 +317,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let mut run = Run::new(self, &sampled, &letters);
         if angzarr_router::page_event(page).is_none() {
             let position = Advance {
@@ -360,7 +360,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), KernelError> {
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, manager).await;
         self.settled_on_open(run, &mut port, relayed).await
@@ -387,7 +387,7 @@ impl<'k> Kernel<'k> {
             ..EventBook::default()
         });
         dead_letter::write(&letters, payload, component, Cause::Kernel(&error));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         port.write_letters(Some((stream, sequence))).await
     }
 }

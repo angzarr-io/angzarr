@@ -234,7 +234,7 @@ pub use policy::{
     no_refusal_handler, target_cover, CommandTarget, EventSource, Order, Policy, Refused,
 };
 pub use projector::{CatchUp, Caught, HeldRecord};
-pub use publish::Publishes;
+pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;

@@ -47,6 +47,7 @@ use angzarr_proto::v1::{Cover, EventPage, Snapshot, Uuid};
 
 use super::dead_letter::CallLetters;
 use super::log::{self, Lost};
+use super::publish::Publishing;
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
@@ -180,7 +181,8 @@ pub(crate) async fn step_mark<S: EventStore + PositionStore>(
 pub(crate) trait Port {
     /// One step's write: `pages` to `stream` at `expected`, as the stream's
     /// aggregate's; once it lands, the pages published (when the kernel
-    /// publishes, [`crate::Publishes`]); then, when there are any, the
+    /// publishes, [`crate::Publishes`]: retried, and reported once given
+    /// up, the write standing); then, when there are any, the
     /// step's `positions` ((handler,
     /// the stream it consumes, its next sequence)) as
     /// [`Port::write_positions`] writes them. Answers the stream's new
@@ -319,14 +321,14 @@ pub(crate) struct StorePort<'s, S> {
     store: &'s S,
     letters: &'s CallLetters<'s>,
     /// Where a step's committed events are published, if anywhere.
-    publish: Option<&'s dyn crate::Publishes>,
+    publish: Option<Publishing<'s>>,
 }
 
 impl<'s, S> StorePort<'s, S> {
     pub(crate) fn new(
         store: &'s S,
         letters: &'s CallLetters<'s>,
-        publish: Option<&'s dyn crate::Publishes>,
+        publish: Option<Publishing<'s>>,
     ) -> StorePort<'s, S> {
         StorePort {
             store,
@@ -343,6 +345,27 @@ impl<'s, S> StorePort<'s, S> {
                 .letters
                 .place(Some((advance.stream, advance.next.saturating_sub(1)))),
             None => Vec::new(),
+        }
+    }
+
+    /// `pages`, just committed on `stream`, published, when the kernel
+    /// publishes ([`Publishing::committed`]: a failed publish retried as
+    /// the kernel retries). The commit stands whatever the publish
+    /// answers, so here is where a publish given up is decided, and
+    /// reported, once: logged ([`log::publish_given_up`]) and counted
+    /// (`Metrics::publish_failed`). Its events still reach a subscription
+    /// from the store (`crate::publish`).
+    async fn published(&self, stream: &Cover, pages: &[EventPage]) {
+        let (Some(publishing), Some(first), Some(last)) =
+            (self.publish, pages.first(), pages.last())
+        else {
+            return;
+        };
+        if let Err(given_up) = publishing.committed(stream, pages).await {
+            let sequences = (first.plain_sequence(), last.plain_sequence());
+            let failure = &*given_up.failure;
+            log::publish_given_up(stream, sequences, given_up.attempts, failure);
+            (publishing.metrics).publish_failed(&stream.aggregate, failure.code());
         }
     }
 }
@@ -362,10 +385,8 @@ impl<S: Store> Port for StorePort<'_, S> {
             pages,
         );
         let written = self.store.write(write).await?;
-        if let (Some(publish), false) = (self.publish, pages.is_empty()) {
-            // Committed: a publish that fails loses nothing (crate::publish).
-            let _taken = publish.publish_committed(stream, pages).await;
-        }
+        // Committed: the write stands whatever the publish answers.
+        self.published(stream, pages).await;
         if !positions.is_empty() {
             self.write_positions(positions).await?;
         }
@@ -492,10 +513,9 @@ impl<S: Store> Port for StorePort<'_, S> {
             ..Write::by(owner)
         };
         let stepped = step_write(self.store, write).await?;
-        if let (Stepped::Landed, Some(publish), false) = (&stepped, self.publish, pages.is_empty())
-        {
-            // Committed: a publish that fails loses nothing (crate::publish).
-            let _taken = publish.publish_committed(stream, pages).await;
+        if matches!(stepped, Stepped::Landed) {
+            // Committed: the write stands whatever the publish answers.
+            self.published(stream, pages).await;
         }
         Ok(stepped)
     }

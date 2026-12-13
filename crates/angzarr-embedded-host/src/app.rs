@@ -518,7 +518,8 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// Where each step's committed events are published, right after its
-    /// write lands ([`Kernel::publish_to`]): a bus's transport, say.
+    /// write lands ([`Kernel::publish_to`]: a publish that fails retried
+    /// as the kernel retries, then reported): a bus's transport, say.
     /// Nowhere until given.
     pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
         self.seams.publish = Some(publish);
@@ -693,6 +694,7 @@ where
     where
         P: PullTransport + Publish + Clone + Send + Sync + 'static,
         <P as PullTransport>::Error: coded_diagnostic::Diagnostic,
+        <P as Publish>::Error: angzarr_embedded::PublishFailure,
     {
         self.seams.publish = Some(Arc::new(transport.clone()));
         self.bus = Some(crate::bus::Planned {

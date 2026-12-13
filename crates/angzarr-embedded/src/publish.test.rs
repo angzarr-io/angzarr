@@ -1,16 +1,20 @@
 //! Why: the live feed carries what the store committed, and only that, in
 //! commit order; a broker that will not take a publish never undoes or
-//! fails the commit, since catch-up from the store reaches it.
+//! fails the commit, since the store holds what it did not take. A publish
+//! that fails is retried as the kernel retries, then reported (the owner's
+//! ruling, 2026-12-13).
 
 use crate::toys::Declares as _;
-use std::convert::Infallible;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use angzarr_ports::memory::MemoryStore;
+use angzarr_ports::metrics::Recorder as Measured;
 
 use crate::testing::Ready as _;
 use crate::toys::{
-    at, command, cover, opened, pages, registry, Account, AccountCmd, Bookkeeping, Edit as _,
+    at, command, cover, opened, pages, registry, Account, AccountCmd, Bookkeeping, BrokerDown,
+    Edit as _,
 };
 use crate::v1::{Cover, EventPage};
 use crate::{Kernel, MemoryDeadLetters, Payload as _};
@@ -38,7 +42,7 @@ impl<'s> Recorder<'s> {
 }
 
 impl angzarr_bus::Publish for Recorder<'_> {
-    type Error = Option<Infallible>;
+    type Error = BrokerDown;
 
     fn publish<'a>(
         &'a self,
@@ -51,7 +55,9 @@ impl angzarr_bus::Publish for Recorder<'_> {
         let sequences = published.iter().map(|page| page.plain_sequence()).collect();
         (self.published.lock().unwrap()).push((stream.clone(), sequences, committed));
         std::future::ready(match self.failing {
-            true => Err(None),
+            true => Err(BrokerDown::at(
+                published.first().map_or(0, EventPage::plain_sequence),
+            )),
             false => Ok(()),
         })
     }
@@ -94,19 +100,80 @@ fn every_step_is_published_after_its_commit_in_commit_order() {
     );
 }
 
+/// Waits that end at once, each kept; no jitter.
+#[derive(Default)]
+struct Waits(Mutex<Vec<Duration>>);
+
+impl crate::Wait for Waits {
+    fn wait(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+        self.0.lock().unwrap().push(backoff);
+        Box::pin(std::future::ready(()))
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+}
+
+/// Why: the kernel hands the store port its own seams, so a publish the
+/// broker refuses is retried with the kernel's retry settings, waited out
+/// on the kernel's timer, and, given up, logged and counted through the
+/// kernel's metrics; and the commit stands.
 #[test]
-fn a_publish_the_broker_refuses_leaves_the_commit_standing() {
+fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_through_the_kernel() {
     let registry = registry();
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let recorder = Recorder::new(&store, true);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).publish_to(&recorder);
+    let (log, waits, measured) = (MemoryDeadLetters::new(), Waits::default(), Measured::new());
+    let retry = crate::OnRetryable {
+        max_retries: 1,
+        initial_backoff: Duration::from_millis(5),
+        jitter: 0.0,
+        ..crate::OnRetryable::default()
+    };
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .publish_to(&recorder)
+        .on_retryable(retry)
+        .wait_with(&waits)
+        .metrics(&measured);
     let before = pages(&store, &cover("account", 1)).len();
-    let handled = kernel
-        .handle::<Account, _>(&store, deposit(), &at(30))
-        .ready();
+    let logged = crate::testing::Logged::new();
+    let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
+        kernel
+            .handle::<Account, _>(&store, deposit(), &at(30))
+            .ready()
+    });
     assert!(handled.is_ok(), "the commit stands");
     assert_eq!(pages(&store, &cover("account", 1)).len(), before + 1);
-    assert_eq!(recorder.published().len(), 1, "published, and refused");
+    assert_eq!(recorder.published().len(), 2, "tried, and tried again");
+    assert_eq!(*waits.0.lock().unwrap(), [Duration::from_millis(5)]);
+    let given_up = logged.of(crate::log::PUBLISH);
+    assert_eq!(given_up.len(), 1, "{given_up:?}");
+    assert_eq!(given_up[0].field(crate::log::ATTEMPTS), Some("2"));
+    assert_eq!(measured.publish_failures("account", BrokerDown::CODE), 1);
+}
+
+/// Why: the kernel holds a broker as `&dyn Publishes`, so the broker's
+/// typed error is erased there, once; erased, it keeps what its reader
+/// needs: its code and args (the report's reason and error) and its
+/// `source` chain (the client library's own error under it).
+#[test]
+fn a_brokers_error_is_erased_with_its_code_args_and_source() {
+    let store = MemoryStore::new();
+    opened(&store, &registry(), 1, 0);
+    let account = cover("account", 1);
+    let committed = pages(&store, &account);
+    let recorder = Recorder::new(&store, true);
+    let publishes: &dyn crate::Publishes = &recorder;
+    let failed = publishes.publish_committed(&account, &committed).ready();
+    let failure = failed.expect_err("the broker refused");
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&*failure),
+        BrokerDown::CODE
+    );
+    assert_eq!(failure.to_string(), "toy-broker-down sequence=0");
+    let source = std::error::Error::source(&*failure).map(ToString::to_string);
+    assert_eq!(source.as_deref(), Some("connection refused"));
 }

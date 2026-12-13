@@ -37,6 +37,34 @@ fn a_recorder_keeps_every_measure_and_counts_per_type_pair() {
     );
 }
 
+/// Why: a publish given up is never dead-lettered, and what it carried
+/// reaches a subscriber late, so its count is what shows a broker
+/// refusing (the owner's ruling, 2026-12-13): a test reads it back per
+/// aggregate and reason, and another pair's count is not it.
+#[test]
+fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {
+    let recorder = Recorder::new();
+    recorder.publish_failed("order", "angzarr-bus-nats-publish");
+    recorder.publish_failed("order", "angzarr-bus-nats-publish");
+    recorder.publish_failed("payment", "angzarr-bus-nats-publish");
+    assert_eq!(
+        recorder.publish_failures("order", "angzarr-bus-nats-publish"),
+        2
+    );
+    assert_eq!(
+        recorder.publish_failures("payment", "angzarr-bus-nats-publish"),
+        1
+    );
+    assert_eq!(recorder.publish_failures("order", "other-reason"), 0);
+    assert_eq!(
+        recorder.measures()[2],
+        Measure::PublishFailed {
+            aggregate: "payment".to_string(),
+            reason: "angzarr-bus-nats-publish".to_string(),
+        }
+    );
+}
+
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
     use std::sync::{Arc, Mutex};
@@ -190,6 +218,42 @@ mod opentelemetry_api {
             ["angzarr"],
             "its instruments are made once, on its meter `angzarr`"
         );
+    }
+
+    /// Why: an operator alerts on publishes given up by the documented
+    /// counter and its attributes (the aggregate, the broker's code),
+    /// whatever exporter the application installs; one publish given up is
+    /// one count.
+    #[test]
+    fn opentelemetry_counts_a_publish_given_up_under_the_documented_name() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
+        metrics.publish_failed("order", "angzarr-bus-nats-publish");
+        assert_eq!(
+            taking.taken(),
+            [(
+                "angzarr.publish_failed".to_string(),
+                1,
+                vec![
+                    pair("aggregate", "order"),
+                    pair("reason", "angzarr-bus-nats-publish"),
+                ]
+            )]
+        );
+    }
+
+    /// Why: the kernel's default measures through the global provider, so
+    /// a publish given up must reach the provider the application
+    /// installed, under the same name.
+    #[test]
+    fn the_global_default_counts_a_publish_given_up_through_the_installed_provider() {
+        let taking = Taking::default();
+        opentelemetry::global::set_meter_provider(taking.clone());
+        GlobalOpenTelemetry.publish_failed("order", "angzarr-bus-nats-publish");
+        let names: Vec<(String, u64)> = (taking.taken().into_iter())
+            .map(|(name, value, _)| (name, value))
+            .collect();
+        assert_eq!(names, [("angzarr.publish_failed".to_string(), 1)]);
     }
 
     /// Why: a host that holds its own meter provider (not the global one)

@@ -169,6 +169,13 @@ pub struct Kernel<'k> {
 /// turns it off: a retryable failure goes back to the caller at once and
 /// is not dead-lettered.
 ///
+/// A publish of a step's committed events that fails
+/// ([`Kernel::publish_to`]) is tried again the same way: up to
+/// `max_retries` more times, each after its backoff (by default three,
+/// after at most 0.1, 0.2 and 0.4 s), the step's answer waiting; then given
+/// up and reported, never dead-lettered, the commit standing
+/// (`crate::publish`).
+///
 /// A command or fact that loses the race at its write (another write to
 /// its stream landed between its load and its append) is run again on the
 /// new head (docs/design/pipeline.md §4), up to `max_race_runs` runs, the
@@ -586,8 +593,9 @@ impl<'k> Kernel<'k> {
     }
 
     /// Measures through `metrics` (angzarr-ports' metrics port): each
-    /// input's causation depth for the aggregate that takes it, and each
-    /// refusal per command and refusal type. By default, with the
+    /// input's causation depth for the aggregate that takes it, each
+    /// refusal per command and refusal type, and each publish given up per
+    /// aggregate and failure code. By default, with the
     /// `opentelemetry` feature, the global OpenTelemetry meter provider's
     /// (`angzarr_ports::metrics::GlobalOpenTelemetry`): an application
     /// installs its provider (and so its exporter), or every measure is a
@@ -623,15 +631,33 @@ impl<'k> Kernel<'k> {
 
     /// Publishes each step's committed events to `publish`, right after
     /// the step's write lands ([`crate::Publishes`]): the live feed a bus
-    /// delivers. None by default.
+    /// delivers. A publish that fails is tried again as the kernel retries
+    /// ([`Kernel::on_retryable`]), then given up and reported
+    /// ([`crate::log::PUBLISH`], [`Kernel::metrics`]); the commit stands.
+    /// None by default.
     pub fn publish_to(mut self, publish: &'k dyn crate::Publishes) -> Kernel<'k> {
         self.publish = Some(publish);
         self
     }
 
+    /// Where and how this kernel publishes a step's committed events, if it
+    /// publishes ([`Kernel::publish_to`]): retried with its retry settings
+    /// on its timer, a publish given up counted by its metrics.
+    pub(crate) fn publishing(&self) -> Option<crate::publish::Publishing<'k>> {
+        let to = self.publish?;
+        Some(crate::publish::Publishing {
+            to,
+            retry: self.retry,
+            wait: self.wait,
+            metrics: self.metrics,
+        })
+    }
+
     /// Retries a step's retryable failure as `retry` says, then
     /// dead-letters it ([`OnRetryable::default`] unless told otherwise;
-    /// `max_retries = 0` turns it off).
+    /// `max_retries = 0` turns it off). A failed publish of a step's
+    /// committed events is retried the same way, then reported
+    /// ([`Kernel::publish_to`]).
     pub fn on_retryable(mut self, retry: OnRetryable) -> Kernel<'k> {
         self.retry = retry;
         self
@@ -800,7 +826,7 @@ impl<'k> Kernel<'k> {
             });
         }
         let letters = CallLetters::new(self.dead_letters, None);
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let registry = self.registry;
         let usable =
             |snapshot: &angzarr_proto::v1::Snapshot| registry.snapshot_usable(D::NAME, snapshot);
@@ -1074,7 +1100,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Handled, Failure<Rejected>> {
         self.outbox_kept(store).map_err(Failure::Kernel)?;
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let handled = self
             .chain(&mut port, &letters, checked, sampled, waited)
             .await;
@@ -1206,7 +1232,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         self.outbox_kept(store).map_err(Failure::Kernel)?;
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let resumed = self.resume_on(&mut port, &letters, sampled).await;
         match lettered(resumed.map(Handled::Applied), letters.take())? {
             Handled::Applied(recorded) => Ok(recorded),
@@ -1266,7 +1292,7 @@ impl<'k> Kernel<'k> {
             return Ok(0);
         }
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publish);
+        let mut port = StorePort::new(store, &letters, self.publishing());
         let book = EventBook {
             cover: Some(stream.to_cover()),
             snapshot: None,
