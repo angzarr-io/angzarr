@@ -18,8 +18,18 @@
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
 //!   purged mid-read.
 //!
-//! Every port the inner store has, the wrapper has: the base ports always,
-//! the opt-in ones where the inner store implements them, passed through.
+//! The wrapper has these ports of the inner store's, each where the inner
+//! store has it, passed through: the base ones ([`EventStore`],
+//! [`SnapshotStore`], [`PositionStore`]), [`Purge`](crate::Purge),
+//! [`Changes`], [`Watch`], [`ListStreams`], [`Processed`], [`Outbox`],
+//! [`DeadLetterStore`] and [`ReadStore`]. It has no other: not
+//! [`Editions`](crate::Editions) (nor so
+//! [`EditionKnown`](crate::EditionKnown)),
+//! [`ReadByCorrelation`](crate::ReadByCorrelation),
+//! [`ReadUntilTime`](crate::ReadUntilTime),
+//! [`CommitNotify`](crate::CommitNotify), [`Export`](crate::Export),
+//! [`Import`](crate::Import), [`Migrations`](crate::Migrations) or
+//! [`Backup`](crate::Backup).
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
