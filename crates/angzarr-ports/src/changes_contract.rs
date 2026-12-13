@@ -4,7 +4,11 @@
 //! [`ChangesFixture`] and runs them with
 //! [`changes_contract!`](crate::changes_contract), one test per check
 //! (the purge checks under its `purge` arm, the edition checks, for a
-//! store with [`Editions`](crate::store::Editions), under its `editions` arm).
+//! store with [`Editions`](crate::store::Editions), under its `editions` arm,
+//! and the retention check under its `retention` arm). A feed that keeps
+//! everything has no retention to check: it runs the `retention` arm with
+//! `#[ignore = "<why>"]` beside its test attribute, so the check is
+//! reported skipped, never passed.
 //!
 //! Every check is proven able to fail: `tests/meta.rs` runs it on a feed
 //! broken on purpose and requires it to catch the bug.
@@ -59,23 +63,27 @@ pub trait ChangesFixture {
 
     /// Age the feed so that a cursor taken before this call is older than
     /// what it keeps (commit as many touches as its retention, or its
-    /// admin's expiry): `true` if the feed's memory is bounded, `false` if
-    /// it keeps everything (the check is then vacuous).
-    fn expire(&self) -> impl Future<Output = bool>;
-
-    /// Close every handle and open the store again from what it kept:
-    /// `Some(handle)` for a durable store (the reopen checks run), `None`,
-    /// the default, for one with no persistence, which has no reopen and
-    /// no restart to survive: a follower that outlived it holds a foreign
-    /// cursor, which [`an_unknown_cursor_is_an_overflow_never_nothing_changed`]
-    /// covers.
-    fn reopen(&self) -> impl Future<Output = Option<Self::Store>> {
-        async { None }
+    /// admin's expiry). Only the `retention` arm calls it. By default it
+    /// ages nothing and fails the check that called it: a feed that keeps
+    /// everything leaves it so, and runs that arm ignored (the module).
+    fn expire(&self) -> impl Future<Output = ()> {
+        async {
+            panic!(
+                "the fixture ages no feed: a feed that keeps everything runs the `retention` arm \
+                 ignored"
+            );
+        }
     }
+
+    /// What a restart leaves of the fixture's store, every handle closed:
+    /// a durable store opened again from what it kept; a store with no
+    /// persistence, a new, empty store in its place, its feed gone with
+    /// the old one (so a cursor of that one is another store's).
+    fn reopen(&self) -> impl Future<Output = Self::Store>;
 }
 
 /// Every check's name, in [`changes_contract!`](crate::changes_contract)'s
-/// order.
+/// arms.
 pub const CHECKS: &[&str] = &[
     "a_commit_to_one_stream_is_reported_as_that_stream_and_no_other",
     "many_commits_to_one_stream_are_reported_once_at_its_latest_head",
@@ -360,9 +368,7 @@ pub async fn a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_contin
     let store = fixture.handle().await;
     let old = cursor(&store).await;
     commit(&store, 1, 1).await;
-    if !fixture.expire().await {
-        return;
-    }
+    fixture.expire().await;
     let Changed::Overflow { next } = store.changed_since(&old, PAGE).await.expect("an answer")
     else {
         panic!("a cursor older than the feed keeps is an overflow");
@@ -467,18 +473,17 @@ pub async fn the_cursor_now_is_consistent_with_changed_since<F: ChangesFixture>(
     assert_eq!(covers(&from_now), [stream(2).to_cover()]);
 }
 
-/// A durable store, reopened, either understands the cursor taken before and
-/// tells what changed since, or answers an overflow: a follower never
-/// misses a commit silently.
+/// A store, restarted, either understands the cursor taken before and tells
+/// what changed since, or answers an overflow: a follower never misses a
+/// commit silently. A store with no persistence restarts as a new, empty
+/// one, to which the cursor is another store's: an overflow.
 pub async fn the_feed_survives_a_reopen_or_overflows<F: ChangesFixture>(fixture: F) {
     let store = fixture.handle().await;
     commit(&store, 1, 1).await;
     let since = cursor(&store).await;
     commit(&store, 2, 1).await;
     drop(store);
-    let Some(reopened) = fixture.reopen().await else {
-        return;
-    };
+    let reopened = fixture.reopen().await;
     commit(&reopened, 3, 1).await;
     match reopened
         .changed_since(&since, PAGE)
@@ -541,12 +546,16 @@ macro_rules! changes_contract {
             a_cursor_taken_now_reports_nothing_until_the_next_commit,
             the_next_cursor_neither_skips_nor_repeats_a_change_used_back_to_back,
             two_writers_racing_lose_no_change,
-            a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_continues_correctly,
             an_unknown_cursor_is_an_overflow_never_nothing_changed,
             a_write_that_lands_no_event_reports_nothing,
             a_refused_write_reports_nothing,
             the_cursor_now_is_consistent_with_changed_since,
             the_feed_survives_a_reopen_or_overflows,
+        );
+    };
+    (retention, $(#[$t:meta])+, $f:expr) => {
+        $crate::changes_contract!(@each [$(#[$t])+], $f;
+            a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_continues_correctly,
         );
     };
     (purge, $(#[$t:meta])+, $f:expr) => {

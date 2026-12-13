@@ -4247,7 +4247,7 @@ impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
         broken(self.broken.bug)
     }
 
-    async fn expire(&self) -> bool {
+    async fn expire(&self) {
         use angzarr_ports::contract::{main_stream, page};
         let stream = main_stream("aging", 1);
         for sequence in 0..=65_536u64 {
@@ -4258,17 +4258,89 @@ impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
                 .await
                 .unwrap();
         }
-        true
     }
 
-    async fn reopen(&self) -> Option<Broken> {
+    async fn reopen(&self) -> Broken {
         let local = Local::default();
         local.reopened.store(true, Ordering::SeqCst);
-        Some(Broken {
+        Broken {
             local: Arc::new(local),
             ..self.broken.clone()
-        })
+        }
     }
+}
+
+/// A feed its fixture never ages (`ChangesFixture::expire` left as it is):
+/// the retention check must fail on it, never pass unrun.
+struct Unaged(BrokenFeed);
+
+impl angzarr_ports::contract::changes::ChangesFixture for Unaged {
+    type Store = Broken;
+
+    async fn handle(&self) -> Broken {
+        self.0.handle().await
+    }
+
+    async fn another(&self) -> Broken {
+        self.0.another().await
+    }
+
+    async fn reopen(&self) -> Broken {
+        self.0.reopen().await
+    }
+}
+
+/// Why: a fixture that does not age its feed has the retention check
+/// pass without running, and a feed that answers an old cursor with a
+/// part is never caught.
+#[test]
+fn the_retention_check_never_passes_a_feed_it_did_not_age() {
+    let outcome = run(
+        angzarr_ports::contract::changes::a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_continues_correctly(
+            Unaged(feed(Bug::Honest)),
+        ),
+    );
+    assert!(outcome.is_err(), "the retention check passed, unrun");
+}
+
+/// A store with no persistence: a restart leaves a new, empty store.
+struct Volatile(BrokenFeed);
+
+impl angzarr_ports::contract::changes::ChangesFixture for Volatile {
+    type Store = Broken;
+
+    async fn handle(&self) -> Broken {
+        self.0.handle().await
+    }
+
+    async fn another(&self) -> Broken {
+        self.0.another().await
+    }
+
+    async fn expire(&self) {
+        self.0.expire().await
+    }
+
+    async fn reopen(&self) -> Broken {
+        broken(self.0.broken.bug)
+    }
+}
+
+/// Why: a store with no persistence has a restart too, and what it leaves
+/// (a new, empty store) must not take a cursor of the store before it: the
+/// reopen check runs on it, and catches a feed that does.
+#[test]
+fn the_reopen_check_runs_on_a_store_with_no_persistence() {
+    use angzarr_ports::contract::changes::the_feed_survives_a_reopen_or_overflows as check;
+    honest_passed(
+        "the_feed_survives_a_reopen_or_overflows",
+        run(check(Volatile(feed(Bug::Honest)))),
+    );
+    bug_caught(
+        "the_feed_survives_a_reopen_or_overflows",
+        Bug::ChangesIgnoresIdentity,
+        caught(check(Volatile(feed(Bug::ChangesIgnoresIdentity)))),
+    );
 }
 
 macro_rules! catches_feed {

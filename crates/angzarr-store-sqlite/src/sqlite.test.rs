@@ -3627,7 +3627,7 @@ mod changes {
             store
         }
 
-        async fn expire(&self) -> bool {
+        async fn expire(&self) {
             // Seventy thousand touches in one statement: past what the
             // feed keeps.
             let store = self.handle().await;
@@ -3640,15 +3640,15 @@ mod changes {
             ex.execute(crate::statements::TRIM, [])
                 .await
                 .expect("and trimmed");
-            true
         }
 
-        async fn reopen(&self) -> Option<SqliteStore> {
-            Some(self.handle().await)
+        async fn reopen(&self) -> SqliteStore {
+            self.handle().await
         }
     }
 
     angzarr_ports::changes_contract!(#[tokio::test], File::new());
+    angzarr_ports::changes_contract!(retention, #[tokio::test], File::new());
     angzarr_ports::changes_contract!(editions, #[tokio::test], File::new());
 }
 
