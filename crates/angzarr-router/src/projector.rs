@@ -29,10 +29,11 @@ use std::collections::{HashMap, HashSet};
 use angzarr_proto::Any;
 
 use crate::cpb;
-use crate::error::{call_handler, map_handler_error, AngzarrReason, CodedError, HandlerError};
+use crate::error::{call_handler, map_handler_error, CodedError, HandlerError};
 use crate::pb;
 use crate::rebuild::{
-    fold_error, is_tombstone, page_fold_error, run_fold, FoldFailure, PageOrigin,
+    fold_cause, fold_error, is_tombstone, page_fold_error, run_fold, run_page_fold, FoldFailure,
+    PageOrigin,
 };
 
 pub use crate::PageContext;
@@ -228,29 +229,23 @@ impl<P> ProjectorDispatch<P> {
     }
 }
 
-/// Runs a projector's fold handler: its failure is the fold's cause, a key
-/// and args (decision 14.37): a coded error's own, a refusal's key (a
-/// projector cannot refuse), a panic's ANGZARR_REASON_HANDLER_PANICKED, and
-/// none for an unclassified error, whose text stays in its own log.
+/// Runs a projector's fold handler as a state's applier is run
+/// ([`run_page_fold`]): its failure is the fold's cause, a key and args
+/// (decision 14.37): a coded error's own, a refusal's key (a projector
+/// cannot refuse; [`fold_cause`]), a panic's
+/// ANGZARR_REASON_HANDLER_PANICKED, and none for an unclassified error,
+/// whose text stays in its own log.
 fn fold_handler(
     handler: impl FnOnce() -> Result<(), HandlerError>,
 ) -> Result<(), Option<pb::Diagnostic>> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(handler)) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(HandlerError::Coded(coded))) => Err(Some(coded.diagnostic())),
-        Ok(Err(HandlerError::Refused(refusal))) => Err(Some(pb::Diagnostic {
-            code: refusal.key().to_string(),
-            ..Default::default()
-        })),
-        Ok(Err(other)) => {
+    run_page_fold(handler, |err| match err {
+        HandlerError::Coded(coded) => fold_cause(&coded),
+        HandlerError::Refused(refusal) => fold_cause(&refusal),
+        other => {
             map_handler_error(other);
-            Err(None)
+            None
         }
-        Err(_) => Err(Some(pb::Diagnostic {
-            code: AngzarrReason::HandlerPanicked.as_str_name().to_string(),
-            ..Default::default()
-        })),
-    }
+    })
 }
 
 #[cfg(test)]

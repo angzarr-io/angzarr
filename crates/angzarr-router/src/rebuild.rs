@@ -123,11 +123,13 @@ pub fn fold_error(
     CodedError::fold_failed(origin.reason(), at, state_type_url, failure.cause.as_ref())
 }
 
-/// An applier's failure as a fold's cause: its key and args when it failed
-/// with a [`CodedError`], a [`Refusal`](crate::error::Refusal)'s key (an
-/// applier cannot refuse), else none (its text stays in its own log;
-/// decision 14.37).
-fn applier_cause(err: &(dyn std::error::Error + Send + Sync + 'static)) -> Option<pb::Diagnostic> {
+/// A fold's failure as its cause (decision 14.37): its key and args when it
+/// failed with a [`CodedError`], a [`Refusal`](crate::error::Refusal)'s key
+/// (a fold cannot refuse), else none (its text stays in its own log). An
+/// applier's failure and a projector fold handler's alike.
+pub(crate) fn fold_cause(
+    err: &(dyn std::error::Error + Send + Sync + 'static),
+) -> Option<pb::Diagnostic> {
     if let Some(coded) = err.downcast_ref::<CodedError>() {
         return Some(coded.diagnostic());
     }
@@ -150,20 +152,29 @@ fn panicked_cause() -> pb::Diagnostic {
     }
 }
 
+/// Runs business code folding one event (`fold`, the call of it): its
+/// failure as `cause` makes it the fold's cause, its panic as
+/// [`panicked_cause`]. A panic is answered, never unwound into the host.
+pub(crate) fn run_page_fold<E>(
+    fold: impl FnOnce() -> Result<(), E>,
+    cause: impl FnOnce(E) -> Option<pb::Diagnostic>,
+) -> Result<(), Option<pb::Diagnostic>> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(fold)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(cause(err)),
+        Err(_) => Err(Some(panicked_cause())),
+    }
+}
+
 /// Runs an applier on one event: its failure, or its panic, as the fold's
-/// cause ([`applier_cause`], [`panicked_cause`]). A panic is answered, never
-/// unwound into the host.
+/// cause ([`fold_cause`], [`run_page_fold`]).
 fn run_applier<S>(
     thunk: &ApplierFn<S>,
     state: &mut S,
     event: &Any,
     ctx: &PageContext<'_>,
 ) -> Result<(), Option<pb::Diagnostic>> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| thunk(state, event, ctx))) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(err)) => Err(applier_cause(&*err)),
-        Err(_) => Err(Some(panicked_cause())),
-    }
+    run_page_fold(|| thunk(state, event, ctx), |err| fold_cause(&*err))
 }
 
 /// Runs a batched fold, a state's or a projection's (`fold`, the call of

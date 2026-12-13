@@ -167,6 +167,18 @@ pub struct CodedError {
     pub grpc: GrpcCode,
 }
 
+/// The fully-qualified type name a type URL names: what follows its last
+/// `/`, whatever the prefix, or the whole URL when it has none. The one
+/// reader of an incoming type's name: a refusal's key, and the crate's
+/// `type_name_from_url`. It lives here because the coded-error vocabulary
+/// references nothing else in the router (archlint.toml).
+pub(crate) fn type_name(type_url: &str) -> &str {
+    match type_url.rfind('/') {
+        Some(idx) => &type_url[idx + 1..],
+        None => type_url,
+    }
+}
+
 /// A command's TYPED refusal, packed: one of the command's
 /// `CommandOptions.refuses` types (options.proto; decision 14.82). It is
 /// the business's answer, never an error status (decision 14.124): the
@@ -205,10 +217,10 @@ impl Refusal {
         self.0
     }
 
-    /// Its key: the refusal's fully-qualified type name.
+    /// Its key: the refusal's fully-qualified type name, read as every
+    /// incoming type is ([`type_name`]).
     pub fn key(&self) -> &str {
-        let url = &self.0.type_url;
-        url.rsplit_once('/').map_or(url.as_str(), |(_, name)| name)
+        type_name(&self.0.type_url)
     }
 
     /// The bug this refusal is where nothing may refuse:
