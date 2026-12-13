@@ -17,9 +17,9 @@ publish = false
 
 # The family's pins, as the other fixtures'.
 [dependencies]
-angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "9a3a5b0149df6a72cd362997391ebbf620684f3e" }
-angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "9a3a5b0149df6a72cd362997391ebbf620684f3e" }
-angzarr-router = { git = "https://github.com/angzarr-io/angzarr", rev = "9a3a5b0149df6a72cd362997391ebbf620684f3e" }
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "5afafc68dc53ba0f396b5073221cfb528c0325f1" }
+angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "5afafc68dc53ba0f396b5073221cfb528c0325f1" }
+angzarr-router = { git = "https://github.com/angzarr-io/angzarr", rev = "5afafc68dc53ba0f396b5073221cfb528c0325f1" }
 prost = "0.14"
 prost-types = "0.14"
 
