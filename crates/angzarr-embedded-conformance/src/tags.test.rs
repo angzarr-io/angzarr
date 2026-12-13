@@ -139,12 +139,22 @@ const SHAPE_AT_START: Tag = Tag {
     why: "embedded takes a component's shape only at start (decision 14.157)",
 };
 
-/// The fold is business code's: angzarr-router's, which runs the
-/// handler-contract tier for it. A binding here needs a typed aggregate of
-/// its own; the kernel's part, the history it delivers, is C-0287's.
+/// The fold is business code's: angzarr-router's `Rebuilder` folds the
+/// book the kernel assembles. The kernel's part, the book (its usable
+/// snapshot, only the pages after it, its next_sequence), is bound:
+/// C-0287 and C-0295 to C-0298 (`steps/state_building.test.rs`). No runner
+/// runs these: angzarr-router-conformance runs the handler-contract tier
+/// only, whose fold scenarios are its own (handling.feature's C-0688 and
+/// C-0670's fold rows, counter_dispatch.feature's C-0698), and this tier's
+/// business code is scripted, with no typed state to fold. Two would not
+/// pass against the router as written: C-0293 asks
+/// ANGZARR_REASON_PERSISTED_EVENT_CORRUPT for an event whose bytes do not
+/// decode, where the handler-contract tier (C-0698) and the router answer
+/// ANGZARR_REASON_FOLD_FAILED; and C-0294's missing required field has no
+/// proto3 meaning.
 const UNBOUND_FOLD: Tag = Tag {
     name: "unbound_router_fold",
-    why: "the fold is business code's (angzarr-router's); no typed aggregate binds it here",
+    why: "the fold is business code's (angzarr-router's Rebuilder), and no runner runs these: the router's runs the handler-contract tier only, and this tier's scripted business code folds no typed state",
 };
 
 const UNBOUND: Tag = Tag {
@@ -317,10 +327,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0292", UNBOUND_FOLD),
     ("C-0293", UNBOUND_FOLD),
     ("C-0294", UNBOUND_FOLD),
-    ("C-0295", UNBOUND_FOLD),
-    ("C-0296", UNBOUND_FOLD),
-    ("C-0297", UNBOUND_FOLD),
-    ("C-0298", UNBOUND_FOLD),
     ("C-0299", UNBOUND_FOLD),
     ("C-0300", UNBOUND_FOLD),
     ("C-0301", UNBOUND_FOLD),

@@ -83,6 +83,8 @@ pub(crate) mod refusals;
 mod root_fields;
 #[path = "steps/script.test.rs"]
 mod script;
+#[path = "steps/state_building.test.rs"]
+pub(crate) mod state_building;
 #[path = "steps/streams.test.rs"]
 mod streams;
 #[path = "steps/subscriptions.test.rs"]
