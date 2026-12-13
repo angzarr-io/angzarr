@@ -393,9 +393,9 @@ in `*.test.rs` beside the code and say why.
 The tests are red on purpose; S1 to S3 bring them to main and turn them
 green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
 
-- angzarr-embedded `spawn.rs`: `pub trait Spawn: MaybeSend + MaybeSync {
-  fn spawn(&self, task: BoxFuture<'static, ()>); }`, re-exported as
-  `angzarr_embedded::Spawn`;
+- `pub trait Spawn: MaybeSend + MaybeSync {
+  fn spawn(&self, task: BoxFuture<'static, ()>); }`, angzarr-proto's (beside
+  the bounds it uses), re-exported as `angzarr_embedded::Spawn`;
 - angzarr-embedded `local.rs` (`pub mod local`):
   - `trait Serve { type Request; type Response; fn serve(&self, Request) ->
     BoxFuture<'_, Result<Response, CodedError>>; }`, what each instance runs;
@@ -439,9 +439,11 @@ they are brought to those keys when S2 takes them to main.
 
 ### S1. The spawn seam, host-supplied, wasm-capable (remains)
 
-- **angzarr-embedded:** `pub trait Spawn: MaybeSend + MaybeSync { fn spawn(&self,
-  task: BoxFuture<'static, ()>); }`. `BoxFuture` is `Send` only off wasm. No
-  executor dependency.
+- **angzarr-proto:** `pub trait Spawn: MaybeSend + MaybeSync { fn spawn(&self,
+  task: BoxFuture<'static, ()>); }`, beside the bounds, so every crate that
+  starts a task (angzarr-coordinator-grpc as well as the embedded runtime)
+  takes the one trait; angzarr-ports and angzarr-embedded re-export it.
+  `BoxFuture` is `Send` only off wasm. No executor dependency.
 - **angzarr-embedded-host:**
   - `TokioSpawn(Handle)`, with `TokioSpawn::current()`, beside `TokioWait`;
   - `Launcher::on(Handle)` becomes `Launcher::spawn_on(Arc<dyn Spawn>)`. The

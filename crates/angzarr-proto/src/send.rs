@@ -14,6 +14,16 @@
 //! well as angzarr-ports and angzarr-router, which re-export them. A type
 //! that is `MaybeSend` for one is for every other.
 //!
+//! [`Spawn`], the host's executor as angzarr sees it, is bounded by them
+//! and so is here beside them: angzarr is a library and the host is in
+//! control (IoC), so no crate starts a runtime or a thread of its own.
+//! Every task angzarr runs is handed to the [`Spawn`] the host gives it:
+//! tokio's `Handle::spawn` on a server (angzarr-embedded-host's
+//! `TokioSpawn`), `wasm_bindgen_futures::spawn_local` in a browser, or a
+//! deterministic executor in a test. Defined in the leaf, it reaches every
+//! crate that starts a task (angzarr-embedded, which re-exports it, and the
+//! gRPC coordinator alike), and this crate links no executor.
+//!
 //! **Not supported:** a native backend or component whose futures are not
 //! `Send`. On a native target the bounds require `Send`, and there is no
 //! second set.
@@ -51,6 +61,17 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// A boxed future: `Send` on every target but `wasm32`.
 #[cfg(target_arch = "wasm32")]
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+/// The host's executor: runs `task` to its end, on the host's terms.
+///
+/// The task is `Send` everywhere but `wasm32` ([`BoxFuture`]), and so is
+/// the spawner ([`MaybeSend`], [`MaybeSync`]): a browser host spawns a task
+/// whose futures hold non-`Send` handles, on a spawner that is itself
+/// single-threaded.
+pub trait Spawn: MaybeSend + MaybeSync {
+    /// Run `task` until it ends. It never blocks the caller.
+    fn spawn(&self, task: BoxFuture<'static, ()>);
+}
 
 #[cfg(test)]
 #[path = "send.test.rs"]

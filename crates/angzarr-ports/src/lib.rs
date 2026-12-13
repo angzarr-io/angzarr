@@ -126,7 +126,7 @@ pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
-pub use send::{MaybeSend, MaybeSync};
+pub use send::{MaybeSend, MaybeSync, Spawn};
 #[cfg(feature = "purge")]
 pub use store::Purge;
 pub use store::{

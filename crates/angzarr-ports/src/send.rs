@@ -9,9 +9,10 @@
 //!
 //! The bounds are angzarr-proto's, re-exported at this crate's root: one
 //! definition for the store ports, the dispatch traits and the proto crates'
-//! code, so a type that is `MaybeSend` for one is for every other.
+//! code, so a type that is `MaybeSend` for one is for every other. So is
+//! [`Spawn`], the host's executor, which they bound.
 //!
 //! **Not supported:** a native backend whose futures are not `Send`. On a
 //! native target the ports require `Send`, and there is no second set.
 
-pub use angzarr_proto::{MaybeSend, MaybeSync};
+pub use angzarr_proto::{MaybeSend, MaybeSync, Spawn};
