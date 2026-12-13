@@ -27,8 +27,8 @@ fn rendered(catalog: &presentation::Catalog, d: &dyn Diagnostic) -> String {
 }
 
 /// A build script's English is Fluent's rendering of the catalogs, for
-/// every error it can show: its own, and the generator's refusals (nested
-/// in [`BuildError::Codegen`]).
+/// every error it can show: its own, and the generator's refusals (as
+/// [`BuildError::Codegen`]), a spec key's the spec's message.
 #[test]
 fn a_build_scripts_english_is_the_catalogs_for_every_error() {
     let catalog = fluent();
@@ -41,28 +41,79 @@ fn a_build_scripts_english_is_the_catalogs_for_every_error() {
         );
     }
     for refusal in angzarr_codegen::diagnostic_samples() {
-        // A refusal under a spec key (decision 14.157) in the spec's English.
-        let text = match angzarr_proto::reason_key_args(refusal.code()) {
-            Some(_) => angzarr_proto::REASONS_EN_US.1,
-            None => angzarr_codegen::EN_US.1,
-        };
-        let shown = English(text, &*refusal).to_string();
+        let shown = English(super::catalog_of(&*refusal), &*refusal).to_string();
         assert_eq!(shown, rendered(&catalog, &*refusal), "{}", refusal.code());
     }
+    let keyed = BuildError::Codegen(
+        angzarr_codegen::UseError::PolicyNameTaken {
+            name: "TablePolicy".to_string(),
+            first: "table.v1.TablePolicy".to_string(),
+            second: "seat.v1.TablePolicy".to_string(),
+        }
+        .into(),
+    );
+    assert_eq!(format!("{keyed:?}"), rendered(&catalog, &keyed));
+}
+
+/// Why: a build answers the generator's refusal as the refusal itself
+/// (decision 14.157), its code and args and what it relates, never a code
+/// of its own around it: the host and the tools answer one key for one
+/// condition.
+#[test]
+fn a_generators_refusal_displays_as_its_own_code_and_args() {
+    let refused = BuildError::Codegen(
+        angzarr_codegen::AppError::Refused {
+            first: angzarr_codegen::AppLint::DuplicateComponent {
+                name: "table".to_string(),
+            },
+            more: vec![angzarr_codegen::AppLint::EmptyLaunch {
+                name: "dealer".to_string(),
+            }],
+        }
+        .into(),
+    );
+    assert_eq!(
+        refused.to_string(),
+        "ANGZARR_REASON_DUPLICATE_COMPONENT registered=table refused=table"
+    );
+    let related: Vec<String> = refused.related().iter().map(|d| d.to_string()).collect();
+    assert_eq!(related, ["angzarr-codegen-app-empty-launch name=dealer"]);
+    let own = BuildError::Codegen(
+        angzarr_codegen::UseError::NoWirePath {
+            package: "shop.v1".to_string(),
+        }
+        .into(),
+    );
+    assert_eq!(
+        own.to_string(),
+        "angzarr-codegen-no-wire-path package=shop.v1"
+    );
+    let keyed = BuildError::Codegen(
+        angzarr_codegen::UseError::PolicyNameTaken {
+            name: "TablePolicy".to_string(),
+            first: "table.v1.TablePolicy".to_string(),
+            second: "seat.v1.TablePolicy".to_string(),
+        }
+        .into(),
+    );
+    assert_eq!(keyed.code(), "ANGZARR_REASON_GENERATED_NAME_TAKEN");
+    assert_eq!(
+        keyed.to_string(),
+        "ANGZARR_REASON_GENERATED_NAME_TAKEN name=TablePolicy first=table.v1.TablePolicy second=seat.v1.TablePolicy"
+    );
 }
 
 #[test]
 fn an_error_displays_as_its_code_and_args() {
-    let refusal = angzarr_codegen::UseError::NoWirePath {
+    let error = BuildError::ExternPackageListed {
         package: "shop.v1".to_string(),
+        proto: "shop/v1/shop.proto".to_string(),
     };
-    let error = BuildError::Codegen(refusal.clone().into());
     assert_eq!(
         error.to_string(),
         format!(
-            "{} error={} error.package=shop.v1",
-            code!("codegen"),
-            refusal.code()
+            "{} package=shop.v1 proto=shop/v1/shop.proto",
+            code!("extern-package-listed")
         )
     );
 }

@@ -1436,7 +1436,9 @@ pub enum BuildError {
     /// package of `proto`, one of the protos it generates: prost would
     /// generate none of its types, and its module would be empty.
     ExternPackageListed { package: String, proto: String },
-    /// The generator refused the protos.
+    /// The generator refused the protos: answered as the refusal it wraps,
+    /// its code (a spec key where the generator's is one, decision 14.157)
+    /// and args.
     Codegen(angzarr_codegen::CodegenError),
 }
 
@@ -1451,22 +1453,30 @@ impl fmt::Display for BuildError {
 /// A build script's `main` returning `Result<(), BuildError>` prints the
 /// error with `Debug`, where a person reads it: its English, its message in
 /// this crate's catalog ([`EN_US`]), the generator's refusal its own message
-/// in the generator's ([`angzarr_codegen::EN_US`]).
+/// in the generator's ([`angzarr_codegen::EN_US`]), or under a spec key the
+/// spec's ([`angzarr_proto::REASONS_EN_US`]).
 impl fmt::Debug for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BuildError::Codegen(error) => {
-                fmt::Display::fmt(&English(angzarr_codegen::EN_US.1, error), f)
-            }
+            BuildError::Codegen(error) => fmt::Display::fmt(&English(catalog_of(error), error), f),
             _ => fmt::Display::fmt(&English(EN_US.1, self), f),
         }
+    }
+}
+
+/// The catalog holding `refusal`'s message: the spec's for a spec key, else
+/// the generator's.
+fn catalog_of(refusal: &dyn Diagnostic) -> &'static str {
+    match angzarr_proto::reason_key_args(refusal.code()) {
+        Some(_) => angzarr_proto::REASONS_EN_US.1,
+        None => angzarr_codegen::EN_US.1,
     }
 }
 
 impl std::error::Error for BuildError {}
 
 impl Diagnostic for BuildError {
-    fn code(&self) -> &'static str {
+    fn code(&self) -> &str {
         match self {
             BuildError::NoOutDir => code!("no-out-dir"),
             BuildError::OutDirNotAbsolute { .. } => code!("out-dir-not-absolute"),
@@ -1481,11 +1491,11 @@ impl Diagnostic for BuildError {
                 code!("own-root-holds-angzarr-options")
             }
             BuildError::ExternPackageListed { .. } => code!("extern-package-listed"),
-            BuildError::Codegen(_) => code!("codegen"),
+            BuildError::Codegen(error) => error.code(),
         }
     }
 
-    fn args(&self) -> Vec<(&'static str, Arg)> {
+    fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             BuildError::NoOutDir => Vec::new(),
             BuildError::Io { path, detail } => vec![
@@ -1509,7 +1519,14 @@ impl Diagnostic for BuildError {
                 ("package", package.as_str().into()),
                 ("proto", proto.as_str().into()),
             ],
-            BuildError::Codegen(error) => vec![("error", Arg::nested(error))],
+            BuildError::Codegen(error) => error.args(),
+        }
+    }
+
+    fn related(&self) -> Vec<&dyn Diagnostic> {
+        match self {
+            BuildError::Codegen(error) => error.related(),
+            _ => Vec::new(),
         }
     }
 }
@@ -1528,7 +1545,8 @@ impl BuildError {
     }
 }
 
-/// One value of every error this crate defines, for the catalog test.
+/// One value of every error this crate defines, for the catalog test: a
+/// generator's refusal is the generator's (`angzarr_codegen`'s samples).
 pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     let mut samples: Vec<Box<dyn Diagnostic>> = error_samples()
         .into_iter()
@@ -1564,7 +1582,6 @@ fn error_samples() -> Vec<BuildError> {
             package: s(),
             proto: s(),
         },
-        BuildError::Codegen(angzarr_codegen::UseError::NoWirePath { package: s() }.into()),
     ]
 }
 
