@@ -629,7 +629,8 @@ impl angzarr_ports::PositionStore for Unkept {
 /// events and position, so a crash before they are sent loses none
 /// (decision 14.118); over a store that keeps none, a kernel with a
 /// process manager registered refuses the call, before anything is
-/// written, under its own code, never a run without one.
+/// written, under `ANGZARR_REASON_STORE_NO_OUTBOX` naming the process
+/// manager (decision 14.157), never a run without one.
 #[test]
 fn a_process_manager_over_a_store_with_no_outbox_is_refused() {
     let (registry, handed) = registered(OPENED, Answers::default());
@@ -645,7 +646,11 @@ fn a_process_manager_over_a_store_with_no_outbox_is_refused() {
     };
     assert_eq!(
         coded_diagnostic::Diagnostic::code(&error),
-        "angzarr-embedded-process-manager-without-outbox"
+        "ANGZARR_REASON_STORE_NO_OUTBOX"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!("ANGZARR_REASON_STORE_NO_OUTBOX component={NAME}")
     );
     assert!(pages(&store.0, &cover("account", 1)).is_empty());
     assert!(handed.lock().unwrap().is_empty());

@@ -86,8 +86,8 @@ pub trait ProcessManager: State + Sync {
 /// descriptor's rules version. Refused for a descriptor that is not a
 /// process manager's ([`Misconfigured::DescriptorOfAnotherKind`]) and for
 /// one naming another aggregate than `P::AGGREGATE` or a source `P` does
-/// not read ([`Misconfigured::DescriptorNoAggregate`]): the descriptor of
-/// another process manager.
+/// not read ([`Misconfigured::DescriptorNotItsComponent`]): the descriptor
+/// of another process manager.
 pub(crate) fn described<P: ProcessManager>(
     descriptor: &ComponentDescriptor,
     fresh: impl Fn() -> P + Send + Sync + 'static,
@@ -105,7 +105,7 @@ pub(crate) fn described<P: ProcessManager>(
     let unread = (declared.input_aggregates.iter())
         .any(|input| !sources.iter().any(|(source, _)| source == input));
     if declared.aggregate != P::AGGREGATE || unread {
-        return Err(Misconfigured::DescriptorNoAggregate {
+        return Err(Misconfigured::DescriptorNotItsComponent {
             component: descriptor.name.clone(),
             kind: ComponentKind::ProcessManager.as_str_name().to_string(),
         });

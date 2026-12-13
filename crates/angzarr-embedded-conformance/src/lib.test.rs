@@ -170,35 +170,15 @@ fn coordinator_contract() {
     );
 }
 
-/// compensation.feature's rows not run, by key, and why.
-const COMPENSATION_TAGGED: &[(&str, tags::Tag)] = &[(
-    "C-0792#2",
-    tags::Tag {
-        name: "unbound_reason_key",
-        why: "the refusal's spec key, ANGZARR_REASON_UNDO_TARGETS_COMMAND (decision 14.157): the tooling still answers its crate's code",
-    },
-)];
-
-/// compensation.feature, run: every scenario passes but the rows of
-/// [`COMPENSATION_TAGGED`].
+/// compensation.feature, run: every scenario passes, none tagged.
 #[test]
 fn compensation_tooling() {
-    let run_tagged = std::env::var_os("SPEC_RUN_TAGGED").is_some();
     let writer = block_on(
         compensation::Shipment::cucumber()
             .with_default_cli()
             .fail_on_skipped()
-            .filter_run(compensation_feature(), move |_, _, scenario| {
-                let key = tags::key(scenario);
-                run_tagged
-                    || !COMPENSATION_TAGGED
-                        .iter()
-                        .any(|(tagged, _)| key.as_deref() == Some(*tagged))
-            }),
+            .run(compensation_feature()),
     );
-    for (key, tag) in COMPENSATION_TAGGED {
-        println!("compensation: @{} {key}: {}", tag.name, tag.why);
-    }
     assert!(
         !writer.execution_has_failed(),
         "{} scenarios failed ({} steps failed, {} skipped), {} parsing errors: see the output above",

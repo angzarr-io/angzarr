@@ -32,9 +32,11 @@ fn the_kernel_classifies_every_status_itself() {
 
 /// An unreachable handler on the wire, under decision 14.49's key,
 /// UNAVAILABLE (a retryable bug) with its aggregate and cause. A stored
-/// stream of an aggregate the application did not register is embedded's own
-/// error, which the spec has no key for: it keeps its own code and has no
-/// coordinator's answer.
+/// stream of an aggregate the application did not register is a
+/// misconfiguration, under decision 14.157's key, INTERNAL, naming the
+/// aggregate. A delivery waiting on an event no source has is embedded's
+/// own error, which the spec has no key for: it keeps its own code and has
+/// no coordinator's answer.
 #[test]
 fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its_key() {
     use coded_diagnostic::{code, Diagnostic};
@@ -60,14 +62,29 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
     };
-    let deep = KernelError::UnregisteredAggregate {
+    let unregistered = KernelError::UnregisteredAggregate {
         aggregate: "ledger".to_string(),
     };
-    assert_eq!(deep.code(), code!("unregistered-aggregate"));
     assert_eq!(
-        deep.to_string(),
-        concat!(code!("unregistered-aggregate"), " aggregate=ledger")
+        unregistered.to_string(),
+        "ANGZARR_REASON_AGGREGATE_NOT_REGISTERED aggregate=ledger"
     );
+    assert_eq!(
+        coded(unregistered),
+        (
+            AngzarrReason::AggregateNotRegistered
+                .as_str_name()
+                .to_string(),
+            extras(&[("aggregate", "ledger")]),
+            GrpcCode::Internal
+        )
+    );
+    let deep = KernelError::PredecessorMissing {
+        stream: stream(),
+        sequence: 3,
+        missing: 2,
+    };
+    assert_eq!(deep.code(), code!("predecessor-missing"));
     assert!(deep.as_coded().is_none(), "no spec key: no wire answer");
     assert_eq!(
         coded(KernelError::HandlerUnavailable {

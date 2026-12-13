@@ -243,7 +243,8 @@ fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
 
 /// A descriptor is the component's only when it names the aggregate the
 /// Rust decodes and folds: one of another aggregate is refused at
-/// registration, and nothing is half-registered.
+/// registration, naming the component as it is registered (decision
+/// 14.157), and nothing is half-registered.
 #[test]
 fn a_descriptor_of_another_aggregate_is_refused() {
     let mut registry = Registry::new();
@@ -255,8 +256,8 @@ fn a_descriptor_of_another_aggregate_is_refused() {
                 handlers::<Ledger>(),
             )
             .err(),
-        Some(Misconfigured::DescriptorNoAggregate {
-            component: "account".to_string(),
+        Some(Misconfigured::DescriptorNotItsComponent {
+            component: "ledger".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
         })
     );

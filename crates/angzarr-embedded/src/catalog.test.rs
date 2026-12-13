@@ -197,6 +197,7 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
     assert_eq!(
         keys,
         [
+            "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT",
             "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
             "ANGZARR_REASON_DUPLICATE_COMPONENT",

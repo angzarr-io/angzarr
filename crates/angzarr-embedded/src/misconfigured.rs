@@ -38,6 +38,12 @@ pub enum Misconfigured {
     /// An aggregate or process manager naming no aggregate:
     /// `ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE`.
     DescriptorNoAggregate { component: String, kind: String },
+    /// A component (`component`, as it is registered; `kind`, its kind)
+    /// given the descriptor of another component of its kind: one naming
+    /// another aggregate, output aggregate or sources than its code reads
+    /// or sends to (decision 14.157):
+    /// `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`.
+    DescriptorNotItsComponent { component: String, kind: String },
     /// An aggregate or process manager with no state (or a state with no
     /// type): `ANGZARR_REASON_MISSING_STATE_TYPE`.
     MissingStateType { component: String, kind: String },
@@ -58,24 +64,26 @@ pub enum Misconfigured {
     },
     /// A policy subscribed on a bus with its positions kept in memory
     /// (`Subscription::ephemeral`): a policy's position must move with its
-    /// outputs in the store's one write, which a position in memory cannot.
-    /// `angzarr-embedded-ephemeral-policy`.
+    /// outputs in the store's one write, which a position in memory cannot
+    /// (bus-interface.md section 17). `ANGZARR_REASON_POSITIONS_NOT_ATOMIC`.
     EphemeralPolicy { component: String },
     /// A hand-written component registered by a name its generated
     /// descriptors do not hold ([`GeneratedDescriptors`](super::GeneratedDescriptors)):
     /// its proto declares no component of that name.
-    /// `angzarr-embedded-unknown-component`.
+    /// `ANGZARR_REASON_COMPONENT_NOT_DECLARED`.
     UnknownComponent { component: String },
     /// The generated descriptor of `component` does not decode as a
     /// `ComponentDescriptor`: prost's error is `ext_err_txt`.
-    /// `angzarr-embedded-descriptor-undecodable`.
+    /// `ANGZARR_REASON_DESCRIPTOR_UNDECODABLE`.
     DescriptorUndecodable {
         component: String,
         ext_err_txt: String,
     },
     /// A hand-written component registered by a descriptor of another kind
     /// (`kind`) than its own (`expected`): a policy by an aggregate's, say.
-    /// `angzarr-embedded-descriptor-of-another-kind`.
+    /// `ANGZARR_REASON_DESCRIPTOR_NO_KIND`, naming `component`: the kinds
+    /// are the registration's and the descriptor's to read (decision
+    /// 14.157).
     DescriptorOfAnotherKind {
         component: String,
         kind: String,
@@ -115,7 +123,7 @@ pub enum Misconfigured {
     },
     /// An application started with no spawner ([`Spawn`](super::Spawn)):
     /// its tasks run on the host's executor only, and angzarr starts none
-    /// of its own. `angzarr-embedded-no-spawner`.
+    /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
     NoSpawner,
 }
 
@@ -139,23 +147,20 @@ impl Diagnostic for Misconfigured {
             M::MissingRulesVersion { .. } => AngzarrReason::MissingRulesVersion,
             M::DescriptorNoKind { .. } => AngzarrReason::DescriptorNoKind,
             M::DescriptorNoAggregate { .. } => AngzarrReason::DescriptorNoAggregate,
+            M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
             M::MissingStateType { .. } => AngzarrReason::MissingStateType,
             M::NoInputAggregate { .. } => AngzarrReason::NoInputAggregate,
             M::PolicyNoOutputAggregate { .. } => AngzarrReason::PolicyNoOutputAggregate,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
-            M::EphemeralPolicy { .. } => return "angzarr-embedded-ephemeral-policy",
-            M::UnknownComponent { .. } => return coded_diagnostic::code!("unknown-component"),
-            M::DescriptorUndecodable { .. } => {
-                return coded_diagnostic::code!("descriptor-undecodable")
-            }
-            M::DescriptorOfAnotherKind { .. } => {
-                return coded_diagnostic::code!("descriptor-of-another-kind")
-            }
+            M::EphemeralPolicy { .. } => AngzarrReason::PositionsNotAtomic,
+            M::UnknownComponent { .. } => AngzarrReason::ComponentNotDeclared,
+            M::DescriptorUndecodable { .. } => AngzarrReason::DescriptorUndecodable,
+            M::DescriptorOfAnotherKind { .. } => AngzarrReason::DescriptorNoKind,
             M::UpcasterNotItsComponent { .. } => AngzarrReason::UpcasterNotItsComponent,
             M::UpcastFromCurrentType { .. } => AngzarrReason::UpcastFromCurrentType,
             M::UpcastRuleDuplicate { .. } => AngzarrReason::UpcastRuleDuplicate,
             M::UpcastChainNotCurrent { .. } => AngzarrReason::UpcastChainNotCurrent,
-            M::NoSpawner => return coded_diagnostic::code!("no-spawner"),
+            M::NoSpawner => AngzarrReason::NoExecutor,
         };
         key.as_str_name()
     }
@@ -180,8 +185,10 @@ impl Diagnostic for Misconfigured {
             }
             M::MissingRulesVersion { component }
             | M::DescriptorNoKind { component }
+            | M::DescriptorOfAnotherKind { component, .. }
             | M::PolicyNoOutputAggregate { component } => vec![text(args::COMPONENT, component)],
             M::DescriptorNoAggregate { component, kind }
+            | M::DescriptorNotItsComponent { component, kind }
             | M::MissingStateType { component, kind }
             | M::NoInputAggregate { component, kind } => vec![
                 text(args::COMPONENT, component),
@@ -204,16 +211,7 @@ impl Diagnostic for Misconfigured {
                 ext_err_txt,
             } => vec![
                 text(args::COMPONENT, component),
-                text("ext_err_txt", ext_err_txt),
-            ],
-            M::DescriptorOfAnotherKind {
-                component,
-                kind,
-                expected,
-            } => vec![
-                text(args::COMPONENT, component),
-                text(args::COMPONENT_KIND, kind),
-                text("expected", expected),
+                text(args::EXT_ERR_TXT, ext_err_txt),
             ],
             M::UpcasterNotItsComponent {
                 component,

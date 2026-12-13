@@ -469,7 +469,7 @@ fn a_policy_by_another_policys_descriptor_is_refused() {
         assert_eq!(registry.all_policies().count(), 0);
         error
     };
-    let another = Some(crate::Misconfigured::DescriptorNoAggregate {
+    let another = Some(crate::Misconfigured::DescriptorNotItsComponent {
         component: "both".to_string(),
         kind: "COMPONENT_KIND_POLICY".to_string(),
     });

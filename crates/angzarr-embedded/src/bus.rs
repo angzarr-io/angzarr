@@ -365,7 +365,8 @@ where
     /// positions), and for a remote source ([`Misconfigured::RemoteSource`]:
     /// its events are its coordinator's). A policy whose positions
     /// are kept in memory is refused too
-    /// ([`Misconfigured::EphemeralPolicy`]): its position moves with its
+    /// ([`Misconfigured::EphemeralPolicy`],
+    /// `ANGZARR_REASON_POSITIONS_NOT_ATOMIC`): its position moves with its
     /// outputs in the store's one write. A projector may keep its positions
     /// in memory (`Subscription::ephemeral`): it is handed every stream from
     /// 0 each serve, nothing is stored under its name, and it must be

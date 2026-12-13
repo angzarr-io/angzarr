@@ -2318,7 +2318,7 @@ async fn an_ephemeral_policy_is_refused_naming_it() {
         }
     );
     use coded_diagnostic::Diagnostic as _;
-    assert_eq!(refused.code(), "angzarr-embedded-ephemeral-policy");
+    assert_eq!(refused.code(), "ANGZARR_REASON_POSITIONS_NOT_ATOMIC");
     assert!(bus.subscribe(bookkeeping()).is_ok(), "durable, it is taken");
 }
 

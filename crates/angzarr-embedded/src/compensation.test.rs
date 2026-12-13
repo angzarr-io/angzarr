@@ -184,13 +184,17 @@ fn registering_a_step_whose_undo_becomes_a_command_is_refused() {
     );
 }
 
+/// Why: a step whose undo targets a command is a misconfiguration
+/// refused under its spec key, naming the step and the command's type, as
+/// the key declares them (decision 14.157): never a code of
+/// angzarr-embedded's own.
 #[test]
 fn the_refusal_is_a_diagnostic_naming_its_step_and_command() {
     let warning = UndoTargetsCommand {
         step: "ship",
         command: "toy.v1.Ship".to_string(),
     };
-    assert_eq!(warning.code(), "angzarr-embedded-undo-targets-command");
+    assert_eq!(warning.code(), "ANGZARR_REASON_UNDO_TARGETS_COMMAND");
     let args: Vec<(&str, String)> = warning
         .args()
         .into_iter()
@@ -203,7 +207,7 @@ fn the_refusal_is_a_diagnostic_naming_its_step_and_command() {
         args,
         [
             ("step", "ship".to_string()),
-            ("command", "toy.v1.Ship".to_string())
+            ("command_type", "toy.v1.Ship".to_string())
         ]
     );
     assert!(warning.to_string().contains("toy.v1.Ship"), "{warning}");
