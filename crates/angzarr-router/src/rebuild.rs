@@ -220,8 +220,9 @@ pub fn page_fold_error(
 }
 
 /// Folds a batch of event pages (with their book's cover) into state in one
-/// call: the batched alternative to per-type appliers, for state the router
-/// holds on a host's behalf (router-owned state across the C ABI).
+/// call: the batched alternative to per-type appliers, for a host that
+/// folds its state itself, a batch at a time (angzarr-embedded folds its
+/// typed states this way, decoding each event as it applies it).
 pub type FoldFn<S> = Box<
     dyn Fn(&mut S, &[pb::EventPage], Option<&pb::Cover>) -> Result<(), FoldFailure> + Send + Sync,
 >;
@@ -283,8 +284,8 @@ impl<S> Rebuilder<S> {
     }
 
     /// Declares the state message's fully-qualified name, for state held as
-    /// something other than its own message (an `Any` across the C ABI).
-    /// An empty name declares none.
+    /// something other than its own message (a host's typed state, which
+    /// its codec encodes as that message). An empty name declares none.
     pub fn with_state_type(mut self, full_name: &str) -> Self {
         self.state_type_url = declared_type_url(full_name);
         self

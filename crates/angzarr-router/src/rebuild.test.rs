@@ -464,7 +464,7 @@ fn context_appliers_see_the_book_cover_and_page_sequence() {
         .expect("no event"));
 }
 
-// --- the batched fold (router-owned state across the C ABI) ----------------
+// --- the batched fold (state a host folds itself, a batch at a time) -------
 
 /// Each batched fold call: its page sequences and cover aggregate.
 type FoldCalls = Arc<std::sync::Mutex<Vec<(Vec<u64>, String)>>>;

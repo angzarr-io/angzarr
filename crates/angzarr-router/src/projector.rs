@@ -49,8 +49,8 @@ pub type FinishFn<P> =
     Box<dyn Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError> + Send + Sync>;
 
 /// Folds every page of a consumed book into the projection in one call: the
-/// batched alternative to per-type folds, for a projection the router holds
-/// on a host's behalf (router-owned projections across the C ABI).
+/// batched alternative to per-type folds, for a host that folds its
+/// projection itself, a batch at a time.
 pub type BatchFoldFn<P> =
     Box<dyn Fn(&mut P, &[pb::EventPage], &pb::Cover) -> Result<(), FoldFailure> + Send + Sync>;
 

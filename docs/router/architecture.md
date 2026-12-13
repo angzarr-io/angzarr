@@ -119,13 +119,24 @@ coordinator.
 
 ## Testing
 
-- `just test`: the unit bank (`crates/router/src/*.test.rs`) and the
-  handler-contract tier, run whole from the `angzarr-project` package by cucumber-rs
-  (`crates/conformance`, one harness per tier feature).
-- `just mutation-test`: cargo-mutants over the router's modules and the
-  architecture linter, every missed mutant a failure; weekly in CI.
-  `just mutation-push`, by hand, is the same over only what a push adds.
-  No git hook runs mutation.
+- `just test-pkg angzarr-router angzarr-router-conformance`: the unit bank
+  (`crates/angzarr-router/src/*.test.rs`, each beside the module it tests)
+  and the handler-contract tier, run whole from the `angzarr-project`
+  package by cucumber-rs (`crates/angzarr-router-conformance`, one harness
+  per tier feature). `just test` runs them with the rest of the workspace.
+- `just wasm-router` builds the router for wasm32, and
+  `just wasm-router-test` runs `tests/wasm.rs` (components that are not
+  `Send`, hosted and dispatched) under node with wasm-bindgen-test-runner;
+  CI's wasm job runs both. `just router-no-grpc` holds the router's
+  dependency graph free of tonic and the service stubs.
+- The catalog check (`angzarr-embedded-catalog-check`) holds every raise
+  site of the router, reached through its public API, to its key's
+  declared args and the spec's catalog.
+- Mutation is Cherenkov's: `just mutants-all` (with
+  `MUTANTS_ONLY="angzarr-router"` for this crate alone) weekly in CI,
+  every crate held to a 90% kill rate; `just mutants-push`, by hand, over
+  the Rust a push changes, and `just mutants-staged` (cargo-mutants) over
+  the staged diff. No git hook runs mutation.
 - `just push-check` (pre-push): every test, in each pushed commit's tree
   checked out alone. Red tests pushed to a branch pass with a warning;
   pushed to the default branch they are refused.

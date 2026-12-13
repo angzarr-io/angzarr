@@ -360,7 +360,7 @@ fn folds_observe_the_run_cover_and_page_sequence() {
     );
 }
 
-// --- the batched fold (router-owned projections across the C ABI) -----------
+// --- the batched fold (a projection a host folds itself, a batch at a time) -
 
 /// Each batched fold call: its page sequences and cover aggregate.
 type FoldCalls = Arc<Mutex<Vec<(Vec<u64>, String)>>>;

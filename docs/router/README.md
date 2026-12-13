@@ -89,8 +89,10 @@ says are raised by the router, each answered as its full value name
 ## Development
 
 ```bash
-just build                        # cargo build --workspace
+just build                        # the workspace, every target, release
 just test-pkg angzarr-router angzarr-router-conformance  # the unit bank and the handler-contract tier
+just wasm-router                  # the router for wasm32
+just wasm-router-test             # tests/wasm.rs under node (wasm-bindgen-test-runner)
 just mutants-push origin          # by hand: Cherenkov over what a push changes
 just check                        # pre-push: every gate
 just lint                         # clippy -D warnings
@@ -98,8 +100,8 @@ just archlint                     # module-level layer rules (archlint.toml)
 just fmt-check                    # rustfmt, no rewrite
 ```
 
-Every recipe runs in the org's pinned Rust toolchain image (see
-`justfile`).
+Every recipe runs on the host, with the toolchain `rust-toolchain.toml`
+pins.
 
 ## Licence
 
