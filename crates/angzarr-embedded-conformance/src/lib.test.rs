@@ -75,6 +75,8 @@ pub(crate) mod policy_facts;
 mod process_managers;
 #[path = "steps/processed.test.rs"]
 pub(crate) mod processed;
+#[path = "steps/queries.test.rs"]
+pub(crate) mod queries;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
 #[path = "steps/root_fields.test.rs"]

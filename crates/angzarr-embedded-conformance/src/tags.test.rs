@@ -337,7 +337,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0406", NO_QUERY),
     ("C-0408", NO_QUERY),
     // upcasting.feature
-    ("C-0585", NO_QUERY),
     ("C-0586", UNBOUND),
     ("C-0681", UNBOUND_HOST),
     ("C-1004", NO_QUERY),

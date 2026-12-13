@@ -150,6 +150,9 @@ pub(crate) struct Coordinator {
     /// The kernel's store served to a caller of ListStreams, and what it
     /// was answered.
     pub(crate) listing: Option<crate::tests::subscriptions::Listing>,
+    /// The kernel's store served to a client's query, and what it was
+    /// answered.
+    pub(crate) queried: Option<crate::tests::queries::Queried>,
     /// The kernel's EndEdition served to a caller, and what it was
     /// answered.
     pub(crate) admin: Option<crate::tests::edition_admin::AdminCall>,
@@ -316,6 +319,7 @@ impl Coordinator {
             metrics: Default::default(),
             subscribed: None,
             listing: None,
+            queried: None,
             admin: None,
             forked: None,
             on_bus: Vec::new(),
