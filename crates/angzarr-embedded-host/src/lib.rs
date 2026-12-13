@@ -32,7 +32,8 @@
 //!    `ProjectorService` or a [`RemoteUpcaster`] over `UpcasterService`
 //!    (an upcaster sidecar), which
 //!    [`Host::register`] registers with the kernel;
-//! 5. supervises it: a child that exits is restarted with backoff; its
+//! 5. supervises it: a child that exits is restarted at once, then with a
+//!    backoff while restarts fail; its
 //!    health is watched, and checked every interval within a deadline, and
 //!    a child unhealthy past its grace is restarted, up to a restart limit
 //!    past which it stays down (the child protocol's supervision, decision

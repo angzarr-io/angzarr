@@ -268,6 +268,37 @@ fn a_dead_child_is_retryable_then_restarted() {
     host.shutdown_blocking();
 }
 
+/// child-protocol.md §8 (review r4 F6): a child that exits by itself is
+/// restarted at once; the backoff is for a restart that fails. Its backoff
+/// an hour here, a restart that waited it out would never come within the
+/// test.
+#[test]
+fn a_child_that_exits_is_restarted_at_once() {
+    let mut config = config(vec![player(mode::SERVE)]);
+    config.supervision.initial_backoff_ms = 3_600_000;
+    config.supervision.max_backoff_ms = 3_600_000;
+    let host = Host::start_blocking(config).unwrap();
+    let handler = host.handler("player").unwrap();
+    let mut generations = handler.generations();
+    handler
+        .handle(&command("player", "/examples.blackjack.Die"))
+        .awaited()
+        .expect_err("the child died mid-call");
+    // Awaited, not polled for; the timeout is a safety net for a restart
+    // that never comes.
+    let restarted = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), generations.wait_for(|n| *n >= 2))
+                .await
+                .map(|seen| seen.is_ok())
+        });
+    assert_eq!(restarted, Ok(true), "the child was restarted at once");
+    host.shutdown_blocking();
+}
+
 /// A child that never answers fails the call retryably once the call
 /// timeout passes, rather than blocking the caller; the child is left to
 /// its supervisor.

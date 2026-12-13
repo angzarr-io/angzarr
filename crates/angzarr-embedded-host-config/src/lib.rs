@@ -574,9 +574,10 @@ pub struct Supervision {
     /// How long a child has, from its start, to report SERVING on its
     /// socket's health service.
     pub handshake_timeout_ms: u64,
-    /// The wait before the first restart of a child that exited; each
-    /// restart that fails multiplies it by `restart_backoff_multiplier`, up
-    /// to `max_backoff_ms`, and a child that comes up resets it.
+    /// The wait after a restart that fails, before the next: a child that
+    /// exits is restarted at once, and each restart that fails multiplies
+    /// this by `restart_backoff_multiplier`, up to `max_backoff_ms`; a
+    /// child that comes up resets it.
     pub initial_backoff_ms: u64,
     /// The longest wait between restarts.
     pub max_backoff_ms: u64,

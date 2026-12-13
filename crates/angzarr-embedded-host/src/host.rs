@@ -7,8 +7,9 @@
 //! projector) to register with
 //! the application's registry beside its in-process ones. Then it
 //! supervises: a child that
-//! exits is restarted, after a backoff that grows while restarts fail, and
-//! one unhealthy past its grace is restarted at once, up to its limit;
+//! exits is restarted at once, then after a backoff that grows while
+//! restarts fail, and one unhealthy past its grace is restarted at once, up
+//! to its limit;
 //! while it is down its handler's dispatch is retryable
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
 //! component registered by its new descriptor before it is published
@@ -1019,7 +1020,7 @@ impl Hooks {
 
 /// How a running child's supervision ended ([`Supervisor::watch`]).
 enum Ended {
-    /// It exited by itself: it is restarted after the backoff.
+    /// It exited by itself: it is restarted at once.
     Exited,
     /// The host stopped it, ending supervision: how it ended.
     Stopped(ChildExit),
@@ -1088,11 +1089,10 @@ impl Supervisor {
                     }
                     vitals.launched();
                     match self.watch(&mut child, &mut stop, &mut vitals, &clock).await {
-                        Ended::Exited => {}
                         Ended::Stopped(exit) => return exit,
-                        // Restarted at once: the backoff is for a child
-                        // that fails to come up.
-                        Ended::Unhealthy => continue,
+                        // Restarted at once (child-protocol.md §8): the
+                        // backoff is for a child that fails to come up.
+                        Ended::Exited | Ended::Unhealthy => {}
                         Ended::GivenUp => {
                             drop(child);
                             let _ = (&mut stop).await;
@@ -1106,13 +1106,14 @@ impl Supervisor {
                         return ChildExit::NotRunning;
                     }
                     self.hooks.relaunch_failed(&error);
+                    let wait = backoff;
                     let multiplier = self.supervision.restart_backoff_multiplier;
                     backoff = next_backoff(backoff, multiplier, max);
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = &mut stop => return ChildExit::NotRunning,
+                    }
                 }
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(backoff) => {}
-                _ = &mut stop => return ChildExit::NotRunning,
             }
         }
     }
