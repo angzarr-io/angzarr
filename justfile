@@ -186,6 +186,7 @@ mutants-diff base="main":
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
 # verdict (`_mutants-verdict`) over fixture cargo-mutants outputs, and the
+# Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and the
 # refusal of a feature rule, and every workspace member's place in the
 # mutation pass (a group, a threshold, its sources), and the pre-push gate's
 # shared mutation lock, and the gates' joining of the machine jobserver
@@ -195,6 +196,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
     @{{justfile_directory()}}/gates/selftest/mutants-verdict.selftest.sh
     @{{justfile_directory()}}/gates/selftest/cherenkov-outcomes.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/cherenkov-judge.selftest.sh
     @{{justfile_directory()}}/gates/selftest/mutation-coverage.selftest.sh
     @{{justfile_directory()}}/gates/selftest/pre-push.selftest.sh
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh

@@ -644,14 +644,17 @@ _cherenkov-judge gate files: (_mutants-no-features gate)
     done
     # A file `cherenkov plan` has mutants for but the run planned none of is a
     # file the run did not build (a cargo feature off, a cfg): its mutants were
-    # not judged, and a gate that passes by not judging has shown nothing.
+    # not judged, and a gate that passes by not judging has shown nothing. The
+    # plan reads the family's config, as the run does, so a mutant its
+    # `exclude_re` drops is expected of neither; a file with no mutants plans
+    # nothing and is expected of neither too (gates/selftest/cherenkov-judge).
     if [ "$rc" = 0 ]; then
         for fam in "${!files_of[@]}"; do
             config=$root/.cargo/mutants.toml
             [ "$fam" = default ] || config=$root/.cargo/mutants.$fam.toml
             scope=()
             while IFS= read -r file; do [ -z "$file" ] || scope+=(-f "$file"); done <<< "${files_of[$fam]}"
-            cherenkov plan --names --no-config --exclude '*.test.rs' "${scope[@]}" "$root" 2>/dev/null | grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: replace ' | cut -d: -f1 | sort -u > "$work/expected"
+            cherenkov plan --names --config "$config" --exclude '*.test.rs' "${scope[@]}" "$root" 2>/dev/null | { grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: replace ' || true; } | cut -d: -f1 | sort -u > "$work/expected"
             jq -r 'select(.event == "mutant.planned") | .file' "$out/events/$fam.jsonl" | sort -u > "$work/got"
             comm -23 "$work/expected" "$work/got" >> "$out/unbuilt.txt"
         done
@@ -741,9 +744,6 @@ _cherenkov-whole:
     root='{{gates_root}}'
     files=$(mktemp)
     trap 'rm -f "$files"' EXIT
-    while read -r name dir; do
-        dir=${dir#"$root"/}
-        [[ $dir == crates/* || $dir == tools/* ]] || continue
     just --justfile "$root/justfile" _mutation-sources > "$files"
     if [ ! -s "$files" ]; then
         echo "FAIL mutants-all: no source file selected (MUTANTS_ONLY='${MUTANTS_ONLY:-}' names no crate under crates/ or tools/)" >&2
@@ -762,6 +762,9 @@ _mutation-sources:
     #!/usr/bin/env bash
     set -euo pipefail
     root='{{gates_root}}'
+    while read -r name dir; do
+        dir=${dir#"$root"/}
+        [[ $dir == crates/* || $dir == tools/* ]] || continue
         [ -z "${MUTANTS_ONLY:-}" ] || [[ " $MUTANTS_ONLY " == *" $name "* ]] || continue
         # Filtered by grep, not an `:(exclude)` pathspec: with a directory's
         # pathspec beside it, `git ls-files` lists nothing at all.
