@@ -26,7 +26,7 @@ build:
 
 # Lint, test and build-tests run both flavours: `--all-features` is the `purge`
 # flavour (the purge capability on); the explicit feature list is the default
-# one (append-only, no purge API).
+# one (every purge refused, no code that removes history).
 lint:
     cargo clippy --locked -p angzarr-bus --all-targets --all-features -- -D warnings
     cargo clippy --locked -p angzarr-bus --all-targets --features contract -- -D warnings

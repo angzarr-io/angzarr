@@ -14,8 +14,9 @@ rust-version = "1.89"
 # it as angzarr-embedded does. Third-party by design (see CLAUDE.md): a SQL store needs
 # a query builder and a driver, and hand-rolling either is a second,
 # unchecked implementation of the dialect.
-# The purge capability (`Purge for SqliteStore`), off by default: the default
-# store is append-only and has no purge API. Reading a tombstone is in every build.
+# The purge capability (`Purge for SqliteStore` purging), off by default:
+# without it the store implements `Purge` by refusing (`PurgeNotEnabled`) and
+# compiles no statement that removes history. Reading a tombstone is in every build.
 [features]
 purge = ["angzarr-ports/purge"]
 

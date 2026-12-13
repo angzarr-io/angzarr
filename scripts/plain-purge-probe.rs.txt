@@ -1,0 +1,181 @@
+//! The plain build's purge, as a downstream application meets it: built by
+//! scripts/plain-purge-check.sh on angzarr-embedded, angzarr-embedded-host
+//! and angzarr-store-sqlite with their DEFAULT features, and run. Named
+//! `.rs.txt`: no package of the workspace owns it, so the format gates do
+//! not take it; the check copies it in as the probe's `src/main.rs`.
+//!
+//! Each purge surface is called on a stream of its own that holds two
+//! events and a snapshot, at the stream's head: the store's own
+//! `Purge::purge`, `Kernel::purge`, `App::purge` and `App::purge_in`. Each
+//! must answer that purge is not enabled (`StoreError::PurgeNotEnabled`)
+//! and leave the stream as it was. Silent on a pass; on a failure, one
+//! line per surface that answered otherwise or changed its stream, and a
+//! non-zero exit.
+
+use std::process::ExitCode;
+
+use angzarr_embedded::angzarr_ports::Uuid;
+use angzarr_embedded::v1::event_meta::Causation;
+use angzarr_embedded::v1::{
+    command_cause, event_page, ClientCause, CommandCause, Cover, EventMeta, EventPage, Sequence,
+    Snapshot,
+};
+use angzarr_embedded::{
+    Any, EventStore, Failure, KernelError, Purge, Registry, Sampled, SnapshotStore, StoreError,
+    StreamRef, Timestamp, Write,
+};
+use angzarr_embedded_host::{App, OneStore};
+use angzarr_store_sqlite::{connect, SqliteStore};
+
+/// The events each probed stream holds: its head is their count.
+const HEAD: u64 = 2;
+
+/// The probed aggregate.
+const AGGREGATE: &str = "probe";
+
+/// The stream the `n`th surface purges.
+fn stream(n: u8) -> StreamRef<'static> {
+    StreamRef::main(AGGREGATE, Uuid::from_bytes([n; 16]))
+}
+
+/// The event at `sequence`, produced by a client's command.
+fn page(sequence: u64) -> EventPage {
+    EventPage {
+        body: Some(event_page::Body::Event(Any {
+            type_url: "/probe.v1.Happened".to_string(),
+            value: sequence.to_be_bytes().to_vec().into(),
+        })),
+        meta: Some(EventMeta {
+            causation: Some(Causation::Command(CommandCause {
+                command_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x0c; 16])),
+                provenance: Some(command_cause::Provenance::Client(ClientCause {})),
+            })),
+            correlation_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x0d; 16])),
+            recorded_at: Some(at(sequence)),
+            rules_version: "v1".to_string(),
+        }),
+        sequence: Some(Sequence::at(sequence)),
+    }
+}
+
+fn at(seconds: u64) -> Timestamp {
+    Timestamp {
+        seconds: seconds as i64,
+        nanos: 0,
+    }
+}
+
+/// The snapshot each probed stream holds.
+fn snapshot() -> Snapshot {
+    Snapshot {
+        sequence: Some(Sequence::at(HEAD - 1)),
+        state: Some(Any {
+            type_url: "/probe.v1.State".to_string(),
+            value: vec![1].into(),
+        }),
+        rules_version: "v1".to_string(),
+    }
+}
+
+/// What a stream holds: its events and next sequence, and its snapshot.
+type Held = (Vec<EventPage>, u64, Option<Snapshot>);
+
+async fn held(store: &SqliteStore, stream: StreamRef<'_>) -> Result<Held, StoreError> {
+    let read = store.read(stream, 0, None).await?;
+    let snapshot = store.read_snapshot(stream).await?;
+    Ok((read.pages, read.next_sequence, snapshot))
+}
+
+/// Give `stream` its history: two events and a snapshot.
+async fn written(store: &SqliteStore, stream: StreamRef<'_>) -> Result<Held, StoreError> {
+    let pages: Vec<EventPage> = (0..HEAD).map(page).collect();
+    store
+        .write(Write::append(AGGREGATE, stream, 0, &pages))
+        .await?;
+    store.write_snapshot(stream, &snapshot()).await?;
+    held(store, stream).await
+}
+
+/// The surfaces, each judged on its own stream: what it answered, as text,
+/// if it was not the refusal.
+async fn surfaces(
+    app: &App<OneStore<SqliteStore>>,
+) -> Vec<(&'static str, StreamRef<'static>, Option<String>)> {
+    let refused = |answer: Result<u64, Failure<std::convert::Infallible>>| match answer {
+        Err(Failure::Kernel(KernelError::Store(StoreError::PurgeNotEnabled))) => None,
+        other => Some(format!("{other:?}")),
+    };
+    let sampled = Sampled {
+        now: at(9),
+        command_id: angzarr_embedded::v1::Uuid::from_bytes([0x0e; 16]),
+    };
+    let cover = |n: u8| -> Cover { stream(n).to_cover() };
+    let store = app.store();
+    let direct = match Purge::purge(store, stream(1), HEAD).await {
+        Err(StoreError::PurgeNotEnabled) => None,
+        other => Some(format!("{other:?}")),
+    };
+    let kernel = refused(app.kernel().purge(store, stream(2), HEAD, &sampled).await);
+    let one = refused(app.purge(&cover(3), HEAD, &sampled).await);
+    let keyed = refused(app.purge_in(&(), &cover(4), HEAD, &sampled).await);
+    vec![
+        ("the store's Purge::purge", stream(1), direct),
+        ("Kernel::purge", stream(2), kernel),
+        ("App::purge", stream(3), one),
+        ("App::purge_in", stream(4), keyed),
+    ]
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    match probe().await {
+        Ok(failures) if failures.is_empty() => ExitCode::SUCCESS,
+        Ok(failures) => {
+            for failure in failures {
+                println!("{failure}");
+            }
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            println!("plain purge check: the probe could not run: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `error` as the probe reports it.
+fn text(error: impl std::fmt::Debug) -> String {
+    format!("{error:?}")
+}
+
+/// Every failure, one line each; `Err` if the probe could not set up.
+async fn probe() -> Result<Vec<String>, String> {
+    let connections = connect::in_memory(&Default::default())
+        .await
+        .map_err(text)?;
+    let store = SqliteStore::over(connections);
+    let mut before = Vec::new();
+    for n in 1..=4 {
+        before.push(written(&store, stream(n)).await.map_err(text)?);
+    }
+    let app = App::builder(OneStore::new(store), Registry::new())
+        .start()
+        .await
+        .map_err(text)?;
+    let mut failures = Vec::new();
+    for ((surface, stream, answered), was) in surfaces(&app).await.into_iter().zip(before) {
+        if let Some(answered) = answered {
+            failures.push(format!(
+                "plain purge check: {surface} answered {answered}, not that purge is not enabled"
+            ));
+        }
+        let now = held(app.store(), stream).await.map_err(text)?;
+        if now != was {
+            failures.push(format!(
+                "plain purge check: {surface} changed history: {was:?} became {now:?}"
+            ));
+        }
+    }
+    app.shutdown().await;
+    Ok(failures)
+}

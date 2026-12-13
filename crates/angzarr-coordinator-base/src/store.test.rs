@@ -36,6 +36,7 @@ fn table() -> Vec<Row> {
     rows.extend(edition_rows());
     rows.extend(migration_rows());
     rows.extend(import_rows());
+    rows.extend(purge_rows());
     rows
 }
 
@@ -156,6 +157,19 @@ fn edition_rows() -> Vec<Row> {
             [("stream", &in_edition)],
         ),
     ]
+}
+
+/// A purge in a build without the `purge` feature: the capability is
+/// visible and not enabled there (the owner's ruling, 2026-12-12), which a
+/// client is told as gRPC's "not enabled in this service", UNIMPLEMENTED,
+/// under the ports' own code: retrying the call never purges.
+fn purge_rows() -> Vec<Row> {
+    vec![row(
+        StoreError::PurgeNotEnabled,
+        "angzarr-ports-store-purge-not-enabled",
+        Code::Unimplemented,
+        [],
+    )]
 }
 
 /// An import's refusals.

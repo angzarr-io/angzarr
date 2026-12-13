@@ -49,15 +49,17 @@ default:
     @just --list
 
 # Every gate the Linux CI job runs after the build, stopping at the first failure.
-# Tests and lint run in BOTH flavours: the default (append-only, no purge
-# capability) and the `purge` feature (the owner's rule: both are built and
-# released, and CI runs every suite in both).
+# Tests and lint run in BOTH flavours: the default (every purge refused, no
+# code that removes history) and the `purge` feature (the owner's rule: both
+# are built and released, and CI runs every suite in both).
 check: fmt-check lint lint-purge archlint lint-deps plain-purge router-no-grpc test test-purge selftest
 
-# The default build has no purge: angzarr-embedded and angzarr-embedded-host
-# built without dev-dependencies (a probe crate on their default features)
-# have no `Purge`, `Kernel::purge`, `App::purge` or `App::purge_in`. Their own
-# tests build with purge on, so only this sees the plain build.
+# The default build refuses every purge and keeps all history: on
+# angzarr-embedded, angzarr-embedded-host and angzarr-store-sqlite built
+# without dev-dependencies (a probe crate on their default features, run),
+# `Purge::purge`, `Kernel::purge`, `App::purge` and `App::purge_in` each answer
+# `PurgeNotEnabled` and leave the stream as it was. Their own tests build with
+# purge on, so only this sees the plain build.
 [no-exit-message]
 plain-purge:
     @just _run plain-purge workspace cargo {{justfile_directory()}}/scripts/plain-purge-check.sh

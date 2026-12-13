@@ -281,6 +281,12 @@ mod purge {
     angzarr_ports::store_contract!(purge, #[tokio::test], MemoryStore::new());
 }
 
+#[cfg(not(feature = "purge"))]
+mod purge_not_enabled {
+    use super::*;
+    angzarr_ports::store_contract!(purge_not_enabled, #[tokio::test], MemoryStore::new());
+}
+
 mod editions {
     use super::*;
     angzarr_ports::store_contract!(editions, #[tokio::test], MemoryStore::new());

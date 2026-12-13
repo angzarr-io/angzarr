@@ -1014,6 +1014,16 @@ impl crate::Purge for MemoryStore {
     }
 }
 
+/// Without the `purge` feature purge is not enabled: the port refuses
+/// ([`StoreError::PurgeNotEnabled`]) and touches nothing, and the code that
+/// removes history is not compiled in.
+#[cfg(not(feature = "purge"))]
+impl crate::Purge for MemoryStore {
+    async fn purge(&self, _stream: StreamRef<'_>, _expected: u64) -> Result<u64, StoreError> {
+        Err(StoreError::PurgeNotEnabled)
+    }
+}
+
 impl Editions for MemoryStore {
     async fn list_editions(&self) -> Result<Vec<EditionSummary>, StoreError> {
         let state = self.lock();

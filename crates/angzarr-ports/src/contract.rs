@@ -28,6 +28,7 @@
 //! |---|---|---|
 //! | `base` (the form with no section name) | [`Store`] | a store |
 //! | `purge` | [`Purge`] | a store |
+//! | `purge_not_enabled` | [`Purge`], a build without the `purge` feature | a store |
 //! | `editions` | [`Editions`] | a store |
 //! | `editions_purge` | [`Editions`], [`Purge`] | a store |
 //! | `shared_handles` (was `pair`) | [`Store`] | two handles |
@@ -127,7 +128,6 @@ use prost_types::Timestamp;
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::CommitNotify;
-#[cfg(feature = "purge")]
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
@@ -1256,6 +1256,61 @@ pub async fn two_instances_racing_on_one_position_land_one<S: Store>((a, b): (S,
 }
 
 // ------------------------------------------------------------ purge (opt-in)
+
+#[cfg(not(feature = "purge"))]
+/// Without the `purge` feature a purge is not enabled: the port is visible
+/// and refuses. It answers [`StoreError::PurgeNotEnabled`] at the stream's
+/// head, at a stale head and on a stream never written alike, and removes
+/// nothing: the stream reads as it did, with no tombstone, its snapshot and
+/// command ids stay, and no stream is made. The code that deletes history
+/// is compiled only with the feature.
+pub async fn a_purge_is_not_enabled_and_removes_nothing<S>(store: S)
+where
+    S: Store + Purge,
+{
+    let held = main_stream("account", 1);
+    let never = main_stream("account", 2);
+    append(&store, held, 0, &[page(0, 1), page(1, 2)])
+        .await
+        .unwrap();
+    store
+        .write_snapshot(held, &snapshot(1, "v1"))
+        .await
+        .unwrap();
+    for (stream, expected, what) in [
+        (held, 2, "at its head"),
+        (held, 1, "at a stale head"),
+        (never, 0, "a stream never written"),
+    ] {
+        assert_eq!(
+            store.purge(stream, expected).await,
+            Err(StoreError::PurgeNotEnabled),
+            "{what}"
+        );
+    }
+    let read = store.read(held, 0, None).await.unwrap();
+    assert_eq!(
+        (read.next_sequence, read.pages),
+        (2, vec![page(0, 1), page(1, 2)]),
+        "its events, and no tombstone"
+    );
+    assert_eq!(
+        store.read_snapshot(held).await,
+        Ok(Some(snapshot(1, "v1"))),
+        "its snapshot"
+    );
+    assert_eq!(
+        store.find_command(held, command(1)).await,
+        Ok(vec![page(0, 1)]),
+        "its command ids"
+    );
+    let unwritten = store.read(never, 0, None).await.unwrap();
+    assert_eq!(
+        (unwritten.next_sequence, unwritten.pages),
+        (0, vec![]),
+        "no stream made"
+    );
+}
 
 #[cfg(feature = "purge")]
 /// `stream` as a purge leaves it with `closed` events removed: its events
@@ -4935,6 +4990,11 @@ macro_rules! store_contract {
     };
     (pair, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(shared_handles, $(#[$t])+, $f);
+    };
+    (purge_not_enabled, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_purge_is_not_enabled_and_removes_nothing,
+        );
     };
     (purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;

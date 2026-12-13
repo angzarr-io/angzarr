@@ -13,7 +13,8 @@
 //! read DATA_LOSS, a discontinuous append and a store a migration left dirty
 //! INTERNAL, a store a newer build migrated or a backup that would
 //! overwrite FAILED_PRECONDITION, a migration the build cannot run to
-//! INVALID_ARGUMENT.
+//! INVALID_ARGUMENT, a purge in a build without the `purge` feature
+//! UNIMPLEMENTED (the capability not enabled in this service).
 
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
@@ -55,6 +56,7 @@ fn status(error: &StoreError) -> Code {
         | StoreError::ImportTargetNotEmpty
         | StoreError::WireNewerThanBuild { .. }
         | StoreError::WireLegacyTransient { .. } => Code::FailedPrecondition,
+        StoreError::PurgeNotEnabled => Code::Unimplemented,
         _ => Code::Internal,
     }
 }

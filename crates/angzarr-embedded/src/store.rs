@@ -55,7 +55,8 @@ pub use angzarr_ports::{
     SnapshotStore, Store, StoreError, StreamRef, Watch, Write, Written,
 };
 
-#[cfg(feature = "purge")]
+/// The purge port, in every build; without the `purge` feature every
+/// store angzarr ships refuses it (`StoreError::PurgeNotEnabled`).
 pub use angzarr_ports::Purge;
 
 /// A policy's position on the stream it consumes, moved past a trigger:

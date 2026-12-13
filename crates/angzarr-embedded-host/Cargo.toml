@@ -100,8 +100,10 @@ default = ["opentelemetry"]
 # an application's metrics reach the provider it installs; a host that hands
 # its own measures turns default features off.
 opentelemetry = ["angzarr-embedded/opentelemetry"]
-# The application's purge: `App::purge_in` over the kernel's announced purge
-# (angzarr-embedded's `Kernel::purge`). OFF by default, as the ports' is.
+# The application's purge enabled: `App::purge_in` over the kernel's
+# announced purge (angzarr-embedded's `Kernel::purge`). OFF by default, as the
+# ports' is: `App::purge` and `App::purge_in` are in every build and, without
+# it, refuse (`PurgeNotEnabled`) with no store opened.
 purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]
 
 [build-dependencies]
