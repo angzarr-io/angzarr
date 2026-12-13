@@ -28,9 +28,15 @@
 //!   args) and a handler's bug in the step (a [`KernelError::Router`]
 //!   dead-lettered by its code and args), and the kernel's refusal of its
 //!   answer (a malformed or undeclared output), move the position past the
-//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]); a
-//!   store failure holds the position, so [`Kernel::resume`] runs the step
-//!   again, deduplicated by its derived command id.
+//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]). A
+//!   store failure at a step's target that a retry may mend is run again
+//!   under [`OnRetryable`], and a policy's command still failing at the cap
+//!   is dead-lettered with its retries, its position doing what a bug's
+//!   does (policies.md §4). With retrying off, for a policy's fact, for a
+//!   store failure no retry mends, and for one in the policy's own reads
+//!   and writes (its position, its source, its mark), the position holds,
+//!   so [`Kernel::resume`] runs the step again, deduplicated by its derived
+//!   command id.
 //! - **Dead letters are durable** (owner ruling Q5): a step with no caller
 //!   left keeps each letter it raises in the store, in its component's
 //!   write: a policy's in the same write as the position it moves past (or
@@ -1044,8 +1050,11 @@ impl<'k> Kernel<'k> {
         let handled = self
             .handle_checked(store, checked, sampled, Some(&mut waited))
             .await;
-        // A named projector's failure is the call's first: its caller
-        // resends, which waits on the named projectors again.
+        // A named projector's failure is the call's answer, over any the
+        // chain met, a store failure included: the spec's exception to
+        // "store wins" (sync_modes.feature, C-0677: such a call fails
+        // SYNC_PROJECTION_FAILED, and no mode waits for reactions). Its
+        // caller resends, which waits on the named projectors again.
         let projections = waited.finish(&stream).map_err(Failure::Kernel)?;
         Ok(super::HandledSync {
             handled: handled?,

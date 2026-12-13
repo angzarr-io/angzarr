@@ -58,7 +58,7 @@
 //!   (`src/hand_written.test.rs` registers an aggregate and a policy
 //!   written so): packing and decoding ([`pack_message`],
 //!   [`type_url_of`], [`decode_message`]); running an aggregate's handler as
-//!   one decision ([`run_command`], [`run_rooted_command`], [`run_fact`];
+//!   one decision ([`run_command`], [`run_fact`];
 //!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
 //!   a policy's answers ([`policy_answer`], [`refusal_answer`]); a
 //!   process manager's ([`managed_answer`], [`managed_refusal_answer`]); a
@@ -1407,8 +1407,7 @@ impl<O> Resolved<O> {
 }
 
 /// `handler`, an AGGREGATE_HANDLES command's (its generated route wraps
-/// it), as [`run_command`] and
-/// [`run_rooted_command`] run a handler: handed the window of `cctx`
+/// it), as [`run_command`] runs a handler: handed the window of `cctx`
 /// (`CommandContext::window`, read by the kernel), its answer the one it
 /// resolved. An event of the window that is not one of `A`'s is the
 /// router's ANGZARR_REASON_ANY_DECODE_FAILED, a bug.

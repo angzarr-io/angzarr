@@ -470,8 +470,14 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// dead-lettered by its code and args, its position moved past the
 /// trigger (unless the kernel says to stay:
 /// [`Kernel::on_policy_bug`](super::Kernel::on_policy_bug)). A fact is
-/// recorded by its target and never refused: one whose handler fails is
-/// dead-lettered there, and its step is done. Each command is decided by
+/// recorded by its target and never refused: one that fails holds the
+/// policy's position, whatever the bug setting, so it is sent again
+/// (decision 14.120); one refused because its edition ended is skipped;
+/// one its destination's own bug keeps from being recorded is retried to
+/// the cap, then parked there as rejected_fact, and the position moves on
+/// (decision 14.147); one its destination refuses as malformed is the
+/// policy's bad output, its trigger dead-lettered and its position moved as
+/// the bug setting says. Each command is decided by
 /// its target and may be refused with a typed refusal: the policy's ONE
 /// ReactToRefusal callback ([`Policy::on_refused`]) answers it as React
 /// answers an event, with outputs (decision 14.140), a compensation to its
