@@ -5,7 +5,7 @@
 
 use prost_reflect::{
     DescriptorPool, DynamicMessage, EnumDescriptor, EnumValueDescriptor, FieldDescriptor,
-    MessageDescriptor, OneofDescriptor, Value,
+    MessageDescriptor, OneofDescriptor, ReflectMessage, Value,
 };
 
 /// The options package's extensions, by the options message they extend.
@@ -42,11 +42,23 @@ fn flag(message: Option<DynamicMessage>, field: &str) -> bool {
     )
 }
 
-fn number(message: Option<DynamicMessage>, field: &str) -> i32 {
-    match message.and_then(|m| m.get_field_by_name(field).map(|v| v.into_owned())) {
-        Some(Value::EnumNumber(n)) => n,
-        _ => 0,
-    }
+/// The name of the value enum field `field` holds (`JSON_NAMES_PROTO`);
+/// empty where `message` is none.
+fn value_name(message: Option<DynamicMessage>, field: &str) -> String {
+    message
+        .and_then(|m| {
+            let field = m.descriptor().get_field_by_name(field)?;
+            let number = m.get_field(&field).as_enum_number()?;
+            Some(
+                field
+                    .kind()
+                    .as_enum()?
+                    .get_value(number)?
+                    .name()
+                    .to_string(),
+            )
+        })
+        .unwrap_or_default()
 }
 
 fn field(f: &FieldDescriptor) -> Option<DynamicMessage> {
@@ -97,7 +109,7 @@ pub(crate) struct JsonMessage {
 pub(crate) fn json_message(m: &MessageDescriptor) -> JsonMessage {
     let options = message(m);
     JsonMessage {
-        proto_names: number(options.clone(), "json_names") == 1,
+        proto_names: value_name(options.clone(), "json_names") == "JSON_NAMES_PROTO",
         nulls: flag(options.clone(), "json_nulls"),
         tag: string(options.clone(), "json_tag"),
         tag_key: string(options.clone(), "json_tag_key"),
@@ -107,10 +119,10 @@ pub(crate) fn json_message(m: &MessageDescriptor) -> JsonMessage {
 
 /// Whether an enum's values are kebab-case in JSON (`JSON_CASE_KEBAB`).
 pub(crate) fn json_kebab(e: &EnumDescriptor) -> bool {
-    number(
+    value_name(
         declared(e.parent_pool(), &e.options(), ENUMERATION),
         "json_case",
-    ) == 1
+    ) == "JSON_CASE_KEBAB"
 }
 
 /// An enum value's JSON name in place of its own; empty for none.

@@ -47,6 +47,7 @@ pub fn register_with(
     rules_version: &str,
     domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
+    crate::Paths::of(&[], domain)?;
     let keep =
         |c: &Component| c.kind == ComponentKind::Policy || !remote.contains(&c.aggregate.as_str());
     let kept = Kept {

@@ -13,14 +13,15 @@ set windows-shell := ["C:/Program Files/Git/bin/bash.exe", "-cu"]
 import 'gates/gates.just'
 mod core 'just/core.just'
 
-# Mutation kill-rate thresholds, percent, by path prefix (longest wins). Every
-# family had 90 (angzarr-codegen 100): one prefix covers every crate. A mutant is judged
-# by the longest prefix its file matches; one matching none fails the gate,
-# so a new crate gets a threshold before it gets code. Every crate is
-# hand-written library code whose behaviour its tests reach in-process
-# (angzarr-store-sqlite's SQLite included), so every crate is held to the
-# same bar.
-mutation_thresholds := "crates=90 crates/angzarr-codegen=100"
+# Mutation kill-rate thresholds, percent, by path prefix (longest wins):
+# every crate 90 (angzarr-codegen 100), one prefix for the crates under
+# crates/ and one for the tools under tools/ (archlint, a gate's own code).
+# A mutant is judged by the longest prefix its file matches; one matching
+# none fails the gate, so a new crate gets a threshold before it gets code.
+# Every crate is hand-written code whose behaviour its tests reach
+# in-process (angzarr-store-sqlite's SQLite included), so every crate is
+# held to the same bar.
+mutation_thresholds := "crates=90 crates/angzarr-codegen=100 tools=90"
 
 # Mutation runs one tool run per family (Cherenkov for mutants-push and
 # mutants-all, cargo-mutants for mutants-staged), each with its config
@@ -185,13 +186,18 @@ mutants-diff base="main":
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
 # verdict (`_mutants-verdict`) over fixture cargo-mutants outputs, and the
-# refusal of a feature rule, and the pre-push gate's shared mutation lock, and
-# the gates' joining of the machine jobserver (gates/jobserver.sh).
+# Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and the
+# refusal of a feature rule, and every workspace member's place in the
+# mutation pass (a group, a threshold, its sources), and the pre-push gate's
+# shared mutation lock, and the gates' joining of the machine jobserver
+# (gates/jobserver.sh).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
     @{{justfile_directory()}}/gates/selftest/mutants-verdict.selftest.sh
     @{{justfile_directory()}}/gates/selftest/cherenkov-outcomes.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/cherenkov-judge.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/mutation-coverage.selftest.sh
     @{{justfile_directory()}}/gates/selftest/pre-push.selftest.sh
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh

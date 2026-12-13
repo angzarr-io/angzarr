@@ -10,7 +10,7 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Includes, Notes, Protoc, ScaffoldConfig, Scaffolded, adapters_into,
+    BuildError, Existing, Includes, Notes, Out, Protoc, ScaffoldConfig, Scaffolded, adapters_into,
     host_scaffold, markup_domain_into, register_into, scaffold_into,
 };
 use angzarr_codegen::{CodegenError, UseError};
@@ -21,6 +21,16 @@ use test_dir::TestDir;
 /// against the crate's directory (Cargo's working directory for a test).
 fn real_fs() -> file_system::Os {
     file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// What a generation into `dir` on `fs` is handed: protoc as
+/// `std::process::Command` finds it on `PATH`.
+fn into<'a>(fs: &'a dyn file_system::Fs, dir: &'a Path) -> Out<'a> {
+    Out {
+        fs,
+        dir,
+        protoc: Path::new("protoc"),
+    }
 }
 
 const BUYIN: &[&str] = &[
@@ -61,6 +71,7 @@ fn scaffold(src: &Path, existing: Existing) -> Vec<Scaffolded> {
         &Protoc {
             includes: Includes::embedded(&[&fixtures()]),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
         existing,
     )
@@ -192,6 +203,7 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
         &Protoc {
             includes: Includes::embedded(&[&fixtures()]),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
         Existing::Complete,
     )
@@ -211,8 +223,7 @@ fn test_scaffold_into_with_complete_refuses_an_input_the_proto_contradicts() {
 fn test_register_into_writes_the_generated_register() {
     let out = empty_dir();
     register_into(
-        &real_fs(),
-        &out,
+        &into(&real_fs(), &out),
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
         &[],
@@ -230,8 +241,7 @@ fn test_register_into_writes_the_generated_register() {
 fn test_markup_domain_into_writes_the_markup_domain_layer_by_package() {
     let out = empty_dir();
     markup_domain_into(
-        &real_fs(),
-        &out,
+        &into(&real_fs(), &out),
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
         &[("buyin.v1", "::buyin_proto::v1")],
@@ -248,8 +258,7 @@ fn test_markup_domain_into_writes_the_markup_domain_layer_by_package() {
 fn test_adapters_into_writes_the_generated_adapters() {
     let out = empty_dir();
     adapters_into(
-        &real_fs(),
-        &out,
+        &into(&real_fs(), &out),
         BUYIN,
         &Includes::embedded(&[&fixtures()]),
         &[],
@@ -325,6 +334,7 @@ fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
         &Protoc {
             includes: Includes::vendored(&[], &spec()),
             scratch: &scratch(),
+            program: Path::new("protoc"),
         },
         &app,
         Existing::Keep,
@@ -474,6 +484,7 @@ fn test_scaffold_into_writes_as_the_host_config_beside_src_says() {
             &Protoc {
                 includes: Includes::embedded(&[&fixtures()]),
                 scratch: &scratch(),
+                program: Path::new("protoc"),
             },
             Existing::Keep,
         )

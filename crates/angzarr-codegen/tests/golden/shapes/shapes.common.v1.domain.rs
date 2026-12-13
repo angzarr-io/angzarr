@@ -49,9 +49,10 @@ impl Bug {
         self
     }
 }
+/// Its key and its args, never English.
 impl ::std::fmt::Display for Bug {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.key)
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::std::error::Error for Bug {}

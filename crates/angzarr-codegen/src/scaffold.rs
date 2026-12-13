@@ -133,7 +133,7 @@ pub struct PinDrift {
 /// so each is stubbed.
 ///
 /// A policy is scaffolded when an aggregate or a process manager of the
-/// descriptor set owns each of its `input_aggregate` and `output_aggregate`.
+/// descriptor set owns each of its sources and its `output_aggregate`.
 pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFile>, CodegenError> {
     scaffold_with(descriptor_set, files, &[], &[], &ScaffoldConfig::default())
 }
@@ -179,7 +179,7 @@ pub fn scaffold_with(
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
-    let paths = crate::Paths::of(wire, domain);
+    let paths = crate::Paths::of(wire, domain)?;
     if let Some(stateless) = components
         .iter()
         .find(|c| !c.kind.is_stateful() && config.snapshots.contains(&c.component_name))
@@ -668,7 +668,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              callback, required when a command it sends can refuse, takes the command \
              refused, a choice of exactly those commands, and the refusal, a choice of \
              exactly their refusal messages (a missing arm does not compile), and answers \
-             one of the source's facts, or its `Bug`: it cannot decline."
+             as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`: it \
+             cannot decline."
         }
         ComponentKind::Aggregate => {
             "The implementation is its state. Each handler is pure: it reads the state as \
@@ -1274,7 +1275,7 @@ pub fn adapters_with(
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
-    let paths = crate::Paths::of(&[], domain);
+    let paths = crate::Paths::of(&[], domain)?;
     let generated = application(&components, &pool);
     one_policy_of_each_name(&generated)?;
     // Each package's adapters, in the order their components come.
@@ -1430,8 +1431,8 @@ pub(crate) const DOMAIN: &str = "crate::domain";
 /// The wire types of a package no path is given for.
 const WIRE: &str = "crate::wire";
 
-/// The Rust path `paths` names for `package`, when it parses as a path,
-/// else `default`.
+/// The Rust path `paths` names for `package`, else `default`. Every path
+/// given is parsed first, where the generation starts ([`crate::Paths`]).
 pub(crate) fn rust_path<'a>(
     paths: &[(&'a str, &'a str)],
     package: &str,
@@ -1439,7 +1440,7 @@ pub(crate) fn rust_path<'a>(
 ) -> &'a str {
     paths
         .iter()
-        .find(|(p, rust)| *p == package && syn::parse_str::<syn::Path>(rust).is_ok())
+        .find(|(p, _)| *p == package)
         .map_or(default, |(_, rust)| rust)
 }
 
@@ -1533,7 +1534,7 @@ fn adapter_layers(packages: Vec<(String, TokenStream)>, domain: &[(&str, &str)])
         .into_iter()
         .map(|(package, items)| {
             let layer = path(&package);
-            let module = format_ident!("{}", package.replace('.', "_"));
+            let module = crate::rust::ident(&package.replace('.', "_"));
             let doc = format!(" The adapters of `{package}`'s components, reading its layer.");
             quote! {
                 #[doc = #doc]
@@ -2175,7 +2176,7 @@ pub fn markup_domain_with(
     let mut packages = model::build_markup(descriptor_set, files)?;
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
-    let paths = crate::Paths::of(wire, domain);
+    let paths = crate::Paths::of(wire, domain)?;
     let generated = application(&components, &pool);
     one_policy_of_each_name(&generated)?;
     for component in generated {

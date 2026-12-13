@@ -1,7 +1,7 @@
 # angzarr-proto-component: the component contract's tonic stubs
 # (io.angzarr.component.v1), on angzarr-proto's messages. Needs protoc on
 # PATH (or PROTOC set) and network access to github.com for the
-# angzarr-project package (build.rs reads its proto/). A member of angzarr-core's workspace: every
+# angzarr-project package (build.rs reads its proto/). A member of the angzarr workspace: every
 # recipe names this package, and --locked means the workspace's Cargo.lock.
 # Runs on the host (`just -f crates/angzarr-proto-component/justfile check`).
 
@@ -9,7 +9,7 @@
 check: check-untested tests
 
 # Every check but running the tests, the tests' build included: a failure
-# here is never a red test (the root justfile's `check-shared-crates-commit`)
+# here is never a red test
 check-untested: fmt-check build lint build-tests
 
 # Run the tests: a failure here is a red test

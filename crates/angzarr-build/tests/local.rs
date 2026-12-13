@@ -156,6 +156,7 @@ fn assert_complete_scaffold(
     let protoc = Protoc {
         includes: *includes,
         scratch: &scratch,
+        program: Path::new("protoc"),
     };
     let mut done = scaffold_into(&real_fs(), &src, protos, &protoc, Existing::Complete).unwrap();
     done.sort_by_key(|d| format!("{d:?}"));
@@ -280,6 +281,7 @@ fn write_scaffold(
         &Protoc {
             includes: *includes,
             scratch: &scratch,
+            program: Path::new("protoc"),
         },
         Existing::Complete,
         &LayerPaths { wire, domain },
@@ -352,6 +354,7 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
     let protoc = Protoc {
         includes,
         scratch: &scratch,
+        program: Path::new("protoc"),
     };
     app_scaffold_into(&real_fs(), root, protos, &protoc, &seed).unwrap();
     write_scaffold(root, protos, BLACKJACK_COMPONENTS, &includes, &[], &[]);

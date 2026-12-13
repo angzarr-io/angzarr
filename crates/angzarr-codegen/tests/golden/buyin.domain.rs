@@ -541,9 +541,10 @@ impl Bug {
         self
     }
 }
+/// Its key and its args, never English.
 impl ::std::fmt::Display for Bug {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.key)
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::std::error::Error for Bug {}
@@ -1332,9 +1333,10 @@ impl ::core::convert::From<DepositRefused> for ::angzarr_embedded::markup::Typed
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for DepositRefused {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for DepositRefused {
@@ -1365,9 +1367,10 @@ for ::angzarr_embedded::markup::TypedRefusal {
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for InsufficientFunds {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for InsufficientFunds {
@@ -1394,9 +1397,10 @@ impl ::core::convert::From<TableFull> for ::angzarr_embedded::markup::TypedRefus
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for TableFull {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for TableFull {
@@ -1984,8 +1988,8 @@ for BuyInWalletPolicySends {}
 /// recorded. Its one `refused` callback, required when a command it sends can
 /// refuse, takes the command refused, a choice of exactly those commands, and
 /// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
-/// decline.
+/// not compile), and answers as a reaction does, its `Outputs` of what its
+/// `sends` lists, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn buy_in_held(
@@ -2111,8 +2115,8 @@ impl WalletTablePolicyRefusal {
 /// recorded. Its one `refused` callback, required when a command it sends can
 /// refuse, takes the command refused, a choice of exactly those commands, and
 /// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
-/// decline.
+/// not compile), and answers as a reaction does, its `Outputs` of what its
+/// `sends` lists, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn captured(

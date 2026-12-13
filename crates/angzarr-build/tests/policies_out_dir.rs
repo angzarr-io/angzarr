@@ -34,9 +34,13 @@ fn fixtures() -> String {
 /// generates them.
 fn generate(out: &Path) {
     let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let out = angzarr_build::Out {
+        fs: &fs,
+        dir: out,
+        protoc: Path::new("protoc"),
+    };
     angzarr_build::policies_into(
-        &fs,
-        out,
+        &out,
         WIRING,
         &angzarr_build::Includes::embedded(&[&fixtures()]),
         DOMAIN,

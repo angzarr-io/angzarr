@@ -4,14 +4,15 @@
 # spec keys is coded under its key, whose English is the spec's catalog
 # (angzarr_proto::REASONS_EN_US; decision 14.157), never here.
 
-descriptors = the descriptor set does not decode: { $detail }
+descriptors = the descriptor set does not decode: { $ext_err_txt }
 file-not-in-set = { $file } is not in the descriptor set
 no-wire-path = no Rust path is given for the prost types of package { $package }
+unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path
 no-domain-path = { $message } holds types of package { $package }, but no Rust path is given for its domain layer
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 scaffold-no-component = the scaffold's configuration takes snapshots of { $component }, which the protos declare as a policy or a projector: it holds no state
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
-app-manifest = the manifest does not read as one: { $detail }
+app-manifest = the manifest does not read as one: { $ext_err_txt }
 app-domain-path = the domain crate's { $path } is no Rust path: name it as Rust does (examples_proto, not examples-proto)
 app-unknown-language = { $name } is in { $language }, which has no default launch; give it a launch
 app-empty-launch = { $name }'s launch names no program

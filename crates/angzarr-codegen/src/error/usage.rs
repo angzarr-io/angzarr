@@ -16,6 +16,10 @@ pub enum UseError {
     FileNotInSet { file: String },
     /// A package with domain types but no Rust path for its prost types.
     NoWirePath { package: String },
+    /// A Rust path given for a package (its prost types' or its domain
+    /// layer's) that does not parse as one: refused, never dropped as
+    /// though none were given.
+    UnparsablePath { package: String, path: String },
     /// A package whose types `message`, of another package, holds, but no
     /// Rust path for its domain layer: its types are referenced there,
     /// never duplicated.
@@ -63,6 +67,7 @@ impl Diagnostic for UseError {
         match self {
             UseError::FileNotInSet { .. } => code!("file-not-in-set"),
             UseError::NoWirePath { .. } => code!("no-wire-path"),
+            UseError::UnparsablePath { .. } => code!("unparsable-path"),
             UseError::NoDomainPath { .. } => code!("no-domain-path"),
             UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
@@ -77,6 +82,7 @@ impl Diagnostic for UseError {
         match self {
             E::FileNotInSet { file } => texts![file],
             E::NoWirePath { package } => texts![package],
+            E::UnparsablePath { package, path } => texts![package, path],
             E::NoDomainPath { package, message } => texts![package, message],
             E::PythonNoAggregate { aggregate } => texts![aggregate],
             E::ScaffoldImplNotFound { path, component } => texts![path, component],
@@ -114,6 +120,10 @@ pub(super) fn samples() -> Vec<UseError> {
         E::FileNotInSet { file: text("file") },
         E::NoWirePath {
             package: text("package"),
+        },
+        E::UnparsablePath {
+            package: text("package"),
+            path: text("path"),
         },
         E::NoDomainPath {
             package: text("package"),

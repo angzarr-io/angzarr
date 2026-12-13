@@ -1,0 +1,51 @@
+// A policy of two sources (decision 14.118), the order's events and the
+// returns', generated where only its first source and its target are:
+// returns/v1 is another crate's.
+syntax = "proto3";
+package halfway.v1;
+import "io/angzarr/v1/options.proto";
+import "halfway/returns/v1/returns.proto";
+
+message OrderState {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {aggregate: "order"}
+  };
+}
+
+message InventoryState {
+  option (io.angzarr.v1.component) = {
+    component_name: "inventory"
+    aggregate: {aggregate: "inventory"}
+  };
+}
+
+message ToInventory {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-to-inventory"
+    policy: {output_aggregate: "inventory" sends: "halfway.v1.ReserveStock"}
+  };
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {
+    component: "halfway.v1.OrderState"
+    emits: "halfway.v1.OrderPlaced"
+  };
+}
+
+message OrderPlaced {
+  option (io.angzarr.v1.event) = {component: "halfway.v1.OrderState"};
+  option (io.angzarr.v1.event) = {component: "halfway.v1.ToInventory"};
+}
+
+message ReserveStock {
+  option (io.angzarr.v1.command) = {
+    component: "halfway.v1.InventoryState"
+    emits: "halfway.v1.StockReserved"
+  };
+}
+
+message StockReserved {
+  option (io.angzarr.v1.event) = {component: "halfway.v1.InventoryState"};
+}

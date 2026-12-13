@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use angzarr_build::{BuildError, Includes, register_into};
+use angzarr_build::{BuildError, Includes, Out, register_into};
 use file_system::{Fs, Perms, Rooted};
 use os::Mode;
 
@@ -40,15 +40,13 @@ fn rooted_shop() -> Rooted {
 }
 
 /// `register_into` over `fs`, into `/out`, `own` its own proto roots.
-fn register(fs: &dyn Fs, own: &[&str]) -> Result<(), BuildError> {
-    register_into(
+fn register(fs: &dyn Fs, own: &[&str]) -> Result<Vec<String>, BuildError> {
+    let out = Out {
         fs,
-        Path::new("/out"),
-        &[SHOP],
-        &Includes::embedded(own),
-        &[],
-        "1.0.0",
-    )
+        dir: Path::new("/out"),
+        protoc: Path::new("protoc"),
+    };
+    register_into(&out, &[SHOP], &Includes::embedded(own), &[], "1.0.0")
 }
 
 /// WHY: the seam is only a seam if a substituted filesystem is honoured.

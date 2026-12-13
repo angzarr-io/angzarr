@@ -79,3 +79,56 @@ fn a_process_manager_missing_a_source_of_its_generation_is_named_as_skipped() {
         [skipped_of("payment"), skipped_of("inventory")]
     );
 }
+
+const HALFWAY: &str = "halfway/v1/halfway.proto";
+
+/// A policy of several sources (decision 14.118) is generated only where
+/// each of them is: its adapter names every source's events, so one whose
+/// second source is another crate's (`returns`) is skipped, never judged by
+/// its first alone. Judged by its first, it was registered, naming an
+/// adapter the generation never emitted, and the build skipping it named
+/// no missing source.
+#[test]
+fn a_policy_missing_any_source_of_its_generation_is_skipped_and_not_registered() {
+    let set = common::descriptors(&[HALFWAY]);
+    let domain = [("halfway.returns.v1", "::returns::domain")];
+    let adapters = angzarr_codegen::adapters_with(&set, &[HALFWAY], &[], &domain).unwrap();
+    assert!(!adapters.contains("ToInventory"), "{adapters}");
+    let register = angzarr_codegen::register_with(&set, &[HALFWAY], &[], "1.0.0", &domain).unwrap();
+    assert!(!register.contains("ToInventory"), "{register}");
+    assert!(!register.contains("to_inventory"), "{register}");
+    assert_eq!(
+        skipped(&[HALFWAY]),
+        [Warning::PolicySkipped {
+            policy: "halfway.v1.ToInventory".to_string(),
+            aggregate: "returns".to_string(),
+        }]
+    );
+}
+
+/// An application listing a policy of several sources and only some of
+/// them is told of each source it lacks, the second as the first.
+#[test]
+fn an_application_lacking_any_source_of_a_policy_it_lists_is_told() {
+    let config = "schema_version: 1\
+                  \ncomponent:\
+                  \n  - name: order\
+                  \n    kind: aggregate\
+                  \n    language: rust\
+                  \n  - name: inventory\
+                  \n    kind: aggregate\
+                  \n    language: rust\
+                  \n  - name: policy-to-inventory\
+                  \n    kind: policy\
+                  \n    language: rust\
+                  \n";
+    let set = common::descriptors(&[HALFWAY]);
+    let linted = angzarr_codegen::lint_app(config, &set, &[HALFWAY]).unwrap();
+    assert_eq!(
+        linted.lints,
+        [angzarr_codegen::AppLint::PolicySourceAbsent {
+            policy: "policy-to-inventory".to_string(),
+            aggregate: "returns".to_string(),
+        }]
+    );
+}

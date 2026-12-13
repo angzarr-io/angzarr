@@ -1,10 +1,10 @@
-# angzarr core development commands
-#
-# angzarr core is a virtual workspace of the shared crates (crates/*), each
-# checked by its own justfile on the host: `just check-shared-crates` is the
-# whole gate, and build, fmt-check, lint and test run one of its steps
-# across every crate. The rest drives the toolchain images under build/images and
-# editor tooling.
+# The `core` module of the root justfile (`just core::<recipe>`): the
+# shared crates (SHARED_CRATES), each checked by its own justfile on the
+# host. `just core::check-shared-crates` is core-ci's gate, and build,
+# fmt-check, lint and test run one of its steps across every crate; the
+# hooks and every other gate are the root justfile's (gates/gates.just),
+# and a recipe here that is a gate calls the root's. The rest drives the
+# toolchain images under build/images and editor tooling.
 
 set shell := ["bash", "-c"]
 
@@ -48,11 +48,6 @@ _lang-container LANG +ARGS:
             {{REGISTRY}}/angzarr-{{LANG}}:latest \
             {{ARGS}}
     fi
-
-# Install and enable pre-commit hooks (lefthook only - formatters run in container)
-hooks-install:
-    @which lefthook > /dev/null || go install github.com/evilmartians/lefthook@latest
-    lefthook install
 
 # Format Python scripts (core repo only - client/examples now in separate repos)
 fmt-python:
@@ -99,9 +94,9 @@ lint: (_each-crate "lint")
 test: (_each-crate "tests")
 
 # What may enter the dependency graph: licences, sources, advisories
-# (deny.toml, every feature)
+# (deny.toml, every feature): the root's `lint-deps`.
 lint-deps:
-    cargo deny --locked check
+    just --justfile '{{TOP}}/justfile' lint-deps
 
 # Remove build artifacts
 clean:
@@ -110,125 +105,22 @@ clean:
 # Every check of the shared crates: fmt-check, build, lint, test, wasm, and
 # angzarr-ports' wasm-test.
 # Each crate's lint denies warnings, so the complexity lints the crates
-# inherit from the root Cargo.toml's [workspace.lints] (threshold in
-# crates/clippy.toml) are a gate here and in the pre-commit hook.
+# inherit from the root Cargo.toml's [workspace.lints] (threshold in the
+# root clippy.toml) are a gate here as in the root's `lint`.
 check-shared-crates: (_each-crate "check")
 
-# lefthook's pre-commit and pre-merge-commit check of the shared crates:
-# `check-shared-crates` under the red-on-branches rule. Every check but
-# running the tests (each crate's `check-untested`, the tests' build
-# included) is refused on every branch; then the tests (`test-commit`).
-check-shared-crates-commit: (_each-crate "check-untested") test-commit
-
-# The red-on-branches rule: red tests may be committed on any branch but the
-# default one, and never reach it. Every shared crate's tests, built first
-# (a build failure is refused everywhere). Red tests (the tests build and
-# some fail) are committed on a branch other than the default one, with a
-# warning that it cannot merge until they pass, and refused on the default
-# branch or a detached HEAD; `push-check` (pre-push) keeps them out of the
-# default branch. The default branch is origin/HEAD, else main.
-test-commit:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    cd '{{TOP}}'
-    just --justfile '{{TOP}}/justfile' _each-crate build-tests
-    just --justfile '{{TOP}}/justfile' _each-crate tests && exit 0
-    default=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) && default=${default#origin/} || default=main
-    branch=$(git symbolic-ref --quiet --short HEAD) || branch=
-    if [ -n "$branch" ] && [ "$branch" != "$default" ]; then
-        echo "RED  tests: red tests committed on $branch, which is allowed off $default; $branch cannot merge into $default (or be pushed to it) until they pass"
-        exit 0
-    fi
-    echo "FAIL tests: red tests cannot be committed on ${branch:-a detached HEAD}. Commit them on a branch." >&2
-    exit 1
-
-# lefthook's pre-push step, given the remote's name and git's pushed refs on
-# stdin: each pushed commit's tests (`test`), run in that commit's own tree
-# (target/push-tree, a detached worktree; its build in target/push), whatever
-# is or is not staged or checked out here. A deleted ref passes at once. The
-# The run's log is target/logs/push-tests.log.
-#
-# Red tests are allowed on a branch and kept out of the default branch
-# (<remote>/HEAD, else main): pushed to another branch, failing tests pass
-# with a warning that the branch cannot merge until they pass; pushed to the
-# default branch they are refused. `lefthook` is what lefthook.yml passes to
-# stop lefthook skipping it, and is ignored. To check a push to main by hand
-# without pushing:
-#
-#     echo "refs/heads/B $(git rev-parse HEAD) refs/heads/main 0" | just push-check origin
-[positional-arguments]
-push-check remote *lefthook:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # git exports repository-locating variables (GIT_DIR, ...) into a hook;
-    # with them, a git -C the push tree would act on this checkout instead.
-    unset $(git rev-parse --local-env-vars)
-    top='{{TOP}}'
-    remote=$1
-    default=$(git -C "$top" symbolic-ref --quiet --short "refs/remotes/$remote/HEAD" 2>/dev/null) && default=${default#"$remote"/} || default=main
-    tree="$top/target/push-tree"
-    mkdir -p "$top/target/logs"
-    log="$top/target/logs/push-tests.log"
-    exec 9> "$top/target/.push-tree.lock"
-    flock 9
-    pushed=0
-    while read -r local_ref local_sha remote_ref remote_sha; do
-        [ -n "${local_sha:-}" ] || continue
-        [ "${local_sha//0/}" = "" ] && continue  # a deletion
-        pushed=1
-        target=${remote_ref#refs/heads/}
-        base=
-        if [ -n "${remote_sha//0/}" ] && git -C "$top" cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
-            base=$(git -C "$top" merge-base "$remote_sha" "$local_sha") || base=
-        fi
-        if [ -z "$base" ]; then
-            for ref in "refs/remotes/$remote/$default" "refs/heads/$default"; do
-                if git -C "$top" rev-parse --verify --quiet "$ref^{commit}" > /dev/null; then
-                    base=$(git -C "$top" merge-base "$ref" "$local_sha") && break
-                fi
-            done
-        fi
-        if [ -z "$base" ]; then
-            echo "FAIL push-check: $local_ref shares no history with $remote's tip or with $default" >&2
-            exit 1
-        fi
-        range="$(git -C "$top" rev-parse --short "$base")..$(git -C "$top" rev-parse --short "$local_sha") to $remote/$target"
-        # The pushed commit's tree, alone; no hook of this repository runs for
-        # it (core.hooksPath), and its build is kept in target/push across
-        # pushes.
-        nohooks=(-c core.hooksPath=/dev/null)
-        if ! git -C "$tree" rev-parse --git-dir > /dev/null 2>&1; then
-            rm -rf "$tree"
-            git -C "$top" worktree prune
-            git "${nohooks[@]}" -C "$top" worktree add --quiet --detach "$tree" "$local_sha"
-        fi
-        git "${nohooks[@]}" -C "$tree" checkout --quiet --detach --force "$local_sha"
-        git -C "$tree" clean -fdq
-        rc=0
-        (cd "$tree" && CARGO_TARGET_DIR="$top/target/push" just --justfile "$tree/justfile" test) > "$log" 2>&1 9>&- || rc=$?
-        if [ "$rc" -ne 0 ]; then
-            if [ "$remote_ref" != "refs/heads/$default" ]; then
-                echo "RED  push-check: $range: the tests fail (target/logs/push-tests.log); allowed off $default, which $target cannot merge into until they pass"
-                continue
-            fi
-            echo "FAIL push-check: $range: the tests fail, and $default takes no red tests (full log: target/logs/push-tests.log)" >&2
-            grep -E '^(test .* FAILED|failures:|error(\[|:))' "$log" | head -20 >&2 || true
-            exit 1
-        fi
-        echo "ok   push-check ($range): tests pass"
-    done
-    [ "$pushed" = 1 ] || echo "ok   push-check (no commit pushed: nothing to test)"
-
 # Mutation-test a shared crate, judged by MIN, its kill-rate threshold in
-# percent over viable mutants (caught or timed out = killed; unviable count
-# neither way), each mutant's tests given TIMEOUT seconds: the whole crate, or with PATCH only the lines that diff
-# changes (paths relative to the workspace root, a/ and b/ prefixes; this
-# tree's lines on the b side). OUT is relative to the crate's directory.
-# Each shared crate's justfile calls this (`mutation-test`, `mutation-diff`).
-# cargo-mutants copies the workspace to a scratch directory under TMPDIR and
-# mutates the copy (never --in-place), so no mutated source reaches this
-# tree; no git hook runs it. Exits 4 when the tests fail unmutated, and
-# fails when it found mutants and tested fewer.
+# percent, each mutant's tests given TIMEOUT seconds: the whole crate, or
+# with PATCH only the lines that diff changes (paths relative to the
+# workspace root, a/ and b/ prefixes; this tree's lines on the b side). OUT
+# is relative to the crate's directory. Each shared crate's justfile calls
+# this (`mutation-test`, `mutation-diff`). cargo-mutants copies the
+# workspace to a scratch directory under TMPDIR and mutates the copy (never
+# --in-place), so no mutated source reaches this tree; no git hook runs it.
+# The verdict is the root justfile's, `_mutants-verdict`, every mutation
+# gate's, with MIN the one tier (`crates/<crate>=MIN`): exit 4 when the
+# tests fail unmutated, and a failure when it found mutants and tested
+# fewer, or judged none (every one unviable).
 # --no-config: a shared crate's run is configured here and by its justfile,
 # never by a mutants.toml.
 [positional-arguments]
@@ -244,47 +136,19 @@ shared-mutation crate min timeout out patch="":
     fi
     scope=()
     [ -n "$patch" ] && scope=(--in-diff "$(realpath "$patch")")
+    out=$(realpath -m "$out")
     rm -rf "$out"
     mkdir -p "$out"
     rc=0
     cargo mutants --no-config --package "$crate" "${scope[@]}" --all-features --timeout "$timeout" --output "$out" --colors never \
         > "$out/cargo-mutants.log" 2>&1 || rc=$?
-    case "$rc" in
-        0|2|3) ;;
-        4) echo "FAIL mutation: the tests fail unmutated (cargo-mutants baseline; log: $out/cargo-mutants.log)" >&2; exit 4 ;;
-        *) echo "FAIL mutation: cargo mutants failed before a verdict (exit $rc; log: $out/cargo-mutants.log)" >&2; exit 1 ;;
-    esac
-    # Every mutant found must have been tested: a run that found some and
-    # judged fewer (its baseline failing under an exit code that did not say
-    # so, or cut short) has not shown the tests catch them, so it fails
-    # rather than passing on the ones it never ran.
-    found=0
-    [ -f "$out/mutants.out/mutants.json" ] && found=$(jq length "$out/mutants.out/mutants.json")
-    outcomes="$out/mutants.out/outcomes.json"
-    tested=0
-    [ -f "$outcomes" ] && tested=$(jq '[.outcomes[] | select(.scenario | type == "object")] | length' "$outcomes")
-    if [ "$tested" -ne "$found" ]; then
-        echo "FAIL mutation: $crate: $found mutants found but $tested tested (cargo mutants exit $rc; log: $out/cargo-mutants.log); nothing is judged until every one is" >&2
-        exit 1
+    verdict=0
+    just --justfile '{{TOP}}/justfile' _mutants-verdict shared-mutation "$out" "$rc" "crates/$crate=$min" || verdict=$?
+    if [ "$verdict" -ne 0 ]; then
+        echo "FAIL mutation: $crate (log: $out/cargo-mutants.log; verdict: $out/verdict.txt)" >&2
+        exit "$verdict"
     fi
-    counts=$(jq -r '[.outcomes[] | select(.scenario | type == "object") | .summary]
-        | "\(map(select(. == "CaughtMutant" or . == "Timeout")) | length) \(map(select(. == "MissedMutant")) | length) \(map(select(. == "Unviable")) | length)"' \
-        "$outcomes" 2>/dev/null || echo "0 0 0")
-    read -r killed missed unviable <<< "$counts"
-    viable=$((killed + missed))
-    if [ "$viable" -eq 0 ]; then
-        echo "ok   mutation (no viable mutants in scope; $unviable unviable)"
-        exit 0
-    fi
-    rate=$((killed * 100 / viable))
-    if [ $((killed * 100)) -ge $((min * viable)) ]; then
-        echo "ok   mutation: $crate $killed/$viable killed ($rate%), threshold $min%; $unviable unviable, not counted"
-        exit 0
-    fi
-    echo "FAIL mutation: $crate $killed/$viable killed ($rate%), below the $min% threshold (log: $out/cargo-mutants.log); surviving mutants:" >&2
-    sed 's/^/  /' "$out/mutants.out/missed.txt" >&2
-    echo "Add or sharpen the test that would kill each survivor, commit it, and push again." >&2
-    exit 1
+    echo "ok   mutation: $crate, threshold $min%"
 
 # === Claude Code LSP Setup ===
 

@@ -58,7 +58,7 @@ pub fn policies(
     for policy in &policies {
         owned_ends(policy, &pool)?;
     }
-    let paths = crate::Paths::of(&[], domain);
+    let paths = crate::Paths::of(&[], domain)?;
     Ok(PolicyLayer {
         domain: crate::scaffold::wiring_layer(&policies, &pool, &paths)?,
         adapters: crate::scaffold::wiring_adapters(&policies, &pool, &paths, files)?,

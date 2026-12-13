@@ -1,5 +1,6 @@
 //! Prints each typed refusal's diagnostic as the generated domain layer
-//! has it, one line each, `code arg=value ..`; then runs the app from its
+//! has it, one line each, `code arg=value ..`, and a refusal's and a bug's
+//! `Display`, the same code and args; then runs the app from its
 //! angzarr.yaml (the generated register()) and sends a command to each
 //! aggregate: the view projects both, the tally the ledger's; then again
 //! with the policy and the tally swapped for ones written by hand.
@@ -71,6 +72,7 @@ async fn main() {
     };
     println!("{}", line(&rejection));
     println!("{rejection}");
+    println!("{}", Bug::new("kinds-bug").arg("seen", 2).arg("why", "a b"));
     println!("{}", line(&Unreasoned { reason: Tone::Loud }));
     println!(
         "{}",
