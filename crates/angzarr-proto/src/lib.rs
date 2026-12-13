@@ -60,6 +60,12 @@
 //! event's parts in its place (decision 14.123), for every runtime that
 //! upcasts.
 //!
+//! [`MaybeSend`], [`MaybeSync`] and [`BoxFuture`] are the one bound that
+//! differs by target: `Send` (or `Sync`) on every target but `wasm32`, and
+//! nothing there. They are hand-written, not generated, and are here, in
+//! the leaf, so the sibling proto crates reach the same definition that
+//! angzarr-ports and angzarr-router re-export.
+//!
 //! [`protos`] embeds the `.proto` sources themselves, for dependents whose
 //! own protos import angzarr's (the `component`, `command`, `fact` and
 //! `event` options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
@@ -120,6 +126,7 @@ pub enum ReasonSurface {
 
 pub use google::protobuf::Any;
 pub use io::angzarr::v1;
+pub use send::{BoxFuture, MaybeSend, MaybeSync};
 
 /// The encoded `google.protobuf.FileDescriptorSet` of every file this
 /// crate was generated from, with their imports: what a gRPC reflection
@@ -155,6 +162,7 @@ mod any;
 mod diagnostic;
 pub mod ids;
 pub mod protos;
+mod send;
 mod sequence;
 pub mod split;
 pub mod wire;

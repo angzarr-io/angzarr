@@ -9,8 +9,8 @@
 //! implement the same traits. There is one trait set; only these two
 //! bounds change.
 //!
-//! The items are angzarr-ports' own, re-exported: one definition for the
-//! store ports and the dispatch traits, so a type that is `MaybeSend` for
-//! one is for the other.
+//! The items are angzarr-proto's, re-exported through angzarr-ports: one
+//! definition for the store ports, the dispatch traits and the proto
+//! crates' code, so a type that is `MaybeSend` for one is for every other.
 
 pub use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
