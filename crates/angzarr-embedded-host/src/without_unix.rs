@@ -7,7 +7,9 @@
 //! judge it (`.cargo/mutants.toml` excludes it by name).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use angzarr_embedded::Spawn;
 use hyper_util::rt::TokioIo;
 use tokio::process::{Child, Command};
 use tonic::transport::{Channel, Endpoint, Uri};
@@ -27,8 +29,12 @@ pub(crate) fn terminate(child: &mut Child) {
 
 /// No channel to a child: every connection fails `Unsupported`. The
 /// connector's stream type is a placeholder, never made.
-pub(crate) async fn connect_unix(_socket: PathBuf) -> Result<Channel, tonic::transport::Error> {
+pub(crate) async fn connect_unix(
+    _socket: PathBuf,
+    spawn: Arc<dyn Spawn>,
+) -> Result<Channel, tonic::transport::Error> {
     Endpoint::from_static("http://[::]:0")
+        .executor(crate::rpc::OnSpawn(spawn))
         .connect_with_connector(tower::service_fn(|_: Uri| async {
             Err::<TokioIo<tokio::net::TcpStream>, _>(std::io::Error::from(
                 std::io::ErrorKind::Unsupported,

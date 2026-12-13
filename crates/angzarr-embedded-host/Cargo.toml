@@ -45,6 +45,12 @@ angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 angzarr-router = { path = "../angzarr-router" }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# hyper's executor trait, `hyper::rt::Executor`: a child's tonic channel is
+# given the host's spawner as one (`Endpoint::executor`), so the tasks it
+# keeps run on the host's executor, not on tokio's ambient runtime. The
+# hyper tonic itself links (1.12, already in the lock), with no feature:
+# the trait needs none.
+hyper = { version = "1.12", default-features = false }
 # SIGTERM for a child that outlives its stdin at shutdown: tokio's Child
 # sends only SIGKILL. In the graph already, through tokio.
 libc = "0.2"

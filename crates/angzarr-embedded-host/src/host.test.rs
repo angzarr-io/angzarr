@@ -744,10 +744,14 @@ fn threads() -> std::collections::BTreeSet<String> {
 
 /// Why: the library principle (CLAUDE.md, IoC; the owner's ruling,
 /// 2026-12-12): angzarr starts no task of its own. Each child's
-/// supervisor, and the copy of each of its streams the host routes into a
-/// writer, is a task handed to the spawner the host gives, so the host
-/// decides where they run, and counts them: one child, both its streams
-/// captured, is three tasks, and stopping it spawns none.
+/// supervisor, the copy of each of its streams the host routes into a
+/// writer, and each task its gRPC channel keeps are handed to the spawner
+/// the host gives, so the host decides where they run, and counts them:
+/// one child, both its streams captured, is its supervisor and two copies,
+/// and the seven its channel keeps by the time it is up (tonic's
+/// connection and request buffer and hyper's HTTP/2 connection, three;
+/// its two calls', the health watch and Describe, four); stopping it
+/// spawns none.
 #[test]
 fn supervisors_are_spawned_through_the_supplied_spawner() {
     let runtime = fake_child::runtime();
@@ -763,12 +767,12 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
         .expect("the host starts");
     assert_eq!(
         counting.spawned(),
-        3,
-        "its supervisor and the copies of its child's two streams"
+        3 + 7,
+        "its supervisor, the copies of its child's two streams, and its channel's"
     );
     let exits = host.shutdown_blocking();
     assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
-    assert_eq!(counting.spawned(), 3, "stopping spawns nothing");
+    assert_eq!(counting.spawned(), 3 + 7, "stopping spawns nothing");
 }
 
 /// F13: each child's stdout and stderr go where the host's

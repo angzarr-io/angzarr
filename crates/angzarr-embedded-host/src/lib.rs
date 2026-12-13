@@ -48,8 +48,9 @@
 //! read of a config's file) is handed to the spawner the application gives
 //! it ([`Launcher::spawn_on`], [`AppBuilder::spawn_on`]), the application's
 //! own or a [`TokioSpawn`] on its tokio runtime. A child's gRPC channel is
-//! tonic's, whose connection tasks tonic spawns on the runtime the channel
-//! is made on. Its children are tokio's `tokio::process` children, which
+//! tonic's, and the tasks it keeps (its connection's, its request buffer's,
+//! one per call) are handed to the same spawner, as hyper's executor. Its
+//! children are tokio's `tokio::process` children, which
 //! tokio reaps through its process-wide SIGCHLD handling: compatible with
 //! a host that also launches through `tokio::process`, not with one that
 //! reaps every child itself (`waitpid(-1)`).

@@ -338,6 +338,7 @@ dependencies = [
  "angzarr-store-sqlite",
  "coded-diagnostic",
  "criterion",
+ "hyper",
  "hyper-util",
  "libc",
  "prost",
