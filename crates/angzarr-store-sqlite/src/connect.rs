@@ -24,7 +24,7 @@ use sqlx::{ConnectOptions, Connection, Database, Sqlite, TransactionManager};
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::unavailable;
 use crate::sqlite::{opening, settle, BUSY_TIMEOUT, MIGRATOR};
-use crate::WireDetected;
+use crate::{Integrity, WireDetected};
 
 /// How many connections a store on a file holds for its calls, unless the
 /// host says ([`Settings::connections`]): they run side by side on them
@@ -244,6 +244,39 @@ pub async fn ledger_at(
     let ledger = crate::probe::ledger(&mut conn).await;
     conn.close().await.map_err(unavailable)?;
     ledger.map(Some)
+}
+
+/// Whether the database at `path` is sound ([`crate::probe::integrity`]),
+/// or `None` if there is no file there: read as [`ledger_at`] reads, so
+/// nothing is migrated or backed up, whatever its level. A file too
+/// damaged to open fails as an open does (`angzarr-store-sqlite-damaged-file`),
+/// not as a check that could not run.
+pub async fn integrity_at(
+    path: &Path,
+    settings: &Settings,
+) -> Result<Option<Integrity>, StoreError> {
+    if matches!(path.try_exists(), Ok(false)) {
+        return Ok(None);
+    }
+    let mut conn = reading(path, settings).await?;
+    let integrity = match opened(&mut conn).await {
+        Ok(()) => crate::probe::integrity(&mut conn).await,
+        Err(error) => Err(error),
+    };
+    conn.close().await.map_err(unavailable)?;
+    integrity.map(Some)
+}
+
+/// The file `conn` reaches, read for its header: SQLite reads it at a
+/// connection's first statement, not at the connect, so a file that is no
+/// database, or one too damaged to open, is found here, as an open finds
+/// it ([`opening`]).
+async fn opened(conn: &mut SqliteConnection) -> Result<(), StoreError> {
+    sqlx::query_scalar::<_, i64>("PRAGMA schema_version")
+        .fetch_one(conn)
+        .await
+        .map(drop)
+        .map_err(opening)
 }
 
 /// The wire stamp of the store at `path` ([`crate::probe::wire_stamp`]),

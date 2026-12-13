@@ -359,24 +359,7 @@ impl SqliteStore {
     /// (`angzarr-store-sqlite-unavailable`), not damage found.
     pub async fn integrity_check(&mut self) -> Result<Integrity, StoreError> {
         self.conn
-            .settling(async {
-                let mut conn = self.conn.acquire().await?;
-                let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
-                    .fetch_all(&mut *conn)
-                    .await
-                {
-                    Ok(reported) => reported,
-                    Err(error) if primary_code(&error) == Some(SQLITE_CORRUPT) => {
-                        let message = error.as_database_error().map(|e| e.message().to_string());
-                        message.into_iter().collect()
-                    }
-                    Err(error) => return Err(unavailable(error)),
-                };
-                Ok(match reported.as_slice() {
-                    [only] if only == "ok" => Integrity::Intact,
-                    _ => Integrity::Damaged(Damage { problems: reported }),
-                })
-            })
+            .settling(async { integrity(&mut *self.conn.acquire().await?).await })
             .await
     }
 
@@ -387,6 +370,26 @@ impl SqliteStore {
     pub fn build_migrations() -> Vec<angzarr_ports::Migration> {
         crate::migrations::build(&MIGRATOR)
     }
+}
+
+/// [`SqliteStore::integrity_check`] on `conn`, any connection to the
+/// database: what it says of its result and its failures holds here.
+pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, StoreError> {
+    let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_all(&mut *conn)
+        .await
+    {
+        Ok(reported) => reported,
+        Err(error) if primary_code(&error) == Some(SQLITE_CORRUPT) => {
+            let message = error.as_database_error().map(|e| e.message().to_string());
+            message.into_iter().collect()
+        }
+        Err(error) => return Err(unavailable(error)),
+    };
+    Ok(match reported.as_slice() {
+        [only] if only == "ok" => Integrity::Intact,
+        _ => Integrity::Damaged(Damage { problems: reported }),
+    })
 }
 
 #[cfg(test)]
