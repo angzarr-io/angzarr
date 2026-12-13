@@ -660,9 +660,11 @@ where
     /// committed events are published to it right after its write lands
     /// ([`AppBuilder::publish_to`]), and each subscription's feed pulled
     /// from it (angzarr-bus-nats' `NatsTransport`, over the host's NATS
-    /// client). What the feed does not carry (what was committed before
-    /// it attached, or not published) is caught up from the store. Its
-    /// failures reach the bus as the store's `Unavailable`
+    /// client). What was committed before the feed attached is caught up
+    /// from the store. What was committed and not published is read from
+    /// the store when a later event of its stream reveals the gap, or at
+    /// the next serve's catch-up: a stream's last event waits until then.
+    /// Its failures reach the bus as the store's `Unavailable`
     /// ([`crate::bus`]).
     ///
     /// Which components run on the bus is what each subscription says: a

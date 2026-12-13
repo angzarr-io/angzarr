@@ -22,8 +22,9 @@
 //!   repeats by its marks anyway;
 //! - retention that refuses a new publish rather than discarding what a
 //!   consumer has not taken (`discard: new`): a full stream fails the
-//!   publish, and loses nothing committed, which catch-up reads from the
-//!   store.
+//!   publish, and loses nothing committed, which a subscription reads
+//!   from the store when a later event of its stream reveals the gap, or
+//!   at its next serve's catch-up.
 //!
 //! **Settling.** Handled is `ack`, held `nak` with its delay, dead-lettered
 //! `term`. Attempts are not reported ([`Delivery::attempt`] is `None`): a
@@ -90,8 +91,8 @@ pub struct Settings {
     /// holds back behind them.
     pub window: usize,
     /// The stream's size limit in bytes, `-1` for none: at it, a publish is
-    /// refused (the event stays committed, and is caught up from the
-    /// store). 256 MiB by default.
+    /// refused (the event stays committed, read from the store as a
+    /// failed publish's is: [`Publish`]). 256 MiB by default.
     pub max_bytes: i64,
     /// The stream's limit in messages, `-1` for none: at it, a publish is
     /// refused.
