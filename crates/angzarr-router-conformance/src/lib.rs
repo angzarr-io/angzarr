@@ -266,11 +266,11 @@ pub fn projected_count(answer: &cpb::ProjectResponse) -> u32 {
 pub const RESERVE_ROOT: &str = "inv-7";
 
 /// Build the OrderPolicy dispatch table: it answers each Increased trigger
-/// with one Reserve command for "inventory", rooted at [`RESERVE_ROOT`]
+/// with one Reserve command for `target`, rooted at [`RESERVE_ROOT`]
 /// (passed through unstamped), recording each trigger's sequence in `seen`.
 /// Undeclared events are skipped.
-pub fn order_policy(seen: SequenceSink) -> PolicyDispatch {
-    PolicyDispatch::new("order-policy", "inventory").on_event(
+pub fn order_policy(target: &str, seen: SequenceSink) -> PolicyDispatch {
+    PolicyDispatch::new("order-policy", target).on_event(
         "counter",
         "test.counter.Increased",
         move |_any, source| {
@@ -522,9 +522,10 @@ fn read_back(ctx: &angzarr_router::PageContext<'_>) -> (Vec<u8>, u64, Option<pb:
     (root, ctx.sequence.sequence, ctx.meta.cloned())
 }
 
-/// The order policy reading back each Increased event's whole context.
-pub fn metadata_policy(seen: MetaSink) -> PolicyDispatch {
-    PolicyDispatch::new("order-policy", "inventory").on_event(
+/// The order policy, delivering to `target`, reading back each Increased
+/// event's whole context.
+pub fn metadata_policy(target: &str, seen: MetaSink) -> PolicyDispatch {
+    PolicyDispatch::new("order-policy", target).on_event(
         "counter",
         "test.counter.Increased",
         move |_any, ctx| {
@@ -767,9 +768,9 @@ pub enum AddItemReturns {
     /// Emit of ItemAdded alone.
     #[default]
     ItemAdded,
-    /// Then a step that records OrderNoteAdded "restock <item>" when the
+    /// Then a step that records OrderNoteAdded of this note when the
     /// item's quantity reaches 1, and continues nowhere.
-    ThenRestockNote,
+    ThenRestockNote(String),
     /// Then a step that records what it saw in its state into the sink and
     /// emits nothing.
     ThenObserve(OrderSink),
@@ -787,8 +788,8 @@ pub enum FactReturns {
     /// Emit of the fact's own event alone.
     #[default]
     Recorded,
-    /// Then a step that records OrderNoteAdded "delivered <item>".
-    ThenDeliveredNote,
+    /// Then a step that records OrderNoteAdded of this note.
+    ThenDeliveredNote(String),
     /// It fails as given.
     Fails(AddItemFails),
 }
@@ -797,6 +798,9 @@ pub enum FactReturns {
 #[derive(Debug, Clone, Default)]
 pub struct OrderBehaviour {
     pub rules_version: String,
+    /// The item of the ItemAdded AddItem's Emit returns, when a scenario
+    /// names it; else the command's item.
+    pub emits: Option<String>,
     /// How AddItem fails, when it does.
     pub fails: Option<AddItemFails>,
     pub returns: AddItemReturns,
@@ -856,10 +860,11 @@ pub fn note(note: &str) -> angzarr_router::angzarr_proto::Any {
     })
 }
 
-/// The restock step of C-0848 and C-0853: OrderNoteAdded "restock <item>"
-/// while the item's quantity is 1 and no such note is in the state.
+/// The restock step of C-0848 and C-0853: OrderNoteAdded `wanted` while
+/// `item`'s quantity is 1 and no such note is in the state.
 pub fn restock_step(
     item: String,
+    wanted: String,
 ) -> impl Fn(
     &orders::v1::OrderState,
     &angzarr_router::context::CommandContext,
@@ -867,7 +872,6 @@ pub fn restock_step(
        + Clone
        + 'static {
     move |state, _ctx| {
-        let wanted = format!("restock {item}");
         if state.items.get(&item) == Some(&1) && state.notes != wanted {
             return Ok(Emit::of([note(&wanted)]));
         }
@@ -890,7 +894,7 @@ fn add_item_emit(item: String, returns: &AddItemReturns) -> Emit<orders::v1::Ord
     let added = Emit::of([any_of(&orders::v1::ItemAdded { item: item.clone() })]);
     match returns.clone() {
         AddItemReturns::ItemAdded => added,
-        AddItemReturns::ThenRestockNote => added.then(restock_step(item)),
+        AddItemReturns::ThenRestockNote(wanted) => added.then(restock_step(item, wanted)),
         AddItemReturns::ThenObserve(sink) => added.then(move |state, ctx| {
             sink.lock().unwrap().push(OrderObserved {
                 handled: "step".to_string(),
@@ -916,6 +920,7 @@ pub fn order_aggregate(
     let facts = seen.clone();
     let OrderBehaviour {
         rules_version,
+        emits,
         fails,
         returns,
         fact,
@@ -933,7 +938,7 @@ pub fn order_aggregate(
             if let Some(fails) = &fails {
                 return Err(fails.fail());
             }
-            Ok(add_item_emit(item, &returns))
+            Ok(add_item_emit(emits.clone().unwrap_or(item), &returns))
         })
         // Acknowledge: business code answers with no events.
         .on_command("orders.v1.Acknowledge", |_cmd, _state, _cctx| {
@@ -954,8 +959,8 @@ pub fn order_aggregate(
             let recorded = FactEmit::of([payload.clone()]);
             match &fact {
                 FactReturns::Recorded => Ok(recorded),
-                FactReturns::ThenDeliveredNote => {
-                    let delivered = format!("delivered {item}");
+                FactReturns::ThenDeliveredNote(delivered) => {
+                    let delivered = delivered.clone();
                     Ok(recorded.then(move |_state, _ctx| Ok(FactEmit::of([note(&delivered)]))))
                 }
                 FactReturns::Fails(fails) => Err(fails.fail_as_bug()),

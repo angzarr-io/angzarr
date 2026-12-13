@@ -4,8 +4,10 @@
 
 use cucumber::{given, then, when};
 
+use angzarr_embedded::v1::angzarr_dead_letter::Payload;
+
 use crate::tests::answer::status;
-use crate::tests::policy::Root;
+use crate::tests::policy::{bare, Root};
 use crate::tests::world::Coordinator;
 
 /// The order stream `name`, from here on the one the scenario speaks of.
@@ -138,7 +140,9 @@ fn answering(w: &mut Coordinator, aggregate: &str, answered: &str, version: &str
 
 /// Every caller waits for the whole chain: one sent "awaiting the
 /// decision", "awaiting the projections" or "without waiting" is handled
-/// alike (the last is tagged: there is no asynchronous send); one "by a
+/// alike, there being no asynchronous send (the outcomes C-0558 asks of
+/// one sent without waiting, nothing persisted and the command
+/// dead-lettered with an alert, hold of the call that waits); one "by a
 /// policy" is a policy's reaction to a payment.
 #[when(
     regex = r#"^business code answers an AddItem command (?:(?:for order "order-1" )?sent ([\w ]+?) )?with (.+?), reporting rules version "([^"]*)"$"#
@@ -257,9 +261,18 @@ fn answered_internal(w: &mut Coordinator) {
     );
 }
 
+/// The AddItem command itself is dead-lettered, as sent, and an alert is
+/// raised.
 #[then("the command is dead-lettered and an alert is raised")]
 fn dead_lettered(w: &mut Coordinator) {
-    assert!(!w.log.letters().is_empty(), "a dead letter");
+    let letters = w.log.letters();
+    let commands: Vec<String> = (letters.iter())
+        .filter_map(|letter| match &letter.payload {
+            Some(Payload::RejectedCommand(book)) => book.page.as_ref()?.payload.as_ref().map(bare),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(commands, ["AddItem"], "{letters:?}");
     assert!(!w.alerts().is_empty(), "an alert");
 }
 

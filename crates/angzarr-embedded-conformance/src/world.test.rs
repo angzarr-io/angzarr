@@ -153,6 +153,9 @@ pub(crate) struct Coordinator {
     /// How the kernel's store is served to a client's queries, and what
     /// they were answered.
     pub(crate) queried: crate::tests::queries::Queried,
+    /// The EventBook a scenario describes business code being handed
+    /// (state_building.feature).
+    pub(crate) described: Option<crate::tests::state_building::Described>,
     /// The kernel's EndEdition served to a caller, and what it was
     /// answered.
     pub(crate) admin: Option<crate::tests::edition_admin::AdminCall>,
@@ -320,6 +323,7 @@ impl Coordinator {
             subscribed: None,
             listing: None,
             queried: Default::default(),
+            described: None,
             admin: None,
             forked: None,
             on_bus: Vec::new(),

@@ -513,8 +513,14 @@ fn still_stored_as(w: &mut Coordinator, order: String, sequence: usize, event: S
 #[then(regex = r#"^business code is handed an? (\w+)( fact)?(?: for "(\w+)")?$"#)]
 fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
     if w.handled.is_empty() {
-        if let Some(got) = crate::tests::pm_events::last_handed_type(w) {
+        if let Some((got, bytes)) = crate::tests::pm_events::last_trigger(w) {
+            // A process manager is handed events only (decision 14.136):
+            // never a fact, whatever the line names.
             assert_eq!(got, name, "the process manager's trigger");
+            assert!(fact.is_empty(), "a process manager is handed no fact");
+            if !content.is_empty() {
+                assert_eq!(bytes, content.as_bytes(), "the trigger's content");
+            }
             return;
         }
     }
@@ -533,11 +539,46 @@ fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
     }
 }
 
+/// The bare name of every payload and event any business code was handed:
+/// each aggregate's inputs and the history delivered with them, each
+/// process manager's and policy's events, each projector's runs.
+fn every_handed_name(w: &Coordinator) -> Vec<String> {
+    let mut handed: Vec<String> = Vec::new();
+    for aggregate in w.aggregates.values() {
+        for delivered in aggregate.business.delivered() {
+            handed.extend(delivered.payload().map(|p| bare(&p)));
+            let history = delivered.history().map(|h| h.pages.clone());
+            handed.extend(page_names(&history.unwrap_or_default()));
+        }
+    }
+    handed.extend(crate::tests::pm_events::handed_names(w));
+    for policy in &w.policies {
+        let sources = locked(&policy.script).sources.clone();
+        handed.extend(sources.iter().flat_map(|book| page_names(&book.pages)));
+    }
+    for projected in w.projectors.values() {
+        let books = projected.books.lock().unwrap().clone();
+        handed.extend(books.iter().flat_map(|book| page_names(&book.pages)));
+    }
+    handed
+}
+
+/// The bare name of each event of `pages`.
+fn page_names(pages: &[EventPage]) -> Vec<String> {
+    (pages.iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(bare)
+        .collect()
+}
+
+/// No business code of the scenario, any aggregate's, process manager's,
+/// policy's or projector's, was handed the type, as an input or in a
+/// history: something was handed, and none of it is the type.
 #[then(regex = r"^business code is never handed an? (\w+)$")]
 fn never_handed(w: &mut Coordinator, name: String) {
-    for delivered in w.business("order").delivered() {
-        assert_ne!(handed(&delivered).0, name);
-    }
+    let handed = every_handed_name(w);
+    assert!(!handed.is_empty(), "business code was handed something");
+    assert!(!handed.contains(&name), "handed {handed:?}");
 }
 
 #[then(regex = r"^the (?:command|fact) is accepted$")]
@@ -653,11 +694,16 @@ fn answered_error(w: &mut Coordinator) {
     assert!(w.answer().status().is_some(), "{:?}", w.answer());
 }
 
+/// The readiness the kernel holds for the aggregate's upcaster, which its
+/// coordinator reports (decision 14.155; upcasting.md section 5): a
+/// sidecar configured but unreachable never described its rules, so it is
+/// not ready, and the coordinator is not serving what needs it. As "the
+/// coordinator reports itself not ready" reads it.
 #[then(regex = r#"^the "(\w+)" coordinator reports NOT_SERVING$"#)]
 fn reports_not_serving(w: &mut Coordinator, aggregate: String) {
-    // The kernel answers what needs the sidecar UNAVAILABLE while it is
-    // down: its readiness is the host's to report (C-0681, the host's).
-    assert!(w.sidecar(&aggregate).down);
+    let now = readiness(w, &aggregate);
+    assert!(now.is_some(), "{aggregate} has an upcaster");
+    assert_ne!(now, Some(UpcasterReadiness::Ready));
 }
 
 #[given(regex = r#"^the "(\w+)" upcaster sidecar splits (\w+) into (\w+) and (\w+)$"#)]
