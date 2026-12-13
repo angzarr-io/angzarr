@@ -10,8 +10,14 @@
 //!
 //! - every status keeps its gRPC code, so the status decides the error's
 //!   class (decision 14.37), and its `google.rpc.ErrorInfo` detail's
-//!   reason and metadata are the code and extras. The status's message is
-//!   never forwarded: no text crosses;
+//!   reason and metadata are the code and extras. The message of a status
+//!   that carries an `ErrorInfo` is never forwarded: its key and args are
+//!   what crosses;
+//! - a status with no `ErrorInfo` is a failure the child did not classify
+//!   (a Python server's uncaught exception):
+//!   `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its `cause` the status code's
+//!   name and the status's message, the child's own text, verbatim as the
+//!   cause's `ext_err_txt`, a third party's;
 //! - a business status (FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND,
 //!   ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED) is a refusal, and its
 //!   other detail, an `Any`, the typed refusal ([`CodedError::refusal`]);
@@ -696,10 +702,28 @@ pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedE
             AngzarrReason::UnhandledHandlerError
                 .as_str_name()
                 .to_string(),
-            Default::default(),
+            unclassified(status),
         ),
     };
     CodedError { code, extras, grpc }
+}
+
+/// The `cause` of a child's status that carries no `ErrorInfo`, a failure
+/// no one classified (a Python server's uncaught exception): its status
+/// code's name, and its message, the child's own text, verbatim as the
+/// cause's `ext_err_txt` when there is one.
+fn unclassified(status: &tonic::Status) -> std::collections::BTreeMap<String, String> {
+    let code = angzarr_proto::google::rpc::Code::try_from(status.code() as i32)
+        .unwrap_or(angzarr_proto::google::rpc::Code::Unknown);
+    let mut cause = std::collections::BTreeMap::from([(
+        args::CAUSE.to_string(),
+        code.as_str_name().to_string(),
+    )]);
+    if !status.message().is_empty() {
+        let text = format!("{}.{}", args::CAUSE, args::EXT_ERR_TXT);
+        cause.insert(text, status.message().to_string());
+    }
+    cause
 }
 
 /// The transport's own text for a status the call failed with on the
