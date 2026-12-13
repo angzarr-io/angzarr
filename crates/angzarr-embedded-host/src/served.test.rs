@@ -228,7 +228,7 @@ pub async fn serve() -> Coordinated {
     let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app), move || {
         sampled(minted.fetch_add(1, Ordering::SeqCst) + 1)
     });
-    let reads = angzarr_embedded_serve::reads(store, angzarr_embedded_serve::exposed(&app));
+    let reads = angzarr_embedded_serve::reads(store, angzarr_embedded_serve::exposed(&app), &app);
     let edge = angzarr_embedded_serve::edge(commands, reads, Runner, crate::counted::current());
     let listener = Listener::tcp("127.0.0.1:0".parse().unwrap());
     let running = angzarr_embedded_serve::serve(

@@ -12,7 +12,6 @@
 //! keeps one token per subscriber's session, so the drop is seen when the
 //! slow subscriber's session is let go.
 
-use std::collections::BTreeMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,6 +41,7 @@ use tonic::{Request, Status};
 use angzarr_embedded_serve::{edge, reads};
 
 use crate::tests::edition_admin::Allowed;
+use crate::tests::queries::{app_of, served_to_all};
 use crate::tests::world::Coordinator as World;
 
 /// The served stream of one subscription.
@@ -217,17 +217,17 @@ async fn take(books: &mut Books, count: usize) -> Vec<u64> {
 }
 
 impl Subscribed {
-    /// The edge over `store`, serving `aggregate`.
-    fn serve(store: &MemoryStore, aggregate: &str, follow: Follow) -> Subscribed {
+    /// The edge over the world's application, serving `aggregate`.
+    fn serve(w: &World, aggregate: &str, follow: Follow) -> Subscribed {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
             .build()
             .expect("a runtime");
-        let served: BTreeMap<String, Reach> = [(aggregate.to_string(), Reach::Ip)].into();
+        let app = app_of(&runtime, &w.store, w.registry());
         let events = Arc::new(AtomicUsize::new(0));
         let reads = Counted {
-            reads: reads(store.clone(), served),
+            reads: reads(w.store.clone(), served_to_all(&[aggregate]), &app),
             events: Arc::clone(&events),
         };
         let sessions = Sessions::default();
@@ -281,7 +281,7 @@ impl Subscribed {
 fn subscribed_and_received(w: &mut World, aggregate: String, order: String, first: u64, last: u64) {
     let cover = w.cover(&aggregate, &order);
     assert_eq!(w.pages(&cover).len() as u64, last + 1, "the background's");
-    let mut subscribed = Subscribed::serve(&w.store, &aggregate, HOLDS_ONE);
+    let mut subscribed = Subscribed::serve(w, &aggregate, HOLDS_ONE);
     let mut slow = subscribed.subscribe(aggregate_from(&aggregate, Vec::new(), SLOW));
     let mut other = subscribed.subscribe(aggregate_from(&aggregate, Vec::new(), b"other"));
     let count = usize::try_from(last - first + 1).expect("small");
@@ -454,7 +454,7 @@ fn client_subscribes(w: &mut World, aggregate: String, edition: String) {
     let one = (!edition.is_empty()).then_some(OneEdition {
         name: Some(edition),
     });
-    let mut subscribed = Subscribed::serve(&w.store, &aggregate, PATIENT);
+    let mut subscribed = Subscribed::serve(w, &aggregate, PATIENT);
     let request = aggregate_in(&aggregate, one, Vec::new(), b"client");
     subscribed.client = Some(subscribed.subscribe(request));
     w.subscribed = Some(subscribed);
@@ -650,17 +650,14 @@ fn calls_list_streams(w: &mut World) {
     use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
     use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
 
-    let listing = w.listing.as_mut().expect("a caller");
-    let served: BTreeMap<String, Reach> = ["order", "payment"]
-        .into_iter()
-        .map(|aggregate| (aggregate.to_string(), Reach::Ip))
-        .collect();
-    let reads = reads(w.store.clone(), served);
-    let gate = Allowed(listing.allowlist.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime");
+    let app = app_of(&runtime, &w.store, w.registry());
+    let reads = reads(w.store.clone(), served_to_all(&["order", "payment"]), &app);
+    let listing = w.listing.as_mut().expect("a caller");
+    let gate = Allowed(listing.allowlist.clone());
     let edge = edge(
         NoCommands,
         reads,

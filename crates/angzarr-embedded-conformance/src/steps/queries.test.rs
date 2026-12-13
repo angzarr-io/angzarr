@@ -1,19 +1,21 @@
 //! A client's query of the kernel's store as an embedded application
 //! serves it: angzarr-embedded-serve's reads (angzarr-reads' engine over
-//! the store) behind angzarr-coordinator-grpc's
-//! `EventQueryService.GetEvents`, the application (angzarr-embedded-host's
-//! `App`) over the world's store and registry, the stream's aggregate
-//! exposed, called in process. Upcasting's query (C-0585) is bound here.
+//! the store, upcast through the application's upcasters) behind
+//! angzarr-coordinator-grpc's `EventQueryService.GetEvents`, the
+//! application (angzarr-embedded-host's `App`) over the world's store and
+//! registry, called in process. Upcasting's query (C-0585) is bound here.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use cucumber::{then, when};
 
-use angzarr_coordinator::{Allowlist, NoCommands, ReadOp};
+use angzarr_coordinator::{Allowlist, NoCommands, Reach, ReadOp};
+use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage};
 use angzarr_embedded::Registry;
-use angzarr_embedded_host::{App, Expose, OneStore, TokioSpawn};
-use angzarr_embedded_serve::{edge, exposed, reads};
+use angzarr_embedded_host::{App, OneStore, TokioSpawn};
+use angzarr_embedded_serve::{edge, reads};
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::Query;
 use tonic::codegen::tokio_stream::StreamExt as _;
@@ -38,28 +40,45 @@ impl Queried {
     }
 }
 
-/// GetEvents of every event of `cover`, from a client allowed to read
-/// events, served by the application over `store` and `registry` with
-/// `cover`'s aggregate exposed: what the client is answered.
-fn query_through(
-    store: &angzarr_embedded::testing::MemoryStore,
+/// The application the world's store and registry make, as an embedded
+/// application serving its reads runs it.
+pub(crate) type Served = App<OneStore<MemoryStore>>;
+
+/// The application over `store` and `registry`, started on `runtime`.
+pub(crate) fn app_of(
+    runtime: &tokio::runtime::Runtime,
+    store: &MemoryStore,
     registry: Registry,
-    cover: Cover,
-) -> Queried {
+) -> Arc<Served> {
+    let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
+    let started = runtime.block_on(async {
+        App::builder(OneStore::new(store.clone()), registry)
+            .spawn_on(spawn)
+            .start()
+            .await
+    });
+    Arc::new(started.expect("the app starts"))
+}
+
+/// `aggregates`, each served to every arrival.
+pub(crate) fn served_to_all(aggregates: &[&str]) -> BTreeMap<String, Reach> {
+    (aggregates.iter())
+        .map(|aggregate| (aggregate.to_string(), Reach::Ip))
+        .collect()
+}
+
+/// GetEvents of every event of `cover`, from a client allowed to read
+/// events, served by the application over `store` and `registry`, the
+/// cover's aggregate served: what the client is answered.
+fn query_through(store: &MemoryStore, registry: Registry, cover: Cover) -> Queried {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .expect("a runtime");
+    let app = app_of(&runtime, store, registry);
+    let served = reads(store.clone(), served_to_all(&[&cover.aggregate]), &app);
     Queried(runtime.block_on(async {
-        let app = App::builder(OneStore::new(store.clone()), registry)
-            .spawn_on(Arc::new(TokioSpawn::current()))
-            .exposed([(cover.aggregate.clone(), Expose::Ip)].into())
-            .start()
-            .await
-            .expect("the app starts");
-        let app = Arc::new(app);
-        let served = reads(store.clone(), exposed(&app));
         let gate = Allowed(Allowlist::none().read(ReadOp::Events));
         let edge = edge(NoCommands, served, gate, Arc::new(TokioSpawn::current()));
         let request = Request::new(Query {
