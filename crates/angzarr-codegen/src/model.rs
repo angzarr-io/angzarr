@@ -238,19 +238,17 @@ impl Component {
         })
     }
 
-    /// A component an application of `components` runs: a policy both of
-    /// whose aggregates an aggregate or process manager of them owns, a
-    /// process manager each of whose sources one does (its adapter names
-    /// each as its source), and any other.
+    /// A component an application of `components` runs: a policy each of
+    /// whose sources and whose target an aggregate or process manager of
+    /// them owns, a process manager each of whose sources one does (the
+    /// adapter of either names each source), and any other.
     pub fn is_connected(&self, components: &[Component]) -> bool {
+        let owned = |aggregate: &String| owner(components, aggregate).is_some();
         match self.kind {
             ComponentKind::Policy => {
-                owner(components, &self.input_aggregate).is_some()
-                    && owner(components, &self.output_aggregate).is_some()
+                self.sources.iter().all(owned) && owned(&self.output_aggregate)
             }
-            ComponentKind::ProcessManager => {
-                (self.sources.iter()).all(|source| owner(components, source).is_some())
-            }
+            ComponentKind::ProcessManager => self.sources.iter().all(owned),
             _ => true,
         }
     }

@@ -582,11 +582,13 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             Kind::Policy => match self::listed(components, Kind::Policy, &listed.name) {
                 None => lints.push(unknown()),
                 Some(policy) => {
-                    if !aggregates.contains(&policy.input_aggregate.as_str()) {
-                        lints.push(AppLint::PolicySourceAbsent {
-                            policy: listed.name.clone(),
-                            aggregate: policy.input_aggregate.clone(),
-                        });
+                    for source in &policy.sources {
+                        if !aggregates.contains(&source.as_str()) {
+                            lints.push(AppLint::PolicySourceAbsent {
+                                policy: listed.name.clone(),
+                                aggregate: source.clone(),
+                            });
+                        }
                     }
                     if !aggregates.contains(&policy.output_aggregate.as_str()) {
                         lints.push(AppLint::PolicyTargetAbsent {

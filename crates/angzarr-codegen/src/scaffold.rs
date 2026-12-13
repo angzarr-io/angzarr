@@ -133,7 +133,7 @@ pub struct PinDrift {
 /// so each is stubbed.
 ///
 /// A policy is scaffolded when an aggregate or a process manager of the
-/// descriptor set owns each of its `input_aggregate` and `output_aggregate`.
+/// descriptor set owns each of its sources and its `output_aggregate`.
 pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFile>, CodegenError> {
     scaffold_with(descriptor_set, files, &[], &[], &ScaffoldConfig::default())
 }

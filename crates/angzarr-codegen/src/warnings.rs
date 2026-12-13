@@ -126,8 +126,8 @@ pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, Co
             let unowned = |aggregate: &&String| model::owner(ends, aggregate).is_none();
             let name = c.anchor.full_name().to_string();
             let missing: Vec<&String> = match c.kind {
-                ComponentKind::Policy => [&c.input_aggregate, &c.output_aggregate]
-                    .into_iter()
+                ComponentKind::Policy => (c.sources.iter())
+                    .chain([&c.output_aggregate])
                     .filter(unowned)
                     .collect(),
                 _ => c.sources.iter().filter(unowned).collect(),
