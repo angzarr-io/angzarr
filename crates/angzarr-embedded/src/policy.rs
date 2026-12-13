@@ -39,15 +39,15 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload as Letter;
 use angzarr_proto::v1::{
-    command_page, event_meta, fact_page, CommandBook, CommandPage, ComponentDescriptor,
-    ComponentKind, Cover, EventBook, EventMeta, EventPage, EventRef, FactPage, Produced,
-    ReferenceBook, Sequence, Uuid,
+    command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
+    EventBook, EventMeta, EventPage, EventRef, FactPage, Produced, ReferenceBook, Sequence, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::policy::{PolicyDispatch, RefusalContext};
 use angzarr_router::router::PolicyComponent as _;
+use angzarr_router::EventMetaExt as _;
 use coded_diagnostic::Report;
 
 use super::aggregate::Aggregate;
@@ -669,28 +669,6 @@ pub(crate) fn cover_in(aggregate: &str, source: &Cover, root: &Uuid) -> Cover {
     }
 }
 
-/// The causation depth of the input that recorded the event `meta`
-/// describes: a produced input's or a process manager's causing event's,
-/// else 0 (a client's command, an external fact; decisions 14.126 and
-/// 14.136).
-pub(crate) fn depth_of(meta: &EventMeta) -> u32 {
-    let produced = match &meta.causation {
-        Some(event_meta::Causation::Command(cause)) => match &cause.provenance {
-            Some(angzarr_proto::v1::command_cause::Provenance::Produced(produced)) => {
-                Some(produced)
-            }
-            _ => None,
-        },
-        Some(event_meta::Causation::Fact(cause)) => match &cause.provenance {
-            Some(angzarr_proto::v1::fact_cause::Provenance::Produced(produced)) => Some(produced),
-            _ => None,
-        },
-        Some(event_meta::Causation::Event(cause)) => cause.produced.as_ref(),
-        None => None,
-    };
-    produced.map_or(0, |produced| produced.depth)
-}
-
 /// `outputs` of `component`'s answer to `event` (one stored event: its
 /// page, or a split's parts), grouped by the page each names as its cause
 /// (`Output.cause`; decisions 14.118 and 14.141), in page order: each
@@ -773,7 +751,7 @@ fn stamped(
     let produced = Produced {
         causation: Some(trigger.clone()),
         component: policy.to_string(),
-        depth: depth_of(trigger_meta) + 1,
+        depth: trigger_meta.depth() + 1,
     };
     (0..)
         .zip(outputs)

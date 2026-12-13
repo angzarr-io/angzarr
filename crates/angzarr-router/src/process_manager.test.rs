@@ -173,6 +173,87 @@ fn react_folds_its_events_as_they_will_be_persisted() {
     );
 }
 
+/// The causation a coordinator stamps on a process manager's event caused
+/// by the page at `sequence` of `source`, whose own depth was `depth`:
+/// produced, naming that page, the process manager and depth + 1
+/// (decision 14.136).
+fn stamped(source: pb::Cover, sequence: u64, depth: u32) -> Option<pb::event_meta::Causation> {
+    Some(pb::event_meta::Causation::Event(pb::EventCause {
+        produced: Some(pb::Produced {
+            causation: Some(pb::EventRef {
+                stream: Some(source),
+                sequence: Some(pb::Sequence::at(sequence)),
+            }),
+            component: "buyin".to_string(),
+            depth: depth + 1,
+        }),
+    }))
+}
+
+// A PM's events are folded with the causation their coordinator stamps on
+// them (review r5 F4): React's caused by the handed page, ReactToRefusal's
+// by the refused command's trigger. Guards an applier reading
+// `ctx.meta.causation` folding none while deciding and the stamped one on
+// replay, so the state it decided on is not the state a rebuild gives.
+#[test]
+fn its_events_are_folded_caused_as_their_coordinator_stamps_them() {
+    let causes = Arc::new(Mutex::new(Vec::new()));
+    let captured = causes.clone();
+    let rebuilder =
+        fresh_rebuilder().apply_with_context(&cover_full_name(), move |_s, any, ctx| {
+            let cause = ctx.meta.and_then(|meta| meta.causation.clone());
+            captured.lock().unwrap().push((aggregate_of(any), cause));
+            Ok(())
+        });
+    let answer = |event: &str| Reaction {
+        events: vec![cover_any(event)],
+        outputs: vec![],
+    };
+    let pm = ProcessManagerDispatch::new("buyin", "buyin", rebuilder)
+        .with_rules_version("7")
+        .on_event(&cover_full_name(), move |_event, _state, _ctx| {
+            Ok(answer("x"))
+        })
+        .on_refused(move |_command, _refusal, _state, _ctx| Ok(answer("y")));
+    let mut trigger = sequenced_event_page(3, cover_any("a"));
+    let produced = pb::Produced {
+        depth: 2,
+        ..Default::default()
+    };
+    trigger.meta = Some(pb::EventMeta {
+        causation: Some(pb::event_meta::Causation::Command(pb::CommandCause {
+            command_id: Some(uuid_of(4)),
+            provenance: Some(pb::command_cause::Provenance::Produced(produced)),
+        })),
+        correlation_id: Some(uuid_of(9)),
+        ..Default::default()
+    });
+    let table = stream("table", None, 2);
+    pm.react(&cpb::ProcessManagerRequest {
+        events: Some(pb::EventBook {
+            cover: Some(table.clone()),
+            pages: vec![trigger],
+            ..Default::default()
+        }),
+        history: Some(history()),
+        recorded_at: None,
+    })
+    .expect("reacted");
+    pm.react_to_refusal(&refused(5)).expect("translated");
+    let causes = causes.lock().unwrap().clone();
+    let decided: Vec<_> = causes
+        .into_iter()
+        .filter(|(event, _)| event != "h")
+        .collect();
+    assert_eq!(
+        decided,
+        [
+            ("x".to_string(), stamped(table.clone(), 3, 2)),
+            ("y".to_string(), stamped(table, 5, 0)),
+        ]
+    );
+}
+
 #[test]
 fn react_with_no_book_answers_the_rebuilt_state_alone() {
     let answer = buyin()

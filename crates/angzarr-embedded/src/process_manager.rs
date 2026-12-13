@@ -15,14 +15,14 @@
 //! its own and clears its entry once the step is done.
 
 use angzarr_ports::{is_fork, OutboxEntry};
-use angzarr_proto::v1::{event_meta, EventCause, EventMeta, Produced};
+use angzarr_proto::v1::EventMeta;
 
 use super::*;
 use crate::error::cover_text;
 use crate::payload::type_name;
 use crate::policy::{
-    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, cover_in,
-    depth_of, page_of, refusal_answered, Order, OutputBody,
+    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, cover_in, page_of,
+    refusal_answered, Order, OutputBody,
 };
 use crate::registry::ProcessManagerEntry;
 use crate::store::Stepped;
@@ -713,32 +713,22 @@ fn no_instance(
 }
 
 /// The meta of an event `manager` answered, caused by `cause`, a page of
-/// `source`: produced provenance naming that page, the process manager
-/// and the page's depth + 1, the page's correlation, recorded at
-/// `recorded_at` under the registered rules version (decision 14.136).
+/// `source`, recorded at `recorded_at` under the registered rules version:
+/// angzarr-router's one builder of it ([`crate::PageContext::caused_meta`]:
+/// produced provenance naming that page, the process manager and the
+/// page's depth + 1, the page's correlation; decision 14.136), the meta the
+/// router folds the event with while deciding.
 fn caused_meta(
     manager: &ProcessManagerEntry,
     source: &Cover,
     cause: &EventPage,
     recorded_at: prost_types::Timestamp,
 ) -> EventMeta {
-    let cause_meta = cause.meta.clone().unwrap_or_default();
-    let produced = Produced {
-        causation: Some(EventRef {
-            stream: Some(source.clone()),
-            sequence: cause.sequence,
-        }),
-        component: manager.name.clone(),
-        depth: depth_of(&cause_meta) + 1,
-    };
-    EventMeta {
-        causation: Some(event_meta::Causation::Event(EventCause {
-            produced: Some(produced),
-        })),
-        correlation_id: cause_meta.correlation_id,
-        recorded_at: Some(recorded_at),
-        rules_version: manager.rules_version.clone(),
-    }
+    crate::PageContext::of(Some(source), cause).caused_meta(
+        &manager.name,
+        Some(recorded_at),
+        &manager.rules_version,
+    )
 }
 
 /// `order` as `origin`'s outbox entry: its id the receiver's dedup key,

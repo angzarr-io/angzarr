@@ -134,3 +134,52 @@ fn undecodable_bytes_carry_the_decoders_own_text() {
         err.extras
     );
 }
+
+// An event's causation depth is its input's (decisions 14.126 and 14.136):
+// a produced command's or fact's, or a process manager's event's causing
+// depth; 0 for a client's command, an external fact, or no causation. What
+// the event causes is one deeper (`PageContext::caused_meta`), so a wrong
+// arm here stamps a chain's depth wrong and its depth limit misfires.
+#[test]
+fn an_events_depth_is_its_inputs() {
+    use pb::event_meta::Causation;
+    let produced = |depth| pb::Produced {
+        depth,
+        ..Default::default()
+    };
+    let depth = |causation| {
+        pb::EventMeta {
+            causation: Some(causation),
+            ..Default::default()
+        }
+        .depth()
+    };
+    let command = |provenance| {
+        Causation::Command(pb::CommandCause {
+            command_id: None,
+            provenance: Some(provenance),
+        })
+    };
+    let fact = |provenance| {
+        Causation::Fact(pb::FactCause {
+            fact_id: None,
+            provenance: Some(provenance),
+        })
+    };
+    let produced_command = pb::command_cause::Provenance::Produced(produced(2));
+    assert_eq!(depth(command(produced_command)), 2);
+    let client = pb::command_cause::Provenance::Client(pb::ClientCause {});
+    assert_eq!(depth(command(client)), 0);
+    assert_eq!(
+        depth(fact(pb::fact_cause::Provenance::Produced(produced(3)))),
+        3
+    );
+    let external = pb::fact_cause::Provenance::External(pb::FactOrigin::default());
+    assert_eq!(depth(fact(external)), 0);
+    let managed = pb::EventCause {
+        produced: Some(produced(4)),
+    };
+    assert_eq!(depth(Causation::Event(managed)), 4);
+    assert_eq!(depth(Causation::Event(pb::EventCause::default())), 0);
+    assert_eq!(pb::EventMeta::default().depth(), 0);
+}
