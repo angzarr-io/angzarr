@@ -1,7 +1,9 @@
 //! The build's warning of a policy left out of its generation
 //! (component-options.md §8, decision 14.50): Cargo reads a build script's
-//! stdout, so the test runs the build path in a child, this binary re-run
-//! for this one test, and reads what it printed.
+//! stdout, so the test runs the build path a build script calls (the plain
+//! entry point, which prints what its `_into` returns) in a child, this
+//! binary re-run for this one test with a build script's `OUT_DIR`, and
+//! reads what it printed.
 
 use std::path::Path;
 use std::process::Command;
@@ -19,14 +21,10 @@ fn fixtures() -> String {
 }
 
 /// The adapters of the naming fixture's aggregate and its policy to an
-/// aggregate nothing owns, into a fresh directory, as a build script
-/// generates them.
+/// aggregate nothing owns, into the `OUT_DIR` the parent gives, as a build
+/// script generates them.
 fn generate() {
-    let out = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-skipped-policy"));
-    let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
-    angzarr_build::adapters_into(
-        &fs,
-        &out,
+    angzarr_build::adapters(
         &["naming/v1/naming.proto", "naming/v1/policy.proto"],
         &angzarr_build::Includes::embedded(&[&fixtures()]),
         &[],
@@ -45,6 +43,7 @@ fn a_skipped_policy_is_a_cargo_warning_naming_it_and_its_missing_aggregate() {
         generate();
         return;
     }
+    let out = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-skipped-policy"));
     let child = Command::new(std::env::current_exe().unwrap())
         .args([
             "a_skipped_policy_is_a_cargo_warning_naming_it_and_its_missing_aggregate",
@@ -53,6 +52,7 @@ fn a_skipped_policy_is_a_cargo_warning_naming_it_and_its_missing_aggregate() {
             "--test-threads=1",
         ])
         .env(CHILD, "1")
+        .env("OUT_DIR", out.as_os_str())
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&child.stdout);

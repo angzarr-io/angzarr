@@ -120,3 +120,62 @@ fn test_recording_a_failed_report_keeps_the_failure_in_order() {
     assert_eq!(served.handled(), 0);
     assert_eq!(served.failures(), [first, second]);
 }
+
+/// Why: a stream held under a retry policy that never gives up (the
+/// default) fails again at every retry for as long as it is held, and a
+/// host keeps one tally for the life of its process: a tally that kept
+/// every one would grow without bound. An item's first held failures are
+/// kept, the rest counted; what became of it in the end (passed,
+/// dead-lettered) is kept, and so is every other item's failure. Held
+/// again after its end (its stream repaired), it is counted anew.
+#[test]
+fn an_items_holds_past_the_first_few_are_counted_not_kept() {
+    let mut served = Served::new();
+    let held = failed("runner", Some(4));
+    for _ in 0..1000 {
+        served.record(&Report::Failed(&held));
+    }
+    let kept = Served::HELD_KEPT;
+    assert_eq!(served.failures(), vec![held.clone(); kept]);
+    assert_eq!(served.repeated(), 1000 - kept as u64, "the rest counted");
+    let passed = Failed {
+        outcome: Outcome::Passed,
+        ..held.clone()
+    };
+    served.record(&Report::Failed(&passed));
+    let other = failed("runner", Some(5));
+    served.push(other.clone());
+    assert_eq!(
+        served.failures()[kept..],
+        [passed, other],
+        "its end kept, and another item's failure"
+    );
+    served.push(held.clone());
+    assert_eq!(
+        served.failures().last(),
+        Some(&held),
+        "held anew after its end"
+    );
+    assert_eq!(served.repeated(), 1000 - kept as u64);
+    for _ in 1..kept {
+        served.push(held.clone());
+    }
+    let handled = Report::Handled {
+        subscription: "runner",
+        stream: &held.stream,
+        sequence: 4,
+    };
+    served.record(&handled);
+    let before = served.failures().len();
+    served.push(held.clone());
+    assert_eq!(
+        served.failures().len(),
+        before + 1,
+        "held anew once handled"
+    );
+    assert_eq!(
+        served.repeated(),
+        1000 - kept as u64,
+        "nothing more counted"
+    );
+}

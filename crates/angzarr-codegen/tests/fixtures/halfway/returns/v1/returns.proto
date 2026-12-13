@@ -1,0 +1,24 @@
+// The returns aggregate, generated in a crate of its own: the second
+// source of halfway/v1's policy, outside that generation.
+syntax = "proto3";
+package halfway.returns.v1;
+import "io/angzarr/v1/options.proto";
+
+message ReturnsState {
+  option (io.angzarr.v1.component) = {
+    component_name: "returns"
+    aggregate: {aggregate: "returns"}
+  };
+}
+
+message ReceiveReturn {
+  option (io.angzarr.v1.command) = {
+    component: "halfway.returns.v1.ReturnsState"
+    emits: "halfway.returns.v1.ReturnReceived"
+  };
+}
+
+message ReturnReceived {
+  option (io.angzarr.v1.event) = {component: "halfway.returns.v1.ReturnsState"};
+  option (io.angzarr.v1.event) = {component: "halfway.v1.ToInventory"};
+}

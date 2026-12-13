@@ -3,9 +3,9 @@
 # judged by the justfile's mutation_thresholds, with the group's family config
 # (.cargo/mutants.<family>.toml, selected by `mutation_families`). No git hook
 # runs mutation, so this pass is what holds every crate to its threshold: the
-# groups cover every crate under crates/, and the plan job fails when one is
-# in no group. The whole workspace in one job does not fit GitHub's 360
-# minutes.
+# groups cover every crate under crates/ and tools/, and the plan job fails
+# when one is in no group. The whole workspace in one job does not fit
+# GitHub's 360 minutes.
 #
 # Every action is pinned to a commit, its release in the comment; every tool
 # to a version.
@@ -38,7 +38,7 @@ env:
 jobs:
   # A job's `if` cannot read the matrix, so the matrix is chosen here: every
   # group, or the one named by the `group` input. Every crate under crates/
-  # must be in a group, or the pass would leave it unjudged.
+  # and tools/ must be in a group, or the pass would leave it unjudged.
   plan:
     name: groups
     runs-on: ubuntu-24.04
@@ -66,10 +66,11 @@ jobs:
               {"name": "proto", "crates": "angzarr-proto angzarr-proto-component angzarr-proto-transport-distributed angzarr-proto-transport-embedded"},
               {"name": "router-conformance", "crates": "angzarr-router-conformance"},
               {"name": "sealed", "crates": "angzarr-sealed"},
-              {"name": "store-remote", "crates": "angzarr-store-remote"}
+              {"name": "store-remote", "crates": "angzarr-store-remote"},
+              {"name": "archlint", "crates": "archlint"}
             ]
         run: |
-          missing=$(comm -23 <(ls crates | sort) <(jq -r '.[].crates | split(" ")[]' <<< "$GROUP_TABLE" | sort))
+          missing=$(comm -23 <({ ls crates; ls tools; } | sort) <(jq -r '.[].crates | split(" ")[]' <<< "$GROUP_TABLE" | sort))
           [ -z "$missing" ] || { echo "crates in no mutation group: $missing" >&2; exit 1; }
           matrix=$(jq -c --arg group "$GROUP" '{include: map(select($group == "" or .name == $group))}' <<< "$GROUP_TABLE")
           echo "$matrix"

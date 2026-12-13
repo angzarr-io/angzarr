@@ -84,6 +84,8 @@ struct Seen {
     calls: usize,
     /// Each event handed, by the stream's first root byte and its sequence.
     trail: Vec<(u8, u64)>,
+    /// Each event handed, by its stream and its sequence.
+    streams: Vec<(Cover, u64)>,
     /// When each call was made, on the runtime's (paused) clock.
     times: Vec<tokio::time::Instant>,
 }
@@ -110,6 +112,15 @@ impl Spy {
     fn handed(&self) -> Vec<u64> {
         let seen = self.seen.lock().unwrap();
         seen.handed.iter().map(|(sequence, _)| *sequence).collect()
+    }
+
+    /// The sequences of `stream` handed, in order.
+    fn handed_of(&self, stream: &Cover) -> Vec<u64> {
+        let seen = self.seen.lock().unwrap();
+        (seen.streams.iter())
+            .filter(|(cover, _)| cover == stream)
+            .map(|(_, sequence)| *sequence)
+            .collect()
     }
 
     fn markers(&self) -> Vec<String> {
@@ -184,6 +195,7 @@ impl Spy {
         let mut seen = self.seen.lock().unwrap();
         seen.handed.push((item.sequence, marker));
         seen.trail.push((root, at));
+        seen.streams.push((item.stream.clone(), at));
         Answer::Handled
     }
 }
@@ -437,6 +449,19 @@ impl Rig {
     where
         T: angzarr_bus::PullTransport,
     {
+        self.hub_timed(transport, lists, Sleeps)
+    }
+
+    /// A hub waiting on `timer`.
+    fn hub_timed<T>(
+        &self,
+        transport: T,
+        lists: bool,
+        timer: impl angzarr_bus::Timer + 'static,
+    ) -> Hub<'_, Pumped<T>, Store, SpyDispatch, SpyReads<'_>>
+    where
+        T: angzarr_bus::PullTransport,
+    {
         let reads = SpyReads {
             inner: StoreRead::new(self.run.memory()),
             probe: self.probe.clone(),
@@ -447,7 +472,7 @@ impl Rig {
             self.run.store(),
             SpyDispatch(self.spy.clone()),
             reads,
-            Sleeps,
+            timer,
         )
     }
 
@@ -704,7 +729,13 @@ async fn an_arrived_event_is_handed_as_it_came_and_a_reference_is_resolved() {
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 2).await;
-    assert_eq!(rig.spy.markers(), ["delivered", "resolved"]);
+    // Where history can be purged, a carried event is read again from the
+    // store before it is handed (bus-interface.md section 7).
+    let carried = match cfg!(feature = "purge") {
+        true => "resolved",
+        false => "delivered",
+    };
+    assert_eq!(rig.spy.markers(), [carried, "resolved"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1054,6 +1085,30 @@ async fn a_delivery_at_a_deleted_sequence_moves_the_mark_to_the_tombstone() {
     assert_eq!(first.map(|(_, _, _, settle)| settle), Some(Settle::Handled));
 }
 
+#[cfg(feature = "purge")]
+/// Why: a broker keeps its copy of an event after a purge deletes the event
+/// from the store (bus-interface.md section 7). A subscriber that lagged
+/// across the purge, handed the copy, would put erased data in a projection
+/// and have a policy react to it. Where history can be purged, a carried
+/// event is read again from the store before it is handed: gone there, the
+/// stream goes on from its tombstone.
+#[tokio::test(start_paused = true)]
+async fn a_carried_copy_of_a_purged_event_is_never_handed() {
+    let rig = Rig::with(2).await;
+    let copies = Harness::landed(&rig.run, &stream()).await;
+    Harness::purge(&rig.run, &stream()).await;
+    let tombstone = Harness::landed(&rig.run, &stream()).await;
+    let carried = (copies.into_iter().chain(tombstone))
+        .map(|page| (stream(), page.plain_sequence(), Body::Event(Box::new(page))));
+    let mut hub = rig.hub(Scripted::new(carried.collect::<Vec<_>>()));
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || spy.handed().contains(&2)).await;
+    assert_eq!(rig.spy.handed(), [2], "the tombstone, never a purged copy");
+    assert!(served.failures().is_empty(), "no miss: {served:?}");
+    assert_eq!(rig.position("projector").await, 3);
+}
+
 /// A tracker that counts what the hub asks of it, and keeps marks in memory.
 #[derive(Default)]
 struct Counting {
@@ -1314,6 +1369,38 @@ fn tracked_briefly<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) 
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
     hub
+}
+
+/// A timer whose every wait is over at its next poll, however long: a
+/// patience of `Duration::MAX` waits are retried at once.
+struct AtOnce;
+
+impl angzarr_bus::Timer for AtOnce {
+    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::task::yield_now())
+    }
+}
+
+/// Why: a host may give the hub a patience whose waits have no ceiling to
+/// speak of (`max: Duration::MAX`), on a transport that declares no ack
+/// wait: the hub then retries a problem of its own in place until the
+/// serve is stopped, and what it has waited, added up, must not overflow
+/// (a panic, which aborts a release build).
+#[tokio::test(start_paused = true)]
+async fn an_endless_patience_retries_in_place_until_stopped() {
+    let rig = Rig::with(4).await;
+    rig.probe.recovery_down.store(true, Ordering::SeqCst);
+    let endless = angzarr_bus::Patience {
+        initial: Duration::MAX,
+        max: Duration::MAX,
+        ..angzarr_bus::Patience::default()
+    };
+    let script = Scripted::new([reference(3)]);
+    let mut hub = rig.hub_timed(script, false, AtOnce).patient(endless);
+    rig.project(&mut hub, "projector", 1);
+    let probe = rig.probe.clone();
+    serve(&mut hub, move || probe.recovers.load(Ordering::SeqCst) > 3).await;
+    assert!(rig.spy.handed().is_empty(), "nothing handed past the gap");
 }
 
 /// Only a handler's failure is a hold the transport sees.
@@ -1783,4 +1870,172 @@ async fn a_host_waiting_on_a_subscription_is_woken_once_its_backlog_is_handled()
         [0, 1],
         "woken once the backlog was handled"
     );
+}
+
+// ---------------------------------------------------------------- editions
+
+/// `stream()`'s stream in the edition `what-if`.
+fn edition() -> Cover {
+    Cover {
+        edition: Some("what-if".to_string()),
+        ..stream()
+    }
+}
+
+/// Fork `edition` at its head as it reads now (main's, while it has no row
+/// of its own): its fork page, its first own row (decision 14.107). The
+/// fork's sequence.
+async fn forked(run: &Run, edition: &Cover) -> u64 {
+    use angzarr_ports::{EventStore, StreamRef, Write};
+    use angzarr_proto::v1::{meta_event, EditionCreated, MetaEvent, Sequence};
+    let sref = StreamRef::try_from(edition).unwrap();
+    let head = run
+        .memory()
+        .read(sref, 0, None)
+        .await
+        .unwrap()
+        .next_sequence;
+    let created = [EventPage {
+        sequence: Some(Sequence::at(head)),
+        body: Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
+        })),
+        ..EventPage::default()
+    }];
+    let write = Write::append(sref.aggregate, sref, head, &created);
+    run.memory().write(write).await.unwrap();
+    head
+}
+
+/// `serving` and `beside` polled together until both end, within `hang`'s
+/// bounds: their outputs.
+async fn beside<A: Future, B: Future>(serving: A, beside: B) -> (A::Output, B::Output) {
+    let mut both = std::pin::pin!(async { tokio::join!(serving, beside) });
+    let mut deadline = hang();
+    let ended = std::future::poll_fn(|cx| {
+        if let Poll::Ready(ended) = both.as_mut().poll(cx) {
+            return Poll::Ready(Some(ended));
+        }
+        deadline.as_mut().poll(cx).map(|()| None)
+    })
+    .await;
+    ended.expect("timed out")
+}
+
+/// Why: an edition stream reads its parent's events below its fork
+/// (decision 14.107), which are the parent's, settled there. A handler new
+/// to an edition that holds only its fork is caught up by a reference at
+/// the stream's last sequence, which is the fork itself: what lies below
+/// it is the parent's and must not be handed as the edition's (a policy
+/// would re-send their commands inside the edition, a projector project
+/// them as the edition's own).
+#[tokio::test(start_paused = true)]
+async fn an_edition_holding_only_its_fork_is_caught_up_from_its_fork() {
+    let rig = Rig::with(2).await;
+    let fork = forked(&rig.run, &edition()).await;
+    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    rig.project(&mut hub, "projector", 1);
+    serve_to_heads(&mut hub, &rig.run, "projector").await;
+    assert_eq!(
+        rig.spy.handed_of(&edition()),
+        [fork],
+        "the fork, nothing below it"
+    );
+    assert_eq!(rig.spy.handed_of(&stream()), [0, 1], "main's, as main's");
+    assert_eq!(rig.run.position("projector", &edition()).await, fork + 1);
+}
+
+/// Why: an edition forked while its handler is served is a stream the
+/// store's transport first sees then, and delivers from its first
+/// sequence: below its fork those are its parent's events (decision
+/// 14.107), arriving at the lane's mark. Only the edition's own (its fork
+/// and after) are the edition's to hand.
+#[tokio::test(start_paused = true)]
+async fn an_edition_forked_while_served_is_handed_from_its_fork() {
+    let rig = Rig::with(2).await;
+    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    rig.project(&mut hub, "projector", 1);
+    let caught = hub.caught_up();
+    let (handle, stopped) = stop();
+    let script = async {
+        caught.wait("projector").await;
+        let fork = forked(&rig.run, &edition()).await;
+        Harness::append(&rig.run, &edition()).await;
+        while !rig.spy.handed_of(&edition()).contains(&(fork + 1)) {
+            yields().await;
+        }
+        handle.fire();
+        fork
+    };
+    let serving = hub.serve(stopped, |_: &Reported<'_>| {});
+    let (served, fork) = beside(serving, script).await;
+    assert!(served.is_ok());
+    assert_eq!(rig.spy.handed_of(&stream()), [0, 1], "main's, as main's");
+    assert_eq!(
+        rig.spy.handed_of(&edition()),
+        [fork, fork + 1],
+        "the edition's own: its fork, then its event"
+    );
+}
+
+/// Why: a broker carries an edition stream's own pages, its fork first.
+/// Arrived at a lane new to the stream, the fork waits there while the
+/// lane fills from the store what lies below it: the parent's events,
+/// settled without their handler, never handed as the edition's.
+#[tokio::test(start_paused = true)]
+async fn a_carried_fork_starts_its_edition_there() {
+    let rig = Rig::with(2).await;
+    let fork = forked(&rig.run, &edition()).await;
+    Harness::append(&rig.run, &edition()).await;
+    let carried = (rig.run.landed(&edition()).await.into_iter())
+        .filter(|page| page.plain_sequence() >= fork)
+        .map(|page| {
+            (
+                edition(),
+                page.plain_sequence(),
+                Body::Event(Box::new(page)),
+            )
+        });
+    let mut hub = rig.hub(Scripted::new(carried.collect::<Vec<_>>()));
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || {
+        spy.handed_of(&edition()).contains(&(fork + 1))
+    })
+    .await;
+    assert_eq!(
+        rig.spy.handed_of(&edition()),
+        [fork, fork + 1],
+        "the edition's own: its fork, then its event"
+    );
+}
+
+// ---------------------------------------------------------------- the sweep
+
+/// Why: a broker delivers only what it was given: an event whose publish
+/// failed after its commit (the broker unreachable, its stream full) is
+/// delivered by no transport, and when it is the last of its stream no
+/// later delivery reveals the gap. A hub that sweeps its scope on its
+/// timer finds it within its period and hands it (bus-interface.md section
+/// 15.6).
+#[tokio::test(start_paused = true)]
+async fn a_sweep_hands_an_event_no_transport_delivered() {
+    let rig = Rig::with(2).await;
+    let every = Duration::from_millis(500);
+    let nothing: [(Cover, u64, Body); 0] = [];
+    let mut hub = rig.catching_up(Scripted::new(nothing)).sweeping(every);
+    rig.project(&mut hub, "projector", 1);
+    let caught = hub.caught_up();
+    let (handle, stopped) = stop();
+    let script = async {
+        caught.wait("projector").await;
+        // Committed, its publish lost: the transport never delivers it.
+        Harness::append(&rig.run, &stream()).await;
+        tokio::time::sleep(every * 2).await;
+        handle.fire();
+    };
+    let serving = hub.serve(stopped, |_: &Reported<'_>| {});
+    let (served, ()) = beside(serving, script).await;
+    assert!(served.is_ok());
+    assert_eq!(rig.spy.handed(), [0, 1, 2], "the lost publish, swept");
 }

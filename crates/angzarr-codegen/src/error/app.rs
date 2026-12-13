@@ -27,7 +27,7 @@ pub enum AppError {
     },
     /// A manifest that does not read as one, or whose
     /// `[package.metadata.angzarr.domain]` is malformed.
-    Manifest { detail: String },
+    Manifest { ext_err_txt: String },
     /// A domain crate's path, or its wire types', that is no Rust path.
     DomainPath { path: String },
 }
@@ -57,7 +57,7 @@ impl Diagnostic for AppError {
                 (args::CAUSE, Arg::nested(cause)),
             ],
             AppError::Refused { first, .. } => first.args(),
-            AppError::Manifest { detail } => texts![detail],
+            AppError::Manifest { ext_err_txt } => texts![ext_err_txt],
             AppError::DomainPath { path } => texts![path],
         }
     }
@@ -89,7 +89,7 @@ pub(super) fn samples() -> Vec<AppError> {
             more: vec![crate::AppLint::EmptyLaunch { name: text("name") }],
         },
         AppError::Manifest {
-            detail: text("detail"),
+            ext_err_txt: text("ext_err_txt"),
         },
         AppError::DomainPath { path: text("path") },
     ]

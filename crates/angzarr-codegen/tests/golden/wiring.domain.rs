@@ -80,9 +80,10 @@ impl Bug {
         self
     }
 }
+/// Its key and its args, never English.
 impl ::std::fmt::Display for Bug {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.key)
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::std::error::Error for Bug {}
@@ -237,8 +238,8 @@ impl ApprovalsSchedulerPolicyRefusal {
 /// recorded. Its one `refused` callback, required when a command it sends can
 /// refuse, takes the command refused, a choice of exactly those commands, and
 /// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
-/// decline.
+/// not compile), and answers as a reaction does, its `Outputs` of what its
+/// `sends` lists, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait ApprovalsSchedulerPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn approval_requested(
@@ -280,8 +281,8 @@ for SchedulerApprovalsPolicySends {}
 /// recorded. Its one `refused` callback, required when a command it sends can
 /// refuse, takes the command refused, a choice of exactly those commands, and
 /// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
-/// decline.
+/// not compile), and answers as a reaction does, its `Outputs` of what its
+/// `sends` lists, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait SchedulerApprovalsPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn fired(

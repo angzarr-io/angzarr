@@ -99,6 +99,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::coded_diagnostic::Diagnostic",
     "angzarr_embedded::coded_diagnostic::Diagnostic::args",
     "angzarr_embedded::coded_diagnostic::Diagnostic::code",
+    "angzarr_embedded::coded_diagnostic::display",
 ];
 
 /// Every path into a crate named `angzarr_embedded*` in `tokens`, a `use`

@@ -686,6 +686,7 @@ const CHANGES_KEPT: usize = 65_536;
 #[derive(Clone)]
 struct ChangeLog {
     /// Which store's feed this is: a cursor of another's is an overflow.
+    /// Each store has its own, a backup's copy included ([`feed_identity`]).
     identity: u64,
     /// The position of the first entry kept.
     oldest: u64,
@@ -693,11 +694,17 @@ struct ChangeLog {
     entries: std::collections::VecDeque<(Cover, bool)>,
 }
 
+/// A feed identity no other store in the process has: a new store's, or a
+/// backup's copy's.
+fn feed_identity() -> u64 {
+    static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Default for ChangeLog {
     fn default() -> Self {
-        static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         ChangeLog {
-            identity: STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            identity: feed_identity(),
             oldest: 0,
             entries: std::collections::VecDeque::new(),
         }
@@ -1241,9 +1248,14 @@ impl Backup for MemoryStore {
         // The data is copy-on-write: the copy shares it until either side
         // writes, and then neither sees the other's write. The index of
         // commands is never shared: the copy gets its own.
+        let mut copy = self.lock().clone();
+        // Its feed keeps the touches under an identity of its own, so a
+        // cursor of this store is an overflow on it, never a part of what
+        // changed (the `changes` module).
+        copy.changes.identity = feed_identity();
         // A store of its own: its commits are not this one's to push.
         *slot = Some(MemoryStore {
-            state: Arc::new(Mutex::new(self.lock().clone())),
+            state: Arc::new(Mutex::new(copy)),
             signal: CommitSignal::new(),
         });
         Ok(())

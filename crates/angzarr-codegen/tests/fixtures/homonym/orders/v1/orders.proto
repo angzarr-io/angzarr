@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+// An aggregate whose event's short name, `Created`, payments/v1 declares
+// too: a consumer of both would take one handler name twice.
+package homonym.orders.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message OrderState {
+  option (io.angzarr.v1.component) = {
+    component_name: "orders"
+    aggregate: {aggregate: "orders"}
+  };
+  string id = 1;
+}
+
+message Create {
+  option (io.angzarr.v1.command) = {
+    component: "homonym.orders.v1.OrderState"
+    emits: ["homonym.orders.v1.Created"]
+  };
+  string id = 1;
+}
+
+message Created {
+  option (io.angzarr.v1.event) = {component: "homonym.orders.v1.OrderState"};
+  option (io.angzarr.v1.event) = {component: "homonym.ledger.v1.LedgerView"};
+  option (io.angzarr.v1.event) = {component: "homonym.ledger.v1.CreatedPolicy"};
+  string id = 1;
+}

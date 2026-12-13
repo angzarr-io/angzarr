@@ -967,12 +967,16 @@ fn test_adapters_of_one_layer_are_one_module() {
     let plain = adapters(&set, SHAPES, &[]).unwrap();
     assert_eq!(adapters_with(&set, SHAPES, &[], &one).unwrap(), plain);
     assert_eq!(adapters_with(&set, SHAPES, &[], &[]).unwrap(), plain);
-    // A path that is not a Rust path is none given.
+    // A path that is not a Rust path is refused, never taken as none
+    // given.
     let unparsed = [
         ("shapes.catalog.v1", "not a path"),
         ("shapes.order.v1", "::"),
     ];
-    assert_eq!(adapters_with(&set, SHAPES, &[], &unparsed).unwrap(), plain);
+    assert!(matches!(
+        adapters_with(&set, SHAPES, &[], &unparsed),
+        Err(CodegenError::Use(UseError::UnparsablePath { package, .. })) if package == "shapes.catalog.v1"
+    ));
 }
 
 /// Each component's scaffold imports its own package's layer.
@@ -1036,19 +1040,13 @@ fn test_a_scaffolds_wire_state_is_at_its_packages_wire_path() {
         scaffold_with(&set, BUYIN, &[], &[], &ScaffoldConfig::default()).unwrap(),
         plain
     );
-    // A path that is not a Rust path is none given.
+    // A path that is not a Rust path is refused, never taken as none
+    // given.
     let unparsed = [("buyin.v1", "not a path")];
-    assert_eq!(
-        scaffold_with(
-            &set,
-            BUYIN,
-            &unparsed,
-            &unparsed,
-            &ScaffoldConfig::default()
-        )
-        .unwrap(),
-        plain
-    );
+    assert!(matches!(
+        scaffold_with(&set, BUYIN, &unparsed, &[], &ScaffoldConfig::default()),
+        Err(CodegenError::Use(UseError::UnparsablePath { .. }))
+    ));
 }
 
 // endregion components of several packages

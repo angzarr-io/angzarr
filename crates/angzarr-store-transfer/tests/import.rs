@@ -458,3 +458,44 @@ async fn an_import_refuses_a_target_whose_ledger_is_not_the_builds() {
     );
     assert!(empty(&target.inner).await);
 }
+
+/// An input that cannot be read, as a dropped mount answers.
+struct Unreadable;
+
+/// What [`Unreadable`] answers.
+const UNREADABLE: &str = "stale file handle";
+
+impl std::io::Read for Unreadable {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other(UNREADABLE))
+    }
+}
+
+impl std::io::BufRead for Unreadable {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        Err(std::io::Error::other(UNREADABLE))
+    }
+
+    fn consume(&mut self, _: usize) {}
+}
+
+/// Why: a refusal carries the third party's error text verbatim
+/// (`ext_err_txt`, CLAUDE.md): a file that cannot be read says why, not
+/// only the I/O error's kind.
+#[test]
+fn a_file_that_cannot_be_read_carries_the_io_errors_text() {
+    use coded_diagnostic::{Arg, Diagnostic as _};
+    let refused = check(Unreadable, &pool()).err();
+    let Some(refused) = refused else {
+        panic!("an unreadable file is refused");
+    };
+    assert_eq!(refused.code(), "angzarr-store-transfer-import-read");
+    let text = |name: &str| {
+        (refused.args().into_iter()).find_map(|(arg, value)| match value {
+            Arg::Str(text) if arg == name => Some(text),
+            _ => None,
+        })
+    };
+    assert_eq!(text("kind").as_deref(), Some("Other"));
+    assert_eq!(text("ext_err_txt").as_deref(), Some(UNREADABLE));
+}

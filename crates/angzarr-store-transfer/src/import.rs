@@ -197,6 +197,7 @@ fn read<R: BufRead>(input: R) -> Result<(Header, Vec<(u64, Value)>), ImportError
     for (number, line) in (1u64..).zip(input.lines()) {
         let line = line.map_err(|e| ImportError::Read {
             kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
         })?;
         let value = serde_json::from_str(&line).map_err(|e| ImportError::Unparsable {
             line: number,

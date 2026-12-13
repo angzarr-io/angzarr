@@ -741,6 +741,39 @@ fn test_a_check_that_cannot_run_fails_with_the_stores_error() {
     );
 }
 
+/// Why: a check is a read. One that migrated the store it checks would
+/// change it under a host that only asked whether it is sound, backing it
+/// up beside itself on the way; the file's bytes do not show it (the
+/// migration sits in the write-ahead log), its ledger and the backup do.
+#[test]
+fn test_checking_an_older_store_migrates_nothing_and_backs_nothing_up() {
+    let home = Home::new();
+    let path = store_in(home.path(), "jolly-mute-magma");
+    seeded(&home, &path, BEFORE_0005);
+    assert_eq!(checked(&home, &path), Ok(Checked::Intact));
+    assert_eq!(ledger(&home, &path), [1, 2, 3, 4], "not migrated");
+    assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
+}
+
+/// Why: a store from before the embedded store is never migrated in place:
+/// every open refuses it, naming where to move it. A check that migrated
+/// it would leave a store no open refuses, its earlier owner's data under
+/// this store's schema.
+#[test]
+fn test_checking_a_store_that_predates_the_embedded_store_leaves_it_refused() {
+    let home = Home::new();
+    let path = store_in(home.path(), "jolly-mute-magma");
+    seeded(&home, &path, PRE_EMBEDDED);
+    assert_eq!(checked(&home, &path), Ok(Checked::Intact));
+    assert_eq!(ledger(&home, &path), [1], "not migrated");
+    assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
+    let refused = block_on(to_read(&home.opener(), &path)).map(drop).err();
+    assert_eq!(
+        refused.expect("still refused").code(),
+        code!("predates-embedded")
+    );
+}
+
 #[test]
 fn test_no_database_is_absent_not_damage_and_creates_nothing() {
     let home = Home::new();

@@ -145,11 +145,15 @@ impl Conn {
     /// would be refused (`connection-lost`). `call` is a future that owns
     /// its connection, so it has let go of it when it completes. A store on
     /// a file loses no data by it, so it does not wait.
+    ///
+    /// The wait is for the one connection itself ([`returned`]), asleep
+    /// while another call or a read unit holds it, never looking again
+    /// and again.
     pub(crate) async fn settling<T>(&self, call: impl std::future::Future<Output = T>) -> T {
         let done = call.await;
         let held = self.held.held();
         if held.in_memory {
-            settle(&held.calls).await;
+            returned(&held.calls).await;
         }
         done
     }
@@ -188,6 +192,24 @@ async fn take(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>, StoreError> {
 pub(crate) async fn settle(pool: &SqlitePool) {
     while pool.num_idle() < pool.size() as usize {
         YieldNow(false).await;
+    }
+}
+
+/// Wait, asleep, until the one connection of `pool`, a store in memory's,
+/// is back in it: take it, as any call waits to (no longer than a call
+/// does, the pool's acquire timeout), and give it back at once, in this
+/// call rather than on a task, by sqlx-core 0.8.6's
+/// `PoolConnection::return_to_pool` (`src/pool/connection.rs`: "runs the
+/// drop handler eagerly instead of spawning a task"; the after-release
+/// rollback and the ping, as a drop's task runs them). It cannot be taken
+/// before a connection let go of is back: one on its way back holds the
+/// pool's permit until its task has put it back. Taken by another call
+/// first, it is back already. A failure to take it (the pool closed or
+/// its connection lost, a holder past the timeout) leaves nothing on its
+/// way back for this call to wait for.
+async fn returned(pool: &SqlitePool) {
+    if let Ok(mut conn) = pool.acquire().await {
+        conn.return_to_pool().await;
     }
 }
 
@@ -359,24 +381,7 @@ impl SqliteStore {
     /// (`angzarr-store-sqlite-unavailable`), not damage found.
     pub async fn integrity_check(&mut self) -> Result<Integrity, StoreError> {
         self.conn
-            .settling(async {
-                let mut conn = self.conn.acquire().await?;
-                let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
-                    .fetch_all(&mut *conn)
-                    .await
-                {
-                    Ok(reported) => reported,
-                    Err(error) if primary_code(&error) == Some(SQLITE_CORRUPT) => {
-                        let message = error.as_database_error().map(|e| e.message().to_string());
-                        message.into_iter().collect()
-                    }
-                    Err(error) => return Err(unavailable(error)),
-                };
-                Ok(match reported.as_slice() {
-                    [only] if only == "ok" => Integrity::Intact,
-                    _ => Integrity::Damaged(Damage { problems: reported }),
-                })
-            })
+            .settling(async { integrity(&mut *self.conn.acquire().await?).await })
             .await
     }
 
@@ -387,6 +392,26 @@ impl SqliteStore {
     pub fn build_migrations() -> Vec<angzarr_ports::Migration> {
         crate::migrations::build(&MIGRATOR)
     }
+}
+
+/// [`SqliteStore::integrity_check`] on `conn`, any connection to the
+/// database: what it says of its result and its failures holds here.
+pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, StoreError> {
+    let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_all(&mut *conn)
+        .await
+    {
+        Ok(reported) => reported,
+        Err(error) if primary_code(&error) == Some(SQLITE_CORRUPT) => {
+            let message = error.as_database_error().map(|e| e.message().to_string());
+            message.into_iter().collect()
+        }
+        Err(error) => return Err(unavailable(error)),
+    };
+    Ok(match reported.as_slice() {
+        [only] if only == "ok" => Integrity::Intact,
+        _ => Integrity::Damaged(Damage { problems: reported }),
+    })
 }
 
 #[cfg(test)]

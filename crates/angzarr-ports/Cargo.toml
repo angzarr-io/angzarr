@@ -32,9 +32,7 @@ opentelemetry = ["dep:opentelemetry"]
 # re-exported as `angzarr_ports::coded_diagnostic`).
 coded-diagnostic = { workspace = true }
 # The wire types the ports speak (Cover, EventPage, EventRef, Snapshot),
-# and `uuid` through its re-export. (The withdrawn Edition and
-# CreateEditionRequest live in src/pending_editions.rs until the editions
-# rework.)
+# and `uuid` through its re-export.
 angzarr-proto = { path = "../angzarr-proto" }
 # `Timestamp`, as angzarr-proto's messages hold it.
 prost-types = "0.14"

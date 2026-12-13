@@ -484,9 +484,10 @@ impl Bug {
         self
     }
 }
+/// Its key and its args, never English.
 impl ::std::fmt::Display for Bug {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.key)
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::std::error::Error for Bug {}
@@ -675,9 +676,10 @@ impl ::core::convert::From<OrderRefused> for ::angzarr_embedded::markup::TypedRe
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for OrderRefused {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for OrderRefused {

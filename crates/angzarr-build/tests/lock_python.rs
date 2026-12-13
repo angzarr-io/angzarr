@@ -41,7 +41,7 @@ fn lock_python_runs_uv_lock_in_the_project_and_fails_as_uv_does() {
     assert_eq!(
         lock_python(&real_fs(), &root),
         Err(BuildError::Uv {
-            detail: "unsolvable".to_string()
+            ext_err_txt: "unsolvable".to_string()
         })
     );
 }

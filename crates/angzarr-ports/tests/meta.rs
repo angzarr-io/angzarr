@@ -53,6 +53,9 @@ enum Bug {
     EmptyAppendUnchecked,
     /// An empty append creates the stream.
     EmptyAppendCreates,
+    /// It checks the expected length, then lands the write at the head as
+    /// it is at a later await: two writes in flight both land.
+    ChecksThenLands,
     // ---- reads
     /// A read ignores its `to`.
     IgnoresTo,
@@ -106,6 +109,11 @@ enum Bug {
     ChangesLosesBetweenReads,
     /// It answers an empty list to a cursor it does not understand.
     ChangesEmptyForOld,
+    /// It refuses a cursor it does not understand, where it must overflow.
+    ChangesRefusesUnknown,
+    /// It reads a cursor's position and not whose feed it names, so it
+    /// takes another store's.
+    ChangesIgnoresIdentity,
     /// It reports a write it refused.
     ChangesReportsRefusedWrite,
     /// It reports a write that landed no event.
@@ -197,6 +205,9 @@ enum Bug {
     ForkAboveHeadAccepted,
     /// A fork's parent is dropped: every stream is forked from main.
     ForkIgnoresParent,
+    /// A position on a stream of an edition no stream is forked in is
+    /// taken (and lost).
+    PositionInNoEditionAccepted,
     // ---- editions (the administration)
     /// `ListEditions` lists one fork per edition, its first stream's.
     ListsOneForkPerEdition,
@@ -214,9 +225,6 @@ enum Bug {
     #[cfg(feature = "purge")]
     /// A purge of an ended stream is refused `EditionEnded`.
     EndedRefusesPurge,
-    /// A position on a stream of an edition no stream is forked in is
-    /// taken (and lost).
-    PositionInNoEditionAccepted,
     // ---- read units
     /// Its read units read the live store.
     ReadUnitIsLive,
@@ -286,6 +294,8 @@ enum Bug {
     ClearedIdsRemembered,
     /// Its change token counts events only, not outbox writes.
     OutboxUnwatched,
+    /// It keeps an outbox and offers none ([`EventStore::outbox`]).
+    OutboxHidden,
     // ---- dead letters
     /// A refused write still lands its dead letters.
     ConflictLandsLetters,
@@ -662,10 +672,33 @@ impl Broken {
         if pages.first().is_some_and(is_fork) && stream.edition.is_some() {
             expected = self.bent_fork(stream, expected, &mut pages).await?;
         }
+        if self.is(Bug::ChecksThenLands) {
+            expected = self
+                .checked_then_landed(stream, expected, &mut pages)
+                .await?;
+        }
         if self.is(Bug::AcceptsAGap) {
             renumber(&mut pages, expected);
         }
         Ok(ControlFlow::Continue((stream, expected, pages)))
+    }
+
+    /// [`Bug::ChecksThenLands`]: the expected length checked, an await, and
+    /// then the pages renumbered to land at the head as it is by then.
+    async fn checked_then_landed(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        pages: &mut [EventPage],
+    ) -> Result<u64, StoreError> {
+        let head = self.inner.head(stream).await?.next_sequence;
+        if head != expected {
+            return Err(StoreError::conflict(stream, expected, head));
+        }
+        YieldOnce(false).await;
+        let head = self.inner.head(stream).await?.next_sequence;
+        renumber(pages, head);
+        Ok(head)
     }
 
     /// A fork's pages, as the bug bends them: the length now expected.
@@ -1039,6 +1072,13 @@ impl EventStore for Broken {
         Ok(found)
     }
 
+    /// Its own outbox, as a store keeping one offers it, unless the bug
+    /// hides it.
+    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
+        let offered: &dyn angzarr_ports::DynOutbox = self;
+        (!self.is(Bug::OutboxHidden)).then_some(offered)
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         let mut covers = self.inner.covers(aggregate).await?;
         if self.is(Bug::EmptyAppendCreates) {
@@ -1297,12 +1337,19 @@ impl Changes for Broken {
                 next: since.clone(),
             });
         }
-        match self.inner.changed_since(since, limit).await? {
+        let since = self.as_own(since).await?;
+        match self.inner.changed_since(&since, limit).await? {
             Changed::Overflow { next } if self.is(Bug::ChangesEmptyForOld) => {
                 Ok(Changed::Streams {
                     changes: Vec::new(),
                     next,
                 })
+            }
+            Changed::Overflow { .. } if self.is(Bug::ChangesRefusesUnknown) => {
+                Err(StoreError::Unavailable(angzarr_ports::Cause::new(
+                    angzarr_ports::faulty::INJECTED,
+                    [],
+                )))
             }
             overflow @ Changed::Overflow { .. } => Ok(overflow),
             Changed::Streams { changes, next } => Ok(self.bent_changes(changes, next, limit)),
@@ -1311,6 +1358,18 @@ impl Changes for Broken {
 }
 
 impl Broken {
+    /// `since`, as the feed reads it: with [`Bug::ChangesIgnoresIdentity`],
+    /// any well-formed cursor is taken as this store's, at its position.
+    async fn as_own(&self, since: &ChangeCursor) -> Result<ChangeCursor, StoreError> {
+        let own = self.inner.changes_cursor().await?.parts();
+        Ok(match (self.bug, since.parts(), own) {
+            (Bug::ChangesIgnoresIdentity, Some((_, position)), Some((identity, _))) => {
+                ChangeCursor::at(identity, position)
+            }
+            _ => since.clone(),
+        })
+    }
+
     /// A handle's own commits as a feed: what only it wrote.
     async fn own_changes(&self, since: &ChangeCursor, limit: usize) -> Result<Changed, StoreError> {
         let touched = self.local.touched.lock().unwrap().clone();
@@ -2460,6 +2519,18 @@ fn the_write_checks_catch_a_split_or_lost_write() {
     );
 }
 
+/// Why: a store that checks the expected length and lands the write at a
+/// later await passes every check that awaits one write before the next,
+/// and lands both of two steps that read the stream together.
+#[test]
+fn the_writes_in_flight_check_catches_a_check_apart_from_its_landing() {
+    catches!(
+        two_writes_in_flight_at_one_expected_length_land_one,
+        broken,
+        ChecksThenLands
+    );
+}
+
 #[test]
 fn the_pair_check_catches_a_lost_race_landing() {
     catches!(
@@ -2651,6 +2722,18 @@ fn the_fork_point_checks_catch_a_store_that_moves_or_refuses_a_stated_fork() {
     );
 }
 
+/// Why: a store that takes a position on an edition no stream is forked in
+/// leaves a row of an edition that does not exist (decision 14.107); the
+/// rule is the base trait's, so a store with no `Editions` is held to it.
+#[test]
+fn the_base_edition_check_catches_a_position_in_no_edition() {
+    catches!(
+        only_a_fork_makes_an_edition,
+        broken,
+        PositionInNoEditionAccepted,
+    );
+}
+
 #[test]
 fn the_fork_from_an_edition_checks_catch_a_store_that_forks_from_main_alone() {
     catches!(
@@ -2694,11 +2777,6 @@ fn the_edition_checks_catch_a_wrong_list_or_end() {
         broken,
         EndedTakesEvents,
         EndedRefusesMarks,
-    );
-    catches!(
-        only_a_fork_makes_an_edition,
-        broken,
-        PositionInNoEditionAccepted,
     );
     catches!(
         a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
@@ -2810,6 +2888,14 @@ fn the_outbox_check_promises_no_order_across_streams() {
     )) {
         panic!("a store answering streams in another order is no bug: {why}");
     }
+}
+
+/// Why: a store keeping an outbox that offers none, held as a plain
+/// `Store`, has a coordinator refuse every process manager on it (decision
+/// 14.118) though it could run them.
+#[test]
+fn the_outbox_offer_check_catches_a_store_that_offers_none() {
+    catches!(a_store_keeping_an_outbox_offers_it, broken, OutboxHidden);
 }
 
 #[test]
@@ -3079,8 +3165,9 @@ mod migrations {
     use angzarr_ports::memory::{BackupSlot, MemoryStore};
     use angzarr_ports::migrate::{latest, plan_run, plan_undo, validate};
     use angzarr_ports::{
-        AppliedMigration, Backup, EventStore, Migration, Migrations, PositionKey, PositionStore,
-        Slice, SnapshotStore, StoreError, StreamRef, Uuid, Write, Written,
+        AppliedMigration, Backup, ChangeCursor, Changed, Changes, EventStore, Migration,
+        Migrations, PositionKey, PositionStore, Slice, SnapshotStore, StoreError, StreamRef, Uuid,
+        Write, Written,
     };
     use prost_types::Timestamp;
 
@@ -3105,6 +3192,9 @@ mod migrations {
         BackupDropsLedger,
         /// A backup overwrites what is at its target.
         BackupOverwrites,
+        /// A backup keeps the change feed of the store it copies, so it
+        /// takes that store's cursors as its own.
+        BackupKeepsFeed,
         // ---- opens
         /// An open leaves the last pending migration unapplied.
         OpenLeavesOnePending,
@@ -3170,6 +3260,9 @@ mod migrations {
         data: MemoryStore,
         /// The places of the backups taken of it, oldest first.
         backups: Vec<usize>,
+        /// The change feed its cursors name, when not its own place's:
+        /// the store's a backup kept ([`MBug::BackupKeepsFeed`]).
+        feed: Option<u64>,
     }
 
     /// The simulated backend: its places, and a clock for install times.
@@ -3231,6 +3324,7 @@ mod migrations {
                     ledger,
                     data,
                     backups: Vec::new(),
+                    feed: None,
                 });
                 dbs.len() - 1
             })
@@ -3242,6 +3336,12 @@ mod migrations {
 
         fn data_at(&self, at: usize) -> MemoryStore {
             self.with(|dbs| dbs[at].data.clone())
+        }
+
+        /// The change feed the cursors of the store at `at` name: its
+        /// place's own, unless a backup kept another's.
+        fn feed_of(&self, at: usize) -> u64 {
+            self.with(|dbs| dbs[at].feed.unwrap_or(at as u64 + 1))
         }
 
         /// Copy the store at `at` to `target`, as [`Backup`] does.
@@ -3265,12 +3365,14 @@ mod migrations {
             } else {
                 self.ledger_at(at)
             };
+            let feed = self.is(MBug::BackupKeepsFeed).then(|| self.feed_of(at));
             self.with(|dbs| {
                 dbs[target] = Db {
                     filled: true,
                     ledger,
                     data,
                     backups: Vec::new(),
+                    feed,
                 }
             });
             Ok(())
@@ -3535,6 +3637,48 @@ mod migrations {
         }
     }
 
+    /// The data's feed, its cursors naming the place's feed
+    /// ([`Sim::feed_of`]): a cursor naming another is not understood.
+    impl Changes for SimStore {
+        async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
+            let inner = self.data.changes_cursor().await?;
+            Ok(self.outer(&inner))
+        }
+
+        async fn changed_since(
+            &self,
+            since: &ChangeCursor,
+            limit: usize,
+        ) -> Result<Changed, StoreError> {
+            let own = self.data.changes_cursor().await?.parts();
+            let inner = match (since.parts(), own) {
+                (Some((feed, position)), Some((identity, _)))
+                    if feed == self.sim.feed_of(self.at) =>
+                {
+                    ChangeCursor::at(identity, position)
+                }
+                _ => ChangeCursor::default(),
+            };
+            Ok(match self.data.changed_since(&inner, limit).await? {
+                Changed::Streams { changes, next } => Changed::Streams {
+                    changes,
+                    next: self.outer(&next),
+                },
+                Changed::Overflow { next } => Changed::Overflow {
+                    next: self.outer(&next),
+                },
+            })
+        }
+    }
+
+    impl SimStore {
+        /// The data's cursor `inner`, naming the place's feed.
+        fn outer(&self, inner: &ChangeCursor) -> ChangeCursor {
+            let position = inner.parts().map_or(0, |(_, position)| position);
+            ChangeCursor::at(self.sim.feed_of(self.at), position)
+        }
+    }
+
     impl Backup for SimStore {
         type Target = usize;
 
@@ -3625,6 +3769,7 @@ mod migrations {
                 ledger,
                 data: data.clone(),
                 backups: Vec::new(),
+                feed: None,
             });
             dbs.len() - 1
         });
@@ -3674,6 +3819,18 @@ mod migrations {
             BackupDropsLedger
         );
         catches!(a_backup_never_overwrites, sim, BackupOverwrites);
+    }
+
+    /// Why: a backup copies the store's change feed, so unless it is given
+    /// one of its own it takes the store's cursors, and a follower of the
+    /// store handed its restore is told a part of what changed, silently.
+    #[test]
+    fn the_backup_feed_check_catches_a_backup_keeping_its_stores_feed() {
+        catches!(
+            a_backup_understands_no_cursor_of_the_store_it_was_taken_from,
+            sim,
+            BackupKeepsFeed
+        );
     }
 
     #[test]
@@ -4086,7 +4243,11 @@ impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
         }
     }
 
-    async fn expire(&self) -> bool {
+    async fn another(&self) -> Broken {
+        broken(self.broken.bug)
+    }
+
+    async fn expire(&self) {
         use angzarr_ports::contract::{main_stream, page};
         let stream = main_stream("aging", 1);
         for sequence in 0..=65_536u64 {
@@ -4097,17 +4258,89 @@ impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
                 .await
                 .unwrap();
         }
-        true
     }
 
-    async fn reopen(&self) -> Option<Broken> {
+    async fn reopen(&self) -> Broken {
         let local = Local::default();
         local.reopened.store(true, Ordering::SeqCst);
-        Some(Broken {
+        Broken {
             local: Arc::new(local),
             ..self.broken.clone()
-        })
+        }
     }
+}
+
+/// A feed its fixture never ages (`ChangesFixture::expire` left as it is):
+/// the retention check must fail on it, never pass unrun.
+struct Unaged(BrokenFeed);
+
+impl angzarr_ports::contract::changes::ChangesFixture for Unaged {
+    type Store = Broken;
+
+    async fn handle(&self) -> Broken {
+        self.0.handle().await
+    }
+
+    async fn another(&self) -> Broken {
+        self.0.another().await
+    }
+
+    async fn reopen(&self) -> Broken {
+        self.0.reopen().await
+    }
+}
+
+/// Why: a fixture that does not age its feed has the retention check
+/// pass without running, and a feed that answers an old cursor with a
+/// part is never caught.
+#[test]
+fn the_retention_check_never_passes_a_feed_it_did_not_age() {
+    let outcome = run(
+        angzarr_ports::contract::changes::a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_continues_correctly(
+            Unaged(feed(Bug::Honest)),
+        ),
+    );
+    assert!(outcome.is_err(), "the retention check passed, unrun");
+}
+
+/// A store with no persistence: a restart leaves a new, empty store.
+struct Volatile(BrokenFeed);
+
+impl angzarr_ports::contract::changes::ChangesFixture for Volatile {
+    type Store = Broken;
+
+    async fn handle(&self) -> Broken {
+        self.0.handle().await
+    }
+
+    async fn another(&self) -> Broken {
+        self.0.another().await
+    }
+
+    async fn expire(&self) {
+        self.0.expire().await
+    }
+
+    async fn reopen(&self) -> Broken {
+        broken(self.0.broken.bug)
+    }
+}
+
+/// Why: a store with no persistence has a restart too, and what it leaves
+/// (a new, empty store) must not take a cursor of the store before it: the
+/// reopen check runs on it, and catches a feed that does.
+#[test]
+fn the_reopen_check_runs_on_a_store_with_no_persistence() {
+    use angzarr_ports::contract::changes::the_feed_survives_a_reopen_or_overflows as check;
+    honest_passed(
+        "the_feed_survives_a_reopen_or_overflows",
+        run(check(Volatile(feed(Bug::Honest)))),
+    );
+    bug_caught(
+        "the_feed_survives_a_reopen_or_overflows",
+        Bug::ChangesIgnoresIdentity,
+        caught(check(Volatile(feed(Bug::ChangesIgnoresIdentity)))),
+    );
 }
 
 macro_rules! catches_feed {
@@ -4182,7 +4415,9 @@ fn the_change_feed_checks_catch_a_feed_that_misses_invents_or_misreports() {
     );
     catches_feed!(
         an_unknown_cursor_is_an_overflow_never_nothing_changed,
-        ChangesEmptyForOld
+        ChangesEmptyForOld,
+        ChangesRefusesUnknown,
+        ChangesIgnoresIdentity,
     );
     catches_feed!(
         a_write_that_lands_no_event_reports_nothing,
@@ -4204,10 +4439,117 @@ fn the_change_feed_checks_catch_a_feed_that_misses_invents_or_misreports() {
     let _ = kit::CHECKS;
 }
 
+/// The checks the arms of the macro `name` in `source` run: every
+/// identifier listed after `$f;`.
+fn section_checks(source: &str, name: &str) -> Vec<String> {
+    let at = source
+        .find(&format!("macro_rules! {name}"))
+        .expect("the suite's macro");
+    let mut checks = Vec::new();
+    for list in source[at..].split("$f;").skip(1) {
+        let list = &list[..list.find(");").expect("a list ends")];
+        checks.extend(
+            list.split(',')
+                .map(str::trim)
+                .filter(|c| {
+                    !c.is_empty()
+                        && c.chars()
+                            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+                })
+                .map(str::to_string),
+        );
+    }
+    checks
+}
+
+/// The suite's `pub async fn`s that are no check: what checks share.
+const SUITE_HELPERS: &[&str] = &["append", "put", "fork", "put_outbox", "put_dead_letters"];
+
+/// Why: a check no broken store fails proves nothing, and nothing else
+/// notices one added without a proof: every check a section runs is
+/// caught here (`catches!`), and every `pub async fn` of the suite is a
+/// check some section runs, or a helper.
+#[test]
+fn every_store_check_has_a_broken_store_that_fails_it() {
+    let suite = include_str!("../src/contract.rs");
+    let here: String = include_str!("meta.rs").split_whitespace().collect();
+    let checks = section_checks(suite, "store_contract");
+    assert!(
+        checks.len() > 100,
+        "the sections are read: {}",
+        checks.len()
+    );
+    let unproven: Vec<&String> = (checks.iter())
+        .filter(|c| !here.contains(&format!("catches!({c},")))
+        .collect();
+    assert!(unproven.is_empty(), "no broken store fails {unproven:?}");
+    let unrun: Vec<&str> = (suite.lines())
+        .filter_map(|l| l.strip_prefix("pub async fn "))
+        .map(|l| &l[..l.find(['<', '(']).expect("a signature")])
+        .filter(|f| !checks.iter().any(|c| c == f) && !SUITE_HELPERS.contains(f))
+        .collect();
+    assert!(unrun.is_empty(), "checks no section runs: {unrun:?}");
+}
+
+/// The arms of `store_contract!` by name, each with whether it only runs
+/// another arm (an alias).
+fn section_arms(suite: &str) -> Vec<(String, bool)> {
+    let at = suite
+        .find("macro_rules! store_contract")
+        .expect("the suite's macro");
+    let mut arms = Vec::new();
+    for arm in suite[at..].split("\n    (").skip(1) {
+        let Some((name, body)) = arm.split_once(", $(#[$t:meta])+, $f:expr) => {") else {
+            continue;
+        };
+        let alias = !body[..body.find("\n    };").expect("an arm ends")].contains("@each");
+        arms.push((name.to_string(), alias));
+    }
+    arms
+}
+
+/// Why: a store author runs the sections the module's table names, so a
+/// section missing from it is never run; the table holds every section,
+/// and the module names every alias.
+#[test]
+fn the_suites_table_names_every_section() {
+    let suite = include_str!("../src/contract.rs");
+    let doc: String = (suite.lines())
+        .filter_map(|l| l.strip_prefix("//!"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let arms = section_arms(suite);
+    assert!(arms.len() > 30, "the arms are read: {}", arms.len());
+    let missing: Vec<&String> = (arms.iter())
+        .filter(|(name, alias)| {
+            let row = format!("| `{name}` ");
+            let named = format!("`{name}`");
+            !(doc.contains(&row) || (*alias && doc.contains(&named)))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "sections the module does not name: {missing:?}"
+    );
+}
+
 #[test]
 fn every_change_feed_check_has_a_broken_feed_that_fails_it() {
+    let kit = include_str!("../src/changes_contract.rs");
+    let listed = angzarr_ports::contract::changes::CHECKS;
+    let unlisted: Vec<String> = (section_checks(kit, "changes_contract").into_iter())
+        .filter(|c| !listed.contains(&c.as_str()))
+        .collect();
+    // `CHECKS` names the purge arm's checks in the purge build only.
+    if cfg!(feature = "purge") {
+        assert!(
+            unlisted.is_empty(),
+            "checks `CHECKS` does not name: {unlisted:?}"
+        );
+    }
     let source = include_str!("meta.rs");
-    for check in angzarr_ports::contract::changes::CHECKS {
+    for check in listed {
         assert!(
             source.contains(&format!("catches_feed!({check},"))
                 || source.contains(&format!("catches_feed!(\n        {check},")),

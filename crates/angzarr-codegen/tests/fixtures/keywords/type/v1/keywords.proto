@@ -1,0 +1,42 @@
+// Names protobuf allows that are Rust keywords: a package part (`type`),
+// fields (`type`, `self`, `crate`, `super`), a message (`Self`) and an enum
+// value whose name without its prefix is one (`MODE_SELF`). prost escapes
+// each, a raw identifier where Rust allows one (`r#type`) and `_` after one
+// it does not (`self_`, `Self_`), and the generated code names them as prost
+// does.
+syntax = "proto3";
+package keywords.type.v1;
+import "io/angzarr/v1/options.proto";
+
+message MatchState {
+  option (io.angzarr.v1.component) = {
+    component_name: "match"
+    aggregate: {aggregate: "match"}
+  };
+  string self = 1;
+}
+
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_SELF = 1;
+}
+
+message Self {
+  string crate = 1;
+}
+
+message Move {
+  option (io.angzarr.v1.command) = {
+    component: "keywords.type.v1.MatchState"
+    emits: "keywords.type.v1.Moved"
+  };
+  string type = 1;
+  string self = 2;
+  Self super = 3;
+  Mode mode = 4;
+}
+
+message Moved {
+  option (io.angzarr.v1.event) = {component: "keywords.type.v1.MatchState"};
+  string type = 1;
+}

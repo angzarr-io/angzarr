@@ -181,8 +181,9 @@ pub(crate) fn backup_path(path: &Path, applied: u64, at: SystemTime) -> PathBuf 
 /// `VACUUM INTO`, which runs on a read-only connection. `dest` is made
 /// first, empty, with `create_new`, so something already there, empty or
 /// not, refuses the backup at once and nothing is overwritten (`VACUUM
-/// INTO` writes into an empty file as into a new one); a copy that fails
-/// removes the file it made.
+/// INTO` writes into an empty file as into a new one); on Unix it is made
+/// its owner's alone (0600), since it holds every event of the store. A
+/// copy that fails removes the file it made.
 pub(crate) async fn vacuum_into(
     conn: &mut SqliteConnection,
     dest: &Path,
@@ -191,11 +192,12 @@ pub(crate) async fn vacuum_into(
         let error = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
         return Err(backup_uncreatable(dest, &error));
     };
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest)
-    {
+    let mut made = std::fs::OpenOptions::new();
+    made.write(true).create_new(true);
+    // The owner's alone: a umask can only take bits away from it.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut made, 0o600);
+    match made.open(dest) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(StoreError::BackupExists {

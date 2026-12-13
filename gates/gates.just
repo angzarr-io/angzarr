@@ -644,14 +644,17 @@ _cherenkov-judge gate files: (_mutants-no-features gate)
     done
     # A file `cherenkov plan` has mutants for but the run planned none of is a
     # file the run did not build (a cargo feature off, a cfg): its mutants were
-    # not judged, and a gate that passes by not judging has shown nothing.
+    # not judged, and a gate that passes by not judging has shown nothing. The
+    # plan reads the family's config, as the run does, so a mutant its
+    # `exclude_re` drops is expected of neither; a file with no mutants plans
+    # nothing and is expected of neither too (gates/selftest/cherenkov-judge).
     if [ "$rc" = 0 ]; then
         for fam in "${!files_of[@]}"; do
             config=$root/.cargo/mutants.toml
             [ "$fam" = default ] || config=$root/.cargo/mutants.$fam.toml
             scope=()
             while IFS= read -r file; do [ -z "$file" ] || scope+=(-f "$file"); done <<< "${files_of[$fam]}"
-            cherenkov plan --names --no-config --exclude '*.test.rs' "${scope[@]}" "$root" 2>/dev/null | grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: replace ' | cut -d: -f1 | sort -u > "$work/expected"
+            cherenkov plan --names --config "$config" --exclude '*.test.rs' "${scope[@]}" "$root" 2>/dev/null | { grep -E '^[^ ]+\.rs:[0-9]+:[0-9]+: replace ' || true; } | cut -d: -f1 | sort -u > "$work/expected"
             jq -r 'select(.event == "mutant.planned") | .file' "$out/events/$fam.jsonl" | sort -u > "$work/got"
             comm -23 "$work/expected" "$work/got" >> "$out/unbuilt.txt"
         done
@@ -710,8 +713,9 @@ mutants-staged: (_mutants-no-features "mutants-staged")
 # hand; slow, minutes per crate. No git hook runs mutation: this weekly pass
 # is what holds every crate to `mutation_thresholds`. HEAD's tree checked out
 # alone (`_commit-tree`, so no uncommitted edit counts), Cherenkov over every
-# `.rs` source file (not `*.test.rs`) of every crate under crates/, or of the
-# crates MUTANTS_ONLY names (space-separated), judged per tier exactly as
+# `.rs` source file (not `*.test.rs`) of every crate under crates/ and
+# tools/ (`_mutation-sources`), or of the crates MUTANTS_ONLY names
+# (space-separated), judged per tier exactly as
 # `mutants-push` judges a push (`_cherenkov-judge`). The kill rate by tier is
 # printed pass or fail; the events and mutants.out are kept in
 # target/logs/mutants-all/. Red tests fail it on any branch: a full pass
@@ -730,10 +734,9 @@ mutants-all: (_mutants-no-features "mutants-all")
     [ "$rc" -eq 4 ] && echo "FAIL mutants-all: the tests are red; a full pass needs them green" >&2
     exit "$rc"
 
-# Inside HEAD's tree (`_commit-tree`): `_cherenkov-judge` over every source
-# file of the crates under crates/ (those MUTANTS_ONLY names, when set), run
-# as the gate. A selection that names no crate under crates/ is refused: a
-# pass that mutates nothing has shown nothing.
+# Inside HEAD's tree (`_commit-tree`): `_cherenkov-judge` over
+# `_mutation-sources`, run as the gate. A selection that names no crate is
+# refused: a pass that mutates nothing has shown nothing.
 [no-exit-message]
 _cherenkov-whole:
     #!/usr/bin/env bash
@@ -741,21 +744,33 @@ _cherenkov-whole:
     root='{{gates_root}}'
     files=$(mktemp)
     trap 'rm -f "$files"' EXIT
-    while read -r name dir; do
-        dir=${dir#"$root"/}
-        [[ $dir == crates/* ]] || continue
-        [ -z "${MUTANTS_ONLY:-}" ] || [[ " $MUTANTS_ONLY " == *" $name "* ]] || continue
-        # Filtered by grep, not an `:(exclude)` pathspec: with a directory's
-        # pathspec beside it, `git ls-files` lists nothing at all.
-        git -C "$root" ls-files -- "$dir/*.rs" | { grep -v '\.test\.rs$' || true; } >> "$files"
-    done < <(cargo metadata --format-version 1 --no-deps --offline --manifest-path "$root/Cargo.toml" \
-        | jq -r '.packages[] | "\(.name) \(.manifest_path | sub("/Cargo.toml$"; ""))"')
+    just --justfile "$root/justfile" _mutation-sources > "$files"
     if [ ! -s "$files" ]; then
-        echo "FAIL mutants-all: no source file selected (MUTANTS_ONLY='${MUTANTS_ONLY:-}' names no crate under crates/)" >&2
+        echo "FAIL mutants-all: no source file selected (MUTANTS_ONLY='${MUTANTS_ONLY:-}' names no crate under crates/ or tools/)" >&2
         exit 1
     fi
     scope=${MUTANTS_ONLY:-workspace}
     just --justfile "$root/justfile" _run mutants-all "$scope" mutants just --justfile "$root/justfile" _cherenkov-judge mutants-all "$files"
+
+# What the full pass mutates, one path a line, relative to the tree's root:
+# every `.rs` source file (not `*.test.rs`) git tracks of every workspace
+# member under crates/ and tools/, or of the members MUTANTS_ONLY names
+# (space-separated). Its self-test (mutation-coverage.selftest.sh) holds
+# every member to a group of the weekly pass, a threshold and a file here.
+[no-exit-message]
+_mutation-sources:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root='{{gates_root}}'
+    while read -r name dir; do
+        dir=${dir#"$root"/}
+        [[ $dir == crates/* || $dir == tools/* ]] || continue
+        [ -z "${MUTANTS_ONLY:-}" ] || [[ " $MUTANTS_ONLY " == *" $name "* ]] || continue
+        # Filtered by grep, not an `:(exclude)` pathspec: with a directory's
+        # pathspec beside it, `git ls-files` lists nothing at all.
+        git -C "$root" ls-files -- "$dir/*.rs" | { grep -v '\.test\.rs$' || true; }
+    done < <(cargo metadata --format-version 1 --no-deps --offline --manifest-path "$root/Cargo.toml" \
+        | jq -r '.packages[] | "\(.name) \(.manifest_path | sub("/Cargo.toml$"; ""))"')
 
 # Fail, never skip, when cherenkov is missing (the debugger-driven mutation
 # tester, on PATH; it needs gdb 14 or later).

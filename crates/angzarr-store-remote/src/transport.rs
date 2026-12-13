@@ -5,6 +5,7 @@
 //! ([`Pumped`]), so the credit's instances, one delivery of a stream at a
 //! time, and a held delivery's redelivery are the bus's own.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -12,11 +13,11 @@ use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::remote::cursor;
+use crate::remote::{cursor, unavailable};
 use crate::RemoteStore;
 use angzarr_bus::{
-    Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, Settle, Sink,
-    Start, Stop, Transport,
+    Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, RetryPolicy,
+    Settle, Sink, Start, Stop, Transport,
 };
 use angzarr_ports::{EventRead, ListStreams, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook};
@@ -26,7 +27,7 @@ use tonic::Status;
 
 /// How a [`SubscribeTransport`] paces its reads: each a host's to set,
 /// each at its documented default until set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubscribeSettings {
     /// How many received events a run holds unhandled before it stops
     /// reading its subscriptions: the transport's own flow control then
@@ -39,6 +40,16 @@ pub struct SubscribeSettings {
     /// How long a delivery held without a delay of its own waits before it
     /// is offered again. Default [`SubscribeSettings::DEFAULT_HELD`].
     pub held: Duration,
+    /// How a subscription the writer ended is subscribed again, by the
+    /// bus's retry policy: the `n`th end in a row with no new event
+    /// received since waits the policy's delay after attempt `n` (no
+    /// jitter: the transport draws none), and an end with the writer's
+    /// status at the policy's cap ends the run in that status, so the host
+    /// is told why the writer keeps ending it. An end without a status
+    /// never ends the run: it is subscribed again after the same delays,
+    /// and a writer gone refuses that call, which ends the run. Default
+    /// [`SubscribeSettings::DEFAULT_RESUBSCRIBE`].
+    pub resubscribe: RetryPolicy,
 }
 
 impl SubscribeSettings {
@@ -49,6 +60,17 @@ impl SubscribeSettings {
     };
     /// The wait of a delivery held without a delay, by default: 50 ms.
     pub const DEFAULT_HELD: Duration = Duration::from_millis(50);
+    /// The resubscription by default: 100 ms doubling to 5 s, and the run
+    /// ended at the eighth end in a row with nothing new (about eleven
+    /// seconds of trying). A writer dropping a subscriber too slow sent it
+    /// events first, so that is never a run's end.
+    pub const DEFAULT_RESUBSCRIBE: RetryPolicy = RetryPolicy {
+        cap: Some(7),
+        initial: Duration::from_millis(100),
+        multiplier: 2.0,
+        max: Duration::from_secs(5),
+        jitter: 0.0,
+    };
 }
 
 impl Default for SubscribeSettings {
@@ -56,24 +78,28 @@ impl Default for SubscribeSettings {
         SubscribeSettings {
             hold: SubscribeSettings::DEFAULT_HOLD,
             held: SubscribeSettings::DEFAULT_HELD,
+            resubscribe: SubscribeSettings::DEFAULT_RESUBSCRIBE,
         }
     }
 }
 
-/// Subscribes to the writer's events. A run lists the streams of each
-/// aggregate of its scope (`ListStreams`, its aggregate filter), then subscribes
-/// to each aggregate on every timeline it found (main, and each edition
-/// listed), each stream from its mark in the opening ([`Opening::marks`],
-/// read by the bus from the subscriber's tracker, wherever it keeps them),
-/// a stream not marked from its start, or, opened [now](Start::Now), from
-/// the head it holds when listed. The writer catches each stream up from
-/// there, then sends what commits after, per stream in order. When the
-/// writer drops a subscription (too slow) or the connection ends, the run
-/// subscribes again from the next sequence of each stream it has not
-/// received: what it missed is recovered from the writer's store by the
-/// bus, never lost, and what it already handled is de-duplicated by stream
-/// sequence. A stop takes nothing new once the delivery in its handler
-/// settles.
+/// Subscribes to the writer's events. A run subscribes to each aggregate of
+/// its scope once, on every timeline (main and each edition, an edition
+/// forked while the run goes on included; decision 14.142), each stream
+/// from its mark in the opening ([`Opening::marks`], read by the bus from
+/// the subscriber's tracker, wherever it keeps them), a stream not marked
+/// from its start (an edition's stream from its fork: the pages below are
+/// its parent's), or, opened [now](Start::Now), from the head it holds
+/// when listed (`ListStreams`, its aggregate filter). The writer catches
+/// each stream up from there, then sends what commits after, per stream in
+/// order. When the writer drops a subscription (too slow) or the
+/// connection ends, the run subscribes again from the next sequence of
+/// each stream it has not received: what it missed is recovered from the
+/// writer's store by the bus, never lost, and what it already handled is
+/// de-duplicated by stream sequence. Ended again and again with nothing new
+/// between, it backs off ([`SubscribeSettings::resubscribe`]), and at the
+/// policy's cap the run ends in the writer's status. A stop takes nothing
+/// new once the delivery in its handler settles.
 pub struct SubscribeTransport {
     pumped: Pumped<Subscribed>,
 }
@@ -131,50 +157,42 @@ impl PullTransport for Subscribed {
                 .received
                 .insert(OrderingKey::of(cover), (cover.clone(), *mark));
         }
-        let mut timelines = BTreeSet::new();
-        for aggregate in opening.scope.aggregates() {
-            timelines.insert(Timeline {
-                aggregate: aggregate.clone(),
-                edition: None,
-            });
-            for stream in self.store.list_streams(Some(aggregate)).await? {
-                timelines.insert(Timeline::of(&stream));
-                let key = OrderingKey::of(&stream);
-                if opening.unmarked == Start::Now && !state.received.contains_key(&key) {
-                    let head = self.store.head(StreamRef::try_from(&stream)?).await?;
-                    state.received.insert(key, (stream, head.next_sequence));
-                }
+        let aggregates = opening.scope.aggregates().to_vec();
+        if opening.unmarked == Start::Now {
+            for aggregate in &aggregates {
+                self.received_to_heads(aggregate, &mut state).await?;
             }
         }
         let feed = Books {
             store: &self.store,
-            timelines: timelines.into_iter().collect(),
+            aggregates,
             calls: AsyncMutex::new(StreamMap::new()),
             state: Mutex::new(state),
             changed: Notify::new(),
             settings: self.settings,
         };
-        for at in 0..feed.timelines.len() {
+        for at in 0..feed.aggregates.len() {
             feed.join(at).await?;
         }
         Ok(feed)
     }
 }
 
-/// One aggregate's streams on one timeline: what one subscription covers.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Timeline {
-    aggregate: String,
-    edition: Option<String>,
-}
-
-impl Timeline {
-    /// The timeline `stream` is on.
-    fn of(stream: &Cover) -> Timeline {
-        Timeline {
-            aggregate: stream.aggregate.clone(),
-            edition: stream.edition.clone(),
+impl Subscribed {
+    /// Each stream of `aggregate` the writer lists, every timeline's, that
+    /// `state` holds no mark for, received up to the head it holds now.
+    async fn received_to_heads(
+        &self,
+        aggregate: &str,
+        state: &mut State,
+    ) -> Result<(), StoreError> {
+        for stream in self.store.list_streams(Some(aggregate)).await? {
+            if let Entry::Vacant(unmarked) = state.received.entry(OrderingKey::of(&stream)) {
+                let head = self.store.head(StreamRef::try_from(&stream)?).await?;
+                unmarked.insert((stream, head.next_sequence));
+            }
         }
+        Ok(())
     }
 }
 
@@ -193,19 +211,35 @@ struct State {
     queue: VecDeque<(Delivery, Option<Instant>)>,
     /// The streams with a delivery out, unsettled.
     out: BTreeSet<OrderingKey>,
+    /// Each subscription's ends in a row (by index) with no new event
+    /// received since.
+    ended: BTreeMap<usize, u32>,
 }
 
 /// One run's deliveries.
 struct Books<'s> {
     store: &'s RemoteStore,
-    /// What the run subscribes to, one subscription each, keyed by index.
-    timelines: Vec<Timeline>,
-    /// The live subscriptions, by index into `timelines`.
+    /// The aggregates the run subscribes to, one subscription each (every
+    /// timeline), keyed by index.
+    aggregates: Vec<String>,
+    /// The live subscriptions, by index into `aggregates`.
     calls: AsyncMutex<StreamMap<usize, Answers>>,
     state: Mutex<State>,
     /// A settlement freed a stream or returned a delivery.
     changed: Notify,
     settings: SubscribeSettings,
+}
+
+/// `after` past `now`, or, past the furthest instant the clock holds
+/// (a retry policy with no ceiling), as far as an instant can be.
+fn due(now: Instant, after: Duration) -> Instant {
+    let mut wait = after;
+    loop {
+        if let Some(when) = now.checked_add(wait) {
+            return when;
+        }
+        wait /= 2;
+    }
 }
 
 /// A delivery of `page` of `stream`.
@@ -224,25 +258,20 @@ impl Books<'_> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The resume points of `timeline`'s streams: each stream's next
-    /// sequence to receive.
-    fn seen(
-        &self,
-        timeline: &Timeline,
-    ) -> Vec<angzarr_proto_transport_distributed::v1::StreamCursor> {
+    /// The resume points of `aggregate`'s streams, every timeline's: each
+    /// stream's next sequence to receive.
+    fn seen(&self, aggregate: &str) -> Vec<angzarr_proto_transport_distributed::v1::StreamCursor> {
         (self.state().received.values())
-            .filter(|(cover, _)| Timeline::of(cover) == *timeline)
+            .filter(|(cover, _)| cover.aggregate == aggregate)
             .map(|(cover, next)| cursor(cover, *next))
             .collect()
     }
 
-    /// Subscribe to timeline `at` from what is received so far.
+    /// Subscribe to aggregate `at` from what is received so far.
     async fn join(&self, at: usize) -> Result<(), StoreError> {
-        let timeline = &self.timelines[at];
-        let seen = self.seen(timeline);
-        let books = (self.store)
-            .subscribe(&timeline.aggregate, timeline.edition.as_deref(), seen)
-            .await?;
+        let aggregate = &self.aggregates[at];
+        let seen = self.seen(aggregate);
+        let books = self.store.subscribe(aggregate, seen).await?;
         let answers: Answers = Box::pin(books.map(Some).chain(tokio_stream::once(None)));
         self.calls.lock().await.insert(at, answers);
         Ok(())
@@ -287,21 +316,54 @@ impl Books<'_> {
     }
 
     /// Queue the events of a received `book` not received before, each
-    /// stream's cursor moved past them.
-    fn received(&self, book: EventBook) {
-        let Some(stream) = book.cover else { return };
+    /// stream's cursor moved past them: whether any was new.
+    fn received(&self, book: EventBook) -> bool {
+        let Some(stream) = book.cover else {
+            return false;
+        };
         let key = OrderingKey::of(&stream);
         let mut state = self.state();
         let mut next = state.received.get(&key).map_or(0, |(_, next)| *next);
+        let mut new = false;
         for page in book.pages {
             let sequence = page.plain_sequence();
             if sequence < next {
                 continue;
             }
             next = sequence + 1;
+            new = true;
             state.queue.push_back((delivery(&stream, page), None));
         }
         state.received.insert(key, (stream, next));
+        new
+    }
+
+    /// A `book` received on subscription `at`: queued, and, if it held a
+    /// new event, the subscription's ends in a row forgotten.
+    fn took(&self, at: usize, book: EventBook) {
+        if self.received(book) {
+            self.state().ended.remove(&at);
+        }
+    }
+
+    /// Subscribe to aggregate `at` again after the writer ended it
+    /// (`status`: why, if it said), once the settings' resubscription
+    /// delay for its ends in a row has passed; at the policy's cap, an end
+    /// with a status ends the run in it.
+    async fn rejoin(&self, at: usize, status: Option<Status>) -> Result<(), StoreError> {
+        let policy = self.settings.resubscribe;
+        let ends = {
+            let mut state = self.state();
+            let ends = state.ended.entry(at).or_default();
+            let before = *ends;
+            *ends = before.saturating_add(1);
+            before
+        };
+        if let Some(status) = status.filter(|_| policy.last(ends)) {
+            return Err(unavailable(&status));
+        }
+        tokio::time::sleep(policy.after(ends, 0.0)).await;
+        self.join(at).await
     }
 }
 
@@ -332,20 +394,22 @@ impl Feed for Books<'_> {
                 () = self.changed.notified() => None,
                 () = delay => None,
                 answer = calls.next(), if reading => match answer {
-                    Some((_, Some(Ok(book)))) => {
-                        self.received(book);
+                    Some((at, Some(Ok(book)))) => {
+                        self.took(at, book);
                         None
                     }
-                    // Ended, dropped or refused: subscribe again from the
-                    // cursors; a refusal surfaces from that subscription.
-                    Some((at, Some(Err(_)) | None)) => Some(at),
+                    // Ended or dropped: subscribe again from the cursors,
+                    // backing off while nothing new comes between; a
+                    // refusal surfaces from that subscription.
+                    Some((at, Some(Err(status)))) => Some((at, Some(status))),
+                    Some((at, None)) => Some((at, None)),
                     None => None,
                 },
             };
-            if let Some(at) = ended {
+            if let Some((at, status)) = ended {
                 calls.remove(&at);
                 drop(calls);
-                self.join(at).await?;
+                self.rejoin(at, status).await?;
             }
         }
     }
@@ -356,7 +420,7 @@ impl Feed for Books<'_> {
             // Offered again once it has waited, its stream kept in order so
             // nothing of the stream overtakes it. The wait is its own, never
             // the settlement's: a stop is not made to wait for it.
-            let when = Instant::now() + after.unwrap_or(self.settings.held);
+            let when = due(Instant::now(), after.unwrap_or(self.settings.held));
             state.queue.push_front((token.clone(), Some(when)));
         }
         state.out.remove(&token.key);

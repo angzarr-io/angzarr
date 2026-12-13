@@ -36,8 +36,8 @@ pub(crate) fn refusal_reason(message: &MessageDescriptor) -> Option<EnumDescript
 }
 
 /// The arm a policy sends one of its target's inputs in (decision 14.69):
-/// a Fact for a type its destination's `(command).fact` declares one, a
-/// Command otherwise. The generated code reads it; business code never
+/// a Fact for a type its destination declares a `(fact)`, a Command for
+/// one it declares a `(command)`. The generated code reads it; business code never
 /// picks it (decision 14.73).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Arm {

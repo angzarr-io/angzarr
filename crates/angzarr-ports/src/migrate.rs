@@ -307,7 +307,10 @@ pub trait Backup: MaybeSend + MaybeSync {
     /// Copy the store, as it stands at one moment, to `target`. The store
     /// is left as it is. Something already at `target` is never
     /// overwritten: the backup is refused ([`StoreError::BackupExists`])
-    /// and `target` left as it was.
+    /// and `target` left as it was. The copy is a store of its own: one
+    /// with a change feed ([`Changes`](crate::Changes)) gives it a feed of
+    /// its own, so a cursor of the store is not understood by it, however
+    /// far each has moved since (the `backup_changes` section).
     fn backup(
         &self,
         target: &Self::Target,
