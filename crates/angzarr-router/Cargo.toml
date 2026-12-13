@@ -7,13 +7,27 @@ license = "Apache-2.0 OR BSD-3-Clause"
 description = "The shared angzarr client router: dispatch/rebuild semantics, implemented once"
 
 [dependencies]
+# core's io.angzarr.v1 wire types (the books, pages and covers the
+# component contract's requests carry, re-exported as `pb`) and core's
+# reason keys with their declared args (`AngzarrReason`, `reason_args`).
 angzarr-proto = { workspace = true }
 # The component contract's messages (io.angzarr.component.v1): what each
 # kind of business logic takes and answers (decision 14.78).
 angzarr-proto-component = { workspace = true }
+# `MaybeSend`, `MaybeSync` and `BoxFuture` (send.rs), the dispatch traits'
+# target-dependent bounds: one definition with the store ports', so a type
+# that is `MaybeSend` for one is for the other. The tests also build a
+# purge's tombstone with its `tombstone::page`.
 angzarr-ports = { workspace = true }
+# Decoding the messages a host hands the router (`decode_message`, a
+# state's codec) and encoding what it answers (a state, a refusal).
 prost = { workspace = true }
+# `google.protobuf.Timestamp`: a request's `recorded_at`, which handlers
+# read rather than a clock, and which a decision's events are stamped with.
 prost-types = { workspace = true }
+# The log lines that stay in the process: a projector's event with no
+# handler (warn) and a handler's or an applier's unclassified failure,
+# whose text never crosses a boundary (decision 14.37).
 tracing = { workspace = true }
 
 # The wasm32 run of tests/wasm.rs (components that are not Send), under
