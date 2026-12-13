@@ -1061,6 +1061,43 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
     );
 }
 
+/// A store failure keeping a served policy step's dead letters is the
+/// step's answer over the step's own failure (owner's ruling "store wins
+/// everywhere", 2026-12-12): here the policy's bug, under
+/// [`crate::OnPolicyBug::Stay`], is dead-lettered with its position held,
+/// and the letter's write fails. Guards the lost letter hidden behind the
+/// failure it records: the bus reporting the policy's bug as if its letter
+/// were kept. The position holds.
+#[tokio::test]
+async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 13);
+    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let served = crate::toys::bus_policy(crate::toys::Unlucky);
+    let account = cover("account", 1);
+    let opening = account_page(store.inner(), 0);
+    let at = (&account, 0);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, clock())).await;
+    assert!(stepped.is_ok(), "past the opening");
+    let page = account_page(store.inner(), 1);
+    // The letter's write, the step's first, fails.
+    store.fail([Fault::Unavailable]);
+    let at = (&account, 1);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    assert!(
+        matches!(
+            &stepped,
+            Err(crate::Failure::Kernel(crate::KernelError::Store(_)))
+        ),
+        "the store's: {:?}",
+        stepped.err()
+    );
+    assert!(stored_letters(store.inner()).is_empty(), "not kept");
+    assert_eq!(position(store.inner(), "unlucky", &account), 1, "held");
+}
+
 /// A served policy's bug, dead-lettered, moves its position past the
 /// trigger, conditional on the position the bus read for the step. Another
 /// instance that served the stream further meanwhile (past the trigger and
@@ -2836,6 +2873,153 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
     );
     assert_eq!(relayed_on_open::pending(store.inner()), 2, "both owed");
     assert!(ledger_records(store.inner()).is_empty());
+}
+
+/// A relayed step's dead letter the store cannot keep fails the open
+/// (owner's ruling "store wins everywhere", 2026-12-12): here a pending
+/// bad fact, under [`crate::OnPolicyBug::Stay`], dead-letters its trigger
+/// again and stays pending, and the letter's write fails. Guards the lost
+/// letter hidden behind the step's own failure, which opening answers
+/// `Ok`: the subscription opened as if the trigger's letter were kept.
+#[tokio::test]
+async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 0);
+    let kernel = kernel(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let bad = crate::toys::bus_component(BadFact, "account");
+    let page = account_page(store.inner(), 0);
+    // The step's write lands; its letter's fails: pending, its letter unkept.
+    store.fail([Fault::Sound, Fault::Unavailable]);
+    let at = (&cover("account", 1), 0);
+    let stepped = kernel.react_served(&store, entry_of(&bad), at, &page, clock());
+    assert!(stepped.await.is_err(), "its letter unkept");
+    assert_eq!(relayed_on_open::pending(store.inner()), 1, "pending");
+    store.fail([Fault::Unavailable]);
+    let relayed = (kernel.relay_pending(&store, entry_of(&bad), clock())).await;
+    assert!(
+        matches!(relayed, Err(crate::KernelError::Store(_))),
+        "the store's failure answered: {relayed:?}"
+    );
+    assert_eq!(relayed_on_open::pending(store.inner()), 1, "still pending");
+    assert!(stored_letters(store.inner()).is_empty(), "never kept");
+}
+
+/// Whether `stepped`, a served step's answer, is the store's failure.
+fn store_failed(
+    stepped: &Result<crate::Recorded, crate::Failure<std::convert::Infallible>>,
+) -> bool {
+    matches!(
+        stepped,
+        Err(crate::Failure::Downstream {
+            error: crate::StepError::Kernel(crate::KernelError::Store(_)),
+            ..
+        })
+    )
+}
+
+/// Of a served policy's outputs, a store failure is the step's answer
+/// whatever failed before it (owner's ruling "store wins everywhere",
+/// 2026-12-12): here the first output's relay fails on its own (its
+/// ledger down, retries off) and the second's write meets the store's
+/// failure. Guards the store's failure lost behind the first output's.
+/// Both stay pending, the first as its own failure leaves it.
+#[tokio::test]
+async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    opened(store.inner(), &registry(), 1, 5);
+    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let kernel = kernel(&down_once);
+    let served = crate::toys::bus_policy(crate::toys::TwoLedgers);
+    let page = account_page(store.inner(), 0);
+    // The outbox write lands; the first output fails before writing; the
+    // second's write fails.
+    store.fail([Fault::Sound, Fault::Unavailable]);
+    let at = (&cover("account", 1), 0);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
+    assert_eq!(relayed_on_open::pending(store.inner()), 2, "both pending");
+    for n in [0, 1] {
+        let ledger = crate::toys::two_ledgers(n);
+        assert_eq!(pages(store.inner(), &ledger), [], "nothing on ledger {n}");
+    }
+}
+
+/// Account events to account 2, never opened, as a deposit it refuses;
+/// each refusal answered by a `Record` to each of
+/// [`crate::toys::TwoLedgers`]' ledgers: a refused command replaced by
+/// several outputs.
+struct Rerouting;
+
+impl crate::Policy for Rerouting {
+    type Sources = Account;
+    type Target = Account;
+
+    fn on_event(
+        &self,
+        _: &crate::Any,
+        _: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Report> {
+        let deposit = AccountCmd::Deposit(1);
+        let commands = crate::markup::Commands::none().send(crate::toys::root(2), &deposit);
+        Ok(Some(commands))
+    }
+
+    fn on_refused(
+        &self,
+        _: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+        let record = crate::toys::ledger::Record {
+            source_sequence: 0,
+            cents: 0,
+        };
+        let to = |n| {
+            let root = Some(crate::toys::two_ledgers_root(n));
+            crate::angzarr_router::policy::command(root, crate::pack(&record))
+        };
+        Ok(vec![to(0), to(1)])
+    }
+}
+
+impl crate::toys::DeclaredPolicy for Rerouting {
+    const NAME: &'static str = "rerouting";
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::account::cmd::Deposit>(),
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+    ];
+}
+
+/// Of the outputs replacing a served policy's refused command, a store
+/// failure is the step's answer whatever failed before it (owner's ruling
+/// "store wins everywhere", 2026-12-12): here the first replacement's
+/// relay fails on its own (its ledger down, retries off) and the second's
+/// write meets the store's failure. Guards the store's failure lost behind
+/// the first replacement's. Both replacements stay pending, the first as
+/// its own failure leaves it; the refused command is replaced.
+#[tokio::test]
+async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answer() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    opened(store.inner(), &registry(), 1, 5);
+    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let kernel = kernel(&down_once);
+    let served = crate::toys::bus_policy(Rerouting);
+    let page = account_page(store.inner(), 0);
+    // The outbox write and the refusal's swap land; the first replacement
+    // fails before writing; the second's write fails.
+    store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
+    let at = (&cover("account", 1), 0);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
+    let pending = refused::pending(store.inner());
+    let records = vec![refused::command_book(); 2];
+    assert_eq!(pending, records, "both replacements pending");
+    for n in [0, 1] {
+        let ledger = crate::toys::two_ledgers(n);
+        assert_eq!(pages(store.inner(), &ledger), [], "nothing on ledger {n}");
+    }
 }
 
 /// A process manager is inline or on a bus, never both: a bus refuses one

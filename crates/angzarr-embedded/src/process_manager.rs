@@ -49,7 +49,7 @@ impl Run<'_> {
         let mut failed = None;
         for manager in registry.all_managers() {
             if let Err(error) = self.relay_owed_of(port, manager).await {
-                keep_failure(&mut failed, error);
+                failed = Some(keep_failure(failed, error));
             }
         }
         failed.map_or(Ok(()), Err)
@@ -81,7 +81,7 @@ impl Run<'_> {
             let entries = std::slice::from_ref(&entry);
             let relayed = self.relay_managed(port, manager, &book, vec![order], entries, &[]);
             if let Err(error) = relayed.await {
-                keep_failure(&mut failed, error);
+                failed = Some(keep_failure(failed, error));
             }
         }
         failed.map_or(Ok(()), Err)
@@ -125,7 +125,10 @@ impl Run<'_> {
     }
 
     /// `manager`'s step on one stored event of `source` (`parts`, upcast),
-    /// then the dead letters it raised kept, placed at the trigger.
+    /// then the dead letters it raised kept, placed at the trigger: a store
+    /// failure keeping them is the step's answer over its own failure
+    /// ([`keep_failure`]), a lost letter never hidden behind the failure it
+    /// records.
     pub(super) async fn run_manager<P: Port>(
         &mut self,
         port: &mut P,
@@ -139,9 +142,12 @@ impl Run<'_> {
             .await;
         let at = parts.first().map_or(0, EventPage::plain_sequence);
         let kept = port.write_letters(Some((source, at))).await;
-        match (ran, kept) {
-            (Ok(()), Err(e)) => Err((path.to_vec(), StepError::Kernel(KernelError::Store(e)))),
-            (ran, _) => ran,
+        match kept {
+            Ok(()) => ran,
+            Err(e) => {
+                let unkept = (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
+                Err(keep_failure(ran.err(), unkept))
+            }
         }
     }
 
@@ -421,7 +427,8 @@ impl Run<'_> {
 
     /// Send `orders`, `manager`'s outputs for `book`, each its outbox
     /// entry of `entries`, each a step of its own whatever came of those
-    /// before it; the first failure.
+    /// before it. Of the failures, a store failure whatever failed before
+    /// it, else the first ([`keep_failure`]).
     async fn relay_managed<P: Port>(
         &mut self,
         port: &mut P,
@@ -448,17 +455,15 @@ impl Run<'_> {
                 });
                 let cleared = port.clear_entry(&manager.name, &entry.id, at).await;
                 if let Err(e) = cleared {
-                    failed.get_or_insert((path.clone(), StepError::Kernel(KernelError::Store(e))));
+                    let store = StepError::Kernel(KernelError::Store(e));
+                    failed = Some(keep_failure(failed, (path.clone(), store)));
                 }
             }
             if let Some(error) = error {
-                failed.get_or_insert((path, error));
+                failed = Some(keep_failure(failed, (path, error)));
             }
         }
-        match failed {
-            Some(failed) => Err(failed),
-            None => Ok(()),
-        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// `order`'s step, and what came of it: whether its outbox entry is

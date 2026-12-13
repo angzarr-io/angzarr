@@ -1176,9 +1176,11 @@ impl<'k> Kernel<'k> {
     /// a step that landed before a crash is not repeated; one write each,
     /// its position in its own write). First, each output a process
     /// manager's write left in the outbox is sent, its entry cleared
-    /// (decision 14.118); of their failures, a store failure is answered
-    /// whatever failed before it (owner's ruling, 2026-12-12), else the
-    /// first. What an application runs at start, after a
+    /// (decision 14.118). Of the failures, those sending the owed outputs,
+    /// the steps' after them and the projectors' catch-up's below, a store
+    /// failure is answered whatever failed before it, else the first
+    /// (owner's rulings, 2026-12-12).
+    /// What an application runs at start, after a
     /// crash, or after adding a policy to an aggregate with history. Over a
     /// store that keeps no outbox, a registry holding a process manager is
     /// refused ([`KernelError::ProcessManagerWithoutOutbox`]).
@@ -1316,14 +1318,22 @@ impl<'k> Kernel<'k> {
                 run.queue.push_back((cover, Vec::new()));
             }
         }
-        let owed = run.relay_owed(port).await.map_err(downstream);
-        let settled = owed.and(run.settle(port).await.map_err(downstream));
+        let mut failed = run.relay_owed(port).await.err();
+        if let Err(met) = run.settle(port).await {
+            failed = Some(keep_failure(failed, met));
+        }
+        let settled = failed.map_or(Ok(()), Err).map_err(downstream);
         let recorded = run.recorded;
         // Every projector from its position on, what the steps wrote
         // included: they are in the store.
         let caught = self.catch_up_projectors(port, letters).await;
-        settled?;
-        let failures = caught.map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
+        let failures = match caught {
+            Ok(failures) => settled.map(|()| failures)?,
+            Err(e) => {
+                let unread = Failure::Kernel(KernelError::Store(e));
+                return Err(keep_failure(settled.err(), unread));
+            }
+        };
         if failures.is_empty() {
             return Ok(recorded);
         }
@@ -1534,10 +1544,10 @@ impl<'k> Kernel<'k> {
                     let caught = self.caught_up(port, entry, (cover, held), missed, letters, via);
                     caught.await?
                 }
-                Err(owed) => return via.owed(owed),
+                Err(owed) => return via.owed((entry, book), owed),
             },
             Ok(held) => held,
-            Err(owed) => return via.owed(owed),
+            Err(owed) => return via.owed((entry, book), owed),
         };
         self.hand(port, entry, (cover, held, end), book, letters, via)
             .await
@@ -1727,15 +1737,20 @@ impl<'w> Via<'_, 'w> {
         }
     }
 
-    /// A book a store could not say the projector's position for, or
+    /// `book`, which a store could not say `entry`'s position for, or
     /// read the events below, left owed so nothing is handed out of
     /// stream order: an inline projector's is no failure (the stream's
     /// next commit or a resume hands it); a named one's fails the call,
-    /// which waits on a projector that was handed nothing.
-    fn owed(&self, error: StoreError) -> Result<(), Report> {
+    /// which waits on a projector that was handed nothing, the store's
+    /// failure answered whatever failed before it ([`Waited::unread`]).
+    fn owed(
+        &mut self,
+        (entry, book): (&ProjectorEntry, &EventBook),
+        error: StoreError,
+    ) -> Result<(), Report> {
         match self {
             Via::Inline => Ok(()),
-            Via::Named { .. } => Err(Report::of(&KernelError::Store(error))),
+            Via::Named { waited, .. } => Err(waited.unread(&entry.name, book, error)),
         }
     }
 
@@ -1821,13 +1836,41 @@ fn lettered<R>(
 /// The path to a failing step, and why it failed.
 type Failed = (Vec<Step>, StepError);
 
-/// Keep in `kept` the failure a walk over owed outbox entries answers,
-/// `met` met after it: a store failure wins over a step's own, whatever
-/// failed before it (owner's ruling, 2026-12-12); else the first stands.
-fn keep_failure(kept: &mut Option<Failed>, met: Failed) {
-    let store = |failed: &Failed| matches!(failed.1, StepError::Kernel(KernelError::Store(_)));
-    if kept.as_ref().is_none_or(|kept| !store(kept) && store(&met)) {
-        *kept = Some(met);
+/// Of `kept`, the failure a step or a call met first (none yet), and
+/// `met`, met after it, the one it answers: a store failure wins over any
+/// other, whatever failed before it (owner's rulings, 2026-12-12, "store
+/// wins everywhere"); else the first stands. What every walk over a step's
+/// outputs or over owed outbox entries answers, and a step whose dead
+/// letters the store could not keep.
+pub(crate) fn keep_failure<F: Weighed>(kept: Option<F>, met: F) -> F {
+    match kept {
+        Some(kept) if kept.stored() || !met.stored() => kept,
+        _ => met,
+    }
+}
+
+/// A failure [`keep_failure`] weighs: whether it is the store's.
+pub(crate) trait Weighed {
+    /// Whether the store failed.
+    fn stored(&self) -> bool;
+}
+
+impl Weighed for Failed {
+    fn stored(&self) -> bool {
+        matches!(self.1, StepError::Kernel(KernelError::Store(_)))
+    }
+}
+
+impl<R> Weighed for Failure<R> {
+    fn stored(&self) -> bool {
+        matches!(
+            self,
+            Failure::Kernel(KernelError::Store(_))
+                | Failure::Downstream {
+                    error: StepError::Kernel(KernelError::Store(_)),
+                    ..
+                }
+        )
     }
 }
 
@@ -2249,8 +2292,11 @@ impl<'k> Run<'k> {
     /// 46, Q3; a split's parts in one book, decision 14.123): each command
     /// or fact it answers a step of its own, its position written after
     /// the last (or alone, when no step writes it), then the dead letters
-    /// the step raised kept. `held` is the policy's position as its run
-    /// holds it, which its mark is conditional on ([`Advance`]).
+    /// the step raised kept: a store failure keeping them is the step's
+    /// answer over its own failure ([`keep_failure`]), a lost letter never
+    /// hidden behind the failure it records. `held` is the policy's
+    /// position as its run holds it, which its mark is conditional on
+    /// ([`Advance`]).
     async fn run_policy<P: Port>(
         &mut self,
         port: &mut P,
@@ -2262,9 +2308,12 @@ impl<'k> Run<'k> {
         let ran = self.react(port, policy, source, (held, parts), path).await;
         let at = parts.first().map_or(0, EventPage::plain_sequence);
         let kept = port.write_letters(Some((source, at))).await;
-        match (ran, kept) {
-            (Ok(()), Err(e)) => Err((path.to_vec(), StepError::Kernel(KernelError::Store(e)))),
-            (ran, _) => ran,
+        match kept {
+            Ok(()) => ran,
+            Err(e) => {
+                let unkept = (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
+                Err(keep_failure(ran.err(), unkept))
+            }
         }
     }
 
@@ -2279,8 +2328,9 @@ impl<'k> Run<'k> {
     /// refuses is dead-lettered, never translated, and a destination's own
     /// ABORTED is its bug ([`route::from_handler`]). Every output is dispatched,
     /// whatever came of those before it (policies.md §5): the step answers
-    /// the first failure, and its position moves past the trigger only when
-    /// every output's failure moves it ([`Run::output`]).
+    /// a store failure whatever failed before it, else the first failure
+    /// ([`keep_failure`]), and its position moves past the trigger only
+    /// when every output's failure moves it ([`Run::output`]).
     async fn react<P: Port>(
         &mut self,
         port: &mut P,
@@ -2312,10 +2362,11 @@ impl<'k> Run<'k> {
     /// `orders`, `policy`'s outputs for `event` (React's, or its refusal
     /// callback's), each a step of its own ([`Run::output`]), dispatched
     /// whatever came of those before it (policies.md §5); `position`
-    /// written with the last, or alone when there is none. The first
-    /// failure, and whether every failure moves the position past the
-    /// trigger; the position moves past it when every output's failure
-    /// moves it.
+    /// written with the last, or alone when there is none. A store failure
+    /// whatever failed before it, else the first failure
+    /// ([`keep_failure`]), and whether every failure moves the position
+    /// past the trigger; the position moves past it when every output's
+    /// failure moves it.
     async fn deliver<P: Port>(
         &mut self,
         port: &mut P,
@@ -2335,9 +2386,11 @@ impl<'k> Run<'k> {
             return written.map_err(store);
         }
         let last = orders.len() - 1;
-        // The first failure, at which output, and whether every failure so
-        // far moves the position past the trigger.
-        let mut failed: Option<(usize, Failed)> = None;
+        // The failure answered (`keep_failure`), at which output the
+        // first failed, and whether every failure so far moves the
+        // position past the trigger.
+        let mut failed: Option<Failed> = None;
+        let mut first = None;
         let mut moves = true;
         for (index, order) in orders.iter().enumerate() {
             let mut path = path.to_vec();
@@ -2348,7 +2401,7 @@ impl<'k> Run<'k> {
             // The position follows the last output's write, unless an
             // output before it failed: then it is decided once every
             // output is dispatched.
-            let positions: &[Advance<'_>] = match index == last && failed.is_none() {
+            let positions: &[Advance<'_>] = match index == last && first.is_none() {
                 true => position,
                 false => &[],
             };
@@ -2356,10 +2409,11 @@ impl<'k> Run<'k> {
             let stepped = Box::pin(self.output(port, output, positions, &path)).await;
             if let Err((error, moved)) = stepped {
                 moves &= moved;
-                failed.get_or_insert((index, (path, error)));
+                first.get_or_insert(index);
+                failed = Some(keep_failure(failed, (path, error)));
             }
         }
-        let Some((first, (path, error))) = failed else {
+        let (Some(first), Some((path, error))) = (first, failed) else {
             return Ok(());
         };
         if first < last && moves {

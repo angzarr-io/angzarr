@@ -27,7 +27,9 @@ impl<'k> Kernel<'k> {
     /// where the failure left it (past the event when its bug is
     /// dead-lettered and the kernel moves past bugs); failed in the relay,
     /// the position is past the event and an entry not done stays pending
-    /// ([`Kernel::relay_pending`]). A write another instance covered (it
+    /// ([`Kernel::relay_pending`]), and of its outputs' failures a store
+    /// failure is answered whatever failed before it, else the first
+    /// ([`keep_failure`]). A write another instance covered (it
     /// moved the position past the event: [`StoreError::covers_mark`]) is
     /// the step done, with nothing of its own written or relayed.
     pub(crate) async fn react_served<S: Store + Outbox>(
@@ -46,13 +48,19 @@ impl<'k> Kernel<'k> {
         let reacted = (self.react_outboxed(store, &mut port, run, policy, marked)).await;
         // What the step raised and did not keep yet (its policy's bug with
         // the position held, its answer refused) has no caller left: kept
-        // in the store, placed at the trigger, as an inline step's is.
+        // in the store, placed at the trigger, as an inline step's is. A
+        // store failure keeping it is the step's answer over its own
+        // failure: a lost letter is never hidden behind the failure it
+        // records.
         let kept = port
             .write_letters(Some((source, page.plain_sequence())))
             .await;
-        let reacted = match (reacted, kept) {
-            (Ok(_), Err(e)) => Err(Failure::Kernel(KernelError::Store(e))),
-            (reacted, _) => reacted,
+        let reacted = match kept {
+            Ok(()) => reacted,
+            Err(e) => Err(keep_failure(
+                reacted.err(),
+                Failure::Kernel(KernelError::Store(e)),
+            )),
         };
         match lettered(reacted.map(Handled::Applied), letters.take())? {
             Handled::Applied(recorded) => Ok(recorded),
@@ -101,23 +109,24 @@ impl<'k> Kernel<'k> {
             // outputs is relayed.
             Stepped::Covered => return Ok(Recorded::default()),
         }
-        let mut relayed = Ok(());
+        let mut failed = None;
         for (order, entry) in orders.into_iter().zip(&entries) {
-            if let Err(failed) = run.relay(store, port, policy, &book, order, entry).await {
-                relayed = relayed.and(Err(failed));
+            if let Err(met) = run.relay(store, port, policy, &book, order, entry).await {
+                failed = Some(keep_failure(failed, met));
             }
         }
-        self.settled(run, port, relayed).await
+        self.settled(run, port, failed.map_or(Ok(()), Err)).await
     }
 
     /// Relay every entry `policy` left pending in the outbox (written with
     /// its position, not yet delivered: a crash, or a step that failed and
     /// may be run again), each as [`Kernel::react_served`] relays one, at
-    /// `now`. Only a store failure is answered, the relay's reads' or one
-    /// inside a relayed step, whatever failed before it (owner's rulings,
-    /// 2026-12-12); the entry stays pending unless the step gave up at the
-    /// retry cap. A step's own failure is the kernel's, dead-lettered or
-    /// left pending, and answered `Ok`.
+    /// `now`. Only a store failure is answered, the relay's reads', one
+    /// inside a relayed step or one keeping its dead letters, whatever
+    /// failed before it ([`Self::settled_on_open`]); the entry stays
+    /// pending unless the step gave up at the retry cap. A step's own
+    /// failure is the kernel's, dead-lettered or left pending, and answered
+    /// `Ok`.
     pub(crate) async fn relay_pending<S: Store + Outbox>(
         &self,
         store: &S,
@@ -152,19 +161,31 @@ impl<'k> Kernel<'k> {
             };
             let relay = run.relay(store, &mut port, policy, &book, order, entry);
             if let Err(met) = relay.await {
-                keep_failure(&mut failed, met);
+                failed = Some(keep_failure(failed, met));
             }
         }
         let relayed = failed.map_or(Ok(()), Err);
-        match self.settled(run, &mut port, relayed).await {
+        self.settled_on_open(run, &mut port, relayed).await
+    }
+
+    /// What opening a subscription answers of `relayed`, the owed work it
+    /// relayed in `run`, once settled ([`Self::settled`]): only a store
+    /// failure, a relayed step's or one keeping the dead letters the steps
+    /// raised, whatever failed before it (owner's rulings, 2026-12-12,
+    /// "store wins everywhere"). A step's own failure is the kernel's,
+    /// dead-lettered or left owed, and answered `Ok`.
+    async fn settled_on_open<P: Port>(
+        &self,
+        run: Run<'_>,
+        port: &mut P,
+        relayed: Result<(), Failed>,
+    ) -> Result<(), KernelError> {
+        match self.settled(run, port, relayed).await {
             Err(Failure::Downstream {
                 error: StepError::Kernel(error @ KernelError::Store(_)),
                 ..
             }) => Err(error),
-            _ => {
-                let _unkept = port.write_letters(None).await;
-                Ok(())
-            }
+            _ => port.write_letters(None).await.map_err(KernelError::Store),
         }
     }
 
@@ -309,11 +330,11 @@ impl<'k> Kernel<'k> {
     /// Send every output `manager`, a process manager a bus serves, left
     /// owed in the outbox, each as [`Kernel::manage_served`] sends one, at
     /// `now`, then settle what they wrote. Only a store failure is
-    /// answered, the relay's reads' or one inside a sent step, whatever
-    /// failed before it ([`Run::relay_owed_of`]; owner's rulings,
-    /// 2026-12-12); the output stays owed unless its step gave up at the
-    /// retry cap. A step's own failure is the kernel's, dead-lettered or
-    /// left owed, and answered `Ok`.
+    /// answered, the relay's reads', one inside a sent step or one keeping
+    /// its dead letters, whatever failed before it ([`Run::relay_owed_of`],
+    /// [`Self::settled_on_open`]); the output stays owed unless its step
+    /// gave up at the retry cap. A step's own failure is the kernel's,
+    /// dead-lettered or left owed, and answered `Ok`.
     pub(crate) async fn relay_owed_served<S: Store + Outbox>(
         &self,
         store: &S,
@@ -325,16 +346,7 @@ impl<'k> Kernel<'k> {
         let mut port = StorePort::new(store, &letters, self.publish);
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, manager).await;
-        match self.settled(run, &mut port, relayed).await {
-            Err(Failure::Downstream {
-                error: StepError::Kernel(error @ KernelError::Store(_)),
-                ..
-            }) => Err(error),
-            _ => {
-                let _unkept = port.write_letters(None).await;
-                Ok(())
-            }
-        }
+        self.settled_on_open(run, &mut port, relayed).await
     }
 
     /// Keep the dead letter of `component`'s (a subscription's) delivery at
@@ -502,7 +514,8 @@ impl Run<'_> {
     /// stamped ([`Run::react_to_refusal`]), which replace the refused
     /// command's outbox `entry` in one write, and are relayed in turn.
     /// ReactToRefusal's failure is the policy's bug, the refused command
-    /// dead-lettered and its entry cleared. The first failure, if any; the
+    /// dead-lettered and its entry cleared. Of the failures, a store failure
+    /// whatever failed before it, else the first ([`keep_failure`]); the
     /// entry is done either way.
     async fn translated<S: Store + Outbox, P: Port>(
         &mut self,
@@ -543,11 +556,11 @@ impl Run<'_> {
         let mut failed = None;
         for (order, replacing) in orders.into_iter().zip(&replacing) {
             let relayed = Box::pin(self.relay(store, port, policy, event, order, replacing)).await;
-            if let Err((_, error)) = relayed {
-                failed.get_or_insert(error);
+            if let Err(met) = relayed {
+                failed = Some(keep_failure(failed, met));
             }
         }
-        failed
+        failed.map(|(_, error)| error)
     }
 }
 

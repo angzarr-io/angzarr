@@ -23,7 +23,8 @@ use crate::{
 
 use crate::toys::{
     accepted, at, command, cover, cover_in, ledger, ledger_root, opened, payloads, registry,
-    Account, AccountCmd, Bookkeeping, Edit, Ledger, Unlucky, LEDGER_LIMIT,
+    two_ledgers, two_ledgers_root, Account, AccountCmd, Bookkeeping, Edit, Ledger, TwoLedgers,
+    Unlucky, LEDGER_LIMIT,
 };
 
 /// Event `sequence` of `stream`, as a cause names it.
@@ -1382,42 +1383,6 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
     assert_eq!(seen, [vec![25], vec![25]], "both projectors ran");
 }
 
-/// Two ledgers per account event: orders are indexed in target order.
-struct TwoLedgers;
-
-impl crate::Policy for TwoLedgers {
-    type Sources = Account;
-    type Target = Ledger;
-
-    fn on_event(
-        &self,
-        _: &crate::Any,
-        ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
-        let record = ledger::Record {
-            source_sequence: crate::toys::trigger_sequence(ctx),
-            cents: 0,
-        };
-        let commands = crate::markup::Commands::none()
-            .send(two_ledgers_root(0), &record)
-            .send(two_ledgers_root(1), &record);
-        Ok(Some(commands))
-    }
-}
-
-impl crate::toys::DeclaredPolicy for TwoLedgers {
-    const NAME: &'static str = "two-ledgers";
-    const SENDS: &'static [crate::markup::TypeName] = &[
-        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
-        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
-    ];
-}
-
-/// The root of the `n`th of [`TwoLedgers`]' ledgers.
-fn two_ledgers_root(n: u8) -> crate::v1::Uuid {
-    ids::compute_root("ledger", &n.to_string()).unwrap()
-}
-
 #[test]
 fn a_triggers_commands_are_indexed_in_target_order() {
     let plain = registry();
@@ -1440,15 +1405,6 @@ fn a_triggers_commands_are_indexed_in_target_order() {
             Some(produced_cause(&trigger, "two-ledgers", u32::from(index), 1)),
             "target {index}'s command is the trigger's {index}th"
         );
-    }
-}
-
-/// The `n`th of [`TwoLedgers`]' ledgers.
-fn two_ledgers(n: u8) -> crate::v1::Cover {
-    crate::v1::Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ids::compute_root("ledger", &n.to_string()).unwrap()),
-        edition: None,
     }
 }
 
@@ -3687,6 +3643,149 @@ fn a_held_output_holds_the_position_and_the_rest_are_delivered() {
     );
 }
 
+/// Of a reaction's outputs, a store failure is the step's answer whatever
+/// failed before it (owner's ruling "store wins everywhere", 2026-12-12):
+/// here the first output's step fails on its own (its ledger down, retries
+/// off) and the second's write meets the store's failure. Guards the
+/// store's failure lost behind the first output's, the call answering a
+/// step's failure as if the store were sound. The first output stays owed
+/// as before: the position holds at its trigger.
+#[test]
+fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
+    /// The ledger down for now (UNAVAILABLE): retryable.
+    fn down() -> crate::angzarr_router::error::HandlerError {
+        use crate::angzarr_router::error::RetryableStatus;
+        CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-ledger-down", []).into()
+    }
+    let plain = registry();
+    let mut registry = crate::toys::ledger_failing_first(down);
+    registry.declared_policy(TwoLedgers).unwrap();
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    crate::toys::caught_up(&store, &registry, &account);
+    let before = position(store.inner(), "two-ledgers", &account);
+    // The command's write lands; the first output fails before writing;
+    // the second's write fails.
+    store.fail(failing(1, Fault::Unavailable));
+    let failure = kernel
+        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .ready()
+        .expect_err("the reaction failed");
+    let Failure::Downstream { path, error, .. } = &failure else {
+        panic!("downstream: {failure:?}");
+    };
+    assert!(
+        matches!(error, StepError::Kernel(KernelError::Store(_))),
+        "the store's failure answered: {error:?}"
+    );
+    assert_eq!(
+        path.last().map(|step| &step.stream),
+        Some(&two_ledgers(1)),
+        "at the output the store failed"
+    );
+    assert_eq!(
+        pages(store.inner(), &two_ledgers(0)),
+        [],
+        "the first failed"
+    );
+    assert_eq!(pages(store.inner(), &two_ledgers(1)), [], "the second too");
+    assert_eq!(
+        position(store.inner(), "two-ledgers", &account),
+        before,
+        "held: the first output is still owed"
+    );
+}
+
+/// A store failure keeping a policy step's dead letters is the step's
+/// answer over the step's own failure (owner's ruling "store wins
+/// everywhere", 2026-12-12): here the policy's bug, under
+/// [`OnPolicyBug::Stay`], is dead-lettered with its position held, and the
+/// letter's write fails. Guards the lost letter hidden behind the failure
+/// it records: the call answering the policy's bug as if its letter were
+/// kept. The letter is still the call's answer, and the position holds.
+#[test]
+fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let kernel = Kernel::new(&registry).on_policy_bug(OnPolicyBug::Stay);
+    let store = Recording::default();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    crate::toys::caught_up(&store, &registry, &account);
+    let held = position(store.inner(), "unlucky", &account);
+    // The command's write lands; the policy's letter's write fails.
+    store.fail(failing(1, Fault::Unavailable));
+    let failure = kernel
+        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .ready()
+        .expect_err("the step failed");
+    let Failure::Downstream {
+        error,
+        dead_letters,
+        ..
+    } = &failure
+    else {
+        panic!("downstream: {failure:?}");
+    };
+    assert!(
+        matches!(error, StepError::Kernel(KernelError::Store(_))),
+        "the store's failure answered: {error:?}"
+    );
+    assert_eq!(dead_letters.len(), 1, "the letter answered");
+    let kept = crate::DeadLetterStore::dead_letters(store.inner(), sref(&account));
+    let kept = kept.ready().unwrap();
+    assert!(kept.is_empty(), "not kept: {kept:?}");
+    assert_eq!(position(store.inner(), "unlucky", &account), held, "held");
+}
+
+/// Every output of a reaction failing in a way that moves the position (a
+/// handler's bug on each, dead-lettered, under the default
+/// [`OnPolicyBug::MovePast`]) moves it past the trigger once every output
+/// is dispatched: the last output's write never carried it, an output
+/// before it having failed. Guards the position decided by the last
+/// failing output in place of the first, which leaves it held, so resume
+/// would run the reaction, and dead-letter its outputs, again.
+#[test]
+fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
+    /// The ledger's handler faulting (INTERNAL): its bug.
+    fn faults() -> crate::angzarr_router::error::HandlerError {
+        CodedError {
+            code: "toy-ledger-fault".to_string(),
+            extras: Default::default(),
+            grpc: crate::angzarr_router::error::GrpcCode::Internal,
+        }
+        .into()
+    }
+    let plain = registry();
+    let mut registry = crate::toys::failing_ledger(faults);
+    registry.declared_policy(TwoLedgers).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    crate::toys::caught_up(&store, &registry, &account);
+    let trigger = position(&store, "two-ledgers", &account);
+    let failed = kernel
+        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .ready();
+    assert!(failed.is_err(), "the outputs' bugs fail the call");
+    assert_eq!(
+        log.letters().len(),
+        2,
+        "each dead-lettered: {:?}",
+        log.lines()
+    );
+    assert_eq!(
+        position(&store, "two-ledgers", &account),
+        trigger + 1,
+        "past the trigger, every output settled"
+    );
+}
+
 /// Why: an answer shows in a failed assertion or a log line by its arm,
 /// an accepted one without what it recorded (every page of the chain), a
 /// refused one with its refusal: an accepted answer that showed as
@@ -3835,11 +3934,12 @@ fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
     assert!(held > trigger, "past the deposit: {held}");
 }
 
-/// Which failure a walk over owed outbox entries answers (owner's ruling,
-/// 2026-12-12): a store failure wins over a step's own whatever failed
-/// before it; otherwise the first met stands. Guards the store's failure
-/// lost behind an earlier step's, a later step's own failure displacing
-/// the store's, and a later failure of either kind displacing the first.
+/// Which failure a walk over a step's outputs or owed outbox entries
+/// answers (owner's rulings, 2026-12-12, "store wins everywhere"): a store
+/// failure wins over a step's own whatever failed before it; otherwise the
+/// first met stands. Guards the store's failure lost behind an earlier
+/// step's, a later step's own failure displacing the store's, and a later
+/// failure of either kind displacing the first.
 #[test]
 fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
     let store = |code: &'static str| {
@@ -3853,7 +3953,7 @@ fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
     let kept = |walk: Vec<(Vec<Step>, StepError)>| {
         let mut kept = None;
         for met in walk {
-            super::keep_failure(&mut kept, met);
+            kept = Some(super::keep_failure(kept, met));
         }
         kept.map(|(_, error)| error)
     };
@@ -3863,4 +3963,38 @@ fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
     assert_eq!(kept(vec![own("a"), store("s")]), Some(store("s").1));
     assert_eq!(kept(vec![store("s"), own("a")]), Some(store("s").1));
     assert_eq!(kept(vec![store("s"), store("t")]), Some(store("s").1));
+}
+
+/// A call's failure is weighed as a step's (owner's ruling "store wins
+/// everywhere", 2026-12-12): a store failure, the kernel's own or one met
+/// down the chain, wins over any other; otherwise the first stands. Guards
+/// a call's store failure (a served step's unkept letters', a resume's)
+/// lost behind a step's own failure, and a first store failure of either
+/// shape displaced by a later one.
+#[test]
+fn a_store_failure_wins_a_calls_answer_else_the_first_stands() {
+    type Answered = Failure<std::convert::Infallible>;
+    let down = |code: &'static str| {
+        let cause = angzarr_ports::Cause::new(code, []);
+        StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable(cause)))
+    };
+    let chain = |error: StepError| Answered::Downstream {
+        path: Vec::new(),
+        error,
+        dead_letters: Vec::new(),
+    };
+    let kernel = |code: &'static str| match down(code) {
+        StepError::Kernel(error) => Answered::Kernel(error),
+        _ => unreachable!("the kernel's"),
+    };
+    let own =
+        |code: &'static str| chain(StepError::PolicyFailed(coded_diagnostic::Report::new(code)));
+    let kept =
+        |first: Answered, met: Answered| format!("{:?}", super::keep_failure(Some(first), met));
+    let shown = |answered: Answered| format!("{answered:?}");
+    assert_eq!(kept(own("a"), own("b")), shown(own("a")));
+    assert_eq!(kept(own("a"), kernel("s")), shown(kernel("s")));
+    assert_eq!(kept(own("a"), chain(down("s"))), shown(chain(down("s"))));
+    assert_eq!(kept(chain(down("s")), kernel("t")), shown(chain(down("s"))));
+    assert_eq!(kept(kernel("s"), chain(down("t"))), shown(kernel("s")));
 }

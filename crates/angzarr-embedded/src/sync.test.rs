@@ -556,6 +556,80 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     assert_eq!(account_sequences(&store), [0, 1, 2]);
 }
 
+/// Of a SIMPLE call's named projectors' failures, the first stands unless
+/// a later one is the store's (owner's ruling "store wins everywhere",
+/// 2026-12-12), and once the call has failed no named projector after it
+/// runs: two named projectors failing on their own answer the first's,
+/// and a third is handed nothing. Guards a later projector's failure
+/// displacing the first's (the call would name a projector the call never
+/// handed its events), and a projector run, its mark moved, for a call
+/// already failed.
+#[test]
+fn a_later_named_projectors_own_failure_never_displaces_the_first() {
+    let first = View::named("balances");
+    first.fail_with(Some(view_store_down()));
+    let second = View::named("statements");
+    second.fail_with(Some(CodedError::bug("toy-statements-down", [])));
+    let third = View::named("audit");
+    let registry = with_views(&[&first, &second, &third]);
+    let named = names(&["balances", "statements", "audit"]);
+    let failure = Kernel::new(&registry)
+        .handle_sync(&store(), deposit(3, 25), &named, &at(30))
+        .ready()
+        .err();
+    assert!(
+        third.seen().is_empty(),
+        "handed nothing: {:?}",
+        third.seen()
+    );
+    assert!(
+        matches!(
+            &failure,
+            Some(Failure::Kernel(KernelError::SyncProjectionFailed { projector, .. }))
+                if projector == "balances"
+        ),
+        "the first's: {failure:?}"
+    );
+}
+
+/// A SIMPLE call's failure met outside a named projector's run (a book
+/// that would not upcast for it) fails the call as the projector's own
+/// would; a store failure met after it wins (owner's ruling "store wins
+/// everywhere", 2026-12-12), and one met after the store's leaves it.
+/// Guards the failure met outside the run dropped, the call answered as
+/// if the projector had projected, and the precedence of what the call
+/// keeps.
+#[test]
+fn a_failure_met_outside_a_named_projectors_run_fails_the_call() {
+    let timer = Timer::never();
+    let stream = cover("account", 1);
+    let book = crate::v1::EventBook {
+        cover: Some(stream.clone()),
+        ..crate::v1::EventBook::default()
+    };
+    let named = names(&["balances", "statements", "audit"]);
+    let failed = |projector: &str, cause: Report| KernelError::SyncProjectionFailed {
+        stream: stream.clone(),
+        projector: projector.to_string(),
+        cause,
+    };
+    let unupcast = Report::new("toy-not-upcast");
+    let mut waited = super::Waited::new(named.clone(), None, &timer);
+    waited.fail("balances", &book, unupcast.clone());
+    let alone = waited.finish(&stream).err();
+    assert_eq!(alone, Some(failed("balances", unupcast.clone())), "alone");
+
+    let down = || crate::StoreError::Unavailable(angzarr_ports::Cause::new("toy-down", []));
+    let stored = Report::of(&KernelError::Store(down()));
+    let mut waited = super::Waited::new(named, None, &timer);
+    waited.fail("balances", &book, unupcast.clone());
+    let answered = waited.unread("statements", &book, down());
+    assert_eq!(answered, Report::of(&failed("statements", stored.clone())));
+    waited.fail("audit", &book, unupcast);
+    let kept = waited.finish(&stream).err();
+    assert_eq!(kept, Some(failed("statements", stored)), "the store's");
+}
+
 #[test]
 fn a_named_projector_that_fails_is_tried_once() {
     let view = View::named("balances");

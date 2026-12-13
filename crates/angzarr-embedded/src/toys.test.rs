@@ -1627,6 +1627,53 @@ impl crate::toys::DeclaredPolicy for Bookkeeping {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
+/// Two ledgers per account event, a `Record` of 0 cents to each, in that
+/// order: one step of a policy with several outputs (orders indexed in
+/// target order).
+pub struct TwoLedgers;
+
+impl Policy for TwoLedgers {
+    type Sources = Account;
+    type Target = Ledger;
+
+    fn on_event(
+        &self,
+        _: &Any,
+        ctx: &PolicyContext,
+    ) -> Result<Option<Commands<Ledger>>, crate::markup::Report> {
+        let record = ledger::Record {
+            source_sequence: trigger_sequence(ctx),
+            cents: 0,
+        };
+        let commands = Commands::none()
+            .send(two_ledgers_root(0), &record)
+            .send(two_ledgers_root(1), &record);
+        Ok(Some(commands))
+    }
+}
+
+impl crate::toys::DeclaredPolicy for TwoLedgers {
+    const NAME: &'static str = "two-ledgers";
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<ledger::Record>(),
+        crate::markup::TypeName::of::<account::fact::PaymentReceived>(),
+    ];
+}
+
+/// The root of the `n`th of [`TwoLedgers`]' ledgers.
+pub fn two_ledgers_root(n: u8) -> Uuid {
+    ids::compute_root("ledger", &n.to_string()).unwrap()
+}
+
+/// The `n`th of [`TwoLedgers`]' ledgers.
+pub fn two_ledgers(n: u8) -> Cover {
+    Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(two_ledgers_root(n)),
+        edition: None,
+    }
+}
+
 /// The plain sequence of the event `ctx`'s policy reacts to.
 pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
     ctx.trigger().sequence.as_ref().map_or(0, |s| s.sequence)

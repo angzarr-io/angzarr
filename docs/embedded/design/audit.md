@@ -836,7 +836,13 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   settles stream by stream in the order written, and the call waits for it.
 - **A failing step keeps every write before it.** Nothing is rolled back.
   The call fails with the path to the step (`Failure::Downstream { path,
-  error }`, the path a list of `Step { stream, cause }`). A policy's own
+  error }`, the path a list of `Step { stream, cause }`). Every output of
+  a policy's or a process manager's step is a step of its own, sent
+  whatever came of those before it; of their failures, a store failure is
+  answered whatever failed before it, else the first (owner's ruling
+  "store wins everywhere", 2026-12-12). So is a store failure keeping the
+  dead letters a step raised, over the step's own failure: a lost letter
+  is never hidden behind the failure it records. A policy's own
   error and a handler's bug on its command are dead-lettered and move its
   position past it, unless the kernel says to stay
   ([below](#a-policys-bug-and-its-position)). A policy's fact is never
@@ -947,7 +953,9 @@ runs two ways, and a third on [the bus](#the-bus):
   names is handed the call's events the same way, from its mark, and its
   mark moves past them, so the stream's next commit does not hand them
   again; its failure, or a position the store cannot read, fails the call
-  and moves no mark.
+  and moves no mark. Of the named projectors' failures, a store failure
+  is the call's answer whatever failed before it, else the first (owner's
+  ruling "store wins everywhere", 2026-12-12).
 - **Caught up**, a `CatchUp` the application runs, a step at a time
   (`step`, every stream of the sources; `step_if_changed`, which
   follows the store's change feed, `Changes`, and steps only the streams
@@ -1044,14 +1052,19 @@ reads the predecessors from the store and hands them first.
   failure run again) is relayed when the policy is next served
   (`Kernel::relay_pending`), as a served process manager's owed output
   is sent (`Kernel::relay_owed_served`), before its subscription is
-  served. A store failure there, a relayed step's included, fails the
-  serve (owner's rulings, 2026-12-12): the entry stays pending (unless its
-  step gave up at the retry cap) and a transient failure is not retried in
-  place. Of several failures, a store failure is answered whatever failed
-  before it, as `Kernel::resume` answers one sending a process manager's
-  owed outputs. A relayed step's own failure is the kernel's,
-  dead-lettered or its entry left pending, and the subscription is served.
-  `Kernel::resume` never touches a bus's policy.
+  served. A store failure there, a relayed step's or one keeping its dead
+  letters included, fails the serve (owner's rulings, 2026-12-12): the
+  entry stays pending (unless its step gave up at the retry cap) and a
+  transient failure is not retried in place. Of several failures, a store
+  failure is answered whatever failed before it, as everywhere a step's
+  outputs or owed entries are walked: a served step's outputs, a refused
+  command's replacements, a process manager's outputs, and
+  `Kernel::resume`'s owed outputs, the steps after them and its
+  projectors' catch-up; and a store failure keeping a served step's dead
+  letters is its answer over the step's own failure (owner's ruling
+  "store wins everywhere", 2026-12-12). A relayed step's own failure is
+  the kernel's, dead-lettered or its entry left pending, and the
+  subscription is served. `Kernel::resume` never touches a bus's policy.
 - **Woken by a commit** (the store's `CommitNotify`, armed before each
   read), with the store's `Watch` token polled on the host's timer as
   the fallback, which a store without push has alone. A pool reads its
