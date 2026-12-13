@@ -53,14 +53,17 @@
 //! ```
 //!
 //! The host has no runtime and no thread of its own: [`Launcher::start`]
-//! spawns each child's supervisor onto the tokio runtime it is given
-//! ([`Launcher::on`]), else the one it is awaited on, and awaits each
-//! child's coming up there. A remote component's calls are not the
-//! host's: each is awaited on the caller's runtime, which must be tokio's,
-//! with its timer. [`Host::shutdown`] stops the children and awaits their
-//! ends; dropping the host tells every supervisor to stop its child and
-//! returns at once, the stops left to the supervisors on their runtime (a
-//! runtime shut down first kills the children: they are killed on drop).
+//! hands each child's supervisor, and the copy of each child's output it
+//! routes into a writer, to the spawner it is given
+//! ([`Launcher::spawn_on`]), else to a [`TokioSpawn`] on the runtime it is
+//! awaited on, and awaits each child's coming up. Those tasks use tokio's
+//! process, timer and socket drivers, so the spawner runs them within a
+//! tokio runtime. A remote component's calls are not the host's: each is
+//! awaited on the caller's runtime, which must be tokio's, with its timer.
+//! [`Host::shutdown`] stops the children and awaits their ends; dropping
+//! the host tells every supervisor to stop its child and returns at once,
+//! the stops left to the supervisors on the host's executor (a runtime
+//! shut down first kills the children: they are killed on drop).
 
 use std::collections::BTreeSet;
 use std::ops::Deref;
@@ -70,7 +73,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::{Misconfigured, Registry};
+use angzarr_embedded::{Misconfigured, Registry, Spawn};
 use angzarr_proto::v1 as pb;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
@@ -86,6 +89,7 @@ use crate::remote::{
 };
 #[cfg(unix)]
 use crate::rpc::connect_unix;
+use crate::spawn::TokioSpawn;
 use crate::vitals::{check, Clock, Verdict, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
@@ -138,13 +142,13 @@ pub struct Host {
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
 /// directory its host gave for the children's sockets, the languages it
-/// knows, and the runtime its supervisors run on, each the default until
+/// knows, and the spawner its tasks are handed to, each the default until
 /// set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
     languages: Languages,
-    runtime: Option<tokio::runtime::Handle>,
+    spawn: Option<Arc<dyn Spawn>>,
     output: Arc<dyn ChildOutput>,
     hooks: Hooks,
 }
@@ -159,11 +163,12 @@ impl Launcher {
         self
     }
 
-    /// The tokio runtime its supervisors are spawned on, and its children's
-    /// output copied on: the one [`Launcher::start`] is awaited on until
-    /// given.
-    pub fn on(mut self, runtime: tokio::runtime::Handle) -> Launcher {
-        self.runtime = Some(runtime);
+    /// The host's spawner, which runs its supervisors and the copies of its
+    /// children's output: until given, a [`TokioSpawn`] on the runtime
+    /// [`Launcher::start`] is awaited on. It runs them within a tokio
+    /// runtime, whose process, timer and socket drivers they use.
+    pub fn spawn_on(mut self, spawn: Arc<dyn Spawn>) -> Launcher {
+        self.spawn = Some(spawn);
         self
     }
 
@@ -182,15 +187,19 @@ impl Launcher {
     }
 
     /// The host, started: see [`Host::start`]. Refused
-    /// ([`HostError::NoRuntime`]) when it is given no runtime and is not
-    /// awaited on one.
+    /// ([`HostError::NoRuntime`]) when it is given no spawner and is not
+    /// awaited on a tokio runtime.
     pub async fn start(self) -> Result<Host, HostError> {
-        let runtime = match self.runtime {
-            Some(runtime) => runtime,
-            None => tokio::runtime::Handle::try_current().map_err(|_| HostError::NoRuntime)?,
+        let spawn = match self.spawn {
+            Some(spawn) => spawn,
+            None => {
+                let runtime =
+                    tokio::runtime::Handle::try_current().map_err(|_| HostError::NoRuntime)?;
+                Arc::new(TokioSpawn::new(runtime))
+            }
         };
         let launched = Launched {
-            runtime,
+            spawn,
             output: self.output,
             hooks: self.hooks,
         };
@@ -249,7 +258,7 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
 
 /// What a [`Launcher`] starts its host with, beside the config.
 struct Launched {
-    runtime: tokio::runtime::Handle,
+    spawn: Arc<dyn Spawn>,
     output: Arc<dyn ChildOutput>,
     hooks: Hooks,
 }
@@ -295,8 +304,8 @@ impl Host {
     /// the first time. Its children's sockets go in `config`'s
     /// `supervision.socket_dir` when it names one, else in `socket_dir`,
     /// the directory its host gives ([`Host::launcher`]). Its supervisors
-    /// run on the runtime it is awaited on, its languages the built-in
-    /// ones: [`Host::launcher`] sets either.
+    /// run on a [`TokioSpawn`] of the runtime it is awaited on, its
+    /// languages the built-in ones: [`Host::launcher`] sets either.
     pub async fn start(
         config: HostConfig,
         socket_dir: impl Into<PathBuf>,
@@ -305,7 +314,7 @@ impl Host {
     }
 
     /// A host of `config` to start ([`Launcher::start`]), its languages,
-    /// runtime and children's output set first if they are not the
+    /// spawner and children's output set first if they are not the
     /// defaults. Its children's sockets go in the directory `config`
     /// names (`supervision.socket_dir`), else in `socket_dir`: the
     /// application's host chooses it (the generated `main.rs`, the runtime
@@ -317,7 +326,7 @@ impl Host {
             config,
             socket_dir: socket_dir.into(),
             languages: Languages::builtin(),
-            runtime: None,
+            spawn: None,
             output: Arc::new(ToStderr),
             hooks: Hooks::default(),
         }
@@ -331,8 +340,8 @@ impl Host {
         }
     }
 
-    /// The host of `config`'s remote components, each supervisor spawned on
-    /// `launched`'s runtime, its child's output routed by its output, and
+    /// The host of `config`'s remote components, each supervisor handed to
+    /// `launched`'s spawner, its child's output routed by its output, and
     /// held at its hooks' points.
     async fn started(
         config: HostConfig,
@@ -341,7 +350,7 @@ impl Host {
         launched: Launched,
     ) -> Result<Host, HostError> {
         let Launched {
-            runtime,
+            spawn,
             output,
             hooks,
         } = launched;
@@ -370,11 +379,12 @@ impl Host {
                 socket_dir: socket_dir.clone(),
                 link: link.clone(),
                 output: output.clone(),
+                spawn: spawn.clone(),
                 hooks: hooks.clone(),
             };
-            runtime.spawn(async move {
+            spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
-            });
+            }));
             let error = match came_up.await {
                 Ok(Ok(descriptor)) => {
                     let call_timeout = Duration::from_millis(config.supervision.call_timeout_ms);
@@ -392,8 +402,8 @@ impl Host {
                     continue;
                 }
                 Ok(Err(error)) => error,
-                // The supervisor ended without a word: only its runtime
-                // shutting down does that.
+                // The supervisor ended without a word: only the host's
+                // executor dropping it (its runtime shutting down) does that.
                 Err(_) => HostError::RuntimeGone,
             };
             // Its supervisor has stopped its child already; stop the rest.
@@ -616,7 +626,7 @@ fn is_process_manager(descriptor: &pb::ComponentDescriptor) -> bool {
 impl Drop for Host {
     /// Tells every supervisor to stop its child, and returns: it never
     /// waits, so it blocks no thread and no runtime. Each supervisor stops
-    /// its child as [`Host::shutdown`] does, on its runtime.
+    /// its child as [`Host::shutdown`] does, on the host's executor.
     fn drop(&mut self) {
         self.signal_all();
     }
@@ -1010,6 +1020,8 @@ pub(crate) struct Supervisor {
     pub(crate) socket_dir: PathBuf,
     pub(crate) link: Arc<Link>,
     pub(crate) output: Arc<dyn ChildOutput>,
+    /// The host's spawner, which runs the copies of the child's output.
+    pub(crate) spawn: Arc<dyn Spawn>,
     pub(crate) hooks: Hooks,
 }
 
@@ -1279,8 +1291,9 @@ impl Supervisor {
     /// host chose, then its health watched and, but for a sidecar, the
     /// child described and its descriptor checked. Its stdout and stderr
     /// are its own output, never parsed: each routed where the host's
-    /// [`ChildOutput`] says from its start, a copied one drained so the
-    /// child never blocks on a full pipe. Its environment is its launch's
+    /// [`ChildOutput`] says from its start, a copied one drained, on a
+    /// task handed to the host's spawner, so the child never blocks on a
+    /// full pipe. Its environment is its launch's
     /// `env` and `ANGZARR_SOCKET`, beside the host's own only when its
     /// launch inherits it. On a failure the child, if one started, is
     /// killed and reaped, and its socket file removed, before the error is
@@ -1311,8 +1324,8 @@ impl Supervisor {
             kind: format!("{:?}", e.kind()),
         })?;
         let stdin = child.stdin.take();
-        copied(child.stdout.take(), stdout_into);
-        copied(child.stderr.take(), stderr_into);
+        copied(&*self.spawn, child.stdout.take(), stdout_into);
+        copied(&*self.spawn, child.stderr.take(), stderr_into);
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
         let clock = self.hooks.clock();
         let sidecar = self.kind == ComponentKindConfig::Upcaster;

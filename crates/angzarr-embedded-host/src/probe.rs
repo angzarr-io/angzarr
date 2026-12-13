@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::KernelError;
+use angzarr_embedded::{KernelError, Spawn};
 use angzarr_proto::v1 as pb;
 use angzarr_router::cpb;
 use angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
@@ -159,23 +159,26 @@ const STEPS: [Step; 5] = [
 /// (its `launch`, else its language's default and its `entry`), under
 /// `supervision`'s time limits (its socket in `supervision`'s
 /// `socket_dir` when it names one, else in `socket_dir`, as the host's
-/// are: [`crate::Host::launcher`]), its output routed by `output`,
-/// handing it `input`. Awaited on the
-/// caller's tokio runtime, with its timer, until the child has ended: it
-/// starts no runtime and no thread of its own.
+/// are: [`crate::Host::launcher`]), its output routed by `output`, a
+/// copied stream copied on a task handed to `spawn`, the host's spawner,
+/// handing it `input`. Awaited on the caller's tokio runtime, with its
+/// timer, until the child has ended: it starts no runtime, no thread and
+/// no task of its own.
 pub async fn probe(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
     socket_dir: &Path,
     output: Arc<dyn ChildOutput>,
+    spawn: Arc<dyn Spawn>,
     input: Input,
 ) -> Probed {
     let mut steps = Vec::new();
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
     };
-    let supervisor = match supervisor(component, languages, supervision, socket_dir, output) {
+    let routed = supervisor(component, languages, supervision, socket_dir, output, spawn);
+    let supervisor = match routed {
         Ok(supervisor) => supervisor,
         Err(refused) => {
             ran(Step::Launch, Err(Report::of(&refused)));
@@ -280,13 +283,15 @@ fn failed_at(refused: &HostError) -> Step {
     }
 }
 
-/// A supervisor of `component` that is never asked to restart it.
+/// A supervisor of `component` that is never asked to restart it, its
+/// child's output routed by `output` and copied on `spawn`.
 fn supervisor(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
     given: &Path,
     output: Arc<dyn ChildOutput>,
+    spawn: Arc<dyn Spawn>,
 ) -> Result<Supervisor, HostError> {
     let language =
         languages
@@ -311,6 +316,7 @@ fn supervisor(
         socket_dir,
         link: Default::default(),
         output,
+        spawn,
         hooks: Hooks::default(),
     })
 }

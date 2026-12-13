@@ -28,9 +28,12 @@ fn socket_dir() -> std::path::PathBuf {
 }
 
 /// Runs the application, then its driver, on tokio's runtime (the App is
-/// async, on the caller's). Dropping the application stops the children.
+/// async, on the caller's). That runtime is the host's executor: angzarr
+/// hands the tasks it starts to its spawner and starts no runtime of its
+/// own. Dropping the application stops the children.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = angzarr_embedded_host::run("angzarr.yaml", socket_dir(), register).await?;
+    let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
+    let app = angzarr_embedded_host::run("angzarr.yaml", socket_dir(), spawn, register).await?;
     driver::drive(&app).await
 }

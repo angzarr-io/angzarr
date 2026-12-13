@@ -29,6 +29,7 @@ async fn runner(channel: Channel) -> App<OneStore<MemoryStore>> {
         .expect("a visible-ASCII token");
     registry.remote(AGGREGATE, port).expect("routes");
     App::builder(OneStore::new(MemoryStore::new()), registry)
+        .spawn_on(crate::counted::current())
         .on_retryable(OnRetryable {
             max_retries: 1,
             initial_backoff: Duration::ZERO,
@@ -193,6 +194,7 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
     let served = serve().await;
     let remote = runner(served.channel().await).await;
     let local = App::builder(OneStore::new(MemoryStore::new()), table_registry())
+        .spawn_on(crate::counted::current())
         .start()
         .await
         .expect("the app starts");

@@ -48,12 +48,14 @@ fn probed(component: ComponentConfig, input: Input) -> Probed {
     supervision.handshake_timeout_ms = START_LIMIT_MS;
     supervision.shutdown_grace_ms = 500;
     supervision.terminate_grace_ms = 500;
-    crate::fake_child::runtime().block_on(probe(
+    let runtime = crate::fake_child::runtime();
+    runtime.block_on(probe(
         &component,
         &Languages::builtin(),
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
+        std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
         input,
     ))
 }
@@ -120,6 +122,7 @@ async fn the_probe_runs_on_the_callers_runtime() {
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
+        std::sync::Arc::new(crate::TokioSpawn::current()),
         command("player", any("/examples.blackjack.SitDown")),
     )
     .await;
@@ -324,12 +327,14 @@ fn client_pythons_child_shim_passes_every_step() {
     };
     let mut supervision = config(vec![]).supervision;
     supervision.handshake_timeout_ms = 120_000;
-    let probed = crate::fake_child::runtime().block_on(probe(
+    let runtime = crate::fake_child::runtime();
+    let probed = runtime.block_on(probe(
         &player,
         &Languages::builtin(),
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
+        std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
         command(
             "player",
             any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),

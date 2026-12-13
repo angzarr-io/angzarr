@@ -683,7 +683,7 @@ fn host_on_the_callers_runtime() {
     let threads_before = threads();
     let exits = runtime.block_on(async {
         let host = Host::launcher(config(vec![player(mode::SERVE)]), SOCKETS)
-            .on(tokio::runtime::Handle::current())
+            .spawn_on(Arc::new(crate::TokioSpawn::current()))
             .start()
             .await
             .expect("the host starts on the caller's runtime");
@@ -703,8 +703,8 @@ fn host_on_the_callers_runtime() {
     assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
 }
 
-/// A host awaited outside any tokio runtime and given none has nowhere
-/// to run its supervisors: refused, before any child starts.
+/// A host awaited outside any tokio runtime and given no spawner has
+/// nowhere to run its supervisors: refused, before any child starts.
 #[test]
 fn a_host_with_no_runtime_is_refused() {
     let refused = polled_outside_tokio(Host::start(config(vec![player(mode::SERVE)]), SOCKETS));
@@ -740,6 +740,35 @@ fn threads() -> std::collections::BTreeSet<String> {
             ))
         })
         .collect()
+}
+
+/// Why: the library principle (CLAUDE.md, IoC; the owner's ruling,
+/// 2026-12-12): angzarr starts no task of its own. Each child's
+/// supervisor, and the copy of each of its streams the host routes into a
+/// writer, is a task handed to the spawner the host gives, so the host
+/// decides where they run, and counts them: one child, both its streams
+/// captured, is three tasks, and stopping it spawns none.
+#[test]
+fn supervisors_are_spawned_through_the_supplied_spawner() {
+    let runtime = fake_child::runtime();
+    let counting = crate::counted::Counting::on(runtime.handle().clone());
+    let output = fake_child::Captured::default();
+    let host = runtime
+        .block_on(
+            Host::launcher(config(vec![player(mode::NOISY)]), SOCKETS)
+                .spawn_on(counting.clone())
+                .output(Arc::new(output.clone()))
+                .start(),
+        )
+        .expect("the host starts");
+    assert_eq!(
+        counting.spawned(),
+        3,
+        "its supervisor and the copies of its child's two streams"
+    );
+    let exits = host.shutdown_blocking();
+    assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
+    assert_eq!(counting.spawned(), 3, "stopping spawns nothing");
 }
 
 /// F13: each child's stdout and stderr go where the host's
@@ -837,6 +866,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         socket_dir: sockets.to_path_buf(),
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
+        spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
         hooks: Hooks::default(),
     }
 }
@@ -1141,6 +1171,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         socket_dir: PathBuf::from("/tmp"),
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
+        spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
         hooks: Hooks::default(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);

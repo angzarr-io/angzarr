@@ -467,6 +467,7 @@ async fn process(dir: &TestDir, registry: Registry) -> App<OneStore<SqliteStore>
         .await
         .expect("the process opens the shared file");
     App::builder(OneStore::new(SqliteStore::over(connections)), registry)
+        .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
         .wait_with(Arc::new(AtOnce))
         .start()
         .await

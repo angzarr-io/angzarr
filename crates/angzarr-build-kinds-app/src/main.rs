@@ -92,10 +92,14 @@ async fn main() {
     );
 
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
-    let app =
-        angzarr_embedded_host::run(config, socket_dir(), angzarr_build_kinds_app::register_all)
-            .await
-            .expect("the app runs");
+    let app = angzarr_embedded_host::run(
+        config,
+        socket_dir(),
+        std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        angzarr_build_kinds_app::register_all,
+    )
+    .await
+    .expect("the app runs");
     // ONE of two: both recorded, the projectors run once for the book;
     // Noted sets the policy off, auditing the same root.
     send(&app, 1, "ledger", Open {}).await;
@@ -120,6 +124,7 @@ async fn main() {
     let app = angzarr_embedded_host::run(
         config,
         socket_dir(),
+        std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
         angzarr_build_kinds_app::register_swapped,
     )
     .await

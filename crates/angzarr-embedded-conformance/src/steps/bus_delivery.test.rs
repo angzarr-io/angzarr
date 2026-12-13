@@ -19,7 +19,7 @@ use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
 use angzarr_embedded::DeadLetterLog;
-use angzarr_embedded_host::{App, BusSubscription, OneStore};
+use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
 
 use crate::tests::answer::status;
 use crate::tests::policy::internal;
@@ -98,6 +98,7 @@ fn served_until_letters(w: &Coordinator, letters: usize) {
         .expect("a runtime");
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
     let app = App::builder(OneStore::new(w.store.clone()), w.registry())
+        .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
         .on_retryable(w.retry)
         .bus_from_store(EVERY, subscriptions(w));

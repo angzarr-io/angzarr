@@ -8,6 +8,7 @@
 use std::pin::Pin;
 use std::process::Stdio;
 
+use angzarr_embedded::Spawn;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// One of a child's output streams.
@@ -25,8 +26,9 @@ pub enum Route {
     /// Nowhere: the child writes to the null device.
     Discard,
     /// Copied into this writer, from the child's launch until the stream
-    /// ends, on the host's runtime. The writer must keep taking what it is
-    /// given: one that stops leaves the child blocked on a full pipe.
+    /// ends, on a task handed to the host's spawner. The writer must keep
+    /// taking what it is given: one that stops leaves the child blocked on
+    /// a full pipe.
     Into(Pin<Box<dyn AsyncWrite + Send>>),
 }
 
@@ -64,16 +66,18 @@ pub(crate) fn stdio(route: Route) -> (Stdio, Option<Pin<Box<dyn AsyncWrite + Sen
 }
 
 /// Copies `read`, a child's stream, into `writer` until it ends, on a task
-/// of the current runtime: drained from the launch, so the child never
-/// blocks on a full pipe while the writer takes what it is given.
+/// handed to `spawn`, the host's spawner: drained from the launch, so the
+/// child never blocks on a full pipe while the writer takes what it is
+/// given. Nothing is spawned for a stream that is not copied.
 pub(crate) fn copied(
+    spawn: &dyn Spawn,
     read: Option<impl AsyncRead + Send + Unpin + 'static>,
     writer: Option<Pin<Box<dyn AsyncWrite + Send>>>,
 ) {
     if let (Some(mut read), Some(mut writer)) = (read, writer) {
-        tokio::spawn(async move {
+        spawn.spawn(Box::pin(async move {
             let _ = tokio::io::copy(&mut read, &mut writer).await;
-        });
+        }));
     }
 }
 

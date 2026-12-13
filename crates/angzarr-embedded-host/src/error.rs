@@ -134,11 +134,12 @@ pub enum HostError {
     Register { cause: Report },
     /// The store could not be opened (the kernel's store error).
     Store { cause: Report },
-    /// The host was started with no tokio runtime given and none to be
-    /// awaited on: it has none of its own to spawn its supervisors on.
+    /// The host was given no spawner and was not awaited on a tokio
+    /// runtime: it has no executor of its own to hand its supervisors to.
     NoRuntime,
-    /// The runtime the host's supervisors run on shut down while the host
-    /// was starting.
+    /// The host's executor dropped a task of its start (a supervisor, the
+    /// read of its config) before it ended: its runtime shut down while
+    /// the host was starting.
     RuntimeGone,
 }
 
