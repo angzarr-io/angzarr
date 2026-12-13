@@ -1,10 +1,13 @@
-//! subscriptions.feature's slow subscriber (C-0956), its aggregate
-//! subscriptions across editions (C-1081, C-1082) and its ListStreams
-//! refused a caller not allowed it (C-1086), on the kernel's store as an
-//! embedded application serves it: angzarr-embedded-serve's edge (its
-//! reads behind angzarr-coordinator-grpc's `EventStreamService` and
-//! `EventQueryService`), called in process. The slow subscriber's follow
-//! holds one book unsent per subscriber, for 20 ms.
+//! subscriptions.feature's stream subscriptions (C-0822 to C-0826), its
+//! aggregate subscriptions (C-0953 to C-0955, C-1081, C-1082), its slow
+//! subscriber (C-0956), its refusals of a stream or aggregate target
+//! (C-0830, C-0831) and its ListStreams (C-0832, C-0957, C-1086), on the
+//! kernel's store as an embedded application serves it:
+//! angzarr-embedded-serve's edge (its reads, upcast through the
+//! application's upcasters, behind angzarr-coordinator-grpc's
+//! `EventStreamService` and `EventQueryService`), called in process. The
+//! slow subscriber's follow holds one book unsent per subscriber, for 20
+//! ms.
 //!
 //! Every wait is forced, never a sleep hoped long enough: the read half
 //! counts the server's reads, so a write is made only once the one before
@@ -12,6 +15,7 @@
 //! keeps one token per subscriber's session, so the drop is seen when the
 //! slow subscriber's session is let go.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -25,14 +29,14 @@ use angzarr_coordinator::{
     Unauthenticated,
 };
 use angzarr_coordinator_grpc::{error_info, Edge, Follow, Follows, Queries, ServedReads};
-use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait};
+use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait, ListStreams as _};
 use angzarr_embedded::angzarr_router::error::GrpcCode;
-use angzarr_embedded::testing::MemoryStore;
-use angzarr_embedded::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_embedded::testing::{MemoryStore, Ready as _};
+use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded_host::TokioSpawn;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, AggregateFrom, OneEdition, StreamCursor, SubscribeRequest,
+    subscribe_request, AggregateFrom, OneEdition, StreamCursor, StreamFrom, SubscribeRequest,
 };
 use angzarr_reads::{Query, ReadError};
 use tonic::codegen::tokio_stream::{Stream, StreamExt as _};
@@ -162,6 +166,8 @@ pub(crate) struct Subscribed {
     /// books it was sent so far, in order.
     client: Option<Books>,
     delivered: Vec<EventBook>,
+    /// The status a client's subscription was refused with.
+    refused: Option<Status>,
 }
 
 impl std::fmt::Debug for Subscribed {
@@ -246,15 +252,21 @@ impl Subscribed {
             ended: None,
             client: None,
             delivered: Vec::new(),
+            refused: None,
         }
     }
 
     fn subscribe(&self, request: Request<SubscribeRequest>) -> Books {
+        self.try_subscribe(request).expect("subscribed")
+    }
+
+    /// `request`'s subscription, or the status it is refused with.
+    fn try_subscribe(&self, request: Request<SubscribeRequest>) -> Result<Books, Status> {
         let edge = self.edge.clone();
         let subscribed = self
             .runtime
             .block_on(async move { edge.subscribe(request).await });
-        subscribed.expect("subscribed").into_inner()
+        subscribed.map(tonic::Response::into_inner)
     }
 
     /// Whether the slow subscriber's every session is let go.
@@ -448,7 +460,7 @@ fn forked_with_own(
 }
 
 #[when(
-    regex = r#"^a client subscribes to aggregate "(\w+)" (?:with no cursors and no edition|in edition "([\w-]+)" only, with no cursors)$"#
+    regex = r#"^a client subscribes to aggregate "(\w+)" (?:with no cursors(?: and no edition)?|in edition "([\w-]+)" only, with no cursors)$"#
 )]
 fn client_subscribes(w: &mut World, aggregate: String, edition: String) {
     let one = (!edition.is_empty()).then_some(OneEdition {
@@ -647,6 +659,13 @@ fn not_allowed_to_list(w: &mut World) {
 
 #[when("the caller calls ListStreams")]
 fn calls_list_streams(w: &mut World) {
+    list_streams(w, None);
+}
+
+/// ListStreams, of `aggregate`'s streams or every stream, called by the
+/// caller the scenario gave, every aggregate the store holds served: what
+/// it is answered, kept.
+fn list_streams(w: &mut World, aggregate: Option<String>) {
     use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
     use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
 
@@ -655,7 +674,10 @@ fn calls_list_streams(w: &mut World) {
         .build()
         .expect("a runtime");
     let app = app_of(&runtime, &w.store, w.registry());
-    let reads = reads(w.store.clone(), served_to_all(&["order", "payment"]), &app);
+    let held = (w.store.list_streams(None).ready()).expect("the in-memory store lists");
+    let aggregates: BTreeSet<&str> = held.iter().map(|cover| cover.aggregate.as_str()).collect();
+    let aggregates: Vec<&str> = aggregates.into_iter().collect();
+    let reads = reads(w.store.clone(), served_to_all(&aggregates), &app);
     let listing = w.listing.as_mut().expect("a caller");
     let gate = Allowed(listing.allowlist.clone());
     let edge = edge(
@@ -664,7 +686,7 @@ fn calls_list_streams(w: &mut World) {
         gate,
         Arc::new(TokioSpawn::new(runtime.handle().clone())),
     );
-    let request = Request::new(ListStreamsRequest { aggregate: None });
+    let request = Request::new(ListStreamsRequest { aggregate });
     listing.answered = Some(runtime.block_on(async {
         let covers = edge.list_streams(request).await?.into_inner();
         covers.collect::<Result<Vec<Cover>, Status>>().await
@@ -697,4 +719,519 @@ fn no_cover_answered(w: &mut World) {
         "{:?}",
         listing.answered
     );
+}
+
+// ------------------------------------------------- one stream (StreamFrom)
+
+/// `request` presenting `bearer`.
+fn presenting(request: SubscribeRequest, bearer: &[u8]) -> Request<SubscribeRequest> {
+    let mut request = Request::new(request);
+    let value = format!("Bearer {}", String::from_utf8_lossy(bearer));
+    request
+        .metadata_mut()
+        .insert("authorization", value.parse().expect("ascii"));
+    request
+}
+
+/// A subscription to the stream `cover` names, from `from` (inclusive).
+fn stream_from(cover: Cover, from: u64) -> SubscribeRequest {
+    SubscribeRequest {
+        target: Some(subscribe_request::Target::Stream(StreamFrom {
+            cover: Some(cover),
+            from_sequence: Some(Sequence::at(from)),
+        })),
+    }
+}
+
+/// A subscription to every stream of `aggregate`, in every edition, from
+/// the `seen` cursors.
+fn aggregate_seen(aggregate: &str, seen: Vec<StreamCursor>) -> SubscribeRequest {
+    SubscribeRequest {
+        target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
+            aggregate: aggregate.to_string(),
+            edition: None,
+            seen,
+        })),
+    }
+}
+
+/// `cover`'s cursor at `next`.
+fn cursor(cover: Cover, next: u64) -> StreamCursor {
+    StreamCursor {
+        cover: Some(cover),
+        next_sequence: Some(Sequence::at(next)),
+    }
+}
+
+/// The world's edge, serving `order`, made at the scenario's first
+/// subscription: a client that subscribes again reaches the same server.
+fn serving(w: &mut World) -> &mut Subscribed {
+    if w.subscribed.is_none() {
+        w.subscribed = Some(Subscribed::serve(w, "order", PATIENT));
+    }
+    w.subscribed.as_mut().expect("served")
+}
+
+/// The client's subscription `request` opened on the world's edge, its
+/// earlier one let go: what it is sent from now on.
+fn open(w: &mut World, request: SubscribeRequest) {
+    let subscribed = serving(w);
+    subscribed.client = None;
+    subscribed.delivered.clear();
+    subscribed.client = Some(subscribed.subscribe(presenting(request, b"client")));
+}
+
+#[when(
+    regex = r#"^(?:a|the) client subscribes to order "([\w-]+)"(?: in edition "([\w-]+)")? from_sequence (\d+)$"#
+)]
+fn subscribes_to_stream(w: &mut World, order: String, edition: String, from: u64) {
+    let edition = (!edition.is_empty()).then_some(edition.as_str());
+    let cover = in_edition(&w.cover("order", &order), edition);
+    w.speak_of_stream(cover.clone());
+    open(w, stream_from(cover, from));
+}
+
+/// `count` events committed to `cover`, the first at `first`, its head.
+fn commit_at(w: &mut World, cover: &Cover, first: u64, count: usize) {
+    assert_eq!(w.pages(cover).len() as u64, first, "at the head");
+    w.write(cover, &vec!["OrderNoteAdded"; count]);
+}
+
+#[when(regex = r#"^order "([\w-]+)" then commits events at sequences (\d+) and (\d+)$"#)]
+fn then_commits_two(w: &mut World, order: String, first: u64, second: u64) {
+    assert_eq!(second, first + 1, "consecutive");
+    let cover = w.cover("order", &order);
+    commit_at(w, &cover, first, 2);
+}
+
+#[when(regex = r#"^order "([\w-]+)" then commits (?:an|the) event at sequence (\d+)$"#)]
+fn then_commits_one(w: &mut World, order: String, at: u64) {
+    let cover = w.cover("order", &order);
+    commit_at(w, &cover, at, 1);
+}
+
+#[given(
+    regex = r#"^order "([\w-]+)" committed events at sequences (\d+) and (\d+) while it was down$"#
+)]
+fn committed_while_down(w: &mut World, order: String, first: u64, second: u64) {
+    then_commits_two(w, order, first, second);
+}
+
+#[given(
+    regex = r#"^order "([\w-]+)" committed the event at sequence (\d+) before the client subscribed$"#
+)]
+fn committed_before_subscribing(w: &mut World, order: String, at: u64) {
+    then_commits_one(w, order, at);
+}
+
+/// The sequences the client was sent under the stream the scenario speaks
+/// of, once at least `count` have come, in order.
+fn sequences_sent(w: &mut World, count: usize) -> Vec<u64> {
+    let cover = w.order();
+    sequences(&sent(w, &cover, count))
+}
+
+#[then(
+    regex = r"^the client receives the pages at sequences (\d+) to (\d+), then (\d+) and (\d+), in sequence order$"
+)]
+fn receives_caught_up_then_live(w: &mut World, first: u64, last: u64, a: u64, b: u64) {
+    let mut expected: Vec<u64> = (first..=last).collect();
+    expected.extend([a, b]);
+    assert_eq!(sequences_sent(w, expected.len()), expected);
+}
+
+#[then(regex = r#"^every book it receives has the cover of order "([\w-]+)"$"#)]
+fn every_book_has_cover(w: &mut World, order: String) {
+    let cover = w.cover("order", &order);
+    let subscribed = w.subscribed.as_ref().expect("subscribed");
+    assert!(!subscribed.delivered.is_empty());
+    for book in &subscribed.delivered {
+        assert_eq!(book.cover.as_ref(), Some(&cover), "{book:?}");
+    }
+}
+
+/// Every page sent, as its stream and sequence, in order.
+fn sent_pages(w: &World) -> Vec<(Cover, u64)> {
+    let subscribed = w.subscribed.as_ref().expect("subscribed");
+    (subscribed.delivered.iter())
+        .flat_map(|book| {
+            let cover = book.cover.clone().unwrap_or_default();
+            (book.pages.iter()).map(move |page| (cover.clone(), page.plain_sequence()))
+        })
+        .collect()
+}
+
+#[then("no page is received twice")]
+fn no_page_twice(w: &mut World) {
+    let pages = sent_pages(w);
+    let distinct: BTreeSet<String> = pages.iter().map(|page| format!("{page:?}")).collect();
+    assert_eq!(distinct.len(), pages.len(), "{pages:?}");
+}
+
+#[then(regex = r"^the client receives the pages at sequences (\d+) and (\d+) first$")]
+fn receives_first(w: &mut World, first: u64, second: u64) {
+    let got = sequences_sent(w, 2);
+    assert_eq!(got[..2], [first, second]);
+}
+
+#[then(regex = r"^it receives no page (below|at or below) sequence (\d+)$")]
+fn receives_none_below(w: &mut World, how: String, bound: u64) {
+    let lowest = match how.as_str() {
+        "below" => bound,
+        _ => bound + 1,
+    };
+    for (cover, at) in sent_pages(w) {
+        assert!(at >= lowest, "{cover:?} at {at}");
+    }
+}
+
+#[given(
+    regex = r#"^a client subscribed to order "([\w-]+)" from_sequence (\d+) and received the pages at sequences (\d+) to (\d+)$"#
+)]
+fn subscribed_to_stream_and_received(
+    w: &mut World,
+    order: String,
+    from: u64,
+    first: u64,
+    last: u64,
+) {
+    subscribes_to_stream(w, order, String::new(), from);
+    let count = usize::try_from(last - first + 1).expect("small");
+    assert_eq!(sequences_sent(w, count), (first..=last).collect::<Vec<_>>());
+}
+
+#[given("the subscription dropped")]
+fn subscription_dropped(w: &mut World) {
+    let subscribed = w.subscribed.as_mut().expect("subscribed");
+    subscribed.client = None;
+}
+
+#[then(
+    regex = r"^the client receives the pages at sequences (\d+), (\d+) and (\d+), in sequence order$"
+)]
+fn receives_three(w: &mut World, a: u64, b: u64, c: u64) {
+    assert_eq!(sequences_sent(w, 3), [a, b, c]);
+}
+
+#[given(
+    regex = r#"^a client queried the events of order "([\w-]+)" and received sequences (\d+) to (\d+)$"#
+)]
+fn queried_and_received(w: &mut World, order: String, first: u64, last: u64) {
+    let cover = w.cover("order", &order);
+    let got = crate::tests::queries::query_pages(w, cover);
+    let got: Vec<u64> = got.iter().map(EventPage::plain_sequence).collect();
+    assert_eq!(got, (first..=last).collect::<Vec<_>>());
+}
+
+#[then(regex = r"^the client receives the page at sequence (\d+)$")]
+fn receives_the_page(w: &mut World, at: u64) {
+    assert_eq!(sequences_sent(w, 1), [at]);
+}
+
+/// Two events committed after the caught-up page, `from` the first: each
+/// sent live after it, none missing.
+#[then(regex = r"^it then receives live pages from sequence (\d+) on, with no gap$")]
+fn then_live(w: &mut World, from: u64) {
+    let cover = w.order();
+    commit_at(w, &cover, from, 2);
+    assert_eq!(sequences_sent(w, 3), [from - 1, from, from + 1]);
+}
+
+#[given(regex = r#"^order "([\w-]+)" is forked into edition "([\w-]+)"(?: at sequence (\d+))?$"#)]
+fn order_forked(w: &mut World, order: String, edition: String, at: String) {
+    let main = w.cover("order", &order);
+    let cover = in_edition(&main, Some(&edition));
+    let at = at.parse().unwrap_or(w.pages(&main).len() as u64);
+    w.fork_from(&cover, None, at).expect("forked");
+}
+
+#[given(regex = r#"^order "([\w-]+)" in edition "([\w-]+)" has its own event at sequence (\d+)$"#)]
+fn edition_own_event(w: &mut World, order: String, edition: String, at: u64) {
+    let cover = in_edition(&w.cover("order", &order), Some(&edition));
+    commit_at(w, &cover, at, 1);
+}
+
+/// The edition's timeline as the store reads it: main's pages before the
+/// fork, the fork event, then its own.
+#[then(
+    regex = r"^the client receives main's pages at sequences (\d+) to (\d+), the fork event at (\d+), then the edition's own event at (\d+)$"
+)]
+fn receives_edition_timeline(w: &mut World, first: u64, last: u64, fork: u64, own: u64) {
+    let cover = w.order();
+    let got = sent(w, &cover, usize::try_from(own + 1).expect("small"));
+    assert_eq!(sequences(&got), (first..=own).collect::<Vec<_>>());
+    let main = w.pages(&Cover {
+        edition: None,
+        ..cover.clone()
+    });
+    assert_eq!(got[..=last as usize], main[..=last as usize], "main's");
+    assert!(
+        angzarr_embedded::angzarr_ports::is_fork(&got[fork as usize]),
+        "the fork"
+    );
+    assert_eq!(got, w.pages(&cover), "the edition's timeline");
+}
+
+// ------------------------------------------- one aggregate (AggregateFrom)
+
+/// Each stream a list words (`order "order-1"'s pages 0 to 4, order
+/// "order-2"'s pages 0 and 1, and order "order-3"'s page 0`), by its root's
+/// name, with the sequences it names.
+fn streams_listed(text: &str) -> Vec<(String, Vec<u64>)> {
+    (text.split("order \"").skip(1))
+        .map(|item| {
+            let (root, rest) = item.split_once('"').expect("a quoted root");
+            let words: Vec<&str> = (rest.split([' ', ','])).filter(|w| !w.is_empty()).collect();
+            let numbers: Vec<u64> = words.iter().filter_map(|w| w.parse().ok()).collect();
+            let sequences = match words.contains(&"to") {
+                true => (numbers[0]..=numbers[1]).collect(),
+                false => numbers,
+            };
+            (root.to_string(), sequences)
+        })
+        .collect()
+}
+
+#[then(regex = r#"^the client receives (order "[\w-]+"'s pages? \d.*)$"#)]
+fn receives_streams(w: &mut World, listed: String) {
+    for (order, expected) in streams_listed(&listed) {
+        let cover = w.cover("order", &order);
+        let got = sequences(&sent(w, &cover, expected.len()));
+        assert_eq!(got, expected, "order {order:?}");
+    }
+}
+
+#[then("each stream's pages arrive in sequence order")]
+fn each_in_sequence_order(w: &mut World) {
+    let mut last: BTreeMap<String, u64> = BTreeMap::new();
+    for (cover, at) in sent_pages(w) {
+        if let Some(before) = last.insert(format!("{cover:?}"), at) {
+            assert!(before < at, "{cover:?}: {before} then {at}");
+        }
+    }
+}
+
+#[then(regex = r#"^no page of (\w+) "([\w-]+)" is received$"#)]
+fn no_page_of(w: &mut World, aggregate: String, root: String) {
+    let other = w.cover(&aggregate, &root);
+    for (cover, at) in sent_pages(w) {
+        let same = cover.aggregate == other.aggregate && cover.root == other.root;
+        assert!(!same, "{cover:?} at {at}");
+    }
+}
+
+#[when(
+    regex = r#"^a client subscribes to aggregate "(\w+)" with the seen cursor order "([\w-]+)" next_sequence (\d+)$"#
+)]
+fn subscribes_with_seen(w: &mut World, aggregate: String, order: String, next: u64) {
+    let seen = cursor(w.cover("order", &order), next);
+    open(w, aggregate_seen(&aggregate, vec![seen]));
+}
+
+#[then(regex = r#"^it receives no page of order "([\w-]+)" below sequence (\d+)$"#)]
+fn none_of_order_below(w: &mut World, order: String, bound: u64) {
+    let of = w.cover("order", &order);
+    for (cover, at) in sent_pages(w) {
+        assert!(cover != of || at >= bound, "{cover:?} at {at}");
+    }
+}
+
+#[then(
+    regex = r#"^the client receives order "([\w-]+)"'s pages as edition "([\w-]+)" reads them: main's pages (\d+) to (\d+), then the fork event at (\d+), then the edition's own$"#
+)]
+fn receives_as_edition_reads(
+    w: &mut World,
+    order: String,
+    edition: String,
+    first: u64,
+    last: u64,
+    fork: u64,
+) {
+    let cover = in_edition(&w.cover("order", &order), Some(&edition));
+    let timeline = w.pages(&cover);
+    let got = sent(w, &cover, timeline.len());
+    assert_eq!(got, timeline, "the edition's timeline");
+    assert_eq!(
+        sequences(&got[..=last as usize]),
+        (first..=last).collect::<Vec<_>>()
+    );
+    assert!(
+        angzarr_embedded::angzarr_ports::is_fork(&got[fork as usize]),
+        "the fork"
+    );
+}
+
+// ------------------------------------------------- ListStreams, answered
+
+#[given(regex = r#"^a process manager "(\w+)" has an instance stream at root "([^"]+)"$"#)]
+fn instance_stream(w: &mut World, manager: String, root: String) {
+    let cover = w.cover(&manager.to_lowercase(), &root);
+    let started = EventPage {
+        sequence: Some(Sequence::at(0)),
+        body: Some(event_page::Body::Event(angzarr_embedded::Any {
+            type_url: format!("/{}.v1.Started", manager.to_lowercase()),
+            value: Default::default(),
+        })),
+        meta: None,
+    };
+    w.append_pages(&cover, &[started]);
+}
+
+#[when(regex = r#"^a client calls ListStreams(?: for aggregate "(\w+)")?$"#)]
+fn client_lists(w: &mut World, aggregate: String) {
+    let aggregate = (!aggregate.is_empty()).then_some(aggregate);
+    w.listing = Some(Listing {
+        allowlist: Allowlist::none().read(ReadOp::ListStreams),
+        answered: None,
+    });
+    list_streams(w, aggregate);
+}
+
+/// The covers a list words (`order "order-1" on the main timeline, ...
+/// and "fulfillment" "<uuid>" on the main timeline`).
+fn covers_listed(w: &World, text: &str) -> Vec<Cover> {
+    text.replace(", and ", ", ")
+        .replace(" and ", ", ")
+        .split(", ")
+        .map(|item| {
+            let quoted: Vec<&str> = item.split('"').collect();
+            // `order "order-1" ...` splits as ["order ", "order-1", " ..."];
+            // `"fulfillment" "<uuid>" ...` as ["", "fulfillment", " ", "<uuid>", " ..."].
+            let (aggregate, root) = match quoted[0].trim() {
+                "" => (quoted[1], quoted[3]),
+                named => (named, quoted[1]),
+            };
+            let edition = item
+                .split_once("in edition \"")
+                .map(|(_, rest)| rest.trim_end_matches('"'));
+            in_edition(&w.cover(aggregate, root), edition)
+        })
+        .collect()
+}
+
+/// The covers the last ListStreams answered, each by its text, in order.
+fn listed_covers(w: &World) -> Vec<Cover> {
+    match w
+        .listing
+        .as_ref()
+        .and_then(|l| l.answered.as_ref())
+        .expect("answered")
+    {
+        Ok(covers) => covers.clone(),
+        Err(status) => panic!("refused: {status:?}"),
+    }
+}
+
+#[then(regex = r"^it receives exactly one Cover for each of: (.+)$")]
+fn exactly_one_cover_each(w: &mut World, listed: String) {
+    let key = |covers: Vec<Cover>| {
+        let mut keys: Vec<String> = covers.iter().map(|c| format!("{c:?}")).collect();
+        keys.sort();
+        keys
+    };
+    assert_eq!(key(listed_covers(w)), key(covers_listed(w, &listed)));
+}
+
+#[then("each Cover names its aggregate, its edition (unset for main) and its root")]
+fn each_cover_named(w: &mut World) {
+    for cover in listed_covers(w) {
+        assert!(!cover.aggregate.is_empty(), "{cover:?}");
+        assert_eq!(
+            cover.root.as_ref().map(|r| r.value.len()),
+            Some(16),
+            "{cover:?}"
+        );
+        assert_ne!(cover.edition.as_deref(), Some(""), "{cover:?}");
+    }
+}
+
+#[then(regex = r#"^it receives no Cover of aggregate "(\w+)"$"#)]
+fn no_cover_of(w: &mut World, aggregate: String) {
+    assert!(listed_covers(w).iter().all(|c| c.aggregate != aggregate));
+}
+
+// ------------------------------------------------------------- refusals
+
+/// The malformed subscription a row words (C-0830): a stream's or an
+/// aggregate's.
+fn malformed(w: &World, request: &str) -> SubscribeRequest {
+    let order = w.cover("order", "order-1");
+    let stream = |cover: Cover| stream_from(cover, 0);
+    match request {
+        "no target set" => SubscribeRequest { target: None },
+        "a stream target whose cover names no aggregate" => stream(Cover {
+            aggregate: String::new(),
+            ..order
+        }),
+        "a stream target whose root is not 16 bytes" => stream(Cover {
+            root: Some(Uuid {
+                value: vec![1, 2, 3].into(),
+            }),
+            ..order
+        }),
+        "an aggregate target naming no aggregate" => aggregate_seen("", Vec::new()),
+        r#"an aggregate target with two cursors for order "order-1""# => {
+            aggregate_seen("order", vec![cursor(order.clone(), 0), cursor(order, 0)])
+        }
+        r#"an aggregate target with a cursor of payment "pay-1""# => {
+            aggregate_seen("order", vec![cursor(w.cover("payment", "pay-1"), 0)])
+        }
+        other => panic!("no request worded {other:?}"),
+    }
+}
+
+/// The client's `request` refused, or open: what it is sent kept.
+fn try_open(w: &mut World, request: SubscribeRequest) {
+    let subscribed = serving(w);
+    subscribed.delivered.clear();
+    match subscribed.try_subscribe(presenting(request, b"client")) {
+        Ok(books) => subscribed.client = Some(books),
+        Err(status) => subscribed.refused = Some(status),
+    }
+}
+
+#[when(regex = r"^a client subscribes with (.+)$")]
+fn subscribes_with(w: &mut World, request: String) {
+    let request = malformed(w, &w.resolve(&request));
+    try_open(w, request);
+}
+
+#[when(
+    regex = r#"^a client subscribes to (?:order "([\w-]+)"|aggregate "(\w+)") in edition "([\w-]+)"$"#
+)]
+fn subscribes_in_unforked(w: &mut World, order: String, aggregate: String, edition: String) {
+    let request = match aggregate.is_empty() {
+        true => stream_from(in_edition(&w.cover("order", &order), Some(&edition)), 0),
+        false => SubscribeRequest {
+            target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
+                aggregate,
+                edition: Some(OneEdition {
+                    name: Some(edition),
+                }),
+                seen: Vec::new(),
+            })),
+        },
+    };
+    try_open(w, request);
+}
+
+#[then(regex = r"^the subscription is refused (\w+)$")]
+fn subscription_refused(w: &mut World, grpc: String) {
+    let subscribed = w.subscribed.as_ref().expect("subscribed");
+    let status = subscribed.refused.as_ref().expect("refused");
+    let code = crate::tests::answer::status(&grpc);
+    assert_eq!(
+        GrpcCode::from_wire(status.code() as i32),
+        Some(code),
+        "{status:?}"
+    );
+}
+
+/// A refused subscription opened no stream to the client and sent it no
+/// book (the scenario's "nothing is delivered", which a scenario with a
+/// policy reads as its own: `steps/streams.test.rs`).
+pub(crate) fn refused_delivered_nothing(w: &World) {
+    let subscribed = w.subscribed.as_ref().expect("subscribed");
+    assert!(subscribed.refused.is_some() && subscribed.client.is_none());
+    assert!(subscribed.delivered.is_empty());
 }

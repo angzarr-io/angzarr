@@ -240,11 +240,15 @@ fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, afte
 }
 
 /// No aggregate but the source was delivered anything, and the source none
-/// of the outputs a same-aggregate policy addresses to it, nor recorded one.
+/// of the outputs a same-aggregate policy addresses to it, nor recorded one;
+/// or, after a client's refused subscription, nothing was sent to it.
 #[then(
     regex = r"^(?:nothing is delivered|nothing is sent|neither command is delivered)(?: and nothing is appended to stream .*)?$"
 )]
 fn nothing_delivered(w: &mut Coordinator) {
+    if w.subscribed.is_some() {
+        return crate::tests::subscriptions::refused_delivered_nothing(w);
+    }
     let def = w.policies.last().expect("a policy");
     let source = def.inputs[0].clone();
     let outputs: Vec<String> = crate::tests::policy::locked(&def.script)

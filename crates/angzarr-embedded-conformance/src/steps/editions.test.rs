@@ -1143,6 +1143,10 @@ fn no_policy_called(w: &mut Coordinator) {
     regex = r"^the request is refused (NOT_FOUND|INVALID_ARGUMENT)(?: because main is unnamed and cannot be ended)?$"
 )]
 fn request_refused(w: &mut Coordinator, grpc: String) {
+    if let Some(code) = crate::tests::queries::refused_with(w) {
+        assert_eq!(code, crate::tests::answer::status(&grpc));
+        return;
+    }
     let error = match w.ended.last() {
         Some(Err(angzarr_embedded::KernelError::Store(error))) => error.clone(),
         other => panic!("refused by the store: {other:?}"),
