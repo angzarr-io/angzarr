@@ -294,6 +294,8 @@ enum Bug {
     ClearedIdsRemembered,
     /// Its change token counts events only, not outbox writes.
     OutboxUnwatched,
+    /// It keeps an outbox and offers none ([`EventStore::outbox`]).
+    OutboxHidden,
     // ---- dead letters
     /// A refused write still lands its dead letters.
     ConflictLandsLetters,
@@ -1068,6 +1070,13 @@ impl EventStore for Broken {
             found.retain(|p| !by_fact(p));
         }
         Ok(found)
+    }
+
+    /// Its own outbox, as a store keeping one offers it, unless the bug
+    /// hides it.
+    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
+        let offered: &dyn angzarr_ports::DynOutbox = self;
+        (!self.is(Bug::OutboxHidden)).then_some(offered)
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
@@ -2881,6 +2890,14 @@ fn the_outbox_check_promises_no_order_across_streams() {
     }
 }
 
+/// Why: a store keeping an outbox that offers none, held as a plain
+/// `Store`, has a coordinator refuse every process manager on it (decision
+/// 14.118) though it could run them.
+#[test]
+fn the_outbox_offer_check_catches_a_store_that_offers_none() {
+    catches!(a_store_keeping_an_outbox_offers_it, broken, OutboxHidden);
+}
+
 #[test]
 fn the_outbox_checks_catch_early_lost_reordered_or_replaced_entries() {
     catches!(
@@ -4350,10 +4367,74 @@ fn the_change_feed_checks_catch_a_feed_that_misses_invents_or_misreports() {
     let _ = kit::CHECKS;
 }
 
+/// The checks the arms of the macro `name` in `source` run: every
+/// identifier listed after `$f;`.
+fn section_checks(source: &str, name: &str) -> Vec<String> {
+    let at = source
+        .find(&format!("macro_rules! {name}"))
+        .expect("the suite's macro");
+    let mut checks = Vec::new();
+    for list in source[at..].split("$f;").skip(1) {
+        let list = &list[..list.find(");").expect("a list ends")];
+        checks.extend(
+            list.split(',')
+                .map(str::trim)
+                .filter(|c| {
+                    !c.is_empty()
+                        && c.chars()
+                            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+                })
+                .map(str::to_string),
+        );
+    }
+    checks
+}
+
+/// The suite's `pub async fn`s that are no check: what checks share.
+const SUITE_HELPERS: &[&str] = &["append", "put", "fork", "put_outbox", "put_dead_letters"];
+
+/// Why: a check no broken store fails proves nothing, and nothing else
+/// notices one added without a proof: every check a section runs is
+/// caught here (`catches!`), and every `pub async fn` of the suite is a
+/// check some section runs, or a helper.
+#[test]
+fn every_store_check_has_a_broken_store_that_fails_it() {
+    let suite = include_str!("../src/contract.rs");
+    let here: String = include_str!("meta.rs").split_whitespace().collect();
+    let checks = section_checks(suite, "store_contract");
+    assert!(
+        checks.len() > 100,
+        "the sections are read: {}",
+        checks.len()
+    );
+    let unproven: Vec<&String> = (checks.iter())
+        .filter(|c| !here.contains(&format!("catches!({c},")))
+        .collect();
+    assert!(unproven.is_empty(), "no broken store fails {unproven:?}");
+    let unrun: Vec<&str> = (suite.lines())
+        .filter_map(|l| l.strip_prefix("pub async fn "))
+        .map(|l| &l[..l.find(['<', '(']).expect("a signature")])
+        .filter(|f| !checks.iter().any(|c| c == f) && !SUITE_HELPERS.contains(f))
+        .collect();
+    assert!(unrun.is_empty(), "checks no section runs: {unrun:?}");
+}
+
 #[test]
 fn every_change_feed_check_has_a_broken_feed_that_fails_it() {
+    let kit = include_str!("../src/changes_contract.rs");
+    let listed = angzarr_ports::contract::changes::CHECKS;
+    let unlisted: Vec<String> = (section_checks(kit, "changes_contract").into_iter())
+        .filter(|c| !listed.contains(&c.as_str()))
+        .collect();
+    // `CHECKS` names the purge arm's checks in the purge build only.
+    if cfg!(feature = "purge") {
+        assert!(
+            unlisted.is_empty(),
+            "checks `CHECKS` does not name: {unlisted:?}"
+        );
+    }
     let source = include_str!("meta.rs");
-    for check in angzarr_ports::contract::changes::CHECKS {
+    for check in listed {
         assert!(
             source.contains(&format!("catches_feed!({check},"))
                 || source.contains(&format!("catches_feed!(\n        {check},")),
