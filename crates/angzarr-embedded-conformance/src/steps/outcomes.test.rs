@@ -172,7 +172,7 @@ fn nothing_persisted_no_snapshot(w: &mut Coordinator) {
 }
 
 #[then(
-    regex = r"^(?:no events are persisted|nothing is persisted|the (?:command|fact|step|input|reaction) persists nothing)$"
+    regex = r"^(?:no events are persisted|nothing is persisted|the (?:\w+ )?(?:command|fact|step|input|reaction) persists nothing)$"
 )]
 fn nothing_persisted(w: &mut Coordinator) {
     assert_nothing_persisted(w);

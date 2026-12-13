@@ -159,6 +159,9 @@ pub(crate) struct Coordinator {
     /// The projectors served on a bus, not the registry: each its name,
     /// its source and how its handler answers.
     pub(crate) on_bus: Vec<crate::tests::bus_delivery::OnBus>,
+    /// The inputs whose callers dropped their calls before an answer, in
+    /// order.
+    pub(crate) dropped: Vec<Input>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -316,6 +319,7 @@ impl Coordinator {
             admin: None,
             forked: None,
             on_bus: Vec::new(),
+            dropped: Vec::new(),
         }
     }
 

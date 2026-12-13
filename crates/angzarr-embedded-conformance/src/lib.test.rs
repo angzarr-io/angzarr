@@ -33,6 +33,8 @@ mod tags;
 #[path = "world.test.rs"]
 mod world;
 
+#[path = "steps/admission.test.rs"]
+mod admission;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
 #[path = "steps/bus_delivery.test.rs"]
