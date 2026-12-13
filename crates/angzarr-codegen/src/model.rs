@@ -238,6 +238,28 @@ impl Component {
         })
     }
 
+    /// Its interface's handlers, each by its method's name, with the
+    /// message it takes: one per input of an aggregate, per event a process
+    /// manager handles or a policy or projector reacts to, and a fold
+    /// (`apply_<event>`) per event an aggregate or process manager folds.
+    fn handlers(&self) -> Vec<(String, &MessageDescriptor)> {
+        let (handled, folds): (Vec<&MessageDescriptor>, &[MessageDescriptor]) = match self.kind {
+            ComponentKind::Aggregate => (
+                self.inputs.iter().map(|i| &i.message).collect(),
+                &self.events,
+            ),
+            ComponentKind::ProcessManager => (self.handles.iter().collect(), &self.events),
+            ComponentKind::Policy | ComponentKind::Projector => (self.events.iter().collect(), &[]),
+        };
+        let folds = folds
+            .iter()
+            .map(|m| (format!("apply_{}", crate::common::snake(m.name())), m));
+        (handled.into_iter())
+            .map(|m| (crate::scaffold::method(m.name()), m))
+            .chain(folds)
+            .collect()
+    }
+
     /// A component an application of `components` runs: a policy each of
     /// whose sources and whose target an aggregate or process manager of
     /// them owns, a process manager each of whose sources one does (the
@@ -499,7 +521,7 @@ pub(crate) fn pool_components(descriptor_set: &[u8]) -> Result<Vec<Component>, C
     let pool = decode(descriptor_set)?;
     let names: Vec<String> = pool.files().map(|f| f.name().to_string()).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    components(descriptor_set, &names, WRITE_KINDS)
+    declare(descriptor_set, &names, WRITE_KINDS, None)
 }
 
 /// `components` grouped by their anchor's package, with every type `roots`
@@ -544,7 +566,9 @@ pub(crate) fn components(
     files: &[&str],
     kinds: &[ComponentKind],
 ) -> Result<Vec<Component>, CodegenError> {
-    declare(descriptor_set, files, kinds, None)
+    let components = declare(descriptor_set, files, kinds, None)?;
+    one_handler_of_each_name(&components)?;
+    Ok(components)
 }
 
 /// [`components`] as a lint reads them: every rule of the declarations
@@ -558,7 +582,23 @@ pub(crate) fn declarations(
 ) -> Result<(Vec<Component>, Vec<Warning>), CodegenError> {
     let mut warnings = Vec::new();
     let components = declare(descriptor_set, files, ALL_KINDS, Some(&mut warnings))?;
+    one_handler_of_each_name(&components)?;
     Ok((components, warnings))
+}
+
+/// `components` each with a handler of each name: two messages one of
+/// them takes, of one short name in two packages (`Created`), would name
+/// two methods of its interface alike, in Rust and in Python. Refused,
+/// naming the first two; nothing is renamed silently. The components of
+/// the files generated are judged, never another crate's of the set.
+fn one_handler_of_each_name(components: &[Component]) -> Result<(), ProtoError> {
+    for component in components {
+        let names: Vec<(String, String)> = (component.handlers().into_iter())
+            .map(|(name, message)| (message.full_name().to_string(), name))
+            .collect();
+        refuse_taken(&names)?;
+    }
+    Ok(())
 }
 
 /// The components declared in `files`. An unapplied emit is kept, never

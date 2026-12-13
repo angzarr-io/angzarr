@@ -19,8 +19,10 @@ pub enum ProtoError {
     /// Two of a package's aggregate items taking one name: types (a nested
     /// one named after its enclosing messages), a oneof's choice
     /// (`<Message><Oneof>`, `second` the oneof's full name) or an id
-    /// newtype (`second` the field declaring it). Nothing is renamed
-    /// silently.
+    /// newtype (`second` the field declaring it); or two handlers of one
+    /// component, each named after the message it takes (`created` for
+    /// two events `Created` of two packages, `first` and `second` the
+    /// messages). Nothing is renamed silently.
     NameTaken {
         name: String,
         first: String,

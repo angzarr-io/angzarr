@@ -1,0 +1,29 @@
+syntax = "proto3";
+
+// The other `Created` (orders/v1 has the first).
+package homonym.payments.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message PaymentState {
+  option (io.angzarr.v1.component) = {
+    component_name: "payments"
+    aggregate: {aggregate: "payments"}
+  };
+  string id = 1;
+}
+
+message Open {
+  option (io.angzarr.v1.command) = {
+    component: "homonym.payments.v1.PaymentState"
+    emits: ["homonym.payments.v1.Created"]
+  };
+  string id = 1;
+}
+
+message Created {
+  option (io.angzarr.v1.event) = {component: "homonym.payments.v1.PaymentState"};
+  option (io.angzarr.v1.event) = {component: "homonym.ledger.v1.LedgerView"};
+  option (io.angzarr.v1.event) = {component: "homonym.ledger.v1.CreatedPolicy"};
+  string id = 1;
+}
