@@ -3,7 +3,7 @@ use file_system::Fs;
 use test_dir::TestDir;
 
 use super::{
-    AngzarrProtos, BuildError, EN_US, English, Includes, collect_python, error_samples,
+    AngzarrProtos, BuildError, EN_US, English, Includes, collect_python, error_samples, read_set,
     rerun_directives, with_angzarr, with_siblings,
 };
 
@@ -158,7 +158,8 @@ fn a_rerun_directive_names_where_the_filesystem_keeps_the_proto() {
         std::path::PathBuf::from("/empty"),
         std::path::PathBuf::from("/held"),
     ];
-    let lines = rerun_directives(&rooted, &["shop/v1/shop.proto"], &roots, None).unwrap();
+    let lines =
+        rerun_directives(&rooted, &["shop/v1/shop.proto".to_string()], &roots, None).unwrap();
     let on_disk = rooted.root().join("held/shop/v1/shop.proto");
     assert_eq!(
         lines,
@@ -166,6 +167,69 @@ fn a_rerun_directive_names_where_the_filesystem_keeps_the_proto() {
             format!("cargo:rerun-if-changed={}", on_disk.display()),
             "cargo:rerun-if-env-changed=PROTOC".to_string(),
         ]
+    );
+}
+
+/// The fixture protos the fixture apps generate from, as their build
+/// scripts name the root.
+const FIXTURES: &str = "../angzarr-codegen/tests/fixtures";
+
+/// Cargo's directive naming the fixture proto `proto`, where the tests'
+/// filesystem keeps it.
+fn rerun_on_fixture(proto: &str) -> String {
+    let on_disk = real_fs()
+        .real_path(&std::path::Path::new(FIXTURES).join(proto))
+        .unwrap();
+    format!("cargo:rerun-if-changed={}", on_disk.display())
+}
+
+/// Why: once a build script names one file to Cargo, Cargo reruns it for
+/// the named files alone, and a generation reads more than the protos it is
+/// given: every other proto of their directories (kinds-app lists
+/// `kinds.proto`; its sibling `one_source.proto` declares a component it
+/// generates) and every import (reactors-app lists the ledger's proto, whose
+/// generated projector is built from the events of the orders and payments
+/// protos it imports). A file read but not named leaves the previous
+/// generated layer in `OUT_DIR` after it changes, so every file read is
+/// named, once (the vendored options are read and declared both); and
+/// nothing the build writes under `OUT_DIR` itself (angzarr's embedded
+/// protos), which would rerun it on every build.
+#[test]
+fn a_build_reruns_when_a_sibling_or_an_import_of_its_protos_changes() {
+    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-reads"));
+    let out = dir.join("out");
+    let spec = angzarr_project::proto_dir().display().to_string();
+    let kinds = Includes::vendored(&[FIXTURES], &spec);
+    let (_, sibling) = read_set(&real_fs(), &out, &["kinds/v1/kinds.proto"], &kinds).unwrap();
+    let ledger = ["reactors/ledger/v1/ledger.proto"];
+    let embedded = Includes::embedded(&[FIXTURES]);
+    let (_, import) = read_set(&real_fs(), &out, &ledger, &embedded).unwrap();
+    let unnamed: Vec<&str> = [
+        (&sibling, "kinds/v1/kinds.proto"),
+        (&sibling, "kinds/v1/one_source.proto"),
+        (&import, "reactors/ledger/v1/ledger.proto"),
+        (&import, "reactors/orders/v1/orders.proto"),
+        (&import, "reactors/payments/v1/payments.proto"),
+    ]
+    .into_iter()
+    .filter(|(lines, read)| !lines.contains(&rerun_on_fixture(read)))
+    .map(|(_, read)| read)
+    .collect();
+    assert!(
+        unnamed.is_empty(),
+        "unnamed: {unnamed:?}\n{sibling:?}\n{import:?}"
+    );
+    for lines in [&sibling, &import] {
+        for line in lines {
+            let times = lines.iter().filter(|l| *l == line).count();
+            assert_eq!(times, 1, "{line}: {lines:?}");
+        }
+    }
+    let lines = [sibling, import].concat();
+    let written = real_fs().real_path(&out).unwrap().display().to_string();
+    assert!(
+        lines.iter().all(|line| !line.contains(&written)),
+        "{lines:?}"
     );
 }
 

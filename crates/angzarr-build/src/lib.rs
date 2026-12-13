@@ -1167,13 +1167,35 @@ fn build_descriptors(
     protos: &[&str],
     includes: &Includes<'_>,
 ) -> Result<Vec<u8>, BuildError> {
-    let (includes, options) = with_angzarr(fs, out, includes)?;
-    for directive in rerun_directives(fs, protos, &includes, options.as_deref())? {
+    let (bytes, directives) = read_set(fs, out, protos, includes)?;
+    for directive in directives {
         println!("{directive}");
     }
+    Ok(bytes)
+}
+
+/// protoc's descriptor set for `protos` and every other proto of their
+/// directories, and the Cargo directives that rerun the build when a file
+/// it read changes: every file of the set, each import included
+/// (`angzarr_codegen::files_read`), but what the build writes under `out`
+/// itself (angzarr's embedded protos and the codegen options), which would
+/// rerun it on every build.
+fn read_set(
+    fs: &dyn Fs,
+    out: &Path,
+    protos: &[&str],
+    includes: &Includes<'_>,
+) -> Result<(Vec<u8>, Vec<String>), BuildError> {
+    let (includes, options) = with_angzarr(fs, out, includes)?;
     let inputs = with_siblings(fs, protos, &includes);
     let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-    protoc(fs, out, &inputs, &includes)
+    let bytes = protoc(fs, out, &inputs, &includes)?;
+    let read = angzarr_codegen::files_read(&bytes).map_err(BuildError::Codegen)?;
+    let kept: Vec<PathBuf> = (includes.into_iter())
+        .filter(|include| !include.starts_with(out))
+        .collect();
+    let directives = rerun_directives(fs, &read, &kept, options.as_deref())?;
+    Ok((bytes, directives))
 }
 
 /// protoc's descriptor set for `protos`, written under `work`.
@@ -1300,13 +1322,16 @@ fn vendored_options(fs: &dyn Fs, root: &str) -> Result<PathBuf, BuildError> {
     }
 }
 
-/// Cargo reruns the build script when a proto changes: each proto, found
-/// under the first include holding it, and the consumer's copy of angzarr's
-/// options (embedded, they change with this crate). As `cargo:` lines,
-/// each path where `fs` puts it on disk: Cargo reads the file itself.
+/// Cargo reruns the build script when a file it read changes: the
+/// consumer's copy of angzarr's options (embedded, they change with this
+/// crate), and each proto of `read`, by import name, found under the first
+/// of `includes` holding it, each once. A proto none holds is protoc's own
+/// (`google/protobuf/*`), and changes with protoc, whose `PROTOC` is named.
+/// As `cargo:` lines, each path where `fs` puts it on disk: Cargo reads the
+/// file itself.
 fn rerun_directives(
     fs: &dyn Fs,
-    protos: &[&str],
+    read: &[String],
     includes: &[PathBuf],
     options: Option<&Path>,
 ) -> Result<Vec<String>, BuildError> {
@@ -1314,9 +1339,12 @@ fn rerun_directives(
     if let Some(options) = options {
         lines.push(rerun_if_changed(fs, options)?);
     }
-    for proto in protos {
+    for proto in read {
         if let Some(include) = first_holding(fs, includes, proto) {
-            lines.push(rerun_if_changed(fs, &include.join(proto))?);
+            let line = rerun_if_changed(fs, &include.join(proto))?;
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
         }
     }
     lines.push("cargo:rerun-if-env-changed=PROTOC".to_string());

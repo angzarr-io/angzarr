@@ -138,6 +138,14 @@ pub fn wire_modules(descriptor_set: &[u8], files: &[&str]) -> Result<String, Cod
     Ok(headed(".rs", rust::wire_modules(&packages)))
 }
 
+/// The import name of every file of `descriptor_set`, in its order: every
+/// file a generation over it reads, each import included (protoc's
+/// `--include_imports`), so a build reruns when any of them changes.
+pub fn files_read(descriptor_set: &[u8]) -> Result<Vec<String>, CodegenError> {
+    let pool = model::decode(descriptor_set)?;
+    Ok(pool.files().map(|f| f.name().to_string()).collect())
+}
+
 /// The Rust source generated for one proto package.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Generated {
