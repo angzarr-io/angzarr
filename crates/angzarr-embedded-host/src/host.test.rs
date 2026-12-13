@@ -783,10 +783,11 @@ fn threads() -> std::collections::BTreeSet<String> {
 /// the host gives, so the host decides where they run, and counts them.
 /// One child, both its streams captured, is its supervisor and two copies,
 /// three; its channel's connection is three more (tonic's connection and
-/// request buffer, hyper's HTTP/2 connection); and each of the two calls
-/// made by the time it is up, the health watch and Describe, is two
-/// (hyper's call, and the call's body, which waits on a task of its own
-/// until the HTTP/2 connection opens its stream). The runtime has one
+/// request buffer, hyper's HTTP/2 connection); and each of the three
+/// calls made by the time it is up, the health check that readies it, the
+/// health watch and Describe, is two (hyper's call, and the call's body,
+/// which waits on a task of its own until the HTTP/2 connection opens its
+/// stream). The runtime has one
 /// worker, so the connection cannot open a stream while a call is being
 /// sent and the count is exact. Stopping spawns none.
 #[test]
@@ -806,11 +807,11 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
                 .start(),
         )
         .expect("the host starts");
-    let (supervision, connection, calls) = (3, 3, 2 * 2);
+    let (supervision, connection, calls) = (3, 3, 3 * 2);
     assert_eq!(
         counting.spawned(),
         supervision + connection + calls,
-        "its supervisor and the copies of its child's two streams, its channel's connection, and its two calls"
+        "its supervisor and the copies of its child's two streams, its channel's connection, and its three calls"
     );
     let exits = runtime.block_on(host.shutdown());
     assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
@@ -1544,12 +1545,12 @@ fn a_healthy_child_is_checked_every_interval() {
 /// A child that answers no check, its health watch still SERVING, is down
 /// from its first unanswered check, its calls failing retryably without
 /// reaching it, and restarted at the first check past its grace; the new
-/// child answers (C-0764).
+/// child answers (C-0764). It is wedged once it is up: one wedged from its
+/// start never answers the check that readies it.
 #[test]
 fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     use crate::vitals::Verdict;
     let wedge = scratch("wedge");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::start(
         with(
             player(mode::SERVE),
@@ -1557,6 +1558,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
         ),
         3,
     );
+    std::fs::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
     let down = supervised.sit().expect_err("not sent");
@@ -1606,7 +1608,6 @@ fn a_child_not_serving_past_its_grace_is_restarted() {
 fn a_child_healthy_again_within_its_grace_is_not_restarted() {
     use crate::vitals::Verdict;
     let wedge = scratch("recover");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::start(
         with(
             player(mode::SERVE),
@@ -1614,6 +1615,7 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
         ),
         3,
     );
+    std::fs::write(&wedge, "").unwrap();
     let pid = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
     std::fs::remove_file(&wedge).unwrap();
@@ -1632,7 +1634,6 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
 fn past_its_restart_limit_a_child_stays_down() {
     use crate::vitals::Verdict;
     let wedge = scratch("limit");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::start(
         with(
             player(mode::SERVE),
@@ -1640,11 +1641,15 @@ fn past_its_restart_limit_a_child_stays_down() {
         ),
         1,
     );
+    std::fs::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
+    // Unwedged for the new child's readying check, wedged once it is up.
+    std::fs::remove_file(&wedge).unwrap();
     supervised.came_up(2);
+    std::fs::write(&wedge, "").unwrap();
     let second = pid_of(&supervised.handler());
     assert_ne!(second, first);
     assert_eq!(supervised.check(false), Verdict::Down);
@@ -1673,7 +1678,6 @@ fn past_its_restart_limit_a_child_stays_down() {
 fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
     use crate::vitals::Verdict;
     let wedge = scratch("reset");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::resetting(
         with(
             player(mode::SERVE),
@@ -1682,11 +1686,12 @@ fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
         1,
         INTERVAL * 3,
     );
+    std::fs::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
-    supervised.came_up(2);
     std::fs::remove_file(&wedge).unwrap();
+    supervised.came_up(2);
     for _ in 0..4 {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
@@ -1777,8 +1782,8 @@ fn start_on_the_clock(player: ComponentConfig, checks: u64) -> (Result<Host, Hos
     start_seeing(player, checks, None)
 }
 
-/// [`start_on_the_clock`], the clock moved on only once the starting
-/// child's watch has reported `first` (when given): forced, never raced.
+/// [`start_on_the_clock`], the clock moved on only once a check of the
+/// starting child has answered `first` (when given): forced, never raced.
 fn start_seeing(
     player: ComponentConfig,
     checks: u64,
@@ -2004,6 +2009,26 @@ fn a_child_exiting_before_it_serves_fails_its_start() {
         })
     );
     assert_eq!(files_in(&sockets), 0);
+}
+
+/// child-protocol.md §2 (review r4 F4): readiness is a `Check` of the
+/// child's overall server answering SERVING; a host MAY also watch (§8),
+/// and a child need serve no `Watch`. One whose health answers `Check` and
+/// refuses `Watch` comes up, its health then checked alone. The clock never
+/// moves: it is ready at its first check.
+#[test]
+fn a_child_serving_check_but_no_watch_comes_up() {
+    use fake_child::NO_WATCH_ENV;
+    let child = with(player(mode::SERVE), &[(NO_WATCH_ENV, "1")]);
+    let (started, _sockets) = start_on_the_clock(child, 0);
+    let host = started.expect("the child came up");
+    let answered = host
+        .handler("player")
+        .expect("its handler")
+        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .awaited();
+    assert!(answered.is_ok(), "{answered:?}");
+    host.shutdown_blocking();
 }
 
 /// Readiness waits for SERVING: a child NOT_SERVING when it starts, turned

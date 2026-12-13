@@ -39,8 +39,9 @@ use crate::remote::{Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProje
 pub enum Step {
     /// Its launch command found, and started.
     Launch,
-    /// Its gRPC health watch reporting SERVING on the socket the host
-    /// chose, within the start limit (`EMBEDDED_REASON_CHILD_NOT_SERVING`).
+    /// A `Check` of its gRPC health answering SERVING on the socket the
+    /// host chose, within the start limit
+    /// (`EMBEDDED_REASON_CHILD_NOT_SERVING`).
     Serving,
     /// `ComponentService.Describe` answered with a valid descriptor of
     /// its entry's kind.

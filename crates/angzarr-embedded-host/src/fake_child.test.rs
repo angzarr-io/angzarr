@@ -142,6 +142,9 @@ pub(crate) const CONTROL_ENV: &str = "ANGZARR_FAKE_CONTROL";
 pub(crate) const AGGREGATE_ENV: &str = "ANGZARR_FAKE_AGGREGATE";
 /// A path: while a file is there, a health `Check` never answers.
 pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
+/// Set: its health answers `Check` and refuses `Watch` (UNIMPLEMENTED), as
+/// a health server that serves only what child-protocol.md §2 requires.
+pub(crate) const NO_WATCH_ENV: &str = "ANGZARR_FAKE_NO_WATCH";
 /// A path: while a file is there, the fake describes itself as the
 /// component it names, its name and its aggregate both.
 pub(crate) const RENAMED_ENV: &str = "ANGZARR_FAKE_RENAMED";
@@ -656,6 +659,9 @@ impl Health for FakeHealth {
         &self,
         _: Request<HealthCheckRequest>,
     ) -> Result<Response<Self::WatchStream>, Status> {
+        if std::env::var_os(NO_WATCH_ENV).is_some() {
+            return Err(Status::unimplemented("no health watch"));
+        }
         let mut status = self.status.clone();
         let (send, sent) = tokio::sync::mpsc::channel(4);
         WATCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

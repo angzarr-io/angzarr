@@ -15,11 +15,13 @@
 //!    host's own), and its environment the host's with its config's `env`
 //!    set over it, or that `env` alone where its entry has `inherit_env:
 //!    false`;
-//! 2. waits for it to be ready: its gRPC health (`grpc.health.v1`, the
-//!    server's) reporting SERVING on that socket within the start limit,
-//!    there being no handshake line (decision 14.80), else
-//!    `EMBEDDED_REASON_CHILD_NOT_SERVING`, a child exiting first included;
-//! 3. watches its health, and calls `ComponentService.Describe`, refusing a child of another
+//! 2. waits for it to be ready: a `Check` of its gRPC health
+//!    (`grpc.health.v1`, the server's) answering SERVING on that socket
+//!    within the start limit, there being no handshake line (decision
+//!    14.80), else `EMBEDDED_REASON_CHILD_NOT_SERVING`, a child exiting
+//!    first included;
+//! 3. watches its health where it serves `Watch`, and calls
+//!    `ComponentService.Describe`, refusing a child of another
 //!    kind than its `kind` says, and one whose descriptor fails the
 //!    kernel's one validation (`angzarr_embedded::validate_descriptor`,
 //!    the rules a Rust registration meets too); an upcaster sidecar is not
@@ -33,8 +35,8 @@
 //!    (an upcaster sidecar), which
 //!    [`Host::register`] registers with the kernel;
 //! 5. supervises it: a child that exits is restarted at once, then with a
-//!    backoff while restarts fail; its
-//!    health is watched, and checked every interval within a deadline, and
+//!    backoff while restarts fail; its health is checked every interval
+//!    within a deadline (and watched, where it serves a watch), and
 //!    a child unhealthy past its grace is restarted, up to a restart limit
 //!    past which it stays down (the child protocol's supervision, decision
 //!    14.63); while it is down (exited, unhealthy, or given up) its

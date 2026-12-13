@@ -50,8 +50,8 @@
 //!   unhealthy_restart_limit: 3      # at most this often, then left down,
 //!   unhealthy_reset_ms: 600000      # the count clearing once a child is
 //!                                   # healthy this long, unbroken
-//!   start_poll_ms: 20               # a starting child's socket tried this
-//!                                   # often while nothing listens there
+//!   start_poll_ms: 20               # a starting child checked this often
+//!                                   # until it is ready
 //!   restart_backoff_multiplier: 2   # each failed restart's wait this many
 //!                                   # times the last
 //! store:
@@ -622,8 +622,9 @@ pub struct Supervision {
     /// bytes, so the host refuses a directory too long to hold its socket
     /// names.
     pub socket_dir: Option<PathBuf>,
-    /// How often a starting child's socket is tried, beside its check
-    /// interval, while nothing listens there; at least 1.
+    /// How often a starting child is tried, its socket connected and its
+    /// health checked, beside its check interval, until it is ready; at
+    /// least 1.
     pub start_poll_ms: NonZeroU64,
     /// What each restart that fails multiplies the wait before the next
     /// by (`initial_backoff_ms`, up to `max_backoff_ms`); at least 1, as

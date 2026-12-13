@@ -52,8 +52,8 @@ supervision:
   unhealthy_reset_ms: 300000      # the count clearing once a child is
                                   # healthy this long, unbroken
   socket_dir: /run/user/1000
-  start_poll_ms: 50               # a starting child's socket tried this
-                                  # often while nothing listens there
+  start_poll_ms: 50               # a starting child checked this often
+                                  # until it is ready
   restart_backoff_multiplier: 3   # each failed restart's wait this many
                                   # times the last
 
