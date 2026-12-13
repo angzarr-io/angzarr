@@ -1178,10 +1178,19 @@ mod bus_checks {
         catches(Flaw::Skips, "in stream order, once each", check).await;
     }
 
+    /// The orphan is carried: as it came, it is handed after the invented
+    /// predecessor and the check waits for a letter that never comes.
+    /// Where history can be purged it is read from the store, which lacks
+    /// it: the stream is held and dead-lettered, with the invented
+    /// predecessor handed.
     #[tokio::test(start_paused = true)]
     async fn the_missing_predecessor_check_fails_a_bus_that_invents_it() {
         let check = kit::a_missing_predecessor_holds_and_is_never_skipped;
-        catches(Flaw::Fabricates, "timed out", check).await;
+        let failure = match cfg!(feature = "purge") {
+            true => "never handed past its gap",
+            false => "timed out",
+        };
+        catches(Flaw::Fabricates, failure, check).await;
     }
 
     #[tokio::test(start_paused = true)]

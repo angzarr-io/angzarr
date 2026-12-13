@@ -729,7 +729,13 @@ async fn an_arrived_event_is_handed_as_it_came_and_a_reference_is_resolved() {
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 2).await;
-    assert_eq!(rig.spy.markers(), ["delivered", "resolved"]);
+    // Where history can be purged, a carried event is read again from the
+    // store before it is handed (bus-interface.md section 7).
+    let carried = match cfg!(feature = "purge") {
+        true => "resolved",
+        false => "delivered",
+    };
+    assert_eq!(rig.spy.markers(), [carried, "resolved"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1077,6 +1083,30 @@ async fn a_delivery_at_a_deleted_sequence_moves_the_mark_to_the_tombstone() {
     assert_eq!(rig.position("projector").await, 3);
     let first = script.settled().into_iter().find(|(_, s, _, _)| *s == 0);
     assert_eq!(first.map(|(_, _, _, settle)| settle), Some(Settle::Handled));
+}
+
+#[cfg(feature = "purge")]
+/// Why: a broker keeps its copy of an event after a purge deletes the event
+/// from the store (bus-interface.md section 7). A subscriber that lagged
+/// across the purge, handed the copy, would put erased data in a projection
+/// and have a policy react to it. Where history can be purged, a carried
+/// event is read again from the store before it is handed: gone there, the
+/// stream goes on from its tombstone.
+#[tokio::test(start_paused = true)]
+async fn a_carried_copy_of_a_purged_event_is_never_handed() {
+    let rig = Rig::with(2).await;
+    let copies = Harness::landed(&rig.run, &stream()).await;
+    Harness::purge(&rig.run, &stream()).await;
+    let tombstone = Harness::landed(&rig.run, &stream()).await;
+    let carried = (copies.into_iter().chain(tombstone))
+        .map(|page| (stream(), page.plain_sequence(), Body::Event(Box::new(page))));
+    let mut hub = rig.hub(Scripted::new(carried.collect::<Vec<_>>()));
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || spy.handed().contains(&2)).await;
+    assert_eq!(rig.spy.handed(), [2], "the tombstone, never a purged copy");
+    assert!(served.failures().is_empty(), "no miss: {served:?}");
+    assert_eq!(rig.position("projector").await, 3);
 }
 
 /// A tracker that counts what the hub asks of it, and keeps marks in memory.

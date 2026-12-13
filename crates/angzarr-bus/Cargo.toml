@@ -15,7 +15,9 @@ publish = false
 # implementation enables it for its own tests (under dev-dependencies).
 contract = ["dep:tokio", "angzarr-ports/memory", "angzarr-ports/faulty"]
 # The suite's purge checks and the harness's `purge`: an implementation with
-# the purge capability. Off by default.
+# the purge capability, and the hub reading again from the store every event
+# a delivery carries (a broker's copy may be of a purged event). Off by
+# default.
 purge = ["angzarr-ports/purge"]
 
 # The handler types are each implementation's (angzarr-router's traits

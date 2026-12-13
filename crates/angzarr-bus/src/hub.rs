@@ -38,7 +38,11 @@
 //!   where none arrived, from the [`Recover`] stream (the store's canonical
 //!   copy), every one handed the same way. An arrived delivery is a hint and
 //!   a settlement owed, never data the hub depends on, and it is settled
-//!   only once the mark has passed it.
+//!   only once the mark has passed it. Where history can be purged (the
+//!   `purge` feature), an event a delivery carries is read again from the
+//!   store before it is handed: a broker keeps its copy of an event a purge
+//!   deleted, and a delivery at a deleted sequence goes on from the
+//!   stream's tombstone (bus-interface.md section 7).
 //! - **A miss holds**: a sequence the authoritative store lacks is a loss,
 //!   not a delay: the fill stops there; every waiting delivery is answered
 //!   held (redelivered later); at the retry cap each is dead-lettered, its
@@ -106,6 +110,10 @@ use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscript
 
 /// The code of a missing sequence's failure, as served.
 pub const MISSING: &str = "angzarr-bus-predecessor-missing";
+
+/// Whether history can be purged in this build: then the event a delivery
+/// carries is never handed as it came, but read again from the store.
+const PURGES: bool = cfg!(feature = "purge");
 
 /// What a handler is handed: one event of a stream.
 #[derive(Clone, Copy, Debug)]
@@ -996,7 +1004,7 @@ where
         let counted = first.and_then(|waiter| waiter.attempt);
         let body = first.map_or(Body::Reference, |waiter| waiter.body.clone());
         let page = match body {
-            Body::Event(page) => Some(*page),
+            Body::Event(page) if !PURGES => Some(*page),
             _ => match self.resolved(at, stream, sequence).await {
                 Ok(page) => page,
                 Err(error) => return self.released(waiters, error),
