@@ -286,39 +286,14 @@ const VARINT: u8 = 0;
 const LEN: u8 = 2;
 
 /// The `(field, wire type)` of each top-level field of a message, or `None`
-/// if the bytes are not a well-formed message at that level.
+/// if the bytes are not a well-formed message at that level: one the wire
+/// reader (`wire_fields`) reads no field from, or a field numbered 0 or past
+/// `u32`.
 fn top_level(mut bytes: &[u8]) -> Option<Vec<(u32, u8)>> {
-    fn varint(bytes: &mut &[u8]) -> Option<u64> {
-        let mut value = 0u64;
-        // Ten groups of seven bits cover 64; a tenth byte's excess bits are
-        // shifted out, and an eleventh byte is no varint.
-        for shift in (0..64).step_by(7) {
-            let (&byte, rest) = bytes.split_first()?;
-            *bytes = rest;
-            value |= u64::from(byte & 0x7f) << shift;
-            if byte & 0x80 == 0 {
-                return Some(value);
-            }
-        }
-        None
-    }
     let mut fields = Vec::new();
     while !bytes.is_empty() {
-        let tag = varint(&mut bytes)?;
-        let field = u32::try_from(tag >> 3).ok().filter(|f| *f != 0)?;
-        let kind = u8::try_from(tag & 7).ok()?;
-        match kind {
-            VARINT => {
-                varint(&mut bytes)?;
-            }
-            1 => bytes = bytes.get(8..)?,
-            LEN => {
-                let len = usize::try_from(varint(&mut bytes)?).ok()?;
-                bytes = bytes.get(len..)?;
-            }
-            5 => bytes = bytes.get(4..)?,
-            _ => return None,
-        }
+        let (number, kind, _, _) = crate::wire_fields::field(&mut bytes)?;
+        let field = u32::try_from(number).ok().filter(|f| *f != 0)?;
         fields.push((field, kind));
     }
     Some(fields)

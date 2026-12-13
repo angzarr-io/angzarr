@@ -180,5 +180,6 @@ mod send;
 mod sequence;
 pub mod split;
 pub mod wire;
+mod wire_fields;
 
 pub use uuid;
