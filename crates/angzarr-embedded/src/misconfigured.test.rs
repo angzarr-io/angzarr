@@ -201,3 +201,13 @@ fn a_refusal_names_the_component_and_its_kind() {
         }
     );
 }
+
+/// Why: no spec key covers an application started without the host's
+/// spawner, so its refusal is this crate's own code, stable once written
+/// (codes are never reused), with nothing to name but the refusal itself.
+#[test]
+fn an_application_without_a_spawner_is_refused_under_the_crates_own_code() {
+    let refusal = super::Misconfigured::NoSpawner;
+    assert_eq!(refusal.code(), "angzarr-embedded-no-spawner");
+    assert!(refusal.args().is_empty());
+}

@@ -10,23 +10,26 @@
 //!     // The host's choice of socket directory: the runtime directory, else /tmp.
 //!     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
 //!     let sockets = angzarr_embedded_host::runtime_socket_dir(xdg).unwrap_or_else(|| "/tmp".into());
-//!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", sockets, register).await?);
+//!     // The host's executor: every task angzarr starts is handed to it.
+//!     let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
+//!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", sockets, spawn, register).await?);
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.kernel(), ...
 //!     app.shutdown().await; // or drop it: the children are told to stop
 //!     Ok(())
 //! }
 //!
-//! // A host that owns its runtime, store, bus and output: the config's
+//! // A host that owns its executor, store, bus and output: the config's
 //! // checks and settings, everything else its own.
 //! let host = Host::launcher(config.clone(), sockets)  // its socket directory
-//!     .on(runtime.clone())                      // its tokio runtime
+//!     .spawn_on(spawn.clone())                  // its executor
 //!     .output(Arc::new(MyLog))                  // its children's output
 //!     .start()
 //!     .await?;
 //! let app = App::from_config(&config, &languages, host, register)
 //!     .await?                                   // listed, exposable
 //!     .stores(OneStore::closing(store, |s: SqliteStore| s.close()))
+//!     .spawn_on(spawn)                          // required: its executor
 //!     .publish_to(bus)
 //!     .metrics(meter)
 //!     .wait_with(timer)
@@ -54,13 +57,16 @@
 //! caller ([`App::resumed`], [`Unserved`]), and its children's output goes
 //! where the application routes it ([`crate::ChildOutput`]).
 //!
-//! The App has no runtime and no thread of its own: the host's children
-//! are supervised on the caller's runtime, which is tokio's, with its
-//! timer, and its bus, when it hosts one ([`AppBuilder::bus_over`],
-//! [`AppBuilder::bus_from_store`]), is served there too. [`App::shutdown`]
-//! drains the bus, stops the children, then closes the stores, each
-//! awaited; dropping the App tells the bus and the children to stop and
-//! drops the stores.
+//! The App has no runtime and no thread of its own, and is given the host's
+//! spawner, which it cannot start without ([`AppBuilder::spawn_on`]): its
+//! bus, when it hosts one ([`AppBuilder::bus_over`],
+//! [`AppBuilder::bus_from_store`]), is served on a task handed to it, and
+//! its host's children are supervised on tasks handed to the spawner that
+//! host was started with ([`crate::Launcher::spawn_on`]); its calls are
+//! awaited on the caller's runtime, which is tokio's, with its timer.
+//! [`App::shutdown`] drains the bus, stops the children, then closes the
+//! stores, each awaited; dropping the App tells the bus and the children
+//! to stop and drops the stores.
 
 // The kernel's own Failure, as Kernel::handle_any returns it, is what
 // every call of the App answers.
@@ -79,8 +85,8 @@ use angzarr_embedded::v1::{CommandBook, Cover, EventBook, EventPage, ReferenceBo
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
     DeadLetterLog, EventStore, Failure, Handled, Kernel, KernelError, Malformed, OnPolicyBug,
-    OnRetryable, Publishes, Recorded, Registry, Sampled, SnapshotPolicy, StoreError, StreamRef,
-    Wait,
+    OnRetryable, Publishes, Recorded, Registry, Sampled, SnapshotPolicy, Spawn, StoreError,
+    StreamRef, Wait,
 };
 use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
@@ -110,9 +116,13 @@ use crate::wait::TokioWait;
 /// daemon whose working directory is `/` sets it absolute or brings its own
 /// store through [`App::from_config`]) on the caller's runtime, and starts
 /// the [`App`] on it ([`AppBuilder::start`]: resuming the policy work the
-/// store still owes) before it returns. The [`App`] is
-/// how the application sends commands and reads its streams; dropping it
-/// tells the children to stop. Its kernel's settings are the config's: `policy`,
+/// store still owes) before it returns. Every task it starts (the
+/// config's read, its children's supervisors and their output's copies)
+/// is handed to `spawn`, the host's spawner ([`crate::TokioSpawn`] on a
+/// `#[tokio::main]`'s runtime): the host's executor, never one of its own.
+/// The SQLite store's connections are sqlx's, each with its own worker
+/// thread. The [`App`] is how the application sends commands and reads its
+/// streams; dropping it tells the children to stop. Its kernel's settings are the config's: `policy`,
 /// `retry` and `store.snapshots`. A component exposed (`expose`) that is registered
 /// as a process manager is refused ([`HostError::NotExposable`]): only an
 /// aggregate is served through the host's listener. On any refusal the
@@ -122,9 +132,10 @@ use crate::wait::TokioWait;
 pub async fn run(
     config: impl AsRef<Path>,
     socket_dir: impl Into<PathBuf>,
+    spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
-    run_with_languages(config, socket_dir, Languages::builtin(), register).await
+    run_with_languages(config, socket_dir, Languages::builtin(), spawn, register).await
 }
 
 /// [`run`], its components' `language` one of `languages`: the built-in
@@ -137,29 +148,32 @@ pub async fn run_with_languages(
     config: impl AsRef<Path>,
     socket_dir: impl Into<PathBuf>,
     languages: Languages,
+    spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
     let path = config.as_ref().to_path_buf();
-    let config = blocking(move || crate::config::read(&path)).await?;
-    run_with(config, socket_dir, languages, register).await
+    let config = blocking(&*spawn, move || crate::config::read(&path)).await??;
+    run_with(config, socket_dir, languages, spawn, register).await
 }
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
 /// than a file: built in code, or read by the caller
 /// ([`crate::config::parse`]). Its children's sockets go in the directory
 /// `config` names (`supervision.socket_dir`), else in `socket_dir`
-/// ([`Host::launcher`]). Its host is started on the
-/// caller's runtime with its defaults, and its store opened after the
-/// config's checks pass ([`App::from_config`]): a host that brings its
-/// own store, runtime or children's output calls those itself.
+/// ([`Host::launcher`]). Its host and the App are given `spawn`, the
+/// host's spawner, its host's other settings its defaults, and its store
+/// is opened after the config's checks pass ([`App::from_config`]): a host
+/// that brings its own store or children's output calls those itself.
 pub async fn run_with(
     config: HostConfig,
     socket_dir: impl Into<PathBuf>,
     languages: Languages,
+    spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
     let host = Host::launcher(config.clone(), socket_dir)
         .languages(languages.clone())
+        .spawn_on(spawn.clone())
         .start()
         .await?;
     let configured = App::from_config(&config, &languages, host, register).await?;
@@ -186,7 +200,8 @@ pub async fn run_with(
     let refused = |e: Misconfigured| HostError::Register {
         cause: Report::of(&e),
     };
-    configured.stores(stores).start().await.map_err(refused)
+    let builder = configured.stores(stores).spawn_on(spawn);
+    builder.start().await.map_err(refused)
 }
 
 /// An application's parts its config gives, held to it ([`App::from_config`]):
@@ -203,7 +218,8 @@ pub struct Configured {
 
 impl Configured {
     /// The application of these parts, its streams kept in `stores`,
-    /// every other setting the builder's default until set.
+    /// every other setting the builder's default until set, and the host's
+    /// spawner still to be given ([`AppBuilder::spawn_on`]).
     pub fn stores<R: Stores>(self, stores: R) -> AppBuilder<R> {
         App::builder(stores, self.registry)
             .host(self.host)
@@ -367,13 +383,16 @@ fn listed(
     }
 }
 
-/// `work`, which blocks (reading the config's file), run off the caller's
-/// async workers. A panic in it is the caller's.
-async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
-    match tokio::task::spawn_blocking(work).await {
-        Ok(done) => done,
-        Err(error) => std::panic::resume_unwind(error.into_panic()),
-    }
+/// `work`, which blocks (reading the config's file), run on a task handed
+/// to `spawn`, the host's spawner, whose executor it blocks while it runs.
+/// A panic in it is the caller's; dropped by the host's executor before it
+/// ends, it is [`HostError::RuntimeGone`].
+async fn blocking<T: Send + 'static>(
+    spawn: &dyn Spawn,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, HostError> {
+    let ended = crate::spawn::spawned(spawn, async move { work() }).ended();
+    ended.await.ok_or(HostError::RuntimeGone)
 }
 
 /// `work` awaited, each poll of it, when business code `may_block`, on a
@@ -419,9 +438,9 @@ pub struct AppBuilder<R: Stores> {
     /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
     /// [`AppBuilder::bus_from_store`]).
     bus: Option<crate::bus::Planned>,
-    /// Where its bus is served: the runtime `start` is awaited on until
-    /// given.
-    bus_runtime: Option<tokio::runtime::Handle>,
+    /// The host's spawner ([`AppBuilder::spawn_on`]): none until given, and
+    /// an application given none is refused at start.
+    spawn: Option<Arc<dyn Spawn>>,
 }
 
 /// The kernel's ports and settings an [`App`] passes it, each the kernel's
@@ -543,8 +562,11 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// The application, started: the policy work each store
-    /// [`Stores::at_start`] names still owes is resumed
+    /// The application, started. Refused ([`Misconfigured::NoSpawner`])
+    /// when it was given no spawner ([`AppBuilder::spawn_on`]), before
+    /// anything of it runs: its host's children stopped and its stores
+    /// closed again first ([`App::shutdown`]). Then the policy work each
+    /// store [`Stores::at_start`] names still owes is resumed
     /// ([`Kernel::resume`]: what a crash left between a commit and its
     /// policies' steps) at [`started_at`]. A resume that fails does not
     /// stop the start: the work stays the store's to owe, its step
@@ -553,7 +575,8 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// Then its bus, if it hosts one ([`AppBuilder::bus_over`],
     /// [`AppBuilder::bus_from_store`]), is built, its subscriptions
-    /// subscribed and its serve spawned ([`crate::bus`]). A subscription
+    /// subscribed and its serve handed to the host's spawner
+    /// ([`crate::bus`]). A subscription
     /// the bus refuses (one the registry runs inline, a reader's name
     /// clashing with an inline reader's, a policy whose positions are kept
     /// in memory) fails the start with the bus's [`Misconfigured`]: no
@@ -575,6 +598,10 @@ impl<R: Stores> AppBuilder<R> {
             exposed: self.exposed,
             resumed: Vec::new(),
         };
+        let Some(spawn) = self.spawn else {
+            app.shutdown().await;
+            return Err(Misconfigured::NoSpawner);
+        };
         let sampled = started_at();
         let mut failed = Vec::new();
         for key in app.stores.at_start() {
@@ -584,11 +611,8 @@ impl<R: Stores> AppBuilder<R> {
         }
         app.resumed = failed;
         if let Some(planned) = self.bus {
-            let runtime = self
-                .bus_runtime
-                .unwrap_or_else(tokio::runtime::Handle::current);
             let core: Arc<dyn crate::bus::KernelOf> = app.core.clone();
-            match crate::bus::start(planned, core, &runtime).await {
+            match crate::bus::start(planned, core, &*spawn).await {
                 crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
                 crate::bus::Started::Refused(refused) => {
                     app.shutdown().await;
@@ -632,12 +656,13 @@ where
     /// let nats = NatsTransport::new(client, Settings::default()); // angzarr-bus-nats
     /// nats.ensure_stream().await?;
     /// let app = App::builder(OneStore::new(store), registry)
+    ///     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
     ///     .bus_over(nats, [
     ///         Subscription::projector(Scope::aggregate("order"), credit, Box::new(summary)),
     ///         Subscription::policy(one, BusPolicy::new(descriptor, fulfillment)?),
     ///     ])
     ///     .start()
-    ///     .await?; // the bus serving on this runtime, or refused; app.caught_up() its readiness
+    ///     .await?; // the bus served on a task the host's spawner runs, or refused; app.caught_up() its readiness
     /// app.shutdown().await; // the bus drained first
     /// ```
     pub fn bus_over<P>(
@@ -677,10 +702,14 @@ where
 }
 
 impl<R: Stores> AppBuilder<R> {
-    /// The tokio runtime the application's bus is served on: the one
-    /// [`AppBuilder::start`] is awaited on until given.
-    pub fn bus_on(mut self, runtime: tokio::runtime::Handle) -> AppBuilder<R> {
-        self.bus_runtime = Some(runtime);
+    /// The host's spawner, which runs every task the application hands off
+    /// (its bus's serve): required, as angzarr starts no runtime, thread or
+    /// task of its own, and [`AppBuilder::start`] refuses an application
+    /// given none ([`Misconfigured::NoSpawner`]). Its tasks use tokio's
+    /// timer and sockets, so it runs them within a tokio runtime, as
+    /// [`crate::TokioSpawn`] does.
+    pub fn spawn_on(mut self, spawn: Arc<dyn Spawn>) -> AppBuilder<R> {
+        self.spawn = Some(spawn);
         self
     }
 }
@@ -779,7 +808,8 @@ impl<R: Stores> App<R> {
     /// An application from its parts: `registry` and `stores`, the kernel's
     /// settings its defaults (its timer [`TokioWait`]), no remote components, no
     /// dead-letter log (the store keeps the letters), until the builder is
-    /// told otherwise.
+    /// told otherwise; and no spawner, which it must be given
+    /// ([`AppBuilder::spawn_on`]).
     pub fn builder(stores: R, registry: Registry) -> AppBuilder<R> {
         AppBuilder {
             host: Host::none(),
@@ -791,7 +821,7 @@ impl<R: Stores> App<R> {
             snapshots: SnapshotPolicy::default(),
             exposed: BTreeMap::new(),
             bus: None,
-            bus_runtime: None,
+            spawn: None,
         }
     }
 

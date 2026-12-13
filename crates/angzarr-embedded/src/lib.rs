@@ -132,6 +132,7 @@ mod registry;
 mod root;
 mod route;
 mod snapshot_policy;
+mod spawn;
 mod store;
 mod stream;
 mod sync;
@@ -237,6 +238,7 @@ pub use publish::Publishes;
 pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
+pub use spawn::Spawn;
 #[cfg(feature = "purge")]
 pub use store::Purge;
 pub use store::{
@@ -333,6 +335,10 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         kind: "COMPONENT_KIND_AGGREGATE".to_string(),
         expected: "COMPONENT_KIND_POLICY".to_string(),
     }));
+    // The host's wiring refused, under the crate's code: an application
+    // started without the host's spawner, neither a registration nor a
+    // descriptor.
+    samples.push(Box::new(Misconfigured::NoSpawner));
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),
     }));

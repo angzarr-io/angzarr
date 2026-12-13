@@ -377,12 +377,30 @@ fn the_generated_main_gives_the_host_a_short_socket_directory() {
     for chosen in [
         "std::env::var_os(\"XDG_RUNTIME_DIR\")",
         "angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"/tmp\".into())",
-        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), register)",
+        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register)",
     ] {
         assert!(main.contains(chosen), "{chosen}:\n{main}");
     }
     for deep in ["TMPDIR\")", "temp_dir()"] {
         assert!(!main.contains(deep), "{deep}:\n{main}");
+    }
+}
+
+/// The owner's ruling (2026-12-12): angzarr is a library and starts no
+/// runtime, thread or task of its own; every task it starts is handed to
+/// the spawner the host gives it. The generated main is the host binary:
+/// its `#[tokio::main]` runtime is the host's executor, and it hands `run`
+/// that runtime's spawner.
+#[test]
+fn the_generated_main_hands_the_host_its_runtimes_spawner() {
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let main = &file(&files, "src/main.rs").source;
+    for handed in [
+        "#[tokio::main]",
+        "let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());",
+        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register)",
+    ] {
+        assert!(main.contains(handed), "{handed}:\n{main}");
     }
 }
 

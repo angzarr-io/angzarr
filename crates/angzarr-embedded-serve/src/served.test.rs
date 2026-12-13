@@ -19,7 +19,7 @@ use angzarr_embedded::v1::{
     ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, KernelError, Malformed, Registry, StepError};
-use angzarr_embedded_host::{App, Arrival, Expose, OneStore};
+use angzarr_embedded_host::{App, Arrival, Expose, OneStore, TokioSpawn};
 
 use super::{exposed, failed, reach_of, ServedApp};
 
@@ -150,6 +150,7 @@ pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
         .and_then(|registry| registry.described_projector(summary_descriptor(), Summary))
         .expect("registers");
     let app = App::builder(OneStore::new(store), registry)
+        .spawn_on(Arc::new(TokioSpawn::current()))
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()
         .await

@@ -113,6 +113,10 @@ pub enum Misconfigured {
         from_type: String,
         to_type: String,
     },
+    /// An application started with no spawner ([`Spawn`](super::Spawn)):
+    /// its tasks run on the host's executor only, and angzarr starts none
+    /// of its own. `angzarr-embedded-no-spawner`.
+    NoSpawner,
 }
 
 impl fmt::Display for Misconfigured {
@@ -151,6 +155,7 @@ impl Diagnostic for Misconfigured {
             M::UpcastFromCurrentType { .. } => AngzarrReason::UpcastFromCurrentType,
             M::UpcastRuleDuplicate { .. } => AngzarrReason::UpcastRuleDuplicate,
             M::UpcastChainNotCurrent { .. } => AngzarrReason::UpcastChainNotCurrent,
+            M::NoSpawner => return coded_diagnostic::code!("no-spawner"),
         };
         key.as_str_name()
     }
@@ -241,6 +246,7 @@ impl Diagnostic for Misconfigured {
                 text(args::FROM_TYPE, from_type),
                 text(args::TO_TYPE, to_type),
             ],
+            M::NoSpawner => Vec::new(),
         }
     }
 }

@@ -25,7 +25,14 @@ async fn run_config(
     config: &HostConfig,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
 ) -> Result<App, HostError> {
-    run_with(config.clone(), SOCKETS, Languages::builtin(), register).await
+    run_with(
+        config.clone(),
+        SOCKETS,
+        Languages::builtin(),
+        crate::counted::current(),
+        register,
+    )
+    .await
 }
 
 /// A player aggregate served by the fake child.
@@ -319,11 +326,15 @@ async fn the_kernel_follows_the_configs_policy_setting() {
     use angzarr_embedded::OnPolicyBug;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .unwrap();
     assert_eq!(app.kernel().policy_bug(), OnPolicyBug::MovePast);
     drop(app);
     let path = written(&dir, "store:\n  in_memory: true\npolicy:\n  on_bug: stay\n");
-    let app = run(&path, SOCKETS, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .unwrap();
     assert_eq!(app.kernel().policy_bug(), OnPolicyBug::Stay);
     drop(app);
 }
@@ -337,7 +348,9 @@ async fn the_kernel_follows_the_configs_retry_setting() {
     use std::time::Duration;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .unwrap();
     assert_eq!(app.kernel().retryable(), OnRetryable::default());
     drop(app);
     let path = written(
@@ -345,7 +358,9 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         "store:\n  in_memory: true\nretry:\n  max_retries: 5\n  max_race_runs: 4\n  \
          initial_backoff_ms: 50\n  multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n",
     );
-    let app = run(&path, SOCKETS, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .unwrap();
     assert_eq!(
         app.kernel().retryable(),
         OnRetryable {
@@ -368,7 +383,9 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
     use std::num::NonZeroU64;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .unwrap();
     assert_eq!(app.kernel().snapshots(), &SnapshotPolicy::default());
     drop(app);
     let path = written(
@@ -376,7 +393,9 @@ async fn the_kernel_follows_the_configs_snapshot_setting() {
         "store:\n  in_memory: true\n  snapshots:\n    every: 3\n    aggregate:\n      \
          table:\n        every: 7\n",
     );
-    let app = run(&path, SOCKETS, nothing).await.unwrap();
+    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .unwrap();
     let n = |events: u64| NonZeroU64::new(events).unwrap();
     assert_eq!(
         app.kernel().snapshots(),
@@ -390,7 +409,9 @@ async fn a_missing_config_is_unreadable() {
     let dir = TestDir::new("angzarr-host-app");
     let path = dir.join("angzarr.yaml");
     assert_eq!(
-        run(&path, SOCKETS, nothing).await.err(),
+        run(&path, SOCKETS, crate::counted::current(), nothing)
+            .await
+            .err(),
         Some(HostError::ConfigUnreadable {
             path: path.display().to_string(),
             kind: "NotFound".to_string(),
@@ -405,7 +426,9 @@ async fn a_missing_config_is_unreadable() {
 async fn an_invalid_config_is_refused_where_it_goes_wrong() {
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n  lanuch: 1\n");
-    let refused = run(&path, SOCKETS, nothing).await.err();
+    let refused = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .err();
     assert!(
         matches!(
             &refused,
@@ -420,7 +443,9 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
-                run(&path, SOCKETS, nothing).await.err(),
+                run(&path, SOCKETS, crate::counted::current(), nothing)
+                    .await
+                    .err(),
                 Some(HostError::ConfigInvalid { .. })
             ),
             "{text:?}"
@@ -436,7 +461,9 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     let path = written(&dir, "store:\n  in_memory: true\npolicy:\n  on_bug: stay\n");
     let text = std::fs::read_to_string(&path).unwrap();
     let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
-    let from_file = run(&path, SOCKETS, nothing).await.unwrap();
+    let from_file = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
     assert_eq!(in_hand.kernel().policy_bug(), OnPolicyBug::Stay);
     assert_eq!(
@@ -459,7 +486,9 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         "component:\n  - name: table\n    kind: aggregate\n    language: rustacean\n\
          store:\n  in_memory: true\n",
     );
-    let refused = run(&path, SOCKETS, nothing).await.err();
+    let refused = run(&path, SOCKETS, crate::counted::current(), nothing)
+        .await
+        .err();
     assert_eq!(
         refused,
         Some(HostError::UnknownLanguage {
@@ -469,12 +498,67 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
         })
     );
     let languages = Languages::builtin().with(Language::in_process("rustacean"));
-    let app = run_with_languages(&path, SOCKETS, languages, |registry: &mut Registry| {
-        registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
-        Ok(())
-    })
+    let app = run_with_languages(
+        &path,
+        SOCKETS,
+        languages,
+        crate::counted::current(),
+        |registry: &mut Registry| {
+            registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
+            Ok(())
+        },
+    )
     .await;
     assert!(app.is_ok(), "{:?}", app.err());
+}
+
+/// Why: the owner's ruling (2026-12-12): the host supplies the spawner and
+/// angzarr starts no runtime, thread or task of its own, so there is no
+/// default to fall back on. An application built without one is refused
+/// at start, keyed, never left to run on an executor it was not given;
+/// its stores are closed again (and its host's children stopped) first.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_without_a_spawner_is_refused_when_built() {
+    use angzarr_embedded::angzarr_ports::memory::MemoryStore;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let closed = Arc::new(AtomicBool::new(false));
+    let closing = closed.clone();
+    let stores = OneStore::closing(MemoryStore::new(), move |_: MemoryStore| {
+        closing.store(true, Ordering::SeqCst);
+        std::future::ready(Ok(()))
+    });
+    let refused = App::builder(stores, Registry::new()).start().await.err();
+    assert_eq!(refused, Some(Misconfigured::NoSpawner));
+    assert!(closed.load(Ordering::SeqCst), "its stores closed again");
+}
+
+/// Why: the owner's ruling (2026-12-12): `run` is the generated main's one
+/// call, and every task it runs is the host's. The config's read, which
+/// blocks, is handed to the host's spawner, counted, never to a blocking
+/// pool or a thread of angzarr's; an application of in-process components
+/// only runs nothing else off its caller.
+#[tokio::test(flavor = "multi_thread")]
+async fn run_hands_its_config_read_to_the_hosts_spawner() {
+    let dir = TestDir::new("angzarr-host-app");
+    let path = written(
+        &dir,
+        "component:\n  - name: table\n    kind: aggregate\n    language: rust\n\
+         store:\n  in_memory: true\n",
+    );
+    let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
+    let app = run(
+        &path,
+        SOCKETS,
+        counting.clone(),
+        |registry: &mut Registry| {
+            registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
+            Ok(())
+        },
+    )
+    .await;
+    assert!(app.is_ok(), "{:?}", app.err());
+    assert_eq!(counting.spawned(), 1, "the config's read");
 }
 
 /// A store that cannot be opened fails the run, its cause the kernel's
@@ -804,6 +888,7 @@ mod concurrency {
         let app = run(
             in_memory(&dir, &["left", "right"]),
             SOCKETS,
+            crate::counted::current(),
             move |registry: &mut Registry| {
                 for aggregate in ["left", "right"] {
                     registry.command_handler(
@@ -852,6 +937,7 @@ mod concurrency {
         let app = run(
             in_memory(&dir, &["left"]),
             SOCKETS,
+            crate::counted::current(),
             move |registry: &mut Registry| {
                 registry.command_handler("left", Meeting(meeting), descriptor("left"))?;
                 Ok(())
@@ -1724,6 +1810,7 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
@@ -1782,6 +1869,7 @@ mod parts {
             .unwrap();
         let every_second = std::num::NonZeroU64::new(2).unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
             .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
             .start()
             .await
@@ -1826,6 +1914,7 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         let app = App::builder(Projects::default(), registry)
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
@@ -1867,6 +1956,7 @@ mod parts {
         registry.dispatch_policy(buggy()).unwrap();
         let log = Arc::new(MemoryDeadLetters::new());
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
             .dead_letter_log(log.clone())
             .start()
             .await
@@ -1914,6 +2004,7 @@ mod parts {
             .handler_projector(&["left"], counted.clone())
             .unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
@@ -1937,6 +2028,7 @@ mod parts {
             .handler_projector(&["left"], counted.clone())
             .unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
@@ -2009,6 +2101,7 @@ mod parts {
             )
             .unwrap();
         let app = App::builder(projects, registry)
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
@@ -2097,6 +2190,7 @@ mod hosted {
             .await
             .expect("the config holds")
             .stores(OneStore::new(MemoryStore::new()))
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
@@ -2117,6 +2211,7 @@ mod hosted {
             .await
             .unwrap()
             .stores(OneStore::new(MemoryStore::new()))
+            .spawn_on(crate::counted::current())
             .publish_to(published.clone())
             .metrics(metrics.clone())
             .sync_within(Some(Duration::from_secs(7)))
@@ -2165,6 +2260,7 @@ mod hosted {
                 .await
                 .unwrap()
                 .stores(OneStore::new(MemoryStore::new()))
+                .spawn_on(crate::counted::current())
                 .business_may_block(may_block)
                 .start()
                 .await
@@ -2217,6 +2313,7 @@ mod hosted {
             .await
             .unwrap()
             .stores(stores)
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");

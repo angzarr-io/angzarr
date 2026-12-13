@@ -61,11 +61,16 @@ fn socket_dir() -> std::path::PathBuf {
 #[tokio::main]
 async fn main() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
-    let app = angzarr_embedded_host::run(config, socket_dir(), |registry| {
-        angzarr_build_wiring_approvals_app::register(registry)?;
-        angzarr_build_wiring_scheduler_app::register(registry)?;
-        angzarr_build_wiring_app::register(registry)
-    })
+    let app = angzarr_embedded_host::run(
+        config,
+        socket_dir(),
+        std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        |registry| {
+            angzarr_build_wiring_approvals_app::register(registry)?;
+            angzarr_build_wiring_scheduler_app::register(registry)?;
+            angzarr_build_wiring_app::register(registry)
+        },
+    )
     .await
     .expect("the app runs");
 

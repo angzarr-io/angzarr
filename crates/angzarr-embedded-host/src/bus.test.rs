@@ -316,6 +316,7 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
     let app = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
         .await
@@ -353,6 +354,7 @@ async fn a_subscription_the_bus_refuses_fails_the_start() {
         .unwrap();
     let (seen, usher) = (Seen::default(), Usher::default());
     let started = App::builder(OneStore::new(MemoryStore::new()), registry)
+        .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
         .await;
@@ -377,6 +379,7 @@ async fn a_bus_projector_named_as_an_inline_projector_fails_the_start() {
         .unwrap();
     let (seen, usher) = (Seen::default(), Usher::default());
     let started = App::builder(OneStore::new(MemoryStore::new()), registry)
+        .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
         .await;
@@ -459,6 +462,7 @@ async fn a_subscription_refused_on_a_bus_over_a_transport_fails_the_start() {
     let (seen, usher) = (Seen::default(), Usher::default());
     let transport = Unopened::default();
     let started = App::builder(OneStore::new(MemoryStore::new()), registry)
+        .spawn_on(crate::counted::current())
         .bus_over(transport.clone(), on_bus(&seen, &usher))
         .start()
         .await;
@@ -471,6 +475,49 @@ async fn a_subscription_refused_on_a_bus_over_a_transport_fails_the_start() {
     assert_eq!(*transport.0.lock().unwrap(), 0, "no feed opened");
 }
 
+/// Why: the owner's ruling (2026-12-12): angzarr starts no task of its
+/// own. The App's bus is served on one task handed to the host's spawner,
+/// which the host counts; the App drains that task at shutdown and spawns
+/// nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
+    let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let app = App::builder(OneStore::new(MemoryStore::new()), registry())
+        .spawn_on(counting.clone())
+        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .start()
+        .await
+        .expect("the bus serves");
+    assert_eq!(counting.spawned(), 1, "the bus's serve");
+    let stopped = app.shutdown().await;
+    assert!(stopped.bus.expect("its bus").is_ok());
+    assert_eq!(counting.spawned(), 1, "stopping spawns nothing");
+}
+
+/// An executor that drops every task it is handed, unrun.
+struct Dropping;
+
+impl angzarr_embedded::Spawn for Dropping {
+    fn spawn(&self, task: angzarr_embedded::angzarr_ports::BoxFuture<'static, ()>) {
+        drop(task);
+    }
+}
+
+/// Why: the host's spawner runs every task to its end. One that drops the
+/// bus's serve unrun has broken that, and the App's start says so at once,
+/// naming it, rather than starting an App whose bus never serves.
+#[tokio::test(flavor = "multi_thread")]
+#[should_panic(expected = "the host's spawner dropped the bus's serve before its end")]
+async fn a_bus_serve_the_hosts_executor_drops_fails_the_start_naming_it() {
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let _ = App::builder(OneStore::new(MemoryStore::new()), registry())
+        .spawn_on(Arc::new(Dropping))
+        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .start()
+        .await;
+}
+
 /// Dropping the App is a stop, not a leak: the serve is told to stop and
 /// ends, releasing the store it held.
 #[tokio::test(flavor = "multi_thread")]
@@ -478,6 +525,7 @@ async fn dropping_the_app_stops_its_bus() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
     let app = App::builder(OneStore::new(store), registry())
+        .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
         .await

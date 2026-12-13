@@ -50,6 +50,7 @@ policy-output-no-body = a policy's output holds neither a command nor a fact
 unknown-component = no generated descriptor names the component "{ $component }"
 descriptor-undecodable = the generated descriptor of "{ $component }" does not decode: { $ext_err_txt }
 descriptor-of-another-kind = "{ $component }" is registered as a { $expected }, but its descriptor is a { $component_kind }
+no-spawner = the application was given no spawner: its tasks run on the host's executor only, and it starts none of its own
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
 upcast = upcasting a payload for stream { $stream } failed: { $error }

@@ -15,7 +15,7 @@ use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::{Registry, Sampled};
-use angzarr_embedded_host::{App, OneStore};
+use angzarr_embedded_host::{App, OneStore, TokioSpawn};
 use angzarr_embedded_serve::{edge, ServedApp};
 use angzarr_proto_transport_distributed::v1::edition_admin_service_server::EditionAdminService;
 use angzarr_proto_transport_distributed::v1::EndEditionRequest;
@@ -62,6 +62,7 @@ fn end_through(
         .expect("a runtime");
     runtime.block_on(async {
         let app = App::builder(OneStore::new(store.clone()), registry)
+            .spawn_on(Arc::new(TokioSpawn::current()))
             .start()
             .await
             .expect("the app starts");

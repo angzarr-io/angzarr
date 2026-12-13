@@ -218,6 +218,7 @@ pub async fn serve() -> Coordinated {
     use served_host::{App, Expose, OneStore};
     let store = MemoryStore::new();
     let app = App::builder(OneStore::new(store.clone()), table_registry())
+        .spawn_on(crate::counted::current())
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()
         .await

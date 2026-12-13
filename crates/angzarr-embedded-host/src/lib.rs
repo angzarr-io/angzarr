@@ -43,9 +43,13 @@
 //! host ends its health watch and closes its stdin to stop it. The launch
 //! contract is angzarr-project's `docs/design/child-protocol.md`.
 //!
-//! The host has no runtime and no thread of its own: its supervisors run
-//! on the tokio runtime the application gives it ([`Launcher::on`]) or
-//! starts it on. Its children are tokio's `tokio::process` children, which
+//! The host has no runtime and no thread of its own: every task it runs (a
+//! child's supervisor, the copy of a child's output, the App's bus, the
+//! read of a config's file) is handed to the spawner the application gives
+//! it ([`Launcher::spawn_on`], [`AppBuilder::spawn_on`]), the application's
+//! own or a [`TokioSpawn`] on its tokio runtime. A child's gRPC channel is
+//! tonic's, whose connection tasks tonic spawns on the runtime the channel
+//! is made on. Its children are tokio's `tokio::process` children, which
 //! tokio reaps through its process-wide SIGCHLD handling: compatible with
 //! a host that also launches through `tokio::process`, not with one that
 //! reaps every child itself (`waitpid(-1)`).
@@ -53,13 +57,15 @@
 //! **Delivery on a bus.** An [`App`] hosts the bus its bus-run
 //! projectors, policies and process managers are served on: the host hands
 //! a transport and the subscriptions in one builder call, and the App
-//! builds the bus, serves it on the host's runtime and stops it at
-//! shutdown ([`bus`]). Over NATS JetStream, the client the host's:
+//! builds the bus, serves it on a task handed to the host's spawner and
+//! stops it at shutdown ([`bus`]). Over NATS JetStream, the client the
+//! host's:
 //!
 //! ```ignore
 //! let nats = angzarr_bus_nats::NatsTransport::new(client, Settings::default());
 //! nats.ensure_stream().await?;
 //! let app = App::builder(OneStore::new(store), registry)
+//!     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
 //!     .bus_over(nats, subscriptions) // publishes each commit, pulls each feed
 //!     .start()
 //!     .await?; // a subscription the bus refuses fails the start
@@ -87,6 +93,7 @@ pub mod output;
 pub mod probe;
 pub mod remote;
 pub mod rpc;
+pub mod spawn;
 pub mod stores;
 pub(crate) mod vitals;
 pub mod wait;
@@ -111,6 +118,7 @@ pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
     RemoteProjectorHandler, RemoteUpcaster,
 };
+pub use spawn::TokioSpawn;
 pub use stores::{OneStore, Stores};
 pub use wait::{Draw, TokioWait};
 
@@ -139,6 +147,10 @@ pub(crate) mod fake_child;
 #[cfg(test)]
 #[path = "alone.test.rs"]
 pub(crate) mod alone;
+
+#[cfg(test)]
+#[path = "counted.test.rs"]
+pub(crate) mod counted;
 
 #[cfg(test)]
 #[path = "clock.test.rs"]

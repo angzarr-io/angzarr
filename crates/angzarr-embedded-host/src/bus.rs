@@ -17,10 +17,10 @@
 //! the inline work owed first, then builds the bus over the App's one
 //! store and kernel, subscribes every subscription (a refusal fails the
 //! start with the bus's `Misconfigured`, the App stopped again) and
-//! spawns its serve on the host's tokio runtime (the one `start` is
-//! awaited on, unless [`AppBuilder::bus_on`](crate::AppBuilder::bus_on)
-//! names another): no thread or runtime of its own, and no connection: the
-//! transport, and the client under it, are the host's.
+//! hands its serve to the host's spawner
+//! ([`AppBuilder::spawn_on`](crate::AppBuilder::spawn_on)): no thread,
+//! runtime or task of its own, and no connection: the transport, and the
+//! client under it, are the host's.
 //! [`App::caught_up`](crate::App::caught_up) says which subscriptions have
 //! caught up from the store (a readiness). [`App::shutdown`](crate::App::shutdown)
 //! stops the bus first and awaits its drain (positions recorded, the
@@ -43,11 +43,12 @@ use angzarr_embedded::angzarr_ports::{Arg, Cause};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, Kernel, KernelError, Misconfigured, Outbox,
-    Processed, ReadStore, Store, StoreError, Timestamp, Wait, Watch,
+    Processed, ReadStore, Spawn, Store, StoreError, Timestamp, Wait, Watch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
-use tokio::task::JoinHandle;
+
+use crate::spawn::{spawned, Joined};
 
 /// One component the App's bus serves: a projector over its scope, or a
 /// policy or process manager over its sources
@@ -240,11 +241,11 @@ pub(crate) struct Planned {
     pub(crate) subscriptions: Vec<BusSubscription>,
 }
 
-/// A bus being served: its stop, its serve's task, and which of its
+/// A bus being served: its stop, its serve's end, and which of its
 /// subscriptions are caught up. Dropped, it tells the serve to stop.
 pub(crate) struct Hosted {
     stop: StopHandle,
-    task: Option<JoinHandle<Ended>>,
+    task: Option<Joined<Ended>>,
     pub(crate) caught_up: CaughtUp,
 }
 
@@ -254,17 +255,18 @@ pub(crate) enum Started {
     Refused(Misconfigured),
 }
 
-/// `planned` launched on `runtime` through `core`'s kernel: once every
-/// subscription is subscribed (or one refused), what it came to.
-pub(crate) async fn start(
-    planned: Planned,
-    core: Arc<dyn KernelOf>,
-    runtime: &tokio::runtime::Handle,
-) -> Started {
+/// What a serve the host's executor dropped before its end leaves: [`Spawn`]
+/// runs every task to its end, so only a host breaking that does it.
+const DROPPED: &str = "the host's spawner dropped the bus's serve before its end";
+
+/// `planned` launched on a task handed to `spawn`, the host's spawner,
+/// through `core`'s kernel: once every subscription is subscribed (or one
+/// refused), what it came to.
+pub(crate) async fn start(planned: Planned, core: Arc<dyn KernelOf>, spawn: &dyn Spawn) -> Started {
     let (stop_handle, stop) = angzarr_bus::stop();
     let (told, said) = oneshot::channel();
     let serving = (planned.launch)(core, planned.subscriptions, stop, told);
-    let task = runtime.spawn(serving);
+    let task = spawned(spawn, serving);
     match said.await {
         Ok(Ok(caught_up)) => Started::Serving(Hosted {
             stop: stop_handle,
@@ -272,14 +274,14 @@ pub(crate) async fn start(
             caught_up,
         }),
         Ok(Err(refused)) => {
-            drop(task.await);
+            drop(task.ended().await);
             Started::Refused(refused)
         }
         // The serve ended before it said: it panicked, which is the
-        // caller's.
-        Err(_) => match task.await {
-            Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
-            _ => unreachable!("a serve says how its subscriptions came out before it ends"),
+        // caller's (resumed here), or the host's executor dropped it.
+        Err(_) => match task.ended().await {
+            Some(_) => unreachable!("a serve says how its subscriptions came out before it ends"),
+            None => panic!("{DROPPED}"),
         },
     }
 }
@@ -293,10 +295,7 @@ impl Hosted {
             .task
             .take()
             .expect("a hosted bus's task is held until it stops");
-        match task.await {
-            Ok(ended) => ended,
-            Err(error) => std::panic::resume_unwind(error.into_panic()),
-        }
+        task.ended().await.expect(DROPPED)
     }
 }
 

@@ -239,6 +239,7 @@ fn an_apps_simple_call_timed() {
             .unwrap();
         registry.handler_projector(&["meeting"], Silent).unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");

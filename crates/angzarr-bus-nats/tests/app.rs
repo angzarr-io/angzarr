@@ -20,7 +20,7 @@ use angzarr_embedded::v1::{
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
-use angzarr_embedded_host::{App, OneStore};
+use angzarr_embedded_host::{App, OneStore, TokioSpawn};
 use angzarr_ports::memory::MemoryStore;
 
 #[path = "contract/server.rs"]
@@ -165,6 +165,7 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     nats.ensure_stream().await.expect("the stream");
     let store = MemoryStore::new();
     let before = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(Arc::new(TokioSpawn::current()))
         .start()
         .await
         .expect("the app starts");
@@ -176,6 +177,7 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     let projector: Box<dyn DynProjectorHandler> = Box::new(seen.clone());
     let credit = Credit::new(NonZeroUsize::MIN);
     let app = App::builder(OneStore::new(store), registry())
+        .spawn_on(Arc::new(TokioSpawn::current()))
         .bus_over(
             nats,
             [Subscription::projector(

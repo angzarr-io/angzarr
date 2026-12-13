@@ -149,6 +149,9 @@ impl Entry {
         match via {
             Via::App => Entry::App(Box::new(
                 App::builder(OneStore::new(store), aggregate::registry())
+                    .spawn_on(std::sync::Arc::new(
+                        angzarr_embedded_host::TokioSpawn::current(),
+                    ))
                     .snapshot_policy(snapshots)
                     .start()
                     .await
