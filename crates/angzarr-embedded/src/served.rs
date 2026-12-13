@@ -91,7 +91,7 @@ impl<'k> Kernel<'k> {
             step_mark(store, &position[0]).await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
-        let book = self.upcast_trigger(source, page).await?;
+        let book = (self.upcast_trigger(source, page).await).map_err(Failure::Kernel)?;
         let orders = (run.orders(port, policy, &book, &position).await)
             .map_err(|error| downstream((Vec::new(), error)))?;
         let entries: Vec<OutboxEntry> = (orders.iter())
@@ -120,13 +120,15 @@ impl<'k> Kernel<'k> {
 
     /// Relay every entry `policy` left pending in the outbox (written with
     /// its position, not yet delivered: a crash, or a step that failed and
-    /// may be run again), each as [`Kernel::react_served`] relays one, at
-    /// `now`. Only a store failure is answered, the relay's reads', one
-    /// inside a relayed step or one keeping its dead letters, whatever
-    /// failed before it ([`Self::settled_on_open`]); the entry stays
-    /// pending unless the step gave up at the retry cap. A step's own
-    /// failure is the kernel's, dead-lettered or left pending, and answered
-    /// `Ok`.
+    /// may be run again), each as [`Kernel::react_served`] relays one, its
+    /// trigger upcast as the step's was, at `now`. An entry whose trigger
+    /// does not upcast stays pending, unrelayed (upcasting.md §5: what
+    /// needs the upcaster stays queued). Only a store failure is answered,
+    /// the relay's reads', one inside a relayed step or one keeping its
+    /// dead letters, whatever failed before it, and an upcaster that could
+    /// not be reached ([`Self::settled_on_open`]); the entry stays pending
+    /// unless the step gave up at the retry cap. A step's own failure is
+    /// the kernel's, dead-lettered or left pending, and answered `Ok`.
     pub(crate) async fn relay_pending<S: Store + Outbox>(
         &self,
         store: &S,
@@ -157,7 +159,10 @@ impl<'k> Kernel<'k> {
             };
             let book = match self.upcast_trigger(&source, &page).await {
                 Ok(book) => book,
-                Err(_) => continue,
+                Err(error) => {
+                    failed = Some(keep_failure(failed, (Vec::new(), StepError::Kernel(error))));
+                    continue;
+                }
             };
             let relay = run.relay(store, &mut port, policy, &book, order, entry);
             if let Err(met) = relay.await {
@@ -169,24 +174,38 @@ impl<'k> Kernel<'k> {
     }
 
     /// What opening a subscription answers of `relayed`, the owed work it
-    /// relayed in `run`, once settled ([`Self::settled`]): only a store
-    /// failure, a relayed step's or one keeping the dead letters the steps
-    /// raised, whatever failed before it (owner's rulings, 2026-12-12,
-    /// "store wins everywhere"). A step's own failure is the kernel's,
-    /// dead-lettered or left owed, and answered `Ok`.
+    /// relayed in `run`, once settled ([`Self::settled`]): a store failure,
+    /// a relayed step's or one keeping the dead letters the steps raised,
+    /// whatever failed before it (owner's rulings, 2026-12-12, "store wins
+    /// everywhere"); and an upcaster that could not be reached, UNAVAILABLE
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, what needed it left owed
+    /// (upcasting.md §5), once the letters are kept. A step's own failure
+    /// is the kernel's, dead-lettered or left owed, and answered `Ok`.
     async fn settled_on_open<P: Port>(
         &self,
         run: Run<'_>,
         port: &mut P,
         relayed: Result<(), Failed>,
     ) -> Result<(), KernelError> {
-        match self.settled(run, port, relayed).await {
+        let unreached = match self.settled(run, port, relayed).await {
             Err(Failure::Downstream {
                 error: StepError::Kernel(error @ KernelError::Store(_)),
                 ..
-            }) => Err(error),
-            _ => port.write_letters(None).await.map_err(KernelError::Store),
-        }
+            }) => return Err(error),
+            Err(Failure::Downstream {
+                error:
+                    StepError::Kernel(
+                        error @ KernelError::Upcast {
+                            error: crate::UpcastError::Unavailable { .. },
+                            ..
+                        },
+                    ),
+                ..
+            }) => Some(error),
+            _ => None,
+        };
+        port.write_letters(None).await.map_err(KernelError::Store)?;
+        unreached.map_or(Ok(()), Err)
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now, as the book
@@ -196,7 +215,7 @@ impl<'k> Kernel<'k> {
         &self,
         source: &Cover,
         page: &EventPage,
-    ) -> Result<EventBook, Failure<Infallible>> {
+    ) -> Result<EventBook, KernelError> {
         let book = |pages| EventBook {
             cover: Some(source.clone()),
             pages,
@@ -206,11 +225,9 @@ impl<'k> Kernel<'k> {
             .upcast_pages(&source.aggregate, vec![page.clone()])
             .await
             .map(book)
-            .map_err(|error| {
-                Failure::Kernel(KernelError::Upcast {
-                    stream: source.clone(),
-                    error,
-                })
+            .map_err(|error| KernelError::Upcast {
+                stream: source.clone(),
+                error,
             })
     }
 
@@ -327,9 +344,11 @@ impl<'k> Kernel<'k> {
 
     /// Send every output `manager`, a process manager a bus serves, left
     /// owed in the outbox, each as [`Kernel::manage_served`] sends one, at
-    /// `now`, then settle what they wrote. Only a store failure is
+    /// `now`, then settle what they wrote. An output whose trigger does not
+    /// upcast stays owed, unsent (upcasting.md §5). Only a store failure is
     /// answered, the relay's reads', one inside a sent step or one keeping
-    /// its dead letters, whatever failed before it ([`Run::relay_owed_of`],
+    /// its dead letters, whatever failed before it, and an upcaster that
+    /// could not be reached ([`Run::relay_owed_of`],
     /// [`Self::settled_on_open`]); the output stays owed unless its step
     /// gave up at the retry cap. A step's own failure is the kernel's,
     /// dead-lettered or left owed, and answered `Ok`.
