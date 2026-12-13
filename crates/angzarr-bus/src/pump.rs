@@ -103,7 +103,7 @@ where
         self.calls.retain_mut(|call| match call.as_mut().poll(cx) {
             Poll::Ready(Ok(())) => false,
             Poll::Ready(Err(error)) => {
-                failed = Some(error);
+                failed.get_or_insert(error);
                 false
             }
             Poll::Pending => true,
