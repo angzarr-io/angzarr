@@ -614,9 +614,10 @@ impl Bug {
         self
     }
 }
+/// Its key and its args, never English.
 impl ::std::fmt::Display for Bug {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(self.key)
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::std::error::Error for Bug {}
@@ -1526,9 +1527,10 @@ impl ::core::convert::From<PostRefused> for ::angzarr_embedded::markup::TypedRef
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for PostRefused {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for PostRefused {
@@ -1626,9 +1628,10 @@ impl ::core::convert::From<Unreasoned> for ::angzarr_embedded::markup::TypedRefu
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for Unreasoned {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Unreasoned {
@@ -1662,9 +1665,10 @@ impl ::core::convert::From<Listed> for ::angzarr_embedded::markup::TypedRefusal 
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for Listed {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Listed {
@@ -1688,9 +1692,10 @@ impl ::core::convert::From<Elsewhere> for ::angzarr_embedded::markup::TypedRefus
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for Elsewhere {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Elsewhere {
@@ -1724,9 +1729,10 @@ impl ::core::convert::From<Mislabeled> for ::angzarr_embedded::markup::TypedRefu
         ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
     }
 }
+/// Its code and its args, never English.
 impl ::std::fmt::Display for Mislabeled {
     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+        ::angzarr_embedded::coded_diagnostic::display(self, f)
     }
 }
 impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Mislabeled {
@@ -2473,8 +2479,8 @@ impl LedgerAuditPolicyRefusal {
 /// recorded. Its one `refused` callback, required when a command it sends can
 /// refuse, takes the command refused, a choice of exactly those commands, and
 /// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers one of the source's facts, or its `Bug`: it cannot
-/// decline.
+/// not compile), and answers as a reaction does, its `Outputs` of what its
+/// `sends` lists, or its `Bug`: it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(
