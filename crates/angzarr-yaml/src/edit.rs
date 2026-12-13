@@ -622,7 +622,7 @@ impl Meaningful {
             self.indent(i) == indent
                 && !is_item(self.text(i))
                 && split_key(self.text(i)).is_some_and(|(k, _)| {
-                    inline(k, 0).ok().as_ref().and_then(Value::as_str) == Some(key)
+                    inline(k, 0, 0).ok().as_ref().and_then(Value::as_str) == Some(key)
                 })
         })?;
         let mut end = at + 1;
@@ -670,7 +670,7 @@ impl Meaningful {
         if let Some(at) = key {
             let (_, rest) = split_key(self.text(at)).expect("a key line");
             if !rest.is_empty() {
-                return match inline(rest, 0) {
+                return match inline(rest, 0, 0) {
                     Ok(Value::Seq(_) | Value::Null) => Ok(Place::Inline { key: at }),
                     _ => Err(EditProblem::NotASequence),
                 };
@@ -969,7 +969,7 @@ impl View {
             *ind == indent
                 && !is_item(text)
                 && split_key(text).is_some_and(|(k, _)| {
-                    inline(k, 0).ok().as_ref().and_then(Value::as_str) == Some(key)
+                    inline(k, 0, 0).ok().as_ref().and_then(Value::as_str) == Some(key)
                 })
         }) else {
             return Ok(None);

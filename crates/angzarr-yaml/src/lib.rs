@@ -55,7 +55,16 @@
 //! style is written as a literal block scalar (`|`, `|-` or `|+`) when that
 //! reads back the same: nothing escaped but its line breaks, and a first
 //! line of text that does not start with a space. Every written document
-//! parses back to the value written.
+//! parses back to the value written, if that value nests no deeper than
+//! the reader reads.
+//!
+//! Collections nest at most 64 deep ([`MAX_DEPTH`]), block and flow
+//! levels counted together (`a: [[x]]` is three): a deeper document is
+//! refused ([`ParseProblem::NestedTooDeep`]), never read by a recursion
+//! that could run out of stack and abort the process. A file a person
+//! edits nests a handful of levels; 64 is far past any, and reading 64
+//! levels takes little of even a small thread's stack. A block sequence
+//! is read in time in proportion to its length.
 //!
 //! Every scalar is kept as its text: there is no type coercion, so `no`
 //! stays `"no"` and `1.10` stays `"1.10"`. The reader of a value decides what
@@ -688,18 +697,41 @@ pub fn parse(src: &str) -> Result<Value, Error> {
     if lines.is_empty() {
         return Ok(Value::Null);
     }
-    let mut p = Parser { lines, at: 0 };
+    let mut p = Parser {
+        lines,
+        at: 0,
+        dash_rest: None,
+    };
     let indent = p.lines[0].indent;
-    let v = p.block(indent)?;
-    if let Some(l) = p.lines.get(p.at) {
+    let v = p.block(indent, 0)?;
+    if let Some(l) = p.peek() {
         return err(l.no, ParseProblem::UnexpectedIndent);
     }
     Ok(v)
 }
 
+/// How deep collections may nest, block and flow levels counted together:
+/// past it a document is refused ([`ParseProblem::NestedTooDeep`]). Far past
+/// what a person writes by hand, and shallow enough that reading it takes
+/// little stack.
+const MAX_DEPTH: usize = 64;
+
+/// The depth inside a collection opening on line `no` within `depth`
+/// others: `depth + 1`, refused past [`MAX_DEPTH`].
+fn nest(no: usize, depth: usize) -> Result<usize, Error> {
+    if depth >= MAX_DEPTH {
+        return err(no, ParseProblem::NestedTooDeep { limit: MAX_DEPTH });
+    }
+    Ok(depth + 1)
+}
+
+/// The lines, and the next one to read. `dash_rest` is the rest of the
+/// item's dash line just read (`- key: value` gives `key: value`), at its
+/// content's indent: it is read next, before `lines[at]`.
 struct Parser<'a> {
     lines: Vec<Line<'a>>,
     at: usize,
+    dash_rest: Option<Line<'a>>,
 }
 
 /// Split `key: rest` at the first `:` followed by a space, a tab or the end
@@ -730,28 +762,37 @@ fn split_key(s: &str) -> Option<(&str, &str)> {
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> Option<&Line<'a>> {
-        self.lines.get(self.at)
+        self.dash_rest.as_ref().or_else(|| self.lines.get(self.at))
     }
 
-    /// A block at exactly `indent`: a sequence if it starts with `- `, else a
-    /// mapping, else a single scalar line.
-    fn block(&mut self, indent: usize) -> Result<Value, Error> {
+    /// Past the line [`Parser::peek`] gives.
+    fn advance(&mut self) {
+        if self.dash_rest.take().is_none() {
+            self.at += 1;
+        }
+    }
+
+    /// A block at exactly `indent`, within `depth` collections: a sequence
+    /// if it starts with `- `, else a mapping, else a single scalar line.
+    fn block(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         let first = self.peek().expect("a line");
         if is_item(&first.text) {
-            self.seq(indent)
+            self.seq(indent, nest(first.no, depth)?)
         } else if split_key(&first.text).is_some() {
-            self.map(indent)
+            self.map(indent, nest(first.no, depth)?)
         } else {
             let (no, text, block) = (first.no, first.text.clone(), first.block.clone());
-            self.at += 1;
+            self.advance();
             match block {
                 Some(value) => Ok(Value::Scalar(value)),
-                None => inline(&text, no),
+                None => inline(&text, no, depth),
             }
         }
     }
 
-    fn seq(&mut self, indent: usize) -> Result<Value, Error> {
+    /// A block sequence at `indent`, `depth` collections deep counting
+    /// itself.
+    fn seq(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         let mut items = Vec::new();
         while let Some(l) = self.peek() {
             if l.indent < indent {
@@ -768,36 +809,36 @@ impl<'a> Parser<'a> {
             let rest = &text[skip..];
             let inner = indent + skip;
             let (last, block) = (l.last, l.block.clone());
-            self.at += 1;
+            self.advance();
             if rest.is_empty() {
-                items.push(self.nested(indent, no)?);
+                items.push(self.nested(indent, depth)?);
             } else if let (Some(value), Some(_)) = (&block, header(rest)) {
                 items.push(Value::Scalar(value.clone()));
             } else {
                 // The rest of the dash line is a block at the item's own
                 // indent: `- key: value` starts a mapping (or `- - x` a
                 // sequence) whose further lines sit there, and anything else
-                // is that one line's value.
-                self.lines.insert(
-                    self.at,
-                    Line {
-                        no,
-                        last,
-                        indent: inner,
-                        text: match text {
-                            Cow::Borrowed(t) => Cow::Borrowed(&t[skip..]),
-                            Cow::Owned(t) => Cow::Owned(t[skip..].to_string()),
-                        },
-                        block,
+                // is that one line's value. It is read next, in place: no
+                // line moves.
+                self.dash_rest = Some(Line {
+                    no,
+                    last,
+                    indent: inner,
+                    text: match text {
+                        Cow::Borrowed(t) => Cow::Borrowed(&t[skip..]),
+                        Cow::Owned(t) => Cow::Owned(t[skip..].to_string()),
                     },
-                );
-                items.push(self.block(inner)?);
+                    block,
+                });
+                items.push(self.block(inner, depth)?);
             }
         }
         Ok(Value::Seq(items))
     }
 
-    fn map(&mut self, indent: usize) -> Result<Value, Error> {
+    /// A block mapping at `indent`, `depth` collections deep counting
+    /// itself.
+    fn map(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         let mut entries: Vec<(String, Value)> = Vec::new();
         while let Some(l) = self.peek() {
             if l.indent < indent {
@@ -818,36 +859,39 @@ impl<'a> Parser<'a> {
                     },
                 );
             };
-            let key = match inline(key, no)? {
+            let key = match inline(key, no, depth)? {
                 Value::Scalar(k) => k,
                 _ => return err(no, ParseProblem::KeyNotScalar),
             };
             if entries.iter().any(|(k, _)| *k == key) {
                 return err(no, ParseProblem::DuplicateKey { key });
             }
-            self.at += 1;
+            self.advance();
             let value = if rest.is_empty() {
                 // A sequence may sit at the key's own indent.
                 match self.peek() {
-                    Some(n) if n.indent == indent && is_item(&n.text) => self.seq(indent)?,
-                    _ => self.nested(indent, no)?,
+                    Some(n) if n.indent == indent && is_item(&n.text) => {
+                        self.seq(indent, nest(n.no, depth)?)?
+                    }
+                    _ => self.nested(indent, depth)?,
                 }
             } else if let Some(value) = block {
                 Value::Scalar(value)
             } else {
-                inline(rest, no)?
+                inline(rest, no, depth)?
             };
             entries.push((key, value));
         }
         Ok(Value::Map(entries))
     }
 
-    /// The block under a line at `indent`, or null if nothing is deeper.
-    fn nested(&mut self, indent: usize, _no: usize) -> Result<Value, Error> {
+    /// The block under a line at `indent`, within `depth` collections, or
+    /// null if nothing is deeper.
+    fn nested(&mut self, indent: usize, depth: usize) -> Result<Value, Error> {
         match self.peek() {
             Some(n) if n.indent > indent => {
                 let i = n.indent;
-                self.block(i)
+                self.block(i, depth)
             }
             _ => Ok(Value::Null),
         }
@@ -872,10 +916,11 @@ fn unsupported(text: &str) -> Option<ParseProblem> {
     }
 }
 
-/// A value written on one line: a flow collection or a scalar.
-fn inline(text: &str, no: usize) -> Result<Value, Error> {
+/// A value written on one line, within `depth` collections: a flow
+/// collection or a scalar.
+fn inline(text: &str, no: usize, depth: usize) -> Result<Value, Error> {
     let mut f = Flow { s: text, at: 0, no };
-    let v = f.value()?;
+    let v = f.value(depth)?;
     f.space();
     if f.at != f.s.len() {
         return err(
@@ -913,16 +958,18 @@ impl<'a> Flow<'a> {
         }
     }
 
-    fn value(&mut self) -> Result<Value, Error> {
+    /// A value within `depth` collections.
+    fn value(&mut self, depth: usize) -> Result<Value, Error> {
         self.space();
         if self.eat('[') {
+            let depth = nest(self.no, depth)?;
             let mut items = Vec::new();
             if self.eat(']') {
                 return Ok(Value::Seq(items));
             }
             loop {
                 self.no_empty_entry()?;
-                items.push(self.value()?);
+                items.push(self.value(depth)?);
                 if self.eat(']') {
                     return Ok(Value::Seq(items));
                 }
@@ -936,6 +983,7 @@ impl<'a> Flow<'a> {
             }
         }
         if self.eat('{') {
+            let depth = nest(self.no, depth)?;
             let mut entries: Vec<(String, Value)> = Vec::new();
             if self.eat('}') {
                 return Ok(Value::Map(entries));
@@ -949,7 +997,7 @@ impl<'a> Flow<'a> {
                 if !self.eat(':') {
                     return err(self.no, ParseProblem::ExpectedColon);
                 }
-                let v = self.value()?;
+                let v = self.value(depth)?;
                 if entries.iter().any(|(k, _)| *k == key) {
                     return err(self.no, ParseProblem::DuplicateKey { key });
                 }
@@ -1359,6 +1407,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         ParseProblem::BlockScalar,
         ParseProblem::UnspacedComment,
         ParseProblem::EmptyFlowEntry,
+        ParseProblem::NestedTooDeep { limit: MAX_DEPTH },
         ParseProblem::UnexpectedIndent,
         ParseProblem::ExpectedKeyValue { found: text("b") },
         ParseProblem::KeyNotScalar,

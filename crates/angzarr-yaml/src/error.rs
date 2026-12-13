@@ -38,6 +38,9 @@ pub enum ParseProblem {
     UnspacedComment,
     /// An entry of a flow collection with nothing in it (`[a, , b]`).
     EmptyFlowEntry,
+    /// A collection nested deeper than `limit` collections, block and flow
+    /// levels counted together.
+    NestedTooDeep { limit: usize },
     /// A line indented deeper than its block.
     UnexpectedIndent,
     /// A line in a mapping that is not `key: value`.
@@ -88,6 +91,7 @@ impl Diagnostic for Error {
             ParseProblem::BlockScalar => code!("block-scalar"),
             ParseProblem::UnspacedComment => code!("unspaced-comment"),
             ParseProblem::EmptyFlowEntry => code!("empty-flow-entry"),
+            ParseProblem::NestedTooDeep { .. } => code!("nested-too-deep"),
             ParseProblem::UnexpectedIndent => code!("unexpected-indent"),
             ParseProblem::ExpectedKeyValue { .. } => code!("expected-key-value"),
             ParseProblem::KeyNotScalar => code!("key-not-scalar"),
@@ -115,6 +119,7 @@ impl Diagnostic for Error {
                 args.push(("found", found.as_str().into()))
             }
             ParseProblem::DuplicateKey { key } => args.push(("key", key.as_str().into())),
+            ParseProblem::NestedTooDeep { limit } => args.push(("limit", Arg::from(*limit))),
             ParseProblem::BadUnicodeEscape { escape } | ParseProblem::UnknownEscape { escape } => {
                 args.push(("escape", escape.as_str().into()))
             }
