@@ -1,0 +1,720 @@
+# Embedded components as isolated tasks: design
+
+Status: **target design**, reached by the slices of §5. S0's interface
+tests are written; S1 to S7 remain, and parts of S4 are in place (§5,
+S4). Tracked as task `gloomy-widget`, with the rows it relates to
+(`hydrated-fiftieth`, `crested-wrongness`, `unsent-transfer`; §6).
+
+Code is cited by symbol. A file is named only where a symbol needs one.
+
+## 1. What and why
+
+Each component of an embedded application (an aggregate, a policy, a
+process manager, a projector) runs as its own tasks, behind the spec's
+generated gRPC service traits, and every other component reaches it only
+through a client of that trait. In one process the client is local: the
+proto request moves over a bounded in-memory channel with a one-shot reply,
+with no serialisation, no network and no loopback transport. Across
+processes the client is tonic's. To a caller a local component, a child
+process and a distributed one are the same trait.
+
+Why:
+
+- **Stalls are isolated.** A component that blocks, or waits out a retry
+  window, holds only its own tasks. The inline chain (§2) holds the caller
+  and every component after it. Tasks isolate stalls, not panics: a release
+  build aborts on panic.
+- **Embedded ports to multi-process by swapping the client.** That holds
+  only if no state is shared between components, only proto messages cross
+  the channel, both clients answer with the same codes, reason keys,
+  deadline and cancellation, and nothing is ordered beyond what the spec
+  promises. §2.3 lists what breaks those rules today.
+- **angzarr is a library.** It spawns onto the host's executor and starts no
+  runtime of its own.
+
+Done when the embedded and ports conformance suites pass with every
+component on tasks, both clients pass the same service suites, and no
+angzarr code starts its own runtime.
+
+## 2. The runtime today
+
+### 2.1 The command path: `Kernel::handle` and `Kernel::record`
+
+- `Kernel<'k>` borrows everything it uses:
+  - `&'k Registry`, `&'k dyn DeadLetterLog`, `&'k dyn Wait`,
+    `&'k SnapshotPolicy`, `Option<&'k dyn Publishes>` and `&'k dyn Metrics`;
+  - the store, as a generic `&S: Store` on each call.
+  - Nothing it holds is `'static`, so none of it can move into a spawned task.
+- `Kernel::handle` calls `handle_refusable`, then `handle_checked`, then
+  `chain`. `chain`:
+  1. builds one `Run<'k>`, the whole chain's mutable state: the `queue` of
+     streams to settle, `recorded: Recorded` (every step's books and
+     histories) and `letters: &CallLetters` (one dead-letter sink for the
+     call);
+  2. runs `Run::origin` (dedupe, load, decide, write) on the caller's future;
+  3. runs `Run::settle`: for every queued stream, `settle_stream` (policies)
+     then `settle_managers` (process managers), until the queue is empty;
+  4. runs `finish`, then `run_projectors` (`project_all`) for every
+     registry projector.
+- The caller awaits all of it. `Handled::Applied(Recorded)` carries every
+  book of the chain; `Failure::Downstream` and `Failure::Projection` carry
+  failures of components other than the one called.
+- **A policy step.** `Run::run_policy` calls `react`, then `orders`, which is
+  `PolicyComponent::react` in-process through angzarr-router's
+  `DynPolicyComponent`. Then `deliver`, `output`, `step` and `attempt`:
+  - a local target is decided in the same future (`coordinator::decide` over
+    the target's `DynCommandHandler`) and written through the `Port`;
+  - a remote target is reached through `forward` (`CoordinatorPort`).
+  - `StorePort::write` appends the target's events, then writes each
+    handler's positions in a write of its own (`write_positions`, through
+    the crate's one `step_write`): owner-scoped, each mark conditional on
+    the position its run holds. Two writes, but one future, one store handle
+    and one `Run`.
+  - There is no outbox on the inline policy path. A crash between the
+    target's write and the position's is recovered by derived-id dedupe.
+- **A process-manager step**, `Run::settle_managers`, runs inline in the same
+  `Run`, with an outbox: its outputs are written with the instance's append
+  and sent after. A registry holding a process manager over a store with no
+  outbox is refused (`KernelError::ProcessManagerWithoutOutbox`).
+- **Inline projectors**, `Kernel::project_all` over `Registry::projectors()`:
+  - each keeps a position per (projector, stream), written through the same
+    `step_write` as every other reader's (`Port::write_mark`), and is handed
+    a committed book from its position, the events between read from the
+    store first: at least once, in stream order;
+  - a failure is the caller's `Failure::Projection`; a dead-lettered failure
+    moves the mark with its letter.
+- **A sync call's named projectors** (`Kernel::handle_sync`) are handed the
+  call's books through `sync::Waited::project`, guarded by
+  `sync::guarded_dispatch` (`catch_unwind`), and their position moves past
+  what they answered, so the stream's next commit does not hand those events
+  again.
+- `Kernel::resume` sends what a process manager's outbox still owes, re-runs
+  what each policy and process manager owes from its position, then catches
+  every registered projector up from its own. It is the inline path's only
+  recovery.
+
+### 2.2 The other paths
+
+- **The bus** (angzarr-embedded `bus.rs`):
+  - `Bus<'h, S, T>` wraps `angzarr_bus::Hub<'h, T, P, KernelDispatch>`, which
+    borrows its positions (`&'h P`).
+  - A `BusPolicy` holds a policy or process manager the registry does not
+    hold ("never both"); a bus projector is a boxed `DynProjectorHandler`
+    subscription.
+  - The hub keeps per-(subscription, stream) marks in lanes:
+    `Positions::marks` is read once per serve, and `CreditGate` admits by
+    `OrderingKey` up to `Credit`, all inside ONE `serve` future (no spawn).
+  - `Kernel::react_served` and `relay_pending` (`served.rs`) follow the
+    outbox design for a bus policy; `Kernel::project_served` handles a
+    projector's item, its mark written by the hub.
+  - A subscription reports when it has caught up from the store
+    (`angzarr_bus::CaughtUp`, `Bus::caught_up`).
+- **Catch-up**: `CatchUp<P>` (`projector.rs`) is a projector path the
+  application runs, its marks in memory (`HeldRecord`) or in a `Positions`
+  tracker the subscriber supplies (`CatchUp::tracked`).
+- **The App** (angzarr-embedded-host `app.rs`):
+  - `App<R: Stores>` holds its `Host`, its stores, and an `Arc`-shared
+    `Core` (registry, seams, settings) that its bus's serve shares. Every
+    public call builds a borrowed `Kernel<'_>` over the core.
+  - `off_worker` wraps a call in `tokio::task::block_in_place` when
+    `business_may_block`.
+  - **The App hosts the bus.** `AppBuilder::bus_over(transport, subscriptions)`
+    (a transport that also publishes, such as angzarr-bus-nats'
+    `NatsTransport` over the host's client) or
+    `AppBuilder::bus_from_store(every, subscriptions)`; `AppBuilder::bus_on`
+    names the tokio runtime it is served on, else the one `start` is awaited
+    on. It is offered over one store (`OneStore`). `App::caught_up` is its
+    readiness; `App::shutdown` drains it first (`Shutdown::bus`).
+  - **`AppBuilder::start` returns `Result<App, Misconfigured>`**: it resumes
+    the owed inline work, then builds the bus and subscribes every
+    subscription; a subscription the bus refuses (one the registry runs
+    inline, a reader-name clash, a policy whose positions are in memory)
+    fails the start, the App stopped again first.
+  - Registry projectors run inline; only bus subscriptions run on the App's
+    bus.
+  - `App::serve_in` narrows `Handled` to the
+    `CommandHandlerCoordinatorService.Handle` answer.
+- **The host's children** (`host.rs`, `remote.rs`):
+  - **The host gives the socket directory**: `Host::launcher(config,
+    socket_dir)` and `run(config, socket_dir, register)`.
+    `runtime_socket_dir` takes the `XDG_RUNTIME_DIR` value the host read;
+    the crate reads no environment variable and has no default directory.
+  - The runtime is `Launcher::on(tokio::runtime::Handle)`, else
+    `Handle::try_current()`, else `HostError::NoRuntime`. Supervisors are
+    spawned with `runtime.spawn`; `output.rs` uses `tokio::spawn` and
+    `app.rs`'s blocking calls `spawn_blocking`.
+  - A child is called through `RemoteCommandHandler`, `RemotePolicyHandler`,
+    `RemoteProcessManagerHandler`, `RemoteProjectorHandler` and
+    `RemoteUpcaster`, which implement angzarr-router's traits by calling the
+    generated tonic clients over the supervised `Link`'s channel,
+    `status_to_coded` mapping errors back (one way only).
+  - The seam is tokio-specific; angzarr-embedded-host is native only, so that
+    is allowed.
+- **Threads angzarr starts itself:** `ThreadWait::wait` (`handle.rs`), a
+  `std::thread::spawn` per backoff, the kernel's default `Wait` on native;
+  and angzarr-store-sqlite's `sqlite.rs`. Neither is a runtime. A component
+  on tasks takes the host's `Wait` instead (§3, Q7).
+
+### 2.3 Shared state that crosses a component boundary
+
+| # | What is shared | Between | Symbol |
+|---|---|---|---|
+| X1 | One future and one `Run` (queue, `Recorded`, `CallLetters`) | the called aggregate, every policy and process manager it sets off, every target, every projector | `Kernel::chain`, `Run` |
+| X2 | One `&Registry` read by all components, the targets' `DynCommandHandler` called directly | policy to target | `Run::attempt` through `coordinator::decide` |
+| X3 | One store handle (`StorePort`) writing several components' rows in one call sequence | the target's events, then the policy's position | `StorePort::write` |
+| X4 | The caller's answer carries other components' outcomes | caller and downstream components | `Handled::books`, `Failure::Downstream`, `Failure::Projection` |
+| X5 | An inline projector runs in the caller's future: its position is its own, but its run and its failure are the caller's | projector and command | `project_all` |
+| X6 | Rust-only metadata beside Describe | registry and component | `PolicyEntry::declared`, `DescribedProjector`, `name()`/`sources()` on the router traits |
+| X7 | A source's upcaster called inside the policy's run | the source aggregate's upcaster and the policy | `Run::parts` through `Catalog::upcast_pages` |
+| X8 | `Arc<Mutex<..>>` lanes inside the hub, shared by every instance of a subscription | within one component | `Hub` internals |
+
+X8 is internal to one component and stays. X1 to X7 are what the tasks
+remove.
+
+## 3. Design
+
+- **D1. The task boundary is the coordinator tier.**
+  - Each component's coordinator role is its own task with its own inbox. It
+    owns that component's positions, outbox and dispatcher; it is reached
+    through the coordinator-tier service trait
+    (`CommandHandlerCoordinatorService`, `PolicyCoordinatorService.Execute`,
+    `ProjectorCoordinatorService.HandleSync/HandleAsync`), and it calls the
+    business logic through the component-tier trait (`ProjectorService.Project`
+    and so on).
+  - A host-run projector is a component-tier implementation registered with
+    its projector coordinator task.
+  - A process manager is reached through a new
+    `ProcessManagerCoordinatorService.Execute` rpc, reusing as much of the
+    policy path as it can. It is a spec change (§4 item 8); S5 needs it, S0 to
+    S3 do not.
+- **D2. Send: generated `MaybeSend` service twins.**
+  - Per service, angzarr-build generates a twin of tonic's server trait: the
+    same rpcs and messages (`tonic::Request<M>` in,
+    `Result<tonic::Response<R>, tonic::Status>` out, `&self`), its futures
+    `MaybeSend`. It is named `<svc>_twin::<Svc>Twin`
+    (`projector_coordinator_service_twin::ProjectorCoordinatorServiceTwin`),
+    beside tonic's `<svc>_server` and `<svc>_client` modules. A twin is
+    needed because tonic's traits require `Send` futures and a wasm
+    component's are not.
+  - On native the twin bridges to tonic in two ways:
+    - `<svc>_twin::Served<T>`, a newtype serving a twin as tonic's server
+      trait;
+    - the twin implemented for tonic's `<Svc>Client<Channel>`, so the gRPC
+      client is a twin.
+  - Not two blanket impls (`impl<T: Svc> Twin for T` and
+    `impl<T: Twin> Svc for T`), because together they make each trait
+    unimplementable directly (E0119).
+  - `tonic::Request` carries the caller's deadline (`grpc-timeout`) into the
+    local client, which is what makes the two clients' deadlines the same.
+  - `MaybeSend`, `MaybeSync` and `BoxFuture` are angzarr-proto's, so the
+    twins in the proto crates reach them; angzarr-ports and angzarr-router
+    re-export them, so their dependents name them as before. They are the
+    one bound that differs by target: `Send` (or `Sync`) on every target but
+    `wasm32`, and nothing there.
+- **D3. Errors.**
+  - Inside the local machinery (S2) the error is angzarr-router's
+    `CodedError` (`code`, `extras`, `grpc`): tonic-free, wasm-safe, and
+    already every component's failure shape. The twin (S3) speaks
+    `tonic::Status`; the local client maps `CodedError` to and from `Status`
+    with the `ErrorInfo` detail.
+  - There is one coded error type, `CodedError`: angzarr-coordinator-base's
+    `Coded` and `Code`, a second shape of the same thing, fold into it.
+  - The `CodedError` to and from `Status` round trip is written once, in a
+    new small crate above angzarr-router and tonic (its codegen only), and is
+    used by the generated local clients, angzarr-coordinator-grpc (which maps
+    `Coded` in its `status.rs`) and angzarr-embedded-host (whose
+    `status_to_coded` maps one way). Not in angzarr-router, because it may
+    not link tonic (R10, `just router-no-grpc`); not in
+    angzarr-proto-component, because it cannot see `CodedError` (the router
+    depends on it). The crate's row in `licences.tsv` comes before its code.
+  - The S3 test compares the two clients' statuses byte for byte (code,
+    message, details).
+- **D4. Describe.** Each task answers `ComponentService.Describe` from its
+  descriptor; registration builds the task from a `ComponentDescriptor`.
+- **D5. Handle answers its own stream only.** Handle answers once its own
+  stream has committed; it does not wait for the policies its command sets
+  off. HandleSync also waits for the named projectors. `Failure::Downstream`
+  and `Failure::Projection` go; `Kernel::resume` becomes each task's
+  catch-up at start; the conformance tags `divergence_in_process_chain` and
+  `divergence_no_outbox` go (S5). What the position and outbox design still
+  owes on the inline chain (an outbox for inline policies, Handle answering
+  its own stream) is built in S4 and S5, not on the inline chain first,
+  because that work would be thrown away.
+  - Projectors run on the bus: an App that registers projectors and hosts no
+    bus is refused when it is built, with a coded `Misconfigured`. A wasm or
+    kernel-only application that registers projectors adds a bus or drops
+    them.
+- **D6. One spawned task per instance.** A component is one dispatcher task
+  plus `credit` instance tasks, all spawned when it starts and none after. A
+  blocking business call stalls its own instance only, on a multi-thread
+  runtime.
+- **Q4. A full inbox sheds the call**: a new core key,
+  `ANGZARR_REASON_COMPONENT_BUSY {component}`, UNAVAILABLE, retryable,
+  answered at once, never queued and never blocked. Shed, not block, as
+  Akka's non-blocking bounded mailbox and Orleans' load shedding do (§7). The
+  spec text is drafted in §4.
+- **Q7. The host supplies `Wait`.** A component's deadlines and backoff are
+  timed on the `Wait` it is started with (`Dispatcher::start(spawn, wait)`),
+  and there is no default: `NoWait` completes at once, so a deadline timed
+  on it would pass at once. The tokio-timer `Wait` is angzarr-embedded-host's
+  `TokioWait` (`wait.rs`).
+- **Q8. Catch-up.** `Kernel::resume` goes: each task catches up from its own
+  marks at start. `CatchUp` stays, with its public API: the
+  `angzarr_bus::Positions` trait and subscriber-supplied trackers
+  (`CatchUp::tracked`) are kept as part of the one position mechanism, and
+  `CatchUp` is reimplemented over a hub subscription.
+- **Q9. Architecture check.** archlint is extended to angzarr-embedded (S7).
+- **Q11. Cancellation.** A dropped local call cancels the handler only before
+  its store write begins. Once the write has begun the step completes and
+  its answer is discarded. The write is atomic, so neither side of it loses
+  data; completing a begun step keeps the component's positions and outbox
+  in step with what it wrote, and a gRPC server likewise gives no guarantee
+  to cancel between its write and its answer.
+- **Q12. A caller's deadline**: a new core key,
+  `ANGZARR_REASON_DEADLINE_PASSED {deadline}`, DEADLINE_EXCEEDED. The local
+  client answers it when the caller's deadline passes; the gRPC server
+  answers it when it cuts a call at its `grpc-timeout`; and the shared status
+  mapping turns the tonic client's own timeout (no answer at all) into it.
+  Why a key: decision 14.51 (reason-keys.md §7) gives every retryable
+  failure a key, and `CodedError` cannot be key-less. Not
+  `ANGZARR_REASON_HANDLER_UNAVAILABLE`, because that key (§10.8) is the
+  coordinator's timeout on the business process, travelling UNAVAILABLE,
+  not the caller's own deadline.
+- **Q13. A call to a stopped component**: a new core key,
+  `ANGZARR_REASON_COMPONENT_STOPPED {component}`, UNAVAILABLE, retryable,
+  specified with `COMPONENT_BUSY`. Not `ANGZARR_REASON_HANDLER_UNAVAILABLE`,
+  because its args (`stream`, `aggregate`) fit an aggregate only, and a
+  stopped projector or policy has neither.
+- **Q16. Stopping.** Calls accepted into the inbox before stop is asked are
+  served; only calls made after it are refused (`COMPONENT_STOPPED`).
+  Accepting a call is a promise to serve it.
+- **The channels.** S2's inbox is `futures-channel`'s bounded mpsc
+  (`try_send`) and its reply a `futures-channel` oneshot: executor-free and
+  wasm-safe. It is a new dependency of angzarr-embedded, named with its
+  reason in the crate's docs, and it passes `just lint-deps`.
+- **Positions across processes.** Two processes serving one component
+  duplicate work rather than lease or claim streams; a store write refused
+  for sequence contention (`StoreError::Conflict`, `PositionMoved`) is
+  logged at warn or above.
+
+## 4. Public contract changes
+
+Each is shown to the owner before it lands.
+
+1. `Kernel<'k>` (borrowed) becomes an owned or `Arc`-held runtime.
+   - It is started with a `Spawn`, owns its tasks, and returns local clients.
+   - `Kernel::new(&registry)` and the borrowing builder setters (`log_with`,
+     `wait_with`, `metrics`, `publish_to`) take `Arc<dyn ..>`.
+   - Affects angzarr-embedded-runner (`Kernel::new(registry).on_retryable(..)`),
+     the App, the conformance crates and ctxloom.
+2. `Handled`, `Recorded` and `Failure`: Handle answers its own stream;
+   `Downstream` and `Projection` are removed (D5).
+3. `Registry`:
+   - the four handler registrations take generated service implementations;
+   - `name` and `sources` come from the descriptor (Describe);
+   - `Registry::policy` and `BusPolicy` are one registration;
+   - `Bus` and `Host` in angzarr-embedded change (an owned hub).
+4. angzarr-bus: `Hub<'h, ..>` and `&'h P` become owned or `Arc`. `Dispatch`
+   may gain a sync drive (`HandleSync` through a lane).
+5. angzarr-embedded-host:
+   - `Launcher::on(Handle)` becomes `Launcher::spawn_on(Arc<dyn Spawn>)`;
+   - `AppBuilder` requires a spawner;
+   - the bus is offered per store key, not over `OneStore` only, behind the
+     same `bus_over` and `bus_from_store` API, and `start` returns once
+     every subscription is subscribed;
+   - the `Remote*Handler` types become tonic clients of the twin traits.
+6. Proto crates and codegen:
+   - generated `MaybeSend` service twins with `Served<T>` and the tonic
+     client as a twin, in the proto crates;
+   - generated `local::services::Local<Svc>` clients in angzarr-embedded,
+     which then depends on angzarr-proto-transport-distributed (and
+     angzarr-proto-component `services`);
+   - codegen goldens change, then `ANGZARR_EMBEDDED_REV` and
+     `ANGZARR_BUILD_REV` move in a later commit;
+   - new public module `angzarr_embedded::local` (`Serve`, `Deadline`,
+     `Dispatcher`, `Running`, `LocalClient`), `angzarr_embedded::Spawn`, and
+     `testing::{LocalPool, Watched}`;
+   - the crate for the `Status` to and from `CodedError` mapping (D3).
+7. angzarr-ports: a persisted first-failure time on the outbox or position
+   row (S6), with a conformance case every store runs.
+8. Spec (angzarr-project):
+   - the reason keys `COMPONENT_BUSY` (Q4), `DEADLINE_PASSED` (Q12) and
+     `COMPONENT_STOPPED` (Q13);
+   - `ProcessManagerCoordinatorService.Execute` (D1);
+   - the HandleSync and Handle answer wording in embedded's tags.
+9. `Kernel::resume` removed; `CatchUp` reimplemented behind the same API
+   (Q8); `OnPolicyBug` moves to the policy task's config.
+10. New dependency: `futures-channel` in angzarr-embedded.
+
+**The spec decision for Q4, drafted** (for angzarr-project; its number is
+the next free decision, the key's the next free value of `AngzarrReason`):
+
+> **14.NNN A component whose inbox is full sheds the call:
+> `ANGZARR_REASON_COMPONENT_BUSY`.** A component's coordinator holds a
+> bounded number of calls waiting to start. A call that finds no room is
+> answered at once, never queued and never blocked:
+> `ANGZARR_REASON_COMPONENT_BUSY` (UNAVAILABLE; args `component`, the
+> component's registered name). Nothing ran and nothing was written. Bug,
+> retryable (decision 14.37): the caller resends under its retry cap with
+> backoff and jitter; at the cap a policy's or a process manager's input is
+> dead-lettered with this key and its args (decision 14.51), never
+> `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`. The embedded runtime answers it from
+> a component task's inbox; a distributed coordinator answers it when its
+> concurrency limit sheds a call, so a client sees the same failure
+> whichever runtime serves it. Event delivery from the bus never answers it:
+> a full subscription does not pull. Additive. `reason-keys.md` §10 (a new
+> section); `reasons.en-US.ftl`:
+> `ANGZARR_REASON_COMPONENT_BUSY = { $component } is busy; try again`.
+
+### wasm32 constraints
+
+- angzarr-embedded gains no executor dependency. It takes `Spawn` from the
+  host: a browser host wraps `wasm_bindgen_futures::spawn_local`; on tokio,
+  `Handle::spawn`.
+- `BoxFuture` and `MaybeSend` make the spawned future `Send` only off wasm.
+- The channels are executor-free and wasm-safe (`futures-channel`).
+- Deadlines and backoff use the `Wait` the host supplies (Q7).
+- tonic's stubs compile for wasm32 (checked for angzarr-proto-component
+  `services`), but they need `Send`; hence D2's twins.
+- On wasm there is one thread, so "N instances" interleave cooperatively.
+  Stall isolation holds only for a business call that yields; a blocking
+  call blocks everything.
+- angzarr-router stays tonic-free (`just router-no-grpc`, R10). The twins
+  live in the proto crates; `just wasm-router` is unaffected.
+
+## 5. Slices, in dependency order
+
+Every slice keeps main green: `just check`, `just wasm` and
+`just wasm-router`. Each names its acceptance tests as sketches; tests live
+in `*.test.rs` beside the code and say why.
+
+### S0. Design by test: the tests that fix S1 to S3's interfaces (written)
+
+The tests are red on purpose; S1 to S3 bring them to main and turn them
+green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
+
+- angzarr-embedded `spawn.rs`: `pub trait Spawn: MaybeSend + MaybeSync {
+  fn spawn(&self, task: BoxFuture<'static, ()>); }`, re-exported as
+  `angzarr_embedded::Spawn`;
+- angzarr-embedded `local.rs` (`pub mod local`):
+  - `trait Serve { type Request; type Response; fn serve(&self, Request) ->
+    BoxFuture<'_, Result<Response, CodedError>>; }`, what each instance runs;
+  - `Deadline` (`NONE`, `within(Duration)`);
+  - `Dispatcher::new(component, Arc<S>, key_of: fn(&Request) -> OrderingKey)`,
+    `.inbox(capacity)`, `.credit(instances)`,
+    `.start(Arc<dyn Spawn>, Arc<dyn Wait>) -> Running`;
+  - `Running::client() -> LocalClient`, `Running::stop() -> BoxFuture<'static, ()>`;
+  - `LocalClient::call(request, Deadline) -> BoxFuture<'static, Result<Response, CodedError>>`
+    (`Clone`);
+- angzarr-embedded `testing::LocalPool` and `testing::Watched`
+  (`local_pool.rs`), implemented, not stubbed: S2's tests mean nothing
+  without a driver that hops between tasks. `new`,
+  `spawner() -> Arc<dyn Spawn>`, `spawn_watched(future) -> Watched<T>`,
+  `run_until_stalled()`, `live()`. It is test support, S0's own;
+- angzarr-embedded-serve's dev-dependencies gain tonic's `server` and
+  `router`, tokio's `net` and tokio-stream, for the dual-client harness.
+
+| Test | Fixes |
+|---|---|
+| `local.test.rs::a_full_inbox_answers_component_busy_at_once_and_never_blocks` | `inbox` counts requests accepted and not yet started (in flight is `credit`'s); the refusal is ready at the first poll; `CodedError { code: ANGZARR_REASON_COMPONENT_BUSY, grpc: Unavailable, extras: {component} }`; accepted requests still run, the refused one never does |
+| `local.test.rs::the_component_busy_key_is_the_specs_and_names_the_component` | the key is the spec's, args `["component"]` (`angzarr_proto::reason_key_args`); red until the spec decision (§4) lands |
+| `local.test.rs::each_call_receives_its_own_answer_once` | one-shot reply per call; each request served once |
+| `local.test.rs::two_requests_for_one_stream_run_in_order_on_one_instance` | per-key FIFO, one key on one instance, whatever the credit |
+| `local.test.rs::requests_for_distinct_streams_run_together_up_to_the_credit` | distinct keys in parallel up to `credit`; a freed instance takes the next key |
+| `local.test.rs::a_caller_that_drops_its_call_cancels_the_handler` | dropping the call drops the handler's future; the key's instance is free again |
+| `local.test.rs::a_call_past_its_deadline_answers_deadline_exceeded` | the deadline is timed on the host's `Wait` (one `wait(span)`); the answer is `grpc: DeadlineExceeded` under `DEADLINE_PASSED` (Q12); the handler's future dropped |
+| `local.test.rs::a_stopped_dispatcher_finishes_in_flight_and_refuses_new_calls` | `stop` refuses new calls at once (`Unavailable`, `COMPONENT_STOPPED`, `component` arg; Q13), answers what was accepted (Q16), ends when every task has ended (`LocalPool::live() == 0`) |
+| `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
+| `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `credit` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
+| `testing.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract (green: it is implemented) |
+| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite through `LocalProjectorCoordinatorService` and tonic's `ProjectorCoordinatorServiceClient` over loopback, against one twin implementation; answers, statuses (code, message, details byte for byte), the caller's deadline (`Request::set_timeout`) and HandleAsync's UNIMPLEMENTED must be equal. It does not compile until S1 and S3 give it the symbols it names (`<svc>_twin::{Twin, Served}`, `angzarr_embedded::local::services::LocalProjectorCoordinatorService`, angzarr-embedded-host's `TokioSpawn`), because stubbing them is S3's design itself |
+
+The shared fixture is `local_fixture.test.rs`: `Gated` (a `Serve` whose
+requests wait on gates the test opens, recording started, finished and
+dropped), `ManualTimer` (the host's `Wait`, fired by the test) and
+`poll_once`.
+
+The deadline and stop tests above state the keys Q12, Q13 and Q16 settled;
+they are brought to those keys when S2 takes them to main.
+
+### S1. The spawn seam, host-supplied, wasm-capable (remains)
+
+- **angzarr-embedded:** `pub trait Spawn: MaybeSend + MaybeSync { fn spawn(&self,
+  task: BoxFuture<'static, ()>); }`. `BoxFuture` is `Send` only off wasm. No
+  executor dependency.
+- **angzarr-embedded-host:**
+  - `TokioSpawn(Handle)`, with `TokioSpawn::current()`, beside `TokioWait`;
+  - `Launcher::on(Handle)` becomes `Launcher::spawn_on(Arc<dyn Spawn>)`. The
+    tokio handle stays available for the child I/O that needs tokio, which
+    is native only;
+  - `output.rs`'s `tokio::spawn` moves onto the seam;
+  - `AppBuilder::spawn_on(..)` is required, with no default runtime; its
+    absence is a coded error.
+- **wasm:** the host passes a `wasm_bindgen_futures::spawn_local` adapter.
+  angzarr links none of it; only a test in a wasm dev-dependency proves the
+  shape.
+- **Acceptance tests (sketches):**
+  - `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner`
+    (S0, red until S2);
+  - `host.test.rs::supervisors_are_spawned_through_the_supplied_spawner`;
+  - `app.test.rs::an_app_without_a_spawner_is_refused_when_built`;
+  - `wasm_contract` (`handle.rs`): a non-`Send` future is spawnable through
+    `Spawn` on wasm32 (a compile test under `just wasm`).
+- **Size:** about 300 lines.
+
+### S2. The local client: bounded inbox, one-shot reply, dispatcher plus N keyed instances (remains)
+
+- **Module** `angzarr_embedded::local`, generic over request and response,
+  before codegen. Its interface is S0's: `Serve`, `Deadline`,
+  `Dispatcher::new(component, serve, key_of).inbox(n).credit(n).start(spawn, wait)`,
+  `Running::{client, stop}`, `LocalClient::call(req, Deadline) -> Result<Resp, CodedError>`.
+- **Semantics** (each one a test):
+  - a full inbox: `try_send` fails at once, `COMPONENT_BUSY` (Q4); `inbox`
+    counts requests accepted and not yet started;
+  - per-key FIFO: one instance per key at a time;
+  - different keys run in parallel up to N;
+  - a dropped caller cancels: the instance selects on the reply sender's
+    cancellation and drops the handler's future, as tonic drops a server
+    future on a client's cancel, until the store write begins (Q11);
+  - a deadline passed answers `DEADLINE_PASSED`, DEADLINE_EXCEEDED, timed on
+    the host's `Wait` (Q7, Q12);
+  - a stopped component answers `COMPONENT_STOPPED`, UNAVAILABLE (Q13);
+  - stop drains: what was accepted is served, new calls are refused (Q16).
+- **Dependency:** `futures-channel` (§3, the channels).
+- **Acceptance tests:** S0's `local.test.rs` and `spawn.test.rs`.
+- **Size:** about 500 lines, plus 500 lines of tests.
+
+### S3. Generated local clients and the `MaybeSend` service twins, plus the dual-client harness (remains)
+
+- **angzarr-build and the proto crates:** per service, a `MaybeSend` twin
+  (`<svc>_twin::<Svc>Twin`, D2), with, on native, `<svc>_twin::Served<T>`
+  and the twin implemented for tonic's `<Svc>Client<Channel>`. Its bounds are
+  angzarr-proto's `MaybeSend` and `BoxFuture`.
+- **angzarr-build and angzarr-embedded:** per service,
+  `local::services::Local<Svc>`, the twin implemented over S2
+  (`Local<Svc>::dispatcher(name, Arc<impl Twin>)`, `Local<Svc>::new(client)`).
+  It is generated into angzarr-embedded, not the proto crates, because S2's
+  machinery is in angzarr-embedded, which depends on them. The request is an
+  enum of the service's rpcs, keyed by its book's cover.
+- **The status mapping crate** (D3), its licence row first.
+- **Harness:** a suite generic over the twin (`async fn suite(client: &impl
+  <Svc>Twin)`) runs against `Local<Svc>` and against the tonic client over
+  loopback, and the answers must be equal. S0's `dual_client.test.rs` in
+  angzarr-embedded-serve is the first. angzarr-coordinator-grpc's test UDS
+  helpers exist. The tonic side is dev-only.
+- **Acceptance tests (sketches):**
+  - `projector_service_suite_passes_over_the_local_and_the_grpc_client` (S0);
+  - `a_status_round_trips_its_code_reason_key_and_args_unchanged`;
+  - `generated_twin_is_implementable_by_a_non_send_component_on_wasm32` (a
+    wasm compile test);
+  - codegen goldens blessed; the `ANGZARR_*_REV` move comes in a later
+    commit.
+- **Size:** about 400 lines in codegen, plus goldens.
+
+### S4. Projectors on tasks; the bus owns their positions; sync calls move the mark (part in place)
+
+In place:
+
+- the App hosts a bus (`AppBuilder::bus_over`, `bus_from_store`, `bus_on`;
+  `App::caught_up`), and `AppBuilder::start` fails on a refused bus (§2.2);
+- every inline projector keeps a position per stream through the shared
+  `step_write`, and is caught up from it (§2.1);
+- a sync call's named projectors are handed the call's books from their
+  positions, and their marks move past what they answered (§2.1).
+
+Remains:
+
+- **The projector task:** one projector coordinator task per registered
+  projector, implementing `ProjectorCoordinatorService`:
+  - `HandleSync(EventBook)` drives that stream's lane in the hub: it fills
+    any gap from the store, calls `ProjectorService.Project` on the
+    registered implementation, moves the mark and answers the `Projection`.
+    A sync call is a direct call to each named projector, which fetches what
+    it misses itself; it never waits on bus marks;
+  - `HandleAsync` enqueues;
+  - bus delivery and sync calls share the lane, so a re-delivery below the
+    mark is dropped by the hub's dedup;
+  - the registry's inline projector list becomes the registration of a
+    projector task: `Registry::described_projector` takes any
+    component-tier implementation (D1), and the child's
+    `RemoteProjectorHandler` becomes the tonic client of `ProjectorService`;
+  - `CatchUp` is reimplemented over a hub subscription, its API unchanged
+    (Q8).
+- **The kernel and the App:**
+  - `Kernel::project_all` and `project_book` go;
+  - a sync call's named projectors are called through
+    `LocalProjectorCoordinatorService`;
+  - unnamed projectors are fed by the bus only; `Failure::Projection` goes;
+  - an App that registers projectors and hosts no bus is refused when built
+    (D5);
+  - the App's bus is offered per store key, its builder API unchanged
+    (§4 item 5); the host's adapter for a transport's error
+    (`bus.rs`'s `Reported`) goes if the bus takes any `Diagnostic` as a
+    transport's error;
+  - `Hub<'h, ..>` and `&'h P` become owned or `Arc`, because a task is
+    `'static`.
+- **Bounds:** the hub keeps the credit (N instances). A full projector inbox
+  on HandleSync is the caller's `COMPONENT_BUSY`.
+- **Acceptance tests (sketches):**
+  - `a_sync_call_reaches_a_host_registered_projector_and_moves_its_position`;
+  - `the_bus_redelivery_of_sync_projected_events_is_dropped_below_the_mark`;
+  - `a_failing_unnamed_projector_never_fails_the_command`. Why: a crash
+    loses no projection, and a projector's failure is not the caller's;
+  - `a_restart_resumes_each_projector_from_its_mark`;
+  - `an_app_with_projectors_and_no_bus_is_refused_when_built`;
+  - embedded-conformance: the projector_delivery scenarios bound through the
+    task; C-0838 stays tagged unless bound.
+- **Size:** about 1000 to 1400 lines; split as S4a (an owned or `Arc` hub,
+  per-store-key bus; no behaviour change) and S4b (inline projectors
+  removed).
+
+### S5. Policies and process managers on tasks; Handle answers its own stream (remains)
+
+- **The policy task:** one per policy, implementing
+  `PolicyCoordinatorService.Execute`.
+  - It is fed by its hub subscription and uses the `react_served` and
+    `relay_pending` outbox path for every policy.
+  - Its outputs are relayed through the target aggregate task's local
+    `CommandHandlerCoordinatorService.Handle/Record` client, never the
+    target's handler directly (X2).
+  - Every write is owner-scoped, and the store refuses a foreign row.
+- **The process-manager task:** the same, over
+  `ProcessManagerCoordinatorService.Execute` (D1).
+- **The aggregate task:** one per aggregate, implementing
+  `CommandHandlerCoordinatorService` (Handle, Record, HandleSync,
+  RecordSync).
+  - Keyed by stream, so commands for one stream are serialised. Optimistic
+    races remain the spec's model; the keying removes most re-runs.
+  - `App::handle_in` and the other verbs call its local client;
+    `App::serve_in` becomes the tonic server of the same trait
+    (angzarr-embedded-serve).
+- **Removed:**
+  - `Run::settle`, `settle_stream`, `settle_managers`, `run_policy`, `react`,
+    `deliver`, `output`, `step` and `attempt` on the caller's future;
+  - `Registry::policy` beside `BusPolicy` ("never both" becomes one
+    registration);
+  - `Kernel::resume`, which becomes start-up catch-up per task (Q8);
+  - `OnPolicyBug` moves to the policy task's config.
+- **Tags:** `divergence_in_process_chain` and `divergence_no_outbox` are
+  removed or re-justified per scenario; C-0616 is bound.
+- **Acceptance tests (sketches):**
+  - `handle_answers_once_its_own_stream_commits_whatever_its_policies_do`;
+  - `a_policy_stalled_on_one_source_stream_delays_no_other_stream_or_component`.
+    Why: stall isolation is the point of the tasks;
+  - `a_policys_outputs_and_position_land_in_its_own_write_then_relay`;
+  - `a_crash_after_the_outbox_write_relays_verbatim_without_re_deciding`.
+    Why: no purity requirement on a policy;
+  - `an_aggregate_inbox_full_answers_the_caller_component_busy`;
+  - embedded-conformance: C-0616 and the C-0996, C-1009, C-0732 and C-0733
+    family re-examined (some become bindable, because asynchronous work
+    exists).
+- **Size:** about 1200 to 1800 lines.
+
+### S6. The transient bound of decisions 14.148 and 14.149 (remains)
+
+C-0977, C-1051, C-1098, C-1099 and C-1110. A policy on its own task can wait
+out the window, stalling only its subscription; the inline chain cannot,
+which is why S6 comes after S5.
+
+- In the policy and process-manager tasks: delayed retries with growing
+  backoff and jitter.
+  - Defaults: a 24 h window, each delay at most 15 min.
+  - The task's config sits beside `on_policy_bug`.
+  - A window not longer than the short bound is refused at start, with a
+    coded error.
+- The first-failure time is persisted, so the window survives a restart: a
+  port change (an `Outbox` entry attribute or a position-row attribute),
+  with a conformance case in angzarr-ports.
+- At the bound:
+  - a fact becomes `rejected_fact`, its `source_component` the sender;
+  - a process manager's trigger becomes `rejected_events` with
+    `EDITION_NOT_FORKED`;
+  - the position moves on.
+- The stall holds only that subscription's stream lane.
+- **Acceptance tests (sketches):**
+  - bind C-0977, C-1051, C-1098, C-1099 and C-1110, and remove their
+    `unbound_fact_stall` and `unbound_pm_transient` tags;
+  - `the_first_failure_time_survives_a_restart`;
+  - `a_window_no_longer_than_the_retry_cap_is_refused_at_start`.
+- **Size:** about 400 lines.
+
+### S7. Guards (remains)
+
+- Every service's suite runs through both clients (the S3 harness), extended
+  to each coordinator service as it lands (S4, S5).
+- archlint (`archlint.toml`; tools/archlint checks the router's module rules)
+  is extended to angzarr-embedded (Q9), with the rule: a component module
+  references another component only through `local::` or generated client
+  paths; no `Registry` handler reach-through from a task.
+- **Acceptance:** `just selftest` proves the new archlint rule refuses a
+  planted cross-component call.
+
+**Totals:** about 3.8k to 5k lines across angzarr-embedded, angzarr-bus,
+angzarr-embedded-host, angzarr-build and angzarr-codegen and the proto
+crates, plus the conformance crates.
+
+## 6. Related work and order
+
+| Row / part | Relation |
+|---|---|
+| hydrated-fiftieth (1): a sync call moves the position; the bus re-delivery is dropped | **Is S4.** Registering and sync-calling a host projector work (`Registry::described_projector`), and the call moves the named projector's mark; the dropped re-delivery comes with projectors on the bus. |
+| hydrated-fiftieth (2): a per-subscription caught-up signal (SERVING) | In place: `angzarr_bus::CaughtUp`, `Hub::caught_up`, `Bus::caught_up`, `App::caught_up`. It survives S4, because the hub becomes the dispatcher. |
+| crested-wrongness: owner-scoped `Write`, conditional marks, the process managers' outbox, catch-up then bus handover, every reader's position through one `step_write` | In place. S4 and S5 build on them. |
+| crested-wrongness, the rest: projectors moved onto the bus, an outbox for inline policies, Handle answering its own stream, `Kernel::resume` removed | **In S4 and S5** (D5). |
+| unsent-transfer (1) `Any.value` as `Bytes`; (2) no clone of pages no upcast rule names | In place. Fan-out of one `EventBook` to N task inboxes shares each payload's one allocation. |
+| unsent-transfer (3): NATS publish forwards the stored bytes | Independent of this work (angzarr-bus-nats); it needs `Publish` to take bytes, which is the owner's call. |
+| unsent-transfer (4): filter delivery by `type_url` before upcast | **After S5**, in the task's dispatcher, where it belongs once (the handler's declared inputs come from Describe, D4). Before then it would edit the delivery paths S4 and S5 rewrite (`settle_stream`, `project_all`, `Kernel::project_served`, the hub's dispatch). |
+
+**Order:**
+
+1. S1, then S2: S2's dispatcher starts on S1's `Spawn` seam, and S2's tests
+   drive it with S0's `LocalPool`.
+2. S3.
+3. S4a, then S4b.
+4. S5.
+5. S6.
+6. unsent-transfer (4).
+7. S7's archlint rule, any time after S5. The dual-client suites grow with
+   S3 to S5.
+
+## 7. How others do per-key isolation and inbox backpressure
+
+| System | Per-key isolation | Inbox full | Source |
+|---|---|---|---|
+| Akka (classic and typed) | One actor per key processes one message at a time. Cluster Sharding routes an entity id to one entity actor (from memory: the sharding docs). | A bounded mailbox: `NonBlockingBoundedMailbox` "discards overflowing messages into deadLetters". Blocking bounded mailboxes block the sender only with a non-zero `mailbox-push-timeout-time`. Akka discourages blocking. The ask pattern fails the caller with a timeout (from memory). | [Akka mailboxes](https://doc.akka.io/libraries/akka-core/current/typed/mailboxes.html) |
+| Orleans | A grain activation per key is single-threaded and turn-based; requests run to completion unless reentrant. A cycle of non-reentrant calls deadlocks until the call times out. | Load shedding: the gateway answers `GatewayTooBusyException` when overloaded, a transient error to retry. A silo-side enqueued-request hard limit answers a rejection (from memory: `MaxEnqueuedRequestsHardLimit`, not confirmed in the current docs). | [Request scheduling](https://learn.microsoft.com/en-us/dotnet/orleans/grains/request-scheduling); [GatewayTooBusyException](https://learn.microsoft.com/zh-tw/dotnet/api/orleans.runtime.gatewaytoobusyexception?view=orleans-8.1) |
+| Axon streaming processors | The sequencing policy (default `SequentialPerAggregatePolicy`) keys events to segments; one segment is handled sequentially by one thread (tracking) or by a pooled worker (pooled). | Pull-based: a processor reads from its token at its own pace, so there is no inbox to overflow. Failed events back off from 1 s, doubling to 60 s (tracking). Claims can be stolen when held too long. | [Axon streaming processors](https://docs.axoniq.io/axon-framework-reference/4.10/events/event-processors/streaming/) |
+
+What this means for angzarr:
+
+- For commands the model is Akka's non-blocking bounded mailbox and Orleans'
+  load shedding: shed and fail fast, retryable (Q4).
+- For event delivery it is Axon's pull model: the hub pulls from marks, and
+  credit bounds the instances. A full event inbox never drops; it does not
+  pull.
+- So `COMPONENT_BUSY` on a full inbox applies to the COMMAND inbox (aggregate
+  tasks, and HandleSync into a projector task), never to bus delivery. S2's
+  dispatcher has both modes: `try_send` for calls, credit-gated pull for
+  subscriptions.
+- One key on one instance at a time is Axon's segment and Akka's entity.
+  Unlike Axon's, the keys are not pre-partitioned into fixed segments: any
+  idle instance takes a key not in flight, as `CreditGate::admits` does.
+- Orleans' deadlock-on-cycle warning applies: a policy task awaiting its
+  target aggregate task while that aggregate's own chain awaits the policy
+  would deadlock under fixed credit. The outbox relay makes it asynchronous:
+  the policy awaits Handle only, and Handle never awaits a policy (D5).
+
+## 8. Not confirmed
+
+- That the tonic stubs of angzarr-proto-transport-distributed build for
+  wasm32. Only angzarr-proto-component `services` was built. It matters once
+  angzarr-embedded links them for the generated `Local<Svc>` clients.
+- The twin's method shape (an `async fn` implementing a return-position
+  `impl Future + MaybeSend`), which is checked only once S3 generates it: the
+  dual-client harness stops compiling at its unresolved imports first.
+- Orleans' silo-side hard queue limit and its exception name, and Akka
+  Cluster Sharding's and ask-timeout's details: from memory; the Orleans
+  docs reached show only `GatewayTooBusyException`.
+- How ctxloom uses `Handled::books` and `Failure::Downstream`, and so the
+  reach of D5 there: ctxloom's code was not read.
+- The line estimates: against the files' sizes, not prototyped.

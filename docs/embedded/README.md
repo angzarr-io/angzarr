@@ -70,6 +70,14 @@ Rust. The recipes need [`just`](https://just.systems).
 [`cargo-mutants`](https://mutants.rs) (`cargo install cargo-mutants --locked`);
 its config is `.cargo/mutants.toml`.
 
+## Design
+
+- [The audited kernel](design/audit.md): the kernel on angzarr's proto
+  types, as it runs.
+- [Components as isolated tasks](design/components-as-tasks.md): the target
+  design that moves each component onto its own tasks behind the generated
+  service traits, and the slices that reach it.
+
 ## Licence
 
 Every crate is `Apache-2.0 OR BSD-3-Clause` (the root README's licence
