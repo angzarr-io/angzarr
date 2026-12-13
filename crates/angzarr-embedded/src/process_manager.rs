@@ -40,10 +40,13 @@ struct Managed {
 impl Run<'_> {
     /// Send each output a process manager left in the outbox (its write
     /// landed, its send did not: a crash, or a failure run again), as its
-    /// step sends one, its entry cleared once done (decision 14.118); the
-    /// first failure, but a store failure wins over a step's own, whatever
-    /// failed before it (owner's ruling, 2026-12-12). An entry whose
-    /// trigger is no longer read is left.
+    /// step sends one, handed its trigger upcast as the step was (decision
+    /// 14.39: the event, or its split's parts), its entry cleared once done
+    /// (decision 14.118); the first failure, but a store failure wins over
+    /// a step's own, whatever failed before it (owner's ruling,
+    /// 2026-12-12). An entry whose trigger is no longer read is left; one
+    /// whose trigger does not upcast is left too, its failure answered, as
+    /// a step's on that trigger is ([`Run::settle_managers`]).
     pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
         let registry = self.registry;
         let mut failed = None;
@@ -73,9 +76,16 @@ impl Run<'_> {
             let Some(page) = slice.pages.into_iter().next() else {
                 continue;
             };
+            let parts = match self.parts(&source, &page, &[]).await {
+                Ok(parts) => parts,
+                Err(error) => {
+                    failed = Some(keep_failure(failed, error));
+                    continue;
+                }
+            };
             let book = EventBook {
                 cover: Some(source),
-                pages: vec![page],
+                pages: parts,
                 ..EventBook::default()
             };
             let entries = std::slice::from_ref(&entry);
@@ -200,6 +210,7 @@ impl Run<'_> {
                 return port.write_positions(&position).await.map_err(store);
             }
             let head = history.head().next_sequence;
+            let recorded_at = self.recorded_at(&history);
             let request = cpb::ProcessManagerRequest {
                 events: Some(book.clone()),
                 history: Some(EventBook {
@@ -208,13 +219,14 @@ impl Run<'_> {
                     pages: history.pages,
                     ..EventBook::default()
                 }),
-                recorded_at: Some(self.sampled.now),
+                recorded_at: Some(recorded_at),
             };
             let managed = (self
                 .reacted(port, manager, &book, &request, &position)
                 .await)
                 .map_err(failed)?;
-            let managed = match self.checked(manager, &book, (&instance, head), managed, None) {
+            let at = (&instance, head, recorded_at);
+            let managed = match self.checked(manager, &book, at, managed, None) {
                 Ok(managed) => managed,
                 Err(error) => {
                     self.manager_bug(manager, &book, &error);
@@ -310,7 +322,8 @@ impl Run<'_> {
     /// book (`ANGZARR_REASON_CAUSE_NOT_IN_BOOK`; decision 14.141), each
     /// output one it sends, to the aggregate whose declaration takes its
     /// type, and naming a page of the book. Each event is stamped for
-    /// `instance` from `head` on, caused by the page it names: produced
+    /// `instance` from `head` on, recorded at `recorded_at`
+    /// ([`Run::recorded_at`]), caused by the page it names: produced
     /// provenance naming that page, the process manager and the page's
     /// depth + 1, the page's correlation (decision 14.136); each output as
     /// a policy's ([`answered`]), or, answering the refusal of the command
@@ -320,7 +333,7 @@ impl Run<'_> {
         &self,
         manager: &ProcessManagerEntry,
         book: &EventBook,
-        (instance, head): (&Cover, u64),
+        (instance, head, recorded_at): (&Cover, u64, prost_types::Timestamp),
         response: cpb::ProcessManagerResponse,
         refused: Option<&angzarr_proto::v1::Uuid>,
     ) -> Result<Managed, KernelError> {
@@ -347,7 +360,7 @@ impl Run<'_> {
             manager
                 .owns(event_type(cause), &event)
                 .map_err(KernelError::Router)?;
-            let meta = caused_meta(manager, &source, cause, self.sampled.now);
+            let meta = caused_meta(manager, &source, cause, recorded_at);
             pages.push(EventPage {
                 body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
                 meta: Some(meta),
@@ -523,9 +536,10 @@ impl Run<'_> {
 impl Run<'_> {
     /// `delivered`, a command `manager` sent for `book`, refused with
     /// `rejected`, back to its ReactToRefusal (decision 14.136): handed the
-    /// refused command with its instance's stream set, the instance's
-    /// history as loaded now and the time, its answer checked and stamped
-    /// as React's ([`Run::checked`]), its outputs' ids the refused
+    /// refused command with its instance's stream set (the one its
+    /// correlation, its trigger's, roots: process-managers.md §3), the
+    /// instance's history as loaded now and the time, its answer checked
+    /// and stamped as React's ([`Run::checked`]), its outputs' ids the refused
     /// command's (decision 14.145); its events and outputs in one write,
     /// run again on the new head while it loses the race, then its outputs
     /// sent. Its failure, an answer failing its checks included, is its
@@ -543,10 +557,9 @@ impl Run<'_> {
         let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))));
         let trigger = delivered.causation().cloned().unwrap_or_default();
         let source = trigger.stream.clone().unwrap_or_default();
-        let page = (book.pages.iter()).find(|page| page.sequence == trigger.sequence);
-        let Some(instance) = page.and_then(|page| instance_of(manager, &source, page)) else {
-            return (true, None);
-        };
+        // Its correlation is its trigger's, as every output's is
+        // (process-managers.md §2): the instance's root (§3).
+        let instance = cover_in(&manager.aggregate, &source, delivered.correlation_id());
         let refused = angzarr_router::pb::RefusedCommand {
             trigger: Some(book.clone()),
             command: delivered.to_command(),
@@ -560,6 +573,7 @@ impl Run<'_> {
                 Err(e) => return store(e),
             };
             let head = history.head().next_sequence;
+            let recorded_at = self.recorded_at(&history);
             let request = cpb::ProcessManagerReactToRefusalRequest {
                 refused: Some(refused.clone()),
                 history: Some(EventBook {
@@ -567,13 +581,14 @@ impl Run<'_> {
                     pages: history.pages,
                     ..EventBook::default()
                 }),
-                recorded_at: Some(self.sampled.now),
+                recorded_at: Some(recorded_at),
             };
             let answered = (manager.handler.react_to_refusal(&request).await)
                 .map_err(|error| KernelError::Router(route::from_handler(error)));
             let checked = answered.and_then(|response| {
                 let refused_id = Some(delivered.command_id());
-                self.checked(manager, book, (&instance, head), response, refused_id)
+                let at = (&instance, head, recorded_at);
+                self.checked(manager, book, at, response, refused_id)
             });
             let managed = match checked {
                 Ok(managed) => managed,
@@ -605,6 +620,15 @@ impl Run<'_> {
                 .await;
             return (true, relayed.err().map(|(_, error)| error));
         }
+    }
+
+    /// The instant a process manager's step on an instance whose stream
+    /// reads `history` is told and stamps its events at: the later of the
+    /// run's instant and the stream's last `recorded_at`, as an aggregate's
+    /// are ([`crate::not_before`]), so the stream's `recorded_at` never
+    /// goes backwards (identity-and-streams.md §5.4).
+    fn recorded_at(&self, history: &angzarr_ports::Slice) -> prost_types::Timestamp {
+        crate::not_before(history.last_recorded_at.as_ref(), self.sampled.now)
     }
 
     /// `manager`'s refusal callback's bug, `error`: `refused`, the request
@@ -688,13 +712,13 @@ fn no_instance(
 
 /// The meta of an event `manager` answered, caused by `cause`, a page of
 /// `source`: produced provenance naming that page, the process manager
-/// and the page's depth + 1, the page's correlation, recorded `now` under
-/// the registered rules version (decision 14.136).
+/// and the page's depth + 1, the page's correlation, recorded at
+/// `recorded_at` under the registered rules version (decision 14.136).
 fn caused_meta(
     manager: &ProcessManagerEntry,
     source: &Cover,
     cause: &EventPage,
-    now: prost_types::Timestamp,
+    recorded_at: prost_types::Timestamp,
 ) -> EventMeta {
     let cause_meta = cause.meta.clone().unwrap_or_default();
     let produced = Produced {
@@ -710,7 +734,7 @@ fn caused_meta(
             produced: Some(produced),
         })),
         correlation_id: cause_meta.correlation_id,
-        recorded_at: Some(now),
+        recorded_at: Some(recorded_at),
         rules_version: manager.rules_version.clone(),
     }
 }

@@ -482,6 +482,83 @@ fn an_editions_policy_starts_at_its_fork_not_at_mains_earlier_events() {
     );
 }
 
+/// How many stored v0 `Credited` events [`counted_credited`] has upcast.
+static CREDITED_UPCAST: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// The account's rule bringing a v0 `Credited` to a `Deposited`, counted.
+fn counted_credited(
+    credited: crate::toys::account::v0::Credited,
+) -> Result<crate::toys::account::Deposited, coded_diagnostic::Report> {
+    CREDITED_UPCAST.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(crate::toys::account::Deposited {
+        cents: credited.euros * 100,
+    })
+}
+
+/// An edition's policies settle from its fork, and only the events a
+/// policy is handed are upcast: main's events below the fork, read with
+/// the edition's stream, are no policy's (decision 14.107) and never sent
+/// to the upcaster. Here main holds a stored v0 `Credited` below the
+/// edition's fork, and `bookkeeping` settles the edition from 0. Guards an
+/// upcast per page no policy is owed: a sidecar's round trip each, and its
+/// failure failing a settle that needed none of them (review r3 F12).
+#[test]
+fn an_editions_settle_upcasts_only_the_events_a_policy_is_handed() {
+    use crate::v1::{command_cause, ClientCause, CommandCause, EventPage};
+    let plain = crate::toys::registry_with_upcasters();
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 10);
+    let main = cover("account", 1);
+    let credited = crate::pack(&crate::toys::account::v0::Credited { euros: 2 });
+    let stored = EventPage {
+        body: Some(crate::v1::event_page::Body::Event(credited)),
+        meta: Some(EventMeta {
+            causation: Some(Causation::Command(CommandCause {
+                command_id: Some(crate::toys::command_id(77)),
+                provenance: Some(command_cause::Provenance::Client(ClientCause {})),
+            })),
+            correlation_id: Some(crate::toys::command_id(77)),
+            recorded_at: Some(crate::toys::instant(12)),
+            rules_version: "v2".to_string(),
+        }),
+        sequence: Some(Sequence::at(2)),
+    };
+    let write = crate::Write::append("account", sref(&main), 2, std::slice::from_ref(&stored));
+    store.write(write).ready().unwrap();
+    let account = cover_in("account", 1, "what-if");
+    crate::toys::fork(&store, &account);
+    let ledger = crate::target_cover::<Bookkeeping>(&account, &ledger_root());
+    crate::toys::fork(&store, &ledger);
+    let deposit = command(account, AccountCmd::Deposit(5).to_any());
+    crate::toys::handle::<Account>(&store, &plain, deposit, &at(30)).expect("decided");
+
+    let mut registry = crate::Registry::new();
+    let upcaster = crate::Upcaster::new("account-upcaster", "account")
+        .rule::<crate::toys::account::v0::Credited, crate::toys::account::Deposited>(
+        counted_credited,
+    );
+    crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
+    let ledger_upcaster = crate::Upcaster::new("ledger-upcaster", "ledger");
+    crate::toys::register::<Ledger>(&mut registry, ledger_upcaster).unwrap();
+    registry.declared_policy(Bookkeeping).unwrap();
+    crate::toys::caught_up(&store, &registry, &main);
+    let before = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst);
+    Kernel::new(&registry)
+        .resume(&store, &at(40))
+        .ready()
+        .unwrap();
+    let upcast = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst) - before;
+    assert_eq!(upcast, 0, "main's events below the fork are no policy's");
+    let recorded: Vec<i64> = (pages(&store, &ledger).iter())
+        .filter_map(crate::angzarr_router::page_event)
+        .map(|event| {
+            let recorded = <ledger::Recorded as crate::Payload>::from_any(event);
+            recorded.unwrap().cents
+        })
+        .collect();
+    assert_eq!(recorded, [5], "the edition's own deposit, as before");
+}
+
 #[test]
 fn a_policys_target_is_in_its_sources_edition() {
     let target =
@@ -1985,6 +2062,115 @@ fn a_retry_after_a_crash_settles_what_its_stream_still_owes() {
         position(store.inner(), "bookkeeping", &cover("account", 1)),
         3
     );
+}
+
+/// The ledger [`Deeper`] sends `cents` cents to.
+fn deeper_ledger(cents: i64) -> crate::v1::Cover {
+    crate::v1::Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ids::compute_root("ledger", &cents.to_string()).unwrap()),
+        edition: None,
+    }
+}
+
+/// The toys with a chain of two hops for a deposit of `DEEP - 1` cents:
+/// the account → `bookkeeping` → the ledger → `deeper` → the ledger of
+/// [`DEEP`] cents.
+fn two_hops() -> crate::Registry {
+    let mut registry = registry();
+    registry.declared_policy(Bookkeeping).unwrap();
+    registry.declared_policy(Deeper).unwrap();
+    registry
+}
+
+/// A crash after a policy step's events land and before its policy's
+/// position moves (here the mark's write fails, retrying off) leaves the
+/// step's own stream unsettled. A client's retry finds that step applied
+/// (a duplicate) and settles its stream as the first application would, so
+/// the retry finishes the chain. Guards the chain stopping one hop in while
+/// the retry answers DUPLICATE: `deeper`'s hop, into the ledger of
+/// [`DEEP`] cents, left for the stream's next commit or a resume
+/// (review r3 F6).
+#[test]
+fn a_retry_finding_a_policy_step_applied_settles_that_steps_stream() {
+    let plain = registry();
+    let registry = two_hops();
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
+    // The deposit's write, the ledger's, then `bookkeeping`'s mark fails.
+    store.fail(failing(2, Fault::Unavailable));
+    let deposit = || deposit(3, DEEP - 1);
+    let sampled = at(30);
+    let failed = kernel
+        .handle::<Account, _>(&store, deposit(), &sampled)
+        .ready();
+    assert!(failed.is_err(), "the mark's failure is the call's");
+    assert_eq!(pages(store.inner(), &ledger_cover()).len(), 1, "one hop");
+    assert_eq!(pages(store.inner(), &deeper_ledger(DEEP)), [], "owed");
+
+    let sampled = at(31);
+    let retried = kernel.handle::<Account, _>(&store, deposit(), &sampled);
+    let retried = retried.ready().unwrap();
+    assert!(matches!(accepted(retried), crate::Handled::Duplicate(..)));
+    assert_eq!(
+        pages(store.inner(), &ledger_cover()).len(),
+        1,
+        "never twice"
+    );
+    assert_eq!(
+        pages(store.inner(), &deeper_ledger(DEEP)).len(),
+        1,
+        "the chain finished in the retry"
+    );
+    assert_eq!(position(store.inner(), "deeper", &ledger_cover()), 1);
+}
+
+/// A policy step whose events land while its write still fails (`faults`,
+/// from the deposit's write on) is run again, retrying on, finds itself
+/// applied, and settles its stream as the first application would: the
+/// call answers APPLIED with the whole chain run, the ledger of [`DEEP`]
+/// cents written. Guards a call answering APPLIED with its chain stopped one
+/// hop in, nothing dead-lettered (review r3 F6).
+fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
+    let plain = registry();
+    let registry = two_hops();
+    let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+    let kernel = Kernel::new(&registry).log_with(&log).wait_with(&waits);
+    let store = Recording::default();
+    opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
+    store.fail(faults);
+    let handled = kernel
+        .handle::<Account, _>(&store, deposit(3, DEEP - 1), &at(30))
+        .ready()
+        .unwrap();
+    assert!(matches!(accepted(handled), crate::Handled::Applied(_)));
+    assert_eq!(waits.0.lock().unwrap().len(), 1, "run again once");
+    assert_eq!(
+        pages(store.inner(), &ledger_cover()).len(),
+        1,
+        "never twice"
+    );
+    assert_eq!(
+        pages(store.inner(), &deeper_ledger(DEEP)).len(),
+        1,
+        "the chain finished in the call"
+    );
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+}
+
+/// The ledger's events land, then `bookkeeping`'s mark fails once.
+#[test]
+fn a_step_whose_mark_failed_is_found_applied_and_finishes_the_chain() {
+    a_step_found_applied_on_its_retry_finishes_the_chain(failing(2, Fault::Unavailable));
+}
+
+/// The ledger's events land, and the answer to their write is lost.
+#[test]
+fn a_step_whose_answer_was_lost_is_found_applied_and_finishes_the_chain() {
+    a_step_found_applied_on_its_retry_finishes_the_chain(failing(1, Fault::LandsThenFails));
 }
 
 /// A policy added to an aggregate with history owes it everything: `resume`

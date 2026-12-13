@@ -28,9 +28,15 @@
 //!   args) and a handler's bug in the step (a [`KernelError::Router`]
 //!   dead-lettered by its code and args), and the kernel's refusal of its
 //!   answer (a malformed or undeclared output), move the position past the
-//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]); a
-//!   store failure holds the position, so [`Kernel::resume`] runs the step
-//!   again, deduplicated by its derived command id.
+//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]). A
+//!   store failure at a step's target that a retry may mend is run again
+//!   under [`OnRetryable`], and a policy's command still failing at the cap
+//!   is dead-lettered with its retries, its position doing what a bug's
+//!   does (policies.md §4). With retrying off, for a policy's fact, for a
+//!   store failure no retry mends, and for one in the policy's own reads
+//!   and writes (its position, its source, its mark), the position holds,
+//!   so [`Kernel::resume`] runs the step again, deduplicated by its derived
+//!   command id.
 //! - **Dead letters are durable** (owner ruling Q5): a step with no caller
 //!   left keeps each letter it raises in the store, in its component's
 //!   write: a policy's in the same write as the position it moves past (or
@@ -1044,8 +1050,11 @@ impl<'k> Kernel<'k> {
         let handled = self
             .handle_checked(store, checked, sampled, Some(&mut waited))
             .await;
-        // A named projector's failure is the call's first: its caller
-        // resends, which waits on the named projectors again.
+        // A named projector's failure is the call's answer, over any the
+        // chain met, a store failure included: the spec's exception to
+        // "store wins" (sync_modes.feature, C-0677: such a call fails
+        // SYNC_PROJECTION_FAILED, and no mode waits for reactions). Its
+        // caller resends, which waits on the named projectors again.
         let projections = waited.finish(&stream).map_err(Failure::Kernel)?;
         Ok(super::HandledSync {
             handled: handled?,
@@ -1631,12 +1640,13 @@ impl<'k> Kernel<'k> {
     }
 
     /// One committed `book` through the projector `handler`, named `name`,
-    /// its failure by its class (decisions 14.37 and 14.41): a retryable
-    /// bug is run again under [`OnRetryable`], then dead-lettered with its
-    /// retry count; any other (a bug, its own ABORTED among them, or a
-    /// business status, which a projector never has a right to) is
-    /// dead-lettered at once. With retrying off, a retryable
-    /// failure is returned and not dead-lettered, as a step's is.
+    /// its failure by its class ([`project_once`]; decisions 14.37 and
+    /// 14.41): a retryable bug is run again under [`OnRetryable`], then
+    /// dead-lettered with its retry count; any other (a bug, its own
+    /// ABORTED or a panic among them, or a business status, which a
+    /// projector never has a right to) is dead-lettered at once. With
+    /// retrying off, a retryable failure is returned and not
+    /// dead-lettered, as a step's is.
     async fn project_book(
         &self,
         name: &str,
@@ -1649,14 +1659,10 @@ impl<'k> Kernel<'k> {
         };
         let mut retries = 0;
         loop {
-            let error = match super::sync::guarded_dispatch(name, handler, &request).await {
-                Ok(_) => return Ok(()),
-                Err(error) => error,
+            let (error, retryable) = match project_once(name, handler, &request).await {
+                Ok(()) => return Ok(()),
+                Err(failed) => failed,
             };
-            let retryable = matches!(
-                class(error.grpc as i32),
-                Class::BugRetryable | Class::BusinessImmediate
-            );
             let error = KernelError::Router(error);
             if !retryable {
                 dead_letter::write(
@@ -1961,6 +1967,34 @@ struct Tries {
     races: u32,
 }
 
+/// `handler`, the projector `name`, handed `request` once, its failure
+/// classed (decisions 14.37 and 14.41), inline ([`Kernel::project_book`])
+/// and on a bus ([`Kernel::project_served`]) alike: dispatched through
+/// [`guarded_dispatch`](super::sync::guarded_dispatch), so a panic is its
+/// [`ProjectorPanicked`](super::ProjectorPanicked) and its own ABORTED its
+/// bug ([`route::from_handler`]), only a retryable bug
+/// ([`Class::BugRetryable`]) may be run again. The failure, and whether
+/// it may.
+async fn project_once(
+    name: &str,
+    handler: &dyn DynProjectorHandler,
+    request: &cpb::ProjectRequest,
+) -> Result<(), (angzarr_router::error::CodedError, bool)> {
+    let error = match super::sync::guarded_dispatch(name, handler, request).await {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    let retryable = class(error.grpc as i32) == Class::BugRetryable;
+    Err((error, retryable))
+}
+
+/// Whether `page` is owed by a policy at one of `positions` on a stream
+/// whose own fork is at `fork` (0 on main): at or past the position, and
+/// never below the fork, which is the parent's timeline (decision 14.107).
+fn owed_by(page: &EventPage, positions: &[u64], fork: u64) -> bool {
+    (positions.iter()).any(|held| page.plain_sequence() >= (*held).max(fork))
+}
+
 /// Whether `failure` is a step given up at a cap, dead-lettered already:
 /// its policy's position does what a bug's does.
 fn given_up(failure: &Failure<Rejected>) -> bool {
@@ -1972,10 +2006,12 @@ fn given_up(failure: &Failure<Rejected>) -> bool {
 
 /// What a step came to.
 enum Stepped {
-    /// It wrote events to this stream.
+    /// Its events are on this stream: it wrote them, or found them there
+    /// already (a duplicate: they landed before, and the stream may still
+    /// owe their readers). Either way the stream is settled.
     Wrote(Cover),
-    /// It wrote no event: a duplicate, a decision with none, or a fact its
-    /// destination dead-lettered.
+    /// It has no event: a decision with none, a remote target's step, or a
+    /// fact its destination dead-lettered.
     Nothing,
 }
 
@@ -2220,7 +2256,9 @@ impl<'k> Run<'k> {
     /// event has handled it. Every stream is settled, an edition's as main's: the
     /// policies of its source aggregate react in the edition (decision
     /// 14.107), from its fork on, never to the parent's events below it. A framework meta-event (an edition's fork) is never a
-    /// trigger: no policy is called for it (decision 14.106).
+    /// trigger: no policy is called for it (decision 14.106). Only an event
+    /// a policy is handed is upcast ([`Run::parts`]), one stored event at a
+    /// time: the parent's below an edition's fork, read with it, never is.
     async fn settle_stream<P: Port>(
         &mut self,
         port: &mut P,
@@ -2251,9 +2289,12 @@ impl<'k> Run<'k> {
             if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
                 continue;
             }
+            if !owed_by(page, &positions, fork) {
+                continue;
+            }
             let parts = self.parts(source, page, path).await?;
             for (k, policy) in policies.iter().enumerate() {
-                if page.plain_sequence() < positions[k].max(fork) {
+                if !owed_by(page, &positions[k..=k], fork) {
                     continue;
                 }
                 let trigger = (positions[k], parts.as_slice());
@@ -2852,7 +2893,12 @@ impl<'k> Run<'k> {
 
     /// `command` as a step of its own in the stream it names: load,
     /// deduplicate, dispatch through the router, and write its events with
-    /// `positions` (or `positions` alone, when it writes no event).
+    /// `positions` (or `positions` alone, when it writes no event). A
+    /// command found applied already (its events landed before a crash, or
+    /// before a write whose answer failed) writes `positions` alone and is
+    /// answered as its first application was, [`Stepped::Wrote`] when it
+    /// has events, so its stream is settled from each reader's position as
+    /// that application's would have been: a retry finishes the chain.
     async fn attempt<P: Port>(
         &mut self,
         port: &mut P,
@@ -2873,11 +2919,14 @@ impl<'k> Run<'k> {
         }
         let cover = command.cover().clone();
         let novel = match deduplicate(port, self.registry, command).await? {
-            Deduplicated::Duplicate { .. } => {
+            Deduplicated::Duplicate { events } => {
                 if !positions.is_empty() {
                     port.write_positions(positions).await.map_err(store)?;
                 }
-                return Ok(Stepped::Nothing);
+                return Ok(match events.pages.is_empty() {
+                    true => Stepped::Nothing,
+                    false => Stepped::Wrote(cover),
+                });
             }
             Deduplicated::Novel(novel) => novel,
         };

@@ -24,7 +24,13 @@
 //!   call the same way, the events left owed rather than handed out of
 //!   order. Of the named projectors' failures, a store failure is the
 //!   call's answer whatever failed before it, else the first (owner's
-//!   ruling "store wins everywhere", 2026-12-12). The caller resends with
+//!   ruling "store wins everywhere", 2026-12-12). A named projector's
+//!   failure is answered over any failure the chain met, a store failure
+//!   included: the spec's exception to that ruling (sync_modes.feature,
+//!   C-0677: a named projector that fails after the decision commits fails
+//!   the whole call `ANGZARR_REASON_SYNC_PROJECTION_FAILED`; no mode waits
+//!   for reactions, policies and process managers always running
+//!   asynchronously). The caller resends with
 //!   the same command id; the resend is a DUPLICATE, and the named
 //!   projectors are handed the command's events again (from their
 //!   positions, if behind) and waited for again;

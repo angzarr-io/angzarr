@@ -851,9 +851,15 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   its destination refuses as the policy's bad output is the policy's bug,
   its trigger dead-lettered and its position moved as `on_policy_bug`
   says, and a fact refused because its edition ended is skipped. Any other bug (a malformed
-  reaction) or a store failure writes nothing more: the
+  reaction) writes nothing more: the
   position stays where the last committed step put it, and `resume` runs
-  the step again.
+  the step again. A store failure at a step's target that a retry may
+  mend is run again under `OnRetryable`, and a policy's command still
+  failing at the cap is dead-lettered with its retries, its position
+  doing what `on_policy_bug` says (policies.md §4). With retrying off,
+  for a policy's fact, for a store failure no retry mends, and for one in
+  the policy's own reads and writes (its position, its source, its mark),
+  the position stays and `resume` runs the step again.
 - **A refusal is Translated into a fact** (decision 14.89). A command its
   target refuses with a typed refusal reaches its policy's ONE ReactToRefusal
   callback (`Policy::on_refused`, handed core's `RefusedCommand`: the
@@ -882,7 +888,10 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   them and past any history before them, and a retried command answered
   DUPLICATE settles what its own events still owe, so a client's retry
   after a crash finishes the chain. A step run again is deduplicated by its
-  derived command id. So a policy new to an aggregate with history runs over it
+  derived command id, and a step found applied settles its own stream as
+  its first run would have, so the chain goes on past it (its events
+  landed before a crash, or before a write whose answer failed). So a
+  policy new to an aggregate with history runs over it
   only through `resume` before the stream's next command. The host's `run`
   calls `resume` once at start, before it hands back its `App`, so what a
   crash left owed is run first.
@@ -955,7 +964,13 @@ runs two ways, and a third on [the bus](#the-bus):
   again; its failure, or a position the store cannot read, fails the call
   and moves no mark. Of the named projectors' failures, a store failure
   is the call's answer whatever failed before it, else the first (owner's
-  ruling "store wins everywhere", 2026-12-12).
+  ruling "store wins everywhere", 2026-12-12). A named projector's failure
+  is the call's answer over any failure the chain met, a store failure
+  included: the spec's exception to that ruling (sync_modes.feature,
+  C-0677: a named projector that fails after the decision commits fails
+  the whole call `ANGZARR_REASON_SYNC_PROJECTION_FAILED`; no mode waits
+  for reactions, policies and process managers always running
+  asynchronously).
 - **Caught up**, a `CatchUp` the application runs, a step at a time
   (`step`, every stream of the sources; `step_if_changed`, which
   follows the store's change feed, `Changes`, and steps only the streams
