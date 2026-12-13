@@ -834,10 +834,17 @@ type Watched = (
 );
 
 /// A health watch opened on the child's `socket`, given `deadline` on
-/// `clock`: `None` while nothing listens there or answers a watch.
-async fn open_watch(socket: &Path, deadline: Duration, clock: &Clock) -> Option<Watched> {
+/// `clock`, its channel's tasks handed to `spawn`, the host's spawner:
+/// `None` while nothing listens there or answers a watch.
+async fn open_watch(
+    socket: &Path,
+    deadline: Duration,
+    (clock, spawn): (&Clock, &Arc<dyn Spawn>),
+) -> Option<Watched> {
     let opened = async {
-        let channel = connect_unix(socket.to_path_buf()).await.ok()?;
+        let channel = connect_unix(socket.to_path_buf(), Arc::clone(spawn))
+            .await
+            .ok()?;
         let watch = HealthClient::new(channel.clone())
             .watch(HealthCheckRequest::default())
             .await
@@ -859,13 +866,14 @@ async fn open_watch(socket: &Path, deadline: Duration, clock: &Clock) -> Option<
 /// nothing listens there, every [`START_POLL`] meanwhile). Refused
 /// ([`HostError::NotServing`]) when the limit passes first, or `child`
 /// exits first: `status` the last status it reported, `none` for none. The
-/// watch, kept as the supervisor's, and whether it is SERVING.
+/// watch, kept as the supervisor's, and whether it is SERVING. The watch's
+/// channel runs its tasks on `spawn`, the host's spawner.
 async fn ready(
     component: &str,
     child: &mut Child,
     socket: &Path,
     supervision: &Supervision,
-    (clock, hooks): (&Clock, &Hooks),
+    (clock, hooks, spawn): (&Clock, &Hooks, &Arc<dyn Spawn>),
     ready_at_any: bool,
 ) -> Result<(Watched, bool), HostError> {
     let limit = Duration::from_millis(supervision.handshake_timeout_ms);
@@ -884,7 +892,7 @@ async fn ready(
         if watched.is_none() {
             watched = tokio::select! {
                 _ = child.wait() => return Err(not_serving(seen)),
-                opened = open_watch(socket, deadline, clock) => opened,
+                opened = open_watch(socket, deadline, (clock, spawn)) => opened,
             };
         }
         let waited = clock.now().saturating_sub(started);
@@ -1335,7 +1343,7 @@ impl Supervisor {
                 &mut child,
                 &socket,
                 &self.supervision,
-                (&clock, &self.hooks),
+                (&clock, &self.hooks, &self.spawn),
                 sidecar,
             )
             .await?;

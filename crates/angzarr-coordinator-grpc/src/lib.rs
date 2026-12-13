@@ -1,5 +1,9 @@
 //! The coordinators' gRPC server, shared by the embedded and the
-//! distributed runtimes: the one core crate that links tonic and tokio.
+//! distributed runtimes: the one core crate that links tonic and tokio. It
+//! starts no runtime and no task of its own: each task it starts (a
+//! listener's serve, a subscription's served half) is handed to the host's
+//! spawner ([`Spawn`](angzarr_ports::Spawn)), given to [`Server::builder`]
+//! and [`Edge::new`].
 //!
 //! - [`Edge`]: an [`angzarr_coordinator::Coordinator`] (commands, reads and
 //!   gate) served. With the `commands` feature it is a
@@ -62,8 +66,13 @@
 //!   drop, a revocation, a failed read) has a slot of its own, so it never
 //!   waits on the subscriber either. A connection closed under it (its age cap) ends the
 //!   stream; the subscriber resumes from the last sequence it received + 1.
-//!   `CorrelationFrom` is UNIMPLEMENTED.
-//! - [`Server`]: the builder. Services are added once and served on every
+//!   Each subscription's served half is a task handed to the spawner the
+//!   [`Edge`] was given. `CorrelationFrom` is UNIMPLEMENTED.
+//! - [`Server`]: the builder, given the host's spawner. Each listener is
+//!   served on a task handed to it; within that task tonic serves each
+//!   connection (and does each TLS handshake) on a task it starts on tokio
+//!   itself, tonic's server having no executor to give ([`Running`]), so
+//!   the spawner runs its tasks on a tokio runtime. Services are added once and served on every
 //!   [`Listener`]; `grpc.health.v1.Health` is always served (SERVING once
 //!   bound, NOT_SERVING when shutdown begins; [`Running::health`] lets the
 //!   composition set any name's status while it runs). [`Server::bind`] gives a
@@ -105,7 +114,7 @@
 //!   a zero grace is [`ListenError::ZeroConnectionAgeGrace`] at bind, since
 //!   tonic panics on an age without a grace),
 //!   [`Listener::request_timeout`] (none: the client's `grpc-timeout`
-//!   alone; when set, a handler slower than it is CANCELLED) and
+//!   alone; when set, the shorter of the two) and
 //!   [`Listener::max_concurrent_streams`] (200 per connection, advertised in
 //!   SETTINGS; a stream beyond it is REFUSED_STREAM). Against tonic's own
 //!   defaults, what changes is: a handshake timeout, keepalive pings, a
@@ -126,6 +135,7 @@
 mod arrival;
 mod bearer;
 mod cursor;
+mod deadline;
 mod edge;
 mod error;
 mod limits;

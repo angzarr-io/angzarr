@@ -1,8 +1,8 @@
 # Embedded components as isolated tasks: design
 
 Status: **target design**, reached by the slices of §5. S0's interface
-tests are written; S1 to S7 remain, and parts of S4 are in place (§5,
-S4). Tracked as task `gloomy-widget`, with the rows it relates to
+tests are written; S1 is done; S2 to S7 remain, and parts of S4 are in
+place (§5, S4). Tracked as task `gloomy-widget`, with the rows it relates to
 (`hydrated-fiftieth`, `crested-wrongness`, `unsent-transfer`; §6).
 
 Code is cited by symbol. A file is named only where a symbol needs one.
@@ -121,10 +121,10 @@ angzarr code starts its own runtime.
   - **The App hosts the bus.** `AppBuilder::bus_over(transport, subscriptions)`
     (a transport that also publishes, such as angzarr-bus-nats'
     `NatsTransport` over the host's client) or
-    `AppBuilder::bus_from_store(every, subscriptions)`; `AppBuilder::bus_on`
-    names the tokio runtime it is served on, else the one `start` is awaited
-    on. It is offered over one store (`OneStore`). `App::caught_up` is its
-    readiness; `App::shutdown` drains it first (`Shutdown::bus`).
+    `AppBuilder::bus_from_store(every, subscriptions)`; its serve is a task
+    handed to the host's spawner (`AppBuilder::spawn_on`). It is offered over
+    one store (`OneStore`). `App::caught_up` is its readiness;
+    `App::shutdown` drains it first (`Shutdown::bus`).
   - **`AppBuilder::start` returns `Result<App, Misconfigured>`**: it resumes
     the owed inline work, then builds the bus and subscribes every
     subscription; a subscription the bus refuses (one the registry runs
@@ -136,13 +136,22 @@ angzarr code starts its own runtime.
     `CommandHandlerCoordinatorService.Handle` answer.
 - **The host's children** (`host.rs`, `remote.rs`):
   - **The host gives the socket directory**: `Host::launcher(config,
-    socket_dir)` and `run(config, socket_dir, register)`.
+    socket_dir)` and `run(config, socket_dir, spawn, register)`.
     `runtime_socket_dir` takes the `XDG_RUNTIME_DIR` value the host read;
     the crate reads no environment variable and has no default directory.
-  - The runtime is `Launcher::on(tokio::runtime::Handle)`, else
-    `Handle::try_current()`, else `HostError::NoRuntime`. Supervisors are
-    spawned with `runtime.spawn`; `output.rs` uses `tokio::spawn` and
-    `app.rs`'s blocking calls `spawn_blocking`.
+  - **Every task is the host's** (S1). The spawner is
+    `Launcher::spawn_on(Arc<dyn Spawn>)`, else a `TokioSpawn` on the runtime
+    `Launcher::start` is awaited on, else `HostError::NoRuntime`; the App
+    requires one (`AppBuilder::spawn_on`, else `Misconfigured::NoSpawner`)
+    and `run` takes it. Handed to it: each child's supervisor, the copy of
+    each of its output streams (`output.rs`), the App's bus, the blocking
+    read of the config's file, and every task a child's gRPC channel keeps
+    (tonic's connection and request buffer, hyper's HTTP/2 connection, and
+    each call's), through hyper's executor seam (`rpc.rs`'s `OnSpawn`,
+    given to tonic's `Endpoint::executor`). The spawner runs them on a tokio
+    runtime: the children are `tokio::process` children, and the channel's
+    socket and timers are tokio's. `Spawn` is angzarr-proto's, beside the
+    `MaybeSend` bounds, re-exported by angzarr-ports and angzarr-embedded.
   - A child is called through `RemoteCommandHandler`, `RemotePolicyHandler`,
     `RemoteProcessManagerHandler`, `RemoteProjectorHandler` and
     `RemoteUpcaster`, which implement angzarr-router's traits by calling the
@@ -150,6 +159,14 @@ angzarr code starts its own runtime.
     `status_to_coded` mapping errors back (one way only).
   - The seam is tokio-specific; angzarr-embedded-host is native only, so that
     is allowed.
+- **The gRPC edge** (angzarr-coordinator-grpc, which angzarr-embedded-serve
+  serves the runtime through): `Server::builder(Arc<dyn Spawn>)` hands each
+  listener's task to the host's spawner, and `Edge::new(coordinator,
+  Arc<dyn Spawn>)` each subscription's served half. Within a listener's
+  task, tonic (0.14.9) serves each connection, and does each TLS handshake,
+  on a task it starts with tokio itself (`tokio::spawn`, hyper-util's
+  `TokioExecutor`, a `JoinSet`), so on the runtime the listener's task runs
+  on: tonic's server builder has no executor to give.
 - **Threads angzarr starts itself:** `ThreadWait::wait` (`handle.rs`), a
   `std::thread::spawn` per backoff, the kernel's default `Wait` on native;
   and angzarr-store-sqlite's `sqlite.rs`. Neither is a runtime. A component
@@ -316,9 +333,8 @@ Each is shown to the owner before it lands.
    - `Bus` and `Host` in angzarr-embedded change (an owned hub).
 4. angzarr-bus: `Hub<'h, ..>` and `&'h P` become owned or `Arc`. `Dispatch`
    may gain a sync drive (`HandleSync` through a lane).
-5. angzarr-embedded-host:
-   - `Launcher::on(Handle)` becomes `Launcher::spawn_on(Arc<dyn Spawn>)`;
-   - `AppBuilder` requires a spawner;
+5. angzarr-embedded-host (its spawner, `Launcher::spawn_on` and a required
+   `AppBuilder::spawn_on`, is S1's, in place):
    - the bus is offered per store key, not over `OneStore` only, behind the
      same `bus_over` and `bus_from_store` API, and `start` returns once
      every subscription is subscribed;
@@ -332,7 +348,7 @@ Each is shown to the owner before it lands.
    - codegen goldens change, then `ANGZARR_EMBEDDED_REV` and
      `ANGZARR_BUILD_REV` move in a later commit;
    - new public module `angzarr_embedded::local` (`Serve`, `Deadline`,
-     `Dispatcher`, `Running`, `LocalClient`), `angzarr_embedded::Spawn`, and
+     `Dispatcher`, `Running`, `LocalClient`) and
      `testing::{LocalPool, Watched}`;
    - the crate for the `Status` to and from `CodedError` mapping (D3).
 7. angzarr-ports: a persisted first-failure time on the outbox or position
@@ -393,9 +409,9 @@ in `*.test.rs` beside the code and say why.
 The tests are red on purpose; S1 to S3 bring them to main and turn them
 green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
 
-- angzarr-embedded `spawn.rs`: `pub trait Spawn: MaybeSend + MaybeSync {
-  fn spawn(&self, task: BoxFuture<'static, ()>); }`, re-exported as
-  `angzarr_embedded::Spawn`;
+- `pub trait Spawn: MaybeSend + MaybeSync {
+  fn spawn(&self, task: BoxFuture<'static, ()>); }`, angzarr-proto's (beside
+  the bounds it uses), re-exported as `angzarr_embedded::Spawn`;
 - angzarr-embedded `local.rs` (`pub mod local`):
   - `trait Serve { type Request; type Response; fn serve(&self, Request) ->
     BoxFuture<'_, Result<Response, CodedError>>; }`, what each instance runs;
@@ -427,7 +443,7 @@ green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
 | `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
 | `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `credit` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
 | `testing.test.rs::local_pool_runs_tasks_woken_by_one_another_until_stalled` | `LocalPool`'s contract (green: it is implemented) |
-| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite through `LocalProjectorCoordinatorService` and tonic's `ProjectorCoordinatorServiceClient` over loopback, against one twin implementation; answers, statuses (code, message, details byte for byte), the caller's deadline (`Request::set_timeout`) and HandleAsync's UNIMPLEMENTED must be equal. It does not compile until S1 and S3 give it the symbols it names (`<svc>_twin::{Twin, Served}`, `angzarr_embedded::local::services::LocalProjectorCoordinatorService`, angzarr-embedded-host's `TokioSpawn`), because stubbing them is S3's design itself |
+| angzarr-embedded-serve `dual_client.test.rs::projector_service_suite_passes_over_the_local_and_the_grpc_client` | the S3 harness: one suite through `LocalProjectorCoordinatorService` and tonic's `ProjectorCoordinatorServiceClient` over loopback, against one twin implementation; answers, statuses (code, message, details byte for byte), the caller's deadline (`Request::set_timeout`) and HandleAsync's UNIMPLEMENTED must be equal. It does not compile until S3 gives it the symbols it names (`<svc>_twin::{Twin, Served}`, `angzarr_embedded::local::services::LocalProjectorCoordinatorService`; angzarr-embedded-host's `TokioSpawn` is S1's), because stubbing them is S3's design itself |
 
 The shared fixture is `local_fixture.test.rs`: `Gated` (a `Serve` whose
 requests wait on gates the test opens, recording started, finished and
@@ -437,30 +453,48 @@ dropped), `ManualTimer` (the host's `Wait`, fired by the test) and
 The deadline and stop tests above state the keys Q12, Q13 and Q16 settled;
 they are brought to those keys when S2 takes them to main.
 
-### S1. The spawn seam, host-supplied, wasm-capable (remains)
+### S1. The spawn seam, host-supplied, wasm-capable (done)
 
-- **angzarr-embedded:** `pub trait Spawn: MaybeSend + MaybeSync { fn spawn(&self,
-  task: BoxFuture<'static, ()>); }`. `BoxFuture` is `Send` only off wasm. No
-  executor dependency.
+- **angzarr-proto:** `pub trait Spawn: MaybeSend + MaybeSync { fn spawn(&self,
+  task: BoxFuture<'static, ()>); }`, beside the bounds, so every crate that
+  starts a task (angzarr-coordinator-grpc as well as the embedded runtime)
+  takes the one trait; angzarr-ports and angzarr-embedded re-export it.
+  `BoxFuture` is `Send` only off wasm. No executor dependency.
 - **angzarr-embedded-host:**
-  - `TokioSpawn(Handle)`, with `TokioSpawn::current()`, beside `TokioWait`;
-  - `Launcher::on(Handle)` becomes `Launcher::spawn_on(Arc<dyn Spawn>)`. The
-    tokio handle stays available for the child I/O that needs tokio, which
-    is native only;
-  - `output.rs`'s `tokio::spawn` moves onto the seam;
+  - `TokioSpawn` (`TokioSpawn::new(Handle)`, `TokioSpawn::current()`),
+    beside `TokioWait`;
+  - `Launcher::spawn_on(Arc<dyn Spawn>)`; the tokio runtime remains what the
+    child I/O needs, which is native only;
+  - the copies of a child's output, the App's bus and the config's blocking
+    read are tasks on the seam;
   - `AppBuilder::spawn_on(..)` is required, with no default runtime; its
-    absence is a coded error.
+    absence is `Misconfigured::NoSpawner`;
+  - a child's gRPC channel keeps its tasks on the seam, as hyper's executor
+    (`rpc.rs`'s `OnSpawn`; a direct dependency on hyper, the version tonic
+    links).
+- **angzarr-coordinator-grpc:** `Server::builder(Arc<dyn Spawn>)` and
+  `Edge::new(coordinator, Arc<dyn Spawn>)`: each listener's task and each
+  subscription's are the host's; tonic's own per-connection tasks are not
+  (§2.2).
 - **wasm:** the host passes a `wasm_bindgen_futures::spawn_local` adapter.
-  angzarr links none of it; only a test in a wasm dev-dependency proves the
+  angzarr links none of it; a compile contract under `just wasm` proves the
   shape.
-- **Acceptance tests (sketches):**
-  - `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner`
-    (S0, red until S2);
-  - `host.test.rs::supervisors_are_spawned_through_the_supplied_spawner`;
-  - `app.test.rs::an_app_without_a_spawner_is_refused_when_built`;
-  - `wasm_contract` (`handle.rs`): a non-`Send` future is spawnable through
-    `Spawn` on wasm32 (a compile test under `just wasm`).
-- **Size:** about 300 lines.
+- **Acceptance tests:**
+  - angzarr-embedded-host
+    `host.test.rs::supervisors_are_spawned_through_the_supplied_spawner`,
+    `rpc.test.rs::a_childs_channel_runs_its_tasks_on_the_hosts_spawner` and
+    `app.test.rs::an_app_without_a_spawner_is_refused_when_built`;
+  - angzarr-coordinator-grpc
+    `server.test.rs::each_listener_is_served_on_a_task_handed_to_the_hosts_spawner`
+    and
+    `tests/subscribe.rs::each_subscription_is_served_on_a_task_handed_to_the_edges_spawner`;
+  - angzarr-proto
+    `send.test.rs::off_wasm_the_hosts_spawner_is_shared_and_its_tasks_move_between_threads`,
+    and `send_wasm.test.rs`'s `BrowserSpawn`: a non-`Send` future is
+    spawnable through `Spawn` on wasm32 (a compile contract under
+    `just wasm`);
+  - S0's `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner`
+    is S2's to turn green.
 
 ### S2. The local client: bounded inbox, one-shot reply, dispatcher plus N keyed instances (remains)
 
@@ -515,7 +549,7 @@ they are brought to those keys when S2 takes them to main.
 
 In place:
 
-- the App hosts a bus (`AppBuilder::bus_over`, `bus_from_store`, `bus_on`;
+- the App hosts a bus (`AppBuilder::bus_over`, `bus_from_store`;
   `App::caught_up`), and `AppBuilder::start` fails on a refused bus (§2.2);
 - every inline projector keeps a position per stream through the shared
   `step_write`, and is caught up from it (§2.1);
@@ -667,8 +701,8 @@ crates, plus the conformance crates.
 
 **Order:**
 
-1. S1, then S2: S2's dispatcher starts on S1's `Spawn` seam, and S2's tests
-   drive it with S0's `LocalPool`.
+1. S2: its dispatcher starts on S1's `Spawn` seam, and its tests drive it
+   with S0's `LocalPool`.
 2. S3.
 3. S4a, then S4b.
 4. S5.

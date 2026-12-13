@@ -30,6 +30,7 @@ use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait};
 use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_embedded_host::TokioSpawn;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, OneEdition, StreamCursor, SubscribeRequest,
@@ -230,7 +231,8 @@ impl Subscribed {
             events: Arc::clone(&events),
         };
         let sessions = Sessions::default();
-        let edge = edge(NoCommands, reads, sessions.clone()).with_follow(follow);
+        let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
+        let edge = edge(NoCommands, reads, sessions.clone(), spawn).with_follow(follow);
         let baseline = Arc::strong_count(&sessions.slow);
         Subscribed {
             runtime,
@@ -655,11 +657,16 @@ fn calls_list_streams(w: &mut World) {
         .collect();
     let reads = reads(w.store.clone(), served);
     let gate = Allowed(listing.allowlist.clone());
-    let edge = edge(NoCommands, reads, gate);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime");
+    let edge = edge(
+        NoCommands,
+        reads,
+        gate,
+        Arc::new(TokioSpawn::new(runtime.handle().clone())),
+    );
     let request = Request::new(ListStreamsRequest { aggregate: None });
     listing.answered = Some(runtime.block_on(async {
         let covers = edge.list_streams(request).await?.into_inner();

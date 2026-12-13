@@ -10,7 +10,7 @@ use tonic_health::pb::HealthCheckRequest;
 
 #[tokio::test]
 async fn health_is_serving_once_bound_and_not_serving_after_shutdown() {
-    let running = Server::builder()
+    let running = Server::builder(support::spawner())
         .listen(Listener::tcp("127.0.0.1:0".parse().unwrap()))
         .bind()
         .await
@@ -52,7 +52,7 @@ async fn health_is_serving_once_bound_and_not_serving_after_shutdown() {
 // runs, and a Check (and an open Watch) hears each change.
 #[tokio::test]
 async fn the_composition_flips_health_while_the_server_runs() {
-    let running = Server::builder()
+    let running = Server::builder(support::spawner())
         .listen(Listener::tcp("127.0.0.1:0".parse().unwrap()))
         .bind()
         .await

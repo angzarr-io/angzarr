@@ -64,7 +64,7 @@ fn dns(name: &str) -> SanType {
 }
 
 async fn serve(minted: &Minted) -> (Running, SocketAddr) {
-    let running = Server::builder()
+    let running = Server::builder(support::spawner())
         .add_service(support::Probe)
         .listen(
             Listener::tcp(SocketAddr::new(LOOPBACK, 0))
@@ -195,7 +195,7 @@ async fn tls_on_a_unix_socket_is_refused_and_binds_nothing() {
     let dir = TestDir::new("grpc-tls-uds");
     let socket = support::socket_in(&dir, "a.sock");
     let minted = valid(vec![ip(LOOPBACK)]);
-    let error = Server::builder()
+    let error = Server::builder(support::spawner())
         .add_service(support::Probe)
         .listen(Listener::uds(&socket).tls(ServerTlsConfig::new().identity(minted.identity())))
         .bind()
@@ -216,7 +216,7 @@ async fn tls_on_a_unix_socket_is_refused_and_binds_nothing() {
 #[tokio::test]
 async fn a_tls_config_without_a_usable_identity_is_refused() {
     let bind = |config: ServerTlsConfig| {
-        Server::builder()
+        Server::builder(support::spawner())
             .add_service(support::Probe)
             .listen(Listener::tcp(SocketAddr::new(LOOPBACK, 0)).tls(config))
             .bind()
@@ -238,7 +238,7 @@ async fn serve_with(
     minted: &Minted,
     limits: impl FnOnce(Listener) -> Listener,
 ) -> (Running, SocketAddr) {
-    let running = Server::builder()
+    let running = Server::builder(support::spawner())
         .add_service(support::Probe)
         .listen(limits(
             Listener::tcp(SocketAddr::new(LOOPBACK, 0))

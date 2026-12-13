@@ -16,7 +16,7 @@ fn mode(path: &Path) -> u32 {
 }
 
 async fn serve(path: &Path) -> Result<angzarr_coordinator_grpc::Running, ListenError> {
-    Server::builder()
+    Server::builder(support::spawner())
         .add_service(support::Probe)
         .listen(Listener::uds(path))
         .bind()
@@ -205,7 +205,7 @@ async fn a_failed_bind_leaves_no_socket_behind() {
     let first = support::socket_in(&dir, "first.sock");
     let busy = support::socket_in(&dir, "busy.sock");
     let _live = serve(&busy).await.unwrap();
-    let error = Server::builder()
+    let error = Server::builder(support::spawner())
         .add_service(support::Probe)
         .listen(Listener::uds(&first))
         .listen(Listener::uds(&busy))
@@ -229,7 +229,7 @@ async fn bound_reports_each_listener_in_order_with_its_arrival() {
         support::socket_in(&dir, "a.sock"),
         support::socket_in(&dir, "b.sock"),
     );
-    let running = Server::builder()
+    let running = Server::builder(support::spawner())
         .listen(Listener::uds(&a))
         .listen(Listener::uds(&b).declare(Arrival::Ip))
         .bind()

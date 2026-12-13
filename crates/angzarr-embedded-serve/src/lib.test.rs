@@ -1,6 +1,7 @@
 //! The kernel served: [`serve`] over a loopback listener, called as a
 //! remote caller calls it, through each service's client.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{
@@ -12,6 +13,8 @@ use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{
     event_page, meta_event, Cover, EditionCreated, EventPage, MetaEvent, Sequence,
 };
+use angzarr_embedded::Spawn;
+use angzarr_embedded_host::TokioSpawn;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
@@ -87,10 +90,16 @@ async fn served(store: MemoryStore, allowlist: Allowlist) -> (Running, Channel) 
     let app = table_app(store.clone()).await;
     let exposure = exposed(&app);
     let (commands, _) = served_app(app);
-    let served = edge(commands, reads(store, exposure), Allowed(allowlist));
+    let spawn: Arc<dyn Spawn> = Arc::new(TokioSpawn::current());
+    let served = edge(
+        commands,
+        reads(store, exposure),
+        Allowed(allowlist),
+        spawn.clone(),
+    );
     let listener =
         Listener::tcp("127.0.0.1:0".parse().expect("an address")).declare(Arrival::Loopback);
-    let running = serve(Server::builder().listen(listener), served)
+    let running = serve(Server::builder(spawn).listen(listener), served)
         .bind()
         .await
         .expect("bound");

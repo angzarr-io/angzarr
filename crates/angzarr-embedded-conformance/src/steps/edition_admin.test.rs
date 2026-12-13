@@ -67,7 +67,12 @@ fn end_through(
             .await
             .expect("the app starts");
         let served = ServedApp::new(Arc::new(app), move || sampled.clone());
-        let edge = edge(served, NoReads, Allowed(allowlist));
+        let edge = edge(
+            served,
+            NoReads,
+            Allowed(allowlist),
+            Arc::new(TokioSpawn::current()),
+        );
         let request = Request::new(EndEditionRequest {
             name: name.to_string(),
         });

@@ -434,8 +434,8 @@ pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival
     let tokens = Tokens::default();
     let coordinator =
         Coordinator::new(commands, reads, tokens.clone()).with_audit(Arc::new(tokens.clone()));
-    let edge = Edge::new(Arc::new(coordinator));
-    let running = Server::builder()
+    let edge = Edge::new(Arc::new(coordinator), crate::support::spawner());
+    let running = Server::builder(crate::support::spawner())
         .add_edge(edge)
         .listen(match arrival {
             Some(arrival) => Listener::uds(&path).declare(arrival),
@@ -462,8 +462,11 @@ pub async fn serve_trusted(path: PathBuf) -> Running {
         served: served.clone(),
     };
     let reads = ServedReads::new(Reads::new(store), served);
-    let edge = Edge::new(Arc::new(Coordinator::new(commands, reads, Trusted)));
-    Server::builder()
+    let edge = Edge::new(
+        Arc::new(Coordinator::new(commands, reads, Trusted)),
+        crate::support::spawner(),
+    );
+    Server::builder(crate::support::spawner())
         .add_edge(edge)
         .listen(Listener::uds(&path))
         .bind()

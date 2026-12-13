@@ -224,11 +224,14 @@ impl<R: Follows> Follows for Signalled<R> {
     }
 }
 
-/// A served, followable counter: its store, its gate, and a channel to it.
+/// A served, followable counter: its store, its gate, a channel to it, and
+/// the spawners the host gave its edge and its server.
 struct Following {
     store: Arc<MemoryStore>,
     tokens: Tokens,
     channel: Channel,
+    edge_spawner: Arc<support::Counting>,
+    server_spawner: Arc<support::Counting>,
     _running: Running,
     _dir: TestDir,
 }
@@ -253,8 +256,10 @@ where
     let tokens = Tokens::default();
     let coordinator =
         Coordinator::new(commands, reads, tokens.clone()).with_audit(Arc::new(tokens.clone()));
-    let edge = Edge::new(Arc::new(coordinator)).with_follow(follow);
-    let running = Server::builder()
+    let edge_spawner = Arc::new(support::Counting::default());
+    let server_spawner = Arc::new(support::Counting::default());
+    let edge = Edge::new(Arc::new(coordinator), edge_spawner.clone()).with_follow(follow);
+    let running = Server::builder(server_spawner.clone())
         .add_edge(edge.clone())
         .add_event_stream(edge)
         .listen(listener)
@@ -266,6 +271,8 @@ where
         store,
         tokens,
         channel,
+        edge_spawner,
+        server_spawner,
         _running: running,
         _dir: dir,
     }
@@ -370,6 +377,30 @@ async fn ended_with(books: &mut Streaming<EventBook>) -> Status {
 /// The reason a refusal is keyed by.
 fn reason(status: &Status) -> String {
     error_info(status).expect("keyed").reason
+}
+
+// ------------------------------------------------- the host's tasks
+
+/// Why: a subscription's served half runs for as long as its subscriber
+/// stays, so it is a task, and angzarr is a library whose host is in
+/// control (CLAUDE.md, IoC): the task is one the host's executor runs,
+/// never one this crate starts on whatever runtime is ambient. Each
+/// Subscribe hands exactly one task to the spawner the edge was given, and
+/// it is that task that delivers; the server's spawner runs its one
+/// listener and nothing of the subscriptions.
+#[tokio::test]
+async fn each_subscription_is_served_on_a_task_handed_to_the_edges_spawner() {
+    let served = serve("sub-spawned", pushed()).await;
+    assert_eq!(served.edge_spawner.handed(), 0, "no subscription yet");
+    let mut first = served.subscribe(WRITER, from(1, 0)).await.unwrap();
+    let mut second = served.subscribe(WRITER, from(2, 0)).await.unwrap();
+    assert_eq!(served.edge_spawner.handed(), 2, "one task per subscription");
+    served.write(1, 1, "one").await;
+    served.write(2, 1, "two").await;
+    assert_eq!(sequences(&mut first, 1).await, vec![0]);
+    assert_eq!(sequences(&mut second, 1).await, vec![0]);
+    assert_eq!(served.edge_spawner.handed(), 2, "a write spawns nothing");
+    assert_eq!(served.server_spawner.handed(), 1, "the one listener's task");
 }
 
 // ------------------------------------------------- catch-up, then live

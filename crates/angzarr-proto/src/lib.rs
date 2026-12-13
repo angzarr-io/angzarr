@@ -64,7 +64,10 @@
 //! differs by target: `Send` (or `Sync`) on every target but `wasm32`, and
 //! nothing there. They are hand-written, not generated, and are here, in
 //! the leaf, so the sibling proto crates reach the same definition that
-//! angzarr-ports and angzarr-router re-export.
+//! angzarr-ports and angzarr-router re-export. [`Spawn`], the host's
+//! executor, is bounded by them and is here beside them, so every crate
+//! that starts a task takes the one trait (angzarr-ports and
+//! angzarr-embedded re-export it).
 //!
 //! [`protos`] embeds the `.proto` sources themselves, for dependents whose
 //! own protos import angzarr's (the `component`, `command`, `fact` and
@@ -126,7 +129,7 @@ pub enum ReasonSurface {
 
 pub use google::protobuf::Any;
 pub use io::angzarr::v1;
-pub use send::{BoxFuture, MaybeSend, MaybeSync};
+pub use send::{BoxFuture, MaybeSend, MaybeSync, Spawn};
 
 /// The encoded `google.protobuf.FileDescriptorSet` of every file this
 /// crate was generated from, with their imports: what a gRPC reflection

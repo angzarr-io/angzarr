@@ -132,7 +132,6 @@ mod registry;
 mod root;
 mod route;
 mod snapshot_policy;
-mod spawn;
 mod store;
 mod stream;
 mod sync;
@@ -187,6 +186,7 @@ pub use angzarr_bus;
 /// this crate forwards under their own codes ([`KernelError::Store`]), is
 /// `angzarr_ports::EN_US`.
 pub use angzarr_ports;
+pub use angzarr_ports::Spawn;
 /// angzarr-proto, angzarr's wire types (`io.angzarr.v1`, whose messages
 /// are also [`v1`], and [`ids`]), re-exported so an application names the
 /// copy the kernel is built on without pinning it itself.
@@ -238,7 +238,6 @@ pub use publish::Publishes;
 pub use registry::{Registry, UpcastersChecked};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
-pub use spawn::Spawn;
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
