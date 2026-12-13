@@ -3579,10 +3579,11 @@ mod changes {
     use super::*;
 
     /// A database file of its own, its handles connections to it, reopened
-    /// from the file.
+    /// from the file; and the files of the other stores it made.
     struct File {
         path: crate::test_database::Database,
         _held: Mutex<Vec<SqliteStore>>,
+        others: Mutex<Vec<crate::test_database::Database>>,
     }
 
     impl File {
@@ -3590,6 +3591,7 @@ mod changes {
             File {
                 path: database(),
                 _held: Mutex::new(Vec::new()),
+                others: Mutex::new(Vec::new()),
             }
         }
 
@@ -3603,6 +3605,13 @@ mod changes {
 
         async fn handle(&self) -> SqliteStore {
             open(&self.at()).await.expect("the database opens")
+        }
+
+        async fn another(&self) -> SqliteStore {
+            let other = database();
+            let store = open(&other).await.expect("another database opens");
+            self.others.lock().unwrap().push(other);
+            store
         }
 
         async fn expire(&self) -> bool {

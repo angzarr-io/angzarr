@@ -52,6 +52,11 @@ pub trait ChangesFixture {
     /// empty store.
     fn handle(&self) -> impl Future<Output = Self::Store>;
 
+    /// A store of its own, sharing nothing with the fixture's one (another
+    /// database, another process's store), its feed its own: what it makes
+    /// is another store's cursor.
+    fn another(&self) -> impl Future<Output = Self::Store>;
+
     /// Age the feed so that a cursor taken before this call is older than
     /// what it keeps (commit as many touches as its retention, or its
     /// admin's expiry): `true` if the feed's memory is bounded, `false` if
@@ -372,22 +377,35 @@ pub async fn a_cursor_older_than_the_feeds_memory_is_an_overflow_and_next_contin
 }
 
 /// A cursor the feed does not understand (garbage, empty, another store's)
-/// is an overflow: never "nothing changed".
+/// is an overflow: never "nothing changed", never a part of what changed,
+/// and never a refusal, which would leave the follower no cursor to carry
+/// on from. Another store's cursor is well formed and names a position
+/// this feed has too: a feed that reads the position and not whose feed
+/// it names answers it with a part.
 pub async fn an_unknown_cursor_is_an_overflow_never_nothing_changed<F: ChangesFixture>(fixture: F) {
     let store = fixture.handle().await;
-    commit(&store, 1, 1).await;
-    for bytes in [
-        vec![],
-        vec![0xFF; 3],
-        vec![0xFF; 16],
-        b"not a cursor of any store".to_vec(),
+    let other = fixture.another().await;
+    commit(&other, 1, 1).await;
+    let foreign = cursor(&other).await;
+    for n in 1..=3 {
+        commit(&store, n, 1).await;
+    }
+    for unknown in [
+        ChangeCursor::from_bytes(vec![]),
+        ChangeCursor::from_bytes(vec![0xFF; 3]),
+        ChangeCursor::from_bytes(vec![0xFF; 16]),
+        ChangeCursor::from_bytes(b"not a cursor of any store".to_vec()),
+        foreign,
     ] {
-        let unknown = ChangeCursor::from_bytes(bytes.clone());
         match store.changed_since(&unknown, PAGE).await {
-            Ok(Changed::Overflow { .. }) | Err(_) => {}
-            Ok(Changed::Streams { changes, .. }) => {
-                panic!("{bytes:?} answered {changes:?}, not an overflow or a refusal")
+            Ok(Changed::Overflow { next }) => {
+                let (changes, _) = changed(&store, &next).await;
+                assert!(
+                    changes.is_empty(),
+                    "after an overflow on {unknown:?}, its next is the head: {changes:?}"
+                );
             }
+            other => panic!("{unknown:?} answered {other:?}, not an overflow"),
         }
     }
 }

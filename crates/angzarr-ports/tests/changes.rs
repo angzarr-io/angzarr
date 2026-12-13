@@ -44,6 +44,10 @@ impl ChangesFixture for Memory {
         self.store.clone()
     }
 
+    async fn another(&self) -> MemoryStore {
+        MemoryStore::new()
+    }
+
     async fn expire(&self) -> bool {
         age(&self.store).await;
         true
@@ -69,6 +73,10 @@ impl ChangesFixture for Faulty {
 
     async fn handle(&self) -> FaultyStore<MemoryStore> {
         self.store.clone()
+    }
+
+    async fn another(&self) -> FaultyStore<MemoryStore> {
+        FaultyStore::new(MemoryStore::new())
     }
 
     async fn expire(&self) -> bool {

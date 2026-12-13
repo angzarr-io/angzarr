@@ -106,6 +106,11 @@ enum Bug {
     ChangesLosesBetweenReads,
     /// It answers an empty list to a cursor it does not understand.
     ChangesEmptyForOld,
+    /// It refuses a cursor it does not understand, where it must overflow.
+    ChangesRefusesUnknown,
+    /// It reads a cursor's position and not whose feed it names, so it
+    /// takes another store's.
+    ChangesIgnoresIdentity,
     /// It reports a write it refused.
     ChangesReportsRefusedWrite,
     /// It reports a write that landed no event.
@@ -1297,12 +1302,19 @@ impl Changes for Broken {
                 next: since.clone(),
             });
         }
-        match self.inner.changed_since(since, limit).await? {
+        let since = self.as_own(since).await?;
+        match self.inner.changed_since(&since, limit).await? {
             Changed::Overflow { next } if self.is(Bug::ChangesEmptyForOld) => {
                 Ok(Changed::Streams {
                     changes: Vec::new(),
                     next,
                 })
+            }
+            Changed::Overflow { .. } if self.is(Bug::ChangesRefusesUnknown) => {
+                Err(StoreError::Unavailable(angzarr_ports::Cause::new(
+                    angzarr_ports::faulty::INJECTED,
+                    [],
+                )))
             }
             overflow @ Changed::Overflow { .. } => Ok(overflow),
             Changed::Streams { changes, next } => Ok(self.bent_changes(changes, next, limit)),
@@ -1311,6 +1323,18 @@ impl Changes for Broken {
 }
 
 impl Broken {
+    /// `since`, as the feed reads it: with [`Bug::ChangesIgnoresIdentity`],
+    /// any well-formed cursor is taken as this store's, at its position.
+    async fn as_own(&self, since: &ChangeCursor) -> Result<ChangeCursor, StoreError> {
+        let own = self.inner.changes_cursor().await?.parts();
+        Ok(match (self.bug, since.parts(), own) {
+            (Bug::ChangesIgnoresIdentity, Some((_, position)), Some((identity, _))) => {
+                ChangeCursor::at(identity, position)
+            }
+            _ => since.clone(),
+        })
+    }
+
     /// A handle's own commits as a feed: what only it wrote.
     async fn own_changes(&self, since: &ChangeCursor, limit: usize) -> Result<Changed, StoreError> {
         let touched = self.local.touched.lock().unwrap().clone();
@@ -4157,6 +4181,10 @@ impl angzarr_ports::contract::changes::ChangesFixture for BrokenFeed {
         }
     }
 
+    async fn another(&self) -> Broken {
+        broken(self.broken.bug)
+    }
+
     async fn expire(&self) -> bool {
         use angzarr_ports::contract::{main_stream, page};
         let stream = main_stream("aging", 1);
@@ -4253,7 +4281,9 @@ fn the_change_feed_checks_catch_a_feed_that_misses_invents_or_misreports() {
     );
     catches_feed!(
         an_unknown_cursor_is_an_overflow_never_nothing_changed,
-        ChangesEmptyForOld
+        ChangesEmptyForOld,
+        ChangesRefusesUnknown,
+        ChangesIgnoresIdentity,
     );
     catches_feed!(
         a_write_that_lands_no_event_reports_nothing,
