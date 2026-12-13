@@ -2009,3 +2009,33 @@ async fn a_carried_fork_starts_its_edition_there() {
         "the edition's own: its fork, then its event"
     );
 }
+
+// ---------------------------------------------------------------- the sweep
+
+/// Why: a broker delivers only what it was given: an event whose publish
+/// failed after its commit (the broker unreachable, its stream full) is
+/// delivered by no transport, and when it is the last of its stream no
+/// later delivery reveals the gap. A hub that sweeps its scope on its
+/// timer finds it within its period and hands it (bus-interface.md section
+/// 15.6).
+#[tokio::test(start_paused = true)]
+async fn a_sweep_hands_an_event_no_transport_delivered() {
+    let rig = Rig::with(2).await;
+    let every = Duration::from_millis(500);
+    let nothing: [(Cover, u64, Body); 0] = [];
+    let mut hub = rig.catching_up(Scripted::new(nothing)).sweeping(every);
+    rig.project(&mut hub, "projector", 1);
+    let caught = hub.caught_up();
+    let (handle, stopped) = stop();
+    let script = async {
+        caught.wait("projector").await;
+        // Committed, its publish lost: the transport never delivers it.
+        Harness::append(&rig.run, &stream()).await;
+        tokio::time::sleep(every * 2).await;
+        handle.fire();
+    };
+    let serving = hub.serve(stopped, |_: &Reported<'_>| {});
+    let (served, ()) = beside(serving, script).await;
+    assert!(served.is_ok());
+    assert_eq!(rig.spy.handed(), [0, 1, 2], "the lost publish, swept");
+}

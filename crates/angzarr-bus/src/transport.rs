@@ -263,7 +263,8 @@ pub trait Sink: MaybeSend + MaybeSync {
 /// write log (a change feed) can drive the same call. A commit is in the
 /// store before it is published, so a publish that fails, or never
 /// happens (a crash between the two), loses nothing: a subscription
-/// reaches it by catching up from the store.
+/// reaches it by catching up from the store, at its next serve, or while
+/// it is served, at its hub's next sweep ([`Hub::sweeping`](crate::Hub::sweeping)).
 pub trait Publish: MaybeSend + MaybeSync {
     /// Why it failed.
     type Error;
