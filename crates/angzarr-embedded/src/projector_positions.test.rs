@@ -655,6 +655,55 @@ fn a_position_the_store_cannot_read_fails_a_simple_call_its_events_owed() {
     assert_eq!(position(store.memory(), SEEN, &stream), 4);
 }
 
+/// A projector of the account, `DOWN`, failing every book it is handed: a
+/// bug of its own.
+struct Down;
+
+const DOWN: &str = "projector-account-down";
+
+impl crate::angzarr_router::router::ProjectorHandler for Down {
+    fn name(&self) -> &str {
+        DOWN
+    }
+
+    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
+        Err(CodedError::bug("toy-view-down", []))
+    }
+}
+
+/// Why: of a SIMPLE call's named projectors' failures, a store failure is
+/// the call's answer, whatever failed before it (owner's ruling "store
+/// wins everywhere", 2026-12-12): here the first named projector fails on
+/// its own, and the store cannot say where the second is. Guards the
+/// store's failure lost behind the projector's own, the caller told its
+/// view is down while the store is. The answer names the second, its cause
+/// the store's, and it is handed nothing.
+#[test]
+fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
+    let store = Faulted::default();
+    let seen = Sequences::default();
+    let mut ours = registry();
+    ours.handler_projector(&["account"], Down).unwrap();
+    ours.handler_projector(&["account"], seen.clone()).unwrap();
+    store.at_seen(AtSeen::Fails);
+    let named = [DOWN.to_string(), SEEN.to_string()];
+    let kernel = Kernel::new(&ours).on_retryable(no_retries());
+    let failure = kernel
+        .handle_sync(&store, nth(1), &named, &at(1))
+        .ready()
+        .err();
+    let Some(Failure::Kernel(KernelError::SyncProjectionFailed {
+        projector, cause, ..
+    })) = &failure
+    else {
+        panic!("a sync projection failure: {failure:?}");
+    };
+    assert_eq!(projector, SEEN, "the second's");
+    let stored = coded_diagnostic::Report::of(&KernelError::Store(injected()));
+    assert_eq!(cause, &stored, "the store's");
+    assert!(seen.books().is_empty(), "nothing handed");
+}
+
 /// Why: a named projector's mark the store refuses leaves the call's
 /// events owed below it, as an inline projector's refused mark does: the
 /// projector answered, so the call does, and the stream's next commit

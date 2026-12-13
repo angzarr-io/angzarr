@@ -1503,10 +1503,10 @@ impl<'k> Kernel<'k> {
                     let caught = self.caught_up(port, entry, (cover, held), missed, letters, via);
                     caught.await?
                 }
-                Err(owed) => return via.owed(owed),
+                Err(owed) => return via.owed((entry, book), owed),
             },
             Ok(held) => held,
-            Err(owed) => return via.owed(owed),
+            Err(owed) => return via.owed((entry, book), owed),
         };
         self.hand(port, entry, (cover, held, end), book, letters, via)
             .await
@@ -1696,15 +1696,20 @@ impl<'w> Via<'_, 'w> {
         }
     }
 
-    /// A book a store could not say the projector's position for, or
+    /// `book`, which a store could not say `entry`'s position for, or
     /// read the events below, left owed so nothing is handed out of
     /// stream order: an inline projector's is no failure (the stream's
     /// next commit or a resume hands it); a named one's fails the call,
-    /// which waits on a projector that was handed nothing.
-    fn owed(&self, error: StoreError) -> Result<(), Report> {
+    /// which waits on a projector that was handed nothing, the store's
+    /// failure answered whatever failed before it ([`Waited::unread`]).
+    fn owed(
+        &mut self,
+        (entry, book): (&ProjectorEntry, &EventBook),
+        error: StoreError,
+    ) -> Result<(), Report> {
         match self {
             Via::Inline => Ok(()),
-            Via::Named { .. } => Err(Report::of(&KernelError::Store(error))),
+            Via::Named { waited, .. } => Err(waited.unread(&entry.name, book, error)),
         }
     }
 

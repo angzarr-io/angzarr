@@ -22,9 +22,12 @@
 //!   decision committed (decision 14.105), and its position not moved. A
 //!   store that cannot read its position, or the events between, fails the
 //!   call the same way, the events left owed rather than handed out of
-//!   order. The caller resends with the same command id; the resend is a
-//!   DUPLICATE, and the named projectors are handed the command's events
-//!   again (from their positions, if behind) and waited for again;
+//!   order. Of the named projectors' failures, a store failure is the
+//!   call's answer whatever failed before it, else the first (owner's
+//!   ruling "store wins everywhere", 2026-12-12). The caller resends with
+//!   the same command id; the resend is a DUPLICATE, and the named
+//!   projectors are handed the command's events again (from their
+//!   positions, if behind) and waited for again;
 //! - its run is bounded by the kernel's deadline
 //!   ([`Kernel::sync_within`]), timed on the kernel's [`Wait`]: a named
 //!   projector still running when it passes fails the call as a failure of
@@ -38,14 +41,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_ports::BoxFuture;
+use angzarr_ports::{BoxFuture, StoreError};
 use angzarr_proto::v1::{Cover, EventBook, Projection};
 use angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::error::KernelError;
-use super::handle::{Handled, Wait};
+use super::handle::{keep_failure, Handled, Wait, Weighed};
 use super::registry::Registry;
 
 #[cfg(doc)]
@@ -207,7 +210,7 @@ pub(crate) fn named(
 }
 
 /// A SIMPLE call's named projectors as the chain runs them: which they
-/// are, the deadline and its timer, what each answered, and the first
+/// are, the deadline and its timer, what each answered, and the call's
 /// failure.
 pub(crate) struct Waited<'w> {
     names: Vec<String>,
@@ -216,7 +219,31 @@ pub(crate) struct Waited<'w> {
     /// Started the first time a named projector does not answer at once.
     timer: Option<BoxFuture<'w, ()>>,
     answered: BTreeMap<String, Projection>,
-    failed: Option<KernelError>,
+    failed: Option<Missed>,
+}
+
+/// A SIMPLE call's failure at a named projector, and whether it is the
+/// store's (it could not say where the projector is, or read the events
+/// below the call's), which [`keep_failure`] weighs.
+struct Missed {
+    error: KernelError,
+    stored: bool,
+}
+
+impl Weighed for Missed {
+    fn stored(&self) -> bool {
+        self.stored
+    }
+}
+
+/// The call's failure at the named projector `name` over `book`'s stream,
+/// for `cause`.
+fn failed_at(name: &str, book: &EventBook, cause: Report) -> KernelError {
+    KernelError::SyncProjectionFailed {
+        stream: book.cover.clone().unwrap_or_default(),
+        projector: name.to_string(),
+        cause,
+    }
 }
 
 impl<'w> Waited<'w> {
@@ -250,18 +277,12 @@ impl<'w> Waited<'w> {
         kept: bool,
     ) -> Result<(), Report> {
         if let Some(failed) = &self.failed {
-            return Err(Report::of(failed));
+            return Err(Report::of(&failed.error));
         }
         let request = angzarr_router::cpb::ProjectRequest {
             events: Some(book.clone()),
         };
-        let cover = book.cover.clone().unwrap_or_default();
-        let failed = |cause: Report| KernelError::SyncProjectionFailed {
-            stream: cover.clone(),
-            projector: name.to_string(),
-            cause,
-        };
-        match self
+        let cause = match self
             .within(Box::pin(guarded_dispatch(name, handler, &request)))
             .await
         {
@@ -279,32 +300,44 @@ impl<'w> Waited<'w> {
                         next_sequence,
                         projection: response.projection,
                     });
-                Ok(())
+                return Ok(());
             }
-            Some(Ok(_caught_up)) => Ok(()),
-            Some(Err(error)) => {
-                let error = failed(Report::of(&KernelError::Router(error)));
-                Err(Report::of(&*self.failed.insert(error)))
-            }
+            Some(Ok(_caught_up)) => return Ok(()),
+            Some(Err(error)) => Report::of(&KernelError::Router(error)),
             None => {
                 let deadline = self.deadline.unwrap_or_default();
-                let error = failed(Report::of(&DeadlinePassed { deadline }));
-                Err(Report::of(&*self.failed.insert(error)))
+                Report::of(&DeadlinePassed { deadline })
             }
-        }
+        };
+        Err(Report::of(self.keep(failed_at(name, book, cause), false)))
     }
 
     /// The call failed at the named projector `name` over `book`'s stream,
-    /// for `cause`, unless it had failed already: a store that could not
-    /// say where the projector is, or a book that would not upcast, as
-    /// [`Self::project`] keeps the projector's own failure.
+    /// for `cause`: a book that would not upcast, or the call's failure
+    /// already kept ([`Self::keep`]).
     pub(crate) fn fail(&mut self, name: &str, book: &EventBook, cause: Report) {
-        self.failed
-            .get_or_insert_with(|| KernelError::SyncProjectionFailed {
-                stream: book.cover.clone().unwrap_or_default(),
-                projector: name.to_string(),
-                cause,
-            });
+        self.keep(failed_at(name, book, cause), false);
+    }
+
+    /// The call failed at the named projector `name` over `book`'s stream:
+    /// the store could not say where the projector is, or read the events
+    /// below `book`, which stay owed. The call's failure, as answered to
+    /// every named projector after: the store's, whatever failed before it
+    /// ([`Self::keep`]).
+    pub(crate) fn unread(&mut self, name: &str, book: &EventBook, error: StoreError) -> Report {
+        let cause = Report::of(&KernelError::Store(error));
+        Report::of(self.keep(failed_at(name, book, cause), true))
+    }
+
+    /// Keep `error`, met at a named projector, the store's or not
+    /// (`stored`), as the call's failure: of the call's failures, a store
+    /// failure whatever failed before it, else the first ([`keep_failure`];
+    /// owner's ruling "store wins everywhere", 2026-12-12). The failure
+    /// kept.
+    fn keep(&mut self, error: KernelError, stored: bool) -> &KernelError {
+        let met = Missed { error, stored };
+        let kept = keep_failure(self.failed.take(), met);
+        &self.failed.insert(kept).error
     }
 
     /// `work`'s output, or `None` when the deadline passes first. The
@@ -334,7 +367,7 @@ impl<'w> Waited<'w> {
     /// holds no projection.
     pub(crate) fn finish(mut self, stream: &Cover) -> Result<Vec<Projection>, KernelError> {
         if let Some(failed) = self.failed.take() {
-            return Err(failed);
+            return Err(failed.error);
         }
         Ok(self
             .names

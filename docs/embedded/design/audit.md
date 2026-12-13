@@ -953,7 +953,9 @@ runs two ways, and a third on [the bus](#the-bus):
   names is handed the call's events the same way, from its mark, and its
   mark moves past them, so the stream's next commit does not hand them
   again; its failure, or a position the store cannot read, fails the call
-  and moves no mark.
+  and moves no mark. Of the named projectors' failures, a store failure
+  is the call's answer whatever failed before it, else the first (owner's
+  ruling "store wins everywhere", 2026-12-12).
 - **Caught up**, a `CatchUp` the application runs, a step at a time
   (`step`, every stream of the sources; `step_if_changed`, which
   follows the store's change feed, `Changes`, and steps only the streams
