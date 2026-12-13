@@ -7,6 +7,7 @@
 descriptors = the descriptor set does not decode: { $detail }
 file-not-in-set = { $file } is not in the descriptor set
 no-wire-path = no Rust path is given for the prost types of package { $package }
+unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path
 no-domain-path = { $message } holds types of package { $package }, but no Rust path is given for its domain layer
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 scaffold-no-component = the scaffold's configuration takes snapshots of { $component }, which the protos declare as a policy or a projector: it holds no state

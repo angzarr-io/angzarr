@@ -162,22 +162,26 @@ pub(crate) struct Paths {
 }
 
 impl Paths {
-    /// The paths of `wire` and `domain` that parse as Rust paths.
-    fn of(wire: &[(&str, &str)], domain: &[(&str, &str)]) -> Paths {
+    /// The paths of `wire` and `domain`, each parsed as a Rust path: one
+    /// that does not parse refused ([`UseError::UnparsablePath`]).
+    fn of(wire: &[(&str, &str)], domain: &[(&str, &str)]) -> Result<Paths, UseError> {
         let parsed = |pairs: &[(&str, &str)]| {
-            pairs
-                .iter()
-                .filter_map(|(p, rust)| {
-                    syn::parse_str::<syn::Path>(rust)
-                        .ok()
-                        .map(|path| (p.to_string(), path))
+            (pairs.iter())
+                .map(|(package, rust)| {
+                    let path = syn::parse_str::<syn::Path>(rust).map_err(|_| {
+                        UseError::UnparsablePath {
+                            package: package.to_string(),
+                            path: rust.to_string(),
+                        }
+                    })?;
+                    Ok((package.to_string(), path))
                 })
-                .collect()
+                .collect::<Result<_, UseError>>()
         };
-        Paths {
-            wire: parsed(wire),
-            domain: parsed(domain),
-        }
+        Ok(Paths {
+            wire: parsed(wire)?,
+            domain: parsed(domain)?,
+        })
     }
 }
 
@@ -191,7 +195,7 @@ fn generate(
     domain: &[(&str, &str)],
     emit: fn(&model::Package, &str, &Paths) -> String,
 ) -> Result<Vec<Generated>, CodegenError> {
-    let paths = Paths::of(wire, domain);
+    let paths = Paths::of(wire, domain)?;
     for (package, content) in &packages {
         if !paths.wire.contains_key(package) {
             return Err(UseError::NoWirePath {

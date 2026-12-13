@@ -656,6 +656,51 @@ fn test_markup_domain_refuses_a_package_without_a_wire_path() {
     );
 }
 
+/// Why: a Rust path that does not parse (`::shop-proto::v1`) was dropped
+/// as though never given: a wire path was then refused as missing, and a
+/// domain path silently replaced by `crate::domain`, the generated code
+/// naming a module the caller never asked for. Every entry point taking
+/// Rust paths refuses it, naming the package and the text it was given.
+#[test]
+fn test_every_entry_point_taking_rust_paths_refuses_one_that_does_not_parse() {
+    use angzarr_codegen::{ScaffoldConfig, adapters_with, policies, register_with, scaffold_with};
+    let set = descriptors(&[SHOP]);
+    let bad: &[(&str, &str)] = &[("shop.v1", "::shop-proto::v1")];
+    let config = ScaffoldConfig::default();
+    let refusals = [
+        ("markup_domain", markup_domain(&set, &[SHOP], bad).err()),
+        (
+            "markup_domain_with",
+            markup_domain_with(&set, &[SHOP], SHOP_WIRE, bad).err(),
+        ),
+        (
+            "scaffold_with's wire",
+            scaffold_with(&set, &[SHOP], bad, &[], &config).err(),
+        ),
+        (
+            "scaffold_with's domain",
+            scaffold_with(&set, &[SHOP], &[], bad, &config).err(),
+        ),
+        (
+            "adapters_with",
+            adapters_with(&set, &[SHOP], &[], bad).err(),
+        ),
+        (
+            "register_with",
+            register_with(&set, &[SHOP], &[], "1.0.0", bad).err(),
+        ),
+        ("policies", policies(&set, &[SHOP], bad, "1.0.0").err()),
+    ];
+    for (entry, refused) in refusals {
+        let refused = refused.unwrap_or_else(|| panic!("{entry}: generated"));
+        assert_eq!(
+            refused.to_string(),
+            "angzarr-codegen-unparsable-path package=shop.v1 path=::shop-proto::v1",
+            "{entry}"
+        );
+    }
+}
+
 #[test]
 fn test_markup_domain_refuses_a_file_not_in_the_set() {
     assert_eq!(

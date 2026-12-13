@@ -179,7 +179,7 @@ pub fn scaffold_with(
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
-    let paths = crate::Paths::of(wire, domain);
+    let paths = crate::Paths::of(wire, domain)?;
     if let Some(stateless) = components
         .iter()
         .find(|c| !c.kind.is_stateful() && config.snapshots.contains(&c.component_name))
@@ -1274,7 +1274,7 @@ pub fn adapters_with(
 ) -> Result<String, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
-    let paths = crate::Paths::of(&[], domain);
+    let paths = crate::Paths::of(&[], domain)?;
     let generated = application(&components, &pool);
     one_policy_of_each_name(&generated)?;
     // Each package's adapters, in the order their components come.
@@ -1430,8 +1430,8 @@ pub(crate) const DOMAIN: &str = "crate::domain";
 /// The wire types of a package no path is given for.
 const WIRE: &str = "crate::wire";
 
-/// The Rust path `paths` names for `package`, when it parses as a path,
-/// else `default`.
+/// The Rust path `paths` names for `package`, else `default`. Every path
+/// given is parsed first, where the generation starts ([`crate::Paths`]).
 pub(crate) fn rust_path<'a>(
     paths: &[(&'a str, &'a str)],
     package: &str,
@@ -1439,7 +1439,7 @@ pub(crate) fn rust_path<'a>(
 ) -> &'a str {
     paths
         .iter()
-        .find(|(p, rust)| *p == package && syn::parse_str::<syn::Path>(rust).is_ok())
+        .find(|(p, _)| *p == package)
         .map_or(default, |(_, rust)| rust)
 }
 
@@ -2175,7 +2175,7 @@ pub fn markup_domain_with(
     let mut packages = model::build_markup(descriptor_set, files)?;
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
-    let paths = crate::Paths::of(wire, domain);
+    let paths = crate::Paths::of(wire, domain)?;
     let generated = application(&components, &pool);
     one_policy_of_each_name(&generated)?;
     for component in generated {
