@@ -38,6 +38,10 @@
 #                        workspace's tests pass: tests a build of the whole
 #                        workspace cannot hold (one with a feature off that
 #                        another crate's dev-dependency turns on).
+#   purge_flavour        the features `test-purge` turns on across the
+#                        workspace (space separated, `<package>/<feature>`
+#                        for one package's): the flavour with every optional
+#                        capability on.
 #
 # and this recipe, which the hooks call: `lint` (clippy, through `_run`).
 #
@@ -213,11 +217,12 @@ test: (_require-nextest "test")
     @just --justfile '{{gates_root}}/justfile' _run test workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
     @if [ -n '{{test_also}}' ]; then just --justfile '{{gates_root}}/justfile' {{test_also}}; fi
 
-# `test`, with the `purge` feature on (the flavour with the purge capability).
-# `GATE_FEATURES` is read by `_tests`; the log is test-purge.log.
+# `test`, with `purge_flavour`'s features on (the flavour with the purge
+# capability, and every other optional one). `GATE_FEATURES` is read by
+# `_tests`; the log is test-purge.log.
 [no-exit-message]
 test-purge: (_require-nextest "test-purge")
-    @GATE_FEATURES=purge just --justfile '{{gates_root}}/justfile' _run test-purge workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
+    @GATE_FEATURES='{{purge_flavour}}' just --justfile '{{gates_root}}/justfile' _run test-purge workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
 
 # Test what the commit changes: lefthook's pre-commit step. Runs the tests of
 # every crate with a staged change and of the workspace crates depending on

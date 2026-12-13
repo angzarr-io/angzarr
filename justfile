@@ -45,14 +45,21 @@ feature_rules := ""
 features_prepare := ""
 test_also := "test-plain"
 
+# The features `lint-purge` and `test-purge` turn on across the workspace: the
+# flavour with every optional capability on, `purge` and angzarr-coordinator-
+# grpc's `tls`, which no crate turns on (ring is its one crypto provider; it
+# needs a C compiler, no cmake or nasm).
+purge_flavour := "purge angzarr-coordinator-grpc/tls"
+
 # List the recipes.
 default:
     @just --list
 
 # Every gate the Linux CI job runs after the build, stopping at the first failure.
 # Tests and lint run in BOTH flavours: the default (every purge refused, no
-# code that removes history) and the `purge` feature (the owner's rule: both
-# are built and released, and CI runs every suite in both).
+# code that removes history) and the `purge` feature with every other
+# optional capability (`purge_flavour`; the owner's rule: both are built and
+# released, and CI runs every suite in both).
 check: fmt-check lint lint-purge archlint lint-deps plain-purge router-no-grpc test test-purge selftest
 
 # The default build refuses every purge and keeps all history: on
@@ -92,10 +99,10 @@ build:
 lint:
     @just _run lint workspace cargo just _lint
 
-# `lint` with the `purge` feature on across the workspace.
+# `lint` with `purge_flavour`'s features on across the workspace.
 [no-exit-message]
 lint-purge:
-    @GATE_FEATURES=purge just _run lint-purge workspace cargo just _lint
+    @GATE_FEATURES='{{purge_flavour}}' just _run lint-purge workspace cargo just _lint
 
 # Clippy, warnings denied, over the workspace. `GATE_FEATURES` (a space
 # separated list) turns a flavour's features on. With none (the plain flavour)
