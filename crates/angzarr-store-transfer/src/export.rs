@@ -27,7 +27,10 @@ pub fn descriptor_pool(app_sets: &[&[u8]]) -> Result<DescriptorPool, ExportError
         .chain(app_sets.iter().copied());
     for (index, set) in (0u64..).zip(sets) {
         pool.decode_file_descriptor_set(set)
-            .map_err(|_| ExportError::DescriptorSet { index })?;
+            .map_err(|e| ExportError::DescriptorSet {
+                index,
+                ext_err_txt: e.to_string(),
+            })?;
     }
     Ok(pool)
 }
@@ -126,10 +129,12 @@ fn write_lines<W: Write, R: serde::Serialize>(
 ) -> Result<(), ExportError> {
     let failed = |e: std::io::Error| ExportError::Write {
         kind: format!("{:?}", e.kind()),
+        ext_err_txt: e.to_string(),
     };
     for record in records {
         let line = serde_json::to_string(record).map_err(|e| ExportError::Write {
             kind: format!("{:?}", e.classify()),
+            ext_err_txt: e.to_string(),
         })?;
         out.write_all(line.as_bytes()).map_err(failed)?;
         out.write_all(b"\n").map_err(failed)?;
@@ -278,9 +283,10 @@ impl<'p> Writer<'p> {
         at: &dyn Fn() -> RowAt,
     ) -> Result<serde_json::Value, ExportError> {
         let message = descriptor.full_name().to_string();
-        let decoded = M::decode(stored).map_err(|_| ExportError::Undecodable {
+        let decoded = M::decode(stored).map_err(|e| ExportError::Undecodable {
             row: at(),
             message: message.clone(),
+            ext_err_txt: e.to_string(),
         })?;
         if decoded.encode_to_vec() != stored {
             return Err(ExportError::ReencodingDiffers { row: at(), message });
@@ -296,16 +302,18 @@ impl<'p> Writer<'p> {
         bytes: &[u8],
         at: &dyn Fn() -> RowAt,
     ) -> Result<serde_json::Value, ExportError> {
-        let dynamic = DynamicMessage::decode(descriptor.clone(), bytes).map_err(|_| {
+        let dynamic = DynamicMessage::decode(descriptor.clone(), bytes).map_err(|e| {
             ExportError::Undecodable {
                 row: at(),
                 message: descriptor.full_name().to_string(),
+                ext_err_txt: e.to_string(),
             }
         })?;
         self.known(&dynamic, &mut Vec::new(), at)?;
-        let value = serde_json::to_value(&dynamic).map_err(|_| ExportError::Unwritable {
+        let value = serde_json::to_value(&dynamic).map_err(|e| ExportError::Unwritable {
             row: at(),
             message: descriptor.full_name().to_string(),
+            ext_err_txt: e.to_string(),
         })?;
         Ok(sorted(value))
     }
@@ -378,10 +386,11 @@ impl<'p> Writer<'p> {
             type_url: type_url.clone(),
         };
         let descriptor = self.pool.get_message_by_name(name).ok_or_else(unresolved)?;
-        let inner = DynamicMessage::decode(descriptor.clone(), value.as_ref()).map_err(|_| {
+        let inner = DynamicMessage::decode(descriptor.clone(), value.as_ref()).map_err(|e| {
             ExportError::Undecodable {
                 row: at(),
                 message: descriptor.full_name().to_string(),
+                ext_err_txt: e.to_string(),
             }
         })?;
         self.known(&inner, path, at)

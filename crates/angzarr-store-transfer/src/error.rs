@@ -32,8 +32,13 @@ pub enum ExportError {
     /// The outbox holds pending entries: deliver them first (the plan's
     /// D5 (a)).
     PendingOutbox { entries: u64 },
-    /// A stored row that does not decode as its message.
-    Undecodable { row: RowAt, message: String },
+    /// A stored row that does not decode as its message: the decoder's
+    /// text.
+    Undecodable {
+        row: RowAt,
+        message: String,
+        ext_err_txt: String,
+    },
     /// A stored row that decodes, but re-encodes to other bytes: it holds
     /// a field this build does not know, or a non-canonical encoding.
     ReencodingDiffers { row: RowAt, message: String },
@@ -46,15 +51,21 @@ pub enum ExportError {
         message: String,
         path: String,
     },
-    /// A message proto3's JSON mapping could not write.
-    Unwritable { row: RowAt, message: String },
+    /// A message proto3's JSON mapping could not write: the writer's text.
+    Unwritable {
+        row: RowAt,
+        message: String,
+        ext_err_txt: String,
+    },
     /// The descriptors lack a message the format writes.
     MissingDescriptor { message: String },
     /// A descriptor set that does not decode, or does not join the pool
-    /// (its index among those given; 0 is angzarr's own).
-    DescriptorSet { index: u64 },
-    /// The file could not be written: the I/O error's kind.
-    Write { kind: String },
+    /// (its index among those given; 0 is angzarr's own): the decoder's
+    /// text.
+    DescriptorSet { index: u64, ext_err_txt: String },
+    /// The file could not be written: the I/O error's kind and text (a
+    /// record that cannot be serialised: the serialiser's).
+    Write { kind: String, ext_err_txt: String },
 }
 
 impl fmt::Display for ExportError {
@@ -105,11 +116,24 @@ impl Diagnostic for ExportError {
                 ("build", Arg::from(build.as_str())),
             ],
             ExportError::PendingOutbox { entries } => vec![("entries", Arg::from(*entries))],
-            ExportError::Undecodable { row, message }
-            | ExportError::ReencodingDiffers { row, message }
-            | ExportError::Unwritable { row, message } => {
+            ExportError::ReencodingDiffers { row, message } => {
                 let mut args = Vec::from(row_args(row));
                 args.push(("message", Arg::from(message.as_str())));
+                args
+            }
+            ExportError::Undecodable {
+                row,
+                message,
+                ext_err_txt,
+            }
+            | ExportError::Unwritable {
+                row,
+                message,
+                ext_err_txt,
+            } => {
+                let mut args = Vec::from(row_args(row));
+                args.push(("message", Arg::from(message.as_str())));
+                args.push(("ext_err_txt", Arg::from(ext_err_txt.as_str())));
                 args
             }
             ExportError::UnresolvedType { row, type_url } => {
@@ -126,8 +150,14 @@ impl Diagnostic for ExportError {
             ExportError::MissingDescriptor { message } => {
                 vec![("message", Arg::from(message.as_str()))]
             }
-            ExportError::DescriptorSet { index } => vec![("index", Arg::from(*index))],
-            ExportError::Write { kind } => vec![("kind", Arg::from(kind.as_str()))],
+            ExportError::DescriptorSet { index, ext_err_txt } => vec![
+                ("index", Arg::from(*index)),
+                ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
+            ],
+            ExportError::Write { kind, ext_err_txt } => vec![
+                ("kind", Arg::from(kind.as_str())),
+                ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
+            ],
         }
     }
 }
@@ -149,6 +179,7 @@ pub(crate) fn samples() -> Vec<ExportError> {
         ExportError::Undecodable {
             row: row.clone(),
             message: "io.angzarr.v1.EventPage".to_string(),
+            ext_err_txt: "failed to decode Protobuf message: invalid wire type".to_string(),
         },
         ExportError::ReencodingDiffers {
             row: row.clone(),
@@ -166,13 +197,18 @@ pub(crate) fn samples() -> Vec<ExportError> {
         ExportError::Unwritable {
             row,
             message: "io.angzarr.v1.EventPage".to_string(),
+            ext_err_txt: "map key must be a string".to_string(),
         },
         ExportError::MissingDescriptor {
             message: "io.angzarr.v1.Cover".to_string(),
         },
-        ExportError::DescriptorSet { index: 1 },
+        ExportError::DescriptorSet {
+            index: 1,
+            ext_err_txt: "failed to decode Protobuf message: buffer underflow".to_string(),
+        },
         ExportError::Write {
             kind: "BrokenPipe".to_string(),
+            ext_err_txt: "Broken pipe (os error 32)".to_string(),
         },
     ]
 }
@@ -182,8 +218,8 @@ pub(crate) fn samples() -> Vec<ExportError> {
 /// header).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImportError {
-    /// The input could not be read: the I/O error's kind.
-    Read { kind: String },
+    /// The input could not be read: the I/O error's kind and text.
+    Read { kind: String, ext_err_txt: String },
     /// The first line is no header of this format.
     NotAnExport { line: u64 },
     /// The file's version is not one this build reads (newer, older than
@@ -253,7 +289,10 @@ impl Diagnostic for ImportError {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            ImportError::Read { kind } => vec![("kind", Arg::from(kind.as_str()))],
+            ImportError::Read { kind, ext_err_txt } => vec![
+                ("kind", Arg::from(kind.as_str())),
+                ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
+            ],
             ImportError::NotAnExport { line } => vec![("line", Arg::from(*line))],
             ImportError::Migrate { line, cause } => {
                 vec![("line", Arg::from(*line)), ("cause", Arg::nested(cause))]
@@ -299,6 +338,7 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
     vec![
         ImportError::Read {
             kind: "UnexpectedEof".to_string(),
+            ext_err_txt: "failed to fill whole buffer".to_string(),
         },
         ImportError::NotAnExport { line: 1 },
         ImportError::Migrate {
@@ -338,6 +378,7 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
         },
         ImportError::Rewrite(ExportError::Write {
             kind: "BrokenPipe".to_string(),
+            ext_err_txt: "Broken pipe (os error 32)".to_string(),
         }),
     ]
 }

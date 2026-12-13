@@ -18,6 +18,7 @@ use angzarr_ports::{
     Migrations, OutboxEntry, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write,
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
+use coded_diagnostic::{Arg, Diagnostic as _};
 use prost::Message;
 use prost_types::Timestamp;
 use serde_json::Value;
@@ -731,14 +732,104 @@ async fn an_unknown_field_in_a_maps_or_lists_item_is_refused() {
     }
 }
 
-/// A descriptor set that does not decode is refused by its index: the
-/// app's first is 1, angzarr's own 0.
+/// A descriptor set that does not decode is refused by its index (the
+/// app's first is 1, angzarr's own 0), with prost-reflect's text of why,
+/// verbatim: an operator told only "set 2" cannot tell which file or
+/// message conflicts.
 #[test]
 fn descriptor_pool_refuses_a_set_that_does_not_decode_by_its_index() {
     let set = holder_set();
     assert!(descriptor_pool(&[&set]).is_ok());
+    let refused = descriptor_pool(&[&set, b"\xff\xff"]).err();
+    let Some(refused) = refused else {
+        panic!("an undecodable set is refused");
+    };
+    assert_eq!(refused.code(), "angzarr-store-transfer-descriptor-set");
+    assert_eq!(refused.args().first().map(|(name, _)| *name), Some("index"));
+    assert!(matches!(refused.args()[0].1, Arg::Uint(2)), "{refused}");
+    let why = text_arg(&refused, "ext_err_txt");
+    assert!(why.is_some_and(|why| !why.is_empty()), "{refused}");
+}
+
+/// `error`'s text arg `name`, if it has one.
+fn text_arg(error: &dyn coded_diagnostic::Diagnostic, name: &str) -> Option<String> {
+    (error.args().into_iter()).find_map(|(arg, value)| match value {
+        Arg::Str(text) if arg == name => Some(text),
+        _ => None,
+    })
+}
+
+/// A writer that refuses every write, as a full disk does.
+struct Full;
+
+/// What [`Full`] answers.
+const FULL: &str = "no space left on device";
+
+impl std::io::Write for Full {
+    fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::other(FULL))
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Why: a refusal carries the third party's error text verbatim
+/// (`ext_err_txt`, CLAUDE.md): an export that cannot be written says why
+/// (no space left, a broken pipe), not only the I/O error's kind.
+#[tokio::test]
+async fn an_export_that_cannot_be_written_carries_the_io_errors_text() {
+    let store = store().await;
+    let pool = descriptor_pool(&[]).unwrap();
+    let refused = export(&store, &pool, &mut Full).await.err();
+    let Some(refused) = refused else {
+        panic!("a full disk refuses the export");
+    };
+    assert_eq!(refused.code(), "angzarr-store-transfer-write");
+    assert_eq!(text_arg(&refused, "kind").as_deref(), Some("Other"));
+    assert_eq!(text_arg(&refused, "ext_err_txt").as_deref(), Some(FULL));
+}
+
+/// A store whose first page's stored bytes are no protobuf message.
+#[derive(Clone)]
+struct Garbled {
+    inner: MemoryStore,
+}
+
+impl Export for Garbled {
+    fn backend(&self) -> &str {
+        "garbled"
+    }
+
+    async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
+        let mut rows = self.inner.export().await?;
+        if let Some(ExportRow::Page { stored, .. }) = rows.first_mut() {
+            *stored = b"\xff\xff".to_vec();
+        }
+        Ok(rows)
+    }
+}
+
+no_ledger!(Garbled);
+
+/// Why: a stored row that does not decode is refused naming the row and
+/// its message, with prost's text of why, verbatim: which field, which
+/// wire type.
+#[tokio::test]
+async fn an_undecodable_row_carries_the_decoders_text() {
+    let garbled = Garbled {
+        inner: store().await,
+    };
+    let refused = exported(&garbled).await.err();
+    let Some(refused) = refused else {
+        panic!("a garbled page refuses the export");
+    };
+    assert_eq!(refused.code(), "angzarr-store-transfer-undecodable");
     assert_eq!(
-        descriptor_pool(&[&set, b"\xff\xff"]).err(),
-        Some(ExportError::DescriptorSet { index: 2 })
+        text_arg(&refused, "message").as_deref(),
+        Some("io.angzarr.v1.EventPage")
     );
+    let why = text_arg(&refused, "ext_err_txt");
+    assert!(why.is_some_and(|why| !why.is_empty()), "{refused}");
 }
