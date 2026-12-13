@@ -118,9 +118,13 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   `-kinds-app` and `-surface-app` are test-only workspace members (in the
   `build` mutation group) on path dependencies: their tests run in
   `test-pkg`, the hooks and `check` against this tree. angzarr-build's
-  `tests/local` apps (blackjack, bare, shapes, json, anchors) build at the
-  pinned revs, as an application outside this repository does, and are
-  `#[ignore]`d (weekly). angzarr-codegen's
+  `tests/local` apps (blackjack, bare, shapes, json, anchors) take
+  angzarr-embedded at the pinned rev, as an application outside this
+  repository does, and type-check or test what this tree generates; beside
+  them, `tests/local.rs` generates the blackjack example whole, as
+  `angzarr scaffold app` writes it, outside the tree, and builds its binary,
+  main.rs included, at `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV`. All
+  are `#[ignore]`d (weekly). angzarr-codegen's
   `test_the_generated_project_runs_its_tests_against_the_pinned_client`
   (`tests/python.rs`) generates the Python player project, installs
   angzarr-client at `CLIENT_PYTHON_REV` into the project's own uv

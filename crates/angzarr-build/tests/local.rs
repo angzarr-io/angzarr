@@ -25,6 +25,12 @@
 //!   type-checked. `bare-app` is the same for an aggregate with no events. Nothing
 //!   of either is run, and the scaffold is written there by the test, not
 //!   committed.
+//! - The blackjack example generated whole, as an application outside this
+//!   repository is: `angzarr scaffold app` writes its manifest (angzarr-embedded
+//!   at `ANGZARR_EMBEDDED_REV`, angzarr-build at `ANGZARR_BUILD_REV`), build.rs,
+//!   main.rs and driver into a directory outside the tree, its protos vendored
+//!   beside them and its components the scaffold of the day, and its binary,
+//!   main.rs included, is built. Nothing of it is run.
 //!
 //! They build the embedded runtime and its dependencies, fetched from the
 //! network on a cold cache, so they are `#[ignore]`d from a plain `cargo
@@ -36,8 +42,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use angzarr_build::{
-    Existing, Includes, LayerPaths, Protoc, ScaffoldConfig, Scaffolded, host_scaffold,
-    scaffold_into, scaffold_with_into,
+    ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppSeed, Existing, Includes, LayerPaths, Protoc,
+    RetrySeed, ScaffoldConfig, Scaffolded, app_scaffold_into, host_scaffold, scaffold_into,
+    scaffold_with_into,
 };
 
 use test_dir::TestDir;
@@ -315,6 +322,61 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
         BLACKJACK,
         BLACKJACK_COMPONENTS,
         &Includes::vendored(&[], &spec()),
+    );
+}
+
+/// The blackjack example as `angzarr scaffold app` writes it for an
+/// application of its own in `root`: its protos vendored in `proto` (the
+/// include its build.rs names), then its manifest, host config, build.rs,
+/// main.rs and driver, every component served in process from the store in
+/// memory, then its components, the scaffold of the day.
+fn write_generated_app(root: &Path, protos: &[&str]) {
+    let spec = spec();
+    for proto in protos {
+        let vendored = root.join("proto").join(proto);
+        std::fs::create_dir_all(vendored.parent().unwrap()).unwrap();
+        std::fs::copy(Path::new(&spec).join(proto), vendored).unwrap();
+    }
+    let seed = AppSeed {
+        name: "blackjack".to_string(),
+        includes: vec!["proto".to_string()],
+        languages: Vec::new(),
+        expose: Vec::new(),
+        retry: RetrySeed::default(),
+        in_memory: true,
+        angzarr_build: None,
+        domain: None,
+    };
+    let includes = Includes::vendored(&[], &spec);
+    let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
+    let protoc = Protoc {
+        includes,
+        scratch: &scratch,
+    };
+    app_scaffold_into(&real_fs(), root, protos, &protoc, &seed).unwrap();
+    write_scaffold(root, protos, BLACKJACK_COMPONENTS, &includes, &[], &[]);
+}
+
+/// A generated application builds at the pins the generator writes into its
+/// manifest, main.rs included: what is generated once and the user's
+/// (main.rs calls `angzarr_embedded_host` at `ANGZARR_EMBEDDED_REV`) and
+/// what its build.rs generates every build (angzarr-build at
+/// `ANGZARR_BUILD_REV`) agree with the runtime they pin. The goldens hold
+/// main.rs's text; only this compiles it.
+#[test]
+#[ignore = "builds angzarr-embedded-host and angzarr-build at the pins: slow; `just test-ignored`"]
+fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
+    write_generated_app(&root, BLACKJACK);
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    for rev in [ANGZARR_EMBEDDED_REV, ANGZARR_BUILD_REV] {
+        assert!(manifest.contains(&format!("rev = \"{rev}\"")), "{manifest}");
+    }
+    let out = cargo(&root, &["build", "--quiet", "--bin", "blackjack"]);
+    assert!(
+        out.status.success(),
+        "the generated blackjack app builds:\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
