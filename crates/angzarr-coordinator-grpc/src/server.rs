@@ -224,8 +224,11 @@ impl Listener {
     /// only deadline (it still applies, the shorter one winning). A call cut
     /// at either is answered `ANGZARR_REASON_DEADLINE_PASSED`
     /// (DEADLINE_EXCEEDED; its arg `deadline`, the instant it fell, RFC 3339
-    /// in UTC; decision 14.156), and its handler is dropped. A streaming
-    /// response is timed until its headers, not over its whole body.
+    /// in UTC; decision 14.156), and its handler is dropped; except that
+    /// tonic keeps a caller's `grpc-timeout` too, and where its own timer is
+    /// seen first the answer is tonic's bare CANCELLED. A call with no
+    /// `grpc-timeout` is always answered the key. A streaming response is
+    /// timed until its headers, not over its whole body.
     pub fn request_timeout(mut self, timeout: Duration) -> Listener {
         self.limits.request_timeout = Some(timeout);
         self

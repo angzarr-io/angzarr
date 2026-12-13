@@ -8,12 +8,16 @@
 //! dropped. A streaming response is timed until its headers, not over its
 //! body.
 //!
-//! tonic's server keeps the caller's `grpc-timeout` as well, around every
-//! service, and answers its own cut CANCELLED ("Timeout expired"), with no
-//! key. A [`Deadline`] is inside it and starts its timer before tonic
-//! starts its own, for the same time or a shorter one, and tonic polls what
-//! it wraps before its own timer: a call past its deadline is answered
-//! here.
+//! tonic's server (0.14.9) keeps the caller's `grpc-timeout` as well, in a
+//! layer around every service that no setting of its builder removes and
+//! no service is outside of, and answers its own cut CANCELLED ("Timeout
+//! expired"), with no key. A [`Deadline`] is inside it, starts its timer
+//! first, for the same time or a shorter one, and is polled before tonic's
+//! timer, so a call past its deadline is mostly answered here. Not always:
+//! tonic reads the call and then its own timer within one poll, and a timer
+//! that fires between the two reads (the timer driver runs on another
+//! worker) is tonic's cut. A call whose caller sent no `grpc-timeout` has
+//! no tonic timer, and its cut at the request timeout is always keyed.
 
 use std::convert::Infallible;
 use std::future::Future;
