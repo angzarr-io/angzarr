@@ -3,7 +3,7 @@
 //! blank lines included. The property at the end drives random edits over
 //! written documents and checks each result reads back as the value expected.
 
-use crate::edit::{Document, EditError, EditProblem};
+use crate::edit::{Document, EditError, EditProblem, Seg};
 use crate::rng::Rng;
 use crate::{parse, write, Value};
 use coded_diagnostic::{code, Diagnostic};
@@ -349,6 +349,42 @@ fn edit_errors_name_the_path() {
     let e = d.remove(&["b", "x"], 0).unwrap_err();
     assert_eq!(e.path, vec!["b".to_string(), "x".to_string()]);
     assert_eq!(e.to_string(), concat!(code!("edit-not-found"), " path=b.x"));
+}
+
+/// Sequence edits and mapping edits find their way through a document by
+/// one navigator, so they agree where the two once differed: a key a push
+/// adds goes where `set` adds one, after the mapping's last entry and the
+/// deeper comments below it (that entry's comments, not the new key's),
+/// and a path into a flow collection is inside it for either edit,
+/// whatever the collection.
+#[test]
+fn sequence_and_mapping_edits_find_their_way_alike() {
+    let src = "a:\n  b: 1\n    # about b\nc: 2\n";
+    let mut pushed = doc(src);
+    pushed.push(&["a", "l"], &s("x"), 2).unwrap();
+    assert_eq!(
+        pushed.text(),
+        "a:\n  b: 1\n    # about b\n  l:\n    - x\nc: 2\n"
+    );
+    let mut set = doc(src);
+    set.set(&[Seg::Key("a")], "l", &Value::Seq(vec![s("x")]), 2)
+        .unwrap();
+    assert_eq!(set.text(), pushed.text());
+    let mut d = doc("a: [x]\nb: {c: [y]}\n");
+    for path in [&["a", "q"][..], &["b", "c"][..]] {
+        assert_eq!(
+            problem(d.push(path, &s("v"), 2)),
+            EditProblem::InsideFlow,
+            "{path:?}"
+        );
+        let (key, parents) = path.split_last().unwrap();
+        let segs: Vec<Seg> = parents.iter().map(|k| Seg::Key(k)).collect();
+        assert_eq!(
+            problem(d.set(&segs, key, &s("v"), 2)),
+            EditProblem::InsideFlow,
+            "{path:?}"
+        );
+    }
 }
 
 #[test]
