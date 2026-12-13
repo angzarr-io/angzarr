@@ -112,6 +112,39 @@ fn remove_key_takes_its_lines_and_the_comment_directly_above() {
     assert_eq!(d.text(), "# keep\na: 1\nc: 3\n");
 }
 
+/// The comment lines directly below an entry and deeper than its key are
+/// the entry's, as an item's are: they go with it, never left to sit over
+/// the next key as if about it. One at the key's own indent is about what
+/// follows, and stays.
+#[test]
+fn remove_key_takes_the_deeper_comments_directly_below_it() {
+    for (src, path, key, want) in [
+        ("a:\n  b: 1\n  # about b\nc: 2\n", &[][..], "a", "c: 2\n"),
+        ("a: 1\n  # about a\nc: 2\n", &[][..], "a", "c: 2\n"),
+        (
+            "x:\n  a:\n    b: 1\n    # about b\n  c: 2\n",
+            &[Seg::Key("x")][..],
+            "a",
+            "x:\n  c: 2\n",
+        ),
+        ("a: 1\n# about c\nc: 2\n", &[][..], "a", "# about c\nc: 2\n"),
+        (
+            "x:\n  a: 1\n  # about c\n  c: 2\n",
+            &[Seg::Key("x")][..],
+            "a",
+            "x:\n  # about c\n  c: 2\n",
+        ),
+    ] {
+        let mut d = doc(src);
+        d.remove_key(path, key).unwrap();
+        assert_eq!(d.text(), want, "{src:?}");
+    }
+    // Set rewrites the same lines: the comments about the old value go.
+    let mut d = doc("a:\n  b: 1\n  # about b\nc: 2\n");
+    d.set(&[], "a", &s("2"), 2).unwrap();
+    assert_eq!(d.text(), "a: 2\nc: 2\n");
+}
+
 #[test]
 fn remove_key_inside_a_sequence_item() {
     let mut d = doc(MANIFEST);

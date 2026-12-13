@@ -172,7 +172,8 @@ impl Document {
     }
 
     /// Take `key` out of the mapping at `path`, with the comment lines directly
-    /// above it and the deeper ones directly below it.
+    /// above it (no deeper than its key) and the deeper ones directly below
+    /// it.
     pub fn remove_key(&mut self, path: &[Seg<'_>], key: &str) -> Result<(), EditError> {
         self.map_edit(path, key, MapOp::Remove)
     }
@@ -194,8 +195,8 @@ impl Document {
             path: seg_path(path),
             problem: p,
         })?;
-        let (at, _) = view
-            .entry(from)
+        let at = view
+            .key_line(from)
             .map_err(fail)?
             .ok_or_else(|| fail(EditProblem::NotFound))?;
         if at == 0 && view.dash_first {
@@ -349,7 +350,7 @@ impl Document {
 
         let mut expected = self.value.clone();
         let parent = value_at(&mut expected, path).ok_or_else(|| fail(EditProblem::NotAMapping))?;
-        let found = view.entry(key).map_err(fail)?;
+        let found = view.entry(key, &self.lines).map_err(fail)?;
         if found.is_some_and(|(at, _)| at == 0 && view.dash_first) {
             return Err(fail(EditProblem::ItemFirstKey));
         }
@@ -710,11 +711,17 @@ fn item_span(
     while start > 0 && comment_only(&lines[start - 1].text).is_some_and(|i| i <= indent) {
         start -= 1;
     }
-    let mut end = m.end(last);
+    (start, with_deeper_comments(lines, m.end(last), indent))
+}
+
+/// Raw line `end`, or the last of the comment lines directly below it
+/// indented deeper than `indent`: they belong to what ends at `end` (an
+/// item, an entry), not to what follows.
+fn with_deeper_comments(lines: &[Raw], mut end: usize, indent: usize) -> usize {
     while end + 1 < lines.len() && comment_only(&lines[end + 1].text).is_some_and(|i| i > indent) {
         end += 1;
     }
-    (start, end)
+    end
 }
 
 /// `item` written as a block sequence item at `indent`.
@@ -956,26 +963,35 @@ impl View {
             .is_some_and(|(_, _, t, _)| !is_item(t) && split_key(t).is_some())
     }
 
-    /// `key`'s line in this mapping and the last raw line of its entry (its
-    /// value's lines and the deeper comments directly below them). `None`
-    /// when the key isn't there.
-    fn entry(&self, key: &str) -> Result<Option<(usize, usize)>, EditProblem> {
+    /// `key`'s line in this mapping, `None` when the key isn't there.
+    fn key_line(&self, key: &str) -> Result<Option<usize>, EditProblem> {
         if !self.is_mapping() {
             return Err(EditProblem::NotAMapping);
         }
         let indent = self.lines[0].1;
-        let Some(at) = (0..self.lines.len()).find(|&i| {
+        Ok((0..self.lines.len()).find(|&i| {
             let (_, ind, text, _) = &self.lines[i];
             *ind == indent
                 && !is_item(text)
                 && split_key(text).is_some_and(|(k, _)| {
                     inline(k, 0, 0).ok().as_ref().and_then(Value::as_str) == Some(key)
                 })
-        }) else {
+        }))
+    }
+
+    /// `key`'s line in this mapping and the last raw line of its entry, in
+    /// `lines` (the document's): its value's lines and the deeper comments
+    /// directly below them. `None` when the key isn't there.
+    fn entry(&self, key: &str, lines: &[Raw]) -> Result<Option<(usize, usize)>, EditProblem> {
+        let Some(at) = self.key_line(key)? else {
             return Ok(None);
         };
         // The key's line is the last when its value has none of its own.
-        Ok(Some((at, self.lines[self.value_end(at) - 1].3)))
+        let end = self.lines[self.value_end(at) - 1].3;
+        Ok(Some((
+            at,
+            with_deeper_comments(lines, end, self.lines[at].1),
+        )))
     }
 
     /// One past the last line of the value of the key at `at`: `at + 1` when
@@ -998,7 +1014,7 @@ impl View {
         if !self.is_mapping() {
             return Err(EditProblem::NotAMapping);
         }
-        let (at, _) = self.entry(key)?.ok_or(EditProblem::NotFound)?;
+        let at = self.key_line(key)?.ok_or(EditProblem::NotFound)?;
         let (_, rest) = split_key(&self.lines[at].2).expect("a key line");
         if !rest.is_empty() {
             return Err(if rest.starts_with('{') || rest.starts_with('[') {
@@ -1062,13 +1078,7 @@ impl View {
     /// The raw line a new key goes after: the view's last line and the
     /// deeper comment lines directly below it.
     fn append_after(&self, lines: &[Raw]) -> usize {
-        let mut after = self.after;
-        while after + 1 < lines.len()
-            && comment_only(&lines[after + 1].text).is_some_and(|i| i > self.indent)
-        {
-            after += 1;
-        }
-        after
+        with_deeper_comments(lines, self.after, self.indent)
     }
 }
 
