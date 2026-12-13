@@ -743,3 +743,45 @@ fn routing_remote_an_aggregate_a_process_manager_reads_is_refused_in_either_orde
         "an aggregate it does not read"
     );
 }
+
+/// What `Registry::snapshot_usable` says it offers beyond the catalog's
+/// rules (docs/design/snapshots.md section 3), each case its doc names:
+/// a typed aggregate's snapshot when its state restores it, a hand-written
+/// handler's under the catalog's rules alone (no state of its own here to
+/// restore it), and none for an aggregate not listed here, a remote one
+/// included. Guards the doc and the code drifting apart (review r3 F11).
+#[test]
+fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
+    let mut registry = registry();
+    registry
+        .command_handler(
+            "hello",
+            Hello,
+            named("hello", aggregate_of("hello", Some(base_state()))),
+        )
+        .unwrap();
+    registry.remote("bank", Elsewhere).unwrap();
+    let snapshot = |state: crate::Any, rules: &str| Snapshot {
+        sequence: Some(crate::v1::Sequence::at(3)),
+        state: Some(state),
+        rules_version: rules.to_string(),
+    };
+    let restored = snapshot(pack(&account::AccountState::default()), "v2");
+    assert!(registry.snapshot_usable("account", &restored), "typed");
+    let hello = crate::Any {
+        type_url: "/toy.hello.v1.State".to_string(),
+        value: Default::default(),
+    };
+    assert!(
+        registry.snapshot_usable("hello", &snapshot(hello.clone(), "h1")),
+        "hand-written, under the catalog's rules"
+    );
+    assert!(
+        !registry.snapshot_usable("hello", &snapshot(hello.clone(), "h2")),
+        "hand-written, another rules version"
+    );
+    assert!(
+        !registry.snapshot_usable("bank", &snapshot(hello, "h1")),
+        "remote"
+    );
+}

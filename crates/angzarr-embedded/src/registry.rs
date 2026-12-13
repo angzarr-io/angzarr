@@ -644,14 +644,16 @@ impl Registry {
         Ok(self)
     }
 
-    /// A fresh `D` state: the registered factory's, else the default.
     /// Whether a load of an `aggregate` stream may start from `snapshot`
     /// (docs/design/snapshots.md section 3): the catalog's rules (its
     /// state type and rules version, [`Catalog::snapshot_usable`]), and,
     /// for a typed aggregate, its state restores it ([`State::restore`]), so
-    /// one a state that takes no snapshots, or one it refuses, is not
-    /// offered: the stream is replayed from its first event. An aggregate
-    /// handled elsewhere is held to the catalog's rules alone.
+    /// a snapshot its state does not restore (a state that takes no
+    /// snapshots restores none) is not offered: the stream is replayed from
+    /// its first event. Any other aggregate listed here (one a hand-written
+    /// handler takes, in this process or a child's) is held to the
+    /// catalog's rules alone; one not listed here (a remote aggregate, an
+    /// unknown one) has no usable snapshot.
     pub(crate) fn snapshot_usable(
         &self,
         aggregate: &str,
@@ -667,6 +669,8 @@ impl Registry {
         self.catalog.snapshot_usable(aggregate, snapshot) && restores()
     }
 
+    /// A fresh `D` state: the factory `D` was registered with, else
+    /// `D::State::default()` (`D` not registered as a typed aggregate here).
     pub(crate) fn fresh<D: Aggregate>(&self) -> D::State {
         self.handlers
             .get(D::NAME)
