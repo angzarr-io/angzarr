@@ -503,15 +503,11 @@ fn every_core_key_is_forwarded_under_its_own_key() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
-/// Every core key angzarr-embedded's samples answer under gives, across
-/// its answerers, exactly the args the key declares, so each answered key
-/// is held to the spec's catalog whole. A key whose answerers differ (the
-/// router's duplicate and the registry's, decision 14.44) gives every
-/// declared arg across them.
-#[test]
-fn every_sampled_core_key_gives_its_declared_args() {
+/// Of `samples`, each core key they answer under whose answerers do not
+/// give, across them, exactly the args the key declares (a problem each),
+/// and how many core keys they answer.
+fn sampled_key_problems(samples: &[Box<dyn Diagnostic>]) -> (Vec<String>, usize) {
     use angzarr_embedded::v1::AngzarrReason;
-    let samples = angzarr_embedded::diagnostic_samples();
     let core = (1..=128).filter_map(|n| AngzarrReason::try_from(n).ok());
     let mut problems = Vec::new();
     let mut answered = 0;
@@ -531,8 +527,48 @@ fn every_sampled_core_key_gives_its_declared_args() {
             problems.push(format!("{key}: args {args:?}, declared {declared:?}"));
         }
     }
+    (problems, answered)
+}
+
+/// Every core key angzarr-embedded's samples answer under gives, across
+/// its answerers, exactly the args the key declares, so each answered key
+/// is held to the spec's catalog whole. A key the kernel answers in
+/// several places gives every declared arg across them. The samples are
+/// the kernel's own constructions; angzarr-router's errors are its raise
+/// sites' (`every_router_raise_site_gives_its_keys_declared_args`).
+#[test]
+fn every_sampled_core_key_gives_its_declared_args() {
+    let (problems, answered) = sampled_key_problems(&angzarr_embedded::diagnostic_samples());
     assert!(answered > 0, "no core key sampled");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// A kernel raise site under a core key that gives fewer args than the
+/// key declares is caught among angzarr-embedded's samples: nothing there
+/// answers the key with its declaration's own args and fills the gap.
+/// Guards samples built from each key's declaration (review r5 F15): they
+/// answered every core key with every declared arg, so no kernel sample
+/// could ever be short of one.
+#[test]
+fn a_kernel_sample_short_of_its_keys_declared_args_is_caught() {
+    use angzarr_embedded::v1::AngzarrReason;
+    let mut samples = angzarr_embedded::diagnostic_samples();
+    let answered: BTreeSet<String> = samples.iter().map(|d| d.code().to_string()).collect();
+    let unanswered = (1..=128)
+        .filter_map(|n| AngzarrReason::try_from(n).ok())
+        .find(|reason| !reason.args().is_empty() && !answered.contains(reason.as_str_name()));
+    let reason = unanswered.expect("a core key with args the kernel's samples do not answer");
+    let key = reason.as_str_name();
+    samples.push(Box::new(coded_diagnostic::Report::new(key)));
+    let declared: BTreeSet<&str> = reason.args().iter().copied().collect();
+    let (problems, _) = sampled_key_problems(&samples);
+    assert_eq!(
+        problems,
+        [format!(
+            "{key}: args {:?}, declared {declared:?}",
+            BTreeSet::<&str>::new()
+        )]
+    );
 }
 
 /// The keys the spec's catalog lists under its "Raised by the router."

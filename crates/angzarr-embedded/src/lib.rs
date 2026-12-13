@@ -309,7 +309,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(misconfigured_samples()));
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(failure_samples()));
-    samples.extend(boxed(router_samples()));
     samples.push(Box::new(markup::UnderivedRoot {
         input_type: "toy.wallet.v1.Hold".to_string(),
         ext_err_txt: "an aggregate never contains ':'".to_string(),
@@ -400,7 +399,9 @@ fn malformed_samples() -> Vec<Malformed> {
 }
 
 /// Each [`KernelError`] variant but `Store` ([`store_samples`]) and
-/// `Router` ([`router_samples`]).
+/// `Router`, which forwards angzarr-router's errors under their own spec
+/// keys: angzarr-embedded-catalog-check samples them from the router's
+/// own raise sites.
 fn kernel_samples() -> Vec<KernelError> {
     use coded_diagnostic::Report;
     vec![
@@ -690,20 +691,6 @@ fn failure_samples() -> Vec<Failure<WireError>> {
             dead_letters: Vec::new(),
         },
     ]
-}
-
-/// The router's (and the kernel's own) answer under each of core's keys,
-/// every declared arg given: forwarded under the key, verbatim (decision
-/// 14.60).
-fn router_samples() -> impl Iterator<Item = KernelError> {
-    let router = (1..).map_while(|n| angzarr_proto::v1::AngzarrReason::try_from(n).ok());
-    router.map(|reason| {
-        let args = reason
-            .args()
-            .iter()
-            .map(|a| (a.to_string(), "1".to_string()));
-        KernelError::Router(route::internal(reason.as_str_name(), args))
-    })
 }
 
 /// Each [`WireError`] variant.
