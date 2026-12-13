@@ -17,10 +17,15 @@
 //! listed one that fails another way fails this test, so every change in
 //! conformance is seen and said.
 //!
-//! One adaptation: this reader takes one document and no markers, so a valid
-//! case of one explicit document whose `---` stands alone on its first line
-//! (and whose `...`, if any, alone on its last) is read without those lines,
-//! as a caller that splits a stream into documents hands it over.
+//! Two adaptations, because this reader takes one document and no markers.
+//! A valid case of one explicit document whose `---` stands alone on its
+//! first line (and whose `...`, if any, alone on its last) is read without
+//! those lines, as a caller that splits a stream into documents hands it
+//! over. An invalid case whose first line opens with `---` is read without
+//! that marker (a lone `---` line and a lone `...` last line go, `--- text`
+//! keeps its text): read with it, every such case is refused for the marker
+//! whatever else it holds, and a reading that accepts its real defect would
+//! pass unseen.
 
 use super::*;
 use std::collections::BTreeMap;
@@ -181,6 +186,28 @@ fn marker_alone(line: &str, marker: &str) -> bool {
     })
 }
 
+/// The index of `src`'s first meaningful line among `lines`.
+fn first_meaningful(lines: &[&str]) -> Option<usize> {
+    lines.iter().position(|l| {
+        let t = l.trim_start_matches([' ', '\t']);
+        !t.is_empty() && !t.starts_with('#')
+    })
+}
+
+/// `src` without the `---` opening its first meaningful line, the text
+/// after it on that line kept (`--- text` gives `text`), if it starts with
+/// one followed by a space or tab and more.
+fn without_marker_before_text(src: &str) -> Option<String> {
+    let mut lines: Vec<&str> = src.split('\n').collect();
+    let first = first_meaningful(&lines)?;
+    let rest = lines[first].strip_prefix("---")?;
+    if !rest.starts_with([' ', '\t']) {
+        return None;
+    }
+    lines[first] = rest.trim_start_matches([' ', '\t']);
+    Some(lines.join("\n"))
+}
+
 /// `src` without the `---` alone on its first meaningful line and the
 /// `...` alone on its last, if it starts with that `---`.
 fn without_markers(src: &str) -> Option<String> {
@@ -209,6 +236,9 @@ fn outcome(id: &str) -> Outcome {
     };
     let src = read("in.yaml");
     if dir.join("error").exists() {
+        let src = without_markers(&src)
+            .or_else(|| without_marker_before_text(&src))
+            .unwrap_or(src);
         return match parse(&src) {
             Ok(_) => Outcome::AcceptsInvalid,
             Err(_) => Outcome::Pass,
