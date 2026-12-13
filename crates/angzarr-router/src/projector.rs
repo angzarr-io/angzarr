@@ -26,13 +26,15 @@
 
 use std::collections::{HashMap, HashSet};
 
-use angzarr_ports::tombstone;
 use angzarr_proto::Any;
 
 use crate::cpb;
-use crate::error::{call_handler, map_handler_error, AngzarrReason, CodedError, HandlerError};
+use crate::error::{call_handler, map_handler_error, CodedError, HandlerError};
 use crate::pb;
-use crate::rebuild::{fold_error, page_fold_error, FoldFailure, PageOrigin};
+use crate::rebuild::{
+    fold_cause, fold_error, is_tombstone, page_fold_error, run_fold, run_page_fold, FoldFailure,
+    PageOrigin,
+};
 
 pub use crate::PageContext;
 
@@ -47,8 +49,8 @@ pub type FinishFn<P> =
     Box<dyn Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError> + Send + Sync>;
 
 /// Folds every page of a consumed book into the projection in one call: the
-/// batched alternative to per-type folds, for a projection the router holds
-/// on a host's behalf (router-owned projections across the C ABI).
+/// batched alternative to per-type folds, for a host that folds its
+/// projection itself, a batch at a time.
 pub type BatchFoldFn<P> =
     Box<dyn Fn(&mut P, &[pb::EventPage], &pb::Cover) -> Result<(), FoldFailure> + Send + Sync>;
 
@@ -80,7 +82,9 @@ impl<P> ProjectorDispatch<P> {
 
     /// Folds through one batched `fold` instead of the per-type folds: a
     /// delivery whose aggregate the projector consumes hands it every page (and
-    /// the book's cover) in a single call, and none when there are none.
+    /// the book's cover) in a single call, and none when there are none. Its
+    /// failure, or its panic, fails the delivery as a handler bug
+    /// ([`fold_error`]; a panic's cause ANGZARR_REASON_HANDLER_PANICKED).
     pub fn with_fold(
         mut self,
         fold: impl Fn(&mut P, &[pb::EventPage], &pb::Cover) -> Result<(), FoldFailure>
@@ -170,9 +174,9 @@ impl<P> ProjectorDispatch<P> {
             // the latest one is not folded, and the fold is handed the
             // tombstone itself, first, so a projector that keeps state
             // outside its projection can clear it.
-            let pages = &events.pages[events.pages.iter().rposition(tombstone::is).unwrap_or(0)..];
+            let pages = &events.pages[events.pages.iter().rposition(is_tombstone).unwrap_or(0)..];
             if !pages.is_empty() {
-                fold(&mut projection, pages, cover).map_err(|failure| {
+                run_fold(|| fold(&mut projection, pages, cover)).map_err(|failure| {
                     fold_error(
                         PageOrigin::Persisted,
                         pages,
@@ -186,15 +190,15 @@ impl<P> ProjectorDispatch<P> {
                 let Some(event_any) = crate::page_event(page) else {
                     continue;
                 };
-                let is_tombstone = tombstone::is(page);
-                if is_tombstone {
+                let closes = is_tombstone(page);
+                if closes {
                     projection = (self.factory)();
                 }
                 let Some(thunk) = self
                     .handlers
                     .get(crate::type_name_from_url(&event_any.type_url))
                 else {
-                    if is_tombstone {
+                    if closes {
                         continue;
                     }
                     // Parity with the Go engine's projectorLogger.Warn.
@@ -225,29 +229,23 @@ impl<P> ProjectorDispatch<P> {
     }
 }
 
-/// Runs a projector's fold handler: its failure is the fold's cause, a key
-/// and args (decision 14.37): a coded error's own, a refusal's key (a
-/// projector cannot refuse), a panic's ANGZARR_REASON_HANDLER_PANICKED, and
-/// none for an unclassified error, whose text stays in its own log.
+/// Runs a projector's fold handler as a state's applier is run
+/// ([`run_page_fold`]): its failure is the fold's cause, a key and args
+/// (decision 14.37): a coded error's own, a refusal's key (a projector
+/// cannot refuse; [`fold_cause`]), a panic's
+/// ANGZARR_REASON_HANDLER_PANICKED, and none for an unclassified error,
+/// whose text stays in its own log.
 fn fold_handler(
     handler: impl FnOnce() -> Result<(), HandlerError>,
 ) -> Result<(), Option<pb::Diagnostic>> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(handler)) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(HandlerError::Coded(coded))) => Err(Some(coded.diagnostic())),
-        Ok(Err(HandlerError::Refused(refusal))) => Err(Some(pb::Diagnostic {
-            code: refusal.key().to_string(),
-            ..Default::default()
-        })),
-        Ok(Err(other)) => {
+    run_page_fold(handler, |err| match err {
+        HandlerError::Coded(coded) => fold_cause(&coded),
+        HandlerError::Refused(refusal) => fold_cause(&refusal),
+        other => {
             map_handler_error(other);
-            Err(None)
+            None
         }
-        Err(_) => Err(Some(pb::Diagnostic {
-            code: AngzarrReason::HandlerPanicked.as_str_name().to_string(),
-            ..Default::default()
-        })),
-    }
+    })
 }
 
 #[cfg(test)]

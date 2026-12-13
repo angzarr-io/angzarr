@@ -100,7 +100,8 @@ jobs:
         if: failure()
         run: shopt -s nullglob; for log in target/logs/*.log; do echo "::group::$log"; cat "$log"; echo "::endgroup::"; done
 
-  # The kernel and the router build for the browser.
+  # The kernel and the router build for the browser, and the router's wasm32
+  # test (components that are not Send) runs under node.
   wasm:
     name: wasm32
     runs-on: ubuntu-24.04
@@ -123,5 +124,11 @@ jobs:
         with:
           tool: just@1.40.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: wasm-bindgen-test-runner
+        run: just -f crates/angzarr-ports/justfile tools
       - run: just wasm
       - run: just wasm-router
+      - run: just wasm-router-test

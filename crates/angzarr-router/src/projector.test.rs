@@ -360,7 +360,7 @@ fn folds_observe_the_run_cover_and_page_sequence() {
     );
 }
 
-// --- the batched fold (router-owned projections across the C ABI) -----------
+// --- the batched fold (a projection a host folds itself, a batch at a time) -
 
 /// Each batched fold call: its page sequences and cover aggregate.
 type FoldCalls = Arc<Mutex<Vec<(Vec<u64>, String)>>>;
@@ -447,6 +447,36 @@ fn a_batched_fold_failure_names_its_page_or_the_batchs_range() {
             (angzarr_proto::v1::reason_args::LAST_SEQUENCE, "6"),
         ],
         "/test.Board",
+    );
+}
+
+// A batched fold is business code like any per-type fold: its panic is
+// answered, never unwound into the host. The fold names no page, so the
+// failure names the batch's range, its cause ANGZARR_REASON_HANDLER_PANICKED
+// (decision 14.37).
+#[test]
+fn a_panicking_batched_fold_is_a_fold_failure_caused_by_handler_panicked() {
+    let mut events = run("order", cover_pages("order", 2));
+    for (page, seq) in events.pages.iter_mut().zip(4..) {
+        page.sequence = Some(pb::Sequence::at(seq));
+    }
+    let err = ProjectorDispatch::new("write-model", Folded::default)
+        .with_projection_type("test.Board")
+        .with_fold(|_p, _pages, _cover| panic!("index out of bounds"))
+        .dispatch(&project(events))
+        .expect_err("the fold panicked");
+    assert_fold_failed(
+        &err,
+        "ANGZARR_REASON_FOLD_FAILED",
+        &[
+            (angzarr_proto::v1::reason_args::FIRST_SEQUENCE, "4"),
+            (angzarr_proto::v1::reason_args::LAST_SEQUENCE, "5"),
+        ],
+        "/test.Board",
+    );
+    assert_eq!(
+        err.extras.get("cause").map(String::as_str),
+        Some("ANGZARR_REASON_HANDLER_PANICKED")
     );
 }
 
@@ -540,4 +570,29 @@ fn a_batched_fold_is_handed_the_pages_from_the_latest_tombstone() {
         "the tombstone first, nothing before it"
     );
     assert_eq!(count(&proj), 3);
+}
+
+// An incoming type matches by the fully-qualified name after the last `/`,
+// whatever the prefix (architecture.md, "Type URLs"): a tombstone packed
+// under a resolver host resets the projection, per-type and batched alike.
+#[test]
+fn a_tombstone_under_any_type_url_prefix_resets_the_projection() {
+    let mut pages = purged_run(3, 2);
+    if let Some(pb::event_page::Body::Event(event)) = pages[3].body.as_mut() {
+        event.type_url = format!("type.googleapis.com{}", event.type_url);
+    }
+    let proj = counting_projector(None)
+        .dispatch(&book("order", pages.clone()))
+        .expect("dispatch");
+    assert_eq!(count(&proj), 2, "only what follows the tombstone is folded");
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    batched(calls.clone())
+        .dispatch(&book("order", pages))
+        .expect("dispatch");
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![(vec![3, 4, 5], "order".to_string())],
+        "the tombstone first, nothing before it"
+    );
 }

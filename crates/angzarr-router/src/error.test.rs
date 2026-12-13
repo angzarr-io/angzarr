@@ -244,6 +244,35 @@ fn a_refusal_is_its_packed_object_keyed_by_its_type() {
     ));
 }
 
+// A refusal's key is read as every incoming type is (architecture.md,
+// "Type URLs"): the fully-qualified name after the last `/`, whatever the
+// prefix, and the whole URL when it has no `/`.
+#[test]
+fn a_refusals_key_is_its_type_name_whatever_the_prefix() {
+    let keyed = |type_url: &str| {
+        Refusal::new(angzarr_proto::Any {
+            type_url: type_url.to_string(),
+            value: Default::default(),
+        })
+        .key()
+        .to_string()
+    };
+    for type_url in [
+        "/test.wallet.InsufficientFunds",
+        "type.googleapis.com/test.wallet.InsufficientFunds",
+        "a/b/test.wallet.InsufficientFunds",
+        "test.wallet.InsufficientFunds",
+    ] {
+        assert_eq!(
+            keyed(type_url),
+            "test.wallet.InsufficientFunds",
+            "{type_url}"
+        );
+    }
+    assert_eq!(keyed(""), "");
+    assert_eq!(keyed("test.wallet/"), "", "nothing after the last /");
+}
+
 // A command's handler alone may refuse: its refusal is its answer through
 // call_command, and every other failure the status it maps to.
 #[test]

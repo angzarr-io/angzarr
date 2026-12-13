@@ -616,8 +616,9 @@ fn wrong_kind() -> CodedError {
 impl Router {
     /// The refusal of another component, `refused`, registered beside
     /// this one (ANGZARR_REASON_DUPLICATE_COMPONENT naming this one as
-    /// `registered`; C-0580), for hosts that register components one at a
-    /// time (the C ABI).
+    /// `registered`; C-0580): what [`RouterBuilder::build`] answers a
+    /// second component with, for a host offered one after the router is
+    /// built.
     pub fn refuse_another_component(&self, refused: &str) -> CodedError {
         self.component.refuse_another(refused)
     }

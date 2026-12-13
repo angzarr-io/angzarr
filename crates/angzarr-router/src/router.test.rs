@@ -398,8 +398,8 @@ fn a_hand_written_aggregate_builds_a_router() {
     );
 }
 
-// A host registering components one at a time (the C ABI) refuses another
-// beside the one it has, naming both (C-0580).
+// A host offered a component after its router is built refuses it beside
+// the one it has, naming both (C-0580).
 #[test]
 fn a_router_refuses_another_component_naming_both() {
     let router = RouterBuilder::new()

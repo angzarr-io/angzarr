@@ -123,11 +123,13 @@ pub fn fold_error(
     CodedError::fold_failed(origin.reason(), at, state_type_url, failure.cause.as_ref())
 }
 
-/// An applier's failure as a fold's cause: its key and args when it failed
-/// with a [`CodedError`], a [`Refusal`](crate::error::Refusal)'s key (an
-/// applier cannot refuse), else none (its text stays in its own log;
-/// decision 14.37).
-fn applier_cause(err: &(dyn std::error::Error + Send + Sync + 'static)) -> Option<pb::Diagnostic> {
+/// A fold's failure as its cause (decision 14.37): its key and args when it
+/// failed with a [`CodedError`], a [`Refusal`](crate::error::Refusal)'s key
+/// (a fold cannot refuse), else none (its text stays in its own log). An
+/// applier's failure and a projector fold handler's alike.
+pub(crate) fn fold_cause(
+    err: &(dyn std::error::Error + Send + Sync + 'static),
+) -> Option<pb::Diagnostic> {
     if let Some(coded) = err.downcast_ref::<CodedError>() {
         return Some(coded.diagnostic());
     }
@@ -150,38 +152,42 @@ fn panicked_cause() -> pb::Diagnostic {
     }
 }
 
+/// Runs business code folding one event (`fold`, the call of it): its
+/// failure as `cause` makes it the fold's cause, its panic as
+/// [`panicked_cause`]. A panic is answered, never unwound into the host.
+pub(crate) fn run_page_fold<E>(
+    fold: impl FnOnce() -> Result<(), E>,
+    cause: impl FnOnce(E) -> Option<pb::Diagnostic>,
+) -> Result<(), Option<pb::Diagnostic>> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(fold)) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) => Err(cause(err)),
+        Err(_) => Err(Some(panicked_cause())),
+    }
+}
+
 /// Runs an applier on one event: its failure, or its panic, as the fold's
-/// cause ([`applier_cause`], [`panicked_cause`]). A panic is answered, never
-/// unwound into the host.
+/// cause ([`fold_cause`], [`run_page_fold`]).
 fn run_applier<S>(
     thunk: &ApplierFn<S>,
     state: &mut S,
     event: &Any,
     ctx: &PageContext<'_>,
 ) -> Result<(), Option<pb::Diagnostic>> {
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| thunk(state, event, ctx))) {
-        Ok(Ok(())) => Ok(()),
-        Ok(Err(err)) => Err(applier_cause(&*err)),
-        Err(_) => Err(Some(panicked_cause())),
-    }
+    run_page_fold(|| thunk(state, event, ctx), |err| fold_cause(&*err))
 }
 
-/// Runs a batched fold: its panic is a failure at no known page, caused by
-/// ANGZARR_REASON_HANDLER_PANICKED ([`panicked_cause`]), answered rather than unwound into
-/// the host.
-fn run_fold<S>(
-    fold: &FoldFn<S>,
-    state: &mut S,
-    pages: &[pb::EventPage],
-    cover: Option<&pb::Cover>,
-) -> Result<(), FoldFailure> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fold(state, pages, cover)))
-        .unwrap_or_else(|_| {
-            Err(FoldFailure {
-                page_index: None,
-                cause: Some(panicked_cause()),
-            })
+/// Runs a batched fold, a state's or a projection's (`fold`, the call of
+/// it): its panic is a failure at no known page, caused by
+/// ANGZARR_REASON_HANDLER_PANICKED ([`panicked_cause`]), answered rather
+/// than unwound into the host.
+pub(crate) fn run_fold(fold: impl FnOnce() -> Result<(), FoldFailure>) -> Result<(), FoldFailure> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(fold)).unwrap_or_else(|_| {
+        Err(FoldFailure {
+            page_index: None,
+            cause: Some(panicked_cause()),
         })
+    })
 }
 
 /// The type URL a component declares for the message `full_name`: "" (none
@@ -214,8 +220,9 @@ pub fn page_fold_error(
 }
 
 /// Folds a batch of event pages (with their book's cover) into state in one
-/// call: the batched alternative to per-type appliers, for state the router
-/// holds on a host's behalf (router-owned state across the C ABI).
+/// call: the batched alternative to per-type appliers, for a host that
+/// folds its state itself, a batch at a time (angzarr-embedded folds its
+/// typed states this way, decoding each event as it applies it).
 pub type FoldFn<S> = Box<
     dyn Fn(&mut S, &[pb::EventPage], Option<&pb::Cover>) -> Result<(), FoldFailure> + Send + Sync,
 >;
@@ -277,8 +284,8 @@ impl<S> Rebuilder<S> {
     }
 
     /// Declares the state message's fully-qualified name, for state held as
-    /// something other than its own message (an `Any` across the C ABI).
-    /// An empty name declares none.
+    /// something other than its own message (a host's typed state, which
+    /// its codec encodes as that message). An empty name declares none.
     pub fn with_state_type(mut self, full_name: &str) -> Self {
         self.state_type_url = declared_type_url(full_name);
         self
@@ -379,14 +386,16 @@ impl<S> Rebuilder<S> {
 
         if let Some(fold) = self.fold.as_ref() {
             if !live.pages.is_empty() {
-                run_fold(fold, &mut state, live.pages, book.cover.as_ref()).map_err(|failure| {
-                    fold_error(
-                        PageOrigin::Persisted,
-                        live.pages,
-                        &failure,
-                        &self.state_type_url,
-                    )
-                })?;
+                run_fold(|| fold(&mut state, live.pages, book.cover.as_ref())).map_err(
+                    |failure| {
+                        fold_error(
+                            PageOrigin::Persisted,
+                            live.pages,
+                            &failure,
+                            &self.state_type_url,
+                        )
+                    },
+                )?;
                 info.applied_count = live.pages.len();
             }
             return Ok((state, info));
@@ -434,7 +443,7 @@ impl<S> Rebuilder<S> {
             if pages.is_empty() {
                 return Ok(());
             }
-            return run_fold(fold, state, pages, cover)
+            return run_fold(|| fold(state, pages, cover))
                 .map_err(|failure| fold_error(origin, pages, &failure, &self.state_type_url));
         }
         for page in pages {
@@ -493,7 +502,7 @@ impl<S> Rebuilder<S> {
     ) -> Result<bool, CodedError> {
         if let Some(fold) = self.fold.as_ref() {
             let pages = std::slice::from_ref(page);
-            run_fold(fold, state, pages, cover)
+            run_fold(|| fold(state, pages, cover))
                 .map_err(|failure| fold_error(origin, pages, &failure, &self.state_type_url))?;
             return Ok(true);
         }
@@ -517,8 +526,23 @@ impl<S> Rebuilder<S> {
 #[path = "rebuild.test.rs"]
 mod rebuild_tests;
 
+/// Whether `page` is a tombstone (angzarr-ports'
+/// [`tombstone`](angzarr_ports::tombstone), what a purge leaves of a
+/// stream): its event a [`pb::StreamClosed`], its type matched as every
+/// incoming type is, by the fully-qualified name after the last `/`,
+/// whatever the prefix.
+pub(crate) fn is_tombstone(page: &pb::EventPage) -> bool {
+    use prost::Name;
+    crate::page_event(page).is_some_and(|event| {
+        crate::type_name_from_url(&event.type_url)
+            .strip_prefix(pb::StreamClosed::PACKAGE)
+            .and_then(|name| name.strip_prefix('.'))
+            == Some(pb::StreamClosed::NAME)
+    })
+}
+
 /// What of a book counts as history: the part after its latest tombstone
-/// (angzarr-ports' [`tombstone`](angzarr_ports::tombstone), a purge's).
+/// ([`is_tombstone`], a purge's).
 /// A tombstone only marks that events were here once; what was folded
 /// before it is gone and writes resume from its sequence, so the stream
 /// has no prior events until one follows it. A starting state older than
@@ -535,7 +559,7 @@ pub struct Live<'a> {
 impl<'a> Live<'a> {
     /// The live part of `book`.
     pub fn of(book: &'a pb::EventBook) -> Self {
-        let closed = book.pages.iter().rposition(angzarr_ports::tombstone::is);
+        let closed = book.pages.iter().rposition(is_tombstone);
         let Some(at) = closed else {
             return Live {
                 snapshot: book.snapshot.as_ref(),

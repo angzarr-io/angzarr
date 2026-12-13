@@ -6,22 +6,38 @@ license = "Apache-2.0 OR BSD-3-Clause"
 publish = false
 
 [dependencies]
+# The router the handler-contract tier is run against, through its public
+# API alone (archlint.toml).
 angzarr-router = { path = "../angzarr-router" }
+# Encoding and decoding the fixtures' messages and the router's answers.
 prost = { workspace = true }
+# `google.protobuf.Timestamp`: a request's `recorded_at`, which the tier's
+# scenarios set on a request and read back from what a handler saw.
 prost-types = { workspace = true }
+# Parses the tier's `.txtpb` fixtures (text format, `Any` expanded)
+# through a descriptor pool, then transcodes them into the router's types.
 prost-reflect = { version = "0.16", features = ["text-format"] }
+# A scenario's root from its label: a UUID v5 (`root_of`), the same root
+# for the same label in every step.
 uuid = { version = "1", features = ["v5"] }
 
 [build-dependencies]
+# The spec: the handler-contract tier's features and fixtures, and the
+# component contract's protos.
 angzarr-project.workspace = true
 # The framework protos the fixture pool imports: angzarr-proto's embedded
 # copies, the very files the router's types were generated from.
 angzarr-proto = { workspace = true }
+# Generates the fixtures' messages and the descriptor set the pool reads.
 prost-build = { workspace = true }
 
 [dev-dependencies]
+# The tier's runner: each `harness = false` target runs its feature files.
 cucumber = "0.21"
+# The runtime the cucumber harnesses and the async-dispatch tests run on.
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+# `oneshot` and `poll!` for the async-dispatch tests (a component whose
+# answer is still pending), and `FutureExt` in the handling harness.
 futures = "0.3"
 
 [[test]]

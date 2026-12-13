@@ -65,13 +65,11 @@ pub fn type_url(full_name: &str) -> String {
     format!("{TYPE_URL_PREFIX}{full_name}")
 }
 
-/// Extracts the fully qualified type name from a type URL.
+/// Extracts the fully qualified type name from a type URL: what follows
+/// its last `/`, whatever the prefix, or the whole URL when it has none.
 /// For "type.googleapis.com/examples.CardsDealt", returns "examples.CardsDealt".
 pub fn type_name_from_url(type_url: &str) -> &str {
-    match type_url.rfind('/') {
-        Some(idx) => &type_url[idx + 1..],
-        None => type_url,
-    }
+    error::type_name(type_url)
 }
 
 /// The next sequence of a stream, from its EventBook: the plain sequence

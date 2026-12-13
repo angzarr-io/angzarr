@@ -31,6 +31,13 @@
 //! message there, give only args its key declares, and give every arg its
 //! message names; and every live key's message renders with its declared
 //! args.
+//!
+//! angzarr-router codes every error under a spec key and keeps no catalog
+//! of its own. Its errors are its raise sites' own, each reached through
+//! its public API (`router_errors.test.rs`), never built from a key's
+//! declaration: each is held to the spec's catalog as above, and every key
+//! that catalog lists as raised by the router must be raised at some
+//! sampled site.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -526,6 +533,104 @@ fn every_sampled_core_key_gives_its_declared_args() {
     }
     assert!(answered > 0, "no core key sampled");
     assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The keys the spec's catalog lists under its "Raised by the router."
+/// heading: its message ids up to the next heading.
+fn router_raised_keys() -> BTreeSet<&'static str> {
+    let (_, text) = angzarr_proto::REASONS_EN_US;
+    text.lines()
+        .skip_while(|line| line.trim() != "## Raised by the router.")
+        .skip(1)
+        .take_while(|line| !line.starts_with("## "))
+        .filter_map(|line| line.split_once(" = ").map(|(id, _)| id.trim()))
+        .collect()
+}
+
+/// `errors`, the router's raise sites' (named), held to the spec as the
+/// kernel's are: each must be coded under a live key whose message is in
+/// the spec's catalog, give only args the key declares and every arg its
+/// message names ([`spec_keyed`], through the kernel's forwarding of a
+/// router error under its own key); and every key the spec lists as raised
+/// by the router (`router_keys`) must be some site's code, or the cause it
+/// names.
+fn router_problems(
+    errors: Vec<(&str, angzarr_embedded::angzarr_router::error::CodedError)>,
+    router_keys: &BTreeSet<&str>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut raised = BTreeSet::new();
+    for (site, error) in errors {
+        if !is_spec_key(&error.code) {
+            problems.push(format!("{site}: {} is no live key", error.code));
+        }
+        raised.insert(error.code.clone());
+        raised.extend(error.extras.get("cause").cloned());
+        let mut found = Vec::new();
+        spec_keyed(&angzarr_embedded::KernelError::Router(error), &mut found);
+        problems.extend(found.into_iter().map(|p| format!("{site}: {p}")));
+    }
+    for key in router_keys {
+        if !raised.contains(*key) {
+            problems.push(format!("{key}: raised by the router, at no site sampled"));
+        }
+    }
+    problems
+}
+
+/// The router's own errors are held to their keys: each raise site's
+/// error, built as the router builds it ([`crate::router_errors`]), not
+/// from the key's declaration, gives only the args its key declares and
+/// every arg its message names, and every key the router raises is raised
+/// by some site sampled here.
+#[test]
+fn every_router_raise_site_gives_its_keys_declared_args() {
+    let keys = router_raised_keys();
+    assert!(
+        keys.contains("ANGZARR_REASON_DUPLICATE_COMPONENT") && keys.len() > 1,
+        "the spec's catalog lists the router's keys: {keys:?}"
+    );
+    let problems = router_problems(crate::router_errors::all(), &keys);
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// The router's check fails a raise site that gives an arg its key does
+/// not declare, one that omits an arg its message names, one under no live
+/// key, and a router key no sampled site raises.
+#[test]
+fn a_router_raise_site_off_its_key_is_caught() {
+    use angzarr_embedded::angzarr_router::error::CodedError;
+    let coded = |code: &str, args: &[(&str, &str)]| CodedError {
+        code: code.to_string(),
+        extras: (args.iter())
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect(),
+        grpc: angzarr_embedded::angzarr_router::error::GrpcCode::Internal,
+    };
+    let errors = vec![
+        (
+            "undeclared",
+            coded(
+                "ANGZARR_REASON_DUPLICATE_COMPONENT",
+                &[("registered", "a"), ("refused", "b"), ("stray", "c")],
+            ),
+        ),
+        ("unnamed", coded("ANGZARR_REASON_NO_REFUSAL_HANDLER", &[])),
+        ("unkeyed", coded("TOY_OWN_CODE", &[])),
+    ];
+    let keys = BTreeSet::from([
+        "ANGZARR_REASON_DUPLICATE_COMPONENT",
+        "ANGZARR_REASON_NO_FACT_HANDLER",
+    ]);
+    assert_eq!(
+        router_problems(errors, &keys),
+        [
+            "undeclared: ANGZARR_REASON_DUPLICATE_COMPONENT: gives stray, which it does not declare",
+            "unnamed: ANGZARR_REASON_NO_REFUSAL_HANDLER: its message names command_type, which it does not give",
+            "unkeyed: TOY_OWN_CODE is no live key",
+            "ANGZARR_REASON_NO_FACT_HANDLER: raised by the router, at no site sampled",
+        ]
+    );
 }
 
 /// The spec's catalog renders every live key, in en-US, with its declared
