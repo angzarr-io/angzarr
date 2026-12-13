@@ -47,6 +47,8 @@ struct Answers {
     /// It sends account 2 (another stream than its trigger's) a
     /// `PaymentReceived` fact in place of the `Record`.
     pays: bool,
+    /// It sends its `Record` twice: two outputs of one step.
+    twice: bool,
     /// Its refusal callback's failure, in place of its answer: its own
     /// `Recorded` event (source sequence [`REFUSED`]) caused by the event
     /// that caused the refused command.
@@ -69,6 +71,7 @@ impl Default for Answers {
             fails_times: None,
             cents: 0,
             pays: false,
+            twice: false,
             refusal_fails: None,
             refusals: Arc::default(),
         }
@@ -132,11 +135,15 @@ impl ProcessManagerHandler for Onboarding {
                     source_sequence: at.sequence,
                     cents: self.answers.cents,
                 };
-                response.outputs.push(cpb::Output {
+                let output = cpb::Output {
                     root: Some(ledger_root()),
                     body: Some(cpb::output::Body::Command(crate::pack(&record))),
                     cause,
-                });
+                };
+                if self.answers.twice {
+                    response.outputs.push(output.clone());
+                }
+                response.outputs.push(output);
             }
         }
         Ok(response)
@@ -1061,6 +1068,96 @@ mod failing_destinations {
             resumed.err()
         );
         assert_eq!(owed(store.inner()), 2, "both owed");
+    }
+
+    /// How many outputs the process managers owe.
+    fn owed(store: &MemoryStore) -> usize {
+        let owed = crate::Outbox::pending(store, usize::MAX).ready().unwrap();
+        owed.len()
+    }
+
+    /// The ledger every `Record` goes to.
+    fn ledger_cover() -> Cover {
+        Cover {
+            aggregate: "ledger".to_string(),
+            root: Some(ledger_root()),
+            edition: None,
+        }
+    }
+
+    /// Whether `failure`, a call's, is the store's.
+    fn store_failed<R>(failure: Option<&crate::Failure<R>>) -> bool {
+        matches!(
+            failure,
+            Some(crate::Failure::Downstream {
+                error: crate::StepError::Kernel(crate::KernelError::Store(_)),
+                ..
+            })
+        )
+    }
+
+    /// `onboarding` sending its `Record` twice to a ledger down for the
+    /// first alone ([`crate::toys::ledger_failing_first`]), run on an
+    /// `Opened` with retrying off, the store failing as `faults` from the
+    /// account's write on: the store, and the call's failure.
+    fn sent_twice(
+        faults: Vec<angzarr_ports::faulty::Fault>,
+    ) -> (
+        angzarr_ports::faulty::FaultyStore<MemoryStore>,
+        Option<crate::Failure<std::convert::Infallible>>,
+    ) {
+        let twice = Answers {
+            twice: true,
+            ..Answers::default()
+        };
+        let down_once = crate::toys::ledger_failing_first(down);
+        let (registry, _handed) = registered_as(down_once, NAME, OPENED, twice);
+        let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+        store.fail(faults);
+        let kernel = Kernel::new(&registry).on_retryable(no_retries());
+        let answered = kernel
+            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        (store, answered.err())
+    }
+
+    /// Of a process manager step's outputs, a store failure is the step's
+    /// answer whatever failed before it (owner's ruling "store wins
+    /// everywhere", 2026-12-12): here its first `Record`'s step fails on
+    /// its own (the ledger down, retries off) and the second's write meets
+    /// the store's failure. Guards the store's failure lost behind the
+    /// first output's, the call answering a failure the kernel runs again
+    /// as if the store were sound. Both stay owed, the first as its own
+    /// failure leaves it.
+    #[test]
+    fn a_store_failure_after_an_outputs_own_failure_is_the_steps_answer() {
+        use angzarr_ports::faulty::Fault;
+        // The account's write, `onboarding`'s write; its first output
+        // fails before writing, its second's write fails.
+        let (store, failure) = sent_twice(vec![Fault::Sound, Fault::Sound, Fault::Unavailable]);
+        assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
+        assert_eq!(owed(store.inner()), 2, "both owed");
+        assert_eq!(pages(store.inner(), &ledger_cover()), [], "neither landed");
+    }
+
+    /// As for a later output's write, a store failure clearing a later
+    /// output's entry is the step's answer whatever failed before it
+    /// (owner's ruling "store wins everywhere", 2026-12-12): the first
+    /// `Record` fails on its own, the second lands and its clear fails.
+    /// Guards the clear's failure lost behind the first output's. Both stay
+    /// owed: the first as its own failure leaves it, the second uncleared.
+    #[test]
+    fn a_store_failure_clearing_after_an_outputs_own_failure_is_the_steps_answer() {
+        use angzarr_ports::faulty::Fault;
+        // The account's write, `onboarding`'s write; its first output
+        // fails before writing, its second lands, its clear fails.
+        let mut faults = vec![Fault::Sound; 3];
+        faults.push(Fault::Unavailable);
+        let (store, failure) = sent_twice(faults);
+        assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
+        assert_eq!(owed(store.inner()), 2, "both owed");
+        let landed = pages(store.inner(), &ledger_cover());
+        assert_eq!(landed.len(), 1, "the second landed");
     }
 
     /// A command the process manager sent whose destination's handler

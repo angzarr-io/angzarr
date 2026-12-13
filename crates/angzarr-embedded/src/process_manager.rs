@@ -421,7 +421,8 @@ impl Run<'_> {
 
     /// Send `orders`, `manager`'s outputs for `book`, each its outbox
     /// entry of `entries`, each a step of its own whatever came of those
-    /// before it; the first failure.
+    /// before it. Of the failures, a store failure whatever failed before
+    /// it, else the first ([`keep_failure`]).
     async fn relay_managed<P: Port>(
         &mut self,
         port: &mut P,
@@ -448,17 +449,15 @@ impl Run<'_> {
                 });
                 let cleared = port.clear_entry(&manager.name, &entry.id, at).await;
                 if let Err(e) = cleared {
-                    failed.get_or_insert((path.clone(), StepError::Kernel(KernelError::Store(e))));
+                    let store = StepError::Kernel(KernelError::Store(e));
+                    keep_failure(&mut failed, (path.clone(), store));
                 }
             }
             if let Some(error) = error {
-                failed.get_or_insert((path, error));
+                keep_failure(&mut failed, (path, error));
             }
         }
-        match failed {
-            Some(failed) => Err(failed),
-            None => Ok(()),
-        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// `order`'s step, and what came of it: whether its outbox entry is

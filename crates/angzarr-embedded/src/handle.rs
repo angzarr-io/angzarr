@@ -1786,9 +1786,10 @@ fn lettered<R>(
 /// The path to a failing step, and why it failed.
 type Failed = (Vec<Step>, StepError);
 
-/// Keep in `kept` the failure a walk over owed outbox entries answers,
-/// `met` met after it: a store failure wins over a step's own, whatever
-/// failed before it (owner's ruling, 2026-12-12); else the first stands.
+/// Keep in `kept` the failure a walk over a step's outputs, or over owed
+/// outbox entries, answers, `met` met after it: a store failure wins over
+/// a step's own, whatever failed before it (owner's rulings, 2026-12-12,
+/// "store wins everywhere"); else the first stands.
 fn keep_failure(kept: &mut Option<Failed>, met: Failed) {
     let store = |failed: &Failed| matches!(failed.1, StepError::Kernel(KernelError::Store(_)));
     if kept.as_ref().is_none_or(|kept| !store(kept) && store(&met)) {
@@ -2244,8 +2245,9 @@ impl<'k> Run<'k> {
     /// refuses is dead-lettered, never translated, and a destination's own
     /// ABORTED is its bug ([`route::from_handler`]). Every output is dispatched,
     /// whatever came of those before it (policies.md §5): the step answers
-    /// the first failure, and its position moves past the trigger only when
-    /// every output's failure moves it ([`Run::output`]).
+    /// a store failure whatever failed before it, else the first failure
+    /// ([`keep_failure`]), and its position moves past the trigger only
+    /// when every output's failure moves it ([`Run::output`]).
     async fn react<P: Port>(
         &mut self,
         port: &mut P,
@@ -2277,10 +2279,11 @@ impl<'k> Run<'k> {
     /// `orders`, `policy`'s outputs for `event` (React's, or its refusal
     /// callback's), each a step of its own ([`Run::output`]), dispatched
     /// whatever came of those before it (policies.md §5); `position`
-    /// written with the last, or alone when there is none. The first
-    /// failure, and whether every failure moves the position past the
-    /// trigger; the position moves past it when every output's failure
-    /// moves it.
+    /// written with the last, or alone when there is none. A store failure
+    /// whatever failed before it, else the first failure
+    /// ([`keep_failure`]), and whether every failure moves the position
+    /// past the trigger; the position moves past it when every output's
+    /// failure moves it.
     async fn deliver<P: Port>(
         &mut self,
         port: &mut P,
@@ -2300,9 +2303,11 @@ impl<'k> Run<'k> {
             return written.map_err(store);
         }
         let last = orders.len() - 1;
-        // The first failure, at which output, and whether every failure so
-        // far moves the position past the trigger.
-        let mut failed: Option<(usize, Failed)> = None;
+        // The failure answered (`keep_failure`), at which output the
+        // first failed, and whether every failure so far moves the
+        // position past the trigger.
+        let mut failed: Option<Failed> = None;
+        let mut first = None;
         let mut moves = true;
         for (index, order) in orders.iter().enumerate() {
             let mut path = path.to_vec();
@@ -2313,7 +2318,7 @@ impl<'k> Run<'k> {
             // The position follows the last output's write, unless an
             // output before it failed: then it is decided once every
             // output is dispatched.
-            let positions: &[Advance<'_>] = match index == last && failed.is_none() {
+            let positions: &[Advance<'_>] = match index == last && first.is_none() {
                 true => position,
                 false => &[],
             };
@@ -2321,10 +2326,11 @@ impl<'k> Run<'k> {
             let stepped = Box::pin(self.output(port, output, positions, &path)).await;
             if let Err((error, moved)) = stepped {
                 moves &= moved;
-                failed.get_or_insert((index, (path, error)));
+                first.get_or_insert(index);
+                keep_failure(&mut failed, (path, error));
             }
         }
-        let Some((first, (path, error))) = failed else {
+        let (Some(first), Some((path, error))) = (first, failed) else {
             return Ok(());
         };
         if first < last && moves {

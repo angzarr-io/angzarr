@@ -23,7 +23,8 @@ use crate::{
 
 use crate::toys::{
     accepted, at, command, cover, cover_in, ledger, ledger_root, opened, payloads, registry,
-    Account, AccountCmd, Bookkeeping, Edit, Ledger, Unlucky, LEDGER_LIMIT,
+    two_ledgers, two_ledgers_root, Account, AccountCmd, Bookkeeping, Edit, Ledger, TwoLedgers,
+    Unlucky, LEDGER_LIMIT,
 };
 
 /// Event `sequence` of `stream`, as a cause names it.
@@ -1382,42 +1383,6 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
     assert_eq!(seen, [vec![25], vec![25]], "both projectors ran");
 }
 
-/// Two ledgers per account event: orders are indexed in target order.
-struct TwoLedgers;
-
-impl crate::Policy for TwoLedgers {
-    type Sources = Account;
-    type Target = Ledger;
-
-    fn on_event(
-        &self,
-        _: &crate::Any,
-        ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
-        let record = ledger::Record {
-            source_sequence: crate::toys::trigger_sequence(ctx),
-            cents: 0,
-        };
-        let commands = crate::markup::Commands::none()
-            .send(two_ledgers_root(0), &record)
-            .send(two_ledgers_root(1), &record);
-        Ok(Some(commands))
-    }
-}
-
-impl crate::toys::DeclaredPolicy for TwoLedgers {
-    const NAME: &'static str = "two-ledgers";
-    const SENDS: &'static [crate::markup::TypeName] = &[
-        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
-        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
-    ];
-}
-
-/// The root of the `n`th of [`TwoLedgers`]' ledgers.
-fn two_ledgers_root(n: u8) -> crate::v1::Uuid {
-    ids::compute_root("ledger", &n.to_string()).unwrap()
-}
-
 #[test]
 fn a_triggers_commands_are_indexed_in_target_order() {
     let plain = registry();
@@ -1440,15 +1405,6 @@ fn a_triggers_commands_are_indexed_in_target_order() {
             Some(produced_cause(&trigger, "two-ledgers", u32::from(index), 1)),
             "target {index}'s command is the trigger's {index}th"
         );
-    }
-}
-
-/// The `n`th of [`TwoLedgers`]' ledgers.
-fn two_ledgers(n: u8) -> crate::v1::Cover {
-    crate::v1::Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(ids::compute_root("ledger", &n.to_string()).unwrap()),
-        edition: None,
     }
 }
 
@@ -3684,6 +3640,106 @@ fn a_held_output_holds_the_position_and_the_rest_are_delivered() {
         position(store.inner(), "two-ledgers", &account),
         before,
         "held: the first output is still owed"
+    );
+}
+
+/// Of a reaction's outputs, a store failure is the step's answer whatever
+/// failed before it (owner's ruling "store wins everywhere", 2026-12-12):
+/// here the first output's step fails on its own (its ledger down, retries
+/// off) and the second's write meets the store's failure. Guards the
+/// store's failure lost behind the first output's, the call answering a
+/// step's failure as if the store were sound. The first output stays owed
+/// as before: the position holds at its trigger.
+#[test]
+fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
+    /// The ledger down for now (UNAVAILABLE): retryable.
+    fn down() -> crate::angzarr_router::error::HandlerError {
+        use crate::angzarr_router::error::RetryableStatus;
+        CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-ledger-down", []).into()
+    }
+    let plain = registry();
+    let mut registry = crate::toys::ledger_failing_first(down);
+    registry.declared_policy(TwoLedgers).unwrap();
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let store = Recording::default();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    crate::toys::caught_up(&store, &registry, &account);
+    let before = position(store.inner(), "two-ledgers", &account);
+    // The command's write lands; the first output fails before writing;
+    // the second's write fails.
+    store.fail(failing(1, Fault::Unavailable));
+    let failure = kernel
+        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .ready()
+        .expect_err("the reaction failed");
+    let Failure::Downstream { path, error, .. } = &failure else {
+        panic!("downstream: {failure:?}");
+    };
+    assert!(
+        matches!(error, StepError::Kernel(KernelError::Store(_))),
+        "the store's failure answered: {error:?}"
+    );
+    assert_eq!(
+        path.last().map(|step| &step.stream),
+        Some(&two_ledgers(1)),
+        "at the output the store failed"
+    );
+    assert_eq!(
+        pages(store.inner(), &two_ledgers(0)),
+        [],
+        "the first failed"
+    );
+    assert_eq!(pages(store.inner(), &two_ledgers(1)), [], "the second too");
+    assert_eq!(
+        position(store.inner(), "two-ledgers", &account),
+        before,
+        "held: the first output is still owed"
+    );
+}
+
+/// Every output of a reaction failing in a way that moves the position (a
+/// handler's bug on each, dead-lettered, under the default
+/// [`OnPolicyBug::MovePast`]) moves it past the trigger once every output
+/// is dispatched: the last output's write never carried it, an output
+/// before it having failed. Guards the position decided by the last
+/// failing output in place of the first, which leaves it held, so resume
+/// would run the reaction, and dead-letter its outputs, again.
+#[test]
+fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
+    /// The ledger's handler faulting (INTERNAL): its bug.
+    fn faults() -> crate::angzarr_router::error::HandlerError {
+        CodedError {
+            code: "toy-ledger-fault".to_string(),
+            extras: Default::default(),
+            grpc: crate::angzarr_router::error::GrpcCode::Internal,
+        }
+        .into()
+    }
+    let plain = registry();
+    let mut registry = crate::toys::failing_ledger(faults);
+    registry.declared_policy(TwoLedgers).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    crate::toys::caught_up(&store, &registry, &account);
+    let trigger = position(&store, "two-ledgers", &account);
+    let failed = kernel
+        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .ready();
+    assert!(failed.is_err(), "the outputs' bugs fail the call");
+    assert_eq!(
+        log.letters().len(),
+        2,
+        "each dead-lettered: {:?}",
+        log.lines()
+    );
+    assert_eq!(
+        position(&store, "two-ledgers", &account),
+        trigger + 1,
+        "past the trigger, every output settled"
     );
 }
 

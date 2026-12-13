@@ -27,7 +27,9 @@ impl<'k> Kernel<'k> {
     /// where the failure left it (past the event when its bug is
     /// dead-lettered and the kernel moves past bugs); failed in the relay,
     /// the position is past the event and an entry not done stays pending
-    /// ([`Kernel::relay_pending`]). A write another instance covered (it
+    /// ([`Kernel::relay_pending`]), and of its outputs' failures a store
+    /// failure is answered whatever failed before it, else the first
+    /// ([`keep_failure`]). A write another instance covered (it
     /// moved the position past the event: [`StoreError::covers_mark`]) is
     /// the step done, with nothing of its own written or relayed.
     pub(crate) async fn react_served<S: Store + Outbox>(
@@ -101,13 +103,13 @@ impl<'k> Kernel<'k> {
             // outputs is relayed.
             Stepped::Covered => return Ok(Recorded::default()),
         }
-        let mut relayed = Ok(());
+        let mut failed = None;
         for (order, entry) in orders.into_iter().zip(&entries) {
-            if let Err(failed) = run.relay(store, port, policy, &book, order, entry).await {
-                relayed = relayed.and(Err(failed));
+            if let Err(met) = run.relay(store, port, policy, &book, order, entry).await {
+                keep_failure(&mut failed, met);
             }
         }
-        self.settled(run, port, relayed).await
+        self.settled(run, port, failed.map_or(Ok(()), Err)).await
     }
 
     /// Relay every entry `policy` left pending in the outbox (written with
@@ -502,7 +504,8 @@ impl Run<'_> {
     /// stamped ([`Run::react_to_refusal`]), which replace the refused
     /// command's outbox `entry` in one write, and are relayed in turn.
     /// ReactToRefusal's failure is the policy's bug, the refused command
-    /// dead-lettered and its entry cleared. The first failure, if any; the
+    /// dead-lettered and its entry cleared. Of the failures, a store failure
+    /// whatever failed before it, else the first ([`keep_failure`]); the
     /// entry is done either way.
     async fn translated<S: Store + Outbox, P: Port>(
         &mut self,
@@ -543,11 +546,11 @@ impl Run<'_> {
         let mut failed = None;
         for (order, replacing) in orders.into_iter().zip(&replacing) {
             let relayed = Box::pin(self.relay(store, port, policy, event, order, replacing)).await;
-            if let Err((_, error)) = relayed {
-                failed.get_or_insert(error);
+            if let Err(met) = relayed {
+                keep_failure(&mut failed, met);
             }
         }
-        failed
+        failed.map(|(_, error)| error)
     }
 }
 

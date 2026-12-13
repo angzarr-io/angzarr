@@ -2838,6 +2838,122 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
     assert!(ledger_records(store.inner()).is_empty());
 }
 
+/// Whether `stepped`, a served step's answer, is the store's failure.
+fn store_failed(
+    stepped: &Result<crate::Recorded, crate::Failure<std::convert::Infallible>>,
+) -> bool {
+    matches!(
+        stepped,
+        Err(crate::Failure::Downstream {
+            error: crate::StepError::Kernel(crate::KernelError::Store(_)),
+            ..
+        })
+    )
+}
+
+/// Of a served policy's outputs, a store failure is the step's answer
+/// whatever failed before it (owner's ruling "store wins everywhere",
+/// 2026-12-12): here the first output's relay fails on its own (its
+/// ledger down, retries off) and the second's write meets the store's
+/// failure. Guards the store's failure lost behind the first output's.
+/// Both stay pending, the first as its own failure leaves it.
+#[tokio::test]
+async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    opened(store.inner(), &registry(), 1, 5);
+    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let kernel = kernel(&down_once);
+    let served = crate::toys::bus_policy(crate::toys::TwoLedgers);
+    let page = account_page(store.inner(), 0);
+    // The outbox write lands; the first output fails before writing; the
+    // second's write fails.
+    store.fail([Fault::Sound, Fault::Unavailable]);
+    let at = (&cover("account", 1), 0);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
+    assert_eq!(relayed_on_open::pending(store.inner()), 2, "both pending");
+    for n in [0, 1] {
+        let ledger = crate::toys::two_ledgers(n);
+        assert_eq!(pages(store.inner(), &ledger), [], "nothing on ledger {n}");
+    }
+}
+
+/// Account events to account 2, never opened, as a deposit it refuses;
+/// each refusal answered by a `Record` to each of
+/// [`crate::toys::TwoLedgers`]' ledgers: a refused command replaced by
+/// several outputs.
+struct Rerouting;
+
+impl crate::Policy for Rerouting {
+    type Sources = Account;
+    type Target = Account;
+
+    fn on_event(
+        &self,
+        _: &crate::Any,
+        _: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Report> {
+        let deposit = AccountCmd::Deposit(1);
+        let commands = crate::markup::Commands::none().send(crate::toys::root(2), &deposit);
+        Ok(Some(commands))
+    }
+
+    fn on_refused(
+        &self,
+        _: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+        let record = crate::toys::ledger::Record {
+            source_sequence: 0,
+            cents: 0,
+        };
+        let to = |n| {
+            let root = Some(crate::toys::two_ledgers_root(n));
+            crate::angzarr_router::policy::command(root, crate::pack(&record))
+        };
+        Ok(vec![to(0), to(1)])
+    }
+}
+
+impl crate::toys::DeclaredPolicy for Rerouting {
+    const NAME: &'static str = "rerouting";
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::account::cmd::Deposit>(),
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+    ];
+}
+
+/// Of the outputs replacing a served policy's refused command, a store
+/// failure is the step's answer whatever failed before it (owner's ruling
+/// "store wins everywhere", 2026-12-12): here the first replacement's
+/// relay fails on its own (its ledger down, retries off) and the second's
+/// write meets the store's failure. Guards the store's failure lost behind
+/// the first replacement's. Both replacements stay pending, the first as
+/// its own failure leaves it; the refused command is replaced.
+#[tokio::test]
+async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answer() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    opened(store.inner(), &registry(), 1, 5);
+    let down_once = crate::toys::ledger_failing_first(unavailable);
+    let kernel = kernel(&down_once);
+    let served = crate::toys::bus_policy(Rerouting);
+    let page = account_page(store.inner(), 0);
+    // The outbox write and the refusal's swap land; the first replacement
+    // fails before writing; the second's write fails.
+    store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
+    let at = (&cover("account", 1), 0);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
+    let pending = refused::pending(store.inner());
+    let records = vec![refused::command_book(); 2];
+    assert_eq!(pending, records, "both replacements pending");
+    for n in [0, 1] {
+        let ledger = crate::toys::two_ledgers(n);
+        assert_eq!(pages(store.inner(), &ledger), [], "nothing on ledger {n}");
+    }
+}
+
 /// A process manager is inline or on a bus, never both: a bus refuses one
 /// the registry runs; and its instances' aggregate is its own, so a bus
 /// refuses one whose aggregate another component holds.
