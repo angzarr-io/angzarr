@@ -919,6 +919,52 @@ fn a_marker_with_content_at_column_0_is_refused() {
     );
 }
 
+/// Inside a flow collection the crate's refusals hold as they do outside
+/// one: an anchor, an alias, a tag or a block scalar's indicator starting
+/// an item, a key or a value is refused, never read as text a `Vec<String>`
+/// field would then take as data. A `#` with no space before it starts no
+/// comment, and YAML lets no plain scalar start with it: refused, never the
+/// text `#note`. An empty entry (`[a, , b]`) is invalid YAML, refused rather
+/// than read as a null.
+#[test]
+fn inside_a_flow_collection_the_refusals_hold() {
+    for (src, problem) in [
+        ("tags: [&a x, *a]\n", ParseProblem::Anchor),
+        ("k: [x, *a]\n", ParseProblem::Alias),
+        ("k: [!!str 1]\n", ParseProblem::Tag),
+        ("k: {a: &x 1}\n", ParseProblem::Anchor),
+        ("k: {&x a: 1}\n", ParseProblem::Anchor),
+        ("k: {a: !t 1}\n", ParseProblem::Tag),
+        ("k: [[*a]]\n", ParseProblem::Alias),
+        ("k: [|]\n", ParseProblem::BlockScalar),
+        ("k: [a, >]\n", ParseProblem::BlockScalar),
+        ("k: [a,#note]\n", ParseProblem::UnspacedComment),
+        ("k: {a: 1,#note}\n", ParseProblem::UnspacedComment),
+        ("k: [a, , b]\n", ParseProblem::EmptyFlowEntry),
+        ("k: [ , a]\n", ParseProblem::EmptyFlowEntry),
+        ("k: [,]\n", ParseProblem::EmptyFlowEntry),
+        ("k: [a, b, , ]\n", ParseProblem::EmptyFlowEntry),
+        ("k: {a: 1, , b: 2}\n", ParseProblem::EmptyFlowEntry),
+        ("k: { , a: 1}\n", ParseProblem::EmptyFlowEntry),
+        ("- [a, [ , b]]\n", ParseProblem::EmptyFlowEntry),
+    ] {
+        assert_eq!(parse(src), Err(Error { line: 1, problem }), "{src:?}");
+    }
+    // What stays: a `#` inside text, a trailing comma, a quoted indicator,
+    // and an empty value in a mapping, which YAML reads as null.
+    assert_eq!(
+        parse("k: [a#b, '&c', \"*d\", e, ]\n").unwrap().get("k"),
+        Some(&Value::Seq(vec![s("a#b"), s("&c"), s("*d"), s("e")]))
+    );
+    assert_eq!(
+        parse("k: {a: , b: 1}\n").unwrap().get("k"),
+        Some(&Value::Map(vec![
+            ("a".into(), Value::Null),
+            ("b".into(), s("1"))
+        ]))
+    );
+}
+
 /// A comma may end a flow collection: `[a, b, ]` is two items, not a null
 /// third, and `{a: 1, }` one entry.
 #[test]

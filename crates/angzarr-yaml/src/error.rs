@@ -30,8 +30,14 @@ pub enum ParseProblem {
     /// `!`: a tag.
     Tag,
     /// `|` or `>` where a block scalar is not read: with an indentation
-    /// indicator (`|2`), another character after it, or alone on its line.
+    /// indicator (`|2`), another character after it, alone on its line, or
+    /// inside a flow collection.
     BlockScalar,
+    /// `#` with no space or tab before it starting a value inside a flow
+    /// collection (`[a,#b]`): no comment, and no plain scalar starts with it.
+    UnspacedComment,
+    /// An entry of a flow collection with nothing in it (`[a, , b]`).
+    EmptyFlowEntry,
     /// A line indented deeper than its block.
     UnexpectedIndent,
     /// A line in a mapping that is not `key: value`.
@@ -80,6 +86,8 @@ impl Diagnostic for Error {
             ParseProblem::Alias => code!("alias"),
             ParseProblem::Tag => code!("tag"),
             ParseProblem::BlockScalar => code!("block-scalar"),
+            ParseProblem::UnspacedComment => code!("unspaced-comment"),
+            ParseProblem::EmptyFlowEntry => code!("empty-flow-entry"),
             ParseProblem::UnexpectedIndent => code!("unexpected-indent"),
             ParseProblem::ExpectedKeyValue { .. } => code!("expected-key-value"),
             ParseProblem::KeyNotScalar => code!("key-not-scalar"),
@@ -116,6 +124,8 @@ impl Diagnostic for Error {
             | ParseProblem::Alias
             | ParseProblem::Tag
             | ParseProblem::BlockScalar
+            | ParseProblem::UnspacedComment
+            | ParseProblem::EmptyFlowEntry
             | ParseProblem::UnexpectedIndent
             | ParseProblem::KeyNotScalar
             | ParseProblem::ExpectedSeqSeparator

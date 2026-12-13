@@ -10,11 +10,14 @@
 //! plain and quoted scalars, block scalars as a key's or an item's value (literal `|`,
 //! folded `>`, each with `-` to strip the final line break or `+` to keep
 //! the empty lines after it), `#` comments, and an empty value as null. Not
-//! supported, and refused rather than misread: anchors and aliases, tags,
-//! a block scalar's indentation indicator (`|2`) or one standing alone on
-//! its line, multiple documents and document markers (`---`, `...`, and at
-//! column 0 either one before a space and more: `--- text`), tabs for
-//! indentation. Its tests hold it to the official YAML test suite
+//! supported, and refused rather than misread, inside a flow collection as
+//! outside one: anchors and aliases, tags, a block scalar's indentation
+//! indicator (`|2`) or one standing alone on its line or in a flow
+//! collection, multiple documents and document markers (`---`, `...`, and
+//! at column 0 either one before a space and more: `--- text`), tabs for
+//! indentation. In a flow collection an empty entry (`[a, , b]`) and a `#`
+//! with no space before it (`[a,#b]`) are refused too, as YAML refuses
+//! them. Its tests hold it to the official YAML test suite
 //! (`conformance.test.rs`, `testdata/yaml-test-suite-unsupported.txt`).
 //!
 //! A plain scalar may go on onto the lines under it (YAML 1.2 §7.3.3):
@@ -855,22 +858,22 @@ fn is_item(text: &str) -> bool {
     text == "-" || text.starts_with("- ")
 }
 
-/// The feature a line or value starts with that this reader refuses.
+/// The feature a line or value starts with that this reader refuses. A
+/// `#` starts one only inside a flow collection (`[a,#b]`): anywhere else
+/// a `#` that starts a value follows a space and is a comment.
 fn unsupported(text: &str) -> Option<ParseProblem> {
     match text.as_bytes().first()? {
         b'&' => Some(ParseProblem::Anchor),
         b'*' => Some(ParseProblem::Alias),
         b'!' => Some(ParseProblem::Tag),
         b'|' | b'>' => Some(ParseProblem::BlockScalar),
+        b'#' => Some(ParseProblem::UnspacedComment),
         _ => None,
     }
 }
 
 /// A value written on one line: a flow collection or a scalar.
 fn inline(text: &str, no: usize) -> Result<Value, Error> {
-    if let Some(problem) = unsupported(text) {
-        return err(no, problem);
-    }
     let mut f = Flow { s: text, at: 0, no };
     let v = f.value()?;
     f.space();
@@ -918,6 +921,7 @@ impl<'a> Flow<'a> {
                 return Ok(Value::Seq(items));
             }
             loop {
+                self.no_empty_entry()?;
                 items.push(self.value()?);
                 if self.eat(']') {
                     return Ok(Value::Seq(items));
@@ -937,6 +941,7 @@ impl<'a> Flow<'a> {
                 return Ok(Value::Map(entries));
             }
             loop {
+                self.no_empty_entry()?;
                 let key = match self.scalar(true)? {
                     Value::Scalar(k) => k,
                     _ => return err(self.no, ParseProblem::KeyNotScalar),
@@ -967,13 +972,28 @@ impl<'a> Flow<'a> {
     /// collection, up to `,` `]` `}`, and `:` for a key or, for a value, a
     /// `:` before a space, a tab, `,` `]` `}` or the end (YAML's `: ` ends a
     /// plain scalar there: `[a: b]` is refused, never the text `a: b`).
+    /// A plain scalar starts with no indicator this reader refuses
+    /// ([`unsupported`]), in a flow collection as outside one.
     fn scalar(&mut self, key: bool) -> Result<Value, Error> {
         self.space();
         match self.rest().chars().next() {
             Some(q @ ('"' | '\'')) => self.quoted(q),
             None => Ok(Value::Null),
-            Some(_) => Ok(self.plain(key)),
+            Some(_) => match unsupported(self.rest()) {
+                Some(problem) => err(self.no, problem),
+                None => Ok(self.plain(key)),
+            },
         }
+    }
+
+    /// The next entry of a flow collection is not an empty one (`[a, , b]`,
+    /// `[ , a]`): YAML refuses it, so it is never read as a null.
+    fn no_empty_entry(&mut self) -> Result<(), Error> {
+        self.space();
+        if self.rest().starts_with(',') {
+            return err(self.no, ParseProblem::EmptyFlowEntry);
+        }
+        Ok(())
     }
 
     /// The scalar quoted by `q`, which opens it: inside `"`, a backslash
@@ -1337,6 +1357,8 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         ParseProblem::Alias,
         ParseProblem::Tag,
         ParseProblem::BlockScalar,
+        ParseProblem::UnspacedComment,
+        ParseProblem::EmptyFlowEntry,
         ParseProblem::UnexpectedIndent,
         ParseProblem::ExpectedKeyValue { found: text("b") },
         ParseProblem::KeyNotScalar,
