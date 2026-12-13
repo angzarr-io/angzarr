@@ -17,6 +17,7 @@ use angzarr_codegen::{
     AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, Warning,
     app, app_layer, child_components, in_process_components, lint_app, remote_aggregates,
 };
+use coded_diagnostic::Diagnostic;
 use common::*;
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/app");
@@ -263,13 +264,14 @@ fn a_domain_crate_that_is_no_rust_path_or_a_manifest_that_does_not_read_is_refus
         "[package]\nname = \"x\"\n[package.metadata.angzarr.domain]\nwire = \"x\"\n",
         "[package]\nname = \"x\"\n[package.metadata.angzarr.domain]\ncrate = \"x\"\nwires = \"x\"\n",
     ] {
+        let error = app(&set, BLACKJACK, &blackjack(), None, Some(manifest)).unwrap_err();
         assert!(
-            matches!(
-                app(&set, BLACKJACK, &blackjack(), None, Some(manifest)),
-                Err(CodegenError::App(AppError::Manifest { .. }))
-            ),
+            matches!(error, CodegenError::App(AppError::Manifest { .. })),
             "{manifest}"
         );
+        // toml's text, verbatim, under the arg for a third party's text.
+        let names: Vec<&str> = error.args().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["ext_err_txt"], "{manifest}");
     }
 }
 

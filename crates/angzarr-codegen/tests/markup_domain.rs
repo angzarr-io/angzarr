@@ -10,6 +10,7 @@ mod common;
 use angzarr_codegen::{
     CodegenError, Generated, MarkupError, ProtoError, UseError, markup_domain, markup_domain_with,
 };
+use coded_diagnostic::Diagnostic;
 use common::*;
 
 const SHOP: &str = "shop/v1/shop.proto";
@@ -711,12 +712,19 @@ fn test_markup_domain_refuses_a_file_not_in_the_set() {
     );
 }
 
+/// Why: a third party's error text (here the descriptor decoder's) is
+/// carried verbatim under the platform's one arg for it, `ext_err_txt`,
+/// so a catalog renders every such text alike and none is mistaken for
+/// angzarr's own words.
 #[test]
 fn test_markup_domain_refuses_bytes_that_are_not_a_descriptor_set() {
-    assert!(matches!(
-        markup_domain(&[0xff, 0xff], &[SHOP], SHOP_WIRE),
-        Err(CodegenError::Proto(ProtoError::Descriptors { .. }))
-    ));
+    let error = markup_domain(&[0xff, 0xff], &[SHOP], SHOP_WIRE).unwrap_err();
+    assert!(
+        matches!(error, CodegenError::Proto(ProtoError::Descriptors { .. })),
+        "{error:?}"
+    );
+    let names: Vec<&str> = error.args().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["ext_err_txt"]);
 }
 
 /// Diagnostics, one of each.

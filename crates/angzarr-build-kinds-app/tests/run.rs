@@ -14,7 +14,8 @@ fn run() -> Output {
 /// The generated domain layer of a typed refusal
 /// of each field kind and a command refusing several, inputs of several
 /// emits, each returning a list, and a projector of two aggregates, with their adapters, built
-/// against angzarr-embedded and run: each refusal's code and args, then
+/// against angzarr-embedded and run: each refusal's code and args, its
+/// `Display` the same, as a bug's is (never the code alone), then
 /// commands whose events the generated projectors project and a generated
 /// policy reacts to, translating a refusal of a command refusing two types
 /// as their choice, and a refusal refused under its code's status; then
@@ -34,7 +35,9 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
         [
             "kinds-v1-postrefused-over-limit reason=OVER_LIMIT small=-1 big=2 count=3 total=4 \
              text=t data=ab01 flag=true ratio=0.5 share=1.5 tone=LOUD limit=9",
-            "kinds-v1-postrefused-over-limit",
+            "kinds-v1-postrefused-over-limit reason=OVER_LIMIT small=-1 big=2 count=3 total=4 \
+             text=t data=ab01 flag=true ratio=0.5 share=1.5 tone=LOUD limit=9",
+            "kinds-bug seen=2 why=\"a b\"",
             "kinds-v1-unreasoned reason=LOUD",
             "kinds-v1-listed ",
             "kinds-v1-elsewhere why=AWAY",

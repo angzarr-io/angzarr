@@ -64,7 +64,7 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
     assert_eq!(
         proto_gen_python(&real_fs(), &root, &app()),
         Err(BuildError::Buf {
-            detail: "broken".to_string()
+            ext_err_txt: "broken".to_string()
         })
     );
 }

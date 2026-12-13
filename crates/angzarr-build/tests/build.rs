@@ -312,14 +312,23 @@ fn test_a_failing_build_script_prints_the_errors_english() {
         (
             BuildError::Io {
                 path: "a/b".to_string(),
-                detail: s(),
+                ext_err_txt: s(),
             },
             "a/b: x y",
         ),
-        (BuildError::Protoc { detail: s() }, "protoc failed: x y"),
-        (BuildError::Prost { detail: s() }, "prost-build failed: x y"),
-        (BuildError::Buf { detail: s() }, "buf generate failed: x y"),
-        (BuildError::Uv { detail: s() }, "uv failed: x y"),
+        (
+            BuildError::Protoc { ext_err_txt: s() },
+            "protoc failed: x y",
+        ),
+        (
+            BuildError::Prost { ext_err_txt: s() },
+            "prost-build failed: x y",
+        ),
+        (
+            BuildError::Buf { ext_err_txt: s() },
+            "buf generate failed: x y",
+        ),
+        (BuildError::Uv { ext_err_txt: s() }, "uv failed: x y"),
         (
             BuildError::Codegen(angzarr_codegen::CodegenError::Use(
                 angzarr_codegen::UseError::NoWirePath {
@@ -331,6 +340,30 @@ fn test_a_failing_build_script_prints_the_errors_english() {
     ];
     for (error, english) in cases {
         assert_eq!(format!("{error:?}"), english);
+    }
+}
+
+/// Why: the text protoc, prost-build, buf, uv or the OS gives is a third
+/// party's, carried verbatim under the platform's one arg for it,
+/// `ext_err_txt`, so a catalog renders every such text alike and none is
+/// mistaken for angzarr's own words.
+#[test]
+fn test_a_third_partys_text_is_its_ext_err_txt() {
+    let s = || "x y".to_string();
+    for error in [
+        BuildError::Io {
+            path: "a/b".to_string(),
+            ext_err_txt: s(),
+        },
+        BuildError::Protoc { ext_err_txt: s() },
+        BuildError::Prost { ext_err_txt: s() },
+        BuildError::Buf { ext_err_txt: s() },
+        BuildError::Uv { ext_err_txt: s() },
+    ] {
+        assert!(
+            error.to_string().ends_with(" ext_err_txt=\"x y\""),
+            "{error}"
+        );
     }
 }
 

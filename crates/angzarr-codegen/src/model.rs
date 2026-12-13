@@ -510,7 +510,7 @@ pub(crate) fn refuse_reserved<'a>(
 /// `descriptor_set` decoded, refused when it is not a descriptor set.
 pub(crate) fn decode(descriptor_set: &[u8]) -> Result<DescriptorPool, ProtoError> {
     DescriptorPool::decode(descriptor_set).map_err(|e| ProtoError::Descriptors {
-        detail: e.to_string(),
+        ext_err_txt: e.to_string(),
     })
 }
 

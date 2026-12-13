@@ -294,7 +294,7 @@ fn manifest_angzarr(text: &str) -> Result<Option<Angzarr>, AppError> {
         angzarr: Option<Angzarr>,
     }
     let manifest: Manifest = toml::from_str(text).map_err(|e| AppError::Manifest {
-        detail: e.message().to_string(),
+        ext_err_txt: e.message().to_string(),
     })?;
     Ok(manifest
         .package

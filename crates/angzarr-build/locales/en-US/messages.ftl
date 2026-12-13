@@ -4,13 +4,13 @@
 
 no-out-dir = OUT_DIR is unset: run this from a build script
 out-dir-not-absolute = the output directory is "{ $path }", not an absolute path (Cargo's OUT_DIR is absolute): a relative one would write the generated files into the working directory
-io = { $path }: { $detail }
-protoc = protoc failed: { $detail }
-prost = prost-build failed: { $detail }
+io = { $path }: { $ext_err_txt }
+protoc = protoc failed: { $ext_err_txt }
+prost = prost-build failed: { $ext_err_txt }
 no-vendored-options = { $root } is named as angzarr's proto root, but does not hold io/angzarr/v1/options.proto: vendor angzarr's protos there, or take them from angzarr-proto's embedded copy (AngzarrProtos::Embedded)
 own-root-holds-angzarr-options = { $root } is one of the build's own proto roots but holds io/angzarr/v1/options.proto, which would shadow the copy of angzarr's protos the build declares: remove it from there, or name that root as angzarr's (AngzarrProtos::Vendored)
 extern-package-listed = { $package } is named as a package whose Rust types another crate holds, but { $proto }, one of the protos to generate, is of that package: generate it here and drop its extern path, or take it from that crate and drop { $proto } from the protos
-buf = buf generate failed: { $detail }
-uv = uv failed: { $detail }
+buf = buf generate failed: { $ext_err_txt }
+uv = uv failed: { $ext_err_txt }
 generated-unmarked = { $path } is where a generated file goes, but it does not carry the generated marker (@generated): it was edited by hand, or written in its place, and is not overwritten
 generated-unmarked-remedy = move your changes out of it (generated files are rewritten on every run; your code goes in the files written once), then restore it or delete it so the next run writes it. A file an older angzarr-cli wrote without the marker is safe to delete

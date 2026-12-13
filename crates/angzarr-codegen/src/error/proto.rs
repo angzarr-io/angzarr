@@ -15,7 +15,7 @@ use super::{text, texts};
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ProtoError {
     /// The bytes are not a descriptor set protoc could have written.
-    Descriptors { detail: String },
+    Descriptors { ext_err_txt: String },
     /// Two of a package's aggregate items taking one name: types (a nested
     /// one named after its enclosing messages), a oneof's choice
     /// (`<Message><Oneof>`, `second` the oneof's full name) or an id
@@ -93,7 +93,7 @@ impl Diagnostic for ProtoError {
     fn args(&self) -> Vec<(&'static str, Arg)> {
         use ProtoError as E;
         match self {
-            E::Descriptors { detail } => texts![detail],
+            E::Descriptors { ext_err_txt } => texts![ext_err_txt],
             E::NameTaken {
                 name,
                 first,
@@ -134,7 +134,7 @@ pub(super) fn samples() -> Vec<ProtoError> {
     use ProtoError as E;
     vec![
         E::Descriptors {
-            detail: text("detail"),
+            ext_err_txt: text("ext_err_txt"),
         },
         E::NameTaken {
             name: text("name"),

@@ -1021,8 +1021,8 @@ fn sweep(
 /// (`angzarr_codegen::reroot_python`): angzarr's own under
 /// `angzarr_client.proto`, the project's relative, within its `_gen`.
 pub fn proto_gen_python(fs: &dyn Fs, root: &Path, app: &PythonApp) -> Result<(), BuildError> {
-    run(fs, root, "buf", &["generate"], |detail| BuildError::Buf {
-        detail,
+    run(fs, root, "buf", &["generate"], |ext_err_txt| {
+        BuildError::Buf { ext_err_txt }
     })?;
     let gen_dir = root
         .join("src")
@@ -1063,8 +1063,8 @@ pub fn proto_gen_python(fs: &dyn Fs, root: &Path, app: &PythonApp) -> Result<(),
 /// `uv lock` in `root`: the `uv.lock` angzarr-embedded's `uv run --locked`
 /// needs.
 pub fn lock_python(fs: &dyn Fs, root: &Path) -> Result<(), BuildError> {
-    run(fs, root, "uv", &["lock"], |detail| BuildError::Uv {
-        detail,
+    run(fs, root, "uv", &["lock"], |ext_err_txt| BuildError::Uv {
+        ext_err_txt,
     })
 }
 
@@ -1083,7 +1083,7 @@ fn collect_python(fs: &dyn Fs, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(),
 }
 
 /// `program args` in `dir` (where `fs` puts it on disk), its stderr the
-/// failure's detail.
+/// failure's text, verbatim.
 fn run(
     fs: &dyn Fs,
     dir: &Path,
@@ -1144,7 +1144,7 @@ pub fn wire_with_into(
     let set = out.dir.join("prost.descriptors");
     protoc(fs, out.protoc, &set, protos, &roots, true)?;
     let prost = |e: std::io::Error| BuildError::Prost {
-        detail: e.to_string(),
+        ext_err_txt: e.to_string(),
     };
     let mut config = prost_build::Config::new();
     config
@@ -1257,11 +1257,11 @@ fn protoc(
         .args(protos)
         .output()
         .map_err(|e| BuildError::Protoc {
-            detail: e.to_string(),
+            ext_err_txt: e.to_string(),
         })?;
     if !output.status.success() {
         return Err(BuildError::Protoc {
-            detail: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            ext_err_txt: String::from_utf8_lossy(&output.stderr).trim().to_string(),
         });
     }
     fs.read(set).map_err(|e| io(set, &e))
@@ -1451,7 +1451,7 @@ fn write_creating(fs: &dyn Fs, path: &Path, source: impl AsRef<[u8]>) -> Result<
 fn io(path: &Path, error: &std::io::Error) -> BuildError {
     BuildError::Io {
         path: path.display().to_string(),
-        detail: error.to_string(),
+        ext_err_txt: error.to_string(),
     }
 }
 
@@ -1465,15 +1465,15 @@ pub enum BuildError {
     /// would write the generated files into the process's working directory.
     OutDirNotAbsolute { path: String },
     /// Reading or writing a file under `OUT_DIR`.
-    Io { path: String, detail: String },
+    Io { path: String, ext_err_txt: String },
     /// protoc could not run, or refused the protos.
-    Protoc { detail: String },
+    Protoc { ext_err_txt: String },
     /// prost-build failed.
-    Prost { detail: String },
+    Prost { ext_err_txt: String },
     /// `buf generate` could not run, or failed.
-    Buf { detail: String },
+    Buf { ext_err_txt: String },
     /// `uv` could not run, or failed.
-    Uv { detail: String },
+    Uv { ext_err_txt: String },
     /// A generated file's path holds a file without the generated marker:
     /// edited by hand, or written by hand in its place. Never overwritten.
     GeneratedUnmarked { path: String },
@@ -1550,15 +1550,15 @@ impl Diagnostic for BuildError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             BuildError::NoOutDir => Vec::new(),
-            BuildError::Io { path, detail } => vec![
+            BuildError::Io { path, ext_err_txt } => vec![
                 ("path", path.as_str().into()),
-                ("detail", detail.as_str().into()),
+                ("ext_err_txt", ext_err_txt.as_str().into()),
             ],
-            BuildError::Protoc { detail }
-            | BuildError::Prost { detail }
-            | BuildError::Buf { detail }
-            | BuildError::Uv { detail } => {
-                vec![("detail", detail.as_str().into())]
+            BuildError::Protoc { ext_err_txt }
+            | BuildError::Prost { ext_err_txt }
+            | BuildError::Buf { ext_err_txt }
+            | BuildError::Uv { ext_err_txt } => {
+                vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }
             BuildError::OutDirNotAbsolute { path } | BuildError::GeneratedUnmarked { path } => {
                 vec![("path", path.as_str().into())]
@@ -1621,12 +1621,12 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::OutDirNotAbsolute { path: s() },
         BuildError::Io {
             path: s(),
-            detail: s(),
+            ext_err_txt: s(),
         },
-        BuildError::Protoc { detail: s() },
-        BuildError::Prost { detail: s() },
-        BuildError::Buf { detail: s() },
-        BuildError::Uv { detail: s() },
+        BuildError::Protoc { ext_err_txt: s() },
+        BuildError::Prost { ext_err_txt: s() },
+        BuildError::Buf { ext_err_txt: s() },
+        BuildError::Uv { ext_err_txt: s() },
         BuildError::GeneratedUnmarked { path: s() },
         BuildError::NoVendoredOptions { root: s() },
         BuildError::OwnRootHoldsAngzarrOptions { root: s() },

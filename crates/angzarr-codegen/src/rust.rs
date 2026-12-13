@@ -517,9 +517,10 @@ fn handler_context(serving: bool) -> TokenStream {
             }
         }
 
+        /// Its key and its args, never English.
         impl ::std::fmt::Display for Bug {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(self.key)
+                ::angzarr_embedded::coded_diagnostic::display(self, f)
             }
         }
 
@@ -607,9 +608,10 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
             }
         }
 
+        /// Its code and its args, never English.
         impl ::std::fmt::Display for #name {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                f.write_str(::angzarr_embedded::coded_diagnostic::Diagnostic::code(self))
+                ::angzarr_embedded::coded_diagnostic::display(self, f)
             }
         }
 
