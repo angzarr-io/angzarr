@@ -952,6 +952,7 @@ where
             if waiting && self.backing_off(at, stream).await {
                 return Ok(());
             }
+            self.own_from(at, stream).await?;
             let step = run.with_lane(stream, |lane| {
                 let mark = lane.mark;
                 let below: Vec<u64> = lane.waiting.range(..mark).map(|(s, _)| *s).collect();
@@ -1044,50 +1045,63 @@ where
         Ok(true)
     }
 
-    /// Where `stream`'s own timeline starts in `from..to`, the lane's mark
-    /// moved there: an edition stream reads its parent's events below its
-    /// fork (decision 14.107), which are the parent's, settled there and
-    /// never handed as the edition's; its own fork is the highest in the
-    /// range (one forked from an edition reads its ancestors' below it),
-    /// handed in its turn like any event. Read once a lane: past its fork,
-    /// nothing below it is read again.
-    async fn own_from(
+    /// `stream`'s lane moved to where the stream's own timeline starts, if
+    /// its mark is below it: an edition stream reads its parent's events
+    /// below its fork (decision 14.107), which are the parent's, settled
+    /// there and never handed as the edition's, whatever brought them (a
+    /// catch-up's reference at the fork, a transport new to the stream
+    /// delivering it from its first sequence, a broker's copy of the fork
+    /// waiting while what lies below it is filled). Its own fork is the
+    /// highest in the stream (one forked from an edition reads its
+    /// ancestors' below it), so the stream is read from the mark to its
+    /// head; none there, and the mark is on its own timeline already. The
+    /// fork is handed in its turn like any event. Read once a lane, before
+    /// anything of it is handed.
+    async fn own_from(&self, at: usize, stream: &Cover) -> Result<(), D::Error> {
+        let run = &self.runs[at];
+        let Some(from) = run.with_lane(stream, |lane| (!lane.own).then_some(lane.mark)) else {
+            return Ok(());
+        };
+        let fork = match stream.edition {
+            None => None,
+            Some(_) => {
+                let read = || self.highest_fork(stream, from);
+                self.patiently(at, stream, read).await?
+            }
+        };
+        run.with_lane(stream, |lane| {
+            lane.own = true;
+            lane.mark = lane.mark.max(fork.unwrap_or_default());
+        });
+        Ok(())
+    }
+
+    /// The sequence of the last fork page of `stream` from `from` to its
+    /// head, if any: a reference recovered is resolved to be judged.
+    async fn highest_fork(
         &self,
-        at: usize,
         stream: &Cover,
         from: u64,
-        to: u64,
-    ) -> Result<u64, D::Error> {
-        if stream.edition.is_none() || self.runs[at].with_lane(stream, |lane| lane.own) {
-            return Ok(from);
-        }
+    ) -> Result<Option<u64>, <R as Recover>::Error> {
         let reads = self.shared.reads;
-        let read = || async move {
-            let mut pages = reads.recover(stream, from, to);
-            let mut fork = None;
-            while let Some(recovered) = pages.next().await.transpose()? {
-                if matches!(&recovered.body, Body::Event(page) if is_fork(page)) {
-                    fork = Some(recovered.sequence);
-                }
+        let mut pages = reads.recover(stream, from, u64::MAX);
+        let mut fork = None;
+        while let Some(Recovered { sequence, body }) = pages.next().await.transpose()? {
+            let page = match body {
+                Body::Event(page) => Some(*page),
+                Body::Reference => reads.resolve(stream, sequence).await?,
+            };
+            if page.as_ref().is_some_and(is_fork) {
+                fork = Some(sequence);
             }
-            Ok(fork)
-        };
-        let start = self
-            .patiently(at, stream, read)
-            .await?
-            .map_or(from, |fork| fork.max(from));
-        self.runs[at].with_lane(stream, |lane| {
-            lane.own = true;
-            lane.mark = lane.mark.max(start);
-        });
-        Ok(start)
+        }
+        Ok(fork)
     }
 
     /// Recover `from..to` of `stream` and hand each in order, stopping where
     /// the stream is held. A short or skipping stream is a miss. A read that
     /// fails is retried in place, from the sequence it failed at.
     async fn recover(&self, at: usize, stream: &Cover, from: u64, to: u64) -> Result<(), D::Error> {
-        let from = self.own_from(at, stream, from, to).await?;
         let run = &self.runs[at];
         let mut pages = self.shared.reads.recover(stream, from, to);
         let mut expected = from;
