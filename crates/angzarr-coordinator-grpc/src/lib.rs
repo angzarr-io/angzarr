@@ -114,7 +114,7 @@
 //!   a zero grace is [`ListenError::ZeroConnectionAgeGrace`] at bind, since
 //!   tonic panics on an age without a grace),
 //!   [`Listener::request_timeout`] (none: the client's `grpc-timeout`
-//!   alone; when set, a handler slower than it is CANCELLED) and
+//!   alone; when set, the shorter of the two) and
 //!   [`Listener::max_concurrent_streams`] (200 per connection, advertised in
 //!   SETTINGS; a stream beyond it is REFUSED_STREAM). Against tonic's own
 //!   defaults, what changes is: a handshake timeout, keepalive pings, a
@@ -135,6 +135,7 @@
 mod arrival;
 mod bearer;
 mod cursor;
+mod deadline;
 mod edge;
 mod error;
 mod limits;

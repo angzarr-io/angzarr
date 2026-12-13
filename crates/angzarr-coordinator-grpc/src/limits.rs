@@ -1,8 +1,10 @@
 //! A listener's limits: how long a TLS handshake may take, how a silent
 //! peer is found, how long a connection may live, how long a request may
-//! take, and how many streams one connection may have open. Each is one of tonic's own knobs, set on the
-//! listener's tonic server ([`Limits::apply`]) or its TLS config
-//! ([`Limits::tls`]); no transport code of angzarr's is involved.
+//! take, and how many streams one connection may have open. Each but the
+//! request timeout is one of tonic's own knobs, set on the listener's
+//! tonic server ([`Limits::apply`]) or its TLS config ([`Limits::tls`]);
+//! the request timeout is kept with the caller's own deadline
+//! (`crate::deadline`), which answers a cut call with its key.
 
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -40,21 +42,18 @@ impl Default for Limits {
 }
 
 impl Limits {
-    /// `builder` with these limits set: the stream maximum, the keepalive,
-    /// the connection age always with its grace (tonic panics on an age
-    /// without one), and the request timeout when there is one. (The handshake timeout is
-    /// the TLS config's, [`Limits::tls`].)
+    /// `builder` with tonic's limits set: the stream maximum, the
+    /// keepalive, and the connection age always with its grace (tonic
+    /// panics on an age without one). (The handshake timeout is the TLS
+    /// config's, [`Limits::tls`]; the request timeout is never tonic's,
+    /// whose cut is a bare CANCELLED, but the server's `Deadline`.)
     pub(crate) fn apply(&self, builder: tonic::transport::Server) -> tonic::transport::Server {
-        let builder = builder
+        builder
             .max_concurrent_streams(self.max_concurrent_streams.get())
             .http2_keepalive_interval(self.keepalive_interval)
             .http2_keepalive_timeout(Some(self.keepalive_timeout))
             .max_connection_age(self.max_connection_age)
-            .max_connection_age_grace(self.max_connection_age_grace);
-        match self.request_timeout {
-            Some(timeout) => builder.timeout(timeout),
-            None => builder,
-        }
+            .max_connection_age_grace(self.max_connection_age_grace)
     }
 
     /// `config` with the handshake timeout set.

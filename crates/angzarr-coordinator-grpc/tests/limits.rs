@@ -1,6 +1,7 @@
 //! A listener's limits, each forced: a peer that never answers a
 //! ping is closed and one that answers is kept; a handler that never
-//! returns is cut by the request timeout; a stream beyond the per-connection
+//! returns is cut by the request timeout, answered
+//! `ANGZARR_REASON_DEADLINE_PASSED`; a stream beyond the per-connection
 //! maximum is refused, and the maximum is what the server advertises; a
 //! connection past its maximum age and grace is closed (with its open
 //! calls) and a new one is served, and a zero grace is refused. No
@@ -13,9 +14,10 @@ mod support;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use angzarr_coordinator_grpc::{BoundEndpoint, ListenError, Listener, Running, Server};
+use angzarr_coordinator_grpc::{error_info, BoundEndpoint, ListenError, Listener, Running, Server};
+use angzarr_proto::v1::{reason_args, AngzarrReason};
 use support::frames::{self, Frame};
 use test_dir::TestDir;
 
@@ -51,25 +53,48 @@ fn loopback() -> Listener {
     Listener::tcp("127.0.0.1:0".parse().unwrap())
 }
 
-/// A handler that never answers is cut by the listener's request timeout,
-/// with tonic's status for it; a call that answers is served as ever.
+/// The instant a call cut at its deadline was answered had passed, read
+/// from its answer: DEADLINE_EXCEEDED under `ANGZARR_REASON_DEADLINE_PASSED`,
+/// its `deadline` RFC 3339 in UTC with a trailing `Z` (decision 14.156).
+fn deadline_passed(status: &tonic::Status) -> SystemTime {
+    let key = AngzarrReason::DeadlinePassed.as_str_name();
+    assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{status:?}");
+    assert_eq!(status.message(), key);
+    let info = error_info(status).expect("keyed");
+    assert_eq!(info.reason, key);
+    let deadline = &info.metadata[reason_args::DEADLINE];
+    assert!(deadline.ends_with('Z'), "{deadline} is in UTC");
+    let at: prost_types::Timestamp = deadline.parse().expect("RFC 3339");
+    SystemTime::try_from(at).expect("an instant")
+}
+
+/// A handler that never answers is cut by the listener's request timeout
+/// and answered `ANGZARR_REASON_DEADLINE_PASSED`, never a transport's bare
+/// status (decision 14.156: every runtime keys a passed deadline alike),
+/// naming the instant it fell: the call's arrival plus the timeout. A call
+/// that answers is served as ever.
 #[tokio::test]
 async fn a_handler_that_never_returns_is_cut_by_the_request_timeout() {
     let running = serve(loopback().request_timeout(SHORT)).await;
     let channel = support::tcp(tcp_addr(&running)).await;
     assert_eq!(support::arrival(channel.clone()).await, "loopback");
 
+    let sent = SystemTime::now();
     let status = within("the hung call", support::try_hang(channel.clone()))
         .await
         .expect_err("cut");
-    assert_eq!(status.code(), tonic::Code::Cancelled, "{status:?}");
-    assert_eq!(status.message(), "Timeout expired");
+    let answered = SystemTime::now();
+    let fell = deadline_passed(&status);
+    assert!(
+        sent + SHORT <= fell && fell <= answered,
+        "{fell:?} is the call's arrival plus {SHORT:?}, sent at {sent:?}, answered at {answered:?}"
+    );
 
     // The connection outlives the cut call.
     assert_eq!(support::arrival(channel).await, "loopback");
 }
 
-/// The request timeout holds on a Unix socket too.
+/// The request timeout holds on a Unix socket too, keyed alike.
 #[tokio::test]
 async fn the_request_timeout_holds_on_a_unix_socket() {
     let dir = TestDir::new("grpc-limit-uds-timeout");
@@ -79,7 +104,7 @@ async fn the_request_timeout_holds_on_a_unix_socket() {
     let status = within("the hung call", support::try_hang(channel))
         .await
         .expect_err("cut");
-    assert_eq!(status.code(), tonic::Code::Cancelled, "{status:?}");
+    deadline_passed(&status);
 }
 
 /// Every frame the server sends until it closes the connection, answering

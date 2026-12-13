@@ -22,6 +22,7 @@ use tonic_health::server::HealthReporter;
 use tonic_health::ServingStatus;
 
 use crate::arrival::arrival_for_bind;
+use crate::deadline::Deadline;
 use crate::limits::Limits;
 use crate::severance::{Lease, Leased, Severable, Severance};
 #[cfg(unix)]
@@ -218,12 +219,13 @@ impl Listener {
         self
     }
 
-    /// Cut a request whose handler has not answered within `timeout`: the
-    /// caller gets tonic's status for an expired timeout (CANCELLED,
-    /// "Timeout expired"). By default there is none, and the client's own
-    /// `grpc-timeout` is the only deadline (it still applies, the shorter
-    /// one winning). A streaming response is timed until its headers, not
-    /// over its whole body.
+    /// Cut a request whose handler has not answered within `timeout`. By
+    /// default there is none, and the client's own `grpc-timeout` is the
+    /// only deadline (it still applies, the shorter one winning). A call cut
+    /// at either is answered `ANGZARR_REASON_DEADLINE_PASSED`
+    /// (DEADLINE_EXCEEDED; its arg `deadline`, the instant it fell, RFC 3339
+    /// in UTC; decision 14.156), and its handler is dropped. A streaming
+    /// response is timed until its headers, not over its whole body.
     pub fn request_timeout(mut self, timeout: Duration) -> Listener {
         self.limits.request_timeout = Some(timeout);
         self
@@ -624,6 +626,7 @@ impl Running {
             _ => tonic::transport::Server::builder(),
         };
         let builder = limits.apply(builder);
+        let service = Deadline::new(service, limits.request_timeout);
         let lease = self.severance.lease();
         let incoming = incoming.map(move |io| io.map(|io| Severable::new(io, lease.clone())));
         let serving = builder.serve_with_incoming_shutdown(service, incoming, signal);
