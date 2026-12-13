@@ -394,7 +394,7 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
         counter.record(&unheard)
     );
 
-    let policy: PolicyDispatch = conf::order_policy(Default::default());
+    let policy: PolicyDispatch = conf::order_policy("inventory", Default::default());
     let source = conf::policy_event_source("test.counter.Increased", 3);
     assert_eq!(
         first_poll(PolicyComponent::react(&policy, &source)).await,
@@ -514,7 +514,8 @@ async fn dispatch_spawns_on_a_multi_threaded_runtime() {
     answer.send(answered_with("spawned")).unwrap();
     assert_eq!(task.await.unwrap(), Ok(answered_with("spawned")));
 
-    let policy: Arc<dyn DynPolicyComponent> = Arc::new(conf::order_policy(Default::default()));
+    let policy: Arc<dyn DynPolicyComponent> =
+        Arc::new(conf::order_policy("inventory", Default::default()));
     let task = tokio::spawn(async move {
         let source = conf::policy_event_source("test.counter.Increased", 1);
         sent(PolicyComponent::react(&*policy, &source)).await

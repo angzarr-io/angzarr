@@ -20,13 +20,15 @@ struct PolicyWorld {
     result: Option<Result<cpb::ReactResponse, CodedError>>,
     /// The trigger sequences the policy handler saw.
     seen: conf::SequenceSink,
+    /// The aggregate the policy delivers to.
+    target: String,
 }
 
 impl PolicyWorld {
     /// Reacts through the kernel-facing [`PolicyComponent`], awaiting its
     /// answer.
     async fn react(&mut self, req: cpb::ReactRequest) {
-        let policy = conf::order_policy(self.seen.clone());
+        let policy = conf::order_policy(&self.target, self.seen.clone());
         self.result = Some(PolicyComponent::react(&policy, &req).await);
     }
 
@@ -42,8 +44,9 @@ impl PolicyWorld {
 }
 
 #[given(regex = r#"^an order policy delivering to "([^"]*)"$"#)]
-async fn an_order_policy(_w: &mut PolicyWorld, _target: String) {
-    // Each dispatch builds a fresh policy; nothing to seed.
+async fn an_order_policy(w: &mut PolicyWorld, target: String) {
+    // Each dispatch builds a fresh policy, delivering to it.
+    w.target = target;
 }
 
 #[when(regex = r"^React is handed a book holding only an Increased event at sequence (\d+)$")]

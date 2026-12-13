@@ -155,23 +155,28 @@ fn purged_given(w: &mut Coordinator, order: String) {
 #[when(regex = r#"^"(\w+)" catches up$"#)]
 pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
     match w.projectors.get(&name).cloned() {
-        Some(projected) => {
-            let recording = projected.recording(&name);
-            let registry = w.registry();
-            let sources: Vec<&str> = projected.aggregates.iter().map(String::as_str).collect();
-            let store = w.store.clone();
-            let tracker = Arc::new(DurablePositions::owning(Arc::new(store.clone())));
-            let mut catch_up = CatchUp::tracked(&sources, recording, tracker).unwrap();
-            catch_up
-                .step(&store, registry.catalog())
-                .await
-                .expect("the catch-up steps");
-        }
+        Some(projected) => catch_up(w, &name, &projected).await,
         None => {
             let resumed = w.resume().await;
             w.resumed.push(resumed);
         }
     }
+}
+
+/// One catch-up step of `projected`, under `name`, its positions on the
+/// store: every stream of its sources, in the order it names them, handed
+/// what it is owed.
+async fn catch_up(w: &Coordinator, name: &str, projected: &Projected) {
+    let recording = projected.recording(name);
+    let registry = w.registry();
+    let sources: Vec<&str> = projected.aggregates.iter().map(String::as_str).collect();
+    let store = w.store.clone();
+    let tracker = Arc::new(DurablePositions::owning(Arc::new(store.clone())));
+    let mut catch_up = CatchUp::tracked(&sources, recording, tracker).unwrap();
+    catch_up
+        .step(&store, registry.catalog())
+        .await
+        .expect("the catch-up steps");
 }
 
 /// The books `name`, a projector or a policy, was handed of `cover`.
@@ -235,13 +240,25 @@ fn still_holds(w: &mut Coordinator, name: String, order: String, n: u64) {
     assert!(unmarked || record.contains(&(cover, n)), "{record:?}");
 }
 
-/// The coordinator builds no `Projection` value in process: the run's
-/// cover, the projector's name and the position after it are the record's
-/// own key and value, which the projector's record holds once it answered.
+/// The Projection the coordinator builds from an affirmative answer
+/// (projectors.md section 5): the run's cover, the projector's registered name,
+/// and next_sequence the run's last page's sequence plus one. On the
+/// catch-up path this scenario drives the kernel keeps it as the
+/// projector's position, under the name the projector registered with
+/// (`Kernel::handle_sync` builds it as a value too, for a book its own call
+/// committed): the run handed was the cover's, its last page is the one
+/// before next_sequence, and the named projector's record holds the cover
+/// there.
 #[then(
     regex = r#"^the coordinator builds the Projection with cover order "([\w-]+)", projector "(\w+)" and next_sequence (\d+)$"#
 )]
 fn builds_projection(w: &mut Coordinator, order: String, name: String, n: u64) {
+    let cover = w.cover("order", &order);
+    let books = w.projectors[&name].books.lock().unwrap().clone();
+    let run = books.last().expect("a run handed");
+    assert_eq!(run.cover.as_ref(), Some(&cover), "the run's cover");
+    let last = run.pages.last().map(|p| p.plain_sequence());
+    assert_eq!(last.map(|l| l + 1), Some(n), "the run's last page plus one");
     still_holds(w, name, order, n);
 }
 
@@ -508,7 +525,55 @@ fn one_stream_each(w: &mut Coordinator) {
     }
 }
 
+/// Each stream's runs as `projected` was handed them, by stream, in the
+/// order the streams were first handed.
+fn runs_by_stream(projected: &Projected) -> Vec<(String, Vec<u64>)> {
+    let books = projected.books.lock().unwrap().clone();
+    let mut runs: Vec<(String, Vec<u64>)> = Vec::new();
+    for book in books {
+        let stream = format!("{:?}", book.cover);
+        let sequences = book.pages.iter().map(|p| p.plain_sequence());
+        match runs.iter_mut().find(|(s, _)| *s == stream) {
+            Some((_, run)) => run.extend(sequences),
+            None => runs.push((stream, sequences.collect())),
+        }
+    }
+    runs
+}
+
+/// No order across the streams is promised, so a projector may be handed
+/// either stream first: both orders are driven. The projector is caught up
+/// again from nothing, under a name of its own, taking its sources the
+/// other way round, so it is handed the streams in the other order; each
+/// stream's run is the same either way, so what a stream's run holds does
+/// not depend on the other stream's being handed before or after it.
 #[then("no order is promised between the order stream's runs and the payment stream's runs")]
-fn no_order_promised(_w: &mut Coordinator) {
-    // Nothing to observe: a projector may be handed either stream first.
+async fn no_order_promised(w: &mut Coordinator) {
+    let (name, projected) = (w.projectors.iter())
+        .find(|(_, p)| p.aggregates.len() == 2)
+        .map(|(name, p)| (name.clone(), p.clone()))
+        .expect("a projector of two aggregates");
+    let other = format!("{name}InTheOtherOrder");
+    let reversed = Projected {
+        aggregates: projected.aggregates.iter().rev().cloned().collect(),
+        ..Projected::default()
+    };
+    catch_up(w, &other, &reversed).await;
+    let first = runs_by_stream(&projected);
+    let second = runs_by_stream(&reversed);
+    let streams = |runs: &[(String, Vec<u64>)]| -> Vec<String> {
+        runs.iter().map(|(stream, _)| stream.clone()).collect()
+    };
+    let mut reordered = streams(&second);
+    reordered.reverse();
+    assert_eq!(streams(&first), reordered, "handed in both orders");
+    let sorted = |mut runs: Vec<(String, Vec<u64>)>| {
+        runs.sort();
+        runs
+    };
+    assert_eq!(
+        sorted(first),
+        sorted(second),
+        "each stream's run, either way"
+    );
 }

@@ -41,13 +41,12 @@ enum Callback {
     StockShortToStockUnavailable,
 }
 
-/// The step C-0853's helper checks.
+/// The step C-0853's helper checks, recording OrderNoteAdded of its note.
 #[derive(Debug, Clone, Copy)]
 enum StepUnderCheck {
-    /// Records OrderNoteAdded "restock apple" only while no such note is in
-    /// the state.
+    /// Records its note only while no such note is in the state.
     OnlyWhileAbsent,
-    /// Records OrderNoteAdded "restock apple" whenever it runs.
+    /// Records its note whenever it runs.
     Always,
 }
 
@@ -85,12 +84,16 @@ struct HandlingWorld {
     second_refusal: Option<CodedError>,
     /// When the delivery says its input was accepted (C-0671).
     recorded_at: Option<prost_types::Timestamp>,
+    /// The last input dispatched, as delivered.
+    delivered: Option<Input>,
     /// A handler's panic that escaped the router, with its text.
     escaped: Option<String>,
     /// The answer to one of C-0670's conditions: `Ok` when it was not
     /// refused.
     outcome: Option<Result<(), CodedError>>,
     step_under_check: Option<StepUnderCheck>,
+    /// The note the step under check records.
+    step_note: String,
     /// Whether the step under check is a fact's (C-0878), not a command's.
     step_is_fact: bool,
     step_check: Option<Result<(), NotIdempotent>>,
@@ -133,6 +136,7 @@ impl From<cpb::RecordResponse> for Answer {
 
 /// An input to the order aggregate: a command for Handle or a fact for
 /// Record (two verbs, decision 14.121).
+#[derive(Debug, Clone)]
 enum Input {
     Command(cpb::HandleRequest),
     Fact(cpb::RecordRequest),
@@ -192,6 +196,7 @@ impl HandlingWorld {
         if self.recorded_at.is_some() {
             input.accepted_at(self.recorded_at);
         }
+        self.delivered = Some(input.clone());
         let order = self.order();
         // A handler's panic is the router's to answer (decision 14.37);
         // one that escapes is recorded, for the Then steps to fail on.
@@ -1088,34 +1093,38 @@ async fn two_components(w: &mut HandlingWorld) {
 #[given(
     regex = r#"^business code for AddItem returns Emit of ItemAdded "([^"]*)", then a step that records OrderNoteAdded "([^"]*)" when an item's quantity reaches 1 and continues nowhere$"#
 )]
-async fn emit_restock(w: &mut HandlingWorld, _item: String, _note: String) {
-    w.behaviour.returns = conf::AddItemReturns::ThenRestockNote;
+async fn emit_restock(w: &mut HandlingWorld, item: String, note: String) {
+    w.behaviour.emits = Some(item);
+    w.behaviour.returns = conf::AddItemReturns::ThenRestockNote(note);
 }
 
 #[given(regex = r#"^business code for AddItem returns Emit of ItemAdded "([^"]*)", then a step$"#)]
-async fn emit_observing(w: &mut HandlingWorld, _item: String) {
+async fn emit_observing(w: &mut HandlingWorld, item: String) {
+    w.behaviour.emits = Some(item);
     w.behaviour.returns = conf::AddItemReturns::ThenObserve(w.step_seen.clone());
 }
 
 #[given(
     regex = r#"^business code for AddItem returns Emit of ItemAdded "([^"]*)", then a step that (refuses with .*|fails with .*)$"#
 )]
-async fn emit_failing(w: &mut HandlingWorld, _item: String, fails: String) {
+async fn emit_failing(w: &mut HandlingWorld, item: String, fails: String) {
+    w.behaviour.emits = Some(item);
     w.behaviour.returns = conf::AddItemReturns::ThenFails(failure(&fails));
 }
 
 #[given(
     regex = r#"^business code for AddItem returns Emit of ItemAdded "([^"]*)", then (\d+) steps, each recording one OrderNoteAdded and continuing to the next$"#
 )]
-async fn emit_chain(w: &mut HandlingWorld, _item: String, steps: u32) {
+async fn emit_chain(w: &mut HandlingWorld, item: String, steps: u32) {
+    w.behaviour.emits = Some(item);
     w.behaviour.returns = conf::AddItemReturns::ThenChain(steps);
 }
 
 #[given(
     regex = r#"^business code for the fact ItemDelivered returns FactEmit of the fact's own event, then a step that records OrderNoteAdded "([^"]*)"$"#
 )]
-async fn fact_emit(w: &mut HandlingWorld, _note: String) {
-    w.behaviour.fact = conf::FactReturns::ThenDeliveredNote;
+async fn fact_emit(w: &mut HandlingWorld, note: String) {
+    w.behaviour.fact = conf::FactReturns::ThenDeliveredNote(note);
 }
 
 /// The answer's events, as `(type name, text)` pairs.
@@ -1193,8 +1202,9 @@ async fn not_refused(w: &mut HandlingWorld) {
 #[given(
     regex = r#"^a step that records OrderNoteAdded "([^"]*)" (only while no such note is in the state|whenever it runs)$"#
 )]
-async fn step_under_check(w: &mut HandlingWorld, _note: String, when: String) {
+async fn step_under_check(w: &mut HandlingWorld, note: String, when: String) {
     w.step_is_fact = false;
+    w.step_note = note;
     w.step_under_check = Some(match when.as_str() {
         "whenever it runs" => StepUnderCheck::Always,
         _ => StepUnderCheck::OnlyWhileAbsent,
@@ -1204,8 +1214,8 @@ async fn step_under_check(w: &mut HandlingWorld, _note: String, when: String) {
 #[given(
     regex = r#"^a fact step that records OrderNoteAdded "([^"]*)" (only while no such note is in the state|whenever it runs)$"#
 )]
-async fn fact_step_under_check(w: &mut HandlingWorld, _note: String, when: String) {
-    step_under_check(w, _note, when).await;
+async fn fact_step_under_check(w: &mut HandlingWorld, note: String, when: String) {
+    step_under_check(w, note, when).await;
     w.step_is_fact = true;
 }
 
@@ -1217,17 +1227,18 @@ async fn fact_helper_runs(w: &mut HandlingWorld) {
     };
     let ctx = angzarr_router::context::CommandContext::default();
     let order = w.order();
+    let wanted = w.step_note.clone();
     w.step_check = Some(match w.step_under_check.expect("a step") {
         StepUnderCheck::OnlyWhileAbsent => {
             order.check_fact_step_idempotent(&state, &ctx, |state, _ctx| {
-                if state.notes == "delivered apple" {
+                if state.notes == wanted {
                     return Ok(FactEmit::none());
                 }
-                Ok(FactEmit::of([conf::note("delivered apple")]))
+                Ok(FactEmit::of([conf::note(&wanted)]))
             })
         }
         StepUnderCheck::Always => order.check_fact_step_idempotent(&state, &ctx, |_state, _ctx| {
-            Ok(FactEmit::of([conf::note("delivered apple")]))
+            Ok(FactEmit::of([conf::note(&wanted)]))
         }),
     });
 }
@@ -1240,11 +1251,12 @@ async fn helper_runs(w: &mut HandlingWorld) {
     };
     let ctx = angzarr_router::context::CommandContext::default();
     let order = w.order();
-    let restock = conf::restock_step("apple".to_string());
+    let wanted = w.step_note.clone();
+    let restock = conf::restock_step("apple".to_string(), wanted.clone());
     w.step_check = Some(match w.step_under_check.expect("a step") {
         StepUnderCheck::OnlyWhileAbsent => order.check_step_idempotent(&state, &ctx, restock),
         StepUnderCheck::Always => order.check_step_idempotent(&state, &ctx, |_state, _ctx| {
-            Ok(Emit::of([conf::note("restock apple")]))
+            Ok(Emit::of([conf::note(&wanted)]))
         }),
     });
 }
@@ -1252,16 +1264,11 @@ async fn helper_runs(w: &mut HandlingWorld) {
 #[then(regex = r"^the helper (passes|fails, naming the events the second run emitted)$")]
 async fn helper_verdict(w: &mut HandlingWorld, verdict: String) {
     let check = w.step_check.as_ref().expect("the helper ran");
-    let again = if w.step_is_fact {
-        "delivered apple"
-    } else {
-        "restock apple"
-    };
     match verdict.as_str() {
         "passes" => assert_eq!(check, &Ok(())),
         _ => assert_eq!(
             check,
-            &Err(NotIdempotent::EmittedAgain(vec![conf::note(again)]))
+            &Err(NotIdempotent::EmittedAgain(vec![conf::note(&w.step_note)]))
         ),
     }
 }
@@ -1609,15 +1616,31 @@ async fn read_accepted_at(w: &mut HandlingWorld, at: String) {
     );
 }
 
-// The order fixtures read no clock: what business code read is the
-// delivery's acceptance time, exactly.
+/// When an input was accepted, as no clock reads it now: the first second
+/// of 1970.
+const NO_CLOCK_READS: prost_types::Timestamp = prost_types::Timestamp {
+    seconds: 1,
+    nanos: 0,
+};
+
+/// What business code reads as when its input was accepted is the
+/// delivery's and nothing else (decision 14.37): the same input delivered
+/// again saying another time, one no clock reads now, is read as that
+/// time, and delivered saying none is read as none. A clock read anywhere
+/// between the delivery and business code shows in one of the two.
 #[then("business code read no clock of its own for it")]
 async fn read_no_clock(w: &mut HandlingWorld) {
-    assert_eq!(
-        w.observed().recorded_at,
-        w.recorded_at,
-        "business code read the delivered acceptance time, not a clock"
-    );
+    let delivered = w.delivered.clone().expect("an input was delivered");
+    for said in [Some(NO_CLOCK_READS), None] {
+        let mut again = delivered.clone();
+        again.accepted_at(said);
+        let _ = answer_of(&w.order(), &again).await;
+        assert_eq!(
+            w.observed().recorded_at,
+            said,
+            "business code read what the delivery said, not a clock"
+        );
+    }
 }
 
 #[tokio::main]

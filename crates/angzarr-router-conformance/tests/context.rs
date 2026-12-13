@@ -21,13 +21,17 @@ struct ContextWorld {
     fact: Option<Result<cpb::RecordResponse, CodedError>>,
     /// What a policy handler or a projector fold read of its event.
     read: conf::MetaSink,
+    /// The aggregate the order policy delivers to.
+    target: String,
 }
 
 #[given("a ledger aggregate")]
 async fn ledger(_w: &mut ContextWorld) {}
 
 #[given(regex = r#"^an order policy delivering to "([^"]*)"$"#)]
-async fn order_policy(_w: &mut ContextWorld, _target: String) {}
+async fn order_policy(w: &mut ContextWorld, target: String) {
+    w.target = target;
+}
 
 #[given("a tracking projector")]
 async fn tracking(_w: &mut ContextWorld) {}
@@ -98,7 +102,7 @@ fn metadata(text: &str) -> pb::EventMeta {
     regex = r#"^an Increased event of counter root "([^"]*)" at sequence (\d+) is dispatched, (recorded by .*)$"#
 )]
 async fn policy_metadata(w: &mut ContextWorld, label: String, sequence: u64, meta: String) {
-    let policy = conf::metadata_policy(w.read.clone());
+    let policy = conf::metadata_policy(&w.target, w.read.clone());
     let trigger = cpb::ReactRequest {
         events: Some(conf::metadata_book(&label, sequence, metadata(&meta))),
     };

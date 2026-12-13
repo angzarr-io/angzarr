@@ -997,13 +997,25 @@ fn no_cross_stream_order(w: &mut Coordinator) {
     }
 }
 
-/// The bare type of the last event a process manager was handed, if one was.
-pub(crate) fn last_handed_type(w: &Coordinator) -> Option<String> {
+/// The last event a process manager was handed, if one was: its bare type
+/// and its payload's bytes.
+pub(crate) fn last_trigger(w: &Coordinator) -> Option<(String, Vec<u8>)> {
     let def = w.managers.last()?;
     let request = locked(&def.script).handed.last().cloned()?;
     let book = request.events?;
     let page = book.pages.last()?;
-    angzarr_embedded::angzarr_router::page_event(page).map(bare)
+    angzarr_embedded::angzarr_router::page_event(page)
+        .map(|event| (bare(event), event.value.to_vec()))
+}
+
+/// The bare name of every event any process manager was handed.
+pub(crate) fn handed_names(w: &Coordinator) -> Vec<String> {
+    (w.managers.iter())
+        .flat_map(|def| locked(&def.script).handed.clone())
+        .filter_map(|request| request.events)
+        .flat_map(|book| book.pages)
+        .filter_map(|page| angzarr_embedded::angzarr_router::page_event(&page).map(bare))
+        .collect()
 }
 
 #[given(regex = r#"^a "(\w+)" process manager whose starting event is (\w+) of "([\w-]+)"$"#)]
