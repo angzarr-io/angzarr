@@ -204,11 +204,9 @@ where
                 Vec::new()
             }
         };
-        covers.retain(|cover| {
-            session
-                .authorize_streams(ReadOp::ListStreams, from_ref(cover))
-                .is_ok()
-        });
+        // A filter, not a request: a stream left out was never asked for,
+        // so nothing of it is audited.
+        covers.retain(|cover| session.may_see(ReadOp::ListStreams, cover));
         Ok(Response::new(Box::pin(tokio_stream::iter(
             covers.into_iter().map(Ok),
         ))))

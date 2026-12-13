@@ -415,6 +415,7 @@ async fn a_missing_config_is_unreadable() {
         Some(HostError::ConfigUnreadable {
             path: path.display().to_string(),
             kind: "NotFound".to_string(),
+            ext_err_txt: std::io::Error::from_raw_os_error(libc::ENOENT).to_string(),
         })
     );
 }

@@ -983,6 +983,44 @@ async fn a_subscription_the_caller_may_not_have_is_permission_denied() {
     quiet(&mut its_own, "a stream not owned").await;
 }
 
+/// Why (review r4 F15): an aggregate subscription that names no stream
+/// asks for none, so the streams it is not sent are a filter, not refusals:
+/// nothing of them reaches the audit sink, at its catch-up or as it follows
+/// new streams; a subscription naming a stream the caller may not follow is
+/// still refused and audited.
+#[tokio::test]
+async fn an_aggregate_subscriptions_filter_is_not_audited_and_a_refusal_is() {
+    let served = serve("sub-filter-audit", pushed()).await;
+    served.write(1, 2, "not-seven's").await;
+    let mut its_own = served.subscribe(SEVEN, aggregate(&[], None)).await.unwrap();
+    commands(&served.channel)
+        .record(bearing(counted(7, "owned"), SEVEN))
+        .await
+        .unwrap();
+    assert_eq!(
+        by_stream(&mut its_own, 1).await,
+        BTreeMap::from([(7, vec![0])])
+    );
+    // Followed live: a new stream not its own, then its own again. The
+    // second commit of its own is sent only once the stream before it has
+    // been judged, so no wait is needed to see that it was judged silently.
+    served.write(2, 1, "not-seven's-either").await;
+    commands(&served.channel)
+        .record(bearing(counted(7, "owned-again"), SEVEN))
+        .await
+        .unwrap();
+    assert_eq!(
+        by_stream(&mut its_own, 1).await,
+        BTreeMap::from([(7, vec![1])])
+    );
+    assert_eq!(served.tokens.denied(), Vec::<String>::new());
+    served
+        .subscribe(SEVEN, aggregate(&[(1, 0)], None))
+        .await
+        .unwrap_err();
+    assert_eq!(served.tokens.denied().len(), 1, "the refusal, audited");
+}
+
 // ------------------------------------------------------------ refusals
 
 /// Why: what the spec refuses is refused at the call, keyed as the reads

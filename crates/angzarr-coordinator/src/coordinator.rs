@@ -172,23 +172,36 @@ impl<C, R: Served, G: Gate> Session<'_, C, R, G> {
     /// owns EVERY cover. All or nothing: one cover refused refuses the
     /// request, so nothing is ever answered for the others.
     pub fn authorize_streams(&self, op: ReadOp, covers: &[Cover]) -> Result<(), Denied> {
-        self.allowlist()
-            .permits_read(op)
-            .map_err(|denied| self.refuse(denied))?;
+        self.judge_streams(op, covers)
+            .map_err(|denied| self.refuse(denied))
+    }
+
+    /// Whether `cover`'s stream stays in a listing for `op` (ListStreams,
+    /// the streams an aggregate subscription finds): what
+    /// [`authorize_streams`](Session::authorize_streams) would allow of a
+    /// request naming it alone, and nothing told to the audit sink. A
+    /// listing is a filter, not a request: a stream it leaves out was never
+    /// asked for, so its caller was refused nothing.
+    pub fn may_see(&self, op: ReadOp, cover: &Cover) -> bool {
+        self.judge_streams(op, std::slice::from_ref(cover)).is_ok()
+    }
+
+    /// [`authorize_streams`](Session::authorize_streams)'s checks, in its
+    /// order, told to no one.
+    fn judge_streams(&self, op: ReadOp, covers: &[Cover]) -> Result<(), Denied> {
+        self.allowlist().permits_read(op)?;
         for cover in covers {
             self.coordinator
                 .reads
                 .route(&cover.aggregate, self.arrival)
-                .map_err(|hidden| self.refuse(Denied::NotExposed(hidden)))?;
+                .map_err(Denied::NotExposed)?;
         }
-        for cover in covers {
-            if !self.owns(cover) {
-                return Err(self.refuse(Denied::NotOwner {
-                    aggregate: cover.aggregate.clone(),
-                }));
-            }
+        match covers.iter().find(|cover| !self.owns(cover)) {
+            Some(cover) => Err(Denied::NotOwner {
+                aggregate: cover.aggregate.clone(),
+            }),
+            None => Ok(()),
         }
-        Ok(())
     }
 }
 

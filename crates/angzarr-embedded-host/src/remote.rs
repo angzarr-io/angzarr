@@ -10,12 +10,17 @@
 //!
 //! - every status keeps its gRPC code, so the status decides the error's
 //!   class (decision 14.37), and its `google.rpc.ErrorInfo` detail's
-//!   reason and metadata are the code and extras. The status's message is
-//!   never forwarded: no text crosses;
-//! - a business status (FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND,
-//!   ALREADY_EXISTS, OUT_OF_RANGE, PERMISSION_DENIED) is a refusal, and its
-//!   other detail, an `Any`, the typed refusal ([`CodedError::refusal`]);
-//!   any other status carries no typed refusal;
+//!   reason and metadata are the code and extras. The message of a status
+//!   that carries an `ErrorInfo` is never forwarded: its key and args are
+//!   what crosses;
+//! - a status with no `ErrorInfo` is a failure the child did not classify
+//!   (a Python server's uncaught exception):
+//!   `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its `cause` the status code's
+//!   name and the status's message, the child's own text, verbatim as the
+//!   cause's `ext_err_txt`, a third party's;
+//! - a refusal is never an error status: it is an OK answer's `refused`
+//!   arm, the typed refusal (decision 14.124), which the router reads from
+//!   the answer;
 //! - a child that is not running or whose health is not SERVING, a
 //!   connection that fails, and an UNAVAILABLE status with no details are
 //!   `ANGZARR_REASON_HANDLER_UNAVAILABLE`, which [`is_retryable`] says to
@@ -647,22 +652,14 @@ impl ProjectorHandler for RemoteProjectorHandler {
 /// A non-OK status from the child's `Handle`, in the router's terms (see
 /// the module's docs).
 pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedError {
+    if let Some(text) = unreached(status) {
+        let mut error = unavailable(aggregate, causes::TRANSPORT);
+        error.extras.insert(args::EXT_ERR_TXT.to_string(), text);
+        return error;
+    }
     let details = RpcStatus::decode(status.details())
         .map(|rpc| rpc.details)
         .unwrap_or_default();
-    // A status the child never sent: the call failed on the way (the
-    // connection refused or reset, the child gone mid-call), which tonic
-    // reports with the transport's error as its source.
-    let transport = details.is_empty()
-        && (status.code() == Code::Unavailable
-            || (status.code() == Code::Unknown && std::error::Error::source(status).is_some()));
-    if transport {
-        let mut error = unavailable(aggregate, causes::TRANSPORT);
-        error
-            .extras
-            .insert(args::EXT_ERR_TXT.to_string(), transport_text(status));
-        return error;
-    }
     let is_info = |detail: &&prost_types::Any| {
         angzarr_router::type_name_from_url(&detail.type_url) == ERROR_INFO_NAME
     };
@@ -696,10 +693,39 @@ pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedE
             AngzarrReason::UnhandledHandlerError
                 .as_str_name()
                 .to_string(),
-            Default::default(),
+            unclassified(status),
         ),
     };
     CodedError { code, extras, grpc }
+}
+
+/// The `cause` of a child's status that carries no `ErrorInfo`, a failure
+/// no one classified (a Python server's uncaught exception): its status
+/// code's name, and its message, the child's own text, verbatim as the
+/// cause's `ext_err_txt` when there is one.
+fn unclassified(status: &tonic::Status) -> std::collections::BTreeMap<String, String> {
+    let code = angzarr_proto::google::rpc::Code::try_from(status.code() as i32)
+        .unwrap_or(angzarr_proto::google::rpc::Code::Unknown);
+    let mut cause = std::collections::BTreeMap::from([(
+        args::CAUSE.to_string(),
+        code.as_str_name().to_string(),
+    )]);
+    if !status.message().is_empty() {
+        let text = format!("{}.{}", args::CAUSE, args::EXT_ERR_TXT);
+        cause.insert(text, status.message().to_string());
+    }
+    cause
+}
+
+/// The transport's text, when `status` is one the child never sent: the
+/// call failed on the way (the connection refused or reset, the child gone
+/// mid-call), which tonic reports with no details and the transport's
+/// error as its source. `None` for a status the child answered.
+pub(crate) fn unreached(status: &tonic::Status) -> Option<String> {
+    let sent = RpcStatus::decode(status.details()).is_ok_and(|rpc| !rpc.details.is_empty());
+    let on_the_way = status.code() == Code::Unavailable
+        || (status.code() == Code::Unknown && std::error::Error::source(status).is_some());
+    (!sent && on_the_way).then(|| transport_text(status))
 }
 
 /// The transport's own text for a status the call failed with on the

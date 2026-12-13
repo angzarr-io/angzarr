@@ -268,6 +268,57 @@ fn a_dead_child_is_retryable_then_restarted() {
     host.shutdown_blocking();
 }
 
+/// child-protocol.md §8 (review r4 F6): a child that exits by itself is
+/// restarted at once; the backoff is for a restart that fails. Its backoff
+/// an hour here, a restart that waited it out would never come within the
+/// test.
+#[test]
+fn a_child_that_exits_is_restarted_at_once() {
+    let mut config = config(vec![player(mode::SERVE)]);
+    config.supervision.initial_backoff_ms = AN_HOUR;
+    config.supervision.max_backoff_ms = AN_HOUR;
+    let host = Host::start_blocking(config).unwrap();
+    let handler = host.handler("player").unwrap();
+    let mut generations = handler.generations();
+    handler
+        .handle(&command("player", "/examples.blackjack.Die"))
+        .awaited()
+        .expect_err("the child died mid-call");
+    // Awaited, not polled for; the timeout is a safety net for a restart
+    // that never comes.
+    let restarted = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), generations.wait_for(|n| *n >= 2))
+                .await
+                .map(|seen| seen.is_ok())
+        });
+    assert_eq!(restarted, Ok(true), "the child was restarted at once");
+    host.shutdown_blocking();
+}
+
+/// A supervision wait no test outlasts.
+const AN_HOUR: std::num::NonZeroU64 = std::num::NonZeroU64::new(3_600_000).unwrap();
+
+/// review r4 F23: a describe that never reached its child (its connection
+/// refused or reset) has no reason of the child's to carry: it is the
+/// host's own `describe-unreached`, the transport's text verbatim. Read as
+/// a handler call's status is, it would be the router's unavailable key,
+/// which names a stream a describe has none of, and could not be rendered.
+#[test]
+fn a_describe_that_never_reached_its_child_carries_the_transports_text() {
+    let status = tonic::Status::unavailable("connection refused");
+    assert_eq!(
+        described_not("player", &status),
+        HostError::DescribeUnreached {
+            aggregate: "player".to_string(),
+            ext_err_txt: "connection refused".to_string(),
+        }
+    );
+}
+
 /// A child that never answers fails the call retryably once the call
 /// timeout passes, rather than blocking the caller; the child is left to
 /// its supervisor.
@@ -303,7 +354,7 @@ fn a_hung_child_times_out_retryably() {
 #[test]
 fn the_backoff_multiplies_up_to_its_most() {
     let ms = Duration::from_millis;
-    let twice = Supervision::default().restart_backoff_multiplier;
+    let twice = Supervision::default().restart_backoff_multiplier.get();
     assert_eq!(twice, 2);
     assert_eq!(next_backoff(ms(100), twice, ms(5_000)), ms(200));
     assert_eq!(next_backoff(ms(3_000), twice, ms(5_000)), ms(5_000));
@@ -504,8 +555,56 @@ fn the_configured_launch_is_what_runs() {
             aggregate: "player".to_string(),
             program: "/nonexistent/angzarr-player".to_string(),
             kind: "NotFound".to_string(),
+            ext_err_txt: std::io::Error::from_raw_os_error(libc::ENOENT).to_string(),
         })
     );
+}
+
+/// Why (review r4 F23): a launch that cannot start says why in the
+/// system's words, not its error kind alone: a program that is there but
+/// not executable fails its start with the system's text verbatim as
+/// `ext_err_txt`, a third party's.
+#[test]
+fn a_launch_that_cannot_start_carries_the_systems_text() {
+    use coded_diagnostic::Diagnostic;
+    let dir = TestDir::new("angzarr-host-spawn");
+    let program = dir.join("player");
+    std::fs::write(&program, "not a program").unwrap();
+    let mut player = player(mode::SERVE);
+    player.launch = Some(vec![program.display().to_string()]);
+    let refused = Host::start_blocking(config(vec![player]))
+        .err()
+        .expect("refused");
+    let text = std::io::Error::from_raw_os_error(libc::EACCES).to_string();
+    let args: Vec<(&str, String)> = (refused.args().into_iter())
+        .map(|(name, arg)| (name, format!("{arg:?}")))
+        .collect();
+    assert!(
+        args.contains(&(
+            "ext_err_txt",
+            format!("{:?}", coded_diagnostic::Arg::from(text.as_str()))
+        )),
+        "{args:?}"
+    );
+}
+
+/// Why (review r4 F23): a `Describe` that fails says why as the child
+/// said it, not by its gRPC code alone: the child's reason and metadata
+/// are the refusal's `cause`.
+#[test]
+fn a_failed_describe_carries_the_childs_reason() {
+    use coded_diagnostic::Diagnostic;
+    use fake_child::DESCRIBE_FAILS_ENV;
+    let child = with(player(mode::SERVE), &[(DESCRIBE_FAILS_ENV, "TABLE_CLOSED")]);
+    let (started, _sockets) = start_on_the_clock(child, 0);
+    let refused = started.err().expect("the start fails");
+    assert_eq!(refused.code(), "angzarr-embedded-host-describe");
+    let cause = (refused.args().into_iter())
+        .find(|(name, _)| *name == "cause")
+        .map(|(_, cause)| format!("{cause:?}"))
+        .expect("a cause");
+    assert!(cause.contains("TABLE_CLOSED"), "{cause}");
+    assert!(cause.contains("seats"), "{cause}");
 }
 
 /// A handler is named by the component its child describes, and found by
@@ -749,10 +848,11 @@ fn threads() -> std::collections::BTreeSet<String> {
 /// the host gives, so the host decides where they run, and counts them.
 /// One child, both its streams captured, is its supervisor and two copies,
 /// three; its channel's connection is three more (tonic's connection and
-/// request buffer, hyper's HTTP/2 connection); and each of the two calls
-/// made by the time it is up, the health watch and Describe, is two
-/// (hyper's call, and the call's body, which waits on a task of its own
-/// until the HTTP/2 connection opens its stream). The runtime has one
+/// request buffer, hyper's HTTP/2 connection); and each of the three
+/// calls made by the time it is up, the health check that readies it, the
+/// health watch and Describe, is two (hyper's call, and the call's body,
+/// which waits on a task of its own until the HTTP/2 connection opens its
+/// stream). The runtime has one
 /// worker, so the connection cannot open a stream while a call is being
 /// sent and the count is exact. Stopping spawns none.
 #[test]
@@ -772,11 +872,11 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
                 .start(),
         )
         .expect("the host starts");
-    let (supervision, connection, calls) = (3, 3, 2 * 2);
+    let (supervision, connection, calls) = (3, 3, 3 * 2);
     assert_eq!(
         counting.spawned(),
         supervision + connection + calls,
-        "its supervisor and the copies of its child's two streams, its channel's connection, and its two calls"
+        "its supervisor and the copies of its child's two streams, its channel's connection, and its three calls"
     );
     let exits = runtime.block_on(host.shutdown());
     assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
@@ -1361,6 +1461,11 @@ fn a_graceful_child_is_not_held_up_by_the_hosts_health_watch() {
 
 const INTERVAL: Duration = Duration::from_millis(1_000);
 const DEADLINE: Duration = Duration::from_millis(100);
+
+/// `duration` as a supervision value: whole milliseconds, never 0.
+fn millis(duration: Duration) -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(duration.as_millis() as u64).expect("not 0")
+}
 const GRACE_MS: u64 = 1_500;
 
 /// A host of `player` whose supervisor runs on a clock the test moves,
@@ -1398,8 +1503,8 @@ impl OnTheClock {
         let sockets = for_sockets("angzarr-sockets");
         let mut config = config(vec![player]);
         config.supervision.unhealthy_reset_ms = 3_600_000;
-        config.supervision.health_check_interval_ms = INTERVAL.as_millis() as u64;
-        config.supervision.health_check_deadline_ms = DEADLINE.as_millis() as u64;
+        config.supervision.health_check_interval_ms = millis(INTERVAL);
+        config.supervision.health_check_deadline_ms = millis(DEADLINE);
         config.supervision.unhealthy_grace_ms = GRACE_MS;
         config.supervision.unhealthy_restart_limit = limit;
         adjusted(&mut config);
@@ -1505,12 +1610,12 @@ fn a_healthy_child_is_checked_every_interval() {
 /// A child that answers no check, its health watch still SERVING, is down
 /// from its first unanswered check, its calls failing retryably without
 /// reaching it, and restarted at the first check past its grace; the new
-/// child answers (C-0764).
+/// child answers (C-0764). It is wedged once it is up: one wedged from its
+/// start never answers the check that readies it.
 #[test]
 fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     use crate::vitals::Verdict;
     let wedge = scratch("wedge");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::start(
         with(
             player(mode::SERVE),
@@ -1518,6 +1623,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
         ),
         3,
     );
+    std::fs::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
     let down = supervised.sit().expect_err("not sent");
@@ -1567,7 +1673,6 @@ fn a_child_not_serving_past_its_grace_is_restarted() {
 fn a_child_healthy_again_within_its_grace_is_not_restarted() {
     use crate::vitals::Verdict;
     let wedge = scratch("recover");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::start(
         with(
             player(mode::SERVE),
@@ -1575,6 +1680,7 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
         ),
         3,
     );
+    std::fs::write(&wedge, "").unwrap();
     let pid = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
     std::fs::remove_file(&wedge).unwrap();
@@ -1593,7 +1699,6 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
 fn past_its_restart_limit_a_child_stays_down() {
     use crate::vitals::Verdict;
     let wedge = scratch("limit");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::start(
         with(
             player(mode::SERVE),
@@ -1601,11 +1706,15 @@ fn past_its_restart_limit_a_child_stays_down() {
         ),
         1,
     );
+    std::fs::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
+    // Unwedged for the new child's readying check, wedged once it is up.
+    std::fs::remove_file(&wedge).unwrap();
     supervised.came_up(2);
+    std::fs::write(&wedge, "").unwrap();
     let second = pid_of(&supervised.handler());
     assert_ne!(second, first);
     assert_eq!(supervised.check(false), Verdict::Down);
@@ -1634,7 +1743,6 @@ fn past_its_restart_limit_a_child_stays_down() {
 fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
     use crate::vitals::Verdict;
     let wedge = scratch("reset");
-    std::fs::write(&wedge, "").unwrap();
     let supervised = OnTheClock::resetting(
         with(
             player(mode::SERVE),
@@ -1643,11 +1751,12 @@ fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
         1,
         INTERVAL * 3,
     );
+    std::fs::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
-    supervised.came_up(2);
     std::fs::remove_file(&wedge).unwrap();
+    supervised.came_up(2);
     for _ in 0..4 {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
@@ -1738,8 +1847,8 @@ fn start_on_the_clock(player: ComponentConfig, checks: u64) -> (Result<Host, Hos
     start_seeing(player, checks, None)
 }
 
-/// [`start_on_the_clock`], the clock moved on only once the starting
-/// child's watch has reported `first` (when given): forced, never raced.
+/// [`start_on_the_clock`], the clock moved on only once a check of the
+/// starting child has answered `first` (when given): forced, never raced.
 fn start_seeing(
     player: ComponentConfig,
     checks: u64,
@@ -1749,8 +1858,8 @@ fn start_seeing(
     let mut config = config(vec![player]);
     let dir = sockets.to_path_buf();
     config.supervision.handshake_timeout_ms = START_LIMIT_MS;
-    config.supervision.health_check_interval_ms = INTERVAL.as_millis() as u64;
-    config.supervision.health_check_deadline_ms = DEADLINE.as_millis() as u64;
+    config.supervision.health_check_interval_ms = millis(INTERVAL);
+    config.supervision.health_check_deadline_ms = millis(DEADLINE);
     let clock = crate::clock::ManualClock::new();
     let (saw, seen) = mpsc::channel();
     let hooks = Hooks {
@@ -1856,6 +1965,33 @@ fn a_child_describing_another_kind_than_configured_fails_its_start() {
     assert_eq!(files_in(&sockets), 0, "the socket file is removed");
 }
 
+/// child-protocol.md §7 (review r4 F5): a child refused at its start (here
+/// described as another kind than configured) is then stopped as §5 stops
+/// a child, its stdin closed first, so a child that exits on its stdin's
+/// end does: never killed outright, it is let finish its calls and remove
+/// its own socket.
+#[test]
+fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
+    use fake_child::{kind, EOF_MARK_ENV, INPUT_ENV, KIND_ENV, TARGET_ENV};
+    let mark = TestFile::new("angzarr-host-refused", "eof");
+    let child = with(
+        player(mode::SERVE),
+        &[
+            (KIND_ENV, kind::POLICY),
+            (INPUT_ENV, "table"),
+            (TARGET_ENV, "wallet"),
+            (EOF_MARK_ENV, mark.to_str().unwrap()),
+        ],
+    );
+    let (started, _sockets) = start_on_the_clock(child, 0);
+    assert!(started.is_err(), "the start fails");
+    assert_eq!(
+        std::fs::read_to_string(&*mark).map_or(0, |text| text.lines().count()),
+        1,
+        "the child exited on its stdin's end"
+    );
+}
+
 /// C-1128: a restarted child is held to the first child's description,
 /// the host taking its component's shape only when it starts (decision
 /// 14.157): one describing another component of its kind (here aggregate
@@ -1868,9 +2004,10 @@ fn a_child_describing_another_kind_than_configured_fails_its_start() {
 fn a_restarted_child_describing_another_component_is_refused() {
     use crate::vitals::Verdict;
     use coded_diagnostic::Diagnostic;
-    use fake_child::{CONTROL_ENV, RENAMED_ENV};
+    use fake_child::{CONTROL_ENV, EOF_MARK_ENV, RENAMED_ENV};
     let tag = format!("renamed-{}", std::process::id());
     let renamed = scratch("renamed");
+    let mark = scratch("rneof");
     let socket = scratch("rnctl.sock");
     let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let child = with(
@@ -1878,11 +2015,12 @@ fn a_restarted_child_describing_another_component_is_refused() {
         &[
             (CONTROL_ENV, socket.to_str().unwrap()),
             (RENAMED_ENV, renamed.to_str().unwrap()),
+            (EOF_MARK_ENV, mark.to_str().unwrap()),
             (TAG_ENV, &tag),
         ],
     );
     let supervised = OnTheClock::configured(child, 3, |config| {
-        config.supervision.initial_backoff_ms = 3_600_000;
+        config.supervision.initial_backoff_ms = AN_HOUR;
     });
     let (mut fake, _) = control.accept().unwrap();
     let first = supervised.handler().descriptor();
@@ -1910,6 +2048,13 @@ fn a_restarted_child_describing_another_component_is_refused() {
         ]
     );
     assert_eq!(running_with_tag(&tag), 0, "the new child is stopped");
+    // Stopped as §5 stops a child (review r4 F5): the first for its
+    // health, then the refused one, each by its stdin's end.
+    assert_eq!(
+        std::fs::read_to_string(&mark).map_or(0, |text| text.lines().count()),
+        2,
+        "both children exited on their stdin's end"
+    );
     assert_eq!(supervised.handler().descriptor(), first, "the first kept");
     let _ = std::fs::remove_file(&socket);
     supervised.host.shutdown_blocking();
@@ -1929,6 +2074,26 @@ fn a_child_exiting_before_it_serves_fails_its_start() {
         })
     );
     assert_eq!(files_in(&sockets), 0);
+}
+
+/// child-protocol.md §2 (review r4 F4): readiness is a `Check` of the
+/// child's overall server answering SERVING; a host MAY also watch (§8),
+/// and a child need serve no `Watch`. One whose health answers `Check` and
+/// refuses `Watch` comes up, its health then checked alone. The clock never
+/// moves: it is ready at its first check.
+#[test]
+fn a_child_serving_check_but_no_watch_comes_up() {
+    use fake_child::NO_WATCH_ENV;
+    let child = with(player(mode::SERVE), &[(NO_WATCH_ENV, "1")]);
+    let (started, _sockets) = start_on_the_clock(child, 0);
+    let host = started.expect("the child came up");
+    let answered = host
+        .handler("player")
+        .expect("its handler")
+        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .awaited();
+    assert!(answered.is_ok(), "{answered:?}");
+    host.shutdown_blocking();
 }
 
 /// Readiness waits for SERVING: a child NOT_SERVING when it starts, turned

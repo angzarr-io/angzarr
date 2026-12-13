@@ -10,8 +10,8 @@
 //! (there is no handshake line: decision 14.80); describe it, its
 //! descriptor of
 //! the kind its entry says and valid; hand it one input ([`Input`]: a
-//! command for an aggregate, a book of events for a policy or a projector),
-//! which it must answer; and stop it, after which it must have exited by
+//! command for an aggregate, a book of events for a process manager, a
+//! policy or a projector), which it must answer, not refuse; and stop it, after which it must have exited by
 //! itself, with status 0, on its stdin's end. A step that fails ends the
 //! probe: the child is stopped, and every step after it is not run. An
 //! upcaster sidecar is described, its descriptor the upcaster arm (its
@@ -25,27 +25,35 @@ use std::time::Duration;
 use angzarr_embedded::{KernelError, Spawn};
 use angzarr_proto::v1 as pb;
 use angzarr_router::cpb;
-use angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
+use angzarr_router::router::{
+    CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
+};
 use coded_diagnostic::Report;
 
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision};
 use crate::error::HostError;
 use crate::host::{socket_dir, ChildExit, Hooks, Supervisor, Up};
 use crate::output::ChildOutput;
-use crate::remote::{Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler};
+use crate::remote::{
+    Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
+    RemoteProjectorHandler,
+};
 
 /// One step of the child protocol, as the probe takes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     /// Its launch command found, and started.
     Launch,
-    /// Its gRPC health watch reporting SERVING on the socket the host
-    /// chose, within the start limit (`EMBEDDED_REASON_CHILD_NOT_SERVING`).
+    /// A `Check` of its gRPC health answering SERVING on the socket the
+    /// host chose, within the start limit
+    /// (`EMBEDDED_REASON_CHILD_NOT_SERVING`).
     Serving,
     /// `ComponentService.Describe` answered with a valid descriptor of
     /// its entry's kind.
     Describe,
     /// One input handled: answered, not refused and not unreachable.
+    /// An aggregate's typed refusal fails it ([`HostError::ProbeRefused`]):
+    /// a child that refuses everything does not pass.
     Handle,
     /// Stopped by its stdin's end: exited by itself, with status 0.
     Shutdown,
@@ -63,9 +71,11 @@ pub enum Outcome {
     NotRun,
 }
 
-/// What the probe hands the child to handle: a command for an aggregate (an
-/// aggregate or a process manager), as its `HandleRequest`; a book of
-/// events for a policy (its first page, the trigger) or a projector.
+/// What the probe hands the child to handle: a command for an aggregate,
+/// as its `HandleRequest`; a book of events for a process manager (a
+/// `kind = "aggregate"` entry whose child describes a process manager,
+/// handed events only, decision 14.136), a policy (its first page, the
+/// trigger) or a projector.
 #[derive(Clone, Debug)]
 pub enum Input {
     Command(Box<cpb::HandleRequest>),
@@ -262,12 +272,7 @@ fn not_run_after(mut steps: Vec<(Step, Outcome)>) -> Probed {
 async fn sidecar_described(component: &str, up: &Up, call_timeout: Duration) -> Result<(), Report> {
     let descriptor = crate::host::describe(&up.channel, call_timeout)
         .await
-        .map_err(|status| {
-            Report::of(&HostError::Describe {
-                aggregate: component.to_string(),
-                grpc_code: status.code() as i32,
-            })
-        })?;
+        .map_err(|status| Report::of(&crate::host::described_not(component, &status)))?;
     crate::host::check_kind(component, ComponentKindConfig::Upcaster, &descriptor)
         .map_err(|refused| Report::of(&refused))
 }
@@ -322,9 +327,11 @@ fn supervisor(
 }
 
 /// `input` handled by the child `up`, of `kind`, through the host's remote
-/// handler of that kind: answered, or why not (the router's error, as the
-/// kernel carries it). An input of another kind than the child's is not
-/// handed ([`HostError::ProbeInput`]).
+/// handler of that kind (a `kind = "aggregate"` child describing a process
+/// manager is one): answered, or why not (the router's error, as the
+/// kernel carries it, or the aggregate's typed refusal,
+/// [`HostError::ProbeRefused`]). An input of another kind than the child
+/// handles is not handed ([`HostError::ProbeInput`]).
 async fn handle(
     kind: ComponentKindConfig,
     name: &str,
@@ -338,10 +345,30 @@ async fn handle(
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Ok(up.channel.clone());
     let (name, descriptor) = (name.to_string(), up.descriptor.clone());
+    let managed = crate::host::is_process_manager(&descriptor);
     let answered = match (kind, input) {
-        (ComponentKindConfig::Aggregate, Input::Command(command)) => {
-            RemoteCommandHandler::new(name, descriptor, link, call_timeout)
+        (ComponentKindConfig::Aggregate, Input::Command(command)) if !managed => {
+            let answer = RemoteCommandHandler::new(name.clone(), descriptor, link, call_timeout)
                 .handle(&command)
+                .await;
+            if let Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Refused(refusal)),
+                ..
+            }) = answer
+            {
+                return Err(Report::of(&HostError::ProbeRefused {
+                    component: name,
+                    type_url: refusal.type_url,
+                }));
+            }
+            answer.map(drop)
+        }
+        (ComponentKindConfig::Aggregate, Input::Events(book)) if managed => {
+            RemoteProcessManagerHandler::new(name, descriptor, link, call_timeout)
+                .react(&cpb::ProcessManagerRequest {
+                    events: Some(*book),
+                    ..cpb::ProcessManagerRequest::default()
+                })
                 .await
                 .map(drop)
         }

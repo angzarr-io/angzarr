@@ -169,16 +169,35 @@ fn another_status_keeps_its_code() {
     assert!(!is_retryable(&coded));
 }
 
-/// A status with no ErrorInfo is a failure no one classified.
+/// A status with no ErrorInfo is a failure no one classified (review r4
+/// F9): `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, with the `cause` its key
+/// requires, the status code's name, and the child's own text verbatim as
+/// the cause's `ext_err_txt`: a Python child's uncaught exception reaches
+/// the caller and the dead letter, not only the child's stderr. A status
+/// with no message has no text to carry.
 #[test]
-fn a_status_without_error_info_is_unhandled() {
-    let coded = status_to_coded("player", &tonic::Status::internal("boom"));
+fn a_status_without_error_info_is_unhandled_its_code_and_text_the_cause() {
+    let raised = "Exception calling application: KeyError('x')";
+    let coded = status_to_coded("player", &tonic::Status::internal(raised));
     assert_eq!(
         coded.code,
         AngzarrReason::UnhandledHandlerError.as_str_name()
     );
+    let ext_err_txt = format!("{}.{}", args::CAUSE, args::EXT_ERR_TXT);
+    assert_eq!(
+        coded.extras,
+        BTreeMap::from([
+            (args::CAUSE.to_string(), "INTERNAL".to_string()),
+            (ext_err_txt, raised.to_string()),
+        ])
+    );
     assert_eq!(coded.grpc, GrpcCode::Internal);
     assert!(!is_retryable(&coded));
+    let silent = status_to_coded("player", &tonic::Status::data_loss(""));
+    assert_eq!(
+        silent.extras,
+        BTreeMap::from([(args::CAUSE.to_string(), "DATA_LOSS".to_string())])
+    );
 }
 
 /// Every gRPC code the router has a variant for survives exactly (its
@@ -232,9 +251,10 @@ fn an_unauthenticated_status_is_not_retried() {
     }
 }
 
-/// No text crosses the boundary (decision 14.37): the child's status
-/// message is never forwarded, in a field or an arg; the reason key and
-/// its metadata are what the router gets.
+/// No text crosses the boundary with a key (decision 14.37): the message
+/// of a child's status that carries an ErrorInfo is never forwarded, in a
+/// field or an arg; the reason key and its metadata are what the router
+/// gets.
 #[test]
 fn a_childs_status_message_is_not_forwarded() {
     for code in [Code::FailedPrecondition, Code::Internal, Code::Aborted] {

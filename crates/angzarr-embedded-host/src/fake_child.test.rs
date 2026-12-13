@@ -74,6 +74,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 
 use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_TYPE_URL};
@@ -110,8 +111,9 @@ use tonic_health::pb::{HealthCheckRequest, HealthCheckResponse};
 
 /// The variable naming the fake's mode.
 pub(crate) const MODE_ENV: &str = "ANGZARR_FAKE_CHILD";
-/// The variable naming a file the fake writes when it exits on stdin's end,
-/// and only then: a kill leaves no mark.
+/// The variable naming a file the fake adds a line to (its pid) when it
+/// exits on stdin's end, and only then: a kill or a signal leaves no mark,
+/// so the file has one line per child stopped by its stdin's end.
 pub(crate) const EOF_MARK_ENV: &str = "ANGZARR_FAKE_EOF_MARK";
 /// The variable naming the component it describes.
 pub(crate) const NAME_ENV: &str = "ANGZARR_FAKE_NAME";
@@ -140,6 +142,12 @@ pub(crate) const CONTROL_ENV: &str = "ANGZARR_FAKE_CONTROL";
 pub(crate) const AGGREGATE_ENV: &str = "ANGZARR_FAKE_AGGREGATE";
 /// A path: while a file is there, a health `Check` never answers.
 pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
+/// Set: its health answers `Check` and refuses `Watch` (UNIMPLEMENTED), as
+/// a health server that serves only what child-protocol.md §2 requires.
+pub(crate) const NO_WATCH_ENV: &str = "ANGZARR_FAKE_NO_WATCH";
+/// A reason: its `Describe` fails FAILED_PRECONDITION under that key, its
+/// metadata `seats=6`.
+pub(crate) const DESCRIBE_FAILS_ENV: &str = "ANGZARR_FAKE_DESCRIBE_FAILS";
 /// A path: while a file is there, the fake describes itself as the
 /// component it names, its name and its aggregate both.
 pub(crate) const RENAMED_ENV: &str = "ANGZARR_FAKE_RENAMED";
@@ -431,15 +439,15 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
         components: aggregates,
         supervision: Supervision {
             handshake_timeout_ms: 20_000,
-            initial_backoff_ms: 50,
-            max_backoff_ms: 200,
+            initial_backoff_ms: NonZeroU64::new(50).unwrap(),
+            max_backoff_ms: NonZeroU64::new(200).unwrap(),
             shutdown_grace_ms: 3_000,
             terminate_grace_ms: 3_000,
             call_timeout_ms: 20_000,
             // No test waits for a check: one that is about checks holds
             // the supervisor's clock (`Hooks::clock`) and moves it itself.
-            health_check_interval_ms: 3_600_000,
-            health_check_deadline_ms: 3_600_000,
+            health_check_interval_ms: NonZeroU64::new(3_600_000).unwrap(),
+            health_check_deadline_ms: NonZeroU64::new(3_600_000).unwrap(),
             unhealthy_grace_ms: 3_600_000,
             unhealthy_restart_limit: 3,
             unhealthy_reset_ms: 3_600_000,
@@ -479,7 +487,12 @@ fn entry() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             if let Some(mark) = std::env::var_os(EOF_MARK_ENV) {
-                std::fs::write(mark, b"eof").unwrap();
+                let mut marked = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(mark)
+                    .unwrap();
+                writeln!(marked, "{}", std::process::id()).unwrap();
             }
             std::process::exit(0);
         });
@@ -649,6 +662,9 @@ impl Health for FakeHealth {
         &self,
         _: Request<HealthCheckRequest>,
     ) -> Result<Response<Self::WatchStream>, Status> {
+        if std::env::var_os(NO_WATCH_ENV).is_some() {
+            return Err(Status::unimplemented("no health watch"));
+        }
         let mut status = self.status.clone();
         let (send, sent) = tokio::sync::mpsc::channel(4);
         WATCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -733,6 +749,10 @@ impl ComponentService for Fake {
         _: Request<DescribeRequest>,
     ) -> Result<Response<pb::ComponentDescriptor>, Status> {
         use pb::component_descriptor::Kind;
+        if let Ok(reason) = std::env::var(DESCRIBE_FAILS_ENV) {
+            let code = tonic::Code::FailedPrecondition;
+            return Err(status(code, "not now", &reason, ("seats", "6"), None));
+        }
         let env = |name| std::env::var(name).unwrap_or_default();
         let renamed =
             std::env::var_os(RENAMED_ENV).and_then(|path| std::fs::read_to_string(path).ok());

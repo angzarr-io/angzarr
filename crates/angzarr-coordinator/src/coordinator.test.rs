@@ -336,3 +336,35 @@ fn a_session_gives_up_the_principal_it_identified() {
         Ok(())
     );
 }
+
+/// Why: a listing (ListStreams, the streams an aggregate subscription
+/// finds) is a filter, not a request: a stream it leaves out was never
+/// asked for, so its caller was refused nothing, and the audit sink, the
+/// record of refusals, is told nothing. A filter asked again at every read
+/// would otherwise write one refusal per foreign stream each time, burying
+/// the real ones. What the filter keeps is what a request naming that
+/// stream would be allowed: the operation, reach and ownership.
+#[test]
+fn filtering_a_listing_tells_the_audit_sink_nothing() {
+    let (coordinator, sink) = coordinator();
+    let session = open(&coordinator, "tok-both", Arrival::Ip);
+    assert!(session.may_see(ReadOp::Events, &cover("lobby", 1)));
+    assert!(
+        !session.may_see(ReadOp::Events, &cover("lobby", 3)),
+        "not owned"
+    );
+    assert!(
+        !session.may_see(ReadOp::Events, &cover("table", 1)),
+        "beyond reach"
+    );
+    assert!(
+        !session.may_see(ReadOp::ListStreams, &cover("lobby", 1)),
+        "an operation not allowed"
+    );
+    assert_eq!(sink.reasons(), Vec::<&str>::new());
+    // A request naming the same streams is refused, and audited.
+    assert!(session
+        .authorize_streams(ReadOp::Events, &[cover("lobby", 3)])
+        .is_err());
+    assert_eq!(sink.reasons(), ["not_owner"]);
+}
