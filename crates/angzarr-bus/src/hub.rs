@@ -1229,7 +1229,7 @@ where
             step = step.min(left);
         }
         waited.tries = waited.tries.saturating_add(1);
-        waited.spent += step;
+        waited.spent = waited.spent.saturating_add(step);
         run.lock().waited.insert(key(stream), waited);
         self.slept(step).await
     }

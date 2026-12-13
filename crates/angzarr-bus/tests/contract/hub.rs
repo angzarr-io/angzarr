@@ -449,6 +449,19 @@ impl Rig {
     where
         T: angzarr_bus::PullTransport,
     {
+        self.hub_timed(transport, lists, Sleeps)
+    }
+
+    /// A hub waiting on `timer`.
+    fn hub_timed<T>(
+        &self,
+        transport: T,
+        lists: bool,
+        timer: impl angzarr_bus::Timer + 'static,
+    ) -> Hub<'_, Pumped<T>, Store, SpyDispatch, SpyReads<'_>>
+    where
+        T: angzarr_bus::PullTransport,
+    {
         let reads = SpyReads {
             inner: StoreRead::new(self.run.memory()),
             probe: self.probe.clone(),
@@ -459,7 +472,7 @@ impl Rig {
             self.run.store(),
             SpyDispatch(self.spy.clone()),
             reads,
-            Sleeps,
+            timer,
         )
     }
 
@@ -1326,6 +1339,38 @@ fn tracked_briefly<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) 
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
     hub
+}
+
+/// A timer whose every wait is over at its next poll, however long: a
+/// patience of `Duration::MAX` waits are retried at once.
+struct AtOnce;
+
+impl angzarr_bus::Timer for AtOnce {
+    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::task::yield_now())
+    }
+}
+
+/// Why: a host may give the hub a patience whose waits have no ceiling to
+/// speak of (`max: Duration::MAX`), on a transport that declares no ack
+/// wait: the hub then retries a problem of its own in place until the
+/// serve is stopped, and what it has waited, added up, must not overflow
+/// (a panic, which aborts a release build).
+#[tokio::test(start_paused = true)]
+async fn an_endless_patience_retries_in_place_until_stopped() {
+    let rig = Rig::with(4).await;
+    rig.probe.recovery_down.store(true, Ordering::SeqCst);
+    let endless = angzarr_bus::Patience {
+        initial: Duration::MAX,
+        max: Duration::MAX,
+        ..angzarr_bus::Patience::default()
+    };
+    let script = Scripted::new([reference(3)]);
+    let mut hub = rig.hub_timed(script, false, AtOnce).patient(endless);
+    rig.project(&mut hub, "projector", 1);
+    let probe = rig.probe.clone();
+    serve(&mut hub, move || probe.recovers.load(Ordering::SeqCst) > 3).await;
+    assert!(rig.spy.handed().is_empty(), "nothing handed past the gap");
 }
 
 /// Only a handler's failure is a hold the transport sees.

@@ -395,3 +395,27 @@ async fn a_delivery_held_without_a_delay_waits_the_hosts_held() {
     let due = feed.ready().unwrap_err().expect("held until due");
     assert!(due >= settled + held, "held for the host's held");
 }
+
+/// Why: a held delivery's delay is the bus's retry policy's, the host's to
+/// set, and a policy with no ceiling (`max: Duration::MAX`) gives a delay
+/// past any instant the clock holds. Adding it to now panics, and in a
+/// release build (`panic = "abort"`) ends the process: such a delivery is
+/// held as long as an instant can be.
+#[tokio::test]
+async fn a_delay_past_any_instant_holds_the_delivery_as_long_as_one_can() {
+    let feed = books(Vec::new());
+    let token = received("a", 1);
+    feed.state().out.insert(token.key.clone());
+    let settled = Instant::now();
+    feed.settle(
+        token,
+        Settle::Held {
+            after: Some(Duration::MAX),
+        },
+    )
+    .await
+    .unwrap();
+    let due = feed.ready().unwrap_err().expect("held until due");
+    let year = Duration::from_secs(365 * 24 * 3600);
+    assert!(due >= settled + year, "held far off: {due:?}");
+}

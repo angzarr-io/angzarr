@@ -105,6 +105,70 @@ fn patience_waits_grow_to_their_ceiling_and_the_budget_is_a_share_of_the_ack_wai
     );
 }
 
+/// Why: a retry policy's floats are the host's to set (from configuration,
+/// or computed), and so is the jitter's draw. A NaN in one, or a delay too
+/// long for a `Duration`, must not panic (`Duration::from_secs_f64` does on
+/// either): in a release build (`panic = "abort"`) the first held delivery
+/// would end the process. A NaN takes no jitter off; a delay past what a
+/// `Duration` holds is the policy's longest.
+#[test]
+fn a_nan_or_an_endless_delay_in_the_policy_never_panics() {
+    let nan_jitter = RetryPolicy {
+        jitter: f64::NAN,
+        ..policy()
+    };
+    assert_eq!(nan_jitter.after(0, 0.5), Duration::from_millis(100));
+    assert_eq!(
+        policy().after(0, f64::NAN),
+        Duration::from_millis(100),
+        "a NaN draw takes nothing off"
+    );
+    let nan_multiplier = RetryPolicy {
+        multiplier: f64::NAN,
+        ..policy()
+    };
+    assert_eq!(nan_multiplier.after(1, 0.0), Duration::from_millis(300));
+    let endless = RetryPolicy {
+        initial: Duration::from_secs(1),
+        max: Duration::MAX,
+        jitter: 0.0,
+        ..policy()
+    };
+    assert_eq!(endless.after(200, 0.0), Duration::MAX, "the longest");
+}
+
+/// Why: the hub's patience is the host's too, and it is read at every
+/// serve's start (its budget) and at every retry in place (its wait): a NaN
+/// share, or a wait or ack wait too long for a `Duration`, must not panic.
+/// A NaN share leaves no part of the ack wait to retry in.
+#[test]
+fn a_nan_or_an_endless_wait_in_the_patience_never_panics() {
+    let nan_share = Patience {
+        share: f64::NAN,
+        ..Patience::default()
+    };
+    assert_eq!(
+        nan_share.budget(Some(Duration::from_secs(30))),
+        Some(Duration::ZERO)
+    );
+    let endless = Patience {
+        max: Duration::MAX,
+        share: 1.0,
+        ..Patience::default()
+    };
+    assert_eq!(endless.wait(200), Duration::MAX, "the longest");
+    assert_eq!(
+        endless.budget(Some(Duration::MAX)),
+        Some(Duration::MAX),
+        "all of the ack wait"
+    );
+    let nan_multiplier = Patience {
+        multiplier: f64::NAN,
+        ..Patience::default()
+    };
+    assert_eq!(nan_multiplier.wait(1), Duration::from_secs(5));
+}
+
 /// A timer that has fired by the time it is asked, or never fires.
 struct Fired(bool);
 

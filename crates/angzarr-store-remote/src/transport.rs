@@ -208,6 +208,18 @@ struct Books<'s> {
     settings: SubscribeSettings,
 }
 
+/// `after` past `now`, or, past the furthest instant the clock holds
+/// (a retry policy with no ceiling), as far as an instant can be.
+fn due(now: Instant, after: Duration) -> Instant {
+    let mut wait = after;
+    loop {
+        if let Some(when) = now.checked_add(wait) {
+            return when;
+        }
+        wait /= 2;
+    }
+}
+
 /// A delivery of `page` of `stream`.
 fn delivery(stream: &Cover, page: angzarr_proto::v1::EventPage) -> Delivery {
     Delivery {
@@ -356,7 +368,7 @@ impl Feed for Books<'_> {
             // Offered again once it has waited, its stream kept in order so
             // nothing of the stream overtakes it. The wait is its own, never
             // the settlement's: a stop is not made to wait for it.
-            let when = Instant::now() + after.unwrap_or(self.settings.held);
+            let when = due(Instant::now(), after.unwrap_or(self.settings.held));
             state.queue.push_front((token.clone(), Some(when)));
         }
         state.out.remove(&token.key);
