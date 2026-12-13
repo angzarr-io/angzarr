@@ -65,6 +65,20 @@ fn a_keys_args_are_its_options() {
             reason_args::COMMAND_EVENT_TYPES
         ]
     );
+    // Decision 14.156: a busy or stopped component names it, and a passed
+    // deadline names the instant it fell, whichever runtime answers.
+    assert_eq!(
+        AngzarrReason::ComponentBusy.args(),
+        &[reason_args::COMPONENT]
+    );
+    assert_eq!(
+        AngzarrReason::ComponentStopped.args(),
+        &[reason_args::COMPONENT]
+    );
+    assert_eq!(
+        AngzarrReason::DeadlinePassed.args(),
+        &[reason_args::DEADLINE]
+    );
 }
 
 #[test]
@@ -112,6 +126,7 @@ fn every_declared_name_has_its_constant() {
         reason_args::COMPONENT,
         reason_args::COMPONENT_KIND,
         reason_args::AGGREGATE,
+        reason_args::DEADLINE,
         reason_args::DESCRIBED_AGGREGATE,
         reason_args::DESCRIBED_COMPONENT,
         reason_args::EDITION,
@@ -237,6 +252,14 @@ fn a_keys_surface_is_its_options() {
         (
             AngzarrReason::DescriptorNoKind,
             Some(ReasonSurface::Readiness),
+        ),
+        // Decision 14.156: a shed or refused call is retryable, UNAVAILABLE;
+        // a caller's passed deadline is DEADLINE_EXCEEDED, never bare.
+        (AngzarrReason::ComponentBusy, status(Code::Unavailable)),
+        (AngzarrReason::ComponentStopped, status(Code::Unavailable)),
+        (
+            AngzarrReason::DeadlinePassed,
+            status(Code::DeadlineExceeded),
         ),
         (AngzarrReason::Unspecified, None),
     ];
