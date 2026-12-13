@@ -20,7 +20,8 @@
 //! Editions are per-stream forks (14.32), each forked explicitly (14.107):
 //! the base section holds every store to the fork rule (an unforked stream
 //! reads as main's, any other input to it is refused, a forked stream reads
-//! main below its fork, main is never written); `editions` adds the
+//! main below its fork, main is never written, a position on a stream of an
+//! edition no stream is forked in is refused); `editions` adds the
 //! administration (listing, ending by enumeration: decision 14.129) and the
 //! what-if scenario.
 //!
@@ -31,10 +32,10 @@
 //! | `purge_not_enabled` | [`Purge`], a store built without its `purge` feature | a store |
 //! | `editions` | [`Editions`] | a store |
 //! | `editions_purge` | [`Editions`], [`Purge`] | a store |
-//! | `shared_handles` (was `pair`) | [`Store`] | two handles |
-//! | `shared_handles_read` (was `read`) | [`ReadStore`] | two handles |
-//! | `shared_handles_read_purge` (was `read_purge`) | [`ReadStore`], [`Purge`] | two handles |
-//! | `shared_handles_watch` (was `watch_pair`) | [`Watch`] | two handles |
+//! | `shared_handles` | [`Store`] | two handles |
+//! | `shared_handles_read` | [`ReadStore`] | two handles |
+//! | `shared_handles_read_purge` | [`ReadStore`], [`Purge`] | two handles |
+//! | `shared_handles_watch` | [`Watch`] | two handles |
 //! | `shared_handles_notify` | [`CommitNotify`] | two handles |
 //! | `read_one_handle` | [`ReadStore`] | a store |
 //! | `read_one_handle_purge` | [`ReadStore`], [`Purge`] | a store |
@@ -44,14 +45,15 @@
 //! | `until_time` | [`ReadUntilTime`] | a store |
 //! | `correlation` | [`ReadByCorrelation`] | a store |
 //! | `list_streams` | [`ListStreams`] | a store |
-//! | `processed` | [`Processed`] (and [`Purge`]) | a store |
+//! | `processed` | [`Processed`] | a store |
+//! | `processed_purge` | [`Processed`], [`Purge`], [`ListStreams`] | a store |
 //! | `outbox` | [`Outbox`] | a store |
 //! | `outbox_watch` | [`Outbox`], [`Watch`] | a store |
 //! | `dead_letters` | [`DeadLetterStore`] | a store |
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
 //! | `dead_letters_purge` | [`DeadLetterStore`], [`Purge`] | a store |
 //! | `export` | [`Export`] | a store |
-//! | `shared_handles_export` (was `export_pair`) | [`Export`] | two handles |
+//! | `shared_handles_export` | [`Export`] | two handles |
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `export_every_kind` | [`Export`], [`DeadLetterStore`], [`Outbox`] | a store |
 //! | `import` | [`Import`] | a store |
@@ -60,6 +62,7 @@
 //! | `export_import` | [`Import`], [`Export`], [`DeadLetterStore`] | a store |
 //! | `migrations` | [`Migrations`] | an opened store |
 //! | `backup` | [`Migrations`], [`Backup`] | a [`BackupFixture`] |
+//! | `backup_changes` | [`Migrations`], [`Backup`], [`Changes`] | a [`BackupFixture`] |
 //! | `migrate_on_open` | [`Migrations`] | an [`OpenFixture`] |
 //! | `migrate_to` | [`Migrations`], a build whose top migrations are reversible above one that is not | an [`OpenFixture`] |
 //! | `migrate_on_open_backup` | [`Migrations`], [`Backup`] | an [`OpenBackupFixture`] |
@@ -94,12 +97,12 @@
 //! write is seen through the first. The other `export*` sections take one
 //! store and are not the capability.
 //!
-//! The old names `pair`, `read`, `read_purge`, `watch_pair` and `export_pair`
-//! are PERMANENT aliases of `shared_handles`, `shared_handles_read`,
+//! `pair`, `read`, `read_purge`, `watch_pair` and `export_pair` are
+//! PERMANENT aliases of `shared_handles`, `shared_handles_read`,
 //! `shared_handles_read_purge`, `shared_handles_watch` and
-//! `shared_handles_export`: they run the same
-//! checks and are not deprecated. The capability is a choice of section at
-//! the call site, not a runtime flag.
+//! `shared_handles_export`: they run the same checks and are not
+//! deprecated. The capability is a choice of section at the call site, not
+//! a runtime flag.
 //!
 //! Every open migrates (the owner, 2026-10-31): reading and writing both
 //! run what is pending before they serve, and refuse a store newer than
@@ -117,14 +120,15 @@ use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{command_cause, fact_cause};
 use angzarr_proto::v1::{
-    event_page, meta_event, AngzarrDeadLetter, ClientCause, CommandCause, Cover, EditionCreated,
-    EditionSummary, EventBook, EventMeta, EventPage, EventRef, FactCause, FactOrigin, MetaEvent,
-    Sequence, Snapshot,
+    event_page, meta_event, AngzarrDeadLetter, ClientCause, CommandCause, ComponentKind, Cover,
+    EditionCreated, EditionSummary, EventBook, EventMeta, EventPage, EventRef, FactCause,
+    FactOrigin, MetaEvent, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 use prost::Message;
 use prost_types::Timestamp;
 
+use crate::changes::{Changed, Changes};
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::CommitNotify;
@@ -1209,7 +1213,46 @@ pub async fn a_writes_marks_are_its_owners_positions<S: Store>(store: S) {
     assert_eq!(store.position(key("order-wallet", s)).await, Ok(2));
 }
 
-// ------------------------------------------------------ base: units of work
+// ------------------------------------------------- base: writes in flight
+
+/// Two writes in flight at once on ONE stream at one expected length, as
+/// two steps that read the stream together take them: exactly one lands;
+/// the other is a conflict, and nothing of it lands, not its position.
+/// The writes are joined, each polled in turn, so a store that checks the
+/// expected length and lands the write at a later await lets both past the
+/// check, and both land.
+pub async fn two_writes_in_flight_at_one_expected_length_land_one<S: Store>(store: S) {
+    let s = main_stream("account", 1);
+    let (ka, kb) = (
+        key("first", main_stream("order", 1)),
+        key("second", main_stream("order", 2)),
+    );
+    let (ma, mb) = ([mark(ka, 0, 1)], [mark(kb, 0, 1)]);
+    let (pa, pb) = ([page(0, 1)], [page(0, 2)]);
+    let (a, b) = futures_join(
+        store.write(Write {
+            marks: &ma,
+            ..Write::append(ka.handler, s, 0, &pa)
+        }),
+        store.write(Write {
+            marks: &mb,
+            ..Write::append(kb.handler, s, 0, &pb)
+        }),
+    )
+    .await;
+    let (landed, lost, loser): (&[EventPage], _, _) = match (&a, &b) {
+        (Ok(_), Err(_)) => (&pa, &b, kb),
+        (Err(_), Ok(_)) => (&pb, &a, ka),
+        _ => panic!("exactly one of two writes at one expected length lands: {a:?}, {b:?}"),
+    };
+    assert_eq!(*lost, Err(conflict(s, 0, 1)), "the other is a conflict");
+    assert_eq!(
+        store.read(s, 0, None).await.unwrap().pages,
+        landed,
+        "the stream holds the one that landed, densely"
+    );
+    assert_eq!(store.position(loser).await, Ok(0), "nothing of the loser");
+}
 
 // ----------------------------------------- shared handles (two handles)
 //
@@ -2077,10 +2120,7 @@ where
 /// nothing; once any stream of the edition is forked, a position on any
 /// stream of it lands, forked or not, and a fork's write may carry a
 /// position on its own stream.
-pub async fn only_a_fork_makes_an_edition<S>(store: S)
-where
-    S: Store + Editions,
-{
+pub async fn only_a_fork_makes_an_edition<S: Store>(store: S) {
     let (origin, other) = (
         edition_stream("player", 1, "what-if"),
         edition_stream("table", 1, "what-if"),
@@ -3238,7 +3278,7 @@ pub fn dead_letter(
             why: Some(Why::Reason(reason)),
             retry_count: u32::from(body),
             source_component: component.to_string(),
-            source_component_kind: 2,
+            source_component_kind: ComponentKind::Policy.into(),
             occurred_at: Some(Timestamp {
                 seconds: i64::from(body),
                 nanos: 0,
@@ -3854,6 +3894,46 @@ pub async fn a_backup_never_overwrites<F: BackupFixture>(fixture: F) {
     match fixture.open_backup(&target).await {
         Ok(copy) => holds_the_content(&copy, "the first backup, kept").await,
         Err(e) => panic!("the first backup does not open: {e}"),
+    }
+}
+
+/// A backup is a store of its own, its change feed too: a cursor of the
+/// store it was taken from is not understood by it, however far each has
+/// moved on since, so it is an overflow (the `changes` module's contract).
+/// A follower that read the store and is handed a restore of the backup
+/// then reads everything once, and never a part: told only what the copy
+/// wrote past the store's position, it would miss what the copy wrote
+/// before it and keep what the restore rolled back.
+pub async fn a_backup_understands_no_cursor_of_the_store_it_was_taken_from<F>(fixture: F)
+where
+    F: BackupFixture,
+    F::Store: Changes,
+{
+    let store = fixture.store().await;
+    let target = fixture.vacant();
+    assert_eq!(
+        store.backup(&target).await,
+        Ok(()),
+        "a backup to a vacant target"
+    );
+    for n in 1..=2 {
+        append(&store, main_stream("followed", n), 0, &[page(0, n)])
+            .await
+            .expect("the store takes writes after its backup");
+    }
+    let cursor = store.changes_cursor().await.expect("the store's cursor");
+    let copy = match fixture.open_backup(&target).await {
+        Ok(copy) => copy,
+        Err(e) => panic!("the backup does not open: {e}"),
+    };
+    for n in 3..=5 {
+        append(&copy, main_stream("followed", n), 0, &[page(0, n)])
+            .await
+            .expect("the backup takes writes");
+    }
+    match copy.changed_since(&cursor, 4096).await {
+        Ok(Changed::Overflow { .. }) => {}
+        other => panic!("the store's cursor, handed to its backup: {other:?}, not an overflow"),
     }
 }
 
@@ -4953,7 +5033,8 @@ pub const SHARED_HANDLES: &[&str] = &[
 /// `store_contract!(<section>, #[tokio::test], $fresh)` any other (see the
 /// module's table). The `shared_handles*` sections are the capability a
 /// single-process store leaves out (the module's header); `pair`, `read`,
-/// `read_purge`, `watch_pair` and `export_pair` are their former names. Several attributes may be given, as
+/// `read_purge`, `watch_pair` and `export_pair` are aliases of them (the
+/// module's header). Several attributes may be given, as
 /// `#[tokio::test] #[ignore = "..."]`. Tests are named after their checks, so a backend runs
 /// each section in a module of its own.
 #[macro_export]
@@ -5021,7 +5102,6 @@ macro_rules! store_contract {
             ending_an_edition_again_ends_only_what_has_not_ended,
             ending_needs_an_edition_that_exists,
             an_ended_stream_takes_no_more_events,
-            only_a_fork_makes_an_edition,
             a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
         );
     };
@@ -5216,6 +5296,11 @@ macro_rules! store_contract {
             a_backup_never_overwrites,
         );
     };
+    (backup_changes, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_backup_understands_no_cursor_of_the_store_it_was_taken_from,
+        );
+    };
     (migrate_on_open, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             opening_an_older_store_runs_what_is_pending_and_keeps_its_events,
@@ -5250,6 +5335,7 @@ macro_rules! store_contract {
             a_fork_above_mains_head_is_a_conflict,
             a_stream_forked_from_an_edition_reads_through_its_ancestors,
             a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
+            only_a_fork_makes_an_edition,
             find_command_finds_a_commands_events_on_its_stream,
             find_command_finds_a_retried_facts_events_by_its_id,
             find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
@@ -5261,6 +5347,7 @@ macro_rules! store_contract {
             a_write_lands_its_events_and_positions_together,
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,
+            two_writes_in_flight_at_one_expected_length_land_one,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

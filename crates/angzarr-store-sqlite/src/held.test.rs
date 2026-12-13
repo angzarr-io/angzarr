@@ -8,6 +8,7 @@
 //! ends leaving nothing open for the next, and a store in memory still one
 //! database on one connection.
 
+use std::future::Future;
 use std::time::Duration;
 
 use angzarr_ports::contract::{append, main_stream, page};
@@ -127,6 +128,51 @@ async fn a_read_unit_in_memory_holds_the_one_connection_until_it_ends() {
     assert_eq!((pool.size(), pool.num_idle()), (1, 0), "the unit holds it");
     drop(unit);
     assert_eq!(append(&store, stream(1), 1, &[page(1, 2)]).await, Ok(2));
+}
+
+/// How often a task was woken.
+#[derive(Default)]
+struct Wakes(std::sync::atomic::AtomicUsize);
+
+impl std::task::Wake for Wakes {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Why: a call on a store in memory waits, once its work is done, for the
+/// one connection to be back in the pool. While another holds it (a read
+/// unit, a call side by side), the wait must sleep until it is given back:
+/// a wait that wakes itself to look again spins a core for as long as the
+/// other holds it.
+#[tokio::test]
+async fn a_call_in_memory_waits_for_the_one_connection_without_spinning() {
+    let store = open_in_memory().await.unwrap();
+    let pool = store.conn().connections().held().calls.clone();
+    let held = pool.acquire().await.unwrap();
+    let wakes = std::sync::Arc::new(Wakes::default());
+    let waker = std::task::Waker::from(std::sync::Arc::clone(&wakes));
+    let mut settling = std::pin::pin!(store.conn().settling(async {}));
+    let polled = settling
+        .as_mut()
+        .poll(&mut std::task::Context::from_waker(&waker));
+    assert!(polled.is_pending(), "it waits for the connection");
+    assert_eq!(
+        wakes.0.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "asleep while another holds it"
+    );
+    drop(held);
+    settling.await;
+    assert_eq!(
+        (pool.size(), pool.num_idle()),
+        (1, 1),
+        "the connection is back"
+    );
 }
 
 /// Why: a connection a unit read on goes on to serve the next unit. Were

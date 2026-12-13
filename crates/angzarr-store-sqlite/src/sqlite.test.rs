@@ -91,6 +91,19 @@ mod pair {
     angzarr_ports::store_contract!(pair, #[tokio::test], pair(&database()).await);
 }
 
+/// Why: on a file the calls' pool holds several connections, so two
+/// writes in flight on one handle run on two at once, each in its own
+/// SQLite transaction; the base section runs in memory, on one connection,
+/// where they cannot overlap. The write lock taken at `BEGIN IMMEDIATE`
+/// must still land exactly one.
+#[tokio::test]
+async fn two_writes_in_flight_on_a_file_land_one() {
+    angzarr_ports::contract::two_writes_in_flight_at_one_expected_length_land_one(
+        open(&database()).await.unwrap(),
+    )
+    .await;
+}
+
 #[cfg(feature = "purge")]
 mod purge {
     use super::*;
@@ -3579,10 +3592,11 @@ mod changes {
     use super::*;
 
     /// A database file of its own, its handles connections to it, reopened
-    /// from the file.
+    /// from the file; and the files of the other stores it made.
     struct File {
         path: crate::test_database::Database,
         _held: Mutex<Vec<SqliteStore>>,
+        others: Mutex<Vec<crate::test_database::Database>>,
     }
 
     impl File {
@@ -3590,6 +3604,7 @@ mod changes {
             File {
                 path: database(),
                 _held: Mutex::new(Vec::new()),
+                others: Mutex::new(Vec::new()),
             }
         }
 
@@ -3605,7 +3620,14 @@ mod changes {
             open(&self.at()).await.expect("the database opens")
         }
 
-        async fn expire(&self) -> bool {
+        async fn another(&self) -> SqliteStore {
+            let other = database();
+            let store = open(&other).await.expect("another database opens");
+            self.others.lock().unwrap().push(other);
+            store
+        }
+
+        async fn expire(&self) {
             // Seventy thousand touches in one statement: past what the
             // feed keeps.
             let store = self.handle().await;
@@ -3618,15 +3640,15 @@ mod changes {
             ex.execute(crate::statements::TRIM, [])
                 .await
                 .expect("and trimmed");
-            true
         }
 
-        async fn reopen(&self) -> Option<SqliteStore> {
-            Some(self.handle().await)
+        async fn reopen(&self) -> SqliteStore {
+            self.handle().await
         }
     }
 
     angzarr_ports::changes_contract!(#[tokio::test], File::new());
+    angzarr_ports::changes_contract!(retention, #[tokio::test], File::new());
     angzarr_ports::changes_contract!(editions, #[tokio::test], File::new());
 }
 

@@ -1,10 +1,12 @@
 //! Places and opens a project's SQLite event store under a caller-chosen
-//! file name: the connections angzarr-store-sqlite's [`SqliteStore`] reads
+//! file name: the connections angzarr-store-sqlite's
+//! [`SqliteStore`](angzarr_store_sqlite::SqliteStore) reads
 //! and writes with ([`SqliteConnections`], made by the store crate's
 //! `connect`), at a path the caller names (a project's directory, from the
 //! shared `project-dir` crate, with the opener's file name:
 //! [`Opener::file_in`]). The caller, the host, holds the connections and
-//! puts a store over them ([`SqliteStore::over`]).
+//! puts a store over them
+//! ([`SqliteStore::over`](angzarr_store_sqlite::SqliteStore::over)).
 //!
 //! The file name and the directory are the caller's arguments; this crate
 //! names neither. It holds nothing open: the caller keeps the connections
@@ -38,9 +40,11 @@
 //!   store. One that cannot be set fails the open
 //!   ([`OpenError::Restrict`]), the store closed.
 //! - [`Opener::check`] checks a database whole
-//!   ([`SqliteStore::integrity_check`]), opened afresh and read-only. Damage
-//!   is a key and its args, never English; a file too damaged to open is
-//!   damage too. No database is no damage ([`Checked::Absent`]).
+//!   ([`connect::integrity_at`]), on one read-only connection it closes: a
+//!   check is a read, so it migrates nothing and backs nothing up, whatever
+//!   the store's level. Damage is a key and its args, never English; a file
+//!   too damaged to open is damage too. No database is no damage
+//!   ([`Checked::Absent`]).
 //! - Errors are [`OpenError`]; [`OpenError::into_store_error`] carries one in
 //!   angzarr-ports' `StoreError` for a caller whose port speaks that.
 
@@ -52,7 +56,7 @@ use std::sync::Arc;
 
 use angzarr_ports::{self, StoreError};
 use angzarr_store_sqlite::connect::{self, Settings};
-use angzarr_store_sqlite::{Integrity, SqlError, SqliteConnections, SqliteStore};
+use angzarr_store_sqlite::{Integrity, SqlError, SqliteConnections};
 use coded_diagnostic::Report;
 use file_system::Fs;
 use os::Mode;
@@ -193,10 +197,11 @@ impl Opener {
             .map_err(|e| restrict_failed(path, &e))
     }
 
-    /// The database at `path`, opened afresh and read-only, checked whole;
-    /// absent if there is none. A file too damaged to open is damage, not a
-    /// failure to check. Async: a caller with no runtime of its own runs it
-    /// on one.
+    /// The database at `path`, checked whole on one read-only connection,
+    /// closed before this returns; absent if there is none. A check is a
+    /// read: it migrates nothing and backs nothing up, whatever the store's
+    /// level. A file too damaged to open is damage, not a failure to check.
+    /// Async: a caller with no runtime of its own runs it on one.
     pub async fn check(&self, path: &Path) -> Result<Checked, OpenError> {
         let real = self.real(path)?;
         let damaged_file = SqlError::DamagedFile {
@@ -204,15 +209,14 @@ impl Opener {
             detail: String::new(),
         }
         .code();
-        let mut store = match connect::to_read(&real, &self.settings).await {
-            Ok(Some(held)) => SqliteStore::over(held),
+        let integrity = match connect::integrity_at(&real, &self.settings).await {
+            Ok(Some(integrity)) => integrity,
             Ok(None) => return Ok(Checked::Absent),
             Err(StoreError::Unavailable(cause)) if cause.code == damaged_file => {
                 return Ok(Checked::Damaged(ported(&cause)));
             }
             Err(error) => return Err(OpenError::Store(error)),
         };
-        let integrity = store.integrity_check().await.map_err(OpenError::Store)?;
         Ok(match integrity {
             Integrity::Intact => Checked::Intact,
             Integrity::Damaged(damage) => Checked::Damaged(ported(&angzarr_ports::Cause::new(

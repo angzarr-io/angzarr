@@ -44,15 +44,24 @@ impl ChangesFixture for Memory {
         self.store.clone()
     }
 
-    async fn expire(&self) -> bool {
+    async fn another(&self) -> MemoryStore {
+        MemoryStore::new()
+    }
+
+    async fn expire(&self) {
         age(&self.store).await;
-        true
+    }
+
+    /// No persistence: a restart leaves a new, empty store.
+    async fn reopen(&self) -> MemoryStore {
+        MemoryStore::new()
     }
 }
 
 mod memory {
     use super::Memory;
     angzarr_ports::changes_contract!(#[tokio::test], Memory::default());
+    angzarr_ports::changes_contract!(retention, #[tokio::test], Memory::default());
     #[cfg(feature = "purge")]
     angzarr_ports::changes_contract!(purge, #[tokio::test], Memory::default());
     angzarr_ports::changes_contract!(editions, #[tokio::test], Memory::default());
@@ -71,15 +80,24 @@ impl ChangesFixture for Faulty {
         self.store.clone()
     }
 
-    async fn expire(&self) -> bool {
+    async fn another(&self) -> FaultyStore<MemoryStore> {
+        FaultyStore::new(MemoryStore::new())
+    }
+
+    async fn expire(&self) {
         age(self.store.inner()).await;
-        true
+    }
+
+    /// No persistence: a restart leaves a new, empty store.
+    async fn reopen(&self) -> FaultyStore<MemoryStore> {
+        FaultyStore::new(MemoryStore::new())
     }
 }
 
 mod faulty {
     use super::Faulty;
     angzarr_ports::changes_contract!(#[tokio::test], Faulty::default());
+    angzarr_ports::changes_contract!(retention, #[tokio::test], Faulty::default());
     #[cfg(feature = "purge")]
     angzarr_ports::changes_contract!(purge, #[tokio::test], Faulty::default());
 }

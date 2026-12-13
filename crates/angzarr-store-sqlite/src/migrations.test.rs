@@ -54,6 +54,21 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
     assert!(!dest.exists(), "nothing left at the destination");
 }
 
+/// Why: a backup is the store, every event of it, and the store's own file
+/// is its owner's alone. One made with the umask's mode (0644 under the
+/// usual 022) is readable by every user of the machine.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_backup_is_its_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let source = database();
+    let store = crate::test_database::open(&source).await.unwrap();
+    let dest = source.with_file_name("state.db.backup");
+    angzarr_ports::Backup::backup(&store, &dest).await.unwrap();
+    let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
+    assert_eq!(mode & 0o077, 0, "its owner's alone: {mode:o}");
+}
+
 /// Days and dates convert both ways, every day of six centuries, the
 /// ends of four-year, hundred-year and four-hundred-year cycles included.
 #[test]

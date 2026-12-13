@@ -546,3 +546,48 @@ async fn the_outbox_passes_through() {
     assert_eq!(store.clear("relay", &[id]).await.unwrap(), 1);
     assert!(store.pending(10).await.unwrap().is_empty());
 }
+
+/// The ports `FaultyStore` implements over its inner store, read from its
+/// source (`impl<S: X> X for FaultyStore<S>`), the std traits a wrapper
+/// passes through (`Default`, `Clone`) not being ports.
+fn passed_through(source: &str) -> std::collections::BTreeSet<String> {
+    (source.lines())
+        .filter_map(|l| l.strip_prefix("impl<S: "))
+        .filter_map(|l| l.split_once("> ")?.1.split_once(" for FaultyStore<S>"))
+        .map(|(port, _)| port.trim_start_matches("crate::").to_string())
+        .filter(|port| !["Default", "Clone"].contains(&port.as_str()))
+        .collect()
+}
+
+/// The ports a stretch of doc links to (`[`Port`]`).
+fn linked(doc: &str) -> std::collections::BTreeSet<String> {
+    (doc.split("[`").skip(1))
+        .filter_map(|l| l.split_once("`]"))
+        .map(|(port, _)| port.to_string())
+        .collect()
+}
+
+/// Why: a test author wraps a store to inject faults and reads the module
+/// doc to learn which ports survive the wrapping; a port the doc names
+/// that the wrapper lacks does not compile, or is silently lost where it
+/// is probed at the dyn layer. The doc names exactly the ports passed
+/// through, and none it lacks among them.
+#[test]
+fn the_module_doc_names_exactly_the_ports_it_passes_through() {
+    let source = include_str!("../src/faulty.rs");
+    let doc: String = (source.lines())
+        .filter_map(|l| l.strip_prefix("//!"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let ports = passed_through(source);
+    assert!(ports.len() > 5, "the impls are read: {ports:?}");
+    let (has, lacks) = (doc.split_once("passed through:"))
+        .and_then(|(_, rest)| rest.split_once("It has no other"))
+        .expect("the doc lists the ports passed through, then those it lacks");
+    assert_eq!(linked(has), ports, "the ports the doc says it has");
+    let named_but_had: Vec<String> = linked(lacks).intersection(&ports).cloned().collect();
+    assert!(
+        named_but_had.is_empty(),
+        "named as lacking: {named_but_had:?}"
+    );
+}
