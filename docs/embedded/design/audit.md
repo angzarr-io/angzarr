@@ -882,7 +882,10 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   them and past any history before them, and a retried command answered
   DUPLICATE settles what its own events still owe, so a client's retry
   after a crash finishes the chain. A step run again is deduplicated by its
-  derived command id. So a policy new to an aggregate with history runs over it
+  derived command id, and a step found applied settles its own stream as
+  its first run would have, so the chain goes on past it (its events
+  landed before a crash, or before a write whose answer failed). So a
+  policy new to an aggregate with history runs over it
   only through `resume` before the stream's next command. The host's `run`
   calls `resume` once at start, before it hands back its `App`, so what a
   crash left owed is run first.

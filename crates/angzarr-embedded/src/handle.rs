@@ -1972,10 +1972,12 @@ fn given_up(failure: &Failure<Rejected>) -> bool {
 
 /// What a step came to.
 enum Stepped {
-    /// It wrote events to this stream.
+    /// Its events are on this stream: it wrote them, or found them there
+    /// already (a duplicate: they landed before, and the stream may still
+    /// owe their readers). Either way the stream is settled.
     Wrote(Cover),
-    /// It wrote no event: a duplicate, a decision with none, or a fact its
-    /// destination dead-lettered.
+    /// It has no event: a decision with none, a remote target's step, or a
+    /// fact its destination dead-lettered.
     Nothing,
 }
 
@@ -2852,7 +2854,12 @@ impl<'k> Run<'k> {
 
     /// `command` as a step of its own in the stream it names: load,
     /// deduplicate, dispatch through the router, and write its events with
-    /// `positions` (or `positions` alone, when it writes no event).
+    /// `positions` (or `positions` alone, when it writes no event). A
+    /// command found applied already (its events landed before a crash, or
+    /// before a write whose answer failed) writes `positions` alone and is
+    /// answered as its first application was, [`Stepped::Wrote`] when it
+    /// has events, so its stream is settled from each reader's position as
+    /// that application's would have been: a retry finishes the chain.
     async fn attempt<P: Port>(
         &mut self,
         port: &mut P,
@@ -2873,11 +2880,14 @@ impl<'k> Run<'k> {
         }
         let cover = command.cover().clone();
         let novel = match deduplicate(port, self.registry, command).await? {
-            Deduplicated::Duplicate { .. } => {
+            Deduplicated::Duplicate { events } => {
                 if !positions.is_empty() {
                     port.write_positions(positions).await.map_err(store)?;
                 }
-                return Ok(Stepped::Nothing);
+                return Ok(match events.pages.is_empty() {
+                    true => Stepped::Nothing,
+                    false => Stepped::Wrote(cover),
+                });
             }
             Deduplicated::Novel(novel) => novel,
         };
