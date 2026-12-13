@@ -1061,6 +1061,43 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
     );
 }
 
+/// A store failure keeping a served policy step's dead letters is the
+/// step's answer over the step's own failure (owner's ruling "store wins
+/// everywhere", 2026-12-12): here the policy's bug, under
+/// [`crate::OnPolicyBug::Stay`], is dead-lettered with its position held,
+/// and the letter's write fails. Guards the lost letter hidden behind the
+/// failure it records: the bus reporting the policy's bug as if its letter
+/// were kept. The position holds.
+#[tokio::test]
+async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 13);
+    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let served = crate::toys::bus_policy(crate::toys::Unlucky);
+    let account = cover("account", 1);
+    let opening = account_page(store.inner(), 0);
+    let at = (&account, 0);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, clock())).await;
+    assert!(stepped.is_ok(), "past the opening");
+    let page = account_page(store.inner(), 1);
+    // The letter's write, the step's first, fails.
+    store.fail([Fault::Unavailable]);
+    let at = (&account, 1);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    assert!(
+        matches!(
+            &stepped,
+            Err(crate::Failure::Kernel(crate::KernelError::Store(_)))
+        ),
+        "the store's: {:?}",
+        stepped.err()
+    );
+    assert!(stored_letters(store.inner()).is_empty(), "not kept");
+    assert_eq!(position(store.inner(), "unlucky", &account), 1, "held");
+}
+
 /// A served policy's bug, dead-lettered, moves its position past the
 /// trigger, conditional on the position the bus read for the step. Another
 /// instance that served the stream further meanwhile (past the trigger and

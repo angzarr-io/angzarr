@@ -840,7 +840,9 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   a policy's or a process manager's step is a step of its own, sent
   whatever came of those before it; of their failures, a store failure is
   answered whatever failed before it, else the first (owner's ruling
-  "store wins everywhere", 2026-12-12). A policy's own
+  "store wins everywhere", 2026-12-12). So is a store failure keeping the
+  dead letters a step raised, over the step's own failure: a lost letter
+  is never hidden behind the failure it records. A policy's own
   error and a handler's bug on its command are dead-lettered and move its
   position past it, unless the kernel says to stay
   ([below](#a-policys-bug-and-its-position)). A policy's fact is never
@@ -1055,8 +1057,9 @@ reads the predecessors from the store and hands them first.
   before it, as everywhere a step's outputs or owed entries are walked:
   a served step's outputs, a refused command's replacements, a process
   manager's outputs, and `Kernel::resume`'s owed outputs and the steps
-  after them (owner's ruling "store wins everywhere", 2026-12-12). A
-  relayed step's own failure is the kernel's,
+  after them; and a store failure keeping a served step's dead letters is
+  its answer over the step's own failure (owner's ruling "store wins
+  everywhere", 2026-12-12). A relayed step's own failure is the kernel's,
   dead-lettered or its entry left pending, and the subscription is served.
   `Kernel::resume` never touches a bus's policy.
 - **Woken by a commit** (the store's `CommitNotify`, armed before each

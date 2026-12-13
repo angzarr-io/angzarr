@@ -441,6 +441,54 @@ fn a_failing_handler_dead_letters_the_book() {
     );
 }
 
+/// A store failure keeping a process manager step's dead letters is the
+/// step's answer over the step's own failure (owner's ruling "store wins
+/// everywhere", 2026-12-12): here its handler's bug, under
+/// [`crate::OnPolicyBug::Stay`], is dead-lettered with its position held,
+/// and the letter's write fails. Guards the lost letter hidden behind the
+/// failure it records: the call answering the handler's bug as if its
+/// letter were kept. The letter is still the call's answer, and the
+/// position holds.
+#[test]
+fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let answers = Answers {
+        fails: Some(CodedError::bug("toy-broken", [])),
+        ..Answers::default()
+    };
+    let (registry, _) = registered(OPENED, answers);
+    let store = FaultyStore::new(MemoryStore::new());
+    // The account's write lands; the letter's write fails.
+    store.fail([Fault::Sound, Fault::Unavailable]);
+    let kernel = Kernel::new(&registry)
+        .on_retryable(no_retries())
+        .on_policy_bug(crate::OnPolicyBug::Stay);
+    let failure = kernel
+        .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+        .ready()
+        .err();
+    let Some(crate::Failure::Downstream {
+        error,
+        dead_letters,
+        ..
+    }) = &failure
+    else {
+        panic!("downstream: {failure:?}");
+    };
+    assert!(
+        matches!(
+            error,
+            crate::StepError::Kernel(crate::KernelError::Store(_))
+        ),
+        "the store's failure answered: {error:?}"
+    );
+    assert_eq!(dead_letters.len(), 1, "the letter answered");
+    let account = cover("account", 1);
+    let kept = crate::DeadLetterStore::dead_letters(store.inner(), sref(&account));
+    assert!(kept.ready().unwrap().is_empty(), "not kept");
+    assert_eq!(position(store.inner(), NAME, &account), 0, "held");
+}
+
 /// An instance stream not forked in the trigger's edition is refused
 /// ANGZARR_REASON_EDITION_NOT_FORKED before business code: nothing is
 /// handed over, appended or sent, and the position holds at the trigger,

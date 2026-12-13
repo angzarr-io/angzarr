@@ -3698,6 +3698,49 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     );
 }
 
+/// A store failure keeping a policy step's dead letters is the step's
+/// answer over the step's own failure (owner's ruling "store wins
+/// everywhere", 2026-12-12): here the policy's bug, under
+/// [`OnPolicyBug::Stay`], is dead-lettered with its position held, and the
+/// letter's write fails. Guards the lost letter hidden behind the failure
+/// it records: the call answering the policy's bug as if its letter were
+/// kept. The letter is still the call's answer, and the position holds.
+#[test]
+fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let kernel = Kernel::new(&registry).on_policy_bug(OnPolicyBug::Stay);
+    let store = Recording::default();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    crate::toys::caught_up(&store, &registry, &account);
+    let held = position(store.inner(), "unlucky", &account);
+    // The command's write lands; the policy's letter's write fails.
+    store.fail(failing(1, Fault::Unavailable));
+    let failure = kernel
+        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .ready()
+        .expect_err("the step failed");
+    let Failure::Downstream {
+        error,
+        dead_letters,
+        ..
+    } = &failure
+    else {
+        panic!("downstream: {failure:?}");
+    };
+    assert!(
+        matches!(error, StepError::Kernel(KernelError::Store(_))),
+        "the store's failure answered: {error:?}"
+    );
+    assert_eq!(dead_letters.len(), 1, "the letter answered");
+    let kept = crate::DeadLetterStore::dead_letters(store.inner(), sref(&account));
+    let kept = kept.ready().unwrap();
+    assert!(kept.is_empty(), "not kept: {kept:?}");
+    assert_eq!(position(store.inner(), "unlucky", &account), held, "held");
+}
+
 /// Every output of a reaction failing in a way that moves the position (a
 /// handler's bug on each, dead-lettered, under the default
 /// [`OnPolicyBug::MovePast`]) moves it past the trigger once every output
@@ -3891,11 +3934,12 @@ fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
     assert!(held > trigger, "past the deposit: {held}");
 }
 
-/// Which failure a walk over owed outbox entries answers (owner's ruling,
-/// 2026-12-12): a store failure wins over a step's own whatever failed
-/// before it; otherwise the first met stands. Guards the store's failure
-/// lost behind an earlier step's, a later step's own failure displacing
-/// the store's, and a later failure of either kind displacing the first.
+/// Which failure a walk over a step's outputs or owed outbox entries
+/// answers (owner's rulings, 2026-12-12, "store wins everywhere"): a store
+/// failure wins over a step's own whatever failed before it; otherwise the
+/// first met stands. Guards the store's failure lost behind an earlier
+/// step's, a later step's own failure displacing the store's, and a later
+/// failure of either kind displacing the first.
 #[test]
 fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
     let store = |code: &'static str| {
@@ -3909,7 +3953,7 @@ fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
     let kept = |walk: Vec<(Vec<Step>, StepError)>| {
         let mut kept = None;
         for met in walk {
-            super::keep_failure(&mut kept, met);
+            kept = Some(super::keep_failure(kept, met));
         }
         kept.map(|(_, error)| error)
     };
@@ -3919,4 +3963,38 @@ fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
     assert_eq!(kept(vec![own("a"), store("s")]), Some(store("s").1));
     assert_eq!(kept(vec![store("s"), own("a")]), Some(store("s").1));
     assert_eq!(kept(vec![store("s"), store("t")]), Some(store("s").1));
+}
+
+/// A call's failure is weighed as a step's (owner's ruling "store wins
+/// everywhere", 2026-12-12): a store failure, the kernel's own or one met
+/// down the chain, wins over any other; otherwise the first stands. Guards
+/// a call's store failure (a served step's unkept letters', a resume's)
+/// lost behind a step's own failure, and a first store failure of either
+/// shape displaced by a later one.
+#[test]
+fn a_store_failure_wins_a_calls_answer_else_the_first_stands() {
+    type Answered = Failure<std::convert::Infallible>;
+    let down = |code: &'static str| {
+        let cause = angzarr_ports::Cause::new(code, []);
+        StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable(cause)))
+    };
+    let chain = |error: StepError| Answered::Downstream {
+        path: Vec::new(),
+        error,
+        dead_letters: Vec::new(),
+    };
+    let kernel = |code: &'static str| match down(code) {
+        StepError::Kernel(error) => Answered::Kernel(error),
+        _ => unreachable!("the kernel's"),
+    };
+    let own =
+        |code: &'static str| chain(StepError::PolicyFailed(coded_diagnostic::Report::new(code)));
+    let kept =
+        |first: Answered, met: Answered| format!("{:?}", super::keep_failure(Some(first), met));
+    let shown = |answered: Answered| format!("{answered:?}");
+    assert_eq!(kept(own("a"), own("b")), shown(own("a")));
+    assert_eq!(kept(own("a"), kernel("s")), shown(kernel("s")));
+    assert_eq!(kept(own("a"), chain(down("s"))), shown(chain(down("s"))));
+    assert_eq!(kept(chain(down("s")), kernel("t")), shown(chain(down("s"))));
+    assert_eq!(kept(kernel("s"), chain(down("t"))), shown(kernel("s")));
 }

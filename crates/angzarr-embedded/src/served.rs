@@ -48,13 +48,19 @@ impl<'k> Kernel<'k> {
         let reacted = (self.react_outboxed(store, &mut port, run, policy, marked)).await;
         // What the step raised and did not keep yet (its policy's bug with
         // the position held, its answer refused) has no caller left: kept
-        // in the store, placed at the trigger, as an inline step's is.
+        // in the store, placed at the trigger, as an inline step's is. A
+        // store failure keeping it is the step's answer over its own
+        // failure: a lost letter is never hidden behind the failure it
+        // records.
         let kept = port
             .write_letters(Some((source, page.plain_sequence())))
             .await;
-        let reacted = match (reacted, kept) {
-            (Ok(_), Err(e)) => Err(Failure::Kernel(KernelError::Store(e))),
-            (reacted, _) => reacted,
+        let reacted = match kept {
+            Ok(()) => reacted,
+            Err(e) => Err(keep_failure(
+                reacted.err(),
+                Failure::Kernel(KernelError::Store(e)),
+            )),
         };
         match lettered(reacted.map(Handled::Applied), letters.take())? {
             Handled::Applied(recorded) => Ok(recorded),
@@ -106,7 +112,7 @@ impl<'k> Kernel<'k> {
         let mut failed = None;
         for (order, entry) in orders.into_iter().zip(&entries) {
             if let Err(met) = run.relay(store, port, policy, &book, order, entry).await {
-                keep_failure(&mut failed, met);
+                failed = Some(keep_failure(failed, met));
             }
         }
         self.settled(run, port, failed.map_or(Ok(()), Err)).await
@@ -154,7 +160,7 @@ impl<'k> Kernel<'k> {
             };
             let relay = run.relay(store, &mut port, policy, &book, order, entry);
             if let Err(met) = relay.await {
-                keep_failure(&mut failed, met);
+                failed = Some(keep_failure(failed, met));
             }
         }
         let relayed = failed.map_or(Ok(()), Err);
@@ -547,7 +553,7 @@ impl Run<'_> {
         for (order, replacing) in orders.into_iter().zip(&replacing) {
             let relayed = Box::pin(self.relay(store, port, policy, event, order, replacing)).await;
             if let Err(met) = relayed {
-                keep_failure(&mut failed, met);
+                failed = Some(keep_failure(failed, met));
             }
         }
         failed.map(|(_, error)| error)

@@ -1284,7 +1284,7 @@ impl<'k> Kernel<'k> {
         }
         let mut failed = run.relay_owed(port).await.err();
         if let Err(met) = run.settle(port).await {
-            keep_failure(&mut failed, met);
+            failed = Some(keep_failure(failed, met));
         }
         let settled = failed.map_or(Ok(()), Err).map_err(downstream);
         let recorded = run.recorded;
@@ -1790,14 +1790,41 @@ fn lettered<R>(
 /// The path to a failing step, and why it failed.
 type Failed = (Vec<Step>, StepError);
 
-/// Keep in `kept` the failure a walk over a step's outputs, or over owed
-/// outbox entries, answers, `met` met after it: a store failure wins over
-/// a step's own, whatever failed before it (owner's rulings, 2026-12-12,
-/// "store wins everywhere"); else the first stands.
-fn keep_failure(kept: &mut Option<Failed>, met: Failed) {
-    let store = |failed: &Failed| matches!(failed.1, StepError::Kernel(KernelError::Store(_)));
-    if kept.as_ref().is_none_or(|kept| !store(kept) && store(&met)) {
-        *kept = Some(met);
+/// Of `kept`, the failure a step or a call met first (none yet), and
+/// `met`, met after it, the one it answers: a store failure wins over any
+/// other, whatever failed before it (owner's rulings, 2026-12-12, "store
+/// wins everywhere"); else the first stands. What every walk over a step's
+/// outputs or over owed outbox entries answers, and a step whose dead
+/// letters the store could not keep.
+pub(crate) fn keep_failure<F: Weighed>(kept: Option<F>, met: F) -> F {
+    match kept {
+        Some(kept) if kept.stored() || !met.stored() => kept,
+        _ => met,
+    }
+}
+
+/// A failure [`keep_failure`] weighs: whether it is the store's.
+pub(crate) trait Weighed {
+    /// Whether the store failed.
+    fn stored(&self) -> bool;
+}
+
+impl Weighed for Failed {
+    fn stored(&self) -> bool {
+        matches!(self.1, StepError::Kernel(KernelError::Store(_)))
+    }
+}
+
+impl<R> Weighed for Failure<R> {
+    fn stored(&self) -> bool {
+        matches!(
+            self,
+            Failure::Kernel(KernelError::Store(_))
+                | Failure::Downstream {
+                    error: StepError::Kernel(KernelError::Store(_)),
+                    ..
+                }
+        )
     }
 }
 
@@ -2219,8 +2246,11 @@ impl<'k> Run<'k> {
     /// 46, Q3; a split's parts in one book, decision 14.123): each command
     /// or fact it answers a step of its own, its position written after
     /// the last (or alone, when no step writes it), then the dead letters
-    /// the step raised kept. `held` is the policy's position as its run
-    /// holds it, which its mark is conditional on ([`Advance`]).
+    /// the step raised kept: a store failure keeping them is the step's
+    /// answer over its own failure ([`keep_failure`]), a lost letter never
+    /// hidden behind the failure it records. `held` is the policy's
+    /// position as its run holds it, which its mark is conditional on
+    /// ([`Advance`]).
     async fn run_policy<P: Port>(
         &mut self,
         port: &mut P,
@@ -2232,9 +2262,12 @@ impl<'k> Run<'k> {
         let ran = self.react(port, policy, source, (held, parts), path).await;
         let at = parts.first().map_or(0, EventPage::plain_sequence);
         let kept = port.write_letters(Some((source, at))).await;
-        match (ran, kept) {
-            (Ok(()), Err(e)) => Err((path.to_vec(), StepError::Kernel(KernelError::Store(e)))),
-            (ran, _) => ran,
+        match kept {
+            Ok(()) => ran,
+            Err(e) => {
+                let unkept = (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
+                Err(keep_failure(ran.err(), unkept))
+            }
         }
     }
 
@@ -2331,7 +2364,7 @@ impl<'k> Run<'k> {
             if let Err((error, moved)) = stepped {
                 moves &= moved;
                 first.get_or_insert(index);
-                keep_failure(&mut failed, (path, error));
+                failed = Some(keep_failure(failed, (path, error)));
             }
         }
         let (Some(first), Some((path, error))) = (first, failed) else {
