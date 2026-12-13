@@ -145,11 +145,15 @@ impl Conn {
     /// would be refused (`connection-lost`). `call` is a future that owns
     /// its connection, so it has let go of it when it completes. A store on
     /// a file loses no data by it, so it does not wait.
+    ///
+    /// The wait is for the one connection itself ([`returned`]), asleep
+    /// while another call or a read unit holds it, never looking again
+    /// and again.
     pub(crate) async fn settling<T>(&self, call: impl std::future::Future<Output = T>) -> T {
         let done = call.await;
         let held = self.held.held();
         if held.in_memory {
-            settle(&held.calls).await;
+            returned(&held.calls).await;
         }
         done
     }
@@ -188,6 +192,24 @@ async fn take(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>, StoreError> {
 pub(crate) async fn settle(pool: &SqlitePool) {
     while pool.num_idle() < pool.size() as usize {
         YieldNow(false).await;
+    }
+}
+
+/// Wait, asleep, until the one connection of `pool`, a store in memory's,
+/// is back in it: take it, as any call waits to (no longer than a call
+/// does, the pool's acquire timeout), and give it back at once, in this
+/// call rather than on a task, by sqlx-core 0.8.6's
+/// `PoolConnection::return_to_pool` (`src/pool/connection.rs`: "runs the
+/// drop handler eagerly instead of spawning a task"; the after-release
+/// rollback and the ping, as a drop's task runs them). It cannot be taken
+/// before a connection let go of is back: one on its way back holds the
+/// pool's permit until its task has put it back. Taken by another call
+/// first, it is back already. A failure to take it (the pool closed or
+/// its connection lost, a holder past the timeout) leaves nothing on its
+/// way back for this call to wait for.
+async fn returned(pool: &SqlitePool) {
+    if let Ok(mut conn) = pool.acquire().await {
+        conn.return_to_pool().await;
     }
 }
 
