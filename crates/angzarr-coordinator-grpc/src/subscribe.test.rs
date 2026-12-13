@@ -1,5 +1,6 @@
 //! The subscription's pure parts: the cover it follows, the watermark that
-//! keeps it free of gaps and repeats, its default policy, and what wakes it.
+//! keeps it free of gaps and repeats, its default policy, and what wakes it;
+//! and what it holds for a subscriber, its served half run step by step.
 
 use std::time::Duration;
 
@@ -86,21 +87,33 @@ fn a_followed_cover_is_one_whole_stream() {
 
 // --------------------------------------------------------- the watermark
 
-/// Why: the read is from the watermark, to the stream's end, of that
-/// stream alone.
+/// Why (review r4 F14): a read is one window of that stream alone, from
+/// where it is asked: never the stream to its end, which a subscription
+/// would hold whole for a subscriber that takes nothing. A window is one
+/// book under the reads engine's default limits.
 #[test]
-fn the_read_is_from_the_watermark_to_the_end() {
-    let position = Position {
-        cover: cover(),
-        next: 7,
-    };
+fn a_read_is_one_window_of_the_stream() {
+    let position = Position::at(cover(), 7);
     assert_eq!(
-        position.query(),
+        position.window(7),
         Query {
             cover: cover(),
-            select: Select::Range { from: 7, to: None },
+            select: Select::Range {
+                from: 7,
+                to: Some(7 + WINDOW),
+            },
             correlation: None,
         }
+    );
+    assert_eq!(WINDOW, angzarr_reads::Limits::DEFAULT.max_pages as u64);
+    let last = position.window(u64::MAX - 1);
+    assert_eq!(
+        last.select,
+        Select::Range {
+            from: u64::MAX - 1,
+            to: None
+        },
+        "a window past the last sequence is to the stream's end, never wrapped"
     );
 }
 
@@ -109,10 +122,7 @@ fn the_read_is_from_the_watermark_to_the_end() {
 /// ended.
 #[test]
 fn a_fresh_book_drops_what_was_delivered_and_moves_the_watermark() {
-    let mut position = Position {
-        cover: cover(),
-        next: 2,
-    };
+    let mut position = Position::at(cover(), 2);
     let fresh = position.fresh(book(&[0, 1, 2, 3])).expect("pages 2 and 3");
     assert_eq!(sequences(&fresh), vec![2, 3]);
     assert_eq!(position.next, 4);
@@ -128,10 +138,7 @@ fn a_fresh_book_drops_what_was_delivered_and_moves_the_watermark() {
 /// part is never sent again nor the next part taken as delivered.
 #[test]
 fn the_watermark_passes_a_split_whole() {
-    let mut position = Position {
-        cover: cover(),
-        next: 1,
-    };
+    let mut position = Position::at(cover(), 1);
     let part = |sub, sub_count| EventPage {
         sequence: Some(Sequence {
             sequence: 1,
@@ -158,10 +165,7 @@ fn the_watermark_passes_a_split_whole() {
 /// none repeated, though the sequences below the tombstone are deleted.
 #[test]
 fn a_subscriber_across_a_purge_is_sent_the_tombstone_then_what_follows() {
-    let mut position = Position {
-        cover: cover(),
-        next: 2,
-    };
+    let mut position = Position::at(cover(), 2);
     let mut purged = book(&[4]);
     purged.pages.insert(0, angzarr_ports::tombstone::page(2));
     let fresh = position
@@ -175,10 +179,7 @@ fn a_subscriber_across_a_purge_is_sent_the_tombstone_then_what_follows() {
 /// Why: an empty book (a caught-up read) is not sent, and moves nothing.
 #[test]
 fn an_empty_book_is_not_fresh() {
-    let mut position = Position {
-        cover: cover(),
-        next: 3,
-    };
+    let mut position = Position::at(cover(), 3);
     assert_eq!(position.fresh(book(&[])), None);
     assert_eq!(position.next, 3);
 }
@@ -187,10 +188,7 @@ fn an_empty_book_is_not_fresh() {
 /// rather than wrapping back to the stream's start.
 #[test]
 fn the_watermark_never_wraps() {
-    let mut position = Position {
-        cover: cover(),
-        next: u64::MAX,
-    };
+    let mut position = Position::at(cover(), u64::MAX);
     let fresh = position.fresh(book(&[u64::MAX])).expect("the last page");
     assert_eq!(sequences(&fresh), vec![u64::MAX]);
     assert_eq!(position.next, u64::MAX);
@@ -295,13 +293,7 @@ fn an_aggregate_target_starts_each_listed_stream_at_its_cursor() {
             timeline: Timeline::One(None),
         }
     );
-    assert_eq!(
-        watched.positions,
-        [Position {
-            cover: order(1, None),
-            next: 3,
-        }]
-    );
+    assert_eq!(watched.positions, [Position::at(order(1, None), 3)]);
 }
 
 /// C-0830: an aggregate target with no aggregate, an empty edition, a cursor whose
@@ -381,14 +373,8 @@ fn a_listing_adds_the_new_streams_of_the_timeline_from_their_start() {
     assert_eq!(
         watched.positions,
         [
-            Position {
-                cover: order(1, Some("what-if")),
-                next: 3,
-            },
-            Position {
-                cover: order(2, Some("what-if")),
-                next: 0,
-            },
+            Position::at(order(1, Some("what-if")), 3),
+            Position::at(order(2, Some("what-if")), 0),
         ]
     );
     // A stream target lists nothing.
@@ -398,13 +384,7 @@ fn a_listing_adds_the_new_streams_of_the_timeline_from_their_start() {
     })
     .unwrap();
     one.admit(vec![order(2, None)], &|_: &Cover| true);
-    assert_eq!(
-        one.positions,
-        [Position {
-            cover: order(1, None),
-            next: 2,
-        }]
-    );
+    assert_eq!(one.positions, [Position::at(order(1, None), 2)]);
 }
 
 /// An `AggregateFrom` naming no edition: every edition's.
@@ -491,24 +471,30 @@ fn forked_book(sequences: &[u64], forks: &[u64]) -> EventBook {
 /// ancestors' (main's, or an ancestor edition's), sent under their own
 /// covers; sending them again under the edition's would deliver a main
 /// page twice. The own fork is the timeline's last fork page (an
-/// ancestor's lies below it), across the books of one read; a read from
-/// past the fork holds none and is all the edition's own.
-#[test]
-fn an_edition_stream_read_for_every_edition_is_its_own_pages_only() {
-    let own = |books: Vec<EventBook>| -> Vec<Vec<u64>> {
-        own_pages(books).iter().map(sequences).collect()
+/// ancestor's lies below it), found window by window from the watermark
+/// (review r4 F14: nothing of the stream held); a stream read from past
+/// its fork holds none and is all the edition's own.
+#[tokio::test]
+async fn an_edition_streams_own_fork_is_its_last_from_the_watermark() {
+    let at = |pages: Vec<EventPage>, next: u64| {
+        let reads = Paged::with_pages(vec![(order(1, Some("what-if")), pages)]);
+        let position = Position::at(order(1, Some("what-if")), next);
+        async move { own_fork(&reads, &position).await.expect("read") }
     };
-    assert_eq!(own(vec![forked_book(&[0, 1, 2, 3, 4], &[3])]), [vec![3, 4]]);
+    let pages = |n: u64, forks: &[u64]| forked_book(&(0..n).collect::<Vec<_>>(), forks).pages;
+    assert_eq!(at(pages(5, &[3]), 0).await, Some(3));
     assert_eq!(
-        own(vec![
-            forked_book(&[0, 1, 2, 3], &[3]),
-            forked_book(&[4, 5, 6], &[5])
-        ]),
-        [vec![5, 6]],
+        at(pages(7, &[3, 5]), 0).await,
+        Some(5),
         "forked from an edition: its own fork is the last"
     );
-    assert_eq!(own(vec![book(&[5, 6]), book(&[7])]), [vec![5, 6], vec![7]]);
-    assert_eq!(own(Vec::new()), Vec::<Vec<u64>>::new());
+    assert_eq!(
+        at(pages(WINDOW + 5, &[2, WINDOW + 2]), 0).await,
+        Some(WINDOW + 2),
+        "found past the first window"
+    );
+    assert_eq!(at(pages(7, &[3]), 4).await, None, "read from past its fork");
+    assert_eq!(at(Vec::new(), 0).await, None);
 }
 
 /// C-0955, C-1082: under a subscription to one edition, a stream is sent
@@ -625,4 +611,238 @@ fn too_slow_is_resource_exhausted_under_the_distributed_key() {
     );
     assert_eq!(coded.key, "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW");
     assert!(coded.args.is_empty());
+}
+
+// ------------------------------------------- what is held for a subscriber
+
+/// A read half over pages held in memory, one stream per cover, each
+/// stream's pages sequenced from 0: each read answered as one book of what
+/// it selects, at the stream's head, and counted.
+struct Paged {
+    streams: Vec<(Cover, Vec<EventPage>)>,
+    /// The books handed out holding a page.
+    books: std::sync::atomic::AtomicUsize,
+}
+
+impl Paged {
+    /// `streams`, each cover with its number of pages.
+    fn new(streams: Vec<(Cover, u64)>) -> Paged {
+        let streams = streams
+            .into_iter()
+            .map(|(cover, pages)| (cover, book(&(0..pages).collect::<Vec<_>>()).pages))
+            .collect();
+        Paged::with_pages(streams)
+    }
+
+    /// `streams`, each cover with its pages, sequenced from 0.
+    fn with_pages(streams: Vec<(Cover, Vec<EventPage>)>) -> Paged {
+        Paged {
+            streams,
+            books: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    fn books(&self) -> usize {
+        self.books.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl angzarr_coordinator::Served for Paged {
+    fn reach(&self, _aggregate: &str) -> angzarr_coordinator::Reach {
+        angzarr_coordinator::Reach::Ip
+    }
+}
+
+impl Queries for Paged {
+    fn events<'a>(&'a self, query: &'a Query) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>> {
+        let stream = self.streams.iter().find(|(cover, _)| *cover == query.cover);
+        let held = stream.map_or(&[][..], |(_, pages)| pages.as_slice());
+        let pages: Vec<EventPage> = (held.iter())
+            .filter(|page| query.select.keeps(page))
+            .cloned()
+            .collect();
+        if !pages.is_empty() {
+            self.books.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        let read = EventBook {
+            cover: Some(query.cover.clone()),
+            pages,
+            next_sequence: Some(Sequence::at(held.len() as u64)),
+            ..EventBook::default()
+        };
+        Box::pin(async move { Ok(vec![read]) })
+    }
+
+    fn streams<'a>(
+        &'a self,
+        aggregate: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+        let covers = (self.streams.iter())
+            .map(|(cover, _)| cover.clone())
+            .filter(|cover| aggregate.is_none_or(|a| a == cover.aggregate))
+            .collect();
+        Box::pin(async move { Ok(covers) })
+    }
+
+    fn edition_known<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>> {
+        Box::pin(async { Ok(true) })
+    }
+}
+
+impl Follows for Paged {
+    fn next_commit(&self) -> Option<CommitWait> {
+        None
+    }
+
+    fn change_token(&self) -> BoxFuture<'_, Result<ChangeToken, ReadError>> {
+        Box::pin(async { Ok(ChangeToken::new([0, 0])) })
+    }
+}
+
+/// The host's spawner as a test holds it: each task kept for the test to
+/// poll, so what a subscription's served half has done by any point is
+/// what the test let it do.
+#[derive(Default)]
+struct Held(std::sync::Mutex<Vec<BoxFuture<'static, ()>>>);
+
+impl angzarr_ports::Spawn for Held {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        self.0.lock().unwrap().push(task);
+    }
+}
+
+/// The one served half `held` was handed.
+fn served_half(held: &Held) -> BoxFuture<'static, ()> {
+    let mut tasks = held.0.lock().unwrap();
+    assert_eq!(tasks.len(), 1, "one subscription, one task");
+    tasks.pop().unwrap()
+}
+
+/// `task` run as far as it goes without the test: until it waits.
+fn run_until_it_waits(task: &mut BoxFuture<'static, ()>) {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(task.as_mut().poll(&mut cx).is_pending(), "it follows on");
+}
+
+/// The next book the subscriber's stream holds, if it holds one now.
+fn taken(stream: &mut Books) -> Option<EventBook> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match stream.as_mut().poll_next(&mut cx) {
+        std::task::Poll::Ready(Some(book)) => Some(book.expect("a book")),
+        _ => None,
+    }
+}
+
+/// An edge over `reads` behind the trusted gate, its subscriptions held by
+/// `follow`, each served half kept by the spawner it returns.
+fn held_edge(
+    reads: Paged,
+    follow: Follow,
+) -> (Edge<(), Paged, angzarr_coordinator::Trusted>, Arc<Held>) {
+    let held = Arc::new(Held::default());
+    let coordinator =
+        angzarr_coordinator::Coordinator::new((), reads, angzarr_coordinator::Trusted);
+    let edge = Edge::new(Arc::new(coordinator), held.clone()).with_follow(follow);
+    (edge, held)
+}
+
+/// A buffer of one book, and patience that never runs out in a test.
+fn one_held() -> Follow {
+    held(1, Duration::from_secs(3600))
+}
+
+/// The books a subscriber of `edge`'s first subscription takes, one at a
+/// time, its served half run between takes until it waits; at each take,
+/// how many books were read and not yet taken.
+fn take_every_book(
+    edge: &Edge<(), Paged, angzarr_coordinator::Trusted>,
+    task: &mut BoxFuture<'static, ()>,
+    stream: &mut Books,
+) -> (Vec<EventBook>, Vec<usize>) {
+    let mut books = Vec::new();
+    let mut ahead = Vec::new();
+    loop {
+        run_until_it_waits(task);
+        ahead.push(edge.coordinator.reads().books() - books.len());
+        match taken(stream) {
+            Some(book) => books.push(book),
+            None => return (books, ahead),
+        }
+    }
+}
+
+/// review r4 F14, queries-and-subscriptions.md §5: the server holds a
+/// bounded number of books unsent for each subscriber. A catch-up over a
+/// long stream is read a window at a time into the subscriber's buffer,
+/// after the call is answered, each read made only once the last is in the
+/// buffer: a subscriber that takes nothing holds its buffer and one read,
+/// never the stream. Read whole first, one slow subscriber of a long
+/// stream holds the stream in memory, and a few exhaust it. Counted, not
+/// timed: the served half is run only as far as the test lets it.
+#[tokio::test]
+async fn a_catch_up_holds_a_subscriber_its_buffer_and_one_read() {
+    let pages = 3 * 1000 + 5;
+    let (edge, held) = held_edge(Paged::new(vec![(order(1, None), pages)]), one_held());
+    let request = SubscribeRequest {
+        target: Some(subscribe_request::Target::Stream(StreamFrom {
+            cover: Some(order(1, None)),
+            from_sequence: None,
+        })),
+    };
+    let mut stream = edge
+        .subscribe(Request::new(request))
+        .await
+        .expect("subscribed")
+        .into_inner();
+    assert_eq!(
+        edge.coordinator.reads().books(),
+        0,
+        "nothing read before the answer"
+    );
+    let mut task = served_half(&held);
+    let (books, ahead) = take_every_book(&edge, &mut task, &mut stream);
+    assert!(
+        ahead.iter().all(|&ahead| ahead <= 2),
+        "the buffer's one book and one read: {ahead:?}"
+    );
+    let sequences: Vec<u64> = books.iter().flat_map(sequences).collect();
+    assert_eq!(
+        sequences,
+        (0..pages).collect::<Vec<_>>(),
+        "every page, once, in order"
+    );
+}
+
+/// review r4 F14: an aggregate subscription with no cursors reads every
+/// stream of the aggregate from its start; it too is read a stream and a
+/// window at a time into the subscriber's buffer, so a subscriber that
+/// takes nothing holds its buffer and one read, whatever the aggregate
+/// holds, and is sent every stream's pages in the end.
+#[tokio::test]
+async fn an_aggregate_catch_up_holds_its_buffer_and_one_read_whatever_the_aggregate_holds() {
+    let streams: Vec<(Cover, u64)> = (1..=40).map(|root| (order(root, None), 5)).collect();
+    let (edge, held) = held_edge(Paged::new(streams), one_held());
+    let request = SubscribeRequest {
+        target: Some(subscribe_request::Target::Aggregate(every_from(Vec::new()))),
+    };
+    let mut stream = edge
+        .subscribe(Request::new(request))
+        .await
+        .expect("subscribed")
+        .into_inner();
+    assert_eq!(
+        edge.coordinator.reads().books(),
+        0,
+        "nothing read before the answer"
+    );
+    let mut task = served_half(&held);
+    let (books, ahead) = take_every_book(&edge, &mut task, &mut stream);
+    assert!(
+        ahead.iter().all(|&ahead| ahead <= 2),
+        "the buffer's one book and one read: {ahead:?}"
+    );
+    assert_eq!(books.len(), 40, "one book per stream");
+    for book in &books {
+        assert_eq!(sequences(book), [0, 1, 2, 3, 4]);
+    }
 }
