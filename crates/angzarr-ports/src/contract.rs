@@ -28,7 +28,7 @@
 //! |---|---|---|
 //! | `base` (the form with no section name) | [`Store`] | a store |
 //! | `purge` | [`Purge`] | a store |
-//! | `purge_not_enabled` | [`Purge`], a build without the `purge` feature | a store |
+//! | `purge_not_enabled` | [`Purge`], a store built without its `purge` feature | a store |
 //! | `editions` | [`Editions`] | a store |
 //! | `editions_purge` | [`Editions`], [`Purge`] | a store |
 //! | `shared_handles` (was `pair`) | [`Store`] | two handles |
@@ -1257,13 +1257,15 @@ pub async fn two_instances_racing_on_one_position_land_one<S: Store>((a, b): (S,
 
 // ------------------------------------------------------------ purge (opt-in)
 
-#[cfg(not(feature = "purge"))]
-/// Without the `purge` feature a purge is not enabled: the port is visible
-/// and refuses. It answers [`StoreError::PurgeNotEnabled`] at the stream's
-/// head, at a stale head and on a stream never written alike, and removes
-/// nothing: the stream reads as it did, with no tombstone, its snapshot and
-/// command ids stay, and no stream is made. The code that deletes history
-/// is compiled only with the feature.
+/// A store built without its `purge` feature does not enable a purge: the
+/// port is visible and refuses. It answers [`StoreError::PurgeNotEnabled`]
+/// at the stream's head, at a stale head and on a stream never written
+/// alike, and removes nothing: the stream reads as it did, with no
+/// tombstone, its snapshot and command ids stay, and no stream is made. The
+/// code that deletes history is compiled only with the feature.
+///
+/// In every build of the suite: whether a store refuses is its own crate's
+/// feature, which may be off where this crate's `purge` is on.
 pub async fn a_purge_is_not_enabled_and_removes_nothing<S>(store: S)
 where
     S: Store + Purge,
