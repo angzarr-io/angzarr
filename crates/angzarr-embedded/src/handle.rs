@@ -1631,12 +1631,13 @@ impl<'k> Kernel<'k> {
     }
 
     /// One committed `book` through the projector `handler`, named `name`,
-    /// its failure by its class (decisions 14.37 and 14.41): a retryable
-    /// bug is run again under [`OnRetryable`], then dead-lettered with its
-    /// retry count; any other (a bug, its own ABORTED among them, or a
-    /// business status, which a projector never has a right to) is
-    /// dead-lettered at once. With retrying off, a retryable
-    /// failure is returned and not dead-lettered, as a step's is.
+    /// its failure by its class ([`project_once`]; decisions 14.37 and
+    /// 14.41): a retryable bug is run again under [`OnRetryable`], then
+    /// dead-lettered with its retry count; any other (a bug, its own
+    /// ABORTED or a panic among them, or a business status, which a
+    /// projector never has a right to) is dead-lettered at once. With
+    /// retrying off, a retryable failure is returned and not
+    /// dead-lettered, as a step's is.
     async fn project_book(
         &self,
         name: &str,
@@ -1649,14 +1650,10 @@ impl<'k> Kernel<'k> {
         };
         let mut retries = 0;
         loop {
-            let error = match super::sync::guarded_dispatch(name, handler, &request).await {
-                Ok(_) => return Ok(()),
-                Err(error) => error,
+            let (error, retryable) = match project_once(name, handler, &request).await {
+                Ok(()) => return Ok(()),
+                Err(failed) => failed,
             };
-            let retryable = matches!(
-                class(error.grpc as i32),
-                Class::BugRetryable | Class::BusinessImmediate
-            );
             let error = KernelError::Router(error);
             if !retryable {
                 dead_letter::write(
@@ -1959,6 +1956,27 @@ fn raced(failure: &Failure<Rejected>) -> Option<&StoreError> {
 struct Tries {
     retries: u32,
     races: u32,
+}
+
+/// `handler`, the projector `name`, handed `request` once, its failure
+/// classed (decisions 14.37 and 14.41), inline ([`Kernel::project_book`])
+/// and on a bus ([`Kernel::project_served`]) alike: dispatched through
+/// [`guarded_dispatch`](super::sync::guarded_dispatch), so a panic is its
+/// [`ProjectorPanicked`](super::ProjectorPanicked) and its own ABORTED its
+/// bug ([`route::from_handler`]), only a retryable bug
+/// ([`Class::BugRetryable`]) may be run again. The failure, and whether
+/// it may.
+async fn project_once(
+    name: &str,
+    handler: &dyn DynProjectorHandler,
+    request: &cpb::ProjectRequest,
+) -> Result<(), (angzarr_router::error::CodedError, bool)> {
+    let error = match super::sync::guarded_dispatch(name, handler, request).await {
+        Ok(_) => return Ok(()),
+        Err(error) => error,
+    };
+    let retryable = class(error.grpc as i32) == Class::BugRetryable;
+    Err((error, retryable))
 }
 
 /// Whether `failure` is a step given up at a cap, dead-lettered already:

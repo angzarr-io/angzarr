@@ -2141,6 +2141,86 @@ async fn a_relayed_command_whose_handler_faults_is_cleared() {
     assert_eq!(pending, 0, "given up");
 }
 
+/// A projector answering ABORTED of its own, or panicking.
+struct Faulting {
+    panics: bool,
+}
+
+impl ProjectorHandler for Faulting {
+    fn name(&self) -> &str {
+        "faulting"
+    }
+
+    async fn dispatch(&self, _: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
+        if self.panics {
+            panic!("the view is corrupt");
+        }
+        Err(CodedError {
+            code: "toy-view-aborted".to_string(),
+            extras: Default::default(),
+            grpc: angzarr_router::error::GrpcCode::Aborted,
+        })
+    }
+}
+
+/// `projector` served on the bus, handed account 1's first event on the
+/// first of several attempts: its failure, whether it was passed (its
+/// letter kept) or held, and the letters raised.
+fn served_first(
+    projector: Faulting,
+) -> (
+    Option<(coded_diagnostic::Report, bool)>,
+    Vec<crate::v1::AngzarrDeadLetter>,
+) {
+    let registry = registry();
+    let log = crate::MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 0);
+    let account = cover("account", 1);
+    let book = crate::v1::EventBook {
+        cover: Some(account.clone()),
+        pages: pages(&store, &account)[..1].to_vec(),
+        ..crate::v1::EventBook::default()
+    };
+    let handler: &dyn DynProjectorHandler = &projector;
+    let first = (Some((&account, 0)), 0, false);
+    let served = kernel.project_served(&store, ("faulting", handler), &book, first, at(30).now);
+    (served.ready().err(), log.letters())
+}
+
+/// A bus-served projector's own ABORTED is its bug, as an inline one's is
+/// (ABORTED is the coordinator's alone, the owner's ruling Q1): dead-lettered
+/// at once, under its bug's code, and passed. Guards it held and retried to
+/// the cap as a retryable failure, then dead-lettered with a retry count
+/// (review r3 F4).
+#[test]
+fn a_served_projectors_own_aborted_is_its_bug_dead_lettered_at_once() {
+    let (failure, letters) = served_first(Faulting { panics: false });
+    let Some((_, passed)) = failure else {
+        panic!("its failure: {failure:?}");
+    };
+    assert!(passed, "dead-lettered and passed, never held");
+    let letter = crate::toys::one_letter(letters);
+    assert_eq!(letter.retry_count, 0, "at once: {letter:?}");
+    assert_eq!(letter.source_component, "faulting");
+}
+
+/// A bus-served projector that panics is answered as an inline one is,
+/// [`crate::ProjectorPanicked`]'s code, its bug, dead-lettered at once;
+/// the panic never unwinds out of the bus's serve (review r3 F4).
+#[test]
+fn a_served_projector_that_panics_is_its_bug_dead_lettered_at_once() {
+    let (failure, letters) = served_first(Faulting { panics: true });
+    let Some((report, passed)) = failure else {
+        panic!("its failure: {failure:?}");
+    };
+    assert!(passed, "dead-lettered and passed, never held");
+    let code = coded_diagnostic::Diagnostic::code(&report).to_string();
+    assert_eq!(code, "angzarr-embedded-projector-panicked");
+    assert_eq!(crate::toys::one_letter(letters).retry_count, 0);
+}
+
 /// Every dead letter the store keeps about an account or a ledger stream,
 /// as the codes of their reasons.
 fn stored_letters(store: &MemoryStore) -> Vec<String> {

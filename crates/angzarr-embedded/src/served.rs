@@ -239,12 +239,14 @@ impl<'k> Kernel<'k> {
     }
 
     /// A projector a bus serves (`name`, `handler`) handed `book` once,
-    /// its failure classed as an inline projector's is: a retryable one held
-    /// (the bus retries it, on its delay), but on its `last` attempt
-    /// dead-lettered at its cap (`attempt` its retries so far); any other
-    /// dead-lettered at once. Its letter is kept in the store, placed at
-    /// `at`, stamped `now`. Failed, the failure and whether its letter was
-    /// kept (the bus then moves past it; else it is held).
+    /// its failure classed as an inline projector's is, by the one
+    /// classifier ([`project_once`]: a panic or its own ABORTED is its
+    /// bug): a retryable one held (the bus retries it, on its delay), but
+    /// on its `last` attempt dead-lettered at its cap (`attempt` its
+    /// retries so far); any other dead-lettered at once. Its letter is
+    /// kept in the store, placed at `at`, stamped `now`. Failed, the
+    /// failure and whether its letter was kept (the bus then moves past
+    /// it; else it is held).
     pub(crate) async fn project_served<S: Store>(
         &self,
         store: &S,
@@ -256,14 +258,10 @@ impl<'k> Kernel<'k> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
-        let error = match handler.dispatch(&request).await {
-            Ok(_) => return Ok(()),
-            Err(error) => error,
+        let (error, retryable) = match project_once(name, handler, &request).await {
+            Ok(()) => return Ok(()),
+            Err(failed) => failed,
         };
-        let retryable = matches!(
-            class(error.grpc as i32),
-            Class::BugRetryable | Class::BusinessImmediate
-        );
         let error = KernelError::Router(error);
         let failure = Report::of(&error);
         if retryable && !last {
