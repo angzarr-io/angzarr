@@ -284,22 +284,6 @@ pub(crate) fn verdict(verdict: angzarr_coordination::Verdict) -> CodedError {
     spec_coded(verdict.reason, verdict.args)
 }
 
-/// One of angzarr-embedded's own failures, INTERNAL under its own `code`
-/// (an upcast's failure): a spec key is [`spec_coded`]'s instead. Never a
-/// handler's bug, which angzarr-router's `CodedError::bug` answers as
-/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with the handler's code as its
-/// cause.
-pub(crate) fn internal(
-    code: &str,
-    extras: impl IntoIterator<Item = (String, String)>,
-) -> CodedError {
-    CodedError {
-        code: code.to_string(),
-        extras: extras.into_iter().collect(),
-        grpc: GrpcCode::Internal,
-    }
-}
-
 /// A diagnostic's args as text pairs ([`angzarr_proto::v1::Diagnostic::flat_args`]):
 /// the flat form a coded error's extras and a transport's metadata carry
 /// (decision 14.37).

@@ -29,14 +29,24 @@ const REFUSED: u64 = 99;
 /// The process manager, its own state: the next account sequence it is
 /// owed and how many of its own events it has folded; the cents of each
 /// `Record` it sends (above the ledger's limit, the ledger refuses it);
-/// and every refusal its callback was handed, with the count folded then.
+/// every refusal its callback was handed, with the count folded then; and
+/// where each event it folded sat, as its `apply` was handed it.
 #[derive(Clone, Default)]
 struct Tracking {
     next_source: u64,
     folded: i64,
     cents: i64,
     refusals: Arc<Mutex<Vec<(Refused, i64)>>>,
+    folds: Arc<Mutex<Vec<Folded>>>,
 }
+
+/// An event's place as an `apply` was handed it: its stream, its sequence
+/// and its meta.
+type Folded = (
+    Option<Cover>,
+    crate::v1::Sequence,
+    Option<crate::v1::EventMeta>,
+);
 
 impl State for Tracking {
     type Anchor = ledger::LedgerSnapshot;
@@ -56,9 +66,11 @@ impl ProcessManager for Tracking {
     type Event = ledger::Recorded;
     type Sources = Account;
 
-    fn apply(state: &mut Self, event: &ledger::Recorded, _: &crate::PageContext<'_>) {
+    fn apply(state: &mut Self, event: &ledger::Recorded, page: &crate::PageContext<'_>) {
         state.next_source = event.source_sequence + 1;
         state.folded += 1;
+        let folded = (page.cover.cloned(), page.sequence, page.meta.cloned());
+        state.folds.lock().unwrap().push(folded);
     }
 
     /// An `Opened` records its event and sends the ledger a `Record`; a
@@ -270,6 +282,43 @@ fn a_refused_command_comes_back_to_its_refusal_callback_on_its_state() {
         })
     );
     assert!(log.letters().is_empty(), "{:?}", log.letters());
+}
+
+/// An applier sees the same meta for an event when deciding as on replay
+/// (`PageContext::meta`'s promise): each event the process manager answers,
+/// React's and its refusal callback's, is folded while deciding with the
+/// meta its stream stores it under, causation included. Guards the router
+/// folding with no causation while the kernel stores produced provenance
+/// naming the trigger (review r5 F4), so a state rebuilt later differs
+/// from the one decided on.
+#[test]
+fn an_applier_sees_an_event_alike_deciding_and_on_replay() {
+    let folds = Arc::default();
+    let tracking = Tracking {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        folds: Arc::clone(&folds),
+        ..Tracking::default()
+    };
+    let registry = registered(move || tracking.clone());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    let stored = pages(&store, &instance());
+    assert_eq!(stored.len(), 3, "React's, the callback's, React's");
+    let folds = folds.lock().unwrap().clone();
+    // Each decided once, then replayed by every later answer: 0 by the
+    // callback and the second React, 1 by the second React.
+    assert_eq!(folds.len(), 6, "{folds:?}");
+    for page in &stored {
+        let at = page.sequence.unwrap_or_default();
+        let replay = (Some(instance()), at, page.meta.clone());
+        let seen: Vec<&Folded> = folds.iter().filter(|(_, s, _)| *s == at).collect();
+        assert!(!seen.is_empty(), "{at:?} folded");
+        for folded in seen {
+            assert_eq!(*folded, replay, "{at:?}");
+        }
+    }
 }
 
 /// One with no refusal callback answers a refusal as a bug, the router's

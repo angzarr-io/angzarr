@@ -1763,6 +1763,134 @@ fn scripted<'h>(
     Bus::over(angzarr_bus::Pumped::new(script), host)
 }
 
+/// A timer the test advances: each wait asked of it ends at the first
+/// [`Stepped::advance`] after it was asked, never on its own.
+#[derive(Default)]
+struct Stepped {
+    ticks: Mutex<Ticks>,
+}
+
+/// What a [`Stepped`] timer keeps.
+#[derive(Default)]
+struct Ticks {
+    /// How many times it was advanced.
+    now: u64,
+    /// Every wait asked of it, in order.
+    asked: Vec<Duration>,
+    /// The waits pending on the next advance.
+    wakers: Vec<std::task::Waker>,
+}
+
+impl Stepped {
+    /// Every wait asked so far ends.
+    fn advance(&self) {
+        let wakers = {
+            let mut ticks = self.ticks.lock().unwrap();
+            ticks.now += 1;
+            std::mem::take(&mut ticks.wakers)
+        };
+        wakers.into_iter().for_each(std::task::Waker::wake);
+    }
+
+    fn asked(&self) -> Vec<Duration> {
+        self.ticks.lock().unwrap().asked.clone()
+    }
+}
+
+impl Wait for Stepped {
+    fn wait(&self, after: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        let asked_at = {
+            let mut ticks = self.ticks.lock().unwrap();
+            ticks.asked.push(after);
+            ticks.now
+        };
+        Box::pin(std::future::poll_fn(move |cx| {
+            let mut ticks = self.ticks.lock().unwrap();
+            if ticks.now > asked_at {
+                return std::task::Poll::Ready(());
+            }
+            ticks.wakers.push(cx.waker().clone());
+            std::task::Poll::Pending
+        }))
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+}
+
+/// A broker that takes no publish: each is recorded (its stream and
+/// sequences) and refused.
+#[derive(Default)]
+struct Unreachable {
+    refused: Mutex<Vec<(Cover, Vec<u64>)>>,
+}
+
+impl angzarr_bus::Publish for Unreachable {
+    type Error = Option<std::convert::Infallible>;
+
+    fn publish<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> impl Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a {
+        let sequences = pages.iter().map(|page| page.plain_sequence()).collect();
+        (self.refused.lock().unwrap()).push((stream.clone(), sequences));
+        std::future::ready(Err(None))
+    }
+}
+
+/// Why: a bus over a broker hands only what the broker was given, and an
+/// event whose publish failed after its commit (the broker unreachable,
+/// its stream full) was given to none: when it is the last of its stream,
+/// no later delivery reveals the gap (review r2 F1). The kernel's step
+/// stands whatever the publish answers, so the bus sweeps each
+/// subscription's scope on the host's timer, every host's `every`, once
+/// caught up, and the event is handed at the next sweep, with no transport
+/// delivering it.
+#[tokio::test]
+async fn a_bus_over_a_transport_sweeps_for_an_event_whose_publish_failed() {
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let broker = Unreachable::default();
+    let kernel = kernel(&registry).publish_to(&broker);
+    let timer = Stepped::default();
+    let nothing: [(Cover, u64, angzarr_bus::Body); 0] = [];
+    let script = angzarr_bus::contract::Scripted::new(nothing);
+    let host = Host::new(&store, &kernel, &clock, &timer, EVERY, FULL);
+    let mut bus = Bus::over(angzarr_bus::Pumped::new(script), host);
+    let worker = Worker::new("worker");
+    work(&mut bus, &worker, 1).unwrap();
+    let caught = bus.caught_up();
+    let account = cover("account", 1);
+    let mut committed = false;
+    serve_until(&mut bus, |_| {
+        if !committed && caught.is("worker") {
+            committed = true;
+            assert_eq!(timer.asked(), [EVERY], "caught up, the sweep waits");
+            let deposit = command(account.clone(), AccountCmd::Deposit(3).to_any()).id(3);
+            let sampled = at(12);
+            let step = kernel.handle::<Account, _>(&store, deposit, &sampled);
+            step.ready().unwrap();
+            assert_eq!(
+                *broker.refused.lock().unwrap(),
+                [(account.clone(), vec![2])],
+                "committed, its publish refused"
+            );
+            assert_eq!(worker.done_of(&account), [vec![0], vec![1]], "not handed");
+            timer.advance();
+        }
+        worker.done_of(&account).len() == 3
+    })
+    .await;
+    assert_eq!(
+        worker.done_of(&account),
+        [vec![0], vec![1], vec![2]],
+        "the event no transport delivered, swept"
+    );
+}
+
 /// A delivery waiting on a predecessor no source has is dead-lettered at
 /// the retry cap, its letter kept at the delivery's sequence, naming the
 /// subscription, the stream and the missing sequence, for a projector and
@@ -2898,6 +3026,98 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
     let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
     assert_eq!(relayed, Ok(()), "a step's own failure is not answered");
     assert_eq!(relayed_on_open::pending(&store), 1, "still owed");
+}
+
+/// The account's upcaster sidecar, never described: it counts as
+/// unreachable (decision 14.155), so every account event it may upcast is
+/// UPCASTER_UNAVAILABLE. Never called.
+struct Undescribed;
+
+impl crate::UpcastPort for Undescribed {
+    fn upcast<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::cpb::UpcastRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<
+        'a,
+        Result<crate::angzarr_router::cpb::UpcastResponse, crate::UpcastError>,
+    > {
+        unreachable!("an undescribed sidecar is never sent anything")
+    }
+}
+
+/// The toys, the account upcast through a sidecar not described yet: what
+/// a bus opening before the sidecar's coordinator hands in its description
+/// meets.
+fn registry_awaiting_the_upcaster() -> Registry {
+    let mut registry = registry();
+    let _awaited = registry
+        .upcast_sidecar("account", "account-sidecar", Undescribed)
+        .unwrap();
+    registry
+}
+
+/// Whether `relayed` answers UNAVAILABLE ANGZARR_REASON_UPCASTER_UNAVAILABLE.
+fn upcaster_unavailable(relayed: &Result<(), crate::KernelError>) -> bool {
+    use crate::angzarr_router::error::GrpcCode;
+    let coded = relayed
+        .as_ref()
+        .err()
+        .and_then(crate::KernelError::as_coded);
+    coded.is_some_and(|coded| {
+        coded.code == "ANGZARR_REASON_UPCASTER_UNAVAILABLE" && coded.grpc == GrpcCode::Unavailable
+    })
+}
+
+/// A policy's pending entry whose trigger cannot be upcast on open (its
+/// upcaster not described yet) stays queued and the open is answered
+/// UNAVAILABLE ANGZARR_REASON_UPCASTER_UNAVAILABLE (upcasting.md section 5:
+/// queued deliveries stay queued, the caller answered to retry). Guards
+/// the entry skipped and the open answered `Ok`, its outputs undelivered
+/// with nothing reported until the next serve (review r3 F8).
+#[tokio::test]
+async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answered() {
+    let down = crate::toys::failing_ledger(unavailable);
+    let store = MemoryStore::new();
+    opened(&store, &down, 1, 5);
+    let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    let page = account_page(&store, 0);
+    let at = (&cover("account", 1), 0);
+    let stepping = kernel(&down);
+    let stepped = stepping.react_served(&store, entry_of(&served), at, &page, clock());
+    assert!(stepped.await.is_err(), "the relay failed");
+    assert_eq!(relayed_on_open::pending(&store), 1);
+    let awaiting = registry_awaiting_the_upcaster();
+    let kernel = kernel(&awaiting);
+    let relayed = (kernel.relay_pending(&store, entry_of(&served), clock())).await;
+    assert!(upcaster_unavailable(&relayed), "{relayed:?}");
+    assert_eq!(relayed_on_open::pending(&store), 1, "still pending");
+    assert!(ledger_records(&store).is_empty());
+}
+
+/// The same for a process manager's owed output: its trigger cannot be
+/// upcast on open, so it stays owed and the open is answered UNAVAILABLE
+/// ANGZARR_REASON_UPCASTER_UNAVAILABLE. Guards the trigger's failure
+/// answered `Ok` as a step's own (review r3 F8).
+#[tokio::test]
+async fn an_owed_output_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answered() {
+    let down = crate::toys::failing_ledger(unavailable);
+    let store = MemoryStore::new();
+    opened(&store, &down, 1, 5);
+    let served =
+        BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
+            .unwrap();
+    let page = account_page(&store, 0);
+    let at = (&cover("account", 1), 0);
+    let stepping = kernel(&down);
+    let stepped = stepping.manage_served(&store, manager_of(&served), at, &page, clock());
+    assert!(stepped.await.is_err(), "the send failed");
+    assert_eq!(relayed_on_open::pending(&store), 1);
+    let awaiting = registry_awaiting_the_upcaster();
+    let kernel = kernel(&awaiting);
+    let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
+    assert!(upcaster_unavailable(&relayed), "{relayed:?}");
+    assert_eq!(relayed_on_open::pending(&store), 1, "still owed");
+    assert!(ledger_records(&store).is_empty());
 }
 
 /// Of the entries relayed on open, a store failure is answered whatever

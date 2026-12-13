@@ -121,10 +121,11 @@ pub struct PageContext<'a> {
     /// - A page folded at decide time ([`rebuild::Rebuilder::apply_emitted`],
     ///   [`rebuild::PageOrigin::Emitted`]: the decision's own events, every
     ///   step's) is folded with the meta its coordinator will stamp on it,
-    ///   built from the request the router was handed
-    ///   ([`context::CommandContext::event_meta`], the one builder a
-    ///   coordinator stamps with too). The answered events themselves are
-    ///   payloads only: the coordinator wraps and stamps them.
+    ///   built from the request the router was handed by the one builder a
+    ///   coordinator stamps with too: [`context::CommandContext::event_meta`]
+    ///   for an aggregate's, [`PageContext::caused_meta`] of the page that
+    ///   caused it for a process manager's. The answered events themselves
+    ///   are payloads only: the coordinator wraps and stamps them.
     ///
     /// A policy reads its trigger's correlation here (decision 14.36: it
     /// may name that correlation as the root).
@@ -140,6 +141,69 @@ impl<'a> PageContext<'a> {
             sequence: page.sequence.unwrap_or_default(),
             meta: page.meta.as_ref(),
         }
+    }
+
+    /// The meta of an event the process manager `component` records
+    /// because of this page, its cause (decision 14.136): produced
+    /// provenance naming the page (its book's cover and its sequence), the
+    /// process manager and the page's causation depth + 1
+    /// ([`EventMetaExt::depth`]); the page's correlation, the instance's
+    /// root; recorded at `recorded_at` under `rules_version`.
+    ///
+    /// The ONE builder of it: a coordinator stamps a process manager's
+    /// events with it, and the router folds them with it while deciding
+    /// ([`process_manager::ProcessManagerDispatch`]), so an applier reads
+    /// at decide time exactly what replay will hand it.
+    pub fn caused_meta(
+        &self,
+        component: &str,
+        recorded_at: Option<prost_types::Timestamp>,
+        rules_version: &str,
+    ) -> pb::EventMeta {
+        let produced = pb::Produced {
+            causation: Some(pb::EventRef {
+                stream: self.cover.cloned(),
+                sequence: Some(self.sequence),
+            }),
+            component: component.to_string(),
+            depth: self.meta.map_or(0, EventMetaExt::depth) + 1,
+        };
+        pb::EventMeta {
+            causation: Some(pb::event_meta::Causation::Event(pb::EventCause {
+                produced: Some(produced),
+            })),
+            correlation_id: self.meta.and_then(|meta| meta.correlation_id.clone()),
+            recorded_at,
+            rules_version: rules_version.to_string(),
+        }
+    }
+}
+
+/// What the router reads of an event's meta (types.proto, EventMeta).
+pub trait EventMetaExt {
+    /// The causation depth of the input that recorded the event: a
+    /// produced command's or fact's, or, for a process manager's event,
+    /// its causing event's; else 0 (a client's command, an external fact;
+    /// decisions 14.126 and 14.136). What the event causes is one deeper.
+    fn depth(&self) -> u32;
+}
+
+impl EventMetaExt for pb::EventMeta {
+    fn depth(&self) -> u32 {
+        use pb::event_meta::Causation;
+        let produced = match &self.causation {
+            Some(Causation::Command(cause)) => match &cause.provenance {
+                Some(pb::command_cause::Provenance::Produced(produced)) => Some(produced),
+                _ => None,
+            },
+            Some(Causation::Fact(cause)) => match &cause.provenance {
+                Some(pb::fact_cause::Provenance::Produced(produced)) => Some(produced),
+                _ => None,
+            },
+            Some(Causation::Event(cause)) => cause.produced.as_ref(),
+            None => None,
+        };
+        produced.map_or(0, |produced| produced.depth)
     }
 }
 

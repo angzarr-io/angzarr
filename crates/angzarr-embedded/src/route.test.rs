@@ -154,10 +154,11 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
             rejected.code().len(),
             rejected.args().len(),
         );
-        let bug = super::internal(
-            &format!("CHILD_BROKE_{n}"),
-            [(format!("table_{n}"), n.to_string())],
-        );
+        let bug = CodedError {
+            code: format!("CHILD_BROKE_{n}"),
+            extras: [(format!("table_{n}"), n.to_string())].into(),
+            grpc: angzarr_router::error::GrpcCode::Internal,
+        };
         let routed = crate::KernelError::Router(bug.clone());
         let routed = (routed.to_string(), routed.code().len(), routed.args().len());
         let handler_bug = CodedError::bug(

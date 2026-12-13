@@ -644,14 +644,16 @@ impl Registry {
         Ok(self)
     }
 
-    /// A fresh `D` state: the registered factory's, else the default.
     /// Whether a load of an `aggregate` stream may start from `snapshot`
     /// (docs/design/snapshots.md section 3): the catalog's rules (its
     /// state type and rules version, [`Catalog::snapshot_usable`]), and,
     /// for a typed aggregate, its state restores it ([`State::restore`]), so
-    /// one a state that takes no snapshots, or one it refuses, is not
-    /// offered: the stream is replayed from its first event. An aggregate
-    /// handled elsewhere is held to the catalog's rules alone.
+    /// a snapshot its state does not restore (a state that takes no
+    /// snapshots restores none) is not offered: the stream is replayed from
+    /// its first event. Any other aggregate listed here (one a hand-written
+    /// handler takes, in this process or a child's) is held to the
+    /// catalog's rules alone; one not listed here (a remote aggregate, an
+    /// unknown one) has no usable snapshot.
     pub(crate) fn snapshot_usable(
         &self,
         aggregate: &str,
@@ -667,6 +669,8 @@ impl Registry {
         self.catalog.snapshot_usable(aggregate, snapshot) && restores()
     }
 
+    /// A fresh `D` state: the factory `D` was registered with, else
+    /// `D::State::default()` (`D` not registered as a typed aggregate here).
     pub(crate) fn fresh<D: Aggregate>(&self) -> D::State {
         self.handlers
             .get(D::NAME)
@@ -709,14 +713,18 @@ impl Registry {
     /// application's and every policy step's, is handed to the port, and
     /// nothing of it is loaded or written here. Refused for an aggregate
     /// registered already, here or remote, and for one whose events a
-    /// policy or projector here handles ([`Misconfigured::RemoteSource`]):
-    /// a remote aggregate stays remote, its events never here.
+    /// policy, projector or process manager here handles
+    /// ([`Misconfigured::RemoteSource`]), whichever registered first: a
+    /// remote aggregate stays remote, its events never here.
     pub fn remote(
         &mut self,
         aggregate: &str,
         coordinator: impl CoordinatorPort + 'static,
     ) -> Result<&mut Self, Misconfigured> {
-        self.catalog.list_remote(aggregate)?;
+        let manager = (self.managers.iter())
+            .find(|entry| entry.sources.iter().any(|source| source == aggregate))
+            .map(|entry| entry.name.as_str());
+        self.catalog.list_remote(aggregate, manager)?;
         self.remotes
             .insert(aggregate.to_string(), Box::new(coordinator));
         Ok(self)

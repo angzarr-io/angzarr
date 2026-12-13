@@ -504,10 +504,10 @@ command id fixed before it leaves so a retry is deduplicated there, then
 handed to the port; nothing of its stream is loaded or written here.
 **Remote stays remote** (owner rulings, 2026-10-30): a correlation its
 sender left unset is forwarded unset, so the remote coordinator applies its
-own defaults (a process manager's root, decision 14.31); and a policy or
-projector here whose source is a remote aggregate is refused at registration,
-in either order (`Misconfigured::RemoteSource`), since that aggregate's events
-are never here. Its answer (`Answered`: accepted, with its events and
+own defaults (a process manager's root, decision 14.31); and a policy,
+projector or process manager here whose source is a remote aggregate is
+refused at registration, in either order (`Misconfigured::RemoteSource`),
+since that aggregate's events are never here. Its answer (`Answered`: accepted, with its events and
 its `DeliveryOutcome`, or refused, with the typed refusal) comes back as a
 local aggregate's: its events (in the chain's books, not among the steps
 written here), DUPLICATE, a refusal, or a failure by its status's class.
@@ -1067,10 +1067,15 @@ reads the predecessors from the store and hands them first.
   failure run again) is relayed when the policy is next served
   (`Kernel::relay_pending`), as a served process manager's owed output
   is sent (`Kernel::relay_owed_served`), before its subscription is
-  served. A store failure there, a relayed step's or one keeping its dead
-  letters included, fails the serve (owner's rulings, 2026-12-12): the
-  entry stays pending (unless its step gave up at the retry cap) and a
-  transient failure is not retried in place. Of several failures, a store
+  served, each with its trigger upcast as its step's was. A store failure
+  there, a relayed step's or one keeping its dead letters included, fails
+  the serve (owner's rulings, 2026-12-12): the entry stays pending (unless
+  its step gave up at the retry cap) and a transient failure is not
+  retried in place. So does an upcaster that could not be reached (a
+  sidecar not described yet), UNAVAILABLE
+  `ANGZARR_REASON_UPCASTER_UNAVAILABLE`: an entry whose trigger it would
+  upcast stays pending, unrelayed (upcasting.md §5: queued deliveries stay
+  queued). Of several failures, a store
   failure is answered whatever failed before it, as everywhere a step's
   outputs or owed entries are walked: a served step's outputs, a refused
   command's replacements, a process manager's outputs, and

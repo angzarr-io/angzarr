@@ -687,3 +687,101 @@ fn readers_of_distinct_names_are_registered() {
     );
     assert_eq!(registry.all_managers().count(), 1);
 }
+
+/// A coordinator elsewhere that registration never calls: a registry only
+/// routes an aggregate to it.
+struct Elsewhere;
+
+impl crate::CoordinatorPort for Elsewhere {
+    fn handle(&self, _: crate::v1::CommandBook) -> crate::Coordinated<'_> {
+        unreachable!("registration calls no coordinator")
+    }
+
+    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
+        unreachable!("registration calls no coordinator")
+    }
+}
+
+/// Remote stays remote (owner ruling): a remote aggregate's events are its
+/// coordinator's and never land here, so a process manager here reading
+/// them would never run. Routing the aggregate remote is refused whatever
+/// the order, under the one key naming both: before the manager registers
+/// (the manager is refused) and after it (the routing is), where the
+/// routing was accepted when only policies and projectors were consulted
+/// (review r3 F5). The routing refused, the aggregate is not remote.
+#[test]
+fn routing_remote_an_aggregate_a_process_manager_reads_is_refused_in_either_order() {
+    let refused = Some(Misconfigured::RemoteSource {
+        aggregate: "account".to_string(),
+        component: "onboard".to_string(),
+    });
+    let mut remote_first = Registry::new();
+    remote_first.remote("account", Elsewhere).unwrap();
+    let manager_after = remote_first.described_process_manager(manager_named("onboard"), Idle);
+    assert_eq!(
+        manager_after.err(),
+        refused,
+        "the manager after the routing"
+    );
+    let mut manager_first = Registry::new();
+    manager_first
+        .described_process_manager(manager_named("onboard"), Idle)
+        .unwrap();
+    let routed_after = manager_first.remote("account", Elsewhere).map(drop);
+    assert_eq!(routed_after.err(), refused, "the routing after the manager");
+    assert!(
+        manager_first.target("account").is_none(),
+        "not routed remote"
+    );
+    assert_eq!(
+        manager_first.catalog().remotes().count(),
+        0,
+        "not listed remote"
+    );
+    assert!(
+        manager_first.remote("ledger", Elsewhere).is_ok(),
+        "an aggregate it does not read"
+    );
+}
+
+/// What `Registry::snapshot_usable` says it offers beyond the catalog's
+/// rules (docs/design/snapshots.md section 3), each case its doc names:
+/// a typed aggregate's snapshot when its state restores it, a hand-written
+/// handler's under the catalog's rules alone (no state of its own here to
+/// restore it), and none for an aggregate not listed here, a remote one
+/// included. Guards the doc and the code drifting apart (review r3 F11).
+#[test]
+fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
+    let mut registry = registry();
+    registry
+        .command_handler(
+            "hello",
+            Hello,
+            named("hello", aggregate_of("hello", Some(base_state()))),
+        )
+        .unwrap();
+    registry.remote("bank", Elsewhere).unwrap();
+    let snapshot = |state: crate::Any, rules: &str| Snapshot {
+        sequence: Some(crate::v1::Sequence::at(3)),
+        state: Some(state),
+        rules_version: rules.to_string(),
+    };
+    let restored = snapshot(pack(&account::AccountState::default()), "v2");
+    assert!(registry.snapshot_usable("account", &restored), "typed");
+    let hello = crate::Any {
+        type_url: "/toy.hello.v1.State".to_string(),
+        value: Default::default(),
+    };
+    assert!(
+        registry.snapshot_usable("hello", &snapshot(hello.clone(), "h1")),
+        "hand-written, under the catalog's rules"
+    );
+    assert!(
+        !registry.snapshot_usable("hello", &snapshot(hello.clone(), "h2")),
+        "hand-written, another rules version"
+    );
+    assert!(
+        !registry.snapshot_usable("bank", &snapshot(hello, "h1")),
+        "remote"
+    );
+}

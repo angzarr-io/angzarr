@@ -159,24 +159,21 @@ impl<S> ProcessManagerDispatch<S> {
     }
 
     /// Folds `reaction`'s events into the state, each seen as it will be
-    /// persisted on the instance's stream (at its sequence on from the
-    /// history's head, with the correlation, rules version and acceptance
-    /// instant it will carry), then adds them and its outputs, each naming
-    /// `cause`, to the answer.
+    /// persisted on the instance's stream: at its sequence on from the
+    /// history's head, with the meta its coordinator stamps on an event
+    /// `cause` caused ([`PageContext::caused_meta`]: the causation, the
+    /// correlation, the acceptance instant and the rules version it will
+    /// carry); then adds them and its outputs, each naming `cause`, to the
+    /// answer.
     fn take(
         &self,
         answering: &mut Answering<S>,
         reaction: Reaction,
-        cause: pb::Sequence,
+        cause: &PageContext<'_>,
         stream: &Stream<'_>,
     ) -> Result<(), CodedError> {
         let at = stream.next_sequence + answering.events.len() as u64;
-        let meta = pb::EventMeta {
-            causation: None,
-            correlation_id: stream.correlation_id.cloned(),
-            recorded_at: stream.recorded_at,
-            rules_version: self.rules_version.clone(),
-        };
+        let meta = cause.caused_meta(&self.name, stream.recorded_at, &self.rules_version);
         self.rebuilder.apply_emitted(
             &mut answering.state,
             &reaction.events,
@@ -192,10 +189,12 @@ impl<S> ProcessManagerDispatch<S> {
                     .into_iter()
                     .map(|event| cpb::ProcessManagerEvent {
                         event: Some(event),
-                        cause: Some(cause),
+                        cause: Some(cause.sequence),
                     }),
             );
-        answering.outputs.extend(caused_by(reaction.outputs, cause));
+        answering
+            .outputs
+            .extend(caused_by(reaction.outputs, cause.sequence));
         Ok(())
     }
 
@@ -237,8 +236,8 @@ impl<S> ProcessManagerDispatch<S> {
             };
             let context = PageContext::of(book.cover.as_ref(), page);
             let reaction = call_handler(|| thunk(event, &answering.state, &context))?;
-            let stream = Stream::of(req.history.as_ref(), context.meta, req.recorded_at);
-            self.take(&mut answering, reaction, context.sequence, &stream)?;
+            let stream = Stream::of(req.history.as_ref(), req.recorded_at);
+            self.take(&mut answering, reaction, &context, &stream)?;
         }
         Ok(self.answer(answering))
     }
@@ -271,32 +270,26 @@ impl<S> ProcessManagerDispatch<S> {
         let context = refusal_context(refused.trigger.as_ref(), sent);
         let mut answering = self.start(req.history.as_ref())?;
         let reaction = call_handler(|| callback(command, refusal, &answering.state, &context))?;
-        let stream = Stream::of(req.history.as_ref(), context.trigger.meta, req.recorded_at);
-        self.take(&mut answering, reaction, context.trigger.sequence, &stream)?;
+        let stream = Stream::of(req.history.as_ref(), req.recorded_at);
+        self.take(&mut answering, reaction, &context.trigger, &stream)?;
         Ok(self.answer(answering))
     }
 }
 
 /// The instance's stream as the events it answers will be persisted on it:
-/// its cover and head, from its history, and the correlation (the trigger's,
-/// which is the instance's root) and acceptance instant they will carry.
+/// its cover and head, from its history, and the acceptance instant they
+/// will carry.
 struct Stream<'a> {
     cover: Option<&'a pb::Cover>,
     next_sequence: u64,
-    correlation_id: Option<&'a pb::Uuid>,
     recorded_at: Option<prost_types::Timestamp>,
 }
 
 impl<'a> Stream<'a> {
-    fn of(
-        history: Option<&'a pb::EventBook>,
-        trigger: Option<&'a pb::EventMeta>,
-        recorded_at: Option<prost_types::Timestamp>,
-    ) -> Self {
+    fn of(history: Option<&'a pb::EventBook>, recorded_at: Option<prost_types::Timestamp>) -> Self {
         Stream {
             cover: history.and_then(|b| b.cover.as_ref()),
             next_sequence: crate::next_sequence(history),
-            correlation_id: trigger.and_then(|meta| meta.correlation_id.as_ref()),
             recorded_at,
         }
     }

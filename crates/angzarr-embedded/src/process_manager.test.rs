@@ -820,6 +820,32 @@ fn a_refused_command_comes_back_to_the_refusal_callback() {
     assert!(owed.is_empty(), "the refused command's entry is cleared");
 }
 
+/// The refusal callback is handed its instance's head as React is: its
+/// history book's `next_sequence`, the sequence its first event is stored
+/// at. Guards the router folding the callback's events from sequence 0
+/// while the kernel stores them from the head, so an applier saw one
+/// sequence deciding and another on replay.
+#[test]
+fn a_refusal_callback_is_handed_its_instances_head() {
+    let answers = Answers {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        ..Answers::default()
+    };
+    let refusals = Arc::clone(&answers.refusals);
+    let (registry, handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let react = handed.lock().unwrap()[0].history.clone().unwrap();
+    assert_eq!(react.next_sequence, Some(Sequence::at(0)), "React's head");
+    let refusals = refusals.lock().unwrap().clone();
+    assert_eq!(refusals.len(), 1, "called once");
+    let history = refusals[0].history.clone().unwrap();
+    assert_eq!(history.pages.len(), 1, "React's event is its history");
+    assert_eq!(history.next_sequence, Some(Sequence::at(1)), "its head");
+    let own = pages(&store, &instance(None));
+    assert_eq!(own[1].sequence, Some(Sequence::at(1)), "stored at the head");
+}
+
 /// A refusal callback that fails is the process manager's bug: the
 /// refused command it was handed is dead-lettered rejected_refusal, its
 /// instance's stream named in it, and nothing is appended to the instance

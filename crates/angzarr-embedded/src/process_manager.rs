@@ -15,14 +15,14 @@
 //! its own and clears its entry once the step is done.
 
 use angzarr_ports::{is_fork, OutboxEntry};
-use angzarr_proto::v1::{event_meta, EventCause, EventMeta, Produced};
+use angzarr_proto::v1::EventMeta;
 
 use super::*;
 use crate::error::cover_text;
 use crate::payload::type_name;
 use crate::policy::{
-    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, cover_in,
-    depth_of, page_of, refusal_answered, Order, OutputBody,
+    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, cover_in, page_of,
+    refusal_answered, Order, OutputBody,
 };
 use crate::registry::ProcessManagerEntry;
 use crate::store::Stepped;
@@ -538,11 +538,12 @@ impl Run<'_> {
     /// `rejected`, back to its ReactToRefusal (decision 14.136): handed the
     /// refused command with its instance's stream set (the one its
     /// correlation, its trigger's, roots: process-managers.md §3), the
-    /// instance's history as loaded now and the time, its answer checked
-    /// and stamped as React's ([`Run::checked`]), its outputs' ids the refused
-    /// command's (decision 14.145); its events and outputs in one write,
-    /// run again on the new head while it loses the race, then its outputs
-    /// sent. Its failure, an answer failing its checks included, is its
+    /// instance's history as loaded now with its head (`next_sequence`,
+    /// where its events are stored from, as React's is) and the time, its
+    /// answer checked and stamped as React's ([`Run::checked`]), its
+    /// outputs' ids the refused command's (decision 14.145); its events and
+    /// outputs in one write, run again on the new head while it loses the
+    /// race, then its outputs sent. Its failure, an answer failing its checks included, is its
     /// bug: the refused command dead-lettered rejected_refusal, its
     /// instance named (decision 14.151). What came of it: whether the
     /// refused command's entry is done (a store's failure leaves it
@@ -578,6 +579,7 @@ impl Run<'_> {
                 refused: Some(refused.clone()),
                 history: Some(EventBook {
                     cover: Some(instance.clone()),
+                    next_sequence: Some(Sequence::at(head)),
                     pages: history.pages,
                     ..EventBook::default()
                 }),
@@ -711,32 +713,22 @@ fn no_instance(
 }
 
 /// The meta of an event `manager` answered, caused by `cause`, a page of
-/// `source`: produced provenance naming that page, the process manager
-/// and the page's depth + 1, the page's correlation, recorded at
-/// `recorded_at` under the registered rules version (decision 14.136).
+/// `source`, recorded at `recorded_at` under the registered rules version:
+/// angzarr-router's one builder of it ([`crate::PageContext::caused_meta`]:
+/// produced provenance naming that page, the process manager and the
+/// page's depth + 1, the page's correlation; decision 14.136), the meta the
+/// router folds the event with while deciding.
 fn caused_meta(
     manager: &ProcessManagerEntry,
     source: &Cover,
     cause: &EventPage,
     recorded_at: prost_types::Timestamp,
 ) -> EventMeta {
-    let cause_meta = cause.meta.clone().unwrap_or_default();
-    let produced = Produced {
-        causation: Some(EventRef {
-            stream: Some(source.clone()),
-            sequence: cause.sequence,
-        }),
-        component: manager.name.clone(),
-        depth: depth_of(&cause_meta) + 1,
-    };
-    EventMeta {
-        causation: Some(event_meta::Causation::Event(EventCause {
-            produced: Some(produced),
-        })),
-        correlation_id: cause_meta.correlation_id,
-        recorded_at: Some(recorded_at),
-        rules_version: manager.rules_version.clone(),
-    }
+    crate::PageContext::of(Some(source), cause).caused_meta(
+        &manager.name,
+        Some(recorded_at),
+        &manager.rules_version,
+    )
 }
 
 /// `order` as `origin`'s outbox entry: its id the receiver's dedup key,
