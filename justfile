@@ -43,6 +43,7 @@ staged_tree := "target/staged-tree"
 # No crate needs a feature turned on, or a step run, to be tested.
 feature_rules := ""
 features_prepare := ""
+test_also := "test-plain"
 
 # List the recipes.
 default:
@@ -212,6 +213,15 @@ wasm-router:
 [no-exit-message]
 test-pkg +packages: (_require-nextest "test-pkg")
     @just _run test-pkg "{{packages}}" tests just _tests {{packages}}
+
+# The tests a feature compiles out (`cfg(not(feature = "X"))` in a crate's
+# tests), which `test`'s build of the whole workspace, its dev-dependencies'
+# features on, cannot hold: scripts/plain-test.sh runs the crates holding them
+# alone, as `test-pkg` does, and fails if one of them is built with its X on.
+# `test` runs it after the workspace's tests (`test_also`).
+[no-exit-message]
+test-plain: (_require-nextest "test-plain")
+    @just _run test-plain "feature-off tests" tests scripts/plain-test.sh
 
 # The workspace's `#[ignore]`d tests, by cargo-nextest (`--run-ignored only`):
 # slow ones (angzarr-build's local apps, built and run against angzarr-embedded

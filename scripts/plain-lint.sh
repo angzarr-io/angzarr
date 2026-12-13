@@ -18,9 +18,11 @@
 # angzarr-ports' `contract` and `memory`, which hold such bodies. A crate whose
 # X another crate's build needs on goes in another group.
 #
-# The check that every body is linted reads the build's own record of each
-# library's features (cargo's `compiler-artifact` messages): a crate with such
-# a body that no group lints with its X off fails the pass.
+# The bodies, and the check that every one is linted, are
+# scripts/feature-off.sh's (`sites bodies`, `units lib`, `guard`): it reads the
+# build's own record of each linted library's features (cargo's
+# `compiler-artifact` messages), and a crate with such a body that no group
+# lints with its X off fails the pass.
 #
 # Usage: plain-lint.sh (from `just lint`). Prints clippy's diagnostics; exits
 # 1 on a warning, an error or a body no group lints with its feature off.
@@ -42,36 +44,19 @@ trap 'rm -rf "$work"' EXIT
 
 rc=0
 for n in "${!groups[@]}"; do
-    crates=${groups[$n]%%|*}
+    read -ra crates <<< "${groups[$n]%%|*}"
     read -ra args <<< "${groups[$n]#*|}"
     packages=()
-    for crate in $crates; do packages+=(-p "$crate"); done
+    for crate in "${crates[@]}"; do packages+=(-p "$crate"); done
     status=0
     cargo clippy -q --message-format="$format" "${packages[@]}" --lib "${args[@]}" \
         -- -D warnings > "$work/$n.json" || status=$?
     jq -rj 'select(.reason == "compiler-message") | .message.rendered' "$work/$n.json"
     [ "$status" -eq 0 ] || rc=$status
-    # Each linted library's features, as "<crate> <feature>" lines (and
-    # "<crate>" alone), the crate as its package is named.
-    for crate in $crates; do
-        lib=${crate//-/_}
-        jq -r --arg lib "$lib" --arg crate "$crate" \
-            'select(.reason == "compiler-artifact" and .target.name == $lib
-                and (.target.kind | index("lib")))
-             | $crate, ($crate + " " + .features[])' "$work/$n.json"
-    done >> "$work/linted"
+    # Only the group's own crates: clippy lints no other.
+    scripts/feature-off.sh units lib "$work/$n.json" "${crates[@]}" >> "$work/linted"
 done
 [ "$rc" -eq 0 ] || exit 1
 
-# Every `not(feature = "X")` outside the tests, as "<crate> <X>": the crate
-# must be linted in some group with X off (in more groups than with X on).
-while read -r crate feature; do
-    groups_in=$(grep -cx "$crate" "$work/linted" || true)
-    with_on=$(grep -cx "$crate $feature" "$work/linted" || true)
-    if [ "$groups_in" -le "$with_on" ]; then
-        echo "plain lint: $crate has a body under not(feature = \"$feature\") that no group lints with $feature off: add $crate to a group of scripts/plain-lint.sh where it is off"
-        exit 1
-    fi
-done < <(grep -rnoE --include='*.rs' 'not\(\s*feature\s*=\s*"[^"]+"' crates/*/src \
-    | grep -v '\.test\.rs:' \
-    | sed -E 's#^crates/([^/]+)/.*feature\s*=\s*"([^"]+)"$#\1 \2#' | sort -u)
+scripts/feature-off.sh sites bodies > "$work/sites"
+scripts/feature-off.sh guard "$work/sites" "$work/linted" "plain lint (scripts/plain-lint.sh's groups)"

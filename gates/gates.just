@@ -34,6 +34,10 @@
 #                        on itself).
 #   features_prepare     a recipe of the justfile's, run before the tests
 #                        whenever a feature rule turns a feature on.
+#   test_also            a recipe of the justfile's that `test` runs once the
+#                        workspace's tests pass: tests a build of the whole
+#                        workspace cannot hold (one with a feature off that
+#                        another crate's dev-dependency turns on).
 #
 # and this recipe, which the hooks call: `lint` (clippy, through `_run`).
 #
@@ -203,10 +207,11 @@ secrets-scan-staged:
         --config '{{gates_root}}/.gitleaks.toml' '{{gates_root}}'
 
 # Every test in the workspace, by cargo-nextest (`_tests`), every feature of
-# `feature_rules` on.
+# `feature_rules` on; then `test_also`, if any.
 [no-exit-message]
 test: (_require-nextest "test")
     @just --justfile '{{gates_root}}/justfile' _run test workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
+    @if [ -n '{{test_also}}' ]; then just --justfile '{{gates_root}}/justfile' {{test_also}}; fi
 
 # `test`, with the `purge` feature on (the flavour with the purge capability).
 # `GATE_FEATURES` is read by `_tests`; the log is test-purge.log.
