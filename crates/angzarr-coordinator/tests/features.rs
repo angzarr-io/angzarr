@@ -1,6 +1,6 @@
 //! The features keep a read-only container free of command code: with
 //! `commands` off the crate has no `commands` module, no `Commands`, no
-//! `Synced`, no `Unserved`, no `NoCommands`; the default build has both
+//! `Synced`, no `NoCommands`; the default build has both
 //! halves. Each case builds a probe example against the feature set, in the
 //! same target directory as the tests (cargo's own lock serializes them).
 

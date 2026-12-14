@@ -2,11 +2,10 @@ use std::collections::BTreeMap;
 
 use angzarr_coordinator_base::{Code, Coded, Refusal};
 use angzarr_proto::v1::{Cover, EventBook};
-use coded_diagnostic::Diagnostic;
 
 use super::*;
 use crate::support::block_on;
-use crate::{Arrival, Reach, Unauthenticated, Unimplemented};
+use crate::{Reach, Unimplemented};
 
 /// An endpoint's own failure: its native unknown-aggregate, apart from a
 /// coded refusal of the edge's.
@@ -84,69 +83,6 @@ fn fact(aggregate: &str) -> ReferenceBook {
         cover: cover(aggregate),
         ..ReferenceBook::default()
     }
-}
-
-/// An aggregate not served to the arrival is answered as the endpoint's own
-/// unknown-aggregate, the real reason beside it for the log.
-#[test]
-fn an_unserved_aggregate_is_answered_as_the_endpoints_unknown_aggregate() {
-    let unserved = route_command(&endpoint(), "table", Arrival::Ip).unwrap_err();
-    assert_eq!(
-        unserved.answer(),
-        &Failure::UnknownAggregate("table".to_string())
-    );
-    assert_eq!(
-        unserved.hidden(),
-        Some(&Hidden {
-            aggregate: "table".to_string(),
-            arrival: Arrival::Ip,
-            reach: Reach::Loopback,
-        })
-    );
-    // An aggregate nothing names answers the same way, so hidden and missing
-    // cannot be told apart.
-    let missing = route_command(&endpoint(), "hand", Arrival::Loopback).unwrap_err();
-    assert_eq!(
-        missing.answer(),
-        &Failure::UnknownAggregate("hand".to_string())
-    );
-    assert_eq!(missing.hidden().map(|h| h.reach), Some(Reach::None));
-}
-
-/// A served aggregate routes.
-#[test]
-fn a_served_aggregate_routes() {
-    assert_eq!(
-        route_command(&endpoint(), "table", Arrival::Loopback),
-        Ok(())
-    );
-}
-
-/// The endpoint's own failure is answered as it is, and has no hidden
-/// reason.
-#[test]
-fn an_endpoint_failure_unserved_is_its_own_answer() {
-    let failure = Failure::UnknownAggregate("x".to_string());
-    let unserved = Unserved::Failed(failure.clone());
-    assert_eq!(unserved.answer(), &failure);
-    assert_eq!(unserved.hidden(), None);
-}
-
-/// A bad credential is not a hidden answer: it has its own code, names no
-/// aggregate, arrival or reach, and the endpoint's own failure carries no hidden
-/// reason.
-#[test]
-fn unauthenticated_is_not_hidden() {
-    let hidden = route_command(&endpoint(), "table", Arrival::Ip).unwrap_err();
-    let reason = hidden.hidden().expect("a hidden aggregate has its reason");
-    assert_ne!(Unauthenticated.code(), reason.code());
-    assert!(Unauthenticated.args().is_empty());
-    let failed = Unserved::Failed(Failure::from(Coded::new(
-        Code::Internal,
-        "angzarr-coordinator-unauthenticated",
-        [],
-    )));
-    assert_eq!(failed.hidden(), None);
 }
 
 /// An endpoint that takes `handle` alone answers every other operation
