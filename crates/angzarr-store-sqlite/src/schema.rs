@@ -6,7 +6,7 @@
 
 use sea_query::Iden;
 
-#[derive(Iden)]
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum Events {
     Table,
     Domain,
@@ -21,7 +21,7 @@ pub(crate) enum Events {
     Parent,
 }
 
-#[derive(Iden)]
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum Snapshots {
     Table,
     Domain,
@@ -29,4 +29,36 @@ pub(crate) enum Snapshots {
     Root,
     Snapshot,
     Wire,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum DeadLetters {
+    Table,
+    Domain,
+    Edition,
+    Root,
+}
+
+/// The timeline a stream reads in its edition, a common table expression
+/// of the reads (`statements::chain`): each edition back to main, with the
+/// sequence its rows are read below.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Chain {
+    Table,
+    Edition,
+    Upto,
+}
+
+/// A table whose rows are keyed by stream.
+pub(crate) trait Keyed: Iden + Copy + 'static {
+    /// The key's columns: domain (the aggregate), edition, root.
+    const KEY: [Self; 3];
+}
+
+impl Keyed for Events {
+    const KEY: [Self; 3] = [Events::Domain, Events::Edition, Events::Root];
+}
+
+impl Keyed for Snapshots {
+    const KEY: [Self; 3] = [Snapshots::Domain, Snapshots::Edition, Snapshots::Root];
 }

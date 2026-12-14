@@ -300,16 +300,15 @@ async fn a_read_unit_judges_an_edition_as_of_its_moment() {
     assert_eq!(unit.head(e).await.unwrap().next_sequence, 1);
 }
 
-/// How SQLite plans `sql` with `args` text parameters on a migrated
-/// database, a row per step.
-async fn plan_of(store: &SqliteStore, sql: &str, args: &[&str]) -> Vec<String> {
+/// How SQLite plans `lookup` on a migrated database, a row per step.
+async fn plan_of(store: &SqliteStore, lookup: &impl sea_query_binder::SqlxBinder) -> Vec<String> {
     let mut conn = store.connection().await.unwrap();
+    let (sql, values) = statements::sqlite(lookup);
     let explain = format!("EXPLAIN QUERY PLAN {sql}");
-    let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(&explain);
-    for arg in args {
-        query = query.bind(*arg);
-    }
-    let rows = query.fetch_all(&mut *conn).await.unwrap();
+    let rows = sqlx::query_as_with::<_, (i64, i64, i64, String), _>(&explain, values)
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
     rows.into_iter().map(|(.., detail)| detail).collect()
 }
 
@@ -320,12 +319,12 @@ async fn plan_of(store: &SqliteStore, sql: &str, args: &[&str]) -> Vec<String> {
 #[tokio::test]
 async fn the_edition_lookups_use_the_index_of_edition_rows() {
     let store = open_in_memory().await.unwrap();
-    for (name, sql, args) in [
-        ("LIST_EDITIONS", statements::LIST_EDITIONS, &[][..]),
-        ("EDITION_EXISTS", statements::EDITION_EXISTS, &["x"][..]),
-        ("EDITION_STREAMS", statements::EDITION_STREAMS, &["x"][..]),
+    for (name, lookup) in [
+        ("list_editions", statements::list_editions()),
+        ("edition_exists", statements::edition_exists("x")),
+        ("edition_streams", statements::edition_streams("x")),
     ] {
-        let plan = plan_of(&store, sql, args).await;
+        let plan = plan_of(&store, &lookup).await;
         let on_events: Vec<&String> = plan
             .iter()
             .filter(|step| step.contains(" events"))

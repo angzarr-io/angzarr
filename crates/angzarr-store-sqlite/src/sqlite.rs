@@ -42,10 +42,7 @@ use angzarr_ports::{
     WireStamp, Write, Written,
 };
 use prost::Message;
-#[cfg(feature = "purge")]
-use prost::Name;
 use prost_types::Timestamp;
-use sea_query::SqliteQueryBuilder;
 use sea_query_binder::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
@@ -54,6 +51,7 @@ use sqlx::{Connection, Database, Row, Sqlite, Transaction, TransactionManager};
 
 use crate::connections::SqliteConnections;
 use crate::error::{damaged, no_data_version, unavailable, undecodable, Damage, SqlError};
+use crate::statements::StoredKey;
 use crate::{rows, statements, Dialect, Integrity};
 
 /// SQLite keeps NULLs distinct in a key, so the main timeline is `''`.
@@ -398,7 +396,7 @@ impl SqliteStore {
                     .conn
                     .exec()
                     .await?
-                    .built_execute(statements::delete_snapshots())
+                    .execute(statements::delete_snapshots())
                     .await;
                 self.pushed(removed)
             })
@@ -806,7 +804,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         self.sent.fetch_add(1, Ordering::Relaxed);
     }
 
-    async fn rows(
+    async fn rows_sql(
         &mut self,
         sql: &str,
         values: impl IntoIterator<Item = Value>,
@@ -824,7 +822,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         query.fetch_all(&mut *self.conn).await.map_err(unavailable)
     }
 
-    async fn execute(
+    async fn execute_sql(
         &mut self,
         sql: &str,
         values: impl IntoIterator<Item = Value>,
@@ -843,8 +841,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(done.rows_affected())
     }
 
-    async fn built(&mut self, statement: impl SqlxBinder) -> Result<Vec<SqliteRow>, StoreError> {
-        let (sql, values) = statement.build_sqlx(SqliteQueryBuilder);
+    /// The rows `statement` answers.
+    async fn rows(&mut self, statement: impl SqlxBinder) -> Result<Vec<SqliteRow>, StoreError> {
+        let (sql, values) = statements::sqlite(&statement);
         self.count();
         sqlx::query_with(&sql, values)
             .fetch_all(&mut *self.conn)
@@ -852,8 +851,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             .map_err(unavailable)
     }
 
-    async fn built_execute(&mut self, statement: impl SqlxBinder) -> Result<u64, StoreError> {
-        let (sql, values) = statement.build_sqlx(SqliteQueryBuilder);
+    /// `statement` run: how many rows it changed.
+    async fn execute(&mut self, statement: impl SqlxBinder) -> Result<u64, StoreError> {
+        let (sql, values) = statements::sqlite(&statement);
         self.count();
         let done = sqlx::query_with(&sql, values)
             .execute(&mut *self.conn)
@@ -862,16 +862,15 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(done.rows_affected())
     }
 
-    /// `(sequence, page)` rows as `stream`'s pages.
+    /// `(sequence, page, wire)` rows as `stream`'s pages.
     async fn pages(
         &mut self,
         stream: StreamRef<'_>,
-        sql: &str,
-        values: impl IntoIterator<Item = Value>,
+        statement: impl SqlxBinder,
     ) -> Result<Vec<EventPage>, StoreError> {
         let cover = stream.to_cover();
         let mut pages = Vec::new();
-        for row in self.rows(sql, values).await? {
+        for row in self.rows(statement).await? {
             let sequence: i64 = row.try_get(0).map_err(unavailable)?;
             let bytes: Vec<u8> = row.try_get(1).map_err(unavailable)?;
             let wire: i64 = row.try_get(2).map_err(unavailable)?;
@@ -888,9 +887,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
 
     /// The stream's last page as read in its edition, if any.
     async fn last(&mut self, stream: StreamRef<'_>) -> Result<Option<EventPage>, StoreError> {
-        let mut last = self
-            .pages(stream, statements::LAST, view_of(stream))
-            .await?;
+        let mut last = self.pages(stream, statements::last(stream)).await?;
         Ok(last.pop())
     }
 
@@ -901,9 +898,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         if stream.edition.is_none() {
             return Ok(false);
         }
-        let last = self
-            .pages(stream, statements::OWN_LAST_TWO, view_of(stream))
-            .await?;
+        let last = self.pages(stream, statements::own_last_two(stream)).await?;
         Ok(match last.as_slice() {
             [end, ..] if is_ended(end) => true,
             [closed, end] => closes(closed) && is_ended(end),
@@ -924,15 +919,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         let Some(to) = to else {
             return self.read_to_end(stream, from).await;
         };
-        let [aggregate, root, edition] = view_of(stream);
-        let range = [
-            aggregate,
-            root,
-            edition,
-            Value::Int(statements::sequence_column(from)),
-            Value::Int(statements::sequence_column(to)),
-        ];
-        let pages = self.pages(stream, statements::PAGES, range).await?;
+        let pages = self
+            .pages(stream, statements::pages(stream, from, to))
+            .await?;
         let head = self.head(stream).await?;
         Ok(Slice {
             next_sequence: head.next_sequence,
@@ -946,15 +935,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// `from` and the stream's last row, which is the head's. The last row
     /// is a page of the slice only when it is at or after `from`.
     async fn read_to_end(&mut self, stream: StreamRef<'_>, from: u64) -> Result<Slice, StoreError> {
-        let [aggregate, root, edition] = view_of(stream);
-        let range = [
-            aggregate,
-            root,
-            edition,
-            Value::Int(statements::sequence_column(from)),
-        ];
         let mut rows = self
-            .pages(stream, statements::PAGES_AND_LAST, range)
+            .pages(stream, statements::pages_and_last(stream, from))
             .await?;
         rows.sort_by_key(EventPage::plain_sequence);
         rows.dedup_by_key(|page| page.plain_sequence());
@@ -972,24 +954,23 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         stream: StreamRef<'_>,
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
-        let [aggregate, root, edition] = view_of(stream);
-        let id = Value::Blob(command_id.as_bytes().to_vec());
-        self.pages(
-            stream,
-            statements::OF_COMMAND,
-            [aggregate, root, edition, id],
-        )
-        .await
+        self.pages(stream, statements::of_command(stream, command_id))
+            .await
     }
 
     async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.covers_by(statements::COVERS, aggregate).await
+        self.covers_by(statements::covers(aggregate), aggregate)
+            .await
     }
 
-    /// The covers `sql` selects in `aggregate`, as (edition, root) rows.
-    async fn covers_by(&mut self, sql: &str, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+    /// The covers `statement` selects in `aggregate`, as (edition, root) rows.
+    async fn covers_by(
+        &mut self,
+        statement: impl SqlxBinder,
+        aggregate: &str,
+    ) -> Result<Vec<Cover>, StoreError> {
         let mut covers = Vec::new();
-        for row in self.rows(sql, [Value::Text(aggregate.to_string())]).await? {
+        for row in self.rows(statement).await? {
             let edition: String = row.try_get(0).map_err(unavailable)?;
             let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
             covers.push(rows::cover::<SqliteDialect>(aggregate, edition, &root)?);
@@ -1003,7 +984,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     ) -> Result<Option<Snapshot>, StoreError> {
         let cover = stream.to_cover();
         let rows = self
-            .built(statements::snapshot_of::<SqliteDialect>(&cover))
+            .rows(statements::snapshot_of::<SqliteDialect>(&cover))
             .await?;
         let Some(row) = rows.first() else {
             return Ok(None);
@@ -1016,12 +997,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// The first sequence of `stream`'s own rows in its edition: none while
     /// it has no row of its own there.
     async fn own_first(&mut self, stream: StreamRef<'_>) -> Result<Option<i64>, StoreError> {
-        let own = [
-            Value::Text(stream.aggregate.to_string()),
-            Value::Text(stream.edition.unwrap_or_default().to_string()),
-            Value::Blob(stream.root.as_bytes().to_vec()),
-        ];
-        let rows = self.rows(statements::OWN_FIRST, own).await?;
+        let rows = self.rows(statements::own_first(stream)).await?;
         Ok(rows
             .first()
             .map(|row| row.try_get(0))
@@ -1033,9 +1009,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// Whether a fork of edition `name` remains: some stream holds a row
     /// of it.
     async fn edition_exists(&mut self, name: &str) -> Result<bool, StoreError> {
-        let found = self
-            .rows(statements::EDITION_EXISTS, [Value::Text(name.to_string())])
-            .await?;
+        let found = self.rows(statements::edition_exists(name)).await?;
         Ok(!found.is_empty())
     }
 
@@ -1135,7 +1109,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             return Ok(expected);
         }
         let cover = stream.to_cover();
-        self.built_execute(statements::insert_pages::<SqliteDialect>(&cover, pages)?)
+        self.execute(statements::insert_pages::<SqliteDialect>(&cover, pages)?)
             .await?;
         Ok(expected + pages.len() as u64)
     }
@@ -1167,13 +1141,13 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn touch(&mut self, stream: StreamRef<'_>, purged: bool) -> Result<(), StoreError> {
         let [aggregate, root, edition] = view_of(stream);
         let values = [aggregate, edition, root, Value::Int(i64::from(purged))];
-        self.execute(statements::TOUCH, values).await?;
-        self.execute(statements::TRIM, []).await.map(drop)
+        self.execute_sql(statements::TOUCH, values).await?;
+        self.execute_sql(statements::TRIM, []).await.map(drop)
     }
 
     /// The feed's identity and the sequence of its last change.
     async fn feed(&mut self) -> Result<(u64, u64), StoreError> {
-        let rows = self.rows(statements::FEED, []).await?;
+        let rows = self.rows_sql(statements::FEED, []).await?;
         let row = rows.first().ok_or_else(no_data_version)?;
         let identity: i64 = row.try_get(0).map_err(unavailable)?;
         let head: i64 = row.try_get(1).map_err(unavailable)?;
@@ -1193,7 +1167,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             Value::Int(statements::sequence_column(mark.next)),
             Value::Int(statements::sequence_column(mark.expected)),
         ];
-        if self.execute(statements::PUT_POSITION, values).await? == 1 {
+        if self.execute_sql(statements::PUT_POSITION, values).await? == 1 {
             return Ok(());
         }
         let key = PositionKey {
@@ -1213,7 +1187,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn remove_letters(&mut self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
         let mut removed = 0;
         for key in keys {
-            removed += (self.execute(statements::REMOVE_DEAD_LETTER, letter_key(*key))).await?;
+            removed += (self.execute_sql(statements::REMOVE_DEAD_LETTER, letter_key(*key))).await?;
         }
         Ok(removed)
     }
@@ -1225,7 +1199,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 Value::Blob(id.as_bytes().to_vec()),
                 Value::Text(owner.to_string()),
             ];
-            cleared += self.execute(statements::CLEAR, values).await?;
+            cleared += self.execute_sql(statements::CLEAR, values).await?;
         }
         Ok(cleared)
     }
@@ -1238,7 +1212,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             root,
             Value::Text(key.handler.to_string()),
         ];
-        let rows = self.rows(statements::POSITION, values).await?;
+        let rows = self.rows_sql(statements::POSITION, values).await?;
         let next: i64 = match rows.first() {
             Some(row) => row.try_get(0).map_err(unavailable)?,
             None => 0,
@@ -1279,7 +1253,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             Value::Int(i64::try_from(sequence).unwrap_or(i64::MAX)),
             Value::Int(i64::try_from(place).unwrap_or(i64::MAX)),
         ];
-        self.execute(statements::PUT_OUTBOX, values).await.map(drop)
+        self.execute_sql(statements::PUT_OUTBOX, values)
+            .await
+            .map(drop)
     }
 
     /// Keep `letter`, replacing the one kept under its key.
@@ -1294,7 +1270,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             component,
             Value::Blob(letter.letter.encode_to_vec()),
         ];
-        self.execute(statements::PUT_DEAD_LETTER, values)
+        self.execute_sql(statements::PUT_DEAD_LETTER, values)
             .await
             .map(drop)
     }
@@ -1308,7 +1284,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     ) -> Result<Vec<DeadLetter>, StoreError> {
         let cover = stream.to_cover();
         let mut letters = Vec::new();
-        for row in self.rows(sql, values).await? {
+        for row in self.rows_sql(sql, values).await? {
             let kind: i64 = row.try_get(0).map_err(unavailable)?;
             let at: Vec<u8> = row.try_get(1).map_err(unavailable)?;
             let letter: Vec<u8> = row.try_get(2).map_err(unavailable)?;
@@ -1327,7 +1303,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// Delete every letter about `stream`: how many.
     async fn delete_letters(&mut self, stream: StreamRef<'_>) -> Result<u64, StoreError> {
         let [aggregate, root, edition] = view_of(stream);
-        self.execute(statements::DELETE_DEAD_LETTERS, [aggregate, edition, root])
+        self.execute_sql(statements::DELETE_DEAD_LETTERS, [aggregate, edition, root])
             .await
     }
 
@@ -1335,9 +1311,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// `meta` at the head of each stream forked in edition `name` not yet
     /// ended, each touched. How many it ended.
     async fn end_edition(&mut self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        let streams = self
-            .rows(statements::EDITION_STREAMS, [Value::Text(name.to_string())])
-            .await?;
+        let streams = self.rows(statements::edition_streams(name)).await?;
         if streams.is_empty() {
             return Err(StoreError::EditionNotFound {
                 name: name.to_string(),
@@ -1505,7 +1479,7 @@ impl SnapshotStore for SqliteStore {
                     .conn
                     .exec()
                     .await?
-                    .built_execute(statements::upsert_snapshot::<SqliteDialect>(
+                    .execute(statements::upsert_snapshot::<SqliteDialect>(
                         &cover, snapshot,
                     )?)
                     .await
@@ -1557,18 +1531,8 @@ impl angzarr_ports::Purge for SqliteStore {
                     None => 0,
                     Some(fork) => {
                         let mut from = u64::try_from(fork + 1).unwrap_or(0);
-                        let [aggregate, root, edition] = view_of(stream);
                         let candidates = ex
-                            .pages(
-                                stream,
-                                statements::TOMBSTONE_CANDIDATES,
-                                [
-                                    aggregate,
-                                    root,
-                                    edition,
-                                    Value::Blob(tombstone::StreamClosed::type_url().into_bytes()),
-                                ],
-                            )
+                            .pages(stream, statements::tombstone_candidates(stream))
                             .await?;
                         if let Some(last) = candidates.iter().find(|page| tombstone::is(page)) {
                             from = from.max(last.plain_sequence() + 1);
@@ -1581,18 +1545,16 @@ impl angzarr_ports::Purge for SqliteStore {
                             0
                         } else {
                             let closed = [tombstone::page(actual)];
-                            ex.built_execute(statements::insert_pages::<SqliteDialect>(
-                                &cover, &closed,
-                            )?)
-                            .await?;
-                            ex.built_execute(statements::delete_events_between::<SqliteDialect>(
+                            ex.execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
+                                .await?;
+                            ex.execute(statements::delete_events_between::<SqliteDialect>(
                                 &cover, from, end,
                             ))
                             .await?
                         }
                     }
                 };
-                ex.built_execute(statements::delete_snapshot::<SqliteDialect>(&cover))
+                ex.execute(statements::delete_snapshot::<SqliteDialect>(&cover))
                     .await?;
                 // The positions on it stay: they are its drivers' record of what
                 // their handlers processed, which a purge never touches (14.68).
@@ -1645,7 +1607,7 @@ impl DeadLetterStore for SqliteStore {
                 self.conn
                     .exec()
                     .await?
-                    .covers_by(statements::DEAD_LETTERED, aggregate)
+                    .covers_by(statements::dead_lettered(aggregate), aggregate)
                     .await
             })
             .await
@@ -1686,7 +1648,7 @@ impl Editions for SqliteStore {
                     .conn
                     .exec()
                     .await?
-                    .rows(statements::LIST_EDITIONS, [])
+                    .rows(statements::list_editions())
                     .await?;
                 let mut editions: Vec<EditionSummary> = Vec::new();
                 for row in rows {
@@ -1757,7 +1719,7 @@ impl Outbox for SqliteStore {
                     .conn
                     .exec()
                     .await?
-                    .rows(statements::PENDING, [Value::Int(limit)])
+                    .rows_sql(statements::PENDING, [Value::Int(limit)])
                     .await?;
                 outbox_entries(rows)
             })
@@ -1913,7 +1875,7 @@ impl Changes for SqliteStore {
                     }
                 };
                 let taken = ex
-                    .rows(
+                    .rows_sql(
                         statements::CHANGES_AFTER,
                         [
                             Value::Int(at as i64),
@@ -1976,7 +1938,7 @@ impl Watch for SqliteStore {
                     conn: self.conn.watching().await?,
                     sent: &self.conn.sent,
                 };
-                let rows = watch.rows(statements::CHANGE_TOKEN, []).await?;
+                let rows = watch.rows_sql(statements::CHANGE_TOKEN, []).await?;
                 let row = rows.first().ok_or_else(no_data_version)?;
                 let version: i64 = row.try_get(0).map_err(unavailable)?;
                 let changes: i64 = row.try_get(1).map_err(unavailable)?;
@@ -1997,10 +1959,8 @@ impl ReadUntilTime for SqliteStore {
     ) -> Result<Slice, StoreError> {
         self.conn
             .settling(self.conn.moment(async |moment| {
-                let [aggregate, root, edition] = view_of(stream);
-                let by = Value::Int(statements::instant_column(until));
                 let pages = moment
-                    .pages(stream, statements::UNTIL, [aggregate, root, edition, by])
+                    .pages(stream, statements::until(stream, until))
                     .await?;
                 let head = moment.head(stream).await?;
                 Ok(Slice {
@@ -2025,15 +1985,8 @@ impl ReadByCorrelation for SqliteStore {
     ) -> Result<Vec<EventBook>, StoreError> {
         self.conn
             .settling(self.conn.moment(async |moment| {
-                let correlation = || Value::Blob(correlation_id.as_bytes().to_vec());
                 let candidates = moment
-                    .rows(
-                        statements::CORRELATED_STREAMS,
-                        [
-                            correlation(),
-                            Value::MaybeText(aggregate.map(str::to_string)),
-                        ],
-                    )
+                    .rows(statements::correlated_streams(correlation_id, aggregate))
                     .await?;
                 let mut books = Vec::new();
                 for row in candidates {
@@ -2044,9 +1997,8 @@ impl ReadByCorrelation for SqliteStore {
                         edition,
                         root: rows::stream_root(&root)?,
                     };
-                    let [d, r, e] = view_of(stream);
                     let pages = moment
-                        .pages(stream, statements::OF_CORRELATION, [d, r, e, correlation()])
+                        .pages(stream, statements::of_correlation(stream, correlation_id))
                         .await?;
                     if pages.is_empty() {
                         continue;
@@ -2075,7 +2027,7 @@ impl ListStreams for SqliteStore {
                 if let Some(aggregate) = aggregate {
                     return exec.covers(aggregate).await;
                 }
-                let rows = exec.rows(statements::ALL_STREAMS, []).await?;
+                let rows = exec.rows(statements::all_streams()).await?;
                 let mut covers = Vec::new();
                 for row in rows {
                     let aggregate: String = row.try_get(0).map_err(unavailable)?;
@@ -2097,7 +2049,7 @@ impl Processed for SqliteStore {
                     .conn
                     .exec()
                     .await?
-                    .rows(
+                    .rows_sql(
                         statements::HANDLER_POSITIONS,
                         [Value::Text(handler.to_string())],
                     )
@@ -2116,11 +2068,6 @@ impl Processed for SqliteStore {
             .await
     }
 }
-
-/// A stream as its rows key it: aggregate, the edition column (`''` for
-/// main) and the root's bytes. Its order is `StreamRef`'s: by aggregate, then
-/// main first, then each edition by name, then root.
-type StoredKey = (String, String, Vec<u8>);
 
 /// A row's stream: its key, from its first three columns, and its cover.
 fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
@@ -2164,22 +2111,26 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// streams' pages under migration 0011's bulk-load mark, each stream
     /// touched once; then its snapshots, positions and dead letters.
     async fn land_import(&mut self, plan: &ImportPlan) -> Result<(), StoreError> {
-        if !self.rows(statements::HOLDS_ANY_ROW, []).await?.is_empty() {
+        if !self
+            .rows_sql(statements::HOLDS_ANY_ROW, [])
+            .await?
+            .is_empty()
+        {
             return Err(StoreError::ImportTargetNotEmpty);
         }
-        self.execute(statements::BULK_LOAD_BEGIN, []).await?;
+        self.execute_sql(statements::BULK_LOAD_BEGIN, []).await?;
         for planned in &plan.streams {
             for chunk in planned.pages.chunks(IMPORT_CHUNK) {
                 let insert = statements::insert_pages::<SqliteDialect>(&planned.stream, chunk)?;
-                self.built_execute(insert).await?;
+                self.execute(insert).await?;
             }
             self.touch(StreamRef::try_from(&planned.stream)?, false)
                 .await?;
         }
-        self.execute(statements::BULK_LOAD_END, []).await?;
+        self.execute_sql(statements::BULK_LOAD_END, []).await?;
         for (stream, snapshot) in &plan.snapshots {
             let upsert = statements::upsert_snapshot::<SqliteDialect>(stream, snapshot)?;
-            self.built_execute(upsert).await?;
+            self.execute(upsert).await?;
         }
         for (stream, handler, next) in &plan.positions {
             let [aggregate, root, edition] = view_of(StreamRef::try_from(stream)?);
@@ -2190,7 +2141,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 Value::Text(handler.clone()),
                 Value::Int(statements::sequence_column(*next)),
             ];
-            self.execute(statements::IMPORT_POSITION, values).await?;
+            self.execute_sql(statements::IMPORT_POSITION, values)
+                .await?;
         }
         for letter in &plan.dead_letters {
             self.put_dead_letter(letter).await?;
@@ -2229,7 +2181,7 @@ impl Export for SqliteStore {
         self.conn
             .settling(self.conn.moment(async |moment| {
                 let mut gathered = Gathered::default();
-                let pages = moment.rows(statements::EXPORT_PAGES, []).await?;
+                let pages = moment.rows_sql(statements::EXPORT_PAGES, []).await?;
                 gathered.add(pages, |stream, row| {
                     let sequence: i64 = row.try_get(3).map_err(unavailable)?;
                     let wire: i64 = row.try_get(5).map_err(unavailable)?;
@@ -2240,7 +2192,7 @@ impl Export for SqliteStore {
                         sequence: sequence.unsigned_abs(),
                     })
                 })?;
-                let snapshots = moment.rows(statements::EXPORT_SNAPSHOTS, []).await?;
+                let snapshots = moment.rows_sql(statements::EXPORT_SNAPSHOTS, []).await?;
                 gathered.add(snapshots, |stream, row| {
                     let wire: i64 = row.try_get(4).map_err(unavailable)?;
                     let stored: Vec<u8> = row.try_get(3).map_err(unavailable)?;
@@ -2249,7 +2201,7 @@ impl Export for SqliteStore {
                         stream,
                     })
                 })?;
-                let positions = moment.rows(statements::EXPORT_POSITIONS, []).await?;
+                let positions = moment.rows_sql(statements::EXPORT_POSITIONS, []).await?;
                 gathered.add(positions, |stream, row| {
                     let next: i64 = row.try_get(4).map_err(unavailable)?;
                     Ok(ExportRow::Position {
@@ -2258,7 +2210,7 @@ impl Export for SqliteStore {
                         next: next.unsigned_abs(),
                     })
                 })?;
-                let letters = moment.rows(statements::EXPORT_DEAD_LETTERS, []).await?;
+                let letters = moment.rows_sql(statements::EXPORT_DEAD_LETTERS, []).await?;
                 gathered.add(letters, |stream, row| {
                     let kind: i64 = row.try_get(3).map_err(unavailable)?;
                     let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
@@ -2270,7 +2222,7 @@ impl Export for SqliteStore {
                     })
                 })?;
                 let pending = moment
-                    .rows(statements::PENDING, [Value::Int(i64::MAX)])
+                    .rows_sql(statements::PENDING, [Value::Int(i64::MAX)])
                     .await?;
                 let outbox = outbox_entries(pending)?;
                 let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
