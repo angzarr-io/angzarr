@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::v1::EditionSummary;
 use angzarr_ports::{is_ended, Cause, Editions, StoreError};
 
+use crate::angzarr_router::error::GrpcCode;
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, cover_in, fork};
 use crate::v1::{EventMeta, Sequence};
@@ -208,4 +209,60 @@ fn at_the_retry_cap_the_store_failure_is_answered() {
         3,
         "the first call and 2 retries"
     );
+}
+
+/// A retryable failure other than the store's unavailability (a race lost
+/// to another write: the store's conflict, or a position another instance
+/// moved) at every call to the retry cap is answered as any stream left
+/// unended is (edition-meta-events.md §4 and §5; C-1064): UNAVAILABLE
+/// `ANGZARR_REASON_STORE_UNAVAILABLE`, the store's last failure its
+/// `cause`, the caller calling again. Guards the failure mode of the race
+/// passed through as the store's own error, answered ABORTED, a status
+/// EndEdition never answers.
+#[test]
+fn a_race_lost_at_the_retry_cap_is_answered_unavailable() {
+    let stream = Box::new(cover_in("account", 1, "what-if"));
+    let lost = [
+        StoreError::Conflict {
+            stream: stream.clone(),
+            expected: 2,
+            actual: 3,
+        },
+        StoreError::PositionMoved {
+            handler: "toy".to_string(),
+            stream,
+            expected: 2,
+            actual: 3,
+        },
+    ];
+    for race in lost {
+        let store = Flaky {
+            inner: forked(),
+            failing: u32::MAX,
+            error: race.clone(),
+            calls: AtomicU32::new(0),
+        };
+        let registry = crate::toys::registry();
+        let retry = OnRetryable {
+            max_retries: 2,
+            ..OnRetryable::default()
+        };
+        let waits = Waits::default();
+        let kernel = Kernel::new(&registry).wait_with(&waits).on_retryable(retry);
+        let failed = kernel.end_edition(&store, "what-if", &at(7)).ready();
+        assert_eq!(store.calls.load(Ordering::SeqCst), 3, "retried: {race:?}");
+        let error = failed.expect_err("a stream left unended");
+        let answered =
+            (error.as_coded()).unwrap_or_else(|| panic!("answered under a spec key: {error:?}"));
+        assert_eq!(answered.grpc, GrpcCode::Unavailable, "{error:?}");
+        assert_eq!(
+            answered.code, "ANGZARR_REASON_STORE_UNAVAILABLE",
+            "{error:?}"
+        );
+        assert_eq!(
+            answered.extras.get("cause").map(String::as_str),
+            Some(race.code()),
+            "the race its cause: {answered:?}"
+        );
+    }
 }

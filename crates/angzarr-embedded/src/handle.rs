@@ -914,10 +914,12 @@ impl<'k> Kernel<'k> {
     /// through the store's [`Editions::end_edition`]; how many it ended
     /// now. Idempotent per stream, all or retry (the owner's ruling Q5): a
     /// store failure a retry could change is retried within the call after
-    /// the kernel's backoff, up to its retry cap, then answered, the
-    /// caller calling again; one no retry changes (no name, an edition
-    /// never forked) is answered at once. Main is never touched, nothing is
-    /// removed, and no policy is called for the ending.
+    /// the kernel's backoff, up to its retry cap, then answered as the
+    /// store unavailable (UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE`,
+    /// a race lost its cause; C-1064), the caller calling again; one no
+    /// retry changes (no name, an edition never forked) is answered at
+    /// once. Main is never touched, nothing is removed, and no policy is
+    /// called for the ending.
     pub async fn end_edition<E: Editions>(
         &self,
         store: &E,
@@ -936,10 +938,11 @@ impl<'k> Kernel<'k> {
                 Ok(ended) => return Ok(ended),
                 Err(error) => error,
             };
-            if error.recovery() != angzarr_ports::Recovery::Retry
-                || retries >= self.retry.max_retries
-            {
+            if error.recovery() != angzarr_ports::Recovery::Retry {
                 return Err(KernelError::Store(error));
+            }
+            if retries >= self.retry.max_retries {
+                return Err(KernelError::Store(unended(error)));
             }
             let backoff = self.retry.backoff(retries, self.wait.draw());
             self.wait.wait(backoff).await;
@@ -2019,6 +2022,19 @@ async fn project_once(
 /// never below the fork, which is the parent's timeline (decision 14.107).
 fn owed_by(page: &EventPage, positions: &[u64], fork: u64) -> bool {
     (positions.iter()).any(|held| page.plain_sequence() >= (*held).max(fork))
+}
+
+/// `error`, the store's last retryable failure ending an edition, as
+/// EndEdition answers it at the retry cap: some stream could not be ended
+/// within the call, so the store unavailable, whatever the failure was
+/// (edition-meta-events.md §4 and §5: UNAVAILABLE
+/// `ANGZARR_REASON_STORE_UNAVAILABLE`, call again), a race lost (the
+/// store's conflict, a moved position) its `cause`.
+fn unended(error: StoreError) -> StoreError {
+    match error {
+        StoreError::Unavailable(_) => error,
+        lost => StoreError::Unavailable(angzarr_ports::Cause::new(lost.code(), lost.args())),
+    }
 }
 
 /// Whether `failure` is a step given up at a cap, dead-lettered already:
