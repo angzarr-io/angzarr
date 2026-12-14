@@ -26,6 +26,10 @@ unwritable = the message { $type_url } cannot be written as proto3 JSON: { $ext_
 ## Claiming and settling.
 
 not-claimed = { $token } names no entry this consumer holds claimed
+
+## Taking a lock: opening, a put, a claim, a hold.
+
+busy = the lock { $lock } is held by another, so nothing was done: try again
 lock = the queue's lock cannot be taken: { $cause }
 
 ## The queue's files.

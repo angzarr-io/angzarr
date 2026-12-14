@@ -5,7 +5,7 @@
 //! |---|---|
 //! | `queue.json` | the metadata: the guarantee, stamped when the queue is created ([`envelope`](crate::envelope)) |
 //! | `sequence` | the last sequence number given, in decimal |
-//! | `lock` | the queue's lock (a flock): a put's sequence and landing, a claim, a hold |
+//! | `lock` | the queue's lock (a flock): an open's stamp, a put's sequence and landing, a claim, a hold |
 //! | `consumers/<consumer>` | each consumer's liveness lock, held while it lives |
 //! | `tmp/` | a put's file while it is written; never read |
 //! | `new/` | the entries waiting, by [`name`](crate::name) |
@@ -14,6 +14,10 @@
 //! | `bad/` | the files no entry this build reads, kept, never deleted |
 //!
 //! Each entry is one file of one JSON line, its envelope.
+//!
+//! Every lock is tried once and never waited for: one held elsewhere
+//! answers [`QueueError::Busy`] with nothing done, for the host to retry.
+//! A spend and a dead letter take no lock.
 //!
 //! - **A put** takes the lock, raises the sequence, writes `tmp/`, syncs
 //!   the file, renames it into `new/` (never over a file) and syncs `new/`;
@@ -49,7 +53,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use file_lock::{LockError, Locked, LOCK_WAIT};
+use file_lock::{LockError, Locked};
 use file_system::{Fs, Kind, Open, Perms};
 use os::Mode;
 use serde::de::DeserializeOwned;
@@ -135,7 +139,8 @@ impl<M: Serialize + DeserializeOwned> Maildir<M, Json> {
     /// JSON, its puts synced: created with `guarantee` if it is not there,
     /// else opened, refused unless it was created with `guarantee`.
     /// `exactly-once` is refused ([`QueueError::Unsupported`]) before
-    /// anything is touched.
+    /// anything is touched; the queue's lock held elsewhere answers
+    /// [`QueueError::Busy`], for the host to open it again.
     pub fn open(
         fs: Arc<dyn Fs>,
         dir: impl Into<PathBuf>,
@@ -197,10 +202,9 @@ impl<M, C: Codec<M>> Maildir<M, C> {
         Ok(())
     }
 
-    /// The queue's lock, held until dropped.
+    /// The queue's lock, held until dropped; tried once.
     fn lock(&self) -> Result<Locked, QueueError> {
-        file_lock::lock_within(&*self.fs, &self.dir.join(LOCK), LOCK_WAIT)
-            .map_err(|cause| QueueError::Lock { cause })
+        held_now(&*self.fs, &self.dir.join(LOCK))
     }
 
     /// The metadata stamped with the guarantee if there is none, else
@@ -333,14 +337,13 @@ impl<M, C: Codec<M>> Maildir<M, C> {
         }
     }
 
-    /// This consumer's liveness lock, taken if it is not held.
+    /// This consumer's liveness lock, taken if it does not hold it yet:
+    /// tried once, [`QueueError::Busy`] while another holds it.
     fn live(&self) -> Result<(), QueueError> {
         let mut alive = self.alive.lock().unwrap_or_else(PoisonError::into_inner);
         if alive.is_none() {
             let path = self.path(CONSUMERS, &self.consumer);
-            let locked = file_lock::lock_within(&*self.fs, &path, LOCK_WAIT)
-                .map_err(|cause| QueueError::Lock { cause })?;
-            *alive = Some(locked);
+            *alive = Some(held_now(&*self.fs, &path)?);
         }
         Ok(())
     }
@@ -349,21 +352,13 @@ impl<M, C: Codec<M>> Maildir<M, C> {
     /// is gone, and its lock file removed.
     fn lives(&self, consumer: &str) -> Result<bool, QueueError> {
         let path = self.path(CONSUMERS, consumer);
-        let shown_path = shown(&path);
-        let mut held = || {
-            Err(LockError::Timeout {
-                path: shown_path.clone(),
-                waited_ms: 0,
-            })
-        };
-        match file_lock::lock(&*self.fs, &path, &mut held) {
-            Ok(_gone) => {
+        match try_lock(&*self.fs, &path).map_err(|cause| QueueError::Lock { cause })? {
+            Some(_gone) => {
                 // Removed while its lock is held here: nobody holds it.
                 let _ = self.fs.remove_file(&path);
                 Ok(false)
             }
-            Err(LockError::Timeout { .. }) => Ok(true),
-            Err(cause) => Err(QueueError::Lock { cause }),
+            None => Ok(true),
         }
     }
 
@@ -581,6 +576,33 @@ impl Why {
     }
 }
 
+/// The lock at `path`, tried once and never waited for: `None` while
+/// another holds it. rust-support's `file_lock::lock` calls its pause each
+/// time the lock is found held; this pause gives up at the first.
+fn try_lock(fs: &dyn Fs, path: &Path) -> Result<Option<Locked>, LockError> {
+    let mut held = false;
+    let mut give_up = || {
+        held = true;
+        Err(LockError::Timeout {
+            path: shown(path),
+            waited_ms: 0,
+        })
+    };
+    match file_lock::lock(fs, path, &mut give_up) {
+        Ok(locked) => Ok(Some(locked)),
+        Err(_) if held => Ok(None),
+        Err(cause) => Err(cause),
+    }
+}
+
+/// The lock at `path`, tried once: [`QueueError::Busy`] while another
+/// holds it.
+fn held_now(fs: &dyn Fs, path: &Path) -> Result<Locked, QueueError> {
+    try_lock(fs, path)
+        .map_err(|cause| QueueError::Lock { cause })?
+        .ok_or_else(|| QueueError::Busy { lock: shown(path) })
+}
+
 /// A path as the errors show it.
 fn shown(path: &Path) -> String {
     path.display().to_string()
@@ -616,7 +638,7 @@ fn moving(from: &Path, to: &Path, e: &io::Error) -> QueueError {
 }
 
 /// Each call does its file work when it is called, and its future is
-/// ready: a Maildir waits on nothing but its lock.
+/// ready: a Maildir waits on nothing, not even its lock.
 impl<M: MaybeSend, C: Codec<M>> Queue<M> for Maildir<M, C> {
     type Token = Token;
 
