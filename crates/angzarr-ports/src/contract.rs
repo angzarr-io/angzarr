@@ -97,12 +97,8 @@
 //! write is seen through the first. The other `export*` sections take one
 //! store and are not the capability.
 //!
-//! `pair`, `read`, `read_purge`, `watch_pair` and `export_pair` are
-//! PERMANENT aliases of `shared_handles`, `shared_handles_read`,
-//! `shared_handles_read_purge`, `shared_handles_watch` and
-//! `shared_handles_export`: they run the same checks and are not
-//! deprecated. The capability is a choice of section at the call site, not
-//! a runtime flag.
+//! The capability is a choice of section at the call site, not a runtime
+//! flag.
 //!
 //! Every open migrates (the owner, 2026-10-31): reading and writing both
 //! run what is pending before they serve, and refuse a store newer than
@@ -5032,9 +5028,8 @@ pub const SHARED_HANDLES: &[&str] = &[
 /// `store_contract!(base, #[tokio::test], $fresh)` is the same, spelled out;
 /// `store_contract!(<section>, #[tokio::test], $fresh)` any other (see the
 /// module's table). The `shared_handles*` sections are the capability a
-/// single-process store leaves out (the module's header); `pair`, `read`,
-/// `read_purge`, `watch_pair` and `export_pair` are aliases of them (the
-/// module's header). Several attributes may be given, as
+/// single-process store leaves out (the module's header). Several
+/// attributes may be given, as
 /// `#[tokio::test] #[ignore = "..."]`. Tests are named after their checks, so a backend runs
 /// each section in a module of its own.
 #[macro_export]
@@ -5070,9 +5065,6 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_commit_through_another_handle_wakes_a_wait,
         );
-    };
-    (pair, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(shared_handles, $(#[$t])+, $f);
     };
     (purge_not_enabled, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
@@ -5110,12 +5102,6 @@ macro_rules! store_contract {
             an_ended_stream_is_purged_and_stays_ended,
         );
     };
-    (read, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(shared_handles_read, $(#[$t])+, $f);
-    };
-    (read_purge, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(shared_handles_read_purge, $(#[$t])+, $f);
-    };
     (read_one_handle, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_read_unit_sees_the_store_as_it_began_through_one_handle,
@@ -5143,9 +5129,6 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_commit_wakes_a_wait_armed_before_it,
         );
-    };
-    (watch_pair, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(shared_handles_watch, $(#[$t])+, $f);
     };
     (until_time, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
@@ -5228,9 +5211,6 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_is_one_moment_while_a_writer_writes,
         );
-    };
-    (export_pair, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(shared_handles_export, $(#[$t])+, $f);
     };
     (export_dead_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;

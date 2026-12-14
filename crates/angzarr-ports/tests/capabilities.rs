@@ -5,10 +5,8 @@
 //! The fixture is a handle pair whose two handles are INDEPENDENT stores,
 //! as a store with per-handle state hands out: nothing one commits is seen
 //! by the other. It passes the base section, and fails every check of the
-//! `shared_handles` sections, and so does the legacy spelling of each
-//! (`pair`, `read`, `read_purge`, `watch_pair`, `export_pair`), which keeps running the
-//! same checks. `MemoryStore`, whose handles share one store, passes every
-//! form (`tests/contract.rs`).
+//! `shared_handles` sections. `MemoryStore`, whose handles share one store,
+//! passes every section (`tests/contract.rs`).
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -104,59 +102,6 @@ mod shared_handles_export_fails_on_isolated_handles {
     use super::*;
     angzarr_ports::store_contract!(
         shared_handles_export,
-        #[tokio::test]
-        #[should_panic],
-        isolated_pair()
-    );
-}
-
-// The legacy spellings keep every check they ran: still failing here.
-
-mod legacy_pair_still_holds_the_race_check {
-    use super::*;
-    angzarr_ports::store_contract!(
-        pair,
-        #[tokio::test]
-        #[should_panic],
-        isolated_pair()
-    );
-}
-
-mod legacy_read_still_holds_the_read_unit_checks {
-    use super::*;
-    angzarr_ports::store_contract!(
-        read,
-        #[tokio::test]
-        #[should_panic],
-        isolated_pair()
-    );
-}
-
-#[cfg(feature = "purge")]
-mod legacy_read_purge_still_holds_its_checks {
-    use super::*;
-    angzarr_ports::store_contract!(
-        read_purge,
-        #[tokio::test]
-        #[should_panic],
-        isolated_pair()
-    );
-}
-
-mod legacy_watch_pair_still_holds_the_token_check {
-    use super::*;
-    angzarr_ports::store_contract!(
-        watch_pair,
-        #[tokio::test]
-        #[should_panic],
-        isolated_pair()
-    );
-}
-
-mod legacy_export_pair_still_holds_the_moment_check {
-    use super::*;
-    angzarr_ports::store_contract!(
-        export_pair,
         #[tokio::test]
         #[should_panic],
         isolated_pair()
