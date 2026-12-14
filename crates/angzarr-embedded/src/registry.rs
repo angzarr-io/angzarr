@@ -218,6 +218,24 @@ impl Registry {
         &self.catalog
     }
 
+    /// The kind of the component registered as `name`: a projector, a
+    /// policy or a process manager by its registered name, an aggregate
+    /// handled here by its own; `None` for a name none is registered as.
+    /// What its readiness reports it as (decision 14.159).
+    pub fn kind_of(&self, name: &str) -> Option<ComponentKind> {
+        let catalog = &self.catalog;
+        if catalog.projector_names().any(|n| n == name) {
+            return Some(ComponentKind::Projector);
+        }
+        if catalog.policy_names().any(|n| n == name) {
+            return Some(ComponentKind::Policy);
+        }
+        if self.managers.iter().any(|entry| entry.name == name) {
+            return Some(ComponentKind::ProcessManager);
+        }
+        catalog.is_here(name).then_some(ComponentKind::Aggregate)
+    }
+
     /// Register `D`, an aggregate written by hand on the untyped traits (the
     /// escape hatch, [`GeneratedDescriptors`](super::GeneratedDescriptors)),
     /// as `descriptor`, its generated descriptor (found by its proto
