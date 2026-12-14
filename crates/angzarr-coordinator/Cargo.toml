@@ -7,9 +7,6 @@ description = "The coordinators' edge, transport-free: routing and reach (Arriva
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-# A member of angzarr-core's workspace, with every package field set here:
-# the workspace declares no [workspace.package], so nothing is inherited.
-
 # The edge: it links no tonic and no tokio (tests/dependencies.rs pins it);
 # the tonic server is angzarr-coordinator-grpc, above this crate.
 [dependencies]

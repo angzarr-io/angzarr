@@ -7,9 +7,6 @@ description = "A store carried across a proto generation: every row a store keep
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-# A member of angzarr-core's workspace, with every package field set here:
-# the workspace declares no [workspace.package], so nothing is inherited.
-
 [dependencies]
 # Every error is an coded_diagnostic::Diagnostic.
 coded-diagnostic = { workspace = true }
