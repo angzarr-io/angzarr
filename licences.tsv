@@ -12,6 +12,7 @@ angzarr-embedded-host-config	the schema and loader of angzarr.yaml
 angzarr-embedded-runner	a use case's report of a command: its typed refusal, or why it was not decided
 angzarr-embedded-catalog-check	test-only: error codes against Fluent catalogs
 angzarr-embedded-conformance	test-only: the coordinator-contract tier on the kernel
+angzarr-scenario-tags	test-only: the scenario tags of a spec tier, and the check that each still holds
 angzarr-ports	the shared storage contract and its conformance suite
 angzarr-bus	the bus interface and its conformance kit
 angzarr-sealed	a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers

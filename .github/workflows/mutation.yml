@@ -66,6 +66,7 @@ jobs:
               {"name": "sqlite-store-opener", "crates": "sqlite-store-opener"},
               {"name": "proto", "crates": "angzarr-proto angzarr-proto-component angzarr-proto-transport-distributed angzarr-proto-transport-embedded"},
               {"name": "router-conformance", "crates": "angzarr-router-conformance"},
+              {"name": "scenario-tags", "crates": "angzarr-scenario-tags"},
               {"name": "sealed", "crates": "angzarr-sealed"},
               {"name": "store-remote", "crates": "angzarr-store-remote"},
               {"name": "archlint", "crates": "archlint"}

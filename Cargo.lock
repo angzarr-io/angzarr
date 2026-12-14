@@ -497,6 +497,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-scenario-tags"
+version = "0.1.0"
+dependencies = [
+ "cucumber",
+ "file-system",
+ "os",
+]
+
+[[package]]
 name = "angzarr-sealed"
 version = "0.1.0"
 dependencies = [

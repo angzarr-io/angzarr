@@ -1,0 +1,25 @@
+[package]
+name = "angzarr-scenario-tags"
+version = "0.1.0"
+description = "Test-only: the tags on a spec tier's scenarios that a runner does not run, each naming why, and the checks that every tag names a scenario and still holds. Shared by angzarr-codegen's codegen tier and angzarr-embedded-conformance's coordinator-contract tier, which take it as a dev-dependency."
+edition = "2021"
+rust-version = "1.96"
+license = "Apache-2.0 OR BSD-3-Clause"
+publish.workspace = true
+
+[dependencies]
+# The tier's scenarios are read with cucumber's gherkin, and a run's ending
+# is cucumber's `ScenarioFinished`: the runner both callers already run
+# their tiers with, at their version.
+cucumber = "0.21"
+# The tier's files are read through the host's filesystem (rust-support's
+# file-system, at the workspace's rev), never std::fs.
+file-system.workspace = true
+
+[dev-dependencies]
+# The tests' fixture tiers are written under a Rooted::temp filesystem; a
+# directory's and a file's mode are os's.
+os.workspace = true
+
+[lints]
+workspace = true
