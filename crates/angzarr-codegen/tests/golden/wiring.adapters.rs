@@ -8,7 +8,7 @@
 #[allow(clippy::result_large_err)]
 pub mod adapters {
     #[allow(unused_imports)]
-    use ::angzarr_embedded::markup::{Commands, PolicyContext, Refused, Report};
+    use ::angzarr_embedded::markup::{Commands, IntoBug, PolicyContext, Refused, Report};
     use crate::domain::*;
     /// `wiring.policies.v1.ApprovalsSchedulerPolicy`, delegating to `crate::domain::ApprovalsSchedulerPolicy` on its implementation, `crate::default_approvals_scheduler_policy::DefaultApprovalsSchedulerPolicy` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,9 +35,7 @@ pub mod adapters {
                 )
                 .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| ::angzarr_embedded::markup::IntoBug::into_bug(
-                    Report::of(&underived),
-                ))
+                .map_err(|underived| Report::of(&underived).into_bug())
         }
         fn refused(
             &self,
@@ -61,9 +59,12 @@ pub mod adapters {
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
             ::std::vec::Vec<::angzarr_embedded::markup::Output>,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
-            ::angzarr_embedded::markup::refusal_answer(Self::refused(self, refused))
+            ::angzarr_embedded::markup::refusal_answer(
+                Self::refused(self, refused)
+                    .map_err(::angzarr_embedded::markup::Bug::from),
+            )
         }
         fn on_event(
             &self,
@@ -120,9 +121,7 @@ pub mod adapters {
             crate::domain::SchedulerApprovalsPolicy::fired(&self.0, event, ctx)
                 .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| ::angzarr_embedded::markup::IntoBug::into_bug(
-                    Report::of(&underived),
-                ))
+                .map_err(|underived| Report::of(&underived).into_bug())
         }
     }
     impl<I: crate::domain::SchedulerApprovalsPolicy> ::angzarr_embedded::markup::Policy

@@ -3,7 +3,8 @@
 # buy-in fixture protos by its build.rs, its components the scaffold with
 # their bodies written. Its test (tests/run.rs) runs the app's binary, which
 # angzarr-embedded-host starts from angzarr.yaml beside this file, against
-# this tree's crates.
+# this tree's crates; its unit tests (src/*.test.rs) run the process manager
+# through this tree's angzarr-embedded in memory.
 [package]
 name = "angzarr-build-buyin-app"
 version = "0.0.0"
@@ -22,6 +23,11 @@ prost.workspace = true
 # The App is async, on the caller's runtime, which is tokio's
 # (angzarr-embedded-host), already in the graph through it.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+# The kernel's test support for the unit tests (src/*.test.rs): the
+# in-memory store and `block_on_ready`.
+[dev-dependencies]
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 
 [build-dependencies]
 angzarr-build.workspace = true

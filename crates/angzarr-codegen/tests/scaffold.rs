@@ -524,7 +524,8 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
     assert_eq!(method_names(imp), ["captured", "refused"]);
     assert!(
         squash(&source).contains(&squash(
-            "::angzarr_embedded::markup::refusal_answer(Self::refused(self, refused))"
+            "::angzarr_embedded::markup::refusal_answer(\
+             Self::refused(self, refused).map_err(::angzarr_embedded::markup::Bug::from))"
         )),
         "{source}"
     );
@@ -717,7 +718,7 @@ fn test_adapters_forward_each_handlers_context() {
     // bug of its report.
     assert_eq!(
         text(&reaction.block),
-        "{crate::domain::BuyInWalletPolicy::buy_in_held(&self.0,event,ctx).map_err(::angzarr_embedded::markup::Bug::from)?.into_commands().map_err(|underived|::angzarr_embedded::markup::IntoBug::into_bug(Report::of(&underived),))}"
+        "{crate::domain::BuyInWalletPolicy::buy_in_held(&self.0,event,ctx).map_err(::angzarr_embedded::markup::Bug::from)?.into_commands().map_err(|underived|Report::of(&underived).into_bug())}"
     );
 }
 

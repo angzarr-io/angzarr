@@ -376,10 +376,11 @@ fn a_refusal_reads_back_its_command_and_its_typed_object() {
         None,
         "and as no other type"
     );
-    let report = super::no_refusal_handler(&refused);
-    assert_eq!(
-        coded_diagnostic::Diagnostic::code(&report),
-        "ANGZARR_REASON_NO_REFUSAL_HANDLER"
+    let bug = super::no_refusal_handler(&refused);
+    assert!(
+        bug.to_string()
+            .starts_with("ANGZARR_REASON_NO_REFUSAL_HANDLER "),
+        "{bug}"
     );
 }
 

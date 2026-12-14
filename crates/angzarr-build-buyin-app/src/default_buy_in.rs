@@ -94,3 +94,7 @@ impl DefaultBuyIn {
         self.state.failed
     }
 }
+
+#[cfg(test)]
+#[path = "default_buy_in.test.rs"]
+mod tests;

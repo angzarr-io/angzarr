@@ -56,7 +56,7 @@ const DECISION_REEXPORTS: &str = "# What a decision reads besides its command an
     # re-exported so the logic imports only this module. A business \"no\" is\n\
     # not raised: a decision returns one of its typed refusals.\n\
     # - Bug(key, **args): a defect, never a business answer; the runtime alerts\n\
-    #   it and dead-letters the command (ROUTER_REASON_UNHANDLED_HANDLER_ERROR,\n\
+    #   it and dead-letters the command (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR,\n\
     #   its key and args the cause).\n\
     from angzarr_client.router import Bug as Bug\n\
     from angzarr_client.router import CommandContext as CommandContext\n";
@@ -92,7 +92,7 @@ fn reexports(unit: &Unit) -> String {
         "# and the class it fails with, raised, a diagnostic key and its args,\n\
          # never text; re-exported so the logic imports only this module.\n\
          # - Bug(key, **args): a defect; the runtime alerts it\n\
-         #   (ROUTER_REASON_UNHANDLED_HANDLER_ERROR, its key and args the cause).\n\
+         #   (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key and args the cause).\n\
          from angzarr_client.router import Bug as Bug\n\
          from angzarr_client.router import PageContext as PageContext\n",
     );

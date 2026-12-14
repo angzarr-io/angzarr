@@ -425,23 +425,59 @@ fn a_process_managers_answer_is_its_reaction_or_its_reported_bug() {
         cents: 0,
     };
     let answered = Managed::<Recorded, Unsendable>::new().record(recorded.clone());
-    let reaction = managed_answer::<_, _, NegativeTotal>(Ok(answered))
+    let broke = || Report::of(&NegativeTotal { total: -1 });
+    let reaction = managed_answer::<_, _, Report>(Ok(answered))
         .unwrap()
         .expect("handled");
     assert_eq!(reaction.events, vec![crate::pack(&recorded)]);
-    let failed = managed_answer::<Recorded, Unsendable, _>(Err(NegativeTotal { total: -1 }));
-    assert_eq!(
-        failed
-            .err()
-            .map(|report| coded_diagnostic::Diagnostic::code(&report).to_string()),
-        Some("toy-ledger-negative-total".to_string())
+    let failed = managed_answer::<Recorded, Unsendable, _>(Err(broke()));
+    let failed = failed.err().map(|bug| bug.to_string()).unwrap_or_default();
+    assert!(
+        failed.contains("cause=toy-ledger-negative-total"),
+        "{failed}"
     );
     let refusal =
-        managed_refusal_answer::<_, Unsendable, NegativeTotal>(Ok(Managed::<Recorded, _>::new()));
+        managed_refusal_answer::<_, Unsendable, Report>(Ok(Managed::<Recorded, _>::new()));
     assert_eq!(refusal.unwrap(), Default::default(), "an answer of nothing");
-    let failed =
-        managed_refusal_answer::<Recorded, Unsendable, _>(Err(NegativeTotal { total: -1 }));
+    let failed = managed_refusal_answer::<Recorded, Unsendable, _>(Err(broke()));
     assert!(failed.is_err());
+}
+
+/// Why: a refusal callback's bug, a policy's or a process manager's, and a
+/// process manager's reaction's reach the kernel as the handler marked
+/// them, a retryable one under its status, never flattened into a fatal
+/// report.
+#[test]
+fn a_refusal_callbacks_and_a_managed_reactions_bug_keep_their_status() {
+    use super::{managed_answer, managed_refusal_answer, refusal_answer, Bug, Managed, Unsendable};
+    use crate::toys::ledger::Recorded;
+    use angzarr_router::error::HandlerError;
+    let down = || Bug::retryable(RetryableStatus::Unavailable, "toy-view-down", []);
+    let grpc = |bug: Option<Bug>| match bug.map(HandlerError::from) {
+        Some(HandlerError::Coded(coded)) => Some(coded.grpc),
+        _ => None,
+    };
+    let unavailable = Some(angzarr_router::error::GrpcCode::Unavailable);
+    let refusal = refusal_answer::<Unsendable, _>(Err(down()));
+    assert_eq!(
+        grpc(refusal.err()),
+        unavailable,
+        "a policy's refusal callback's"
+    );
+    let reaction = managed_answer::<Recorded, Unsendable, _>(Err(down()));
+    assert_eq!(
+        grpc(reaction.err()),
+        unavailable,
+        "a process manager's reaction's"
+    );
+    let managed = managed_refusal_answer::<Recorded, Unsendable, _>(Err(down()));
+    assert_eq!(grpc(managed.err()), unavailable, "its refusal callback's");
+    let answered = managed_refusal_answer::<Recorded, Unsendable, Bug>(Ok(Managed::new()));
+    assert_eq!(
+        answered,
+        Ok(Default::default()),
+        "an answer is still its reaction"
+    );
 }
 
 /// The client library's step idempotence test helpers (C-0853, C-0878;

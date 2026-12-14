@@ -191,19 +191,20 @@ pub(crate) fn process_manager(
         quote! {
             match #m::decode_message::<#ty>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return #m::managed_answer(#interface::#method(&self.0, &event, ctx));
+                    let answer = #interface::#method(&self.0, &event, ctx);
+                    return #m::managed_answer(answer.map_err(#m::Bug::from));
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
-                    return ::core::result::Result::Err(#m::Report::of(&error));
+                    return ::core::result::Result::Err(#m::IntoBug::into_bug(#m::Report::of(&error)));
                 }
             }
         }
     });
     let callback = refused.then(|| {
         quote! {
-            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<#m::Reaction, #m::Report> {
-                #m::managed_refusal_answer(Self::refused(self, refused))
+            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<#m::Reaction, #m::Bug> {
+                #m::managed_refusal_answer(Self::refused(self, refused).map_err(#m::Bug::from))
             }
         }
     });
@@ -222,7 +223,7 @@ pub(crate) fn process_manager(
                 &self,
                 event: &#root::Any,
                 ctx: &#m::PolicyContext,
-            ) -> ::core::result::Result<::core::option::Option<#m::Reaction>, #m::Report> {
+            ) -> ::core::result::Result<::core::option::Option<#m::Reaction>, #m::Bug> {
                 #(#handlers)*
                 let _ = (event, ctx);
                 ::core::result::Result::Ok(::core::option::Option::None)
@@ -327,8 +328,8 @@ pub(crate) fn policy(
     });
     let callback = refused.then(|| {
         quote! {
-            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Report> {
-                #m::refusal_answer(Self::refused(self, refused))
+            fn on_refused(&self, refused: &#m::Refused) -> ::core::result::Result<::std::vec::Vec<#m::Output>, #m::Bug> {
+                #m::refusal_answer(Self::refused(self, refused).map_err(#m::Bug::from))
             }
         }
     });

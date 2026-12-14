@@ -80,7 +80,7 @@ impl ProcessManager for Tracking {
         &self,
         event: &angzarr_proto::Any,
         ctx: &PolicyContext,
-    ) -> Result<Option<Reaction>, crate::markup::Report> {
+    ) -> Result<Option<Reaction>, crate::markup::Bug> {
         let at = ctx.trigger().sequence.unwrap_or_default().sequence;
         let mut reaction = Reaction {
             events: vec![recorded(at, self.folded)],
@@ -104,7 +104,7 @@ impl ProcessManager for Tracking {
         }
     }
 
-    fn on_refused(&self, refused: &Refused) -> Result<Reaction, crate::markup::Report> {
+    fn on_refused(&self, refused: &Refused) -> Result<Reaction, crate::markup::Bug> {
         let mut refusals = self.refusals.lock().unwrap();
         refusals.push((refused.clone(), self.folded));
         Ok(Reaction {
@@ -135,7 +135,7 @@ impl ProcessManager for Untranslating {
         &self,
         event: &angzarr_proto::Any,
         ctx: &PolicyContext,
-    ) -> Result<Option<Reaction>, crate::markup::Report> {
+    ) -> Result<Option<Reaction>, crate::markup::Bug> {
         self.0.on_event(event, ctx)
     }
 }

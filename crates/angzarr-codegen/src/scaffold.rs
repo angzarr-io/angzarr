@@ -690,7 +690,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              `Managed` answer: the events it records (`record`), each its own, and what \
              it sends (`send`, `send_to`), a command or a fact of any aggregate, only \
              what its `sends` lists: anything else does not compile. Or its `Bug`: a \
-             defect. Its one `refused` callback, required when a command it sends can \
+             defect, dead-lettered at once, or, marked `retryable` (a dependency down for \
+             now), reacted to again with capped backoff first. Its one `refused` callback, required when a command it sends can \
              refuse, takes the command refused and the refusal, each a choice of exactly \
              those that can be, and answers the same way: it cannot decline. Each \
              `apply_` folds one of its own events into the state, and only assigns it; \
@@ -1296,7 +1297,7 @@ pub fn adapters_with(
                 projector_adapter(component, &paths, domain)?
             }
             ComponentKind::Policy => {
-                markup.extend(["Commands", "PolicyContext", "Report"]);
+                markup.extend(["Commands", "IntoBug", "PolicyContext", "Report"]);
                 let home = home(component, &components, Generation::Ordinary)?;
                 let methods = policy_methods(component, &components, home, &paths)?;
                 let refused = methods.iter().any(|m| m.refused);
@@ -1406,7 +1407,7 @@ pub(crate) fn wiring_adapters(
     paths: &crate::Paths,
     files: &[&str],
 ) -> Result<String, CodegenError> {
-    let mut markup = vec!["Commands", "PolicyContext", "Report"];
+    let mut markup = vec!["Commands", "IntoBug", "PolicyContext", "Report"];
     let mut adapters = TokenStream::new();
     for policy in policies {
         let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
@@ -2062,7 +2063,7 @@ pub(crate) fn policy_adapter(
                 #interface::#m(&self.0, event, ctx)
                     .map_err(#root::markup::Bug::from)?
                     .into_commands()
-                    .map_err(|underived| #root::markup::IntoBug::into_bug(Report::of(&underived)))
+                    .map_err(|underived| Report::of(&underived).into_bug())
             }
         }
     });

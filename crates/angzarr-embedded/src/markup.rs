@@ -124,8 +124,9 @@ pub use angzarr_router::error::RetryableStatus;
 /// `Result<FactEmit<Self>, Bug>` as well.
 pub use angzarr_router::aggregate::FactEmit;
 
-/// A fact handler's, a projector's and a policy's failure: see
-/// [`FactEmit`], [`Projecting`] and [`Policy::on_event`].
+/// A fact handler's, a projector's, a policy's and a process manager's
+/// failure: see [`FactEmit`], [`Projecting`], [`Policy::on_event`] and
+/// [`ProcessManager::on_event`].
 pub use angzarr_router::error::{Bug, BugExt};
 
 /// What a handler, or a continuation step, reads besides the instance and
@@ -1492,38 +1493,39 @@ where
 
 /// A ReactToRefusal callback's answer as [`Policy::on_refused`] returns it
 /// (decision 14.140): its outputs, each in the arm its type declares with
-/// the root of its stream, possibly none; or its error, or a root it could
-/// not derive, as a [`Report`], whose code and args are the dead letter's
-/// `cause`. The kernel addresses each to the aggregate its type's
-/// declaration names and checks it against the policy's `sends`.
-pub fn refusal_answer<M, E: coded_diagnostic::Diagnostic>(
+/// the root of its stream, possibly none; or its error as a [`Bug`]
+/// ([`IntoBug`]), or a root it could not derive as a bug of its report,
+/// whose code and args are the dead letter's `cause`. The kernel addresses
+/// each to the aggregate its type's declaration names and checks it
+/// against the policy's `sends`.
+pub fn refusal_answer<M, E: IntoBug>(
     answer: Result<Outputs<M>, E>,
-) -> Result<Vec<cpb::Output>, Report> {
-    answer.map_err(|error| Report::of(&error))?.into_outputs()
+) -> Result<Vec<cpb::Output>, Bug> {
+    (answer.map_err(IntoBug::into_bug)?.into_outputs()).map_err(IntoBug::into_bug)
 }
 
 /// A process manager's event handler's answer as
 /// [`ProcessManager::on_event`](super::ProcessManager::on_event) returns
-/// it: its events and outputs, as handled (`Some`); or its error, or a root
-/// it could not derive, as a [`Report`], whose code and args are the dead
-/// letter's `cause`.
-pub fn managed_answer<E: super::Payload, M, X: coded_diagnostic::Diagnostic>(
+/// it: its events and outputs, as handled (`Some`); or its error as a
+/// [`Bug`] ([`IntoBug`]), retried first when it is retryable, or a root it
+/// could not derive as a bug of its report, whose code and args are the
+/// dead letter's `cause`.
+pub fn managed_answer<E: super::Payload, M, X: IntoBug>(
     answer: Result<Managed<E, M>, X>,
-) -> Result<Option<Reaction>, Report> {
-    answer
-        .map_err(|error| Report::of(&error))?
-        .into_reaction()
-        .map(Some)
+) -> Result<Option<Reaction>, Bug> {
+    let managed = answer.map_err(IntoBug::into_bug)?;
+    managed.into_reaction().map(Some).map_err(IntoBug::into_bug)
 }
 
 /// A process manager's refusal callback's answer as
 /// [`ProcessManager::on_refused`](super::ProcessManager::on_refused)
 /// returns it: its events and outputs, possibly none (the owner's ruling
-/// Q3); or its error, or a root it could not derive, as a [`Report`].
-pub fn managed_refusal_answer<E: super::Payload, M, X: coded_diagnostic::Diagnostic>(
+/// Q3); or its error as a [`Bug`] ([`IntoBug`]), or a root it could not
+/// derive as a bug of its report.
+pub fn managed_refusal_answer<E: super::Payload, M, X: IntoBug>(
     answer: Result<Managed<E, M>, X>,
-) -> Result<Reaction, Report> {
-    answer.map_err(|error| Report::of(&error))?.into_reaction()
+) -> Result<Reaction, Bug> {
+    (answer.map_err(IntoBug::into_bug)?.into_reaction()).map_err(IntoBug::into_bug)
 }
 
 /// A policy's event handler's answer as
@@ -1548,10 +1550,12 @@ where
     Box::pin(async move { run.await.map_err(IntoBug::into_bug) })
 }
 
-/// What a projector handler's run or a policy's reaction may fail with,
-/// as the [`Bug`] the kernel answers it by: a [`Report`], a bug under its
-/// code and args, dead-lettered at once (a payload that does not decode);
-/// or a [`Bug`] as it is, retryable when its handler marked it so.
+/// What a projector handler's run, a policy's or a process manager's
+/// reaction or refusal callback may fail with, as the [`Bug`] the kernel
+/// answers it by: a [`Report`], a bug under its code and args,
+/// dead-lettered at once (a payload that does not decode); or a [`Bug`] as
+/// it is, retryable when its handler marked it so. A generated domain
+/// layer's `Bug` implements it too.
 pub trait IntoBug {
     /// This failure as a bug.
     fn into_bug(self) -> Bug;

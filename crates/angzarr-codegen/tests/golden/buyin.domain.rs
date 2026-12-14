@@ -521,7 +521,7 @@ pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy and a projector as their `Err`, since what they handle
+/// a policy, a process manager and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -587,7 +587,8 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
         }
     }
 }
-/// A fact handler's or a projector's failure: the router's `Bug`,
+/// A fact handler's, a projector's, a policy's or a process
+/// manager's failure: the router's `Bug`,
 /// under this bug's key and args, retryable under its status when
 /// it is (a fact or an event is never refused, so a bug is its one
 /// failure).
@@ -1909,12 +1910,14 @@ impl BuyInRefusal {
 /// aggregate and its `PolicyContext` and returns, as a value, its `Managed`
 /// answer: the events it records (`record`), each its own, and what it sends
 /// (`send`, `send_to`), a command or a fact of any aggregate, only what its
-/// `sends` lists: anything else does not compile. Or its `Bug`: a defect. Its
-/// one `refused` callback, required when a command it sends can refuse, takes
-/// the command refused and the refusal, each a choice of exactly those that can
-/// be, and answers the same way: it cannot decline. Each `apply_` folds one of
-/// its own events into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded.
+/// `sends` lists: anything else does not compile. Or its `Bug`: a defect,
+/// dead-lettered at once, or, marked `retryable` (a dependency down for now),
+/// reacted to again with capped backoff first. Its one `refused` callback,
+/// required when a command it sends can refuse, takes the command refused and
+/// the refusal, each a choice of exactly those that can be, and answers the
+/// same way: it cannot decline. Each `apply_` folds one of its own events into
+/// the state, and only assigns it; its `PageContext` says where and when the
+/// event was recorded.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
 /// type, which angzarr-embedded stores as the anchor's wire type and resumes a

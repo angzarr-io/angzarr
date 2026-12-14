@@ -29,7 +29,7 @@ pub use ::angzarr_embedded::markup::{Failed, Unrefusable};
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy and a projector as their `Err`, since what they handle
+/// a policy, a process manager and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -95,7 +95,8 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
         }
     }
 }
-/// A fact handler's or a projector's failure: the router's `Bug`,
+/// A fact handler's, a projector's, a policy's or a process
+/// manager's failure: the router's `Bug`,
 /// under this bug's key and args, retryable under its status when
 /// it is (a fact or an event is never refused, so a bug is its one
 /// failure).

@@ -1755,7 +1755,7 @@ impl crate::Policy for AnsweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         self.0.lock().unwrap().push(refused.clone());
         Ok(vec![crate::angzarr_router::policy::fact(
             Some(refused.source_root()),
@@ -1791,14 +1791,11 @@ impl crate::Policy for UnansweringBookkeeping {
     fn on_refused(
         &self,
         refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
-        Err(crate::markup::Report::new("toy-unanswerable-refusal").arg(
-            "trigger",
-            refused
-                .trigger()
-                .sequence
-                .as_ref()
-                .map_or(0, |s| s.sequence),
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+        let trigger = (refused.trigger().sequence.as_ref()).map_or(0, |s| s.sequence);
+        let unanswerable = crate::markup::Report::new("toy-unanswerable-refusal");
+        Err(crate::markup::IntoBug::into_bug(
+            unanswerable.arg("trigger", trigger),
         ))
     }
 }
