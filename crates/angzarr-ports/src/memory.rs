@@ -35,8 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
-    event_page, meta_event, Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef,
-    MetaEvent, Sequence, Snapshot,
+    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -46,38 +45,17 @@ use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait};
 use crate::store::{
-    edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow, Imported,
-    ListStreams, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation, ReadStore,
-    ReadUnit, ReadUntilTime, SnapshotStore, Watch, Write, Written,
+    edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
+    DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow,
+    Imported, ListStreams, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation,
+    ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
-use crate::stream::{PositionKey, Slice, StreamRef};
+use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
 use crate::tombstone;
 
-/// A stream's place: its fields, ordered as [`StreamRef`] orders them
-/// (aggregate, then main before each edition by name, then root as bytes).
-type Key = (String, Option<String>, Uuid);
-
-fn key(stream: StreamRef<'_>) -> Key {
-    (
-        stream.aggregate.to_string(),
-        stream.edition.map(str::to_string),
-        stream.root,
-    )
-}
-
 fn main_key(k: &Key) -> Key {
     (k.0.clone(), None, k.2)
-}
-
-fn cover(key: &Key) -> Cover {
-    StreamRef {
-        aggregate: &key.0,
-        edition: key.1.as_deref(),
-        root: key.2,
-    }
-    .to_cover()
 }
 
 /// A dead letter's place: its stream, where on it, its component.
@@ -315,17 +293,6 @@ impl<'d> View<'d> {
         }
         self.layers.retain(|layer| layer.to > layer.base);
         self
-    }
-}
-
-/// The edition a fork page names as its parent: `None` for main, or for a
-/// page that is no fork.
-fn parent_of(page: &EventPage) -> Option<&str> {
-    match &page.body {
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(created)),
-        })) => created.parent.as_deref(),
-        _ => None,
     }
 }
 

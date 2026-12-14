@@ -454,6 +454,17 @@ pub fn is_fork(page: &EventPage) -> bool {
     )
 }
 
+/// The edition a fork page names as its parent: `None` for main, or for a
+/// page that is no fork.
+pub(crate) fn parent_of(page: &EventPage) -> Option<&str> {
+    match &page.body {
+        Some(event_page::Body::MetaEvent(MetaEvent {
+            kind: Some(meta_event::Kind::Created(created)),
+        })) => created.parent.as_deref(),
+        _ => None,
+    }
+}
+
 /// Whether `page` is a stream's end in its edition: its body is the
 /// framework meta-event `EditionEnded` (decision 14.129), the last event of
 /// an ended stream.

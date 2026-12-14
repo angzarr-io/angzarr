@@ -75,6 +75,30 @@ impl<'a> TryFrom<&'a Cover> for StreamRef<'a> {
     }
 }
 
+/// A stream's place, owned: its fields, ordered as [`StreamRef`] orders
+/// them (aggregate, then main before each edition by name, then root as
+/// bytes). What a store's maps key a stream by.
+pub(crate) type Key = (String, Option<String>, Uuid);
+
+/// `stream`'s [`Key`].
+pub(crate) fn key(stream: StreamRef<'_>) -> Key {
+    (
+        stream.aggregate.to_string(),
+        stream.edition.map(str::to_string),
+        stream.root,
+    )
+}
+
+/// The stream at `key`, as a wire `Cover`.
+pub(crate) fn cover(key: &Key) -> Cover {
+    StreamRef {
+        aggregate: &key.0,
+        edition: key.1.as_deref(),
+        root: key.2,
+    }
+    .to_cover()
+}
+
 /// Where a stream stands: the sequence its next event gets, and when its
 /// last event was recorded. A stream with no events is at 0, with none:
 /// "no such stream" and "empty" are the same answer.

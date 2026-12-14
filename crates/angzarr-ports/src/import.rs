@@ -5,16 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, MetaEvent, Snapshot};
+use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 
 use crate::error::StoreError;
-use crate::store::{is_ended, is_fork, DeadLetter, DeadLetterAt, ImportRow, Imported};
-use crate::stream::StreamRef;
+use crate::store::{is_ended, is_fork, parent_of, DeadLetter, DeadLetterAt, ImportRow, Imported};
+use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
-
-/// A stream's place, ordered as [`StreamRef`] orders streams.
-type Key = (String, Option<String>, Uuid);
 
 /// One stream's pages, by sequence, as they land.
 #[derive(Clone, PartialEq, Debug)]
@@ -40,38 +36,6 @@ impl ImportPlan {
     /// Whether it lands nothing.
     pub fn is_empty(&self) -> bool {
         self.imported == Imported::default()
-    }
-}
-
-fn key_of(stream: StreamRef<'_>) -> Key {
-    (
-        stream.aggregate.to_string(),
-        stream.edition.map(str::to_string),
-        stream.root,
-    )
-}
-
-fn cover_of(key: &Key) -> Cover {
-    StreamRef {
-        aggregate: &key.0,
-        edition: key.1.as_deref(),
-        root: key.2,
-    }
-    .to_cover()
-}
-
-/// `cover`'s key, refused [`StoreError::MalformedStream`] if it is no stream.
-fn key(cover: &Cover) -> Result<Key, StoreError> {
-    Ok(key_of(StreamRef::try_from(cover)?))
-}
-
-/// The parent edition a fork page names (`None`: main).
-fn parent_of(page: &EventPage) -> Option<&str> {
-    match &page.body {
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(created)),
-        })) => created.parent.as_deref(),
-        _ => None,
     }
 }
 
@@ -131,15 +95,15 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     Ok(ImportPlan {
         streams: (order.into_iter())
             .map(|k| PlannedStream {
-                stream: cover_of(&k),
+                stream: cover(&k),
                 pages: pages[&k].clone(),
             })
             .collect(),
         snapshots: (snapshots.into_iter())
-            .map(|(k, s)| (cover_of(&k), s))
+            .map(|(k, s)| (cover(&k), s))
             .collect(),
         positions: (positions.into_iter())
-            .map(|((k, handler), next)| (cover_of(&k), handler, next))
+            .map(|((k, handler), next)| (cover(&k), handler, next))
             .collect(),
         dead_letters: letters.into_values().collect(),
         imported,
@@ -184,14 +148,14 @@ impl Gathered {
         match row {
             ImportRow::Page { stream, page } => {
                 self.pages
-                    .entry(key(stream)?)
+                    .entry(key(StreamRef::try_from(stream)?))
                     .or_default()
                     .push(page.clone());
             }
             ImportRow::Snapshot { stream, snapshot } => {
                 if self
                     .snapshots
-                    .insert(key(stream)?, snapshot.clone())
+                    .insert(key(StreamRef::try_from(stream)?), snapshot.clone())
                     .is_some()
                 {
                     return twice(stream, "snapshot", "");
@@ -202,14 +166,14 @@ impl Gathered {
                 handler,
                 next,
             } => {
-                let place = (key(stream)?, handler.clone());
+                let place = (key(StreamRef::try_from(stream)?), handler.clone());
                 if self.positions.insert(place, *next).is_some() {
                     return twice(stream, "position", handler);
                 }
             }
             ImportRow::DeadLetter(letter) => {
                 let k = letter.key()?;
-                let place = (key_of(k.stream), k.at, k.component.to_string());
+                let place = (key(k.stream), k.at, k.component.to_string());
                 if self.letters.insert(place, letter.clone()).is_some() {
                     let at = match k.at {
                         DeadLetterAt::Sequence(n) => n.to_string(),
@@ -239,7 +203,7 @@ fn below_heads(
         let sequence = snapshot.sequence.map_or(0, |s| s.sequence);
         if sequence >= head {
             return Err(StoreError::ImportSnapshotPastHead {
-                stream: Box::new(cover_of(k)),
+                stream: Box::new(cover(k)),
                 sequence,
                 head,
             });
@@ -251,7 +215,7 @@ fn below_heads(
 /// One stream's pages, sorted, as a store keeps them (see [`plan`]), its
 /// fork's bound against its parent aside.
 fn check_stream(k: &Key, run: &[EventPage]) -> Result<(), StoreError> {
-    let stream = || cover_of(k);
+    let stream = || cover(k);
     let edition = k.1.is_some();
     if !edition && run.iter().any(is_fork) {
         return Err(StoreError::EditionNameRequired);
@@ -325,7 +289,7 @@ fn place(
         let parent: Key = (k.0.clone(), parent_of(fork).map(str::to_string), k.2);
         let held = pages.contains_key(&parent);
         if parent.1.is_some() && (!held || !visiting.insert(k.clone())) {
-            return Err(StoreError::edition_not_forked(cover_of(&parent)));
+            return Err(StoreError::edition_not_forked(cover(&parent)));
         }
         if held {
             place(&parent, pages, placed, order, visiting)?;
@@ -335,11 +299,7 @@ fn place(
             .and_then(|run| run.last())
             .map_or(0, |last| last.plain_sequence() + 1);
         if fork.plain_sequence() > head {
-            return Err(StoreError::conflict(
-                cover_of(k),
-                fork.plain_sequence(),
-                head,
-            ));
+            return Err(StoreError::conflict(cover(k), fork.plain_sequence(), head));
         }
     }
     placed.insert(k.clone());

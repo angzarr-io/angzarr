@@ -1,6 +1,7 @@
 //! The import's judgement of a set of rows, on its own: the shape every
 //! store keeps, over the whole set and not by row order.
 
+use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
     event_page, meta_event, EditionCreated, EditionEnded, EventPage, MetaEvent, Sequence,
 };
