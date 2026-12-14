@@ -45,7 +45,7 @@ impl<D: Aggregate> Stream<D> {
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         if checked.aggregate() != D::NAME {
             return Err(kernel(KernelError::WrongAggregate {
-                stream: checked.cover().clone(),
+                stream: Box::new(checked.cover().clone()),
                 expected: D::NAME,
             }));
         }
@@ -84,7 +84,7 @@ impl<D: Aggregate> Stream<D> {
         });
         let current = current.map_err(|error| {
             kernel(KernelError::Upcast {
-                stream: command.cover().clone(),
+                stream: Box::new(command.cover().clone()),
                 error,
             })
         })?;

@@ -285,13 +285,7 @@ fn a_policy_failing_retryably_to_its_cap_fails_its_step() {
     let (answered, calls, waited) = through_policy(usize::MAX, two_retries());
     let failure = answered.expect_err("the policy never recovered");
     assert!(
-        matches!(
-            failure,
-            Failure::Downstream {
-                error: StepError::Kernel(KernelError::Router(_)),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::Router(_)))),
         "{failure:?}"
     );
     assert_eq!(calls, 3);
@@ -313,11 +307,11 @@ fn a_policy_failing_retryably_with_retrying_off_is_called_once() {
 #[test]
 fn an_unavailable_handler_or_upcaster_is_a_retryable_bug() {
     let handler: Failure<crate::Rejected> = Failure::Kernel(KernelError::HandlerUnavailable {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         cause: "not-running".to_string(),
     });
     let upcaster: Failure<crate::Rejected> = Failure::Kernel(KernelError::Upcast {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         error: crate::UpcastError::Unavailable {
             cause: coded_diagnostic::Report::new("toy-down"),
         },
@@ -336,7 +330,7 @@ fn an_unavailable_handler_or_upcaster_is_a_retryable_bug() {
 #[test]
 fn an_upcast_rule_failing_is_not_run_again() {
     let failure: Failure<crate::Rejected> = Failure::Kernel(KernelError::Upcast {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         error: crate::UpcastError::AnswerKeys,
     });
     assert_eq!(super::failure_class(&failure), None);
@@ -691,9 +685,10 @@ fn against_ledger_answering(
 fn a_destinations_retryable_failure_with_retrying_off_holds_the_policys_position() {
     let (answered, _, letters, position) =
         against_ledger_answering(down(), crate::toys::no_retries());
-    let Err(Failure::Downstream { path, .. }) = &answered else {
+    let Err(Failure::Downstream(downstream)) = &answered else {
         panic!("the step fails downstream");
     };
+    let path = &downstream.path;
     assert!(letters.is_empty(), "{letters:?}");
     let trigger = path[0].cause.sequence.as_ref().map_or(0, |s| s.sequence);
     assert_eq!(position, trigger, "held at the deposit, its trigger");

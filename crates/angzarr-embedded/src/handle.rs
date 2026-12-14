@@ -113,7 +113,7 @@ use super::coordinator::{
 use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::error::{class, Class};
-use super::error::{Failure, KernelError, Recovery, Step, StepError};
+use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
 use super::log;
 use super::policy::{
     answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, page_of,
@@ -489,15 +489,7 @@ fn unrefused<R, Q>(failure: Failure<R>) -> Failure<Q> {
     match failure {
         Failure::Rejected(_) => unreachable!("a refusal is an answer, never the call's failure"),
         Failure::Kernel(error) => Failure::Kernel(error),
-        Failure::Downstream {
-            path,
-            error,
-            dead_letters,
-        } => Failure::Downstream {
-            path,
-            error,
-            dead_letters,
-        },
+        Failure::Downstream(downstream) => Failure::Downstream(downstream),
         Failure::Projection {
             committed,
             failures,
@@ -833,7 +825,7 @@ impl<'k> Kernel<'k> {
     {
         if stream.aggregate != D::NAME {
             return Err(KernelError::WrongAggregate {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 expected: D::NAME,
             });
         }
@@ -989,7 +981,7 @@ impl<'k> Kernel<'k> {
         tries.races += 1;
         if tries.races >= cap {
             return Err(Failure::Kernel(KernelError::RetryCapExhausted {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 attempts: tries.races,
                 cap,
             }));
@@ -1739,7 +1731,7 @@ impl<'k> Kernel<'k> {
             .map_err(|m| Failure::Kernel(KernelError::Malformed(m)))?;
         if checked.aggregate() != D::NAME {
             return Err(Failure::Kernel(KernelError::WrongAggregate {
-                stream: checked.cover().clone(),
+                stream: Box::new(checked.cover().clone()),
                 expected: D::NAME,
             }));
         }
@@ -1832,7 +1824,7 @@ fn step_error(failure: Failure<Rejected>) -> StepError {
     match failure {
         Failure::Rejected(rejected) => StepError::Rejected(rejected.report().clone()),
         Failure::Kernel(error) => StepError::Kernel(error),
-        Failure::Downstream { error, .. } => error,
+        Failure::Downstream(downstream) => downstream.error,
         Failure::Projection { .. } => unreachable!("a chain step runs no projector"),
     }
 }
@@ -1840,11 +1832,11 @@ fn step_error(failure: Failure<Rejected>) -> StepError {
 /// A chain's failure, as the caller's: the path to the failing step, and
 /// why.
 fn downstream<R>((path, error): (Vec<Step>, StepError)) -> Failure<R> {
-    Failure::Downstream {
+    Failure::Downstream(Box::new(Downstream {
         path,
         error,
         dead_letters: Vec::new(),
-    }
+    }))
 }
 
 /// `handled`, answering `letters`, the dead letters the call wrote: in
@@ -1862,11 +1854,10 @@ fn lettered<R>(
             Ok(Handled::Applied(recorded))
         }
         Ok(Handled::Duplicate(events, _)) => Ok(Handled::Duplicate(events, letters)),
-        Err(Failure::Downstream { path, error, .. }) => Err(Failure::Downstream {
-            path,
-            error,
-            dead_letters: letters,
-        }),
+        Err(Failure::Downstream(mut downstream)) => {
+            downstream.dead_letters = letters;
+            Err(Failure::Downstream(downstream))
+        }
         Err(Failure::Projection {
             committed,
             failures,
@@ -1910,14 +1901,13 @@ impl Weighed for Failed {
 
 impl<R> Weighed for Failure<R> {
     fn stored(&self) -> bool {
-        matches!(
-            self,
-            Failure::Kernel(KernelError::Store(_))
-                | Failure::Downstream {
-                    error: StepError::Kernel(KernelError::Store(_)),
-                    ..
-                }
-        )
+        match self {
+            Failure::Kernel(KernelError::Store(_)) => true,
+            Failure::Downstream(downstream) => {
+                matches!(downstream.error, StepError::Kernel(KernelError::Store(_)))
+            }
+            _ => false,
+        }
     }
 }
 
@@ -2212,7 +2202,7 @@ impl<'k> Run<'k> {
         if tries.races >= cap {
             log::contention(command.aggregate(), refused, log::Lost::GivenUp);
             let given_up = KernelError::RetryCapExhausted {
-                stream: command.cover().clone(),
+                stream: Box::new(command.cover().clone()),
                 attempts: tries.races,
                 cap,
             };
@@ -2443,7 +2433,7 @@ impl<'k> Run<'k> {
             .await
             .map_err(|error| {
                 let error = KernelError::Upcast {
-                    stream: source.clone(),
+                    stream: Box::new(source.clone()),
                     error,
                 };
                 (path.to_vec(), StepError::Kernel(error))

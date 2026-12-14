@@ -837,8 +837,9 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   that writes events sets off its stream's policies in turn: the chain
   settles stream by stream in the order written, and the call waits for it.
 - **A failing step keeps every write before it.** Nothing is rolled back.
-  The call fails with the path to the step (`Failure::Downstream { path,
-  error }`, the path a list of `Step { stream, cause }`). Every output of
+  The call fails with the path to the step (`Failure::Downstream`, a boxed
+  `Downstream { path, error, dead_letters }`, the path a list of
+  `Step { stream, cause }`). Every output of
   a policy's or a process manager's step is a step of its own, sent
   whatever came of those before it; of their failures, a store failure is
   answered whatever failed before it, else the first (owner's ruling
@@ -1453,7 +1454,7 @@ no edge of its own: it is in the store, on its events' causation.
 | Error | Meaning | `Recovery` |
 |---|---|---|
 | `Answer::Refused(Rejected)` | not an error: a command's declared typed refusal, the refused arm of the answer, never retried | `Business` |
-| `Failure::Downstream { path, error }` | a step down the chain failed; what was committed before it stands | by `StepError`: a rejection `Business`, a malformed reaction `Bug`, else by `KernelError` |
+| `Failure::Downstream(Box<Downstream>)` | a step down the chain failed; what was committed before it stands | by `StepError`: a rejection `Business`, a malformed reaction `Bug`, else by `KernelError` |
 | `Failure::Projection` | the command committed, then an inline projector failed | `Retry` |
 | `KernelError::Malformed` | step 1 refused the book | `Invalid` |
 | `KernelError::UnknownType` | a command or fact type the aggregate does not decode, after upcasting | `Invalid` |

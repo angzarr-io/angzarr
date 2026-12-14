@@ -192,9 +192,10 @@ fn facts_to(w: &mut Coordinator, aggregate: &str) -> usize {
 #[then("the policy's step fails as a bug in the policy, and the fact is not sent again")]
 fn fails_as_policy_bug(w: &mut Coordinator) {
     let (_, result) = w.handled.last().expect("an input was handled");
-    let Err(Failure::Downstream { error, .. }) = result else {
+    let Err(Failure::Downstream(downstream)) = result else {
         panic!("the policy's step failed: {result:?}");
     };
+    let error = &downstream.error;
     assert_eq!(error.recovery(), Recovery::Bug, "{error:?}");
     let output = w.policies.last().expect("a policy").output.clone();
     assert_eq!(facts_to(w, &output), 1, "sent once");

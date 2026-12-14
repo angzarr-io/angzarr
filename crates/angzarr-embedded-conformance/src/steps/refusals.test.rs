@@ -616,7 +616,7 @@ fn nothing_recorded(w: &mut Coordinator, first: String, second: String) {
 fn step_failure(w: &Coordinator) -> Answered {
     let (_, result) = w.handled.last().expect("an input was handled");
     match result {
-        Err(Failure::Downstream { error, .. }) => Answered::of_step(error),
+        Err(Failure::Downstream(downstream)) => Answered::of_step(&downstream.error),
         other => panic!("a failure down the chain, not {other:?}"),
     }
 }

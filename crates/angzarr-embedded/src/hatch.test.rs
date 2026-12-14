@@ -375,10 +375,10 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
         .ready()
         .expect_err("the policy's undeclared output fails its step");
     let coded = match &failure {
-        Failure::Downstream {
-            error: StepError::Kernel(KernelError::Router(coded)),
-            ..
-        } => coded,
+        Failure::Downstream(downstream) => match &downstream.error {
+            StepError::Kernel(KernelError::Router(coded)) => coded,
+            other => panic!("a policy step's bug, not {other:?}"),
+        },
         other => panic!("a policy step's bug, not {other:?}"),
     };
     assert_eq!(coded.code, AngzarrReason::UndeclaredOutput.as_str_name());

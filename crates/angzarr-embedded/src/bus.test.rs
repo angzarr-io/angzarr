@@ -3280,13 +3280,7 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
 fn store_failed(
     stepped: &Result<crate::Recorded, crate::Failure<std::convert::Infallible>>,
 ) -> bool {
-    matches!(
-        stepped,
-        Err(crate::Failure::Downstream {
-            error: crate::StepError::Kernel(crate::KernelError::Store(_)),
-            ..
-        })
-    )
+    matches!(stepped, Err(crate::Failure::Downstream(downstream)) if matches!(downstream.error, crate::StepError::Kernel(crate::KernelError::Store(_))))
 }
 
 /// Of a served policy's outputs, a store failure is the step's answer

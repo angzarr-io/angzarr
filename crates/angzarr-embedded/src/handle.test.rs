@@ -135,9 +135,10 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
         .ready()
         .err()
         .unwrap();
-    let Failure::Downstream { path, error, .. } = &failure else {
+    let Failure::Downstream(downstream) = &failure else {
         panic!("a downstream failure: {failure:?}");
     };
+    let crate::Downstream { path, error, .. } = &**downstream;
     assert_eq!(
         path,
         &[Step {
@@ -612,7 +613,7 @@ fn a_book_for_another_aggregate_is_refused() {
     assert_eq!(
         failure,
         Failure::Kernel(KernelError::WrongAggregate {
-            stream: cover("account", 1),
+            stream: Box::new(cover("account", 1)),
             expected: "ledger"
         })
     );
@@ -1058,9 +1059,10 @@ fn a_policys_error_dead_letters_its_step_and_moves_its_position_past_it() {
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
         .ready()
         .expect_err("the policy's error fails the call");
-    let Failure::Downstream { error, .. } = &failure else {
+    let Failure::Downstream(downstream) = &failure else {
         panic!("a downstream failure: {failure:?}");
     };
+    let error = &downstream.error;
     let StepError::PolicyFailed(report) = error else {
         panic!("the policy's error, its own kind: {error:?}");
     };
@@ -1183,13 +1185,7 @@ fn under_stay_a_policys_error_holds_its_position() {
         .ready()
         .expect_err("the policy's error fails the call");
     assert!(
-        matches!(
-            &failure,
-            Failure::Downstream {
-                error: StepError::PolicyFailed(_),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::PolicyFailed(_))),
         "{failure:?}"
     );
     assert_eq!(log.lines().len(), 1, "dead-lettered: {:?}", log.lines());
@@ -1201,13 +1197,7 @@ fn under_stay_a_policys_error_holds_its_position() {
 
     let resumed = kernel.resume(&store, &at(31)).ready();
     assert!(
-        matches!(
-            &resumed,
-            Err(Failure::Downstream {
-                error: StepError::PolicyFailed(_),
-                ..
-            })
-        ),
+        matches!(&resumed, Err(Failure::Downstream(downstream)) if matches!(downstream.error, StepError::PolicyFailed(_))),
         "the step runs again: {:?}",
         resumed.as_ref().err()
     );
@@ -1240,13 +1230,7 @@ fn under_stay_a_policys_trigger_that_does_not_decode_moves_past_it() {
         .ready()
         .expect_err("the policy's decode failure fails the call");
     assert!(
-        matches!(
-            &failure,
-            Failure::Downstream {
-                error: StepError::PolicyFailed(_),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::PolicyFailed(_))),
         "{failure:?}"
     );
     let lines = log.lines();
@@ -1286,13 +1270,7 @@ fn under_stay_a_policys_refusal_answer_error_holds_its_position() {
         .ready()
         .expect_err("the answer's error fails the call");
     assert!(
-        matches!(
-            &failure,
-            Failure::Downstream {
-                error: StepError::PolicyFailed(_),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::PolicyFailed(_))),
         "{failure:?}"
     );
     assert_eq!(log.lines().len(), 1, "dead-lettered: {:?}", log.lines());
@@ -1367,9 +1345,10 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
         .ready()
         .err()
         .unwrap();
-    let Failure::Downstream { path, error, .. } = &failure else {
+    let Failure::Downstream(downstream) = &failure else {
         panic!("downstream: {failure:?}");
     };
+    let crate::Downstream { path, error, .. } = &**downstream;
     assert_eq!(path.len(), 1);
     assert_eq!(
         error,
@@ -1662,13 +1641,7 @@ fn a_step_the_store_failed_is_resumed_by_position() {
         .err()
         .unwrap();
     assert!(
-        matches!(
-            &failure,
-            Failure::Downstream {
-                error: StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable(_))),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable(_))))),
         "{failure:?}"
     );
     assert_eq!(failure.recovery(), Recovery::Retry);
@@ -2012,9 +1985,10 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
         .ready()
         .expect_err("the answer's error fails the call");
-    let Failure::Downstream { error, .. } = &failure else {
+    let Failure::Downstream(downstream) = &failure else {
         panic!("a downstream failure: {failure:?}");
     };
+    let error = &downstream.error;
     let StepError::PolicyFailed(report) = error else {
         panic!("the policy's failure: {error:?}");
     };
@@ -2633,10 +2607,10 @@ fn unchecked_refusal_under(
     assert_eq!(streams(&store), [cover("account", 1)], "nothing delivered");
     assert_eq!(failure.recovery(), Recovery::Bug);
     let error = match failure {
-        Failure::Downstream {
-            error: StepError::Kernel(KernelError::Router(error)),
-            ..
-        } => error,
+        Failure::Downstream(downstream) => match downstream.error {
+            StepError::Kernel(KernelError::Router(error)) => error,
+            other => panic!("the policy's bug: {other:?}"),
+        },
         other => panic!("the policy's bug: {other:?}"),
     };
     let why = crate::v1::angzarr_dead_letter::Why::Reason(crate::v1::Diagnostic::with_text_args(
@@ -3861,13 +3835,7 @@ fn first_of_two_outputs_faults(on_bug: OnPolicyBug) -> (MemoryStore, MemoryDeadL
         .ready()
         .expect_err("the first output's fault fails the call");
     assert!(
-        matches!(
-            &failure,
-            Failure::Downstream {
-                error: StepError::Kernel(KernelError::Router(_)),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::Router(_)))),
         "the handler's bug: {failure:?}"
     );
     (store, log)
@@ -3994,9 +3962,10 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
         .ready()
         .expect_err("the reaction failed");
-    let Failure::Downstream { path, error, .. } = &failure else {
+    let Failure::Downstream(downstream) = &failure else {
         panic!("downstream: {failure:?}");
     };
+    let crate::Downstream { path, error, .. } = &**downstream;
     assert!(
         matches!(error, StepError::Kernel(KernelError::Store(_))),
         "the store's failure answered: {error:?}"
@@ -4043,14 +4012,14 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
         .ready()
         .expect_err("the step failed");
-    let Failure::Downstream {
+    let Failure::Downstream(downstream) = &failure else {
+        panic!("downstream: {failure:?}");
+    };
+    let crate::Downstream {
         error,
         dead_letters,
         ..
-    } = &failure
-    else {
-        panic!("downstream: {failure:?}");
-    };
+    } = &**downstream;
     assert!(
         matches!(error, StepError::Kernel(KernelError::Store(_))),
         "the store's failure answered: {error:?}"
@@ -4299,10 +4268,12 @@ fn a_store_failure_wins_a_calls_answer_else_the_first_stands() {
         let cause = angzarr_ports::Cause::new(code, []);
         StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable(cause)))
     };
-    let chain = |error: StepError| Answered::Downstream {
-        path: Vec::new(),
-        error,
-        dead_letters: Vec::new(),
+    let chain = |error: StepError| {
+        Answered::Downstream(Box::new(crate::Downstream {
+            path: Vec::new(),
+            error,
+            dead_letters: Vec::new(),
+        }))
     };
     let kernel = |code: &'static str| match down(code) {
         StepError::Kernel(error) => Answered::Kernel(error),

@@ -246,7 +246,7 @@ impl Weighed for Missed {
 /// for `cause`.
 fn failed_at(name: &str, book: &EventBook, cause: Report) -> KernelError {
     KernelError::SyncProjectionFailed {
-        stream: book.cover.clone().unwrap_or_default(),
+        stream: Box::new(book.cover.clone().unwrap_or_default()),
         projector: name.to_string(),
         cause,
     }

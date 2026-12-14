@@ -304,7 +304,7 @@ impl Run<'_> {
     ) -> Result<Managed, KernelError> {
         if response.rules_version != manager.rules_version {
             return Err(KernelError::RulesVersionMismatch {
-                stream: instance.clone(),
+                stream: Box::new(instance.clone()),
                 registered: manager.rules_version.clone(),
                 reported: response.rules_version,
             });

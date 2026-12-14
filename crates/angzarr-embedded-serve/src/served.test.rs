@@ -316,13 +316,13 @@ async fn each_aggregate_is_served_at_its_exposure_and_refused_as_the_app_refuses
 /// code, under the status its recovery names.
 #[test]
 fn a_downstream_failure_is_its_own_code_under_its_recovery() {
-    let failure = Failure::Downstream {
+    let failure = Failure::Downstream(Box::new(angzarr_embedded::Downstream {
         path: Vec::new(),
         error: StepError::Kernel(KernelError::UnregisteredAggregate {
             aggregate: "player".to_string(),
         }),
         dead_letters: Vec::new(),
-    };
+    }));
     let answered = failed(&failure);
     assert_eq!(answered.code, Code::Internal);
     assert_eq!(

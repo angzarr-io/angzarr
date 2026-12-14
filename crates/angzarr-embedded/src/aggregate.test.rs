@@ -567,14 +567,17 @@ mod tx {
             .unwrap();
         assert!(matches!(
             &failure,
-            crate::Failure::Downstream {
-                path,
-                error: crate::StepError::PolicyFailed(report),
-                ..
-            } if coded_diagnostic::Diagnostic::code(report) == "ANGZARR_REASON_NO_REFUSAL_HANDLER" && path.len() == 2
+            crate::Failure::Downstream(downstream) if matches!(
+                &**downstream,
+                crate::Downstream {
+                    path,
+                    error: crate::StepError::PolicyFailed(report),
+                    ..
+                } if coded_diagnostic::Diagnostic::code(report) == "ANGZARR_REASON_NO_REFUSAL_HANDLER" && path.len() == 2
                 && path[0].stream.aggregate == "probe"
                 && path[1].stream.aggregate == "ledger"
                 && path[1].cause.sequence == Some(crate::v1::Sequence::at(0))
+            )
         ));
         assert_eq!(
             streams(&store).len(),

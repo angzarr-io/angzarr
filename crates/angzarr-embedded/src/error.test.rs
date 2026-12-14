@@ -80,7 +80,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
         )
     );
     let deep = KernelError::PredecessorMissing {
-        stream: stream(),
+        stream: Box::new(stream()),
         sequence: 3,
         missing: 2,
     };
@@ -88,7 +88,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
     assert!(deep.as_coded().is_none(), "no spec key: no wire answer");
     assert_eq!(
         coded(KernelError::HandlerUnavailable {
-            stream: stream(),
+            stream: Box::new(stream()),
             cause: "timeout".to_string()
         }),
         (
@@ -162,7 +162,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
     );
     assert_eq!(
         coded(KernelError::Upcast {
-            stream: stream(),
+            stream: Box::new(stream()),
             error: UpcastError::Unavailable {
                 cause: Report::new("x-sidecar-down").arg("port", 50051u64),
             },
@@ -183,7 +183,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
             .is_none()
     );
     assert!(KernelError::Upcast {
-        stream: stream(),
+        stream: Box::new(stream()),
         error: UpcastError::Rule {
             source: "a".to_string(),
             error: Report::new("x-rule"),
@@ -220,7 +220,7 @@ fn a_spec_keyed_kernel_error_is_its_key_with_its_declared_args() {
         assert_eq!(names, sorted, "{error:?}");
     }
     let unkeyed = KernelError::BeforeSnapshot {
-        stream: stream(),
+        stream: Box::new(stream()),
         first: 4,
     };
     assert_eq!(angzarr_proto::reason_key_args(unkeyed.code()), None);
@@ -238,7 +238,7 @@ fn spec_keyed(
     vec![
         (
             KernelError::RetryCapExhausted {
-                stream: stream(),
+                stream: Box::new(stream()),
                 attempts: 3,
                 cap: 3,
             },
@@ -246,7 +246,7 @@ fn spec_keyed(
         ),
         (
             KernelError::RulesVersionMismatch {
-                stream: stream(),
+                stream: Box::new(stream()),
                 registered: "1".to_string(),
                 reported: "2".to_string(),
             },
@@ -254,7 +254,7 @@ fn spec_keyed(
         ),
         (
             KernelError::StateTypeMismatch {
-                stream: stream(),
+                stream: Box::new(stream()),
                 registered: "a.State".to_string(),
                 state_type: "a.Other".to_string(),
             },
@@ -262,7 +262,7 @@ fn spec_keyed(
         ),
         (
             KernelError::HandlerUnavailable {
-                stream: stream(),
+                stream: Box::new(stream()),
                 cause: "not-running".to_string(),
             },
             GrpcCode::Unavailable,
@@ -424,4 +424,40 @@ fn a_store_refusing_an_unforked_stream_is_the_not_forked_key() {
             GrpcCode::FailedPrecondition
         )
     );
+}
+
+/// clippy's `result_large_err` bound: an `Err` arm of this many bytes or
+/// more trips it in every host function that returns it.
+const RESULT_LARGE_ERR: usize = 128;
+
+/// Why: a host's `Result<_, Failure<_>>` and `Result<_, KernelError>` must
+/// not trip clippy's `result_large_err` (128 bytes), or every host function
+/// returning one needs an allow. A chain's failure carries a path, a step
+/// error and dead letters, a kernel error a stream's cover, and a rejection
+/// its report: each is boxed so the error stays small. Holds the public
+/// answer's failure (`Failure<Infallible>`), one over an application's
+/// refusal type, a stream's (`Failure<Rejected>`, `Stream::execute`'s),
+/// `Rejected` and `KernelError` themselves.
+#[test]
+fn a_failure_stays_under_clippys_result_large_err_bound() {
+    use std::mem::size_of;
+    let sizes = [
+        (
+            "Failure<Infallible>",
+            size_of::<crate::Failure<std::convert::Infallible>>(),
+        ),
+        (
+            "Failure<toys::Refused>",
+            size_of::<crate::Failure<crate::toys::Refused>>(),
+        ),
+        (
+            "Failure<Rejected>",
+            size_of::<crate::Failure<crate::Rejected>>(),
+        ),
+        ("Rejected", size_of::<crate::Rejected>()),
+        ("KernelError", size_of::<crate::KernelError>()),
+    ];
+    for (name, size) in sizes {
+        assert!(size < RESULT_LARGE_ERR, "{name} is {size} bytes");
+    }
 }

@@ -183,7 +183,7 @@ pub(super) async fn project_request(
 ) -> Result<ProjectRequest, KernelError> {
     let pages = (catalog.upcast_pages(&cover.aggregate, pages).await).map_err(|error| {
         KernelError::Upcast {
-            stream: cover.clone(),
+            stream: Box::new(cover.clone()),
             error,
         }
     })?;

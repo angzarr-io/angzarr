@@ -547,10 +547,10 @@ impl RemoteUpcaster {
             let cause = error.extras.get("cause").cloned().unwrap_or_default();
             return UpcastError::Unavailable {
                 cause: Report::of(&KernelError::HandlerUnavailable {
-                    stream: pb::Cover {
+                    stream: Box::new(pb::Cover {
                         aggregate: self.upcasts.clone(),
                         ..Default::default()
-                    },
+                    }),
                     cause,
                 }),
             };

@@ -577,14 +577,14 @@ fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready()
         .err();
-    let Some(crate::Failure::Downstream {
+    let Some(crate::Failure::Downstream(downstream)) = &failure else {
+        panic!("downstream: {failure:?}");
+    };
+    let crate::Downstream {
         error,
         dead_letters,
         ..
-    }) = &failure
-    else {
-        panic!("downstream: {failure:?}");
-    };
+    } = &**downstream;
     assert!(
         matches!(
             error,
@@ -1246,13 +1246,7 @@ mod failing_destinations {
         store.fail([Fault::Unavailable]);
         let resumed = kernel.resume(&store, &at(3)).ready();
         assert!(
-            matches!(
-                &resumed,
-                Err(crate::Failure::Downstream {
-                    error: crate::StepError::Kernel(crate::KernelError::Store(_)),
-                    ..
-                })
-            ),
+            matches!(&resumed, Err(crate::Failure::Downstream(downstream)) if matches!(downstream.error, crate::StepError::Kernel(crate::KernelError::Store(_)))),
             "the store's failure answered: {:?}",
             resumed.err()
         );
@@ -1278,10 +1272,8 @@ mod failing_destinations {
     fn store_failed<R>(failure: Option<&crate::Failure<R>>) -> bool {
         matches!(
             failure,
-            Some(crate::Failure::Downstream {
-                error: crate::StepError::Kernel(crate::KernelError::Store(_)),
-                ..
-            })
+            Some(crate::Failure::Downstream(downstream))
+                if matches!(downstream.error, crate::StepError::Kernel(crate::KernelError::Store(_)))
         )
     }
 

@@ -302,7 +302,7 @@ fn assert_cap_exhausted(failure: &Failure<Infallible>, attempts: u32, cap: u32) 
     assert_eq!(
         failure,
         &Failure::Kernel(KernelError::RetryCapExhausted {
-            stream: order(),
+            stream: Box::new(order()),
             attempts,
             cap,
         })
@@ -633,17 +633,11 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         .ready()
         .expect_err("the step was given up");
     assert!(
-        matches!(
-            &failure,
-            Failure::Downstream {
-                error: StepError::Kernel(KernelError::RetryCapExhausted {
-                    attempts: 3,
-                    cap: 3,
-                    ..
-                }),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::RetryCapExhausted {
+            attempts: 3,
+            cap: 3,
+            ..
+        }))),
         "{failure:?}"
     );
     assert_eq!(orders.seen().len(), 3);

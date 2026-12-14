@@ -91,7 +91,7 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
     let log = MemoryDeadLetters::new();
     let failure = handle::<adapters::Wallet>(&store, &registry, &log, 2, book)
         .expect_err("another wallet's hold");
-    let Failure::Kernel(KernelError::Router(coded)) = *failure else {
+    let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("a coded kernel failure, not {failure:?}");
     };
     assert_eq!(coded.code, AngzarrReason::NotItsStream.as_str_name());

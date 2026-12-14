@@ -650,7 +650,7 @@ async fn reaction_arrives(w: &mut Coordinator, aggregate: &str, name: &str, edit
 /// The failure the last catch-up came to.
 fn resumed_failure(w: &Coordinator) -> Answered {
     match w.resumed.last().expect("a catch-up ran") {
-        Err(Failure::Downstream { error, .. }) => Answered::of_step(error),
+        Err(Failure::Downstream(downstream)) => Answered::of_step(&downstream.error),
         Err(other) => panic!("a failure down the chain, not {other:?}"),
         Ok(_) => panic!("a failure, not a catch-up that recorded"),
     }
@@ -664,7 +664,7 @@ fn refusal(w: &Coordinator) -> Answered {
     }
     match w.resumed.is_empty() {
         true => match w.handled.last().map(|(_, r)| r) {
-            Some(Err(Failure::Downstream { error, .. })) => Answered::of_step(error),
+            Some(Err(Failure::Downstream(downstream))) => Answered::of_step(&downstream.error),
             _ => w.answer(),
         },
         false => resumed_failure(w),

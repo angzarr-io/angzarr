@@ -513,7 +513,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
         .err()
         .unwrap();
     let error = KernelError::SyncProjectionFailed {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         projector: "balances".to_string(),
         cause: Report::of(&KernelError::Router(view_store_down())),
     };
@@ -609,7 +609,7 @@ fn a_failure_met_outside_a_named_projectors_run_fails_the_call() {
     };
     let named = names(&["balances", "statements", "audit"]);
     let failed = |projector: &str, cause: Report| KernelError::SyncProjectionFailed {
-        stream: stream.clone(),
+        stream: Box::new(stream.clone()),
         projector: projector.to_string(),
         cause,
     };
@@ -700,7 +700,7 @@ fn a_named_projector_still_running_at_the_deadline_fails_the_call_its_decision_c
     assert_eq!(
         failure,
         Failure::Kernel(KernelError::SyncProjectionFailed {
-            stream: cover("account", 1),
+            stream: Box::new(cover("account", 1)),
             projector: "balances".to_string(),
             cause: Report::of(&DeadlinePassed { deadline }),
         })

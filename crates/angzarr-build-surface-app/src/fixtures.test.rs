@@ -118,27 +118,26 @@ pub fn execute<D: Aggregate>(
     registry: &Registry,
     n: u8,
     book: CommandBook,
-) -> Result<Vec<Any>, Box<Failure<Rejected>>> {
+) -> Result<Vec<Any>, Failure<Rejected>> {
     let sampled = Sampled {
         now: at(i64::from(n)),
         command_id: Uuid::from_bytes([0x07; 16]),
     };
     let log = MemoryDeadLetters::new();
     let executed = block_on_ready(stream.execute(book, registry, &sampled, &log));
-    match executed.map_err(Box::new)? {
+    match executed? {
         Executed::Applied(events) => Ok(events.iter().map(|e| e.event().to_any()).collect()),
         Executed::Duplicate(_) => panic!("command {n} is new"),
     }
 }
 
 /// Run command `n` on `stream`, as [`execute`], with no correlation.
-/// (Failures are boxed: a `Failure` is large.)
 pub fn run<D: Aggregate>(
     stream: &mut Stream<D>,
     registry: &Registry,
     n: u8,
     payload: Any,
-) -> Result<Vec<Any>, Box<Failure<Rejected>>> {
+) -> Result<Vec<Any>, Failure<Rejected>> {
     execute(stream, registry, n, send(D::NAME, n, payload, None))
 }
 
@@ -157,8 +156,8 @@ pub fn opened(registry: &Registry, bonus: i64) -> Stream<adapters::Wallet> {
 /// The wallet's typed refusal `failure` holds, decoded from the object it
 /// travels as. Panics on any other failure.
 #[track_caller]
-pub fn refusal(failure: Box<Failure<Rejected>>) -> WalletRefused {
-    match *failure {
+pub fn refusal(failure: Failure<Rejected>) -> WalletRefused {
+    match failure {
         Failure::Rejected(rejected) => rejected
             .refusal::<WalletRefused>()
             .expect("the wallet's typed refusal"),
@@ -185,14 +184,14 @@ pub fn handle<D: Aggregate>(
     log: &MemoryDeadLetters,
     n: u8,
     book: CommandBook,
-) -> Result<Answer, Box<Failure<Infallible>>> {
+) -> Result<Answer, Failure<Infallible>> {
     let kernel = Kernel::new(registry)
         .log_with(log)
         .on_retryable(angzarr_embedded::OnRetryable {
             max_retries: 0,
             ..angzarr_embedded::OnRetryable::default()
         });
-    block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n))).map_err(Box::new)
+    block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n)))
 }
 
 /// Command `n`, `payload`, to the `D` stream at `root`, handled as
@@ -203,7 +202,7 @@ pub fn accept<D: Aggregate>(
     n: u8,
     payload: Any,
     root: Uuid,
-) -> Result<(), Box<Failure<Infallible>>> {
+) -> Result<(), Failure<Infallible>> {
     let mut book = send(D::NAME, n, payload, None);
     book.cover.as_mut().unwrap().root = Some(root);
     let log = MemoryDeadLetters::new();

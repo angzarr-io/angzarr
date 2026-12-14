@@ -146,7 +146,7 @@ impl History {
             .upcast_pages(&stream.aggregate, self.pages)
             .await
             .map_err(|error| KernelError::Upcast {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 error,
             })?;
         Ok(History {
@@ -244,7 +244,7 @@ pub(crate) fn unknown_aggregate(aggregate: &str) -> KernelError {
 pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure<Rejected> {
     if error.code == AngzarrReason::HandlerUnavailable.as_str_name() {
         return Failure::Kernel(KernelError::HandlerUnavailable {
-            stream: command.cover().clone(),
+            stream: Box::new(command.cover().clone()),
             cause: error.extras.get(args::CAUSE).cloned().unwrap_or_default(),
         });
     }
@@ -443,7 +443,7 @@ pub(crate) async fn load<S: Store>(
     let Novel { command, loaded } = novel;
     let current = loaded.current.map_err(|error| {
         Failure::Kernel(KernelError::Upcast {
-            stream: command.cover().clone(),
+            stream: Box::new(command.cover().clone()),
             error,
         })
     })?;
@@ -514,7 +514,7 @@ async fn upcast_window(
         .upcast_pages(command.aggregate(), pages)
         .await
         .map_err(|error| KernelError::Upcast {
-            stream: command.cover().clone(),
+            stream: Box::new(command.cover().clone()),
             error,
         })
 }
@@ -579,7 +579,7 @@ pub(crate) async fn decide(
         .unwrap_or_default();
     if answered.rules_version() != registered {
         return dead_letter(KernelError::RulesVersionMismatch {
-            stream: identified.cover().clone(),
+            stream: Box::new(identified.cover().clone()),
             registered,
             reported: answered.rules_version().to_string(),
         });
@@ -605,7 +605,7 @@ pub(crate) async fn decide(
             .unwrap_or_default();
         if type_name(&state.type_url) != registered {
             return dead_letter(KernelError::StateTypeMismatch {
-                stream: identified.cover().clone(),
+                stream: Box::new(identified.cover().clone()),
                 registered,
                 state_type: type_name(&state.type_url).to_string(),
             });
@@ -857,7 +857,7 @@ async fn upcast_history(
         .upcast_pages(identified.aggregate(), command.pages.clone())
         .await
         .map_err(|error| KernelError::Upcast {
-            stream: identified.cover().clone(),
+            stream: Box::new(identified.cover().clone()),
             error,
         })
 }
