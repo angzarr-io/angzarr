@@ -825,10 +825,8 @@ enum Placed {
 enum Read {
     /// The event.
     Page(Recovered),
-    /// A later sequence: what lay between is gone.
-    Gap,
-    /// Nothing more: the source has no more.
-    Absent,
+    /// None: a later sequence, or nothing more up to where it was to read.
+    Missing,
 }
 
 /// What the driver does next.
@@ -1107,7 +1105,8 @@ where
     }
 
     /// Recover `from..to` of `stream` and hand each in order, stopping where
-    /// the stream is held. A short or skipping stream is a miss. A read that
+    /// the stream is held. A short or skipping stream is a miss, unless a
+    /// purge's tombstone follows (`restarts`). A read that
     /// fails is retried in place, from the sequence it failed at.
     async fn recover(&self, at: usize, stream: &Cover, from: u64, to: u64) -> Result<(), D::Error> {
         let run = &self.runs[at];
@@ -1118,14 +1117,16 @@ where
             let recovered = match next.await? {
                 Read::Page(recovered) => recovered,
                 // Events deleted by a purge, below a tombstone: the stream
-                // goes on from it.
-                Read::Gap => {
+                // goes on from it. A recovery up to the tombstone (a
+                // subscriber new to the stream, delivered the tombstone
+                // itself) finds nothing at all. Either is a miss only where
+                // no tombstone follows.
+                Read::Missing => {
                     return match self.restarts(at, stream, expected).await? {
                         true => Ok(()),
                         false => self.missed(at, stream, expected, Vec::new()).await,
                     };
                 }
-                Read::Absent => return self.missed(at, stream, expected, Vec::new()).await,
             };
             let page = match recovered.body {
                 Body::Event(page) => Some(*page),
@@ -1170,14 +1171,13 @@ where
                 Some(Ok(recovered)) if recovered.sequence == expected => {
                     return Ok(Read::Page(recovered));
                 }
-                Some(Ok(recovered)) if recovered.sequence > expected => return Ok(Read::Gap),
                 Some(Err(error)) => {
                     if !self.pause(at, stream).await {
                         return Err(error.into());
                     }
                     *pages = self.shared.reads.recover(stream, expected, to);
                 }
-                _ => return Ok(Read::Absent),
+                _ => return Ok(Read::Missing),
             }
         }
     }
