@@ -283,20 +283,13 @@ pub(crate) fn write_at_cap(
 /// re-run cap, its retries (the runs after the first). It names
 /// `component` and its kind.
 pub(crate) fn letter(payload: Payload, component: Component, cause: Cause) -> AngzarrDeadLetter {
-    let retry_count = match cause {
+    let retries = match cause {
         Cause::Kernel(KernelError::RetryCapExhausted { attempts, .. }) => {
             attempts.saturating_sub(1)
         }
         _ => 0,
     };
-    AngzarrDeadLetter {
-        why: Some(why(&cause, &payload)),
-        payload: Some(payload),
-        retry_count,
-        source_component: component.name.to_string(),
-        source_component_kind: component.kind as i32,
-        ..AngzarrDeadLetter::default()
-    }
+    at_cap(payload, component, cause, retries)
 }
 
 /// The dead letter for `payload` (a command, a projector's events, or a

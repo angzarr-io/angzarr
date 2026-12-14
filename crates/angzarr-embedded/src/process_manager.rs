@@ -221,10 +221,10 @@ impl Run<'_> {
                 }),
                 recorded_at: Some(recorded_at),
             };
-            let managed = (self
-                .reacted(port, manager, &book, &request, &position)
-                .await)
-                .map_err(failed)?;
+            let request = &request;
+            let react = move || manager.handler.react(request);
+            let reacted = self.reacted(port, react, (&book, manager.component()), &position);
+            let managed = reacted.await.map_err(failed)?;
             let at = (&instance, head, recorded_at);
             let managed = match self.checked(manager, &book, at, managed, None) {
                 Ok(managed) => managed,
@@ -265,55 +265,6 @@ impl Run<'_> {
                 .relay_managed(port, manager, &book, managed.orders, &entries, path)
                 .await;
         }
-    }
-
-    /// `manager`'s React for `request`, retried as a policy's is
-    /// ([`Run::policy_retried`]). Its failure dead-letters the handed book as
-    /// rejected_events, at its retries when it was retried, the position
-    /// following the bug setting.
-    async fn reacted<P: Port>(
-        &self,
-        port: &mut P,
-        manager: &ProcessManagerEntry,
-        book: &EventBook,
-        request: &cpb::ProcessManagerRequest,
-        position: &[Advance<'_>],
-    ) -> Result<cpb::ProcessManagerResponse, StepError> {
-        let mut retries = 0;
-        let reacted = loop {
-            let reacted = (manager.handler.react(request).await).map_err(route::from_handler);
-            match &reacted {
-                Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
-                    let backoff = self.retry.backoff(retries, self.wait.draw());
-                    self.wait.wait(backoff).await;
-                    retries += 1;
-                }
-                _ => break reacted,
-            }
-        };
-        let error = match reacted {
-            Ok(response) => return Ok(response),
-            Err(error) => error,
-        };
-        let retried = self.policy_retried(&error);
-        let failure = route::report(&error);
-        let error = KernelError::Router(error);
-        let (payload, component) = (Payload::RejectedEvents(book.clone()), manager.component());
-        match retried {
-            true => write_at_cap(
-                self.letters,
-                payload,
-                component,
-                Cause::Kernel(&error),
-                retries,
-            ),
-            false => dead_letter::write(self.letters, payload, component, Cause::Kernel(&error)),
-        }
-        self.past_bug(port, position).await?;
-        Err(match retried {
-            true => StepError::Kernel(error),
-            false => StepError::PolicyFailed(failure),
-        })
     }
 
     /// `response`, `manager`'s answer to `book`, checked and stamped: its
@@ -570,7 +521,10 @@ impl Run<'_> {
             });
             let managed = match checked {
                 Ok(managed) => managed,
-                Err(error) => return (true, Some(self.refusal_bug(manager, refused, error))),
+                Err(error) => {
+                    let bug = self.refusal_bug(manager.component(), refused, error);
+                    return (true, Some(bug));
+                }
             };
             let entries: Vec<OutboxEntry> = (managed.orders.iter())
                 .map(|order| entry(&manager.name, order))
@@ -607,26 +561,6 @@ impl Run<'_> {
     /// goes backwards (identity-and-streams.md §5.4).
     fn recorded_at(&self, history: &angzarr_ports::Slice) -> prost_types::Timestamp {
         crate::not_before(history.last_recorded_at.as_ref(), self.sampled.now)
-    }
-
-    /// `manager`'s refusal callback's bug, `error`: `refused`, the request
-    /// it was handed, dead-lettered rejected_refusal (decision 14.151).
-    fn refusal_bug(
-        &self,
-        manager: &ProcessManagerEntry,
-        refused: angzarr_router::pb::RefusedCommand,
-        error: KernelError,
-    ) -> StepError {
-        dead_letter::write(
-            self.letters,
-            dead_letter::refusal(refused),
-            manager.component(),
-            Cause::Kernel(&error),
-        );
-        match error {
-            KernelError::Router(coded) => StepError::PolicyFailed(route::report(&coded)),
-            error => StepError::Kernel(error),
-        }
     }
 }
 

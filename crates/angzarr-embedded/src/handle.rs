@@ -2591,16 +2591,44 @@ impl<'k> Run<'k> {
         event: &EventBook,
         position: &[Advance<'_>],
     ) -> Result<Vec<Order>, StepError> {
-        let request = cpb::ReactRequest {
+        let request = &cpb::ReactRequest {
             events: Some(event.clone()),
         };
+        let component = Component::policy(policy.name());
+        let react = move || policy.dispatch.react(request);
+        let reacted = self.reacted(port, react, (event, component), position);
+        match checked_orders(policy, event, reacted.await?.outputs) {
+            Ok(orders) => Ok(orders),
+            Err(error) => {
+                let error = KernelError::Router(error);
+                let payload = Payload::RejectedEvents(event.clone());
+                dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
+                self.past_bug(port, position).await?;
+                Err(StepError::Kernel(error))
+            }
+        }
+    }
+
+    /// An event handler's React (`react`, a policy's or a process
+    /// manager's), run again while it fails retryably, under the retry
+    /// policy ([`Run::policy_retried`], C-0444): its answer, or its failure
+    /// as the handler's bug, `book`, the events it was handed,
+    /// dead-lettered as rejected_events from `component` (at its retries
+    /// when it was retried), `position` following the bug setting
+    /// ([`Run::past_bug`]).
+    async fn reacted<P: Port, T, Call>(
+        &self,
+        port: &mut P,
+        mut react: impl FnMut() -> Call,
+        (book, component): (&EventBook, Component<'_>),
+        position: &[Advance<'_>],
+    ) -> Result<T, StepError>
+    where
+        Call: std::future::Future<Output = Result<T, angzarr_router::error::CodedError>>,
+    {
         let mut retries = 0;
         let reacted = loop {
-            let reacted = policy
-                .dispatch
-                .react(&request)
-                .await
-                .map_err(route::from_handler);
+            let reacted = react().await.map_err(route::from_handler);
             match &reacted {
                 Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
                     let backoff = self.retry.backoff(retries, self.wait.draw());
@@ -2610,44 +2638,23 @@ impl<'k> Run<'k> {
                 _ => break reacted,
             }
         };
-        let (payload, component) = (
-            Payload::RejectedEvents(event.clone()),
-            Component::policy(policy.name()),
-        );
-        let outputs = match reacted {
-            Ok(response) => response.outputs,
-            Err(error) => {
-                let retried = self.policy_retried(&error);
-                let failure = route::report(&error);
-                let error = KernelError::Router(error);
-                match retried {
-                    true => write_at_cap(
-                        self.letters,
-                        payload,
-                        component,
-                        Cause::Kernel(&error),
-                        retries,
-                    ),
-                    false => {
-                        dead_letter::write(self.letters, payload, component, Cause::Kernel(&error))
-                    }
-                }
-                self.past_bug(port, position).await?;
-                return Err(match retried {
-                    true => StepError::Kernel(error),
-                    false => StepError::PolicyFailed(failure),
-                });
-            }
+        let error = match reacted {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
         };
-        match checked_orders(policy, event, outputs) {
-            Ok(orders) => Ok(orders),
-            Err(error) => {
-                let error = KernelError::Router(error);
-                dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
-                self.past_bug(port, position).await?;
-                Err(StepError::Kernel(error))
-            }
+        let retried = self.policy_retried(&error);
+        let failure = route::report(&error);
+        let error = KernelError::Router(error);
+        let (payload, cause) = (Payload::RejectedEvents(book.clone()), Cause::Kernel(&error));
+        match retried {
+            true => write_at_cap(self.letters, payload, component, cause, retries),
+            false => dead_letter::write(self.letters, payload, component, cause),
         }
+        self.past_bug(port, position).await?;
+        Err(match retried {
+            true => StepError::Kernel(error),
+            false => StepError::PolicyFailed(failure),
+        })
     }
 
     /// Whether a policy's own call failing with `error` is run again: a
@@ -2882,16 +2889,29 @@ impl<'k> Run<'k> {
             },
             Err(error) => error,
         };
-        let failure = route::report(&error);
-        let error = KernelError::Router(error);
         let component = Component::policy(policy.name());
+        Err(self.refusal_bug(component, request, KernelError::Router(error)))
+    }
+
+    /// An event handler's refusal callback's bug, `error`: `refused`, the
+    /// request it was handed, dead-lettered rejected_refusal from
+    /// `component` (decision 14.151).
+    pub(super) fn refusal_bug(
+        &self,
+        component: Component<'_>,
+        refused: angzarr_router::pb::RefusedCommand,
+        error: KernelError,
+    ) -> StepError {
         dead_letter::write(
             self.letters,
-            dead_letter::refusal(request),
+            dead_letter::refusal(refused),
             component,
             Cause::Kernel(&error),
         );
-        Err(StepError::PolicyFailed(failure))
+        match error {
+            KernelError::Router(coded) => StepError::PolicyFailed(route::report(&coded)),
+            error => StepError::Kernel(error),
+        }
     }
 
     /// `answer`, `policy`'s ReactToRefusal of `delivered` for `event`, as
