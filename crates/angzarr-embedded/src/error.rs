@@ -788,8 +788,11 @@ enum CodedAs<'a> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Class {
     /// FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS,
-    /// OUT_OF_RANGE, PERMISSION_DENIED: a refusal, final; to the caller, or
-    /// the issuing policy's OnRefused; never retried.
+    /// OUT_OF_RANGE, PERMISSION_DENIED: a condition the input or the
+    /// framework fails, final, never retried: answered to a waiting
+    /// caller; an event handler's output refused so is never handed to its
+    /// refusal callback. Never a typed refusal, which is an OK answer and
+    /// no status at all (decision 14.124).
     BusinessFatal,
     /// ABORTED: re-read and re-decide. Returned at once to an outside
     /// caller; a policy step, whose caller is the kernel, is run again.
