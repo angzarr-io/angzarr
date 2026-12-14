@@ -2,7 +2,7 @@
 # platform). The git-hook gates (fmt, test, test-staged = affected crates + dependents,
 # test-commit, push-check, mutants-*, lint-deps, secrets-scan-staged) are
 # gates/gates.just, parameterised below for all crates. Core's own recipes
-# (images, per-crate justfiles, lsp) are the `core` module: `just core::check-shared-crates`.
+# (per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
 # Needs protoc on PATH and network access to github.com (the angzarr-project package
 # is a git dependency).
 
