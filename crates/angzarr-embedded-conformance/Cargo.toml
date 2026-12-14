@@ -5,8 +5,7 @@ description = "Test-only: angzarr's coordinator-contract tier (the spec's .featu
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
-# It runs angzarr-embedded's kernel, so it needs what angzarr-embedded needs.
-rust-version = "1.89"
+rust-version = "1.96"
 
 # No library to speak of and no dependencies: the runner is src/lib.test.rs.
 # The scenarios that purge (processed_state.feature) run only with `purge`,

@@ -46,9 +46,9 @@ members = [
     "crates/sqlite-store-opener",
     "tools/archlint",
 ]
-# Resolver 2, as core, embedded, platform and router had it: resolver 3
-# (angzarr-build's) is MSRV-aware, and with embedded's rust-version 1.77 in
-# the same workspace it would resolve every dependency down to 1.77.
+# Resolver 2: the lock takes each dependency's newest version whatever
+# rust-version a member declares. Resolver 3 (edition 2024's default) is
+# MSRV-aware and would prefer the versions that fit the members' rust-versions.
 resolver = "2"
 
 [workspace.package]

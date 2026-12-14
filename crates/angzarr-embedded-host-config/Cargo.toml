@@ -5,7 +5,7 @@ description = "The schema of an angzarr-embedded application's host config, angz
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
-rust-version = "1.77"
+rust-version = "1.96"
 
 # Dependency-light by design (see CLAUDE.md): a tool that only writes or
 # lints the config (angzarr-cli's generator, and so every application's
