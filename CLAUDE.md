@@ -2,7 +2,7 @@
 
 One Cargo workspace for angzarr's Rust: the shared core (`angzarr-proto*`,
 `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordinator*`, `-reads`,
-`-yaml`, `-sealed`, `-store-transfer`), the client router (`angzarr-router`),
+`-yaml`, `-sealed`, `-store-transfer`, `-scenario-tags`), the client router (`angzarr-router`),
 the in-process runtime (`angzarr-embedded*`, `angzarr-store-sqlite`,
 `sqlite-store-opener`) and the code generator (`angzarr-build`,
 `angzarr-codegen`, and its fixture apps `angzarr-build-*-app`), and `spool`, a
@@ -145,10 +145,9 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Gherkin describes what and why, never how: if the wording changes when the
   implementation changes, abstract it. Given is past state, When one action,
   Then a business outcome; no UI steps, conditionals or hard-coded data.
-- **Mutation**: after every new test, by hand: `just mutants-staged` (cargo-mutants
-  over the staged diff) or `mutants-push` (**Cherenkov**, debugger-driven,
-  `cherenkov run`, over the `.rs` files a push changes). The full pass,
-  `just mutants-all` (Cherenkov over every source file of every crate under
+- **Mutation runs in CI only**: never run a mutation recipe locally (no
+  `mutants-staged`, `mutants-push` or `mutants-all` by hand or by an agent).
+  The full pass, `just mutants-all` (Cherenkov over every source file of every crate under
   crates/ and every tool under tools/; `MUTANTS_ONLY="crate ..."` for a few),
   runs **weekly in CI** (`.github/workflows/mutation.yml`, one job per group;
   every crate and tool must be in a group) and is what holds every crate to its threshold. Cherenkov is scoped by
