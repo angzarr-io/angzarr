@@ -2,6 +2,7 @@
 //! the store refuses it, so a policy, a process manager and the bus's
 //! tombstone all agree on when a step is done.
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -695,7 +696,7 @@ fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
 }
 
 /// A process manager's step writes its events through a write of its own
-/// ([`Port::write_managed`]): its publish is retried and, given up,
+/// ([`StorePort::write_managed`]): its publish is retried and, given up,
 /// reported once as a command's is, or a process manager's events would
 /// go unpublished with no trace.
 #[test]

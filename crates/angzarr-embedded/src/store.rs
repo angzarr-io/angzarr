@@ -41,8 +41,6 @@
 //! code (`ANGZARR_REASON_EDITION_NOT_FORKED`): a client is answered, a
 //! reaction is dead-lettered. The kernel creates no edition.
 
-use std::future::Future;
-
 use angzarr_proto::v1::{Cover, EventPage, Snapshot, Uuid};
 
 use super::dead_letter::CallLetters;
@@ -172,128 +170,6 @@ pub(crate) async fn step_mark<S: EventStore + PositionStore>(
     step_write(store, Write::marks(advance.handler, &marks)).await
 }
 
-/// The store operations a step makes, keyed by the wire `Cover` the kernel
-/// carries. A stream with no events reads as an empty slice at 0. A write
-/// that moves a position is a policy step's last, so it keeps the dead
-/// letters the step raised, placed at that step's trigger (the position
-/// less one, on the stream it is on); a step that moves none keeps them in
-/// a write of their own ([`Port::write_letters`]).
-pub(crate) trait Port {
-    /// One step's write: `pages` to `stream` at `expected`, as the stream's
-    /// aggregate's; once it lands, the pages published (when the kernel
-    /// publishes, [`crate::Publishes`]: retried, and reported once given
-    /// up, the write standing); then, when there are any, the
-    /// step's `positions` ((handler,
-    /// the stream it consumes, its next sequence)) as
-    /// [`Port::write_positions`] writes them. Answers the stream's new
-    /// length.
-    fn write(
-        &mut self,
-        stream: &Cover,
-        expected: u64,
-        pages: &[EventPage],
-        positions: &[Advance<'_>],
-    ) -> impl Future<Output = Result<u64, StoreError>>;
-
-    fn read_from(
-        &mut self,
-        stream: &Cover,
-        from: u64,
-    ) -> impl Future<Output = Result<Slice, StoreError>>;
-
-    fn find_command(
-        &mut self,
-        stream: &Cover,
-        command_id: &Uuid,
-    ) -> impl Future<Output = Result<Vec<EventPage>, StoreError>>;
-
-    fn read_snapshot(
-        &mut self,
-        stream: &Cover,
-    ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>>;
-
-    /// `snapshot` of `stream`, replacing the one it has.
-    fn write_snapshot(
-        &mut self,
-        stream: &Cover,
-        snapshot: &Snapshot,
-    ) -> impl Future<Output = Result<(), StoreError>>;
-
-    /// `handler`'s next sequence on `stream`.
-    fn position(
-        &mut self,
-        handler: &str,
-        stream: &Cover,
-    ) -> impl Future<Output = Result<u64, StoreError>>;
-
-    /// A step's positions, each handler's in a write of its own with that
-    /// handler's dead letters, each mark conditional on the position its
-    /// run holds ([`Advance::held`]); the step's other letters each in
-    /// their component's write. A mark another instance already moved to
-    /// its next or past is covered ([`StoreError::covers_mark`]): nothing
-    /// is owed, and the write is no failure.
-    fn write_positions(
-        &mut self,
-        positions: &[Advance<'_>],
-    ) -> impl Future<Output = Result<(), StoreError>>;
-
-    /// A projector's position moved past the events it was handed:
-    /// `advance`'s mark, conditional on the position it read
-    /// ([`Advance::held`]), with the dead letters its handing raised, in
-    /// its one step write ([`step_write`]); the step's other letters each
-    /// in their component's write, first. A mark another instance covered
-    /// is no failure. A mark refused otherwise is the error, its letters
-    /// kept in a write of their own first: the events stay owed below the
-    /// mark. A failure to keep the other letters is the error before the
-    /// mark is written: the mark and its letters are unwritten, the events
-    /// owed, and every letter is still the call's answer.
-    fn write_mark(&mut self, advance: &Advance<'_>)
-        -> impl Future<Output = Result<(), StoreError>>;
-
-    /// The dead letters raised since the last write that kept any, in a
-    /// write of their own, placed at `trigger` where a letter names no
-    /// place of its own: a step that moves no position, a projector's, a
-    /// dead-lettered fact's. Nothing is written when none was raised.
-    fn write_letters(
-        &mut self,
-        trigger: Option<(&Cover, u64)>,
-    ) -> impl Future<Output = Result<(), StoreError>>;
-
-    /// Every stream of `aggregate` holding an event.
-    fn covers(&mut self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
-    /// A process manager's step's one write (decision 14.118): `owner`'s
-    /// events `pages` appended to its instance's stream at `expected`, its
-    /// position moved as `mark` says (conditional on the position its run
-    /// holds; none for its refusal callback's answer, whose trigger it is
-    /// already past) and its outputs put in the outbox, all of it or none,
-    /// as [`step_write`] makes it ([`Stepped::Covered`] when another
-    /// instance did the step); once it lands, the pages published (when
-    /// the kernel publishes).
-    fn write_managed(
-        &mut self,
-        owner: &str,
-        events: (&Cover, u64, &[EventPage]),
-        mark: Option<&Advance<'_>>,
-        outbox: &[OutboxEntry],
-    ) -> impl Future<Output = Result<Stepped, StoreError>>;
-
-    /// Clear `owner`'s outbox entry `id`, its step done, with the dead
-    /// letters the step raised, placed at `trigger` where a letter names no
-    /// place of its own: another component's each in its own write first,
-    /// so a crash between leaves the entry pending, never a step cleared
-    /// without its letter.
-    fn clear_entry(
-        &mut self,
-        owner: &str,
-        id: &angzarr_ports::Uuid,
-        trigger: Option<(&Cover, u64)>,
-    ) -> impl Future<Output = Result<(), StoreError>>;
-
-    /// `owner`'s entries pending in the store's outbox: written, not yet
-    /// cleared. None from a store that keeps no outbox.
-    fn owed(&mut self, owner: &str) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>>;
-}
-
 /// Write `letters` as their components' own: one write per component,
 /// none for no letters. A write holds one component's rows only.
 pub(crate) async fn write_owned_letters<S: EventStore>(
@@ -311,7 +187,13 @@ pub(crate) async fn write_owned_letters<S: EventStore>(
     Ok(())
 }
 
-/// An angzarr-ports store as the kernel's [`Port`]: each `Cover` as a
+/// The store operations a step makes, keyed by the wire `Cover` the kernel
+/// carries. A stream with no events reads as an empty slice at 0. A write
+/// that moves a position is a policy step's last, so it keeps the dead
+/// letters the step raised, placed at that step's trigger (the position
+/// less one, on the stream it is on); a step that moves none keeps them in
+/// a write of their own ([`StorePort::write_letters`]). It is an
+/// angzarr-ports store: each `Cover` as a
 /// [`StreamRef`] (a malformed one is the store's
 /// [`StoreError::MalformedStream`]), a read of a stream with no events as
 /// `None`, a step's write as one [`Write`], with the call's dead letters
@@ -370,8 +252,16 @@ impl<'s, S> StorePort<'s, S> {
     }
 }
 
-impl<S: Store> Port for StorePort<'_, S> {
-    async fn write(
+impl<S: Store> StorePort<'_, S> {
+    /// One step's write: `pages` to `stream` at `expected`, as the stream's
+    /// aggregate's; once it lands, the pages published (when the kernel
+    /// publishes, [`crate::Publishes`]: retried, and reported once given
+    /// up, the write standing); then, when there are any, the
+    /// step's `positions` ((handler,
+    /// the stream it consumes, its next sequence)) as
+    /// [`StorePort::write_positions`] writes them. Answers the stream's new
+    /// length.
+    pub(crate) async fn write(
         &mut self,
         stream: &Cover,
         expected: u64,
@@ -393,13 +283,17 @@ impl<S: Store> Port for StorePort<'_, S> {
         Ok(written.next_sequence.unwrap_or(expected))
     }
 
-    async fn read_from(&mut self, stream: &Cover, from: u64) -> Result<Slice, StoreError> {
+    pub(crate) async fn read_from(
+        &mut self,
+        stream: &Cover,
+        from: u64,
+    ) -> Result<Slice, StoreError> {
         self.store
             .read(StreamRef::try_from(stream)?, from, None)
             .await
     }
 
-    async fn find_command(
+    pub(crate) async fn find_command(
         &mut self,
         stream: &Cover,
         command_id: &Uuid,
@@ -413,11 +307,15 @@ impl<S: Store> Port for StorePort<'_, S> {
             .await
     }
 
-    async fn read_snapshot(&mut self, stream: &Cover) -> Result<Option<Snapshot>, StoreError> {
+    pub(crate) async fn read_snapshot(
+        &mut self,
+        stream: &Cover,
+    ) -> Result<Option<Snapshot>, StoreError> {
         self.store.read_snapshot(StreamRef::try_from(stream)?).await
     }
 
-    async fn write_snapshot(
+    /// `snapshot` of `stream`, replacing the one it has.
+    pub(crate) async fn write_snapshot(
         &mut self,
         stream: &Cover,
         snapshot: &Snapshot,
@@ -427,17 +325,27 @@ impl<S: Store> Port for StorePort<'_, S> {
             .await
     }
 
-    async fn position(&mut self, handler: &str, stream: &Cover) -> Result<u64, StoreError> {
+    /// `handler`'s next sequence on `stream`.
+    pub(crate) async fn position(
+        &mut self,
+        handler: &str,
+        stream: &Cover,
+    ) -> Result<u64, StoreError> {
         let stream = StreamRef::try_from(stream)?;
         self.store.position(PositionKey { handler, stream }).await
     }
 
-    /// Each handler's positions in a write of its own, conditional on the
-    /// positions its run holds, with the step's letters of that handler;
-    /// the step's other letters each in their component's own write. A
-    /// handler's write is a step write ([`step_write`]): covered, its
-    /// letters are kept on their own.
-    async fn write_positions(&mut self, positions: &[Advance<'_>]) -> Result<(), StoreError> {
+    /// A step's positions, each handler's in a write of its own with that
+    /// handler's dead letters, each mark conditional on the position its
+    /// run holds ([`Advance::held`]); the step's other letters each in
+    /// their component's write. A mark another instance already moved to
+    /// its next or past is covered ([`StoreError::covers_mark`]): nothing
+    /// is owed, and the write is no failure. A handler's write is a step
+    /// write ([`step_write`]): covered, its letters are kept on their own.
+    pub(crate) async fn write_positions(
+        &mut self,
+        positions: &[Advance<'_>],
+    ) -> Result<(), StoreError> {
         let mut letters = self.placed(positions);
         for run in positions.chunk_by(|a, b| a.handler == b.handler) {
             let handler = run[0].handler;
@@ -459,7 +367,17 @@ impl<S: Store> Port for StorePort<'_, S> {
         write_owned_letters(self.store, &letters).await
     }
 
-    async fn write_mark(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
+    /// A projector's position moved past the events it was handed:
+    /// `advance`'s mark, conditional on the position it read
+    /// ([`Advance::held`]), with the dead letters its handing raised, in
+    /// its one step write ([`step_write`]); the step's other letters each
+    /// in their component's write, first. A mark another instance covered
+    /// is no failure. A mark refused otherwise is the error, its letters
+    /// kept in a write of their own first: the events stay owed below the
+    /// mark. A failure to keep the other letters is the error before the
+    /// mark is written: the mark and its letters are unwritten, the events
+    /// owed, and every letter is still the call's answer.
+    pub(crate) async fn write_mark(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
         let marks = [advance.mark()?];
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) = (self.placed(&[*advance]))
             .into_iter()
@@ -479,15 +397,31 @@ impl<S: Store> Port for StorePort<'_, S> {
         }
     }
 
-    async fn write_letters(&mut self, trigger: Option<(&Cover, u64)>) -> Result<(), StoreError> {
+    /// The dead letters raised since the last write that kept any, in a
+    /// write of their own, placed at `trigger` where a letter names no
+    /// place of its own: a step that moves no position, a projector's, a
+    /// dead-lettered fact's. Nothing is written when none was raised.
+    pub(crate) async fn write_letters(
+        &mut self,
+        trigger: Option<(&Cover, u64)>,
+    ) -> Result<(), StoreError> {
         let letters = self.letters.place(trigger);
         write_owned_letters(self.store, &letters).await
     }
 
-    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+    /// Every stream of `aggregate` holding an event.
+    pub(crate) async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.store.covers(aggregate).await
     }
-    async fn write_managed(
+    /// A process manager's step's one write (decision 14.118): `owner`'s
+    /// events `pages` appended to its instance's stream at `expected`, its
+    /// position moved as `mark` says (conditional on the position its run
+    /// holds; none for its refusal callback's answer, whose trigger it is
+    /// already past) and its outputs put in the outbox, all of it or none,
+    /// as [`step_write`] makes it ([`Stepped::Covered`] when another
+    /// instance did the step); once it lands, the pages published (when
+    /// the kernel publishes).
+    pub(crate) async fn write_managed(
         &mut self,
         owner: &str,
         (stream, expected, pages): (&Cover, u64, &[EventPage]),
@@ -520,7 +454,12 @@ impl<S: Store> Port for StorePort<'_, S> {
         Ok(stepped)
     }
 
-    async fn clear_entry(
+    /// Clear `owner`'s outbox entry `id`, its step done, with the dead
+    /// letters the step raised, placed at `trigger` where a letter names no
+    /// place of its own: another component's each in its own write first,
+    /// so a crash between leaves the entry pending, never a step cleared
+    /// without its letter.
+    pub(crate) async fn clear_entry(
         &mut self,
         owner: &str,
         id: &angzarr_ports::Uuid,
@@ -538,7 +477,9 @@ impl<S: Store> Port for StorePort<'_, S> {
         self.store.write(write).await.map(drop)
     }
 
-    async fn owed(&mut self, owner: &str) -> Result<Vec<OutboxEntry>, StoreError> {
+    /// `owner`'s entries pending in the store's outbox: written, not yet
+    /// cleared. None from a store that keeps no outbox.
+    pub(crate) async fn owed(&mut self, owner: &str) -> Result<Vec<OutboxEntry>, StoreError> {
         let Some(outbox) = self.store.outbox() else {
             return Ok(Vec::new());
         };

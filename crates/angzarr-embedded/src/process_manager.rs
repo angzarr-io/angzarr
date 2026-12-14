@@ -47,7 +47,10 @@ impl Run<'_> {
     /// 2026-12-12). An entry whose trigger is no longer read is left; one
     /// whose trigger does not upcast is left too, its failure answered, as
     /// a step's on that trigger is ([`Run::settle_managers`]).
-    pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
+    pub(super) async fn relay_owed<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+    ) -> Result<(), Failed> {
         let registry = self.registry;
         let mut failed = None;
         for manager in registry.all_managers() {
@@ -59,9 +62,9 @@ impl Run<'_> {
     }
 
     /// [`Run::relay_owed`] for `manager` alone, the registry's or a bus's.
-    pub(super) async fn relay_owed_of<P: Port>(
+    pub(super) async fn relay_owed_of<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
     ) -> Result<(), Failed> {
         let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
@@ -102,9 +105,9 @@ impl Run<'_> {
     /// is never a trigger, an edition's run starts at its fork (below it is
     /// its parent's timeline, handled there; decision 14.107), and a step
     /// that fails holds the position at its trigger.
-    pub(super) async fn settle_managers<P: Port>(
+    pub(super) async fn settle_managers<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         source: &Cover,
         path: &[Step],
     ) -> Result<(), Failed> {
@@ -139,9 +142,9 @@ impl Run<'_> {
     /// failure keeping them is the step's answer over its own failure
     /// ([`keep_failure`]), a lost letter never hidden behind the failure it
     /// records.
-    pub(super) async fn run_manager<P: Port>(
+    pub(super) async fn run_manager<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         source: &Cover,
         (held, parts): (u64, &[EventPage]),
@@ -166,9 +169,9 @@ impl Run<'_> {
     /// instance's stream, up to the race re-run cap. A write another
     /// instance of the kernel covered (it moved the position past the
     /// trigger) is the step done, with nothing of its own sent.
-    async fn manage<P: Port>(
+    async fn manage<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         source: &Cover,
         (held, parts): (u64, &[EventPage]),
@@ -393,9 +396,9 @@ impl Run<'_> {
     /// entry of `entries`, each a step of its own whatever came of those
     /// before it. Of the failures, a store failure whatever failed before
     /// it, else the first ([`keep_failure`]).
-    async fn relay_managed<P: Port>(
+    async fn relay_managed<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         book: &EventBook,
         orders: Vec<Order>,
@@ -438,9 +441,9 @@ impl Run<'_> {
     /// ([`Run::unlanded`]). A fact not recorded, a failure the kernel would
     /// run again, and `manager`'s bad fact under [`OnPolicyBug::Stay`],
     /// leave the entry pending.
-    async fn send_managed<P: Port>(
+    async fn send_managed<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         book: &EventBook,
         order: &Order,
@@ -475,9 +478,9 @@ impl Run<'_> {
     /// instance named (decision 14.151). What came of it: whether the
     /// refused command's entry is done (a store's failure leaves it
     /// pending), and its failure.
-    async fn refused_managed<P: Port>(
+    async fn refused_managed<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         book: &EventBook,
         (rejected, delivered): (&Rejected, &Identified),

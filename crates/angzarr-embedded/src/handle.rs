@@ -118,9 +118,7 @@ use super::registry::{PolicyEntry, ProjectorEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
 use super::store::StreamRef;
-use super::store::{
-    write_owned_letters, Advance, DeadLetter, Port, Store, StoreError, StorePort, Write,
-};
+use super::store::{write_owned_letters, Advance, DeadLetter, Store, StoreError, StorePort, Write};
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
@@ -1124,9 +1122,9 @@ impl<'k> Kernel<'k> {
     }
 
     /// The command's step, then the chain it sets off and the projectors.
-    async fn chain<P: Port>(
+    async fn chain<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         checked: Checked,
         sampled: &Sampled,
@@ -1330,9 +1328,9 @@ impl<'k> Kernel<'k> {
     }
 
     /// [`Kernel::resume`] on `port`.
-    async fn resume_on<P: Port>(
+    async fn resume_on<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
@@ -1393,9 +1391,9 @@ impl<'k> Kernel<'k> {
     /// refuses or fails to write is neither ([`Self::hand`]): the events
     /// stay owed below it, handed again from it by the stream's next
     /// commit or resume.
-    async fn catch_up_projectors<P: Port>(
+    async fn catch_up_projectors<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
     ) -> Result<Vec<(String, Report)>, StoreError> {
         let mut failures = Vec::new();
@@ -1409,9 +1407,9 @@ impl<'k> Kernel<'k> {
 
     /// `entry` caught up on every stream of its sources from its position
     /// on: its failure, inside the store's.
-    async fn catch_up_projector<P: Port>(
+    async fn catch_up_projector<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         entry: &ProjectorEntry,
         letters: &CallLetters<'_>,
     ) -> Result<Result<(), Report>, StoreError> {
@@ -1430,10 +1428,10 @@ impl<'k> Kernel<'k> {
     }
 
     /// Run every registered projector over what was written.
-    async fn finish<R, P: Port>(
+    async fn finish<R, S: Store>(
         &self,
         handled: Handled,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<R>> {
@@ -1466,10 +1464,10 @@ impl<'k> Kernel<'k> {
     /// duplicate, which runs the projectors again. A SIMPLE call's named
     /// projectors are handed through `waited` instead ([`Self::project_named`]):
     /// their failure is in it, the call's own, and never here.
-    async fn run_projectors<P: Port>(
+    async fn run_projectors<S: Store>(
         &self,
         committed: Committed<'_>,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         waited: Option<&mut Waited<'_>>,
     ) -> Result<(), Vec<(String, Report)>> {
@@ -1484,10 +1482,10 @@ impl<'k> Kernel<'k> {
     /// Every projector over `committed`: the failures, by projector, of
     /// those `waited` does not name. A named one is handed what the call
     /// committed through `waited` ([`Self::project_named`]).
-    async fn project_all<P: Port>(
+    async fn project_all<S: Store>(
         &self,
         committed: Committed<'_>,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         mut waited: Option<&mut Waited<'_>>,
     ) -> Vec<(String, Report)> {
@@ -1524,9 +1522,9 @@ impl<'k> Kernel<'k> {
     /// is handed them ([`Self::project_committed`]) but through `waited`
     /// ([`Via::Named`]): from its position, which moves past what it
     /// answered. Its first failure is the call's, and stops it.
-    async fn project_named<P: Port>(
+    async fn project_named<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         entry: &ProjectorEntry,
         books: &[&EventBook],
         letters: &CallLetters<'_>,
@@ -1558,9 +1556,9 @@ impl<'k> Kernel<'k> {
     /// next commit or a resume ([`Via::owed`]). A SIMPLE call's named
     /// projector, `via` [`Via::Named`], is handed a book at or below its
     /// position again ([`Via::again`]): the call waits on its answer.
-    async fn project_committed<P: Port>(
+    async fn project_committed<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         entry: &ProjectorEntry,
         book: &EventBook,
         letters: &CallLetters<'_>,
@@ -1599,9 +1597,9 @@ impl<'k> Kernel<'k> {
     /// upcast is the projector's failure, its position left where it was.
     /// A named projector's answer to them is not the call's projection
     /// ([`Via::behind`]).
-    async fn caught_up<P: Port>(
+    async fn caught_up<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         entry: &ProjectorEntry,
         (cover, held): (&Cover, u64),
         pages: Vec<EventPage>,
@@ -1626,16 +1624,16 @@ impl<'k> Kernel<'k> {
     /// `book` handed to `entry` `via` an inline run ([`Self::project_book`])
     /// or a SIMPLE call's wait ([`Waited::project`]); none when it holds
     /// no event. Then its position on `cover`'s stream moved from `held`
-    /// to `next` ([`Port::write_mark`]) when handed, or once its failure is
+    /// to `next` ([`StorePort::write_mark`]) when handed, or once its failure is
     /// dead-lettered, the letter in the mark's write: a position moves only
     /// past what was handed or dead-lettered. A failure not dead-lettered
     /// (retrying off, or a named projector's, which is its caller's) leaves
     /// the position, the book owed. A mark the store refuses leaves the
     /// book owed below it, handed again by the stream's next commit or a
     /// resume: at least once, and no failure of the projector's.
-    async fn hand<P: Port>(
+    async fn hand<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         entry: &ProjectorEntry,
         (cover, held, next): (&Cover, u64, u64),
         book: &EventBook,
@@ -2277,9 +2275,9 @@ impl<'k> Run<'k> {
 
     /// The originating command's step: load then deduplicate, then
     /// dispatch through the router and write its events, alone.
-    async fn origin<P: Port>(
+    async fn origin<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         identified: Identified,
     ) -> Result<Origin, Failure<Rejected>> {
         if let Some(Target::Remote(remote)) = self.registry.target(identified.aggregate()) {
@@ -2311,7 +2309,7 @@ impl<'k> Run<'k> {
     /// Settle every queued stream, in order: each runs its policies, then
     /// its process managers, on every event they have yet to handle; a
     /// stream a step writes to is queued in its turn.
-    async fn settle<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
+    async fn settle<S: Store>(&mut self, port: &mut StorePort<'_, S>) -> Result<(), Failed> {
         while let Some((source, path)) = self.queue.pop_front() {
             self.settle_stream(port, &source, &path).await?;
             self.settle_managers(port, &source, &path).await?;
@@ -2330,9 +2328,9 @@ impl<'k> Run<'k> {
     /// trigger: no policy is called for it (decision 14.106). Only an event
     /// a policy is handed is upcast ([`Run::parts`]), one stored event at a
     /// time: the parent's below an edition's fork, read with it, never is.
-    async fn settle_stream<P: Port>(
+    async fn settle_stream<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         source: &Cover,
         path: &[Step],
     ) -> Result<(), Failed> {
@@ -2409,9 +2407,9 @@ impl<'k> Run<'k> {
     /// hidden behind the failure it records. `held` is the policy's
     /// position as its run holds it, which its mark is conditional on
     /// ([`Advance`]).
-    async fn run_policy<P: Port>(
+    async fn run_policy<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         policy: &PolicyEntry,
         source: &Cover,
         (held, parts): (u64, &[EventPage]),
@@ -2443,9 +2441,9 @@ impl<'k> Run<'k> {
     /// a store failure whatever failed before it, else the first failure
     /// ([`keep_failure`]), and its position moves past the trigger only
     /// when every output's failure moves it ([`Run::output`]).
-    async fn react<P: Port>(
+    async fn react<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         policy: &PolicyEntry,
         source: &Cover,
         (held, parts): (u64, &[EventPage]),
@@ -2479,9 +2477,9 @@ impl<'k> Run<'k> {
     /// ([`keep_failure`]), and whether every failure moves the position
     /// past the trigger; the position moves past it when every output's
     /// failure moves it.
-    async fn deliver<P: Port>(
+    async fn deliver<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         (policy, event): (&PolicyEntry, &EventBook),
         orders: Vec<Order>,
         position: &[Advance<'_>],
@@ -2545,9 +2543,9 @@ impl<'k> Run<'k> {
     /// ([`OnPolicyBug::Stay`]); a malformed output, and a failure the
     /// kernel would run again (a fact not recorded among them: decision
     /// 14.120), hold it.
-    async fn output<P: Port>(
+    async fn output<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         (policy, event, order): (&PolicyEntry, &EventBook, &Order),
         positions: &[Advance<'_>],
         path: &[Step],
@@ -2584,9 +2582,9 @@ impl<'k> Run<'k> {
     /// dead-lettered with them, `position` doing what a bug's does; a
     /// refused answer (an undeclared output among them) is a bug too,
     /// dead-lettered, `position` following the bug setting.
-    async fn orders<P: Port>(
+    async fn orders<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         policy: &PolicyEntry,
         event: &EventBook,
         position: &[Advance<'_>],
@@ -2616,9 +2614,9 @@ impl<'k> Run<'k> {
     /// dead-lettered as rejected_events from `component` (at its retries
     /// when it was retried), `position` following the bug setting
     /// ([`Run::past_bug`]).
-    async fn reacted<P: Port, T, Call>(
+    async fn reacted<S: Store, T, Call>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         mut react: impl FnMut() -> Call,
         (book, component): (&EventBook, Component<'_>),
         position: &[Advance<'_>],
@@ -2702,9 +2700,9 @@ impl<'k> Run<'k> {
 
     /// Write `positions` past a policy step's bug, already dead-lettered,
     /// unless the kernel keeps them at the trigger ([`OnPolicyBug::Stay`]).
-    async fn past_bug<P: Port>(
+    async fn past_bug<S: Store>(
         &self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         positions: &[Advance<'_>],
     ) -> Result<(), StepError> {
         match self.policy_bug {
@@ -2725,9 +2723,9 @@ impl<'k> Run<'k> {
     /// sent inline ([`Run::output`]), relayed from a policy's outbox
     /// ([`Run::step_relayed`]) or from a process manager's
     /// ([`Run::send_managed`]).
-    pub(super) async fn sent<P: Port>(
+    pub(super) async fn sent<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         sender: (Component<'_>, &EventBook),
         checked: Checked,
         positions: &[Advance<'_>],
@@ -2832,9 +2830,9 @@ impl<'k> Run<'k> {
     /// dead-lettered (rejected_refusal), and only `positions` written (unless the kernel says to stay:
     /// [`OnPolicyBug::Stay`]). A failure comes with whether it moves the
     /// position past the trigger, as [`Run::output`]'s.
-    async fn refusal_step<P: Port>(
+    async fn refusal_step<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         (policy, event): (&PolicyEntry, &EventBook),
         (rejected, delivered): (&Rejected, &Identified),
         positions: &[Advance<'_>],
@@ -2957,9 +2955,9 @@ impl<'k> Run<'k> {
     /// `command` as a step of its own, as [`Run::attempt`] runs it, run
     /// again while its failure is retried ([`Run::again`]): a policy's
     /// step, whose caller is the kernel.
-    async fn step<P: Port>(
+    async fn step<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         command: Identified,
         positions: &[Advance<'_>],
     ) -> Result<Stepped, Failure<Rejected>> {
@@ -2994,9 +2992,9 @@ impl<'k> Run<'k> {
     /// answered as its first application was, [`Stepped::Wrote`] when it
     /// has events, so its stream is settled from each reader's position as
     /// that application's would have been: a retry finishes the chain.
-    async fn attempt<P: Port>(
+    async fn attempt<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         command: Identified,
         positions: &[Advance<'_>],
     ) -> Result<Stepped, Failure<Rejected>> {

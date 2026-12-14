@@ -65,7 +65,7 @@ use super::payload::type_name;
 use super::registry::Registry;
 use super::route::{self, Rejected};
 use super::snapshot_policy::SnapshotPolicy;
-use super::store::Port;
+use super::store::{Store, StorePort};
 use super::stream::{Read, Stream};
 use super::target::{Answered, CoordinatorPort};
 
@@ -254,8 +254,8 @@ pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure
 /// Step 3 over `port`: load the stream, refuse an input to an edition
 /// stream not forked there ([`not_forked`]), look the command up, and
 /// [`admit`] it.
-pub(crate) async fn deduplicate<P: Port>(
-    port: &mut P,
+pub(crate) async fn deduplicate<S: Store>(
+    port: &mut StorePort<'_, S>,
     registry: &Registry,
     command: Identified,
 ) -> Result<Deduplicated, Failure<Rejected>> {
@@ -369,8 +369,8 @@ pub(crate) async fn upcast(registry: &Registry, command: &Identified) -> Result<
 
 /// The read half of step 3: the input's payload upcast, then the stream's
 /// history ([`read_history`]), its snapshot usable by the registry's rules.
-pub(crate) async fn read<P: Port>(
-    port: &mut P,
+pub(crate) async fn read<S: Store>(
+    port: &mut StorePort<'_, S>,
     registry: &Registry,
     command: &Identified,
 ) -> Result<Loaded, KernelError> {
@@ -387,8 +387,8 @@ pub(crate) async fn read<P: Port>(
 /// `stream`'s history and its head, as step 3 loads it: the newest
 /// snapshot `usable` takes, and the events after it. A snapshot at or past
 /// the head is not usable: the stream is read from 0.
-pub(crate) async fn read_history<P: Port>(
-    port: &mut P,
+pub(crate) async fn read_history<S: Store>(
+    port: &mut StorePort<'_, S>,
     stream: &Cover,
     usable: impl Fn(&Snapshot) -> bool,
 ) -> Result<(History, u64), KernelError> {
@@ -434,8 +434,8 @@ pub(crate) async fn read_history<P: Port>(
 /// window read; in every mode an expected sequence ahead of the head, or a
 /// window longer than `window_cap` events, is the mismatch. One with none,
 /// a produced command and a fact are decided on the current state.
-pub(crate) async fn load<P: Port>(
-    port: &mut P,
+pub(crate) async fn load<S: Store>(
+    port: &mut StorePort<'_, S>,
     novel: Novel,
     registry: &Registry,
     window_cap: u64,
@@ -480,8 +480,8 @@ pub(crate) async fn load<P: Port>(
 /// arm only (a meta-event is the system layer's), upcast as the history
 /// is. Taken from `history` when it holds them, else read from the store
 /// (a snapshot past `expected`).
-async fn window<P: Port>(
-    port: &mut P,
+async fn window<S: Store>(
+    port: &mut StorePort<'_, S>,
     registry: &Registry,
     command: &Identified,
     history: &History,
@@ -817,8 +817,8 @@ pub(crate) struct Decided {
 /// started from. A snapshot is a cache: the events are committed already,
 /// so a failed write fails nothing, and the next load replays from the
 /// snapshot it finds.
-pub(crate) async fn write_snapshot<P: Port>(
-    port: &mut P,
+pub(crate) async fn write_snapshot<S: Store>(
+    port: &mut StorePort<'_, S>,
     stream: &Cover,
     snapshot: Option<Snapshot>,
     since: Option<u64>,

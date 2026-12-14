@@ -69,10 +69,10 @@ impl<'k> Kernel<'k> {
     }
 
     /// [`Kernel::react_served`] on `port`, in `run`, on `page` of `source`.
-    async fn react_outboxed<S: Store + Outbox, P: Port>(
+    async fn react_outboxed<S: Store + Outbox>(
         &self,
         store: &S,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         mut run: Run<'_>,
         policy: &PolicyEntry,
         (source, recorded, page): (&Cover, u64, &EventPage),
@@ -181,10 +181,10 @@ impl<'k> Kernel<'k> {
     /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, what needed it left owed
     /// (upcasting.md §5), once the letters are kept. A step's own failure
     /// is the kernel's, dead-lettered or left owed, and answered `Ok`.
-    async fn settled_on_open<P: Port>(
+    async fn settled_on_open<S: Store>(
         &self,
         run: Run<'_>,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         relayed: Result<(), Failed>,
     ) -> Result<(), KernelError> {
         let unreached = match self.settled(run, port, relayed).await {
@@ -233,10 +233,10 @@ impl<'k> Kernel<'k> {
 
     /// Settle what `run`'s relayed steps wrote, run the inline projectors
     /// over it, and answer it, or the relay's failure.
-    async fn settled<P: Port>(
+    async fn settled<S: Store>(
         &self,
         mut run: Run<'_>,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         relayed: Result<(), Failed>,
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = run.letters;
@@ -401,10 +401,10 @@ impl Run<'_> {
     /// unless the kernel stays at a policy's bug, [`OnPolicyBug::Stay`]),
     /// or a failure given up at its cap. A failure the kernel would run again (a store's, a
     /// retryable one with retries off) leaves the entry pending.
-    async fn relay<S: Store + Outbox, P: Port>(
+    async fn relay<S: Store + Outbox>(
         &mut self,
         store: &S,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         policy: &PolicyEntry,
         event: &EventBook,
         order: Order,
@@ -434,9 +434,9 @@ impl Run<'_> {
 
     /// `checked`'s step, and what came of it: whether its entry is done,
     /// and its failure ([`Run::unlanded`]).
-    async fn step_relayed<S: Store + Outbox, P: Port>(
+    async fn step_relayed<S: Store + Outbox>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         (store, policy, event, entry): (&S, &PolicyEntry, &EventBook, &OutboxEntry),
         checked: Checked,
         path: &[Step],
@@ -497,10 +497,10 @@ impl Run<'_> {
     /// dead-lettered and its entry cleared. Of the failures, a store failure
     /// whatever failed before it, else the first ([`keep_failure`]); the
     /// entry is done either way.
-    async fn translated<S: Store + Outbox, P: Port>(
+    async fn translated<S: Store + Outbox>(
         &mut self,
         store: &S,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         policy: &PolicyEntry,
         event: &EventBook,
         entry: &OutboxEntry,

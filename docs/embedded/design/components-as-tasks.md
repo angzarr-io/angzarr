@@ -63,7 +63,7 @@ angzarr code starts its own runtime.
   `PolicyComponent::react` in-process through angzarr-router's
   `DynPolicyComponent`. Then `deliver`, `output`, `step` and `attempt`:
   - a local target is decided in the same future (`coordinator::decide` over
-    the target's `DynCommandHandler`) and written through the `Port`;
+    the target's `DynCommandHandler`) and written through the `StorePort`;
   - a remote target is reached through `forward` (`CoordinatorPort`).
   - `StorePort::write` appends the target's events, then writes each
     handler's positions in a write of its own (`write_positions`, through
@@ -78,7 +78,7 @@ angzarr code starts its own runtime.
   outbox is refused (`KernelError::ProcessManagerWithoutOutbox`).
 - **Inline projectors**, `Kernel::project_all` over `Registry::projectors()`:
   - each keeps a position per (projector, stream), written through the same
-    `step_write` as every other reader's (`Port::write_mark`), and is handed
+    `step_write` as every other reader's (`StorePort::write_mark`), and is handed
     a committed book from its position, the events between read from the
     store first: at least once, in stream order;
   - a failure is the caller's `Failure::Projection`; a dead-lettered failure
