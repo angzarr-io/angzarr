@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo};
@@ -29,6 +30,7 @@ use sqlx::Connection;
 use crate::connect::{Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::{backup_uncreatable, migrations_pending, unavailable};
+use crate::returns::Returns;
 use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
 use crate::statements;
 
@@ -239,6 +241,7 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
 #[derive(Clone, Copy)]
 pub(crate) struct Backing<'a> {
     reads: &'a SqlitePool,
+    returns: &'a Arc<Returns>,
     at: &'a Path,
 }
 
@@ -249,6 +252,7 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
     match &held.backups {
         Backups::At(at) if !held.in_memory => Some(Backing {
             reads: &held.reads,
+            returns: &held.returns,
             at,
         }),
         _ => None,
@@ -260,7 +264,11 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
 /// nothing written yet, so this reads the store as it was.
 async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(), StoreError> {
     let level = applied.iter().map(|r| r.version).max().unwrap_or(0);
-    let mut conn = backing.reads.acquire().await.map_err(unavailable)?;
+    let mut conn = backing
+        .returns
+        .acquire(backing.reads)
+        .await
+        .map_err(unavailable)?;
     vacuum_into(
         &mut conn,
         &backup_path(backing.at, level, SystemTime::now()),
@@ -390,7 +398,7 @@ pub(crate) async fn open_writing(
         settings,
     )
     .await?;
-    let mut conn = connections.held().calls.acquire().await.map_err(opening)?;
+    let mut conn = connections.taken().await.map_err(opening)?;
     // A read first, so the connection knows a file already in WAL is,
     // and moving it there is a no-op that waits on no writer; and so a
     // store refused is refused before anything is changed.
@@ -427,7 +435,7 @@ pub(crate) async fn open_reading(
         settings,
     )
     .await?;
-    let mut conn = connections.held().calls.acquire().await.map_err(opening)?;
+    let mut conn = connections.taken().await.map_err(opening)?;
     let found = ledger(&mut conn).await?;
     if pending(migrator, &found, settings)? {
         open_writing(path, migrator, false, settings)
@@ -550,7 +558,7 @@ pub(crate) async fn open_in_memory(
         .map_err(unavailable)?
         .busy_timeout(settings.busy_timeout);
     let connections = crate::connect::memory(options, settings).await?;
-    let mut conn = connections.held().calls.acquire().await.map_err(opening)?;
+    let mut conn = connections.taken().await.map_err(opening)?;
     run_to(&mut conn, None, migrator, latest(&build(migrator))).await?;
     drop(conn);
     connections.settled().await;

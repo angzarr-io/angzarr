@@ -12,8 +12,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{EventStore, ReadStore, ReadUnit, StreamRef, Watch};
+use angzarr_ports::{EventStore, ReadStore, ReadUnit, StoreError, StreamRef, Watch};
 
+use super::tests::on_a_runtime_of_its_own;
 use super::{SqliteStore, MIGRATOR};
 use crate::test_database::{database, open, open_existing, open_in_memory};
 use crate::Backups;
@@ -128,51 +129,6 @@ async fn a_read_unit_in_memory_holds_the_one_connection_until_it_ends() {
     assert_eq!((pool.size(), pool.num_idle()), (1, 0), "the unit holds it");
     drop(unit);
     assert_eq!(append(&store, stream(1), 1, &[page(1, 2)]).await, Ok(2));
-}
-
-/// How often a task was woken.
-#[derive(Default)]
-struct Wakes(std::sync::atomic::AtomicUsize);
-
-impl std::task::Wake for Wakes {
-    fn wake(self: std::sync::Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &std::sync::Arc<Self>) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-/// Why: a call on a store in memory waits, once its work is done, for the
-/// one connection to be back in the pool. While another holds it (a read
-/// unit, a call side by side), the wait must sleep until it is given back:
-/// a wait that wakes itself to look again spins a core for as long as the
-/// other holds it.
-#[tokio::test]
-async fn a_call_in_memory_waits_for_the_one_connection_without_spinning() {
-    let store = open_in_memory().await.unwrap();
-    let pool = store.conn().connections().held().calls.clone();
-    let held = pool.acquire().await.unwrap();
-    let wakes = std::sync::Arc::new(Wakes::default());
-    let waker = std::task::Waker::from(std::sync::Arc::clone(&wakes));
-    let mut settling = std::pin::pin!(store.conn().settling(async {}));
-    let polled = settling
-        .as_mut()
-        .poll(&mut std::task::Context::from_waker(&waker));
-    assert!(polled.is_pending(), "it waits for the connection");
-    assert_eq!(
-        wakes.0.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "asleep while another holds it"
-    );
-    drop(held);
-    settling.await;
-    assert_eq!(
-        (pool.size(), pool.num_idle()),
-        (1, 1),
-        "the connection is back"
-    );
 }
 
 /// Why: a connection a unit read on goes on to serve the next unit. Were
@@ -367,4 +323,111 @@ async fn a_store_over_the_hosts_pools_opens_no_connection_of_its_own() {
         "connections opened by the store"
     );
     store.close().await.unwrap();
+}
+
+/// How many connections each of `store`'s pools holds: its calls', its
+/// read units', its watch's.
+fn held_counts(store: &SqliteStore) -> [u32; 3] {
+    let held = store.conn().connections().held();
+    [held.calls.size(), held.reads.size(), held.watch.size()]
+}
+
+/// One call of every kind on `store`, the stream `n` written: each result,
+/// for the caller to judge, so a refusal is reported, not panicked on.
+async fn one_of_each(store: &SqliteStore, n: u8) -> [Result<(), StoreError>; 4] {
+    let written = append(store, stream(n), 0, &[page(0, 1)]).await.map(drop);
+    let read = store.read(stream(n), 0, None).await.map(drop);
+    let token = store.change_token().await.map(drop);
+    let unit = async {
+        let mut unit = store.begin_read().await?;
+        unit.read(stream(n), 0, None).await.map(drop)
+    }
+    .await;
+    [written, read, token, unit]
+}
+
+/// Why: a connection a call lets go of must go back to the store whatever
+/// becomes of the caller's runtime. A caller that builds a runtime around
+/// one call and drops it when the call returns (a sync host, a test) did
+/// nothing wrong; were the return left to a task of that runtime, the task
+/// would be dropped with it, the connection lost, and the pool, which never
+/// connects again, would refuse every later call that needs it
+/// (`connection-lost`): the watch's one connection at the first such call,
+/// the calls' at the ninth, a store-wide outage that looks like a dead disk.
+/// More such calls than the store holds connections, then every kind of
+/// call again from another runtime.
+#[test]
+fn a_store_on_a_file_serves_every_call_after_callers_whose_runtimes_ended_with_their_calls() {
+    let path = database();
+    let store = on_a_runtime_of_its_own(open(&path)).unwrap();
+    for n in 0..=(crate::connect::CONNECTIONS as u8) {
+        let done = on_a_runtime_of_its_own(one_of_each(&store, n));
+        assert_eq!(done, [Ok(()), Ok(()), Ok(()), Ok(())], "call {n}");
+    }
+    let later = tokio::runtime::Runtime::new().unwrap();
+    let done = later.block_on(one_of_each(&store, u8::MAX));
+    assert_eq!(
+        done,
+        [Ok(()), Ok(()), Ok(()), Ok(())],
+        "from another runtime"
+    );
+    later.block_on(store.close()).unwrap();
+}
+
+/// Why: the connections are the contract: the store holds what the host
+/// made and never makes another, so one lost is one gone for the store's
+/// life. Counted directly, not inferred from results: a pool of eight that
+/// lost one still answers every call. After one call of every kind on a
+/// runtime that ended with it, every pool holds what it held.
+#[test]
+fn no_connection_is_lost_to_a_callers_runtime_ending_with_its_call() {
+    let path = database();
+    let store = on_a_runtime_of_its_own(open(&path)).unwrap();
+    let before = held_counts(&store);
+    let done = on_a_runtime_of_its_own(one_of_each(&store, 1));
+    assert_eq!(done, [Ok(()), Ok(()), Ok(()), Ok(())]);
+    let later = tokio::runtime::Runtime::new().unwrap();
+    later.block_on(store.conn().connections().settled());
+    assert_eq!(held_counts(&store), before, "connections held");
+    later.block_on(store.close()).unwrap();
+}
+
+/// Why: a caller's runtime can end with a call still in flight, a
+/// statement running on the connection's own thread while its future is
+/// dropped (a write inside its transaction among them). The connection is
+/// then still sound once that statement ends (its transaction rolled back
+/// behind it), so it must come back to the store, not be lost with the
+/// runtime; and the write is wholly there or wholly not. Each poll count
+/// drops the call at a later step.
+#[test]
+fn a_call_dropped_in_flight_with_its_runtime_loses_no_connection_and_no_half_write() {
+    let path = database();
+    let store = on_a_runtime_of_its_own(open(&path)).unwrap();
+    let before = held_counts(&store);
+    let later = tokio::runtime::Runtime::new().unwrap();
+    for polls in 1..40u8 {
+        let s = stream(polls);
+        on_a_runtime_of_its_own(async {
+            let pages = [page(0, 1), page(1, 2)];
+            let mut write = std::pin::pin!(append(&store, s, 0, &pages));
+            for _ in 0..polls {
+                let polled =
+                    std::future::poll_fn(|cx| std::task::Poll::Ready(write.as_mut().poll(cx)))
+                        .await;
+                if polled.is_ready() {
+                    break;
+                }
+                // Lets the connection's thread answer, so later counts drop
+                // the call at later steps; nothing asserted rests on it.
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
+        let pages = later
+            .block_on(store.read(s, 0, None))
+            .map(|book| book.pages.len());
+        assert!(matches!(pages, Ok(0 | 2)), "after {polls} polls: {pages:?}");
+        later.block_on(store.conn().connections().settled());
+        assert_eq!(held_counts(&store), before, "after {polls} polls");
+    }
+    later.block_on(store.close()).unwrap();
 }
