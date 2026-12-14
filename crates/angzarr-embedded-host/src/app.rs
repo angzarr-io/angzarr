@@ -1401,7 +1401,7 @@ where
     /// once if it does now, else woken by the next change that may move it
     /// (a bus subscription's standing, or a commit of the store of `key`:
     /// a letter kept or removed), never by polling. `None` for a name no
-    /// component of the App has. What a health `Watch` streams.
+    /// component of the App has. What a host streams readiness from.
     pub async fn readiness_change_in(
         &self,
         key: &R::Key,

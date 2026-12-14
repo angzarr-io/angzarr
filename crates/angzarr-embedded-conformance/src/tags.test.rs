@@ -307,17 +307,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0841", NO_CLOUDEVENTS),
     ("C-0842", NO_CLOUDEVENTS),
     // readiness.feature
-    ("C-1129", UNBOUND),
-    ("C-1130", UNBOUND),
-    ("C-1131", UNBOUND),
-    ("C-1132", UNBOUND),
-    ("C-1133", UNBOUND),
-    ("C-1134", UNBOUND),
-    ("C-1135", UNBOUND),
-    ("C-1136", UNBOUND),
-    ("C-1137", UNBOUND),
-    ("C-1138", UNBOUND),
-    ("C-1139", UNBOUND),
+    // A replay recorded applied or failed is the DLQ admin's; deleting a
+    // letter from the store is bound (C-1131).
+    ("C-1130", NO_DLQ_ADMIN),
+    ("C-1132", NO_DLQ_ADMIN),
     // root_fields.feature
     ("C-1104", UNBOUND_ROOT_FIELD),
     ("C-1107", IN_PROCESS_CHAIN),

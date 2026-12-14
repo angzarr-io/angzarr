@@ -169,7 +169,13 @@ fn both_in_state(
 }
 
 /// `name` answering `on` with own `events` and `outputs`.
-fn answers(w: &mut Coordinator, name: &str, on: &str, events: Vec<String>, outputs: Vec<Reaction>) {
+pub(crate) fn answers(
+    w: &mut Coordinator,
+    name: &str,
+    on: &str,
+    events: Vec<String>,
+    outputs: Vec<Reaction>,
+) {
     for output in &outputs {
         w.aggregate(&output.aggregate);
     }
@@ -181,7 +187,7 @@ fn answers(w: &mut Coordinator, name: &str, on: &str, events: Vec<String>, outpu
 }
 
 /// A command of `command` for `aggregate` at `root`.
-fn command_for(aggregate: &str, command: &str, root: &str) -> Reaction {
+pub(crate) fn command_for(aggregate: &str, command: &str, root: &str) -> Reaction {
     Reaction {
         on: String::new(),
         aggregate: aggregate.to_string(),
@@ -778,7 +784,7 @@ fn answers_refusal(
 }
 
 #[given(regex = r#"^the "([\w-]+)" aggregate refuses (\w+) with (\w+)$"#)]
-fn aggregate_refuses_with(
+pub(crate) fn aggregate_refuses_with(
     w: &mut Coordinator,
     aggregate: String,
     command: String,
@@ -927,7 +933,12 @@ fn manager_letter_holds(
 #[given(
     regex = r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)"$"#
 )]
-fn handling_aggregates(w: &mut Coordinator, name: String, first: String, second: String) {
+pub(crate) fn handling_aggregates(
+    w: &mut Coordinator,
+    name: String,
+    first: String,
+    second: String,
+) {
     let aggregate = name.to_lowercase();
     // Every stored event of either source may start an instance, so each
     // one reaches business code.
