@@ -12,26 +12,17 @@
 //!   drives it yet, so its scenario cannot pass.
 //!
 //! No kind promises a pass. The tagged scenarios run on their own after the
-//! rest ([`stale`]): one that passes fails the run, naming its tag, which
-//! no longer holds: bind its scenario, or, if embedded does not meet it,
-//! make the binding that let it pass assert what its line says.
+//! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
+//! naming its tag, which no longer holds: bind its scenario, or, if
+//! embedded does not meet it, make the binding that let it pass assert what
+//! its line says.
 //!
 //! A tag names a scenario by its ID (`C-0558`) or one row of an outline's
-//! examples, counted from 1 across its tables (`C-0558#4`).
+//! examples, counted from 1 across its tables (`C-0558#4`). The rules are
+//! angzarr-scenario-tags'; this module holds the coordinator-contract
+//! tier's tags.
 
-use std::collections::BTreeMap;
-
-use cucumber::event::ScenarioFinished;
-use cucumber::feature::Ext as _;
-use cucumber::gherkin::{Feature, GherkinEnv, Scenario};
-
-/// Why a scenario is not run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Tag {
-    /// The tag, `divergence_`, `unsupported_` or `unbound_` and the reason.
-    pub(crate) name: &'static str,
-    pub(crate) why: &'static str,
-}
+pub(crate) use angzarr_scenario_tags::{id, key, stale, values, Ended, Ending, Tag, Tier};
 
 /// The command chain runs in process and waits to settle. A command
 /// commits on its own stream; each policy step after it is its own atomic
@@ -375,272 +366,27 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0893", UNBOUND_WIRE_VERSIONING),
 ];
 
-/// The scenario's ID, its one `@C-NNNN` tag.
-pub(crate) fn id(scenario: &Scenario) -> Option<&str> {
-    let mut ids = scenario
-        .tags
-        .iter()
-        .filter(|tag| tag.starts_with("C-"))
-        .map(String::as_str);
-    let id = ids.next();
-    match ids.next() {
-        None => id,
-        Some(_) => None,
-    }
-}
-
-/// An expanded outline row: its number, counted from 1 across the
-/// outline's examples' tables, and its values by their header.
-struct Row {
-    number: usize,
-    values: BTreeMap<String, String>,
-}
-
-/// The outline row `scenario` was expanded from, if it was.
-fn row(scenario: &Scenario) -> Option<Row> {
-    let mut first = 1;
-    for examples in &scenario.examples {
-        let rows = examples.table.as_ref().map_or(&[][..], |t| &t.rows[..]);
-        let Some((header, values)) = rows.split_first() else {
-            continue;
-        };
-        // An expanded row sits at its table's line plus its index plus two.
-        let offset = scenario
-            .position
-            .line
-            .checked_sub(examples.position.line + 2);
-        if let Some(index) = offset.filter(|i| *i < values.len()) {
-            let values = header
-                .iter()
-                .cloned()
-                .zip(values[index].iter().cloned())
-                .collect();
-            return Some(Row {
-                number: first + index,
-                values,
-            });
-        }
-        first += values.len();
-    }
-    None
-}
-
-/// The scenario's outline row's values by their header: empty for a
-/// scenario that is no outline's row. cucumber fills in an outline's
-/// placeholders, but not one with a space in its name (`<snapshot
-/// version>`): a step resolves those from these.
-pub(crate) fn values(scenario: &Scenario) -> BTreeMap<String, String> {
-    row(scenario).map(|row| row.values).unwrap_or_default()
-}
-
-/// The scenario's key: its ID, then, for an outline's row, `#` and the row
-/// counted from 1 across its examples' tables.
-pub(crate) fn key(scenario: &Scenario) -> Option<String> {
-    let id = id(scenario)?;
-    Some(match row(scenario) {
-        Some(row) => format!("{id}#{}", row.number),
-        None => id.to_string(),
-    })
-}
-
-/// The tag on `scenario`, by its row's key, else its ID.
-pub(crate) fn of(scenario: &Scenario) -> Option<Tag> {
-    let key = key(scenario)?;
-    let id = id(scenario)?;
-    let tagged = |wanted: &str| {
-        TAGGED
-            .iter()
-            .find(|(k, _)| *k == wanted)
-            .map(|(_, tag)| *tag)
-    };
-    tagged(&key).or_else(|| tagged(id))
-}
-
-/// Every scenario of the tier, its outlines expanded, in file order.
-fn scenarios(features: &str) -> Vec<Scenario> {
-    let mut paths: Vec<_> = std::fs::read_dir(features)
-        .expect("the coordinator-contract tier")
-        .map(|entry| entry.expect("a directory entry").path())
-        .filter(|path| path.extension().is_some_and(|e| e == "feature"))
-        .collect();
-    paths.sort();
-    paths
-        .iter()
-        .map(|path| {
-            Feature::parse_path(path, GherkinEnv::default())
-                .and_then(|f| f.expand_examples().map_err(|e| panic!("{e}")))
-                .unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-        })
-        .flat_map(|feature| {
-            let rules = feature.rules.into_iter().flat_map(|r| r.scenarios);
-            feature
-                .scenarios
-                .into_iter()
-                .chain(rules)
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// What the run left out, by tag, with how each tag's scenarios ended when
-/// run on their own (`ended`), and how many it ran: `unrun` names the bound
-/// scenarios this build does not run.
-pub(crate) fn listing(features: &str, ended: &[Ended], unrun: &[&str]) -> String {
-    let all = scenarios(features);
-    let mut by_tag: BTreeMap<&str, (Tag, Vec<String>)> = BTreeMap::new();
-    for scenario in &all {
-        if let Some(tag) = of(scenario) {
-            let key = key(scenario).unwrap_or_default();
-            by_tag
-                .entry(tag.name)
-                .or_insert((tag, Vec::new()))
-                .1
-                .push(key);
-        }
-    }
-    let tagged: usize = by_tag.values().map(|(_, keys)| keys.len()).sum();
-    let unrun = match unrun {
-        [] => String::new(),
-        _ => format!(
-            " ({} not run in this build: {})",
-            unrun.len(),
-            unrun.join(" ")
-        ),
-    };
-    let mut out = format!(
-        "coordinator-contract: {} scenarios (outline rows counted), {} bound{unrun}, {} tagged\n",
-        all.len(),
-        all.len() - tagged,
-        tagged
-    );
-    for (name, (tag, keys)) in by_tag {
-        let of_tag: Vec<&Ended> = ended.iter().filter(|(_, t, _)| t.name == name).collect();
-        out += &format!(
-            "  @{name} ({}): {}\n    {}\n    {}\n",
-            keys.len(),
-            tag.why,
-            keys.join(" "),
-            ran(&of_tag)
-        );
-    }
-    out
-}
-
-/// How a scenario ended when it was run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ending {
-    /// Every step passed.
-    Passed,
-    /// A step matched no binding.
-    Unbound,
-    /// A bound step failed.
-    Failed,
-}
-
-impl Ending {
-    /// How the scenario `finished` ended.
-    pub(crate) fn of(finished: &ScenarioFinished) -> Ending {
-        match finished {
-            ScenarioFinished::StepPassed => Ending::Passed,
-            ScenarioFinished::StepSkipped => Ending::Unbound,
-            ScenarioFinished::StepFailed(..) | ScenarioFinished::BeforeHookFailed(_) => {
-                Ending::Failed
-            }
-        }
-    }
-}
-
-/// A tagged scenario, run: its key, its tag and how it ended.
-pub(crate) type Ended = (String, Tag, Ending);
-
-/// The tags that no longer hold, each as the run names it: every tagged
-/// scenario that passed, whatever its kind (the module's header says what
-/// each kind promises: none promises a pass).
-pub(crate) fn stale(ended: &[Ended]) -> Vec<String> {
-    (ended.iter())
-        .filter(|(_, _, ending)| *ending == Ending::Passed)
-        .map(|(key, tag, _)| {
-            format!(
-                "{key} passes, so its tag @{} no longer holds: bind it (take its row out of tags::TAGGED)",
-                tag.name
-            )
-        })
-        .collect()
-}
-
-/// How the tagged scenarios of `ended` ended, counted.
-fn ran(ended: &[&Ended]) -> String {
-    let count = |wanted: Ending| ended.iter().filter(|(_, _, e)| *e == wanted).count();
-    format!(
-        "ran: {} at a step no binding matches, {} at a failing step, {} passed",
-        count(Ending::Unbound),
-        count(Ending::Failed),
-        count(Ending::Passed),
-    )
-}
-
-/// A tagged scenario that passes is named, with the tag to remove: a tag
-/// whose scenario passes hides nothing, and left in place it keeps the
-/// scenario out of the run that would catch it failing again. One that
-/// fails, at a step no binding matches or at a bound step, is not named.
-#[test]
-fn a_tagged_scenario_that_passes_is_named() {
-    let ended = [
-        ("C-0001".to_string(), UNBOUND, Ending::Passed),
-        ("C-0002".to_string(), UNBOUND, Ending::Unbound),
-        ("C-0003#2".to_string(), IN_PROCESS_CHAIN, Ending::Failed),
-        ("C-0004#1".to_string(), IN_PROCESS_CHAIN, Ending::Passed),
-    ];
-    assert_eq!(
-        stale(&ended),
-        [
-            "C-0001 passes, so its tag @unbound no longer holds: bind it (take its row out of tags::TAGGED)",
-            "C-0004#1 passes, so its tag @divergence_in_process_chain no longer holds: bind it (take its row out of tags::TAGGED)",
-        ]
-    );
-}
+/// The coordinator-contract tier's tags, of the three kinds.
+pub(crate) const TIER: Tier = Tier {
+    name: "coordinator-contract",
+    kinds: &["divergence_", "unsupported_", "unbound"],
+    tagged: TAGGED,
+};
 
 /// Every scenario carries one ID.
 #[test]
 fn every_scenario_has_one_id() {
-    for scenario in scenarios(&super::features()) {
-        assert!(
-            id(&scenario).is_some(),
-            "{}: {:?}",
-            scenario.name,
-            scenario.tags
-        );
-    }
+    TIER.check_ids(&super::fs(), std::path::Path::new(&super::features()));
 }
 
 /// Every tag names a scenario, or one of its rows, of the tier, once.
 #[test]
 fn every_tag_names_a_scenario_once() {
-    let all = scenarios(&super::features());
-    let keys: Vec<String> = all.iter().filter_map(key).collect();
-    let ids: Vec<&str> = all.iter().filter_map(id).collect();
-    for (n, (wanted, _)) in TAGGED.iter().enumerate() {
-        assert!(
-            ids.contains(wanted) || keys.iter().any(|k| k == wanted),
-            "{wanted} is no scenario of the tier"
-        );
-        assert!(
-            !TAGGED[..n].iter().any(|(k, _)| k == wanted),
-            "{wanted} is tagged twice"
-        );
-    }
+    TIER.check_names(&super::fs(), std::path::Path::new(&super::features()));
 }
 
 /// Every tag is a divergence, an unsupported surface or unbound.
 #[test]
 fn every_tag_is_of_a_kind() {
-    for (key, tag) in TAGGED {
-        assert!(
-            ["divergence_", "unsupported_", "unbound"]
-                .iter()
-                .any(|kind| tag.name.starts_with(kind)),
-            "{key}: {}",
-            tag.name
-        );
-    }
+    TIER.check_kinds();
 }

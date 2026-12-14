@@ -37,6 +37,7 @@ members = [
     "crates/angzarr-reads",
     "crates/angzarr-router",
     "crates/angzarr-router-conformance",
+    "crates/angzarr-scenario-tags",
     "crates/angzarr-sealed",
     "crates/spool",
     "crates/angzarr-store-remote",

@@ -18,7 +18,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 
 | Family | Crates | What it is |
 |--------|--------|------------|
-| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`, `-yaml`, `-sealed`, `-store-transfer` | the wire contract, the storage and bus ports and their adapters (NATS JetStream, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries |
+| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`, `-yaml`, `-sealed`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS JetStream, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
 | build | `angzarr-build`, `angzarr-codegen`, `angzarr-build-*-app` | build-script helpers, the generator core, and the fixture apps generated and run against the tree |
@@ -56,6 +56,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-embedded-runner` | a use case's report of a command: its typed refusal, or why it was not decided |
 | `angzarr-embedded-catalog-check` | test-only: error codes against Fluent catalogs |
 | `angzarr-embedded-conformance` | test-only: the coordinator-contract tier on the kernel |
+| `angzarr-scenario-tags` | test-only: the scenario tags of a spec tier, and the check that each still holds |
 | `angzarr-ports` | the shared storage contract and its conformance suite |
 | `angzarr-bus` | the bus interface and its conformance kit |
 | `angzarr-sealed` | a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers |
