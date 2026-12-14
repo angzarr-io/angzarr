@@ -1218,10 +1218,10 @@ mod failing_destinations {
 
     /// `onboarding` sending its `Record` twice to a ledger down for the
     /// first alone ([`crate::toys::ledger_failing_first`]), run on an
-    /// `Opened` with retrying off, the store failing as `faults` from the
-    /// account's write on: the store, and the call's failure.
+    /// `Opened` with retrying off, the store failing as `script` tells it
+    /// before the account's write: the store, and the call's failure.
     fn sent_twice(
-        faults: Vec<angzarr_ports::faulty::Fault>,
+        script: impl FnOnce(&angzarr_ports::faulty::FaultyStore<MemoryStore>),
     ) -> (
         angzarr_ports::faulty::FaultyStore<MemoryStore>,
         Option<crate::Failure<std::convert::Infallible>>,
@@ -1233,7 +1233,7 @@ mod failing_destinations {
         let down_once = crate::toys::ledger_failing_first(down);
         let (registry, _handed) = registered_as(down_once, NAME, OPENED, twice);
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-        store.fail(faults);
+        script(&store);
         let kernel = Kernel::new(&registry).on_retryable(no_retries());
         let answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
@@ -1254,7 +1254,8 @@ mod failing_destinations {
         use angzarr_ports::faulty::Fault;
         // The account's write, `onboarding`'s write; its first output
         // fails before writing, its second's write fails.
-        let (store, failure) = sent_twice(vec![Fault::Sound, Fault::Sound, Fault::Unavailable]);
+        let faults = [Fault::Sound, Fault::Sound, Fault::Unavailable];
+        let (store, failure) = sent_twice(|store| store.fail(faults));
         assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
         assert_eq!(owed(store.inner()), 2, "both owed");
         assert_eq!(pages(store.inner(), &ledger_cover()), [], "neither landed");
@@ -1268,12 +1269,9 @@ mod failing_destinations {
     /// owed: the first as its own failure leaves it, the second uncleared.
     #[test]
     fn a_store_failure_clearing_after_an_outputs_own_failure_is_the_steps_answer() {
-        use angzarr_ports::faulty::Fault;
-        // The account's write, `onboarding`'s write; its first output
-        // fails before writing, its second lands, its clear fails.
-        let mut faults = vec![Fault::Sound; 3];
-        faults.push(Fault::Unavailable);
-        let (store, failure) = sent_twice(faults);
+        // Its first output fails before writing, so is never cleared; its
+        // second lands, and its clear, the step's first, fails.
+        let (store, failure) = sent_twice(|store| store.fail_clear(1));
         assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
         assert_eq!(owed(store.inner()), 2, "both owed");
         let landed = pages(store.inner(), &ledger_cover());

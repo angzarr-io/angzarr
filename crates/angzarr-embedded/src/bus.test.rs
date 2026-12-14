@@ -3083,6 +3083,34 @@ async fn a_store_failure_after_a_steps_own_failure_relaying_pending_entries_is_a
     assert!(ledger_records(store.inner()).is_empty());
 }
 
+/// A pending entry relayed on open whose step lands but whose clear the
+/// store fails is answered as the store's failure and stays pending, sent
+/// again (deduplicated) when next relayed. The clear is the store's outbox's
+/// (`Outbox::clear`), one path for a policy's entry and a process
+/// manager's. Guards the clear's failure swallowed, the subscription
+/// opened as if its owed work were cleared.
+#[tokio::test]
+async fn a_store_failure_clearing_a_relayed_entry_is_answered_and_leaves_it_pending() {
+    let registry = registry();
+    let store = relayed_on_open::store(&registry);
+    let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    let kernel = kernel(&registry);
+    relayed_on_open::pending_policy(&store, &kernel, &served, 0).await;
+    store.fail_clear(1);
+    let owner = || OutboxOwner::Policy(entry_of(&served));
+    let relayed = kernel.relay_served(&store, owner(), clock()).await;
+    assert!(
+        matches!(relayed, Err(crate::KernelError::Store(_))),
+        "the store's failure answered: {relayed:?}"
+    );
+    assert_eq!(relayed_on_open::pending(store.inner()), 1, "still pending");
+    assert_eq!(ledger_records(store.inner()), [0], "its step landed");
+    let relayed = kernel.relay_served(&store, owner(), clock()).await;
+    assert!(relayed.is_ok(), "{relayed:?}");
+    assert_eq!(relayed_on_open::pending(store.inner()), 0, "cleared");
+    assert_eq!(ledger_records(store.inner()), [0], "deduplicated");
+}
+
 /// As for a policy's pending entries, a store failure sending a process
 /// manager's owed outputs is answered whatever failed before it (owner's
 /// ruling, 2026-12-12): the first output's step fails on its own, the

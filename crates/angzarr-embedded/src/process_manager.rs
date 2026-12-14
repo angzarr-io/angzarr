@@ -428,9 +428,8 @@ impl Run<'_> {
             let sent = Box::pin(self.send_owed(port, owner, (book, &order, entry), &path));
             let (done, error) = sent.await;
             if done {
-                let plain = matches!(owner, OutboxOwner::Policy(_));
                 let at = placed_at(order.trigger());
-                let cleared = port.clear_entry((owner.name(), plain), &entry.id, at);
+                let cleared = port.clear_entry(owner.name(), &entry.id, at);
                 if let Err(e) = cleared.await {
                     let store = StepError::Kernel(KernelError::Store(e));
                     failed = Some(keep_failure(failed, (path.clone(), store)));
