@@ -50,7 +50,7 @@ use sea_query_binder::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
-use sqlx::{Connection, Database, Row, Sqlite, TransactionManager};
+use sqlx::{Connection, Database, Row, Sqlite, Transaction, TransactionManager};
 
 use crate::connections::SqliteConnections;
 use crate::error::{damaged, no_data_version, unavailable, undecodable, Damage, SqlError};
@@ -114,6 +114,58 @@ impl Conn {
             conn: self.acquire().await?,
             sent: &self.sent,
         })
+    }
+
+    /// `body` in one `BEGIN IMMEDIATE` transaction on a connection of the
+    /// calls' pool, committed once it succeeds and the commit then pushed
+    /// to the followers of every store over these connections. Rolled back
+    /// however else it ends: an error returned, a panic, or this future
+    /// dropped anywhere before the commit drops the transaction
+    /// uncommitted, which rolls it back before its connection goes back to
+    /// the pool (sqlx-core 0.8.6's `Transaction` drop and pool return; the
+    /// invariant is [`pool`]'s).
+    async fn written<T>(
+        &self,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut conn = self.acquire().await?;
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let tx = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(unavailable)?;
+        let done = self.committed(tx, body).await?;
+        self.held.held().signal.notify();
+        Ok(done)
+    }
+
+    /// `body` in one deferred `BEGIN` on a connection of the calls' pool,
+    /// so its reads are one moment; ended as [`Conn::written`] ends, with
+    /// nothing to push.
+    async fn moment<T>(
+        &self,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut conn = self.acquire().await?;
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let tx = conn.begin().await.map_err(unavailable)?;
+        self.committed(tx, body).await
+    }
+
+    /// `body` on `tx`, then its `COMMIT`.
+    async fn committed<T>(
+        &self,
+        tx: Transaction<'_, Sqlite>,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut ex = Exec {
+            conn: tx,
+            sent: &self.sent,
+        };
+        let done = body(&mut ex).await?;
+        ex.count();
+        ex.conn.commit().await.map_err(unavailable)?;
+        Ok(done)
     }
 
     /// A connection of the calls' pool, outside any transaction.
@@ -1348,19 +1400,7 @@ impl EventStore for SqliteStore {
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.conn
-            .settling(async {
-                let Exec { mut conn, sent } = self.conn.exec().await?;
-                sent.fetch_add(1, Ordering::Relaxed);
-                // Committed below or rolled back: an error returned with `?`, a
-                // panic, or this future dropped anywhere before the commit drops
-                // `tx` uncommitted, which rolls it back before its connection goes
-                // back to the pool (sqlx-core 0.8.6's `Transaction` drop and pool
-                // return; the invariant is [`pool`]'s).
-                let tx = conn
-                    .begin_with("BEGIN IMMEDIATE")
-                    .await
-                    .map_err(unavailable)?;
-                let mut ex = Exec { conn: tx, sent };
+            .settling(self.conn.written(async |ex| {
                 write.foreign_row()?;
                 let next_sequence = ex.land(&write).await?;
                 for mark in write.marks {
@@ -1386,11 +1426,8 @@ impl EventStore for SqliteStore {
                 }
                 #[cfg(test)]
                 self.stall.at(stall::Point::Write).await;
-                ex.count();
-                ex.conn.commit().await.map_err(unavailable)?;
-                self.signal().notify();
                 Ok(Written { next_sequence })
-            })
+            }))
             .await
     }
 
@@ -1405,22 +1442,17 @@ impl EventStore for SqliteStore {
     ) -> Result<Slice, StoreError> {
         self.conn
             .settling(async {
-                let mut ex = self.conn.exec().await?;
                 if to.is_none() {
-                    return ex.read_to_end(stream, from).await;
+                    return self.conn.exec().await?.read_to_end(stream, from).await;
                 }
-                ex.count();
-                let tx = ex.conn.begin().await.map_err(unavailable)?;
-                let mut moment = Exec {
-                    conn: tx,
-                    sent: ex.sent,
-                };
-                let slice = moment.read(stream, from, to).await?;
-                #[cfg(test)]
-                self.stall.at(stall::Point::Read).await;
-                moment.count();
-                moment.conn.commit().await.map_err(unavailable)?;
-                Ok(slice)
+                self.conn
+                    .moment(async |moment| {
+                        let slice = moment.read(stream, from, to).await?;
+                        #[cfg(test)]
+                        self.stall.at(stall::Point::Read).await;
+                        Ok(slice)
+                    })
+                    .await
             })
             .await
     }
@@ -1501,14 +1533,7 @@ impl angzarr_ports::Purge for SqliteStore {
     /// is caught; a refusal rolls back, deleting nothing.
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
         self.conn
-            .settling(async {
-                let Exec { mut conn, sent } = self.conn.exec().await?;
-                sent.fetch_add(1, Ordering::Relaxed);
-                let tx = conn
-                    .begin_with("BEGIN IMMEDIATE")
-                    .await
-                    .map_err(unavailable)?;
-                let mut ex = Exec { conn: tx, sent };
+            .settling(self.conn.written(async |ex| {
                 let last = ex.last(stream).await?;
                 let actual = head_after(last.as_ref()).next_sequence;
                 if actual != expected {
@@ -1577,11 +1602,8 @@ impl angzarr_ports::Purge for SqliteStore {
                 }
                 #[cfg(test)]
                 self.stall.at(stall::Point::Purge).await;
-                ex.count();
-                ex.conn.commit().await.map_err(unavailable)?;
-                self.signal().notify();
                 Ok(deleted)
-            })
+            }))
             .await
     }
 }
@@ -1634,21 +1656,11 @@ impl DeadLetterStore for SqliteStore {
         stream: StreamRef<'_>,
     ) -> Result<Vec<DeadLetter>, StoreError> {
         self.conn
-            .settling(async {
-                let Exec { mut conn, sent } = self.conn.exec().await?;
-                sent.fetch_add(1, Ordering::Relaxed);
-                let tx = conn
-                    .begin_with("BEGIN IMMEDIATE")
-                    .await
-                    .map_err(unavailable)?;
-                let mut ex = Exec { conn: tx, sent };
+            .settling(self.conn.written(async |ex| {
                 let drained = ex.letters_of(stream).await?;
                 ex.delete_letters(stream).await?;
-                ex.count();
-                ex.conn.commit().await.map_err(unavailable)?;
-                self.signal().notify();
                 Ok(drained)
-            })
+            }))
             .await
     }
 
@@ -1711,18 +1723,9 @@ impl Editions for SqliteStore {
                 if name.is_empty() {
                     return Err(StoreError::EditionNameRequired);
                 }
-                let Exec { mut conn, sent } = self.conn.exec().await?;
-                sent.fetch_add(1, Ordering::Relaxed);
-                let tx = conn
-                    .begin_with("BEGIN IMMEDIATE")
+                self.conn
+                    .written(async |ex| ex.end_edition(name, meta).await)
                     .await
-                    .map_err(unavailable)?;
-                let mut ex = Exec { conn: tx, sent };
-                let ended = ex.end_edition(name, meta).await?;
-                ex.count();
-                ex.conn.commit().await.map_err(unavailable)?;
-                self.signal().notify();
-                Ok(ended)
             })
             .await
     }
@@ -1993,28 +1996,19 @@ impl ReadUntilTime for SqliteStore {
         until: &Timestamp,
     ) -> Result<Slice, StoreError> {
         self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                ex.count();
-                let tx = ex.conn.begin().await.map_err(unavailable)?;
-                let mut moment = Exec {
-                    conn: tx,
-                    sent: ex.sent,
-                };
+            .settling(self.conn.moment(async |moment| {
                 let [aggregate, root, edition] = view_of(stream);
                 let by = Value::Int(statements::instant_column(until));
                 let pages = moment
                     .pages(stream, statements::UNTIL, [aggregate, root, edition, by])
                     .await?;
                 let head = moment.head(stream).await?;
-                moment.count();
-                moment.conn.commit().await.map_err(unavailable)?;
                 Ok(Slice {
                     next_sequence: head.next_sequence,
                     last_recorded_at: head.last_recorded_at,
                     pages,
                 })
-            })
+            }))
             .await
     }
 }
@@ -2030,14 +2024,7 @@ impl ReadByCorrelation for SqliteStore {
         correlation_id: Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
         self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                ex.count();
-                let tx = ex.conn.begin().await.map_err(unavailable)?;
-                let mut moment = Exec {
-                    conn: tx,
-                    sent: ex.sent,
-                };
+            .settling(self.conn.moment(async |moment| {
                 let correlation = || Value::Blob(correlation_id.as_bytes().to_vec());
                 let candidates = moment
                     .rows(
@@ -2072,10 +2059,8 @@ impl ReadByCorrelation for SqliteStore {
                         next_sequence: Some(Sequence::at(head.next_sequence)),
                     });
                 }
-                moment.count();
-                moment.conn.commit().await.map_err(unavailable)?;
                 Ok(books)
-            })
+            }))
             .await
     }
 }
@@ -2221,20 +2206,10 @@ impl Import for SqliteStore {
     async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
         let plan = angzarr_ports::import::plan(rows)?;
         self.conn
-            .settling(async {
-                let Exec { mut conn, sent } = self.conn.exec().await?;
-                sent.fetch_add(1, Ordering::Relaxed);
-                let tx = conn
-                    .begin_with("BEGIN IMMEDIATE")
-                    .await
-                    .map_err(unavailable)?;
-                let mut ex = Exec { conn: tx, sent };
+            .settling(self.conn.written(async |ex| {
                 ex.land_import(&plan).await?;
-                ex.count();
-                ex.conn.commit().await.map_err(unavailable)?;
-                self.signal().notify();
                 Ok(plan.imported)
-            })
+            }))
             .await
     }
 }
@@ -2252,14 +2227,7 @@ impl Export for SqliteStore {
     /// snapshots and letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
         self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                ex.count();
-                let tx = ex.conn.begin().await.map_err(unavailable)?;
-                let mut moment = Exec {
-                    conn: tx,
-                    sent: ex.sent,
-                };
+            .settling(self.conn.moment(async |moment| {
                 let mut gathered = Gathered::default();
                 let pages = moment.rows(statements::EXPORT_PAGES, []).await?;
                 gathered.add(pages, |stream, row| {
@@ -2305,12 +2273,10 @@ impl Export for SqliteStore {
                     .rows(statements::PENDING, [Value::Int(i64::MAX)])
                     .await?;
                 let outbox = outbox_entries(pending)?;
-                moment.count();
-                moment.conn.commit().await.map_err(unavailable)?;
                 let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
                 rows.extend(outbox.into_iter().map(ExportRow::Outbox));
                 Ok(rows)
-            })
+            }))
             .await
     }
 }
