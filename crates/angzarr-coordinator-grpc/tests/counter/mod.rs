@@ -53,6 +53,10 @@ pub const WRITER: &str = "writer-secret";
 pub const READER: &str = "reader-secret";
 /// A token with the writer's allowlist that owns only stream 7.
 pub const SEVEN: &str = "seven-secret";
+/// A token with the writer's allowlist that owns every stream but stream 8:
+/// its gate refuses that one stream, and asked of a cover that names no
+/// stream (no root), refuses nothing.
+pub const NOT_EIGHT: &str = "not-eight-secret";
 /// The administrator's token: may end an edition, and nothing else.
 pub const ADMIN: &str = "admin-secret";
 
@@ -375,6 +379,8 @@ impl Gate for Tokens {
                 ))
             } else if credential.secret_matches(SEVEN.as_bytes()) {
                 Some(Principal::new("seven", sends))
+            } else if credential.secret_matches(NOT_EIGHT.as_bytes()) {
+                Some(Principal::new("not-eight", sends))
             } else if credential.secret_matches(ADMIN.as_bytes()) {
                 Some(Principal::new(
                     "admin",
@@ -388,7 +394,12 @@ impl Gate for Tokens {
     }
 
     fn owns(&self, identity: &&'static str, cover: &Cover) -> bool {
-        *identity != "seven" || cover.root.as_ref().map(|r| r.value.to_vec()) == Some(vec![7; 16])
+        let root = cover.root.as_ref().map(|r| r.value.to_vec());
+        match *identity {
+            "seven" => root == Some(vec![7; 16]),
+            "not-eight" => root != Some(vec![8; 16]),
+            _ => true,
+        }
     }
 
     fn still_valid<'a>(&'a self, identity: &'a &'static str) -> BoxFuture<'a, bool> {
