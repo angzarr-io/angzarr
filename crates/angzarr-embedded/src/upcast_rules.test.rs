@@ -223,6 +223,39 @@ fn a_chain_not_ending_in_current_types_names_where_it_goes_wrong() {
     );
 }
 
+/// Every problem is named once, under its own key, in rule order: two
+/// rules taking one type to a dead end are one dead end and one duplicate,
+/// and the refusal is the first of them.
+#[test]
+fn each_problem_is_named_once_and_the_first_refuses() {
+    let current = current();
+    let twice = Routes::of(vec![
+        rule("orders.v0.A", &["orders.v9.B"]),
+        rule("orders.v0.A", &["orders.v9.B"]),
+    ]);
+    let dead_end = Misconfigured::UpcastChainNotCurrent {
+        component: "order".to_string(),
+        from_type: "orders.v0.A".to_string(),
+        to_type: "orders.v9.B".to_string(),
+    };
+    assert_eq!(
+        twice.problems("order", &current),
+        [
+            dead_end.clone(),
+            Misconfigured::UpcastRuleDuplicate {
+                component: "order".to_string(),
+                from_type: "orders.v0.A".to_string(),
+            },
+        ]
+    );
+    let order = Component {
+        name: "order",
+        current: &current,
+    };
+    assert_eq!(twice.refusal(&order), Some(dead_end));
+    assert_eq!(routes().refusal(&order), None);
+}
+
 /// The order aggregate, handled elsewhere in this process, whose events
 /// are `events` (full names).
 fn order(events: &[&str]) -> ComponentDescriptor {

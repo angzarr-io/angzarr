@@ -62,8 +62,10 @@ fn a_payload_is_brought_through_every_rule_its_type_reaches() {
     );
 }
 
-// Each rule runs at most once per payload: a rule re-encoding its own type,
-// or rules that cycle, end.
+// Each rule runs at most once per payload, so a rule onto its own type and
+// rules that cycle end when called: the table does not know its
+// component's current types, and the coordinator refuses such rules in its
+// description (decision 14.155, ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT).
 #[test]
 fn each_rule_runs_at_most_once() {
     let reencoding =

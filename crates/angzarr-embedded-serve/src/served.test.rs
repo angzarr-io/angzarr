@@ -15,8 +15,8 @@ use angzarr_embedded::testing::{MemoryStore, Samples};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover,
-    DeliveryOutcome, EditionCreated, EventPage, FactDescriptor, FactOrigin, FactPage, MetaEvent,
-    ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
+    DeliveryOutcome, EditionCreated, EventDescriptor, EventPage, FactDescriptor, FactOrigin,
+    FactPage, MetaEvent, ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, KernelError, Malformed, Registry, StepError};
 use angzarr_embedded_host::{App, Arrival, Expose, OneStore, TokioSpawn};
@@ -26,6 +26,7 @@ use super::{exposed, failed, reach_of, ServedApp};
 const AGGREGATE: &str = "table";
 const SEAT: &str = "test.table.v1.Seat";
 const SEATED: &str = "test.table.v1.Seated";
+const GREETED: &str = "test.table.v1.Greeted";
 const OVERFILL: &str = "test.table.v1.Overfill";
 const TABLE_FULL: &str = "test.table.v1.TableFull";
 const ARRIVE: &str = "test.table.v1.Arrive";
@@ -118,7 +119,14 @@ fn descriptor() -> ComponentDescriptor {
                     ..CommandDescriptor::default()
                 },
             ],
-            events: Vec::new(),
+            // Its events, its current types: what an upcaster's chain
+            // ends in (decision 14.155), a split's second part among them.
+            events: [SEATED, GREETED, ARRIVED]
+                .map(|type_name| EventDescriptor {
+                    type_name: type_name.to_string(),
+                    commutes_with: Vec::new(),
+                })
+                .to_vec(),
             facts: vec![FactDescriptor {
                 type_name: ARRIVE.to_string(),
                 emits: vec![ARRIVED.to_string()],

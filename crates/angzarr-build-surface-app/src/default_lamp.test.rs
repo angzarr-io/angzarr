@@ -300,18 +300,24 @@ mod upcast {
         .ready();
     }
 
-    /// The check follows the upcaster registered: a chain ending at a
-    /// type the lamp does not decode is refused before anything is read.
+    /// The upcaster registered is checked against the generated lamp's
+    /// types (decision 14.155): a chain ending at a type the lamp does not
+    /// decode is refused when it is registered, before anything is read.
     #[test]
-    fn the_check_follows_the_upcaster_registered() {
+    fn the_upcaster_registered_is_checked() {
         let mut registry = registry();
         let dead_end = Upcaster::new("lamp-upcaster", "lamp").rule(
             |_old: wire::LegacySwitchedOn| -> Result<wire::LampState, Report> {
                 Ok(wire::LampState::default())
             },
         );
-        registry.upcast_with("lamp", dead_end).unwrap();
-        assert!(registry.check().is_err(), "a dead end is refused");
+        assert!(
+            matches!(
+                registry.upcast_with("lamp", dead_end),
+                Err(angzarr_embedded::Misconfigured::UpcastChainNotCurrent { .. })
+            ),
+            "a dead end is refused"
+        );
         assert_eq!(
             upcast_registry().check(),
             Ok(angzarr_embedded::UpcastersChecked::default())

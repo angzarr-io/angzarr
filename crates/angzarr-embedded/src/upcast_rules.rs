@@ -6,7 +6,8 @@
 //!
 //! - An in-process [`Upcaster`](super::Upcaster) describes itself from the
 //!   rules registered with it ([`Upcaster::descriptor`](super::Upcaster::descriptor)),
-//!   held from the moment it is registered.
+//!   checked when it is registered, refused there for the first problem
+//!   ([`Routes::refusal`]), and held from that moment.
 //! - A sidecar is described by its coordinator, which hands the kernel its
 //!   answer to `ComponentService.Describe` at start-up and on every
 //!   reconnect ([`UpcasterDescription::replace`]). Until it holds a checked
@@ -111,6 +112,13 @@ impl Routes {
             }
         }
         problems
+    }
+
+    /// The first of [`Routes::problems`] for `component`: what refuses
+    /// these rules, an in-process upcaster's when it is registered and a
+    /// sidecar's when it is described. `None` when they pass.
+    pub(crate) fn refusal(&self, component: &Component<'_>) -> Option<Misconfigured> {
+        (self.problems(component.name, component.current).into_iter()).next()
     }
 
     /// Where the chain from `start` does not end in `current`: the empty
@@ -302,14 +310,7 @@ pub(crate) fn checked(
         });
     }
     let routes = Routes::of(upcaster.rules.clone());
-    match routes
-        .problems(component.name, component.current)
-        .into_iter()
-        .next()
-    {
-        Some(refusal) => Err(refusal),
-        None => Ok(routes),
-    }
+    routes.refusal(component).map_or(Ok(routes), Err)
 }
 
 /// What the kernel holds of an aggregate's upcaster, shared by the catalog

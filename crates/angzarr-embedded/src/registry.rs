@@ -232,7 +232,8 @@ impl Registry {
     /// ([`Misconfigured::DescriptorNotItsComponent`]), and for a process
     /// manager's, which takes no command and no fact (decision 14.118;
     /// [`Misconfigured::DescriptorOfAnotherKind`]): it registers by
-    /// [`Registry::process_manager`].
+    /// [`Registry::process_manager`]; and refused, nothing of it kept, for
+    /// an upcaster [`Registry::upcast_with`] refuses.
     pub fn register<D: Aggregate>(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -267,13 +268,12 @@ impl Registry {
             });
         }
         let rules_version = descriptor.rules_version.clone();
-        self.catalog.list_aggregate(descriptor, upcaster)?;
         let current = (D::Event::type_urls().into_iter())
             .chain(D::Command::type_urls())
             .chain(D::Fact::type_urls())
             .map(|url| super::payload::type_name(&url).to_string())
             .collect();
-        self.catalog.declare_current(&aggregate, current);
+        self.catalog.list_aggregate(descriptor, current, upcaster)?;
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
         let restores = move |any: &angzarr_proto::Any| {
@@ -339,7 +339,7 @@ impl Registry {
                     .to_string(),
             });
         }
-        let description = self.catalog.list_aggregate(descriptor, None)?;
+        let description = self.catalog.list_aggregate(descriptor, Vec::new(), None)?;
         let handler = Handler {
             dispatch: Box::new(handler),
             typed: None,
@@ -356,11 +356,17 @@ impl Registry {
     /// [`Stream::resume`](super::Stream::resume), the
     /// [replay fixtures](super::assert_replay_fixtures)), called directly and
     /// answering at once. It is described by the rules registered with it
-    /// (decision 14.155): only the payloads a rule takes are run through it,
-    /// and [`Registry::check`] checks its chain. Refused for an aggregate not
-    /// registered ([`Misconfigured::UpcasterUnknownAggregate`]), and an
-    /// upcaster of another aggregate
-    /// ([`Misconfigured::UpcasterForAnotherAggregate`]).
+    /// (decision 14.155): only the payloads a rule takes are run through it.
+    /// Refused for an aggregate not registered
+    /// ([`Misconfigured::UpcasterUnknownAggregate`]), an upcaster of another
+    /// aggregate ([`Misconfigured::UpcasterForAnotherAggregate`]), and the
+    /// first problem 14.155 finds in its rules against the aggregate's
+    /// current types, under the key [`Registry::check`] names it by: a rule
+    /// taking a current type ([`Misconfigured::UpcastFromCurrentType`]), two
+    /// rules taking one type ([`Misconfigured::UpcastRuleDuplicate`]), a
+    /// chain not ending in current types
+    /// ([`Misconfigured::UpcastChainNotCurrent`]). Refused, the upcaster the
+    /// aggregate had is kept.
     pub fn upcast_with(
         &mut self,
         aggregate: &str,
@@ -528,7 +534,7 @@ impl Registry {
                 component: entry.name,
             });
         }
-        self.catalog.list_aggregate(descriptor, None)?;
+        self.catalog.list_aggregate(descriptor, Vec::new(), None)?;
         self.managers.push(entry);
         Ok(self)
     }
@@ -685,7 +691,8 @@ impl Registry {
     }
 
     /// Check every upcaster's chain against its aggregate's current types
-    /// (decision 14.155): an in-process upcaster's rules as registered, a
+    /// as they are now (decision 14.155): an in-process upcaster's rules as
+    /// registered (checked when registered too, against the types then), a
     /// sidecar's as its last description states them, each refused for a
     /// rule taking a current type, two rules taking one type, or a chain not
     /// ending in current types; a sidecar's description is also held to its
