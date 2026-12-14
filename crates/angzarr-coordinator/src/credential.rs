@@ -3,7 +3,6 @@
 //! [`Gate`](crate::Gate) decides what one means); it only carries one to
 //! `identify`, and keeps it out of every log and every `Debug`.
 
-use std::collections::BTreeMap;
 use std::fmt;
 
 /// How a credential was presented.
@@ -16,19 +15,17 @@ pub enum Scheme {
     PeerCertificate,
 }
 
-/// A secret and the pairs that travel with it, as a transport presented
-/// them. Opaque: `Debug` prints the scheme and the metadata's NAMES, never
-/// a secret or a value; it has no `Display`, no `PartialEq` (a credential is
-/// compared with [`Credential::secret_matches`], in constant time) and no
-/// serialization. The platform never reads the metadata to authorize
-/// anything: the application's `identify` does, and what a caller may do
-/// comes from the [`Principal`](crate::Principal) it returns alone.
+/// A secret, as a transport presented it. Opaque: `Debug` prints the
+/// scheme, never the secret; it has no `Display`, no `PartialEq` (a
+/// credential is compared with [`Credential::secret_matches`], in constant
+/// time) and no serialization. What a caller may do comes from the
+/// [`Principal`](crate::Principal) the application's `identify` returns
+/// alone.
 #[derive(Clone)]
 #[non_exhaustive]
 pub struct Credential {
     scheme: Scheme,
     secret: Vec<u8>,
-    metadata: BTreeMap<String, String>,
 }
 
 impl Credential {
@@ -46,19 +43,7 @@ impl Credential {
         Credential {
             scheme,
             secret: secret.into(),
-            metadata: BTreeMap::new(),
         }
-    }
-
-    /// With the pair `name` and `value` (a second pair of the same name
-    /// replaces the first).
-    pub fn with_metadata(
-        mut self,
-        name: impl Into<String>,
-        value: impl Into<String>,
-    ) -> Credential {
-        self.metadata.insert(name.into(), value.into());
-        self
     }
 
     /// How it was presented.
@@ -70,11 +55,6 @@ impl Credential {
     /// (hash, look up, verify). Named so a use is visible in review.
     pub fn expose_secret(&self) -> &[u8] {
         &self.secret
-    }
-
-    /// The value of the pair named `name`.
-    pub fn metadata(&self, name: &str) -> Option<&str> {
-        self.metadata.get(name).map(String::as_str)
     }
 
     /// Whether the secret equals `expected`, in time that does not depend on
@@ -89,7 +69,6 @@ impl fmt::Debug for Credential {
         f.debug_struct("Credential")
             .field("scheme", &self.scheme)
             .field("secret", &"<redacted>")
-            .field("metadata", &self.metadata.keys().collect::<Vec<_>>())
             .finish()
     }
 }
