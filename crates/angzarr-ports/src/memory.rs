@@ -1367,6 +1367,13 @@ impl DeadLetterStore for MemoryStore {
         self.signal.notify();
         Ok(held as u64)
     }
+
+    /// One moment: the letters counted under the lock.
+    async fn letter_counts(&self) -> Result<crate::LetterCounts, StoreError> {
+        let state = self.lock();
+        let letters = state.data.dead_letters.values();
+        Ok(crate::LetterCounts::tally(letters.map(|kept| &kept.letter)))
+    }
 }
 
 impl Outbox for MemoryStore {

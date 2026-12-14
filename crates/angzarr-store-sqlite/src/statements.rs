@@ -573,7 +573,8 @@ pub(crate) fn export_positions() -> SelectStatement {
 }
 
 /// Rows `(domain, edition, root, at_kind, at, component, letter)`: every
-/// dead letter, by stream and then key (place, component).
+/// dead letter, by stream and then key (place, component): an export's,
+/// and what the letters are counted from.
 pub(crate) fn export_dead_letters() -> SelectStatement {
     let place = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
     Query::select()

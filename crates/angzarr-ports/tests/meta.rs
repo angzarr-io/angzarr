@@ -22,6 +22,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::angzarr_proto::ids::external_fact_id;
+use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::fact_cause;
 use angzarr_ports::angzarr_proto::v1::{
@@ -33,7 +34,7 @@ use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
-    Import, ImportRow, Imported, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
+    Import, ImportRow, Imported, LetterCounts, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
     PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
     SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch, Write, Written,
 };
@@ -337,6 +338,13 @@ enum Bug {
     RefusedPurgeTakesLetters,
     /// Its change token counts events only, not dead letters' changes.
     LettersUnwatched,
+    /// It counts every letter against its `source_component` as the
+    /// receiver's, a sent command's included.
+    CountsBySource,
+    /// It counts main's letters only, not an edition's.
+    CountsMainOnly,
+    /// A letter removed or drained still counts.
+    CountsRemoved,
     // ---- export
     /// The export leaves the pending outbox out.
     ExportDropsOutbox,
@@ -430,6 +438,8 @@ struct Shared {
     purged_ever: Mutex<Vec<Cover>>,
     /// Streams a feed reports that did not change: refused writes, positions.
     phantoms: Mutex<Vec<Cover>>,
+    /// Every letter removed or drained.
+    removed: Mutex<Vec<DeadLetter>>,
 }
 
 /// A stream key that owns its strings.
@@ -1837,6 +1847,11 @@ impl DeadLetterStore for Broken {
         &self,
         stream: StreamRef<'_>,
     ) -> Result<Vec<DeadLetter>, StoreError> {
+        if self.is(Bug::CountsRemoved) {
+            let drained = self.inner.drain_dead_letters(stream).await?;
+            self.shared.removed.lock().unwrap().extend(drained.clone());
+            return Ok(drained);
+        }
         match self.bug {
             Bug::DrainKeeps => self.inner.dead_letters(stream).await,
             Bug::DrainTakesTheAggregate => {
@@ -1859,8 +1874,43 @@ impl DeadLetterStore for Broken {
                 self.inner.remove_dead_letters(keys).await?;
                 Ok(keys.len() as u64)
             }
+            Bug::CountsRemoved => {
+                for key in keys {
+                    let letter = self.inner.dead_letter(*key).await?;
+                    self.shared.removed.lock().unwrap().extend(letter);
+                }
+                self.inner.remove_dead_letters(keys).await
+            }
             _ => self.inner.remove_dead_letters(keys).await,
         }
+    }
+
+    async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
+        let bent = [Bug::CountsBySource, Bug::CountsMainOnly, Bug::CountsRemoved];
+        if !bent.contains(&self.bug) {
+            return self.inner.letter_counts().await;
+        }
+        // The checks' letters are all about "order" streams.
+        let mut kept = Vec::new();
+        for cover in self.inner.dead_lettered("order").await? {
+            if cover.edition.is_some() && self.is(Bug::CountsMainOnly) {
+                continue;
+            }
+            kept.extend(
+                self.inner
+                    .dead_letters(StreamRef::try_from(&cover)?)
+                    .await?,
+            );
+        }
+        kept.extend(self.shared.removed.lock().unwrap().iter().cloned());
+        let mut counts = LetterCounts::default();
+        for mut letter in kept.into_iter().map(|l| l.letter) {
+            if self.is(Bug::CountsBySource) {
+                letter.payload = Some(Payload::RejectedEvents(EventBook::default()));
+            }
+            counts.count(&letter);
+        }
+        Ok(counts)
     }
 }
 
@@ -3013,17 +3063,6 @@ fn an_honest_broken_store_passes_every_check() {
         a_write_holding_another_components_entry_is_refused,
         a_write_clears_only_its_owners_entries,
         an_outbox_write_changes_the_change_token,
-        a_dead_letter_lands_with_its_write_or_not_at_all,
-        a_dead_letter_alone_is_a_write,
-        dead_letters_are_read_per_stream_in_key_order,
-        a_dead_letter_is_read_by_its_key,
-        a_dead_letter_written_again_replaces_the_one_kept,
-        dead_letters_are_removed_by_key,
-        a_drain_takes_one_streams_dead_letters,
-        dead_lettered_lists_an_aggregates_streams_holding_letters,
-        a_dead_letter_on_a_malformed_stream_refuses_its_write,
-        a_write_holding_another_components_letter_is_refused,
-        dead_letters_written_drained_and_removed_change_the_change_token,
         export_yields_every_row_kind_once,
         export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams,
         export_of_an_edition_stream_holds_only_its_own_rows,
@@ -3060,6 +3099,27 @@ fn an_honest_broken_store_passes_every_check() {
     passes!(broken_pair;
         a_read_unit_keeps_a_stream_purged_after_it_began,
         a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_began,
+    );
+}
+
+/// The dead-letter checks pass the honest wrapper too: what the bugs above
+/// break, not the wrapper.
+#[test]
+fn an_honest_broken_store_passes_every_dead_letter_check() {
+    passes!(broken;
+        a_dead_letter_lands_with_its_write_or_not_at_all,
+        a_dead_letter_alone_is_a_write,
+        dead_letters_are_read_per_stream_in_key_order,
+        a_dead_letter_is_read_by_its_key,
+        a_dead_letter_written_again_replaces_the_one_kept,
+        dead_letters_are_removed_by_key,
+        a_drain_takes_one_streams_dead_letters,
+        dead_lettered_lists_an_aggregates_streams_holding_letters,
+        a_dead_letter_on_a_malformed_stream_refuses_its_write,
+        a_write_holding_another_components_letter_is_refused,
+        letter_counts_tally_every_kept_letter_by_receiver_and_sender,
+        a_letter_removed_drained_or_replaced_counts_as_kept,
+        dead_letters_written_drained_and_removed_change_the_change_token,
     );
 }
 
@@ -3973,6 +4033,24 @@ fn a_drain_takes_one_streams_dead_letters_catches_too_much_or_nothing() {
         broken,
         DrainTakesTheAggregate,
         DrainKeeps,
+    );
+}
+
+/// Why: a readiness read from a count that misattributes a sent command,
+/// misses an edition's letters or keeps a removed letter reports a handler
+/// degraded, undelivered or clear wrongly (decision 14.159).
+#[test]
+fn letter_counts_catch_a_misattributed_missed_or_removed_letter() {
+    catches!(
+        letter_counts_tally_every_kept_letter_by_receiver_and_sender,
+        broken,
+        CountsBySource,
+        CountsMainOnly,
+    );
+    catches!(
+        a_letter_removed_drained_or_replaced_counts_as_kept,
+        broken,
+        CountsRemoved,
     );
 }
 

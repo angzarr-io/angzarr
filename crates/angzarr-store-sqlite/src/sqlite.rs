@@ -36,10 +36,10 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
-    EventStore, Export, ExportRow, Head, Import, ImportRow, Imported, ListStreams, Mark, Outbox,
-    OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch,
-    WireStamp, Write, Written,
+    EventStore, Export, ExportRow, Head, Import, ImportRow, Imported, LetterCounts, ListStreams,
+    Mark, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore,
+    ReadUnit, ReadUntilTime, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Uuid,
+    Watch, WireStamp, Write, Written,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -1445,6 +1445,26 @@ impl DeadLetterStore for SqliteStore {
                 let removed = ex.remove_letters(keys).await?;
                 drop(ex);
                 self.pushed(Ok(removed))
+            })
+            .await
+    }
+
+    /// One statement: every letter read, decoded and counted. A letter
+    /// that does not decode is [`StoreError::DeadLetterUnreadable`], its
+    /// stream named.
+    async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
+        self.conn
+            .settling(async {
+                let mut ex = self.conn.exec().await?;
+                let mut counts = LetterCounts::default();
+                for row in ex.rows(statements::export_dead_letters()).await? {
+                    let (_, cover) = stored_stream(&row)?;
+                    let kind: i64 = row.try_get(3).map_err(unavailable)?;
+                    let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
+                    let letter: Vec<u8> = row.try_get(6).map_err(unavailable)?;
+                    counts.count(&rows::dead_letter(&cover, kind, &at, &letter)?.letter);
+                }
+                Ok(counts)
             })
             .await
     }
