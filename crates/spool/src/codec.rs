@@ -32,13 +32,15 @@ pub struct Json;
 
 impl<M: Serialize + DeserializeOwned> Codec<M> for Json {
     fn encode(&self, body: &M) -> Result<Value, QueueError> {
-        let _ = body;
-        unimplemented!("red: Json::encode")
+        serde_json::to_value(body).map_err(|e| QueueError::Unencodable {
+            ext_err_txt: e.to_string(),
+        })
     }
 
     fn decode(&self, json: Value) -> Result<M, Undecoded> {
-        let _ = json;
-        unimplemented!("red: Json::decode")
+        serde_json::from_value(json).map_err(|e| Undecoded::Undecodable {
+            ext_err_txt: e.to_string(),
+        })
     }
 }
 

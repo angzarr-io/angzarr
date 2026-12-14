@@ -90,6 +90,7 @@ mod error;
 mod maildir;
 mod memory;
 pub mod name;
+mod order;
 mod send;
 
 use std::fmt;

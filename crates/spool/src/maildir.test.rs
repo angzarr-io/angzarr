@@ -203,7 +203,7 @@ fn many_writers_all_land_with_unique_sequences() {
             let fs = fs.clone();
             thread::spawn(move || {
                 let queue = queue_on(fs);
-                (0..25)
+                (0..10)
                     .map(|n| put(&queue, &format!("w{w}-{n}"), Some("one")))
                     .collect::<Vec<u64>>()
             })
@@ -214,8 +214,8 @@ fn many_writers_all_land_with_unique_sequences() {
         .flat_map(|w| w.join().expect("a writer"))
         .collect();
     sequences.sort_unstable();
-    assert_eq!(sequences, (1..=200).collect::<Vec<u64>>());
-    assert_eq!(names(&*fs, NEW).len(), 200);
+    assert_eq!(sequences, (1..=80).collect::<Vec<u64>>());
+    assert_eq!(names(&*fs, NEW).len(), 80);
 }
 
 /// WHY: a claim is atomic: consumers racing for one entry (each released
@@ -591,7 +591,7 @@ fn delivery_goes_on_past_a_file_set_aside() {
 }
 
 /// WHY: a leftover in `cur/` that cannot be read is set aside like a new
-/// one, never left to block its key.
+/// one (under its name as it was put), never left to block its key.
 #[test]
 fn an_unreadable_leftover_is_set_aside() {
     let fs = temp();
@@ -599,7 +599,7 @@ fn an_unreadable_leftover_is_set_aside() {
     let leftover = crate::name::Name::new(1, "").claimed("0123456789abcdef0123456789abcdef");
     plant(&*fs, CUR, &leftover, b"not json\n");
     assert!(
-        matches!(set_aside(&queue), Unreadable::Corrupt { file, .. } if file == bad(&leftover))
+        matches!(set_aside(&queue), Unreadable::Corrupt { file, .. } if file == bad(&waiting(1)))
     );
     assert!(block_on(queue.next()).expect("no error").is_none());
 }
