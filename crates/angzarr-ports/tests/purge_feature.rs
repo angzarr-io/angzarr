@@ -4,6 +4,8 @@
 //! section). READING a tombstone is in every build, so a default build
 //! folds a store an older or a purge build wrote.
 
+#![cfg(not(target_arch = "wasm32"))]
+
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{tombstone, EventStore};
