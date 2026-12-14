@@ -148,32 +148,6 @@ fn as_of(point: PointInTime) -> Option<query::Selection> {
     }))
 }
 
-/// `text`, an RFC 3339 UTC time of whole seconds (`2026-01-01T10:00:00Z`),
-/// as a timestamp.
-fn utc(text: &str) -> Timestamp {
-    let number = |range: std::ops::Range<usize>| -> i64 {
-        (text.get(range).and_then(|digits| digits.parse().ok()))
-            .unwrap_or_else(|| panic!("not a UTC time: {text}"))
-    };
-    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
-    let seconds = number(11..13) * 3600 + number(14..16) * 60 + number(17..19);
-    Timestamp {
-        seconds: days_from_civil(year, month, day) * 86_400 + seconds,
-        nanos: 0,
-    }
-}
-
-/// Days from 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
-/// `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let of_era = year - era * 400;
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let of_cycle = of_era * 365 + of_era / 4 - of_era / 100 + of_year;
-    era * 146_097 + of_cycle - 719_468
-}
-
 // ---------------------------------------------------------------- givens
 
 #[given(
@@ -205,7 +179,7 @@ fn order_with_events(w: &mut World, last: u64) {
 )]
 fn recorded_minutes_apart(w: &mut World, start: String) {
     let (cover, last) = w.queried.untimed.take().expect("the events");
-    let start = utc(&start);
+    let start: Timestamp = start.parse().expect("an RFC 3339 instant");
     for n in 0..=last {
         let recorded_at = Timestamp {
             seconds: start.seconds + 60 * i64::try_from(n).expect("small"),
@@ -265,7 +239,7 @@ fn answered_by_instance(w: &mut World, order: String, version: String) {
 fn query_as_of(w: &mut World, at: String, time: String) {
     let point = match at.parse() {
         Ok(at) => PointInTime::AsOfSequence(Sequence::at(at)),
-        Err(_) => PointInTime::AsOfTime(utc(&time)),
+        Err(_) => PointInTime::AsOfTime(time.parse().expect("an RFC 3339 instant")),
     };
     let cover = w.order();
     query_of(w, cover, as_of(point));
