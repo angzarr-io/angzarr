@@ -54,4 +54,4 @@ its row saying "none judged"). The mutation recipes pass no feature to
 cargo mutants: a crate whose tests need a feature of its own turns it on
 through a dev-dependency on itself
 (`<crate> = { path = ".", features = ["<feature>"] }`). Its self-test is
-`scripts/mutants-verdict.selftest.sh`, in `just selftest`.
+`gates/selftest/mutants-verdict.selftest.sh`, in `just selftest`.
