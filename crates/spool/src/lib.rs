@@ -1,9 +1,11 @@
 //! A general point-to-point queue: writers put keyed entries, consumers
-//! compete to claim them, and each claimed entry is settled once. Its names
-//! and shapes are a pull bus feed's (angzarr-bus's `Feed`): [`Queue::next`]
-//! hands a token and a [`Delivery`], and [`Queue::settle`] answers it with a
-//! [`Settle`]. It is a separate interface all the same: nothing fans out, no
-//! consumer has a position, and the queue has a [`Guarantee`].
+//! compete to claim them, and each claimed entry is settled once. Its shapes
+//! are a pull bus feed's (angzarr-bus's `Feed`): [`Queue::try_next`] hands a
+//! token and a [`Delivery`], and [`Queue::settle`] answers it with a
+//! [`Settle`]. It shares a bus name only where it behaves as the bus does:
+//! the feed's `next` waits for a delivery, and `try_next` never waits. It is
+//! a separate interface all the same: nothing fans out, no consumer has a
+//! position, and the queue has a [`Guarantee`].
 //!
 //! It depends on no angzarr crate (archlint's `spool-is-general`), so it can
 //! move to rust-support whole.
@@ -32,7 +34,7 @@
 //!
 //! Each entry has a key (the receiver's dedupe id) and may have an ORDERING
 //! KEY; the entries with none form one sequence of their own. Within an
-//! ordering key, [`Queue::next`] hands entries strictly in the order they
+//! ordering key, [`Queue::try_next`] hands entries strictly in the order they
 //! were put, each a sequence number one more than the last put. An entry
 //! claimed and not yet settled, or held until a time still to come, blocks
 //! its ordering key (head of line); the other keys pass it, the oldest head
@@ -66,10 +68,19 @@
 //! nothing: the host gives the [`Clock`], the [`Fs`](file_system::Fs) and
 //! the directory, and drives the futures, on its runtime or, in a short
 //! synchronous program, with [`block_on`]. The Maildir's and the memory
-//! queue's calls do their work when called and return a ready future; the
-//! Maildir waits on nothing but the queue's lock (a flock, held only for a
-//! put, a claim or a hold, and taken as rust-support's `file-lock` takes
-//! one: polled for up to its `LOCK_WAIT`, on the calling thread).
+//! queue's calls do their work when called and return a ready future, and
+//! none waits on anything.
+//!
+//! # A held lock is busy
+//!
+//! The Maildir takes the queue's lock (a flock, held only for an open, a
+//! put, a claim or a hold) and, at its first claim, its consumer's
+//! liveness lock, each through rust-support's `file-lock`, tried once and
+//! never waited for. One another holds answers [`QueueError::Busy`],
+//! naming it, with nothing done: the host tries again on its own clock (a
+//! timer on its runtime, the next turn of its loop), so no call stalls the
+//! thread it runs on. The memory queue has no lock another can hold, and
+//! never answers busy.
 //!
 //! # Dependencies
 //!
@@ -140,7 +151,7 @@ pub trait Clock: MaybeSend + MaybeSync {
     fn now(&self) -> SystemTime;
 }
 
-/// One claimed entry, as [`Queue::next`] hands it.
+/// One claimed entry, as [`Queue::try_next`] hands it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery<M> {
     /// The receiver's dedupe id, as it was put.
@@ -159,7 +170,7 @@ pub struct Delivery<M> {
     pub body: M,
 }
 
-/// What [`Queue::next`] hands.
+/// What [`Queue::try_next`] hands.
 #[derive(Debug)]
 pub enum Next<T, M> {
     /// An entry, claimed: deliver it, then settle it by its token.
@@ -221,7 +232,8 @@ pub trait Queue<M>: MaybeSend + MaybeSync {
 
     /// Put `body` under `key`, in the sequence of `ordering_key`: its
     /// sequence number. Refused, nothing written: an empty key, an empty or
-    /// too long ordering key, a body the codec cannot write.
+    /// too long ordering key, a body the codec cannot write, a lock held
+    /// elsewhere ([`QueueError::Busy`]).
     fn put(
         &self,
         key: &str,
@@ -231,14 +243,16 @@ pub trait Queue<M>: MaybeSend + MaybeSync {
 
     /// The next entry, claimed: a leftover first, then, of the ordering
     /// keys not blocked, the head with the least sequence. `None` when
-    /// nothing is claimable now (the queue does not wait for an entry).
-    fn next(
+    /// nothing is claimable now: it waits neither for an entry nor for a
+    /// lock ([`QueueError::Busy`], nothing claimed).
+    fn try_next(
         &self,
     ) -> impl Future<Output = Result<Option<Next<Self::Token, M>>, QueueError>> + MaybeSend;
 
     /// Settle the entry `token` names, as [`Settle`] says. A token already
     /// settled, or of another consumer, is refused
-    /// ([`QueueError::NotClaimed`]).
+    /// ([`QueueError::NotClaimed`]); a hold that finds a lock held
+    /// elsewhere answers [`QueueError::Busy`], the entry still claimed.
     fn settle(
         &self,
         token: Self::Token,

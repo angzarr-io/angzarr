@@ -79,14 +79,31 @@ fn queue_on(fs: Arc<dyn Fs>) -> Maildir<String> {
     Maildir::open(fs, DIR, Guarantee::AtLeastOnce, TestClock::at(1)).expect("opened")
 }
 
+/// `call`, again until it is not busy, as a host retries on its own clock
+/// (here: at once, the thread yielded between tries).
+fn retried<T>(mut call: impl FnMut() -> Result<T, QueueError>) -> Result<T, QueueError> {
+    loop {
+        match call() {
+            Err(QueueError::Busy { .. }) => thread::yield_now(),
+            done => return done,
+        }
+    }
+}
+
+/// [`queue_on`], its open retried while the queue's lock is busy.
+fn retried_queue_on(fs: Arc<dyn Fs>) -> Maildir<String> {
+    retried(|| Maildir::open(fs.clone(), DIR, Guarantee::AtLeastOnce, TestClock::at(1)))
+        .expect("opened")
+}
+
 /// Put `key` (its body `body of key`) in `ordering_key`'s sequence.
 fn put(queue: &Maildir<String>, key: &str, ordering_key: Option<&str>) -> u64 {
     block_on(queue.put(key, ordering_key, &format!("body of {key}"))).expect("put")
 }
 
-/// What `queue.next()` hands, which must be an entry set aside.
+/// What `queue.try_next()` hands, which must be an entry set aside.
 fn set_aside(queue: &Maildir<String>) -> Unreadable {
-    match block_on(queue.next()).expect("no error") {
+    match block_on(queue.try_next()).expect("no error") {
         Some(Next::Unreadable(unreadable)) => unreadable,
         other => panic!("expected a file set aside, got {other:?}"),
     }
@@ -193,7 +210,8 @@ fn a_sequence_file_that_holds_no_number_is_refused() {
 
 /// WHY: writers in separate processes (each its own `Maildir`, here on its
 /// own thread) all land, each a sequence number of its own: the counter is
-/// raised under the queue's lock.
+/// raised under the queue's lock. A writer that finds it busy retries, as a
+/// host does.
 #[test]
 fn many_writers_all_land_with_unique_sequences() {
     let fs = temp();
@@ -202,9 +220,13 @@ fn many_writers_all_land_with_unique_sequences() {
         .map(|w| {
             let fs = fs.clone();
             thread::spawn(move || {
-                let queue = queue_on(fs);
-                (0..10)
-                    .map(|n| put(&queue, &format!("w{w}-{n}"), Some("one")))
+                let queue = retried_queue_on(fs);
+                (0..25)
+                    .map(|n| {
+                        let body = format!("body of w{w}-{n}");
+                        retried(|| block_on(queue.put(&format!("w{w}-{n}"), Some("one"), &body)))
+                            .expect("put")
+                    })
                     .collect::<Vec<u64>>()
             })
         })
@@ -214,13 +236,120 @@ fn many_writers_all_land_with_unique_sequences() {
         .flat_map(|w| w.join().expect("a writer"))
         .collect();
     sequences.sort_unstable();
-    assert_eq!(sequences, (1..=80).collect::<Vec<u64>>());
-    assert_eq!(names(&*fs, NEW).len(), 80);
+    assert_eq!(sequences, (1..=200).collect::<Vec<u64>>());
+    assert_eq!(names(&*fs, NEW).len(), 200);
+}
+
+/// The lock at `path` on `fs`, held by the test (as another process would
+/// hold it) until dropped.
+fn hold(fs: &dyn Fs, path: &Path) -> file_lock::Locked {
+    file_lock::lock_within(fs, path, Duration::ZERO).expect("the lock is free")
+}
+
+/// WHY: spool never waits for a lock, so a host's executor thread never
+/// stalls on one. With the queue's lock held elsewhere, an open, a put, a
+/// claim and a hold each answer busy, naming the lock, and do nothing;
+/// once it is let go, the host's retry goes through.
+#[test]
+fn a_held_queue_lock_answers_busy_and_nothing_is_done() {
+    let fs = temp();
+    let queue = queue_on(fs.clone());
+    put(&queue, "k", None);
+    let (token, _) = delivery(block_on(queue.try_next()).expect("no error"));
+    put(&queue, "j", Some("other"));
+    let lock = Path::new(DIR).join("lock");
+    let busy = || QueueError::Busy {
+        lock: format!("{DIR}/lock"),
+    };
+    let held = hold(&*fs, &lock);
+    assert!(matches!(
+        Maildir::<String>::open(fs.clone(), DIR, Guarantee::AtLeastOnce, TestClock::at(1)),
+        Err(e) if e == busy()
+    ));
+    assert_eq!(
+        block_on(queue.put("i", None, &"b".to_string())),
+        Err(busy())
+    );
+    assert!(matches!(block_on(queue.try_next()), Err(e) if e == busy()));
+    assert_eq!(
+        block_on(queue.settle(token.clone(), Settle::Held { after: None })),
+        Err(busy())
+    );
+    assert_eq!(bytes(&*fs, "", "sequence"), b"2");
+    assert_eq!(names(&*fs, NEW), ["00000000000000000002.other.0.0"]);
+    assert_eq!(names(&*fs, CUR), [token.name()]);
+    drop(held);
+    assert_eq!(
+        block_on(queue.settle(token, Settle::Held { after: None })),
+        Ok(Settled::Held)
+    );
+    assert_eq!(put(&queue, "i", None), 3);
+}
+
+/// WHY: a consumer's liveness lock is tried once like the queue's: held
+/// elsewhere at its first claim (another consumer probing it), the claim
+/// answers busy, naming it, and claims nothing.
+#[test]
+fn a_held_liveness_lock_answers_busy_and_nothing_is_claimed() {
+    let fs = temp();
+    let queue = queue_on(fs.clone());
+    put(&queue, "k", None);
+    let alive = Path::new(DIR).join("consumers").join(&queue.consumer);
+    let held = hold(&*fs, &alive);
+    assert!(matches!(
+        block_on(queue.try_next()),
+        Err(QueueError::Busy { lock }) if lock == alive.display().to_string()
+    ));
+    assert_eq!(names(&*fs, NEW), [waiting(1)]);
+    drop(held);
+    delivery(block_on(queue.try_next()).expect("no error"));
+}
+
+/// WHY: busy is a lock held, and only that: a lock that cannot be taken at
+/// all (its path no regular file) is a failure, never something a retry
+/// fixes.
+#[test]
+fn a_lock_that_cannot_be_taken_fails_and_is_not_busy() {
+    let fs = temp();
+    let queue = queue_on(fs.clone());
+    let lock = Path::new(DIR).join("lock");
+    fs.remove_file(&lock).expect("removed");
+    fs.create_dir_all(&lock, os::Mode::from_bits(0o700))
+        .expect("made");
+    assert_eq!(
+        block_on(queue.put("k", None, &"b".to_string())),
+        Err(QueueError::Lock {
+            cause: file_lock::LockError::NotRegular {
+                path: format!("{DIR}/lock")
+            }
+        })
+    );
+}
+
+/// WHY: a spend and a dead letter take no lock, so they never answer busy:
+/// only an open, a put, a claim and a hold take the queue's lock.
+#[test]
+fn a_spend_and_a_dead_letter_take_no_lock() {
+    let fs = temp();
+    let queue = queue_on(fs.clone());
+    put(&queue, "k", None);
+    put(&queue, "j", Some("other"));
+    let (first, _) = delivery(block_on(queue.try_next()).expect("no error"));
+    let (second, _) = delivery(block_on(queue.try_next()).expect("no error"));
+    let _held = hold(&*fs, &Path::new(DIR).join("lock"));
+    assert_eq!(
+        block_on(queue.settle(first, Settle::Handled)),
+        Ok(Settled::Spent)
+    );
+    assert_eq!(
+        block_on(queue.settle(second, Settle::DeadLettered)),
+        Ok(Settled::DeadLettered)
+    );
 }
 
 /// WHY: a claim is atomic: consumers racing for one entry (each released
-/// at once by a barrier, whatever order the scheduler gives) hand it to
-/// exactly one.
+/// at once by a barrier, whatever order the scheduler gives, and each
+/// retrying while the queue's lock is busy) hand it to exactly one.
 #[test]
 fn consumers_racing_for_one_entry_exactly_one_wins() {
     let fs = temp();
@@ -230,9 +359,11 @@ fn consumers_racing_for_one_entry_exactly_one_wins() {
         .map(|_| {
             let (fs, start) = (fs.clone(), start.clone());
             thread::spawn(move || {
-                let queue = queue_on(fs);
+                let queue = retried_queue_on(fs);
                 start.wait();
-                let won = block_on(queue.next()).expect("no error").is_some();
+                let won = (retried(|| block_on(queue.try_next())))
+                    .expect("no error")
+                    .is_some();
                 (won, queue)
             })
         })
@@ -315,7 +446,7 @@ fn a_file_left_in_tmp_is_never_delivered() {
         payload: json!("x"),
     });
     plant(&*fs, TMP, &waiting(1), &line);
-    assert!(block_on(queue.next()).expect("no error").is_none());
+    assert!(block_on(queue.try_next()).expect("no error").is_none());
     assert_eq!(names(&*fs, TMP), [waiting(1)]);
 }
 
@@ -351,7 +482,7 @@ fn an_entrys_name_follows_its_claims_and_settles() {
     let queue: Maildir<String> =
         Maildir::open(fs.clone(), DIR, Guarantee::AtLeastOnce, clock).expect("opened");
     put(&queue, "k", Some("a"));
-    let (token, _) = delivery(block_on(queue.next()).expect("no error"));
+    let (token, _) = delivery(block_on(queue.try_next()).expect("no error"));
     let (name, consumer) = crate::name::Name::parse_claimed(token.name()).expect("a claimed name");
     assert_eq!(name.waiting(), "00000000000000000001.a.0.0");
     assert_eq!(names(&*fs, CUR), [token.name()]);
@@ -374,7 +505,7 @@ fn a_dead_letter_is_kept_in_dead() {
     let queue = queue_on(fs.clone());
     put(&queue, "k", None);
     let written = bytes(&*fs, NEW, &waiting(1));
-    let (token, _) = delivery(block_on(queue.next()).expect("no error"));
+    let (token, _) = delivery(block_on(queue.try_next()).expect("no error"));
     block_on(queue.settle(token, Settle::DeadLettered)).expect("dead-lettered");
     assert_eq!(names(&*fs, DEAD), [waiting(1)]);
     assert_eq!(bytes(&*fs, DEAD, &waiting(1)), written);
@@ -387,7 +518,7 @@ fn a_consumer_dropped_removes_its_liveness_lock_and_leaves_its_claims() {
     let fs = temp();
     let queue = queue_on(fs.clone());
     put(&queue, "k", None);
-    delivery(block_on(queue.next()).expect("no error"));
+    delivery(block_on(queue.try_next()).expect("no error"));
     assert_eq!(names(&*fs, "consumers").len(), 1);
     drop(queue);
     assert_eq!(names(&*fs, "consumers"), Vec::<String>::new());
@@ -533,7 +664,7 @@ fn a_type_the_codec_lacks_is_set_aside_and_kept() {
         "{{\"schema_version\":1,\"key\":\"k\",\"sequence\":1,\"time\":0,\"payload\":{{\"@type\":\"{MISSING}\"}}}}\n"
     );
     plant(&*fs, NEW, &waiting(1), line.as_bytes());
-    match block_on(queue.next()).expect("no error") {
+    match block_on(queue.try_next()).expect("no error") {
         Some(Next::Unreadable(unreadable)) => assert_eq!(
             unreadable,
             Unreadable::UnknownType {
@@ -573,7 +704,7 @@ fn an_any_body_round_trips_through_a_maildir() {
         line["payload"],
         json!({"@type": "type.googleapis.com/google.protobuf.Duration", "value": "3s"})
     );
-    let (_, delivered) = delivery(block_on(queue.next()).expect("no error"));
+    let (_, delivered) = delivery(block_on(queue.try_next()).expect("no error"));
     assert_eq!(delivered.body, message);
 }
 
@@ -586,7 +717,7 @@ fn delivery_goes_on_past_a_file_set_aside() {
     put(&queue, "k", None);
     plant(&*fs, NEW, &waiting(0), b"not json\n");
     assert!(matches!(set_aside(&queue), Unreadable::Corrupt { .. }));
-    let (_, after) = delivery(block_on(queue.next()).expect("no error"));
+    let (_, after) = delivery(block_on(queue.try_next()).expect("no error"));
     assert_eq!(after.key, "k");
 }
 
@@ -601,7 +732,7 @@ fn an_unreadable_leftover_is_set_aside() {
     assert!(
         matches!(set_aside(&queue), Unreadable::Corrupt { file, .. } if file == bad(&waiting(1)))
     );
-    assert!(block_on(queue.next()).expect("no error").is_none());
+    assert!(block_on(queue.try_next()).expect("no error").is_none());
 }
 
 /// WHY: only files are entries: a directory in `new/` is passed over.
@@ -614,7 +745,7 @@ fn only_files_are_entries() {
         os::Mode::from_bits(0o700),
     )
     .expect("made");
-    assert!(block_on(queue.next()).expect("no error").is_none());
+    assert!(block_on(queue.try_next()).expect("no error").is_none());
 }
 
 /// The queue at [`DIR`] over a [`Faulty`] filesystem, and the faults.
@@ -681,7 +812,7 @@ fn a_claim_that_cannot_list_fails() {
     put(&queue, "k", None);
     faulty.fail(Op::List, &format!("{DIR}/{NEW}"));
     assert!(matches!(
-        block_on(queue.next()),
+        block_on(queue.try_next()),
         Err(QueueError::List { ext_err_txt, .. }) if ext_err_txt == "injected"
     ));
     faulty.heal();
@@ -696,12 +827,12 @@ fn a_claim_that_cannot_move_its_entry_fails_and_it_stays() {
     put(&queue, "k", None);
     faulty.fail(Op::Rename, &format!("{DIR}/{CUR}"));
     assert!(matches!(
-        block_on(queue.next()),
+        block_on(queue.try_next()),
         Err(QueueError::Move { .. })
     ));
     faulty.heal();
     assert_eq!(names(&*faulty, NEW), [waiting(1)]);
-    let (_, delivered) = delivery(block_on(queue.next()).expect("no error"));
+    let (_, delivered) = delivery(block_on(queue.try_next()).expect("no error"));
     assert_eq!(delivered.key, "k");
 }
 
@@ -713,7 +844,7 @@ fn a_claimed_entry_that_cannot_be_read_fails_and_stays() {
     put(&queue, "k", None);
     faulty.fail(Op::Read, &format!("{DIR}/{CUR}"));
     assert!(matches!(
-        block_on(queue.next()),
+        block_on(queue.try_next()),
         Err(QueueError::Read { .. })
     ));
     assert_eq!(names(&*faulty, CUR).len(), 1);
@@ -725,7 +856,7 @@ fn a_claimed_entry_that_cannot_be_read_fails_and_stays() {
 fn a_settle_that_cannot_remove_fails_and_the_entry_stays() {
     let (faulty, queue) = faulty();
     put(&queue, "k", None);
-    let (token, _) = delivery(block_on(queue.next()).expect("no error"));
+    let (token, _) = delivery(block_on(queue.try_next()).expect("no error"));
     faulty.fail(Op::Remove, &format!("{DIR}/{CUR}"));
     assert!(matches!(
         block_on(queue.settle(token.clone(), Settle::Handled)),
@@ -746,7 +877,7 @@ fn a_hold_that_cannot_move_back_fails_and_the_entry_stays() {
     let (faulty, queue) = faulty();
     put(&queue, "k", None);
     put(&queue, "j", None);
-    let (token, _) = delivery(block_on(queue.next()).expect("no error"));
+    let (token, _) = delivery(block_on(queue.try_next()).expect("no error"));
     faulty.fail(Op::Rename, &format!("{DIR}/{NEW}"));
     assert!(matches!(
         block_on(queue.settle(token.clone(), Settle::Held { after: None })),
@@ -754,5 +885,5 @@ fn a_hold_that_cannot_move_back_fails_and_the_entry_stays() {
     ));
     faulty.heal();
     assert_eq!(names(&*faulty, CUR), [token.name()]);
-    assert!(block_on(queue.next()).expect("no error").is_none());
+    assert!(block_on(queue.try_next()).expect("no error").is_none());
 }

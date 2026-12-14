@@ -123,7 +123,7 @@ pub(crate) fn plant(fs: &dyn Fs, sub: &str, name: &str, bytes: &[u8]) {
         .expect("the file is written");
 }
 
-/// The delivery `next` handed, which must be one, and its token.
+/// The delivery `try_next` handed, which must be one, and its token.
 pub(crate) fn delivery<T: std::fmt::Debug, M: std::fmt::Debug>(
     next: Option<Next<T, M>>,
 ) -> (T, Delivery<M>) {

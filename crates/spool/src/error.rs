@@ -10,7 +10,8 @@ use file_lock::LockError;
 use tidemark::MigrateError;
 
 /// Why a call on a queue failed or refused. A refused put writes nothing;
-/// a failed claim or settle leaves the entry where it was.
+/// a failed claim or settle leaves the entry where it was. [`QueueError::Busy`]
+/// is the one a host retries as it is: nothing was done.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueueError {
     /// The guarantee asked for is declared and not supported
@@ -61,6 +62,10 @@ pub enum QueueError {
     /// A token names no entry this consumer holds claimed: settled
     /// already, or another consumer's.
     NotClaimed { token: String },
+    /// The lock at `lock` (the queue's, or a consumer's) is held by
+    /// another: tried once, never waited for, and nothing done. The host
+    /// tries again on its own clock.
+    Busy { lock: String },
     /// The queue's lock, or a consumer's, could not be taken.
     Lock { cause: LockError },
     /// One of the queue's directories could not be made.
@@ -108,6 +113,7 @@ impl Diagnostic for QueueError {
             QueueError::UnknownFields { .. } => code!("unknown-fields"),
             QueueError::Unwritable { .. } => code!("unwritable"),
             QueueError::NotClaimed { .. } => code!("not-claimed"),
+            QueueError::Busy { .. } => code!("busy"),
             QueueError::Lock { .. } => code!("lock"),
             QueueError::Dir { .. } => code!("dir"),
             QueueError::List { .. } => code!("list"),
@@ -155,6 +161,7 @@ impl Diagnostic for QueueError {
                 vec![text("type_url", type_url), text("message", message)]
             }
             QueueError::NotClaimed { token } => vec![text("token", token)],
+            QueueError::Busy { lock } => vec![text("lock", lock)],
             QueueError::Lock { cause } => vec![("cause", Arg::nested(cause))],
             QueueError::MetaCorrupt { path, ext_err_txt }
             | QueueError::Dir { path, ext_err_txt }
@@ -335,10 +342,12 @@ fn queue_samples() -> Vec<QueueError> {
         QueueError::NotClaimed {
             token: "00000000000000000007..0.0".to_string(),
         },
+        QueueError::Busy {
+            lock: "/home/u/.app/queue/lock".to_string(),
+        },
         QueueError::Lock {
-            cause: LockError::Timeout {
+            cause: LockError::NotRegular {
                 path: "/home/u/.app/queue/lock".to_string(),
-                waited_ms: 10_000,
             },
         },
         QueueError::Dir {
