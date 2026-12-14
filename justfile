@@ -176,7 +176,8 @@ selftest:
 # gates/lefthook.yml names a hook not installed yet. Needs lefthook (1.13.6)
 # and gitleaks (v8), both by `go install`; cargo-nextest, cargo-deny and
 # cargo-mutants by `cargo install <name> --locked`; jq, flock, setsid, ps
-# and pkill.
+# and pkill. cargo-local-pins (its README) for the pin hooks, which pass
+# without it.
 hooks-install:
     lefthook install
 
