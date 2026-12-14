@@ -45,12 +45,12 @@ use prost::Message;
 use prost_types::Timestamp;
 use sea_query_binder::SqlxBinder;
 use sqlx::migrate::Migrator;
-use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
 use sqlx::{Connection, Database, Row, Sqlite, Transaction, TransactionManager};
 
-use crate::connections::SqliteConnections;
+use crate::connections::{Held, SqliteConnections};
 use crate::error::{damaged, no_data_version, unavailable, undecodable, Damage, SqlError};
+use crate::returns::Taken;
 use crate::statements::StoredKey;
 use crate::{rows, statements, Dialect, Integrity};
 
@@ -107,7 +107,7 @@ pub(crate) struct Conn {
 impl Conn {
     /// A connection of the calls' pool, outside any transaction, with the
     /// count its statements are added to.
-    async fn exec(&self) -> Result<Exec<'_, PoolConnection<Sqlite>>, StoreError> {
+    async fn exec(&self) -> Result<Exec<'_, Taken>, StoreError> {
         Ok(Exec {
             conn: self.acquire().await?,
             sent: &self.sent,
@@ -167,19 +167,22 @@ impl Conn {
     }
 
     /// A connection of the calls' pool, outside any transaction.
-    pub(crate) async fn acquire(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
-        take(&self.held.held().calls).await
+    pub(crate) async fn acquire(&self) -> Result<Taken, StoreError> {
+        let held = self.held.held();
+        take(held, &held.calls).await
     }
 
     /// A read unit's connection, outside any transaction: read-only on a
     /// file, the one connection in memory.
-    async fn reading(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
-        take(&self.held.held().reads).await
+    async fn reading(&self) -> Result<Taken, StoreError> {
+        let held = self.held.held();
+        take(held, &held.reads).await
     }
 
     /// The watch's connection, which change tokens are read on.
-    pub(crate) async fn watching(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
-        take(&self.held.held().watch).await
+    pub(crate) async fn watching(&self) -> Result<Taken, StoreError> {
+        let held = self.held.held();
+        take(held, &held.watch).await
     }
 
     /// The connections, as the host gave them.
@@ -187,24 +190,18 @@ impl Conn {
         &self.held
     }
 
-    /// `call`, and for a store in memory its connection back in the pool
-    /// before this returns. A connection a call lets go of goes back on a
-    /// task of the caller's runtime (see [`settle`]), and a caller whose
-    /// runtime ends with its call would drop that task, and with it the
-    /// store's one connection, which is the database: every later call
-    /// would be refused (`connection-lost`). `call` is a future that owns
-    /// its connection, so it has let go of it when it completes. A store on
-    /// a file loses no data by it, so it does not wait.
-    ///
-    /// The wait is for the one connection itself ([`returned`]), asleep
-    /// while another call or a read unit holds it, never looking again
-    /// and again.
+    /// `call`, and the connections it let go of back in their pools
+    /// before this returns, driven here (see [`crate::returns`]) rather
+    /// than left to a task of the caller's runtime, which a caller whose
+    /// runtime ends with its call would drop, and the connections with it.
+    /// `call` is a future that owns its connections, so it has let go of
+    /// them when it completes. It waits for those alone, not for another
+    /// call's still on their way back.
     pub(crate) async fn settling<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+        let returns = &self.held.held().returns;
+        let from = returns.mark();
         let done = call.await;
-        let held = self.held.held();
-        if held.in_memory {
-            returned(&held.calls).await;
-        }
+        returns.back(from..returns.mark()).await;
         done
     }
 
@@ -216,86 +213,28 @@ impl Conn {
     }
 }
 
-/// A connection of `pool`, outside any transaction: whatever one still
-/// holds open (a host's pool that does not roll back as a connection comes
-/// back) is rolled back first. A failure to connect is the loss of a
-/// connection the pool held (`connection-lost`): a store's pools are made
-/// whole and never connect again (see [`crate::connect`]).
-async fn take(pool: &SqlitePool) -> Result<PoolConnection<Sqlite>, StoreError> {
-    let mut conn = pool.acquire().await.map_err(|error| match error {
-        // Taking an idle connection runs nothing on it (no test before
-        // acquire): a database error is a connect's.
-        sqlx::Error::Database(_) => connection_lost(),
-        error => unavailable(error),
-    })?;
+/// A connection of `pool`, one of `held`'s, outside any transaction:
+/// whatever one still holds open (a host's pool that does not roll back as
+/// a connection comes back) is rolled back first. A failure to connect is
+/// the loss of a connection the pool held (`connection-lost`): a store's
+/// pools are made whole and never connect again (see [`crate::connect`]).
+async fn take(held: &Held, pool: &SqlitePool) -> Result<Taken, StoreError> {
+    let mut conn = held
+        .returns
+        .acquire(pool)
+        .await
+        .map_err(|error| match error {
+            // Taking an idle connection runs nothing on it (no test before
+            // acquire): a database error is a connect's.
+            sqlx::Error::Database(_) => connection_lost(),
+            error => unavailable(error),
+        })?;
     if <Sqlite as Database>::TransactionManager::get_transaction_depth(&conn) > 0 {
         <Sqlite as Database>::TransactionManager::rollback(&mut conn)
             .await
             .map_err(unavailable)?;
     }
     Ok(conn)
-}
-
-/// Wait until every connection of `pool` is back in it: one let go of
-/// goes back on a task of its own (its rollback, see [`pool`]), which
-/// this yields to.
-pub(crate) async fn settle(pool: &SqlitePool) {
-    while pool.num_idle() < pool.size() as usize {
-        YieldNow(false).await;
-    }
-}
-
-/// Wait, asleep, until the one connection of `pool`, a store in memory's,
-/// is back in it: take it, as any call waits to (no longer than a call
-/// does, the pool's acquire timeout), and give it back at once, in this
-/// call rather than on a task, by sqlx-core 0.8.6's
-/// `PoolConnection::return_to_pool` (`src/pool/connection.rs`: "runs the
-/// drop handler eagerly instead of spawning a task"; the after-release
-/// rollback and the ping, as a drop's task runs them). It cannot be taken
-/// before a connection let go of is back: one on its way back holds the
-/// pool's permit until its task has put it back. Taken by another call
-/// first, it is back already. A failure to take it (the pool closed or
-/// its connection lost, a holder past the timeout) leaves nothing on its
-/// way back for this call to wait for.
-async fn returned(pool: &SqlitePool) {
-    if let Ok(mut conn) = pool.acquire().await {
-        conn.return_to_pool().await;
-    }
-}
-
-/// Close `pool` once every connection of it is back in it, and wait until
-/// each is closed. A connection a call has let go of goes back on a task
-/// of its own (its rollback, see [`pool`]); sqlx-core 0.8.6's `Pool::close`
-/// (`src/pool/inner.rs`, `PoolInner::close`) closes the idle connections
-/// one after another, but one still on its way back is closed by that task
-/// instead, at the same time as the others. SQLite removes a WAL at the
-/// last close of the file only, and two connections closing at once can
-/// each find the other still open, so neither removes it. Waiting for
-/// every connection to be idle first makes the closes one after another,
-/// and the last of them the last close of the file.
-pub(crate) async fn close_all(pool: &SqlitePool) {
-    settle(pool).await;
-    pool.close().await;
-}
-
-/// A future that is pending once, so the tasks giving connections back run
-/// before it is polled again; any executor, no timer.
-struct YieldNow(bool);
-
-impl std::future::Future for YieldNow {
-    type Output = ();
-
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        if self.0 {
-            return std::task::Poll::Ready(());
-        }
-        self.0 = true;
-        cx.waker().wake_by_ref();
-        std::task::Poll::Pending
-    }
 }
 
 /// A connection a pool held, lost.
@@ -342,7 +281,7 @@ impl SqliteStore {
     }
 
     /// A connection of the store's, outside any transaction.
-    pub(crate) async fn connection(&self) -> Result<PoolConnection<Sqlite>, StoreError> {
+    pub(crate) async fn connection(&self) -> Result<Taken, StoreError> {
         self.conn.acquire().await
     }
 
@@ -1650,7 +1589,7 @@ impl ReadStore for SqliteStore {
 /// it began. Dropped, it ends, having written nothing, and its connection
 /// goes back to the store's.
 pub struct SqliteRead<'s> {
-    ex: Exec<'s, PoolConnection<Sqlite>>,
+    ex: Exec<'s, Taken>,
 }
 
 impl Drop for SqliteRead<'_> {

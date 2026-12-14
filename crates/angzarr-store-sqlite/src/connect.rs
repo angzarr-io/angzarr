@@ -23,7 +23,7 @@ use sqlx::{ConnectOptions, Connection, Database, Sqlite, TransactionManager};
 
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::unavailable;
-use crate::sqlite::{opening, settle, BUSY_TIMEOUT, MIGRATOR};
+use crate::sqlite::{opening, BUSY_TIMEOUT, MIGRATOR};
 use crate::{Integrity, WireDetected};
 
 /// How many connections a store on a file holds for its calls, unless the
@@ -373,8 +373,11 @@ const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
 /// A pool of `max` connections that `options` makes, every one made now:
 /// each is taken and held until all `max` are, so none is left to a later
 /// call (or to sqlx's task keeping `min_connections`, which may make some
-/// of them at the same time), then given back. Its connections made, the
-/// pool is set to connect through [`NO_VFS`] from then on.
+/// of them at the same time), then given back, each in this call
+/// (sqlx-core 0.8.6's `PoolConnection::return_to_pool`, the drop's work
+/// run here instead of on a task of the caller's runtime, which a caller
+/// whose runtime ends with the open would drop). Its connections made,
+/// the pool is set to connect through [`NO_VFS`] from then on.
 async fn held(
     max: u32,
     wait: Duration,
@@ -391,8 +394,9 @@ async fn held(
     }
     let never = (*pool.connect_options()).clone().vfs(NO_VFS);
     pool.set_connect_options(never);
-    drop(taken);
-    settle(&pool).await;
+    for mut conn in taken {
+        conn.return_to_pool().await;
+    }
     Ok(pool)
 }
 

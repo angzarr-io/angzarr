@@ -10,7 +10,7 @@ use std::sync::Arc;
 use angzarr_ports::CommitSignal;
 use sqlx::sqlite::SqlitePool;
 
-use crate::sqlite::{close_all, settle};
+use crate::returns::{Returns, Taken};
 
 /// The connections one store, or several sharing them, reads and writes
 /// with: pools the host made, and holds as long as it likes. Cloned, the
@@ -37,6 +37,9 @@ use crate::sqlite::{close_all, settle};
 /// A connection a call took goes back outside any transaction: the store
 /// rolls back whatever a connection still holds open before it uses it,
 /// and [`crate::open`]'s pools roll back as each connection comes back.
+/// Its way back is driven by the store's callers, never by a task of the
+/// caller's runtime: a caller whose runtime ends with its call, or with
+/// the call still running, loses the store no connection.
 ///
 /// [`CommitNotify`]: angzarr_ports::CommitNotify
 /// [`Watch`]: angzarr_ports::Watch
@@ -54,6 +57,9 @@ pub(crate) struct Held {
     pub(crate) in_memory: bool,
     /// Notified after each commit through any store over these.
     pub(crate) signal: CommitSignal,
+    /// The connections let go of on their way back to these pools, driven
+    /// by every store's callers, never left to a caller's runtime.
+    pub(crate) returns: Arc<Returns>,
     /// Where a backup before a migration is written: see [`Backups`].
     pub(crate) backups: Backups,
     /// How many connections [`crate::connect`] opened for these.
@@ -107,6 +113,7 @@ impl SqliteConnections {
                 watch,
                 in_memory,
                 signal: CommitSignal::new(),
+                returns: Arc::default(),
                 backups,
                 #[cfg(test)]
                 opened: Arc::default(),
@@ -128,6 +135,12 @@ impl SqliteConnections {
         &self.held
     }
 
+    /// A connection of the calls' pool, its way back driven by the
+    /// store's callers ([`Returns`]).
+    pub(crate) async fn taken(&self) -> Result<Taken, sqlx::Error> {
+        self.held.returns.acquire(&self.held.calls).await
+    }
+
     /// Close every connection, the watch's first, then the read units',
     /// waiting until each is closed: the calls' connections, the ones that
     /// write, close last, so the last close of the file checkpoints the WAL
@@ -135,17 +148,31 @@ impl SqliteConnections {
     /// closed with them.
     pub async fn close(&self) {
         let held = &self.held;
-        close_all(&held.watch).await;
-        close_all(&held.reads).await;
-        close_all(&held.calls).await;
+        for pool in [&held.watch, &held.reads, &held.calls] {
+            close_all(&held.returns, pool).await;
+        }
     }
 
     /// Wait until every connection a call has let go of is back in its
-    /// pool (see [`settle`]).
+    /// pool ([`Returns::settle`]).
     pub(crate) async fn settled(&self) {
         let held = &self.held;
-        settle(&held.watch).await;
-        settle(&held.reads).await;
-        settle(&held.calls).await;
+        for pool in [&held.watch, &held.reads, &held.calls] {
+            held.returns.settle(pool).await;
+        }
     }
+}
+
+/// Close `pool` once every connection of it is back in it, and wait until
+/// each is closed. sqlx-core 0.8.6's `Pool::close` (`src/pool/inner.rs`,
+/// `PoolInner::close`) closes the idle connections one after another, but
+/// one still on its way back would be closed by its return instead, at the
+/// same time as the others. SQLite removes a WAL at the last close of the
+/// file only, and two connections closing at once can each find the other
+/// still open, so neither removes it. Waiting for every connection to be
+/// idle first ([`Returns::settle`]) makes the closes one after another,
+/// and the last of them the last close of the file.
+async fn close_all(returns: &Returns, pool: &SqlitePool) {
+    returns.settle(pool).await;
+    pool.close().await;
 }

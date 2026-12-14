@@ -545,7 +545,7 @@ async fn a_read_unit_ended_before_close_leaves_no_wal_behind() {
 /// `future` run to its end on a runtime of its own that ends with it, as a
 /// caller with no runtime of its own runs a store's call: a task the call
 /// left on that runtime never runs.
-fn on_a_runtime_of_its_own<F: std::future::Future>(future: F) -> F::Output {
+pub(crate) fn on_a_runtime_of_its_own<F: std::future::Future>(future: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .enable_time()
@@ -555,8 +555,8 @@ fn on_a_runtime_of_its_own<F: std::future::Future>(future: F) -> F::Output {
 }
 
 /// Why: an open hands its connection back to the store before it returns.
-/// A connection given back by dropping it goes back on a task of the
-/// caller's runtime; a caller whose runtime ends with the open (one with
+/// A connection given back by dropping it, as sqlx gives it back, goes back
+/// on a task of the caller's runtime; a caller whose runtime ends with the open (one with
 /// none of its own, running the open on one) would lose it there, and a
 /// store in memory, whose database is that connection, would be empty.
 #[test]
@@ -590,7 +590,7 @@ fn a_store_opened_on_a_runtime_that_ends_keeps_its_connection_and_its_log() {
 }
 
 /// Why: closing starts only once every connection is back in the pool.
-/// A connection still on its way back is closed by its own task, at the
+/// A connection still on its way back is closed by its return, at the
 /// same time as the idle ones, and two closes at once can each find the
 /// other still open, so neither removes the WAL. The race is timing; this
 /// holds the order it rests on: nothing is closed while a call still has
@@ -866,9 +866,10 @@ async fn a_store_in_memory_that_loses_its_connection_refuses_rather_than_reconne
     );
 }
 
-/// Why: a connection a call lets go of goes back to its pool on a task of
-/// the caller's runtime, and a store in memory has no other connection: a
-/// caller whose runtime ends with its call drops that task, the connection
+/// Why: a connection a call lets go of, left to sqlx's drop, goes back to
+/// its pool on a task of the caller's runtime, and a store in memory has no
+/// other connection: a caller whose runtime ends with its call drops that
+/// task, the connection
 /// and the database with it, and every later call is refused
 /// (`connection-lost`) though the caller did nothing wrong. A call that
 /// ends the runtime it ran on must leave the data where the next runtime
