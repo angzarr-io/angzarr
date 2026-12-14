@@ -12,7 +12,9 @@ publish = false
 
 # A read-only container links this crate alone: nothing above
 # angzarr-coordinator-base but the crates it already links. No pipeline, no
-# edge, no tonic, no tokio, no router (tests/dependencies.rs pins it).
+# edge, no tonic, no tokio, no router (angzarr-coordinator's
+# tests/dependencies.rs pins the closure; this crate's, its direct
+# dependencies).
 [dependencies]
 # The vocabulary: Coded, Refusal, Code, the Upcast port and its driver.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
