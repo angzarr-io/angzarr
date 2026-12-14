@@ -54,13 +54,12 @@ use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
 use super::dead_letter::Component;
-use super::error::{Failure, KernelError};
+use super::error::KernelError;
 use super::handle::{Kernel, Wait};
 use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
 use super::registry::{PolicyEntry, ProcessManagerEntry};
-use super::route::Rejected;
 use super::store::{
     step_mark, Advance, CommitNotify, Outbox, PositionKey, Processed, ReadStore, Store, StoreError,
     StreamRef, Watch,
@@ -175,33 +174,6 @@ impl BusPolicy {
             Served::Manager(entry) => entry.component(),
         }
     }
-}
-
-/// A served policy's step's failure, as a report.
-fn step_report(failure: Failure<std::convert::Infallible>) -> Report {
-    let failure: Failure<Rejected> = match failure {
-        Failure::Rejected(never) => match never {},
-        Failure::Downstream {
-            path,
-            error,
-            dead_letters,
-        } => Failure::Downstream {
-            path,
-            error,
-            dead_letters,
-        },
-        Failure::Kernel(error) => Failure::Kernel(error),
-        Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        } => Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        },
-    };
-    Report::of(&failure)
 }
 
 /// What a bus is served on: the store, the kernel its handlers' failures
@@ -571,7 +543,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         let Err(failure) = reacted else {
             return Answer::Handled;
         };
-        let failure = step_report(failure);
+        let failure = Report::of(&failure);
         let at = match StreamRef::try_from(item.stream) {
             Ok(stream) => {
                 let position = PositionKey {
