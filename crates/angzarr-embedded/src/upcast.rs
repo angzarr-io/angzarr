@@ -16,9 +16,14 @@
 //! `Describe` ([`super::upcast_rules`]).
 //!
 //! **The chain.** A payload is brought through the rule its type is taken
-//! by, then the rule its new type is taken by, and so on, each rule at most
-//! once along its path (V1 to V2 to V3 composes; a rule re-encoding its own
-//! type runs once); the chain stops at a type no rule takes.
+//! by, then the rule its new type is taken by, and so on (V1 to V2 to V3
+//! composes); the chain stops at a type no rule takes, which is one of the
+//! component's current types. A rule taking a current type, two rules
+//! taking one type, and a chain not ending in current types (a rule onto
+//! its own type, a cycle) are refused before anything is read (decision
+//! 14.155): an in-process upcaster when it is registered
+//! ([`Registry::upcast_with`](super::Registry::upcast_with)), a sidecar
+//! when it is described.
 //!
 //! **Splits** (decision 14.123, upcasting.md §7). A split rule
 //! ([`Upcaster::split`]) answers a stored event's parts; each part goes on
@@ -45,10 +50,10 @@
 //! refused naming its type URL
 //! ([`KernelError::UnknownType`](super::KernelError::UnknownType) for a
 //! command, [`KernelError::Unreadable`](super::KernelError::Unreadable) for
-//! an event), never skipped. [`Registry::check`](super::Registry::check)
-//! refuses a chain that cannot finish (a rule taking a current type, two
-//! rules taking one type, a chain not ending in current types) before
-//! anything is read.
+//! an event), never skipped. A chain that cannot finish is refused at
+//! registration (above), and [`Registry::check`](super::Registry::check)
+//! checks every upcaster again against its aggregate's current types as
+//! they are then.
 
 use std::borrow::Cow;
 

@@ -14,12 +14,19 @@
 //! ANGZARR_REASON_UPCAST_RULE_DUPLICATE) and sends the sidecar only the
 //! payloads a rule takes.
 //!
-//! A rule brings one payload type to a newer shape, one of the types it
-//! declares it produces. Each payload is brought through the rule its type
-//! is taken by (the first registered), then the rule its new type is taken
-//! by, in turn, each rule at most once (a v1 to v2 rule, then v2 to v3; a
-//! rule re-encoding its own type runs once), and is answered as is when no
-//! rule applies. A split rule ([`UpcasterDispatch::split_rule`]) answers
+//! A rule brings one old payload type to a newer shape, one of the types
+//! it declares it produces. Each payload is brought through the rule its
+//! type is taken by (the first registered), then the rule its new type is
+//! taken by, in turn (a v1 to v2 rule, then v2 to v3), and is answered as
+//! is when no rule applies. A rule never takes one of its component's
+//! current types, and every chain ends in current types (decision 14.155):
+//! the coordinator refuses a description with a rule taking a current type
+//! (ANGZARR_REASON_UPCAST_FROM_CURRENT_TYPE) or a chain that does not end
+//! in current types, a rule onto its own type or a cycle among them
+//! (ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT). This table, which does not
+//! know the current types, does not check them: it describes its rules as
+//! registered, and runs each rule at most once along a payload's path, so
+//! that even such a refused rule, called directly, ends. A split rule ([`UpcasterDispatch::split_rule`]) answers
 //! several payloads for one stored event (decision 14.123,
 //! docs/design/upcasting.md §7): each part is brought on through the rules
 //! its own type reaches, and the parts are answered (n, 0), (n, 1), ...,
@@ -45,8 +52,9 @@ use crate::cpb;
 use crate::error::{call_handler, CodedError, HandlerError};
 use crate::pb;
 
-/// One rule: an old payload, of the type the rule takes, to a newer shape
-/// (another type, or the same type re-encoded), or the rule's error `E`.
+/// One rule: an old payload, of the type the rule takes, to a newer shape,
+/// a type other than the one it takes (decision 14.155), or the rule's
+/// error `E`.
 pub type RuleFn<E> = Box<dyn Fn(&Any) -> Result<Any, E> + Send + Sync>;
 
 /// One split rule: an old payload to its parts, in order, each in a newer
