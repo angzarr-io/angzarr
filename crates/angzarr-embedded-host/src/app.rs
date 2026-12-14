@@ -92,7 +92,7 @@ use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
 
-use crate::bus::{BusSubscription, KernelOf as _};
+use crate::bus::BusSubscription;
 use crate::config::{on_policy_bug, on_retryable, snapshot_policy, Expose, HostConfig, Languages};
 use crate::error::HostError;
 use crate::exposure::{Arrival, NotExposed, Unserved};
@@ -630,8 +630,7 @@ impl<R: Stores> AppBuilder<R> {
         }
         app.resumed = failed;
         if let Some(planned) = self.bus {
-            let core: Arc<dyn crate::bus::KernelOf> = app.core.clone();
-            match crate::bus::start(planned, core, &*spawn).await {
+            match crate::bus::start(planned, app.core.clone(), &*spawn).await {
                 crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
                 crate::bus::Started::Refused(refused) => {
                     app.shutdown().await;
@@ -875,8 +874,9 @@ pub(crate) struct Core {
     snapshots: SnapshotPolicy,
 }
 
-impl crate::bus::KernelOf for Core {
-    fn kernel(&self) -> Kernel<'_> {
+impl Core {
+    /// The kernel over the registry, with its settings and every port.
+    pub(crate) fn kernel(&self) -> Kernel<'_> {
         let seams = &self.seams;
         let mut kernel = Kernel::new(&self.registry)
             .on_policy_bug(self.policy_bug)
@@ -901,7 +901,8 @@ impl crate::bus::KernelOf for Core {
         kernel
     }
 
-    fn wait(&self) -> &dyn Wait {
+    /// The wait the kernel's retries take.
+    pub(crate) fn wait(&self) -> &dyn Wait {
         &*self.seams.wait
     }
 }
