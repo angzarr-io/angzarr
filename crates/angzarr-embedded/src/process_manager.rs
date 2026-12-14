@@ -428,9 +428,8 @@ impl Run<'_> {
             let sent = Box::pin(self.send_owed(port, owner, (book, &order, entry), &path));
             let (done, error) = sent.await;
             if done {
-                let plain = matches!(owner, OutboxOwner::Policy(_));
                 let at = placed_at(order.trigger());
-                let cleared = port.clear_entry((owner.name(), plain), &entry.id, at);
+                let cleared = port.clear_entry(owner.name(), &entry.id, at);
                 if let Err(e) = cleared.await {
                     let store = StepError::Kernel(KernelError::Store(e));
                     failed = Some(keep_failure(failed, (path.clone(), store)));
@@ -448,10 +447,10 @@ impl Run<'_> {
     /// (landed, settled by its dead letter, a handler's bug dead-lettered,
     /// a failure given up at its cap, a typed refusal its owner's refusal
     /// callback answered, or a fact its destination refuses as bad output,
-    /// its trigger dead-lettered as `owner`'s bug: process-managers.md §6),
-    /// and its failure. A fact not recorded, a failure the kernel would run
-    /// again, and the owner's bad fact under [`OnPolicyBug::Stay`] leave
-    /// the entry pending; so does a policy's refused command, whose entry
+    /// its trigger dead-lettered as `owner`'s bug whatever [`OnPolicyBug`]
+    /// says, since it cannot be parsed: process-managers.md §6), and its
+    /// failure. A fact not recorded and a failure the kernel would run
+    /// again leave the entry pending; so does a policy's refused command, whose entry
     /// its refusal callback's answer replaces ([`Run::translated`]). What
     /// a policy's output wrote is queued at `path`, a process manager's at
     /// none.
@@ -472,7 +471,7 @@ impl Run<'_> {
         };
         let sender = (owner.component(), book);
         let (rejected, delivered) = match self.sent(port, sender, checked, &[], queued).await {
-            Ok(unlanded) => return unlanded.map_or((true, None), |u| u.entry(self.policy_bug)),
+            Ok(unlanded) => return unlanded.map_or((true, None), |u| u.entry()),
             Err(refused) => refused,
         };
         let refused = (&rejected, &delivered);

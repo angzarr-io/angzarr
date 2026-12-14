@@ -363,7 +363,7 @@ impl Run<'_> {
             Err(failed) => {
                 let trigger = trigger_of(delivered);
                 let at = process_manager::placed_at(&trigger);
-                let cleared = port.clear_entry((policy.name(), true), &entry.id, at);
+                let cleared = port.clear_entry(policy.name(), &entry.id, at);
                 return cleared.await.map_or_else(store, |()| Some(failed));
             }
         };

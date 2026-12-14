@@ -1218,10 +1218,10 @@ mod failing_destinations {
 
     /// `onboarding` sending its `Record` twice to a ledger down for the
     /// first alone ([`crate::toys::ledger_failing_first`]), run on an
-    /// `Opened` with retrying off, the store failing as `faults` from the
-    /// account's write on: the store, and the call's failure.
+    /// `Opened` with retrying off, the store failing as `script` tells it
+    /// before the account's write: the store, and the call's failure.
     fn sent_twice(
-        faults: Vec<angzarr_ports::faulty::Fault>,
+        script: impl FnOnce(&angzarr_ports::faulty::FaultyStore<MemoryStore>),
     ) -> (
         angzarr_ports::faulty::FaultyStore<MemoryStore>,
         Option<crate::Failure<std::convert::Infallible>>,
@@ -1233,7 +1233,7 @@ mod failing_destinations {
         let down_once = crate::toys::ledger_failing_first(down);
         let (registry, _handed) = registered_as(down_once, NAME, OPENED, twice);
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
-        store.fail(faults);
+        script(&store);
         let kernel = Kernel::new(&registry).on_retryable(no_retries());
         let answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
@@ -1254,7 +1254,8 @@ mod failing_destinations {
         use angzarr_ports::faulty::Fault;
         // The account's write, `onboarding`'s write; its first output
         // fails before writing, its second's write fails.
-        let (store, failure) = sent_twice(vec![Fault::Sound, Fault::Sound, Fault::Unavailable]);
+        let faults = [Fault::Sound, Fault::Sound, Fault::Unavailable];
+        let (store, failure) = sent_twice(|store| store.fail(faults));
         assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
         assert_eq!(owed(store.inner()), 2, "both owed");
         assert_eq!(pages(store.inner(), &ledger_cover()), [], "neither landed");
@@ -1268,12 +1269,9 @@ mod failing_destinations {
     /// owed: the first as its own failure leaves it, the second uncleared.
     #[test]
     fn a_store_failure_clearing_after_an_outputs_own_failure_is_the_steps_answer() {
-        use angzarr_ports::faulty::Fault;
-        // The account's write, `onboarding`'s write; its first output
-        // fails before writing, its second lands, its clear fails.
-        let mut faults = vec![Fault::Sound; 3];
-        faults.push(Fault::Unavailable);
-        let (store, failure) = sent_twice(faults);
+        // Its first output fails before writing, so is never cleared; its
+        // second lands, and its clear, the step's first, fails.
+        let (store, failure) = sent_twice(|store| store.fail_clear(1));
         assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
         assert_eq!(owed(store.inner()), 2, "both owed");
         let landed = pages(store.inner(), &ledger_cover());
@@ -1376,12 +1374,14 @@ mod failing_destinations {
         assert_eq!(pages(&store, &ledger_cover()), [], "nothing recorded");
     }
 
-    /// Under `OnPolicyBug::Stay` the process manager's bad fact holds, as
-    /// a policy's relayed bad fact does: its trigger dead-lettered and its
-    /// outbox entry left owed, so a resume sends it again while the bug
-    /// stands. Guards the bug setting ignored on a process manager's send.
+    /// Under `OnPolicyBug::Stay` the process manager's bad fact is still
+    /// done (owner's ruling, 2026-12-14: bad parsing never retries, it is
+    /// always dead-lettered): its trigger dead-lettered as the default
+    /// does it, rejected_events under the destination's reason, and its
+    /// outbox entry cleared, so a resume sends nothing. Guards the
+    /// unparseable fact left owed and sent again by every resume for ever.
     #[test]
-    fn under_stay_a_sent_fact_refused_as_bad_output_stays_owed() {
+    fn under_stay_a_sent_fact_refused_as_bad_output_is_still_cleared() {
         let answers = Answers {
             record_as_fact: true,
             ..Answers::default()
@@ -1395,15 +1395,22 @@ mod failing_destinations {
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
-        assert_eq!(owed(&store), 1, "held");
+        assert_eq!(owed(&store), 0, "done: {:?}", log.letters());
         let letter = crate::toys::one_letter(log.letters());
+        assert_eq!(letter.source_component, NAME);
+        let Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) = &letter.payload
+        else {
+            panic!("rejected_events: {:?}", letter.payload);
+        };
+        assert_eq!(book.cover, Some(cover("account", 1)), "its trigger's book");
         assert!(
-            matches!(
-                letter.payload,
-                Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
-            ),
-            "its trigger: {letter:?}"
+            format!("{:?}", letter.why).contains("ANGZARR_REASON_NO_FACT_HANDLER"),
+            "the destination's reason: {:?}",
+            letter.why
         );
+        let resumed = kernel.resume(&store, &at(2)).ready();
+        assert!(resumed.is_ok(), "{:?}", resumed.err());
+        assert_eq!(log.letters().len(), 1, "nothing sent again");
     }
 
     /// A refusal callback's events are stamped as React's are, at the

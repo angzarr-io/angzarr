@@ -547,6 +547,91 @@ async fn the_outbox_passes_through() {
     assert!(store.pending(10).await.unwrap().is_empty());
 }
 
+/// `relay`'s entry `id` (a byte), written pending through `store`.
+async fn owed_entry(store: &FaultyStore<MemoryStore>, id: u8) -> angzarr_ports::Uuid {
+    let id = angzarr_ports::Uuid::from_bytes([id; 16]);
+    let entry = angzarr_ports::OutboxEntry {
+        id,
+        origin: "relay".to_string(),
+        message: angzarr_proto::Any::default(),
+        edition: None,
+    };
+    let write = Write {
+        outbox: std::slice::from_ref(&entry),
+        ..Write::by("relay")
+    };
+    store.write(write).await.unwrap();
+    id
+}
+
+/// The nth outbox clear fails, clearing nothing, and no other: through the
+/// outbox [`EventStore::outbox`] offers (what a coordinator holding the
+/// store as a plain store clears with) and the store's own `Outbox` alike,
+/// counted as one sequence of clears. Guards a caller's handling of a
+/// failed clear left untestable: the entry must stay pending, sent again.
+#[tokio::test]
+async fn the_nth_outbox_clear_fails_and_clears_nothing() {
+    use angzarr_ports::Outbox;
+    let store = FaultyStore::new(MemoryStore::new());
+    let (first, second) = (owed_entry(&store, 1).await, owed_entry(&store, 2).await);
+    store.fail_clear(2);
+    let offered = store
+        .outbox()
+        .expect("the store underneath keeps an outbox");
+    assert_eq!(offered.clear("relay", &[first]).await, Ok(1), "the first");
+    assert_eq!(
+        Outbox::clear(&store, "relay", &[second]).await,
+        Err(injected()),
+        "the second fails"
+    );
+    let pending: Vec<_> = (store.pending(10).await.unwrap().into_iter())
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(pending, [second], "it cleared nothing");
+    assert_eq!(
+        offered.clear("relay", &[second]).await,
+        Ok(1),
+        "the next is sound"
+    );
+    assert_eq!(store.attempts(), 2, "a clear is no write's attempt");
+}
+
+/// A store underneath keeping no outbox is offered none through the faulty
+/// store either: the outbox is passed through, never made up.
+#[tokio::test]
+async fn no_outbox_is_offered_over_a_store_that_keeps_none() {
+    let store = FaultyStore::new(Bare(MemoryStore::new()));
+    assert!(store.outbox().is_none());
+}
+
+/// A store keeping no outbox: [`MemoryStore`]'s events, its outbox not
+/// offered.
+struct Bare(MemoryStore);
+
+impl EventStore for Bare {
+    async fn write(&self, write: Write<'_>) -> Result<angzarr_ports::Written, StoreError> {
+        self.0.write(write).await
+    }
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, StoreError> {
+        self.0.read(stream, from, to).await
+    }
+    async fn find_command(
+        &self,
+        stream: StreamRef<'_>,
+        command_id: angzarr_ports::Uuid,
+    ) -> Result<Vec<angzarr_proto::v1::EventPage>, StoreError> {
+        self.0.find_command(stream, command_id).await
+    }
+    async fn covers(&self, aggregate: &str) -> Result<Vec<angzarr_proto::v1::Cover>, StoreError> {
+        self.0.covers(aggregate).await
+    }
+}
+
 /// The ports `FaultyStore` implements over its inner store, read from its
 /// source (`impl<S: X> X for FaultyStore<S>`), the std traits a wrapper
 /// passes through (`Default`, `Clone`) not being ports.

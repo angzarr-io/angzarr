@@ -459,12 +459,12 @@ impl<S: Store> StorePort<'_, S> {
     /// place of its own: another component's each in its own write first,
     /// so a crash between leaves the entry pending, never a step cleared
     /// without its letter (a letter is keyed by its place: written again,
-    /// it is the one letter). With no letter of `owner`'s own to keep, a
-    /// `plain` clear is the store's outbox's alone (a policy's entry); any
-    /// other is a write (a process manager's).
+    /// it is the one letter). With no letter of `owner`'s own to keep, the
+    /// clear is the store's outbox's alone ([`Outbox::clear`]); with one,
+    /// a write keeping it, so the entry is never cleared without it.
     pub(crate) async fn clear_entry(
         &mut self,
-        (owner, plain): (&str, bool),
+        owner: &str,
         id: &angzarr_ports::Uuid,
         trigger: Option<(&Cover, u64)>,
     ) -> Result<(), StoreError> {
@@ -473,7 +473,7 @@ impl<S: Store> StorePort<'_, S> {
             (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
         write_owned_letters(self.store, &others).await?;
         let cleared = std::slice::from_ref(id);
-        if let (true, true, Some(outbox)) = (plain, own.is_empty(), self.store.outbox()) {
+        if let (true, Some(outbox)) = (own.is_empty(), self.store.outbox()) {
             return outbox.clear(owner, cleared).await.map(drop);
         }
         let write = Write {
