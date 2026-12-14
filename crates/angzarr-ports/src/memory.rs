@@ -72,12 +72,6 @@ fn place(position: PositionKey<'_>) -> PositionPlace {
     (key(position.stream), position.handler.to_string())
 }
 
-/// One pending outbox entry.
-#[derive(Clone)]
-struct Pending {
-    entry: OutboxEntry,
-}
-
 /// The most pages a log's chunk grows to.
 const CHUNK: usize = 64;
 
@@ -309,7 +303,7 @@ struct Data {
     positions: Arc<BTreeMap<PositionPlace, u64>>,
     /// Pending outbox entries, oldest write first (which keeps each
     /// stream's order; the contract promises none across streams).
-    outbox: Arc<Vec<Pending>>,
+    outbox: Arc<Vec<OutboxEntry>>,
     /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
     /// them: by stream, then place, then component.
     dead_letters: Arc<BTreeMap<LetterPlace, DeadLetter>>,
@@ -391,11 +385,7 @@ impl Data {
             .into_iter()
             .flat_map(|k| self.export_stream(k))
             .collect();
-        rows.extend(
-            self.outbox
-                .iter()
-                .map(|p| ExportRow::Outbox(p.entry.clone())),
-        );
+        rows.extend(self.outbox.iter().cloned().map(ExportRow::Outbox));
         rows
     }
 
@@ -899,17 +889,14 @@ impl EventStore for MemoryStore {
         if !letters.is_empty() {
             Arc::make_mut(&mut data.dead_letters).extend(letters);
         }
-        let cleared = |kept: &Pending| {
-            kept.entry.origin == write.owner && write.cleared.contains(&kept.entry.id)
-        };
+        let cleared =
+            |kept: &OutboxEntry| kept.origin == write.owner && write.cleared.contains(&kept.id);
         if data.outbox.iter().any(cleared) {
             Arc::make_mut(&mut data.outbox).retain(|kept| !cleared(kept));
         }
         for entry in write.outbox {
-            if !data.outbox.iter().any(|kept| kept.entry.id == entry.id) {
-                Arc::make_mut(&mut data.outbox).push(Pending {
-                    entry: entry.clone(),
-                });
+            if !data.outbox.iter().any(|kept| kept.id == entry.id) {
+                Arc::make_mut(&mut data.outbox).push(entry.clone());
             }
         }
         data.commits += 1;
@@ -1390,14 +1377,14 @@ impl Outbox for MemoryStore {
             .outbox
             .iter()
             .take(limit)
-            .map(|p| p.entry.clone())
+            .cloned()
             .collect())
     }
 
     async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         let mut state = self.lock();
         let before = state.data.outbox.len();
-        let cleared = |p: &Pending| p.entry.origin == owner && ids.contains(&p.entry.id);
+        let cleared = |p: &OutboxEntry| p.origin == owner && ids.contains(&p.id);
         if !state.data.outbox.iter().any(cleared) {
             return Ok(0);
         }
