@@ -51,6 +51,11 @@
 //!   [`file_system::Fs`]; its layout and its files are its own docs'.
 //! - [`Memory`]: in one process, for tests and in-process use.
 //!
+//! A Maildir leaves files behind a process that dies (a put's scratch
+//! file, a consumer's liveness lock file): [`Maildir::sweep`] removes them
+//! when the host calls it. The memory queue leaves nothing behind a
+//! consumer dropped, and has no sweep.
+//!
 //! Both pass the one conformance suite (`conformance.test.rs`).
 //!
 //! # Codecs
@@ -115,7 +120,7 @@ pub use any::AnyJson;
 pub use block::block_on;
 pub use codec::{Codec, Json, Undecoded};
 pub use error::{diagnostic_samples, QueueError, Unreadable, EN_US, LOCALES};
-pub use maildir::{Durability, Maildir, Token, BAD, CUR, DEAD, NEW, TMP};
+pub use maildir::{Durability, Maildir, Swept, Token, BAD, CUR, DEAD, NEW, TMP};
 pub use memory::{Memory, MemoryToken};
 pub use send::{MaybeSend, MaybeSync};
 
