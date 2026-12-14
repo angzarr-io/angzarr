@@ -15,6 +15,7 @@ use angzarr_embedded::{type_name, Answer};
 
 use crate::tests::answer::Answered;
 use crate::tests::business::{rejection, Refusal, Rule};
+use crate::tests::policies::quoted;
 use crate::tests::policy::bare;
 use crate::tests::policy::Root;
 use crate::tests::world::{package, Coordinator};
@@ -248,16 +249,6 @@ fn one_projection_covering(w: &mut Coordinator, projector: String) {
 }
 
 // ------------------------------------------------- HandleSync's projectors
-
-/// The projector names a step lists: each quoted name, in order.
-fn quoted(names: &str) -> Vec<String> {
-    names
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect()
-}
 
 /// `name` of the order package as a command with command id `id` (the
 /// world's own when `None`), sent through HandleSync naming `projectors`.

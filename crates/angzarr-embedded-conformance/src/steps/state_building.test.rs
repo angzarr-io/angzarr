@@ -7,11 +7,12 @@
 //!
 //! A scenario describes the book business code is handed; the binding
 //! stores the stream that the kernel assembles into that book (a snapshot
-//! at S covers the events to S, so the stream holds them), delivers a
-//! command to it, and checks the book handed is the one described before
+//! at S covers the events to S, so the stream holds them), a command is
+//! delivered to it (`I get next_sequence`, bound in `steps/facts.test.rs`),
+//! and the binding checks the book handed is the one described before
 //! reading its next_sequence.
 
-use cucumber::{given, then, when};
+use cucumber::{given, then};
 
 use crate::tests::world::Coordinator;
 
@@ -65,16 +66,6 @@ fn snapshot_book(w: &mut Coordinator, snapshot: u64) {
 #[given(regex = r"^an EventBook with snapshot at (\d+) and events up to (\d+)$")]
 fn snapshot_and_events_book(w: &mut Coordinator, snapshot: u64, last: u64) {
     stored(w, Some(snapshot), Some(last));
-}
-
-/// The kernel assembles the book and hands it with a command: business
-/// code reads next_sequence from it.
-#[when("I get next_sequence")]
-async fn get_next_sequence(w: &mut Coordinator) {
-    w.begin();
-    let cover = w.order();
-    let book = w.command(&cover, "AddItem");
-    w.handle(book).await;
 }
 
 #[then(regex = r"^next_sequence should be (\d+)$")]

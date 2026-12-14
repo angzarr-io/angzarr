@@ -6,7 +6,7 @@
 //! event per input, the state returned with it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
@@ -21,7 +21,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
 
-use crate::tests::policy::bare;
+use crate::tests::policy::{bare, locked};
 
 /// Another write that lands while a delivery is decided: after the
 /// stream was loaded, before the command is written.
@@ -235,10 +235,6 @@ pub(crate) struct Business {
     /// The state returned with each answer, in order.
     returned: Mutex<Vec<(usize, Any)>>,
     rules: Mutex<Vec<Rule>>,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Business {

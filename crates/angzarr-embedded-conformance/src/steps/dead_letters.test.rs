@@ -89,7 +89,7 @@ fn published(w: &mut Coordinator, aggregate: String) {
     assert!(!w.alerts().is_empty(), "alerted");
 }
 
-#[then("no dead letter is published")]
+#[then(regex = r"^(?:no dead letter is published|nothing is dead-lettered for the chain's depth)$")]
 fn none_published(w: &mut Coordinator) {
     assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
 }

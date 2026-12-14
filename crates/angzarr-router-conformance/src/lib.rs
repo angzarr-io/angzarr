@@ -624,26 +624,6 @@ pub fn ledger_fact(fact: &str, prior: u64) -> cpb::RecordRequest {
     }
 }
 
-/// (root bytes, sequence) pairs a projector fold observed.
-pub type PageSink = Arc<Mutex<Vec<(Vec<u8>, u64)>>>;
-
-/// The tracking projector: every Increased fold records its book's root and
-/// the page's sequence.
-pub fn tracking_projector(seen: PageSink) -> ProjectorDispatch<()> {
-    ProjectorDispatch::new("tracker", || ()).on_event(
-        "test.counter.Increased",
-        move |_p, _e, ctx| {
-            let root = ctx
-                .cover
-                .and_then(|c| c.root.as_ref())
-                .map(|r| r.value.to_vec())
-                .unwrap_or_default();
-            seen.lock().unwrap().push((root, ctx.sequence.sequence));
-            Ok(())
-        },
-    )
-}
-
 /// A run of Increased events of "counter" root `label` at `sequences`.
 pub fn tracked_book(label: &str, sequences: &[u64]) -> cpb::ProjectRequest {
     cpb::ProjectRequest {

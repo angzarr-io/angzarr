@@ -102,8 +102,3 @@ fn deep_reaction_sent(w: &mut Coordinator, deep: u32) {
     assert_eq!(first.len(), 1, "the first reaction: {first:?}");
     assert_eq!(deepest, first, "the reaction at depth {deep}");
 }
-
-#[then("nothing is dead-lettered for the chain's depth")]
-fn nothing_dead_lettered(w: &mut Coordinator) {
-    assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
-}

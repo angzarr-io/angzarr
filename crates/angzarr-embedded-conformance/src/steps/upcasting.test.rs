@@ -689,11 +689,6 @@ fn answers_no_sequence(w: &mut Coordinator) {
     ));
 }
 
-#[then("the client is answered with an error status")]
-fn answered_error(w: &mut Coordinator) {
-    assert!(w.answer().status().is_some(), "{:?}", w.answer());
-}
-
 /// The readiness the kernel holds for the aggregate's upcaster, which its
 /// coordinator reports (decision 14.155; upcasting.md section 5): a
 /// sidecar configured but unreachable never described its rules, so it is

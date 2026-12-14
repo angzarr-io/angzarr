@@ -17,7 +17,8 @@ use prost::Message;
 struct ContextWorld {
     covers: conf::CoverSink,
     applied: conf::SequenceSink,
-    pages: conf::PageSink,
+    /// What the tracking projector read of each event it folded.
+    pages: conf::MetaSink,
     fact: Option<Result<cpb::RecordResponse, CodedError>>,
     /// What a policy handler or a projector fold read of its event.
     read: conf::MetaSink,
@@ -77,7 +78,7 @@ async fn ledger_command_over(w: &mut ContextWorld, label: String, first: u64, se
     regex = r#"^Increased events of counter root "([^"]*)" at sequences (\d+) and (\d+) are projected$"#
 )]
 async fn projected(w: &mut ContextWorld, label: String, first: u64, second: u64) {
-    let projector = conf::tracking_projector(w.pages.clone());
+    let projector = conf::metadata_projector(w.pages.clone());
     ProjectorHandler::dispatch(&projector, &conf::tracked_book(&label, &[first, second]))
         .await
         .expect("dispatch");
@@ -196,10 +197,10 @@ async fn ledger_saw(w: &mut ContextWorld, label: String) {
 #[then(regex = r#"^the projector saw root "([^"]*)" at sequences (\d+) and (\d+)$"#)]
 async fn projector_saw(w: &mut ContextWorld, label: String, first: u64, second: u64) {
     let root = conf::root_of(&label);
-    assert_eq!(
-        *w.pages.lock().unwrap(),
-        vec![(root.clone(), first), (root, second)]
-    );
+    let saw: Vec<(Vec<u8>, u64)> = (w.pages.lock().unwrap().iter())
+        .map(|(root, sequence, _)| (root.clone(), *sequence))
+        .collect();
+    assert_eq!(saw, vec![(root.clone(), first), (root, second)]);
 }
 
 #[tokio::main]

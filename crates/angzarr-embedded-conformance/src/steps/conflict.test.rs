@@ -53,13 +53,6 @@ fn another_event_lands(w: &mut Coordinator, event: String) {
         .nth(1, |a| a.race = Some(Race::SameStreamEvent(event)));
 }
 
-/// Business code's default answer to AddItem is its ItemAdded event: the
-/// window resolved by adding the item.
-#[given("business code resolves the window by adding the item")]
-fn resolves_by_adding(w: &mut Coordinator) {
-    w.business("order").every(|a| a.refuse = None);
-}
-
 #[given(regex = r"^business code refuses it with an? (\w+) refusal$")]
 fn refuses_it(w: &mut Coordinator, refusal: String) {
     w.business("order")
@@ -176,7 +169,9 @@ fn persisted_from(w: &mut Coordinator, from: u64) {
     assert_eq!(first.plain_sequence(), from, "{persisted:?}");
 }
 
-#[then("the answer is a status, not a refused answer")]
+#[then(
+    regex = r"^(?:the answer is a status, not a refused answer|the client is answered with an error status)$"
+)]
 fn a_status(w: &mut Coordinator) {
     assert!(w.answer().status().is_some(), "{:?}", w.answer());
 }

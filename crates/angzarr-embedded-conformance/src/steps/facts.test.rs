@@ -84,7 +84,7 @@ fn continue_from(w: &mut Coordinator, head: usize) {
     assert_eq!(w.pages(&cover).len(), head);
 }
 
-#[then(regex = r#"^the "order" aggregate still has (\d+) events$"#)]
+#[then(regex = r#"^the (?:"order" )?aggregate still has (\d+) events$"#)]
 fn still_has(w: &mut Coordinator, count: usize) {
     let cover = w.order();
     assert_eq!(w.pages(&cover).len(), count);
@@ -152,7 +152,9 @@ fn stream_with_snapshot(w: &mut Coordinator, snapshot: u64) {
     w.snapshot(&cover, snapshot, &state_type, &version);
 }
 
-#[when("the coordinator delivers a command to the stream")]
+/// The kernel assembles the book and hands it with a command: business
+/// code reads what it holds (its snapshot, its next_sequence).
+#[when(regex = r"^(?:the coordinator delivers a command to the stream|I get next_sequence)$")]
 async fn delivers_a_command(w: &mut Coordinator) {
     w.begin();
     let cover = w.order();
@@ -160,7 +162,9 @@ async fn delivers_a_command(w: &mut Coordinator) {
     w.handle(book).await;
 }
 
-#[then(regex = r"^the delivered EventBook carries the snapshot at sequence (\d+)$")]
+#[then(
+    regex = r"^(?:the delivered EventBook carries|business code receives) the snapshot at sequence (\d+)$"
+)]
 fn carries_snapshot(w: &mut Coordinator, sequence: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let snapshot = (delivered.history())
@@ -193,7 +197,7 @@ fn folds_both(w: &mut Coordinator) {
     );
 }
 
-#[then("the answer is accepted")]
+#[then(regex = r"^(?:the answer is accepted|the (?:command|reaction) succeeds)$")]
 fn answer_accepted(w: &mut Coordinator) {
     assert_eq!(w.answer(), Answered::Ok(DeliveryOutcome::Applied));
 }

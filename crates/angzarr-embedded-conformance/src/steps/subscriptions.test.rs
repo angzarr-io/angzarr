@@ -45,6 +45,7 @@ use tonic::{Request, Status};
 use angzarr_embedded_serve::{edge, reads};
 
 use crate::tests::edition_admin::Allowed;
+use crate::tests::editions::in_edition;
 use crate::tests::queries::{app_of, served_to_all};
 use crate::tests::world::Coordinator as World;
 
@@ -419,11 +420,6 @@ fn nobody_waited(w: &mut World) {
 }
 
 // ------------------------------------------- an aggregate across editions
-
-/// `cover` in `edition` (`None`: main).
-fn in_edition(cover: &Cover, edition: Option<&str>) -> Cover {
-    crate::tests::editions::in_edition(cover, edition)
-}
 
 /// A fork from `parent` (`None`: main) into `edition` at `at`, then
 /// `count` events of the stream's own after it, as ForkStream and the
