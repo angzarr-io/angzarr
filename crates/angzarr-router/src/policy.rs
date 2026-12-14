@@ -30,11 +30,18 @@ use std::collections::HashMap;
 
 use angzarr_proto::Any;
 
+use crate::context::refusal_context;
 use crate::cpb;
-use crate::error::{call_handler, AngzarrReason, CodedError, HandlerError};
+use crate::error::{call_handler, CodedError, HandlerError};
 use crate::pb;
-use crate::PageContext;
-use angzarr_proto::v1::reason_args;
+use crate::{no_refusal_handler, PageContext};
+
+/// The kernel's [`caused_by`], which names the cause of a policy's
+/// outputs, under the policy's path too.
+pub use crate::caused_by;
+/// The kernel's [`RefusalContext`], which a policy's refusal callback is
+/// handed, under the policy's path too.
+pub use crate::context::RefusalContext;
 
 /// Reacts to one source event. Generated thunks unmarshal to the typed
 /// event and call the typed business method; the event's place and
@@ -66,90 +73,6 @@ pub fn fact(root: Option<pb::Uuid>, payload: Any) -> cpb::Output {
         body: Some(cpb::output::Body::Fact(payload)),
         cause: None,
     }
-}
-
-/// `outputs`, each naming `cause` as the handed event that caused it
-/// (policies.md §1): what its derived id and its produced provenance name.
-/// Business code never names a cause: the router names the event it handed
-/// the handler.
-pub fn caused_by(outputs: Vec<cpb::Output>, cause: pb::Sequence) -> Vec<cpb::Output> {
-    outputs
-        .into_iter()
-        .map(|output| cpb::Output {
-            cause: Some(cause),
-            ..output
-        })
-        .collect()
-}
-
-/// What an event handler's one refusal callback is handed beside the
-/// refused command's payload and its refusal: the full context, read-only
-/// (decision 46, Q1).
-#[derive(Debug, Clone, Copy)]
-pub struct RefusalContext<'a> {
-    /// The triggering event the handler reacted to: its cover, sequence and
-    /// metadata (the event the refused command's provenance names).
-    pub trigger: PageContext<'a>,
-    /// The refused command exactly as it was sent: its cover (the
-    /// destination and root), its provenance and the identity the
-    /// coordinator stamped.
-    pub command: &'a pb::CommandBook,
-}
-
-/// The page of `trigger` that caused `command`: the one at the sequence its
-/// produced provenance names, else the book's first. The coordinator hands
-/// a book holding it (policies.md §6).
-pub(crate) fn trigger_page<'a>(
-    trigger: &'a pb::EventBook,
-    command: &pb::CommandBook,
-) -> Option<&'a pb::EventPage> {
-    let cause = command
-        .page
-        .as_ref()
-        .and_then(|page| match &page.provenance {
-            Some(pb::command_page::Provenance::Produced(produced)) => produced.causation.as_ref(),
-            _ => None,
-        })
-        .and_then(|causation| causation.sequence);
-    trigger
-        .pages
-        .iter()
-        .find(|page| cause.is_some() && page.sequence == cause)
-        .or_else(|| trigger.pages.first())
-}
-
-/// The refused command's payload and its [`RefusalContext`], from a
-/// ReactToRefusal request's trigger book and command (either may be absent: the
-/// router guards no envelope).
-pub(crate) fn refusal_context<'a>(
-    trigger: Option<&'a pb::EventBook>,
-    command: &'a pb::CommandBook,
-) -> RefusalContext<'a> {
-    let page = trigger.and_then(|book| trigger_page(book, command));
-    let cover = trigger.and_then(|book| book.cover.as_ref());
-    RefusalContext {
-        trigger: match page {
-            Some(page) => PageContext::of(cover, page),
-            None => PageContext {
-                cover,
-                sequence: pb::Sequence::default(),
-                meta: None,
-            },
-        },
-        command,
-    }
-}
-
-/// The ANGZARR_REASON_NO_REFUSAL_HANDLER of a hand-written event handler
-/// with no refusal callback, naming the refused command's type URL (C-0670).
-pub(crate) fn no_refusal_handler(command: &Any) -> CodedError {
-    CodedError::keyed(
-        AngzarrReason::NoRefusalHandler,
-        [(
-            reason_args::COMMAND_TYPE.to_string(),
-            command.type_url.clone(),
-        )],
-    )
 }
 
 /// The policy's ONE refusal callback (decision 14.89): the refused

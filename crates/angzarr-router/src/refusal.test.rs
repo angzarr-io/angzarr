@@ -195,20 +195,20 @@ fn the_trigger_is_the_page_the_provenance_names_else_the_first() {
         sub: 1,
         sub_count: None,
     });
-    let page = crate::policy::trigger_page(&book, &sent(2, 1)).expect("a page");
+    let page = crate::context::trigger_page(&book, &sent(2, 1)).expect("a page");
     assert_eq!(page.meta.as_ref().unwrap().correlation_id, Some(uuid_of(7)));
     let unnamed = pb::CommandBook::default();
     assert_eq!(
-        crate::policy::trigger_page(&trigger_book(), &unnamed),
+        crate::context::trigger_page(&trigger_book(), &unnamed),
         trigger_book().pages.first()
     );
     assert_eq!(
-        crate::policy::trigger_page(&trigger_book(), &sent(9, 0)),
+        crate::context::trigger_page(&trigger_book(), &sent(9, 0)),
         trigger_book().pages.first(),
         "a cause the book does not hold"
     );
     assert_eq!(
-        crate::policy::trigger_page(&pb::EventBook::default(), &sent(3, 0)),
+        crate::context::trigger_page(&pb::EventBook::default(), &sent(3, 0)),
         None
     );
 }
