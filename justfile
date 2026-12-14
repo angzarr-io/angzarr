@@ -176,9 +176,26 @@ selftest:
 # gates/lefthook.yml names a hook not installed yet. Needs lefthook (1.13.6)
 # and gitleaks (v8), both by `go install`; cargo-nextest, cargo-deny and
 # cargo-mutants by `cargo install <name> --locked`; jq, flock, setsid, ps
-# and pkill.
+# and pkill. cargo-local-pins (its README) for the pin hooks, which pass
+# without it.
 hooks-install:
     lefthook install
+
+# `cargo local-pins` for the hooks (lefthook.yml): rust-support built from the
+# developer's local checkout, its pins moved at commit. Where cargo-local-pins
+# is not installed it says so and passes, so a clone without it still commits.
+local-pins *args:
+    @if command -v cargo-local-pins >/dev/null 2>&1; then cargo local-pins {{args}}; else echo "cargo-local-pins is not installed, local-pins {{args}} skipped"; fi
+
+# The pre-push pin check; `lefthook` is what lefthook.yml passes to stop
+# lefthook skipping it, and is ignored.
+local-pins-push *lefthook:
+    @just local-pins check
+
+# The post-checkout reapply: only for a branch checkout (`flag` 1), never a
+# file checkout, which must not re-patch the Cargo.lock it just restored.
+local-pins-checkout flag:
+    @if [ "{{flag}}" = 1 ]; then just local-pins --reapply; fi
 
 # Module-level layer rules over the router crates and spool (archlint.toml,
 # tools/archlint).

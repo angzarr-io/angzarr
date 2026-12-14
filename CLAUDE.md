@@ -16,8 +16,10 @@ the only pin): build scripts and tests read it through
 `angzarr_project::proto_dir()` and `features_dir()`, so building needs
 `protoc` on `PATH` and github.com reachable. To build against a local
 checkout of the spec, `cargo local-pins angzarr-project` writes the
-gitignored `[patch]` (never commit it or a Cargo.lock it rewrote); there is no
-other override. The distributed
+gitignored `[patch]`; there is no other override. Its rev moves only by a
+deliberate spec bump: a patched spec is in the commit hooks' repin set, so
+`cargo local-pins clear` before committing (post-commit patches rust-support
+back). The distributed
 runtime is retired and to be brought back (README, "Retired").
 
 ## Layout and dependencies
@@ -30,8 +32,13 @@ runtime is retired and to be brought back (README, "Retired").
   come from crates.io only, but for rust-support (github.com/benjaminabbitt/rust-support,
   the generic substrate: `coded-diagnostic`, `presentation`, `test-dir`, `os`,
   `file-system`), the one git source `deny.toml` allows, pinned by full commit in
-  the root `Cargo.toml` (all of its crates at the one rev; bump it on purpose, in
-  a commit of its own). Its error crate is `coded-diagnostic`, imported as `coded_diagnostic`.
+  the root `Cargo.toml` (all of its crates at the one rev). Its error crate is
+  `coded-diagnostic`, imported as `coded_diagnostic`.
+- **rust-support follows its local checkout** (`cargo local-pins`, wired in
+  lefthook.yml; the home config names the checkout, `cargo local-pins config show`):
+  the working tree is patched to it, the pre-commit hook moves the pin to its HEAD
+  and commits the unpatched lock, the post hooks patch again. Never commit a
+  patched Cargo.lock (the hooks refuse it); push rust-support before angzarr.
 - **A new dependency** is named, with why, in the docs of the crate that takes
   it, and passes `just lint-deps`. Third-party licences must be permissive;
   copyleft fails the gate. Changing `deny.toml` needs a stated reason.
@@ -85,11 +92,11 @@ Use `just`, never plain cargo for the gates; `just --list`. Each gate prints one
 `harness = false` run by `cargo test`); `just test-pkg <crate>...` is the quick
 loop; purging is the cargo feature `purge` (off by default). A history-destroying operation is visible in every build and, where it is not enabled, says so: without `purge`, `Purge`, `Kernel::purge`, `App::purge` and `App::purge_in` exist and answer `StoreError::PurgeNotEnabled` (its message: build with `purge`), removing nothing, and the code that removes history is compiled only with the feature. `just check` lints and tests in BOTH flavours (`lint-purge`, `test-purge` beside `lint`, `test`), the second with every optional capability on (the justfile's `purge_flavour`: `purge`, and angzarr-coordinator-grpc's `tls`, which no crate turns on); a build of every target has the features the dev-dependencies and defaults turn on (`purge`, and angzarr-embedded's `opentelemetry` by the host's default), so `lint` adds a plain pass (`scripts/plain-lint.sh`) linting the library of every crate with a `cfg(not(feature = "X"))` body outside its tests in a build where X is off, and failing on such a body it does not lint, and `test` adds one (`test-plain`, `scripts/plain-test.sh`) running the tests of every crate with a `cfg(not(feature = "X"))` test, those crates alone, and failing if one is built with X on (both find that code with `scripts/feature-off.sh`); the embedded crates' own tests dev-depend on themselves with `purge`, so `just plain-purge` (`scripts/plain-purge-check.sh`, a probe crate on their default features, run: `scripts/plain-purge-probe.rs.txt`) is what proves those four answer `PurgeNotEnabled` and leave history intact in the plain build; `just router-no-grpc` (`scripts/router-no-grpc-check.sh`) proves angzarr-router's dependency graph free of tonic and the service stubs (R10); `just selftest` tests the gates; `just test-ignored` runs the `#[ignore]`d tests, weekly in CI (`ignored-tests.yml`), never in `check` or a hook; core's own recipes (per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
 
-- Hooks are lefthook's (`just hooks-install`, once per clone). Pre-commit: fmt of
-  the staged files, secrets (gitleaks; a fake secret in a test ends its line with
+- Hooks are lefthook's (`just hooks-install`, once per clone). Pre-commit: the
+  local pins (cascade, repin, check), fmt of the staged files, secrets (gitleaks; a fake secret in a test ends its line with
   `gitleaks:allow`), clippy, deps, and tests of the staged files' crates and
-  their dependents. Pre-push runs the pushed commit's tests, then `just check`;
-  no hook runs mutation.
+  their dependents. Pre-push checks the pins, runs the pushed commit's tests, then
+  `just check`; no hook runs mutation.
 - **A failing gate is a finding: fix the cause. Never `--no-verify`, never weaken
   a gate, never raise a threshold.**
 - Red tests may be committed only on a branch other than `main`, with a warning;

@@ -17,7 +17,9 @@ output:
   - summary
 
 pre-commit:
-  # One at a time in priority order, stopping at the first failure.
+  # One at a time in priority order, stopping at the first failure. lefthook
+  # runs a priority of 0 (or none) LAST, so every step has one; 1 to 3 are the
+  # repository's lefthook.yml's pin steps, which go first.
   piped: true
   commands:
     fmt:
@@ -27,27 +29,27 @@ pre-commit:
       # Goldens are the generator's output byte for byte, outside every
       # crate's module tree, so `cargo fmt` (`just fmt-check`) never formats
       # them and neither does this.
-      priority: 1
+      priority: 4
       glob: "*.rs"
       exclude:
         - "crates/*/tests/golden/**"
       run: just fmt-staged {staged_files}
     secrets:
-      priority: 2
+      priority: 5
       run: just secrets-scan-staged
     clippy:
       # The repository's own `lint`.
-      priority: 3
+      priority: 6
       run: just lint
     deps:
-      priority: 4
+      priority: 7
       run: just lint-deps
     tests:
       # The tests of the crates the commit changes and of their workspace
       # dependents, over the STAGED tree (`just test-staged` says how). Red
       # tests are committed on a branch other than the default one, with a
       # warning, and refused on the default branch (`just test-commit`).
-      priority: 5
+      priority: 8
       run: just test-commit
     # No mutation testing in any hook: it runs while tests are written and
     # judged (`just mutants-staged`, `just mutants-push`), at the end of an
@@ -72,7 +74,7 @@ pre-push:
       # (`git push origin feature:main` from main changes none); a `{files}`
       # in `run` is what turns that off, so `files` names one that is always
       # there, and push-check ignores it.
-      priority: 1
+      priority: 2
       use_stdin: true
       files: echo justfile
       run: just push-check {1} {files}
@@ -80,5 +82,7 @@ pre-push:
 post-merge:
   commands:
     tests:
-      # {1} is git's squash flag.
+      # {1} is git's squash flag. Before the repository's lefthook.yml's
+      # `reapply` (priority 2), which patches the working tree after it.
+      priority: 1
       run: just merge-check {1}
