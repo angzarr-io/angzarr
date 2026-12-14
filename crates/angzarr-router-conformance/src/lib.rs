@@ -1163,29 +1163,6 @@ pub fn refused(answer: &cpb::HandleResponse) -> Option<&angzarr_router::angzarr_
     }
 }
 
-/// The router's status of a gRPC code's name (`FAILED_PRECONDITION`), as
-/// the features spell it.
-pub fn status_named(name: &str) -> angzarr_router::error::GrpcCode {
-    use angzarr_router::error::GrpcCode;
-    match name {
-        "UNKNOWN" => GrpcCode::Unknown,
-        "INVALID_ARGUMENT" => GrpcCode::InvalidArgument,
-        "DEADLINE_EXCEEDED" => GrpcCode::DeadlineExceeded,
-        "NOT_FOUND" => GrpcCode::NotFound,
-        "ALREADY_EXISTS" => GrpcCode::AlreadyExists,
-        "PERMISSION_DENIED" => GrpcCode::PermissionDenied,
-        "RESOURCE_EXHAUSTED" => GrpcCode::ResourceExhausted,
-        "FAILED_PRECONDITION" => GrpcCode::FailedPrecondition,
-        "ABORTED" => GrpcCode::Aborted,
-        "OUT_OF_RANGE" => GrpcCode::OutOfRange,
-        "UNIMPLEMENTED" => GrpcCode::Unimplemented,
-        "INTERNAL" => GrpcCode::Internal,
-        "UNAVAILABLE" => GrpcCode::Unavailable,
-        "DATA_LOSS" => GrpcCode::DataLoss,
-        other => panic!("no status {other}"),
-    }
-}
-
 #[cfg(test)]
 #[path = "lib.test.rs"]
 mod tests;
