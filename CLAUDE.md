@@ -5,7 +5,9 @@ One Cargo workspace for angzarr's Rust: the shared core (`angzarr-proto*`,
 `-yaml`, `-sealed`, `-store-transfer`), the client router (`angzarr-router`),
 the in-process runtime (`angzarr-embedded*`, `angzarr-store-sqlite`,
 `sqlite-store-opener`) and the code generator (`angzarr-build`,
-`angzarr-codegen`, and its fixture apps `angzarr-build-*-app`). They were five repositories; their
+`angzarr-codegen`, and its fixture apps `angzarr-build-*-app`), and `spool`, a
+general point-to-point queue with no angzarr dependency (archlint's
+`spool-is-general`), to move to rust-support. They were five repositories; their
 histories are not here. README.md has the crate and licence table. The generic
 substrate (`coded-diagnostic`, `presentation`, `os`, `file-system`, `file-lock`,
 `test-dir`) is rust-support's, not this workspace's.
