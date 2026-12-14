@@ -670,7 +670,18 @@ pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(h
 #[macro_export]
 macro_rules! transport_contract {
     ($(#[$t:meta])+, $f:expr) => {
-        $crate::transport_contract!(@both broker_like_transport, [$(#[$t])+], $f;
+        $crate::transport_contract!(@checks @both broker_like_transport, [$(#[$t])+], $f;);
+    };
+    (purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::transport_contract!(
+            @purge_checks @both broker_like_transport_purge, [$(#[$t])+], $f;
+        );
+    };
+    // The one list of the checks (the purge arm's apart), handed to the arm
+    // that follows `@checks`: the tests, or `CHECKS`'s names.
+    (@checks $($then:tt)*) => {
+        $crate::transport_contract! {
+            $($then)*
             a_delivery_carries_its_stream_sequence_key_and_body,
             an_unsettled_delivery_is_delivered_again_after_reopening,
             a_transport_starts_each_stream_at_the_mark_it_is_opened_with,
@@ -686,12 +697,19 @@ macro_rules! transport_contract {
             a_delivery_taken_as_the_stop_fires_is_not_lost,
             a_transport_is_attached_once_before_its_first_delivery,
             a_stream_opened_now_delivers_only_what_follows_the_attach,
-        );
+        }
     };
-    (purge, $(#[$t:meta])+, $f:expr) => {
-        $crate::transport_contract!(@both broker_like_transport_purge, [$(#[$t])+], $f;
+    (@purge_checks $($then:tt)*) => {
+        $crate::transport_contract! {
+            $($then)*
             a_purged_stream_delivers_its_tombstone_then_what_follows,
-        );
+        }
+    };
+    (@names $($check:ident,)*) => {
+        $crate::transport_contract!(@purge_checks @named [$($check,)*])
+    };
+    (@named [$($check:ident,)*] $($purged:ident,)*) => {
+        &[$(stringify!($check),)* $(#[cfg(feature = "purge")] stringify!($purged),)*]
     };
     (@both $module:ident, [$($a:tt)*], $f:expr; $($check:ident,)*) => {
         $crate::transport_contract!(@each [$($a)*], $f; $($check,)*);
@@ -721,27 +739,9 @@ macro_rules! transport_contract {
     (@each_brokered [$($a:tt)*], $f:expr;) => {};
 }
 
-/// Every check's name, in [`transport_contract!`](crate::transport_contract)'s
-/// order.
-pub const CHECKS: &[&str] = &[
-    "a_delivery_carries_its_stream_sequence_key_and_body",
-    "an_unsettled_delivery_is_delivered_again_after_reopening",
-    "a_transport_starts_each_stream_at_the_mark_it_is_opened_with",
-    "two_editions_of_a_root_start_each_at_its_own_mark",
-    "an_edition_forked_after_the_transport_opened_is_delivered",
-    "a_handled_and_recorded_delivery_is_not_delivered_again",
-    "a_held_delivery_is_delivered_again_one_attempt_more",
-    "a_held_delivery_waits_out_its_delay",
-    "credit_bounds_what_is_unsettled",
-    #[cfg(feature = "purge")]
-    "a_purged_stream_delivers_its_tombstone_then_what_follows",
-    "a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped",
-    "a_stop_drains_what_is_in_flight_and_delivers_nothing_new",
-    "a_stop_fired_before_the_run_delivers_nothing",
-    "a_delivery_taken_as_the_stop_fires_is_not_lost",
-    "a_transport_is_attached_once_before_its_first_delivery",
-    "a_stream_opened_now_delivers_only_what_follows_the_attach",
-];
+/// Every check's name, from [`transport_contract!`](crate::transport_contract)'s
+/// own list: the purge arm's in the purge build alone.
+pub const CHECKS: &[&str] = crate::transport_contract!(@checks @names);
 
 /// What a run is opened with: its scope, its credit, and its marks.
 type Opened<'a> = (&'a Scope, Credit, &'a [(Cover, u64)]);

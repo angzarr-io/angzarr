@@ -1692,7 +1692,16 @@ impl<H: Harness> Harness for Brokered<H> {
 #[macro_export]
 macro_rules! bus_contract {
     ($(#[$t:meta])+, $f:expr) => {
-        $crate::bus_contract!(@both broker_like, [$(#[$t])+], $f;
+        $crate::bus_contract!(@checks @both broker_like, [$(#[$t])+], $f;);
+    };
+    (purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::bus_contract!(@purge_checks @both broker_like_purge, [$(#[$t])+], $f;);
+    };
+    // The one list of the checks (the purge arm's apart), handed to the arm
+    // that follows `@checks`: the tests, or `CHECKS`'s names.
+    (@checks $($then:tt)*) => {
+        $crate::bus_contract! {
+            $($then)*
             a_crash_hands_again_exactly_what_the_stored_position_does_not_cover,
             a_re_served_policy_delivers_nothing_twice,
             several_subscriptions_on_one_bus_are_each_served_their_scope,
@@ -1731,12 +1740,19 @@ macro_rules! bus_contract {
             a_held_delivery_never_comes_back_at_once,
             a_subscription_catches_up_from_the_store_what_its_feed_never_carried,
             a_held_catch_up_event_is_handed_again_from_the_store,
-        );
+        }
     };
-    (purge, $(#[$t:meta])+, $f:expr) => {
-        $crate::bus_contract!(@both broker_like_purge, [$(#[$t])+], $f;
+    (@purge_checks $($then:tt)*) => {
+        $crate::bus_contract! {
+            $($then)*
             a_purged_stream_hands_a_projector_its_tombstone_then_what_follows,
-        );
+        }
+    };
+    (@names $($check:ident,)*) => {
+        $crate::bus_contract!(@purge_checks @named [$($check,)*])
+    };
+    (@named [$($check:ident,)*] $($purged:ident,)*) => {
+        &[$(stringify!($check),)* $(#[cfg(feature = "purge")] stringify!($purged),)*]
     };
     (@both $module:ident, [$($a:tt)*], $f:expr; $($check:ident,)*) => {
         $crate::bus_contract!(@each [$($a)*], $f; $($check,)*);
@@ -1763,49 +1779,9 @@ macro_rules! bus_contract {
     (@each_brokered [$($a:tt)*], $f:expr;) => {};
 }
 
-/// Every check's name, in [`bus_contract!`](crate::bus_contract)'s order.
-pub const CHECKS: &[&str] = &[
-    "a_crash_hands_again_exactly_what_the_stored_position_does_not_cover",
-    "a_re_served_policy_delivers_nothing_twice",
-    "several_subscriptions_on_one_bus_are_each_served_their_scope",
-    "a_streams_events_are_handed_one_at_a_time_in_order_by_default",
-    "credit_bounds_what_is_in_flight",
-    "a_policys_position_moves_only_with_its_outputs",
-    "a_held_failure_is_handed_again",
-    "a_projectors_bug_is_dead_lettered_and_its_stream_goes_on",
-    "a_policys_bug_is_dead_lettered_or_held",
-    #[cfg(feature = "purge")]
-    "a_purged_stream_hands_a_projector_its_tombstone_then_what_follows",
-    "a_commit_wakes_the_bus_with_no_poll",
-    "out_of_order_deliveries_are_served_in_stream_order_from_the_store",
-    "a_policys_out_of_order_triggers_are_reacted_to_in_stream_order",
-    "a_held_delivery_is_settled_held_and_delivered_again",
-    "seventy_delivered_last_first_are_handled_in_order",
-    "a_missing_predecessor_holds_and_is_never_skipped",
-    "a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap",
-    "a_long_gap_is_recovered_within_credit",
-    "a_held_delivery_carries_its_delay",
-    "an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_position",
-    "an_ephemeral_policy_is_refused",
-    "an_ephemeral_projector_recovers_out_of_order_deliveries",
-    "an_ephemeral_projector_holds_and_dead_letters_as_a_durable_one",
-    "a_durable_and_an_ephemeral_projector_share_a_bus",
-    "a_failure_is_reported_with_what_became_of_it",
-    "a_missing_predecessor_is_reported_held_then_dead_lettered",
-    "a_policys_failure_is_reported_by_what_became_of_its_position",
-    "a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped",
-    "a_stop_settles_what_is_in_flight_and_takes_nothing_new",
-    "a_stop_fired_before_the_serve_delivers_nothing",
-    "each_delivery_is_reported_as_it_settles",
-    "a_stopped_serve_leaves_its_positions_for_the_next",
-    "a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport",
-    "a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back",
-    "deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked",
-    "a_handlers_failure_is_the_one_hold_the_transport_sees",
-    "a_held_delivery_never_comes_back_at_once",
-    "a_subscription_catches_up_from_the_store_what_its_feed_never_carried",
-    "a_held_catch_up_event_is_handed_again_from_the_store",
-];
+/// Every check's name, from [`bus_contract!`](crate::bus_contract)'s own
+/// list: the purge arm's in the purge build alone.
+pub const CHECKS: &[&str] = crate::bus_contract!(@checks @names);
 
 // ---------------------------------------------------------------- scripted
 
