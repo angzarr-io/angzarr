@@ -590,6 +590,23 @@ async fn a_delivery_past_events_the_reads_no_longer_hold_recovers_from_their_tom
     assert_eq!(rig.position("projector").await, 4);
 }
 
+/// What a purge leaves, in any build, with nothing after the tombstone: a
+/// delivery of the tombstone itself to a subscriber new to the stream finds
+/// no page below it to recover. That is no miss: the tombstone is handed.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_of_the_tombstone_past_events_the_reads_no_longer_hold_hands_it() {
+    let rig = Rig::with(3).await;
+    *rig.probe.purged_below.lock().unwrap() = Some(2);
+    let mut hub = rig.hub(Scripted::new([reference(2)]));
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || !spy.handed().is_empty()).await;
+    assert_eq!(rig.spy.handed(), [2], "the tombstone");
+    assert!(rig.spy.letters().is_empty(), "no miss");
+    assert!(served.failures().is_empty(), "nothing failed");
+    assert_eq!(rig.position("projector").await, 3);
+}
+
 /// A gap whose next recovered page is not a tombstone is a miss, not a
 /// restart: it is held, and never handed past.
 #[tokio::test(start_paused = true)]
@@ -1083,6 +1100,27 @@ async fn a_delivery_at_a_deleted_sequence_moves_the_mark_to_the_tombstone() {
     assert_eq!(rig.position("projector").await, 3);
     let first = script.settled().into_iter().find(|(_, s, _, _)| *s == 0);
     assert_eq!(first.map(|(_, _, _, settle)| settle), Some(Settle::Handled));
+}
+
+#[cfg(feature = "purge")]
+/// Why: a subscriber new to a purged stream with nothing appended after the
+/// purge is delivered only the tombstone; everything below it is deleted, so
+/// recovering up to the tombstone finds no page at all (bus-interface.md
+/// section 7: no miss, the stream goes on from the tombstone). Held as a
+/// miss, the delivery is retried, then dead-lettered, and a drain to the
+/// heads never ends.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_of_a_purged_streams_tombstone_to_a_new_subscriber_hands_it() {
+    let rig = Rig::with(2).await;
+    Harness::purge(&rig.run, &stream()).await;
+    let mut hub = rig.hub(Scripted::new([reference(2)]));
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    let served = serve(&mut hub, move || !spy.handed().is_empty()).await;
+    assert_eq!(rig.spy.handed(), [2], "the tombstone");
+    assert!(rig.spy.letters().is_empty(), "nothing dead-lettered");
+    assert!(served.failures().is_empty(), "no miss: {served:?}");
+    assert_eq!(rig.position("projector").await, 3, "past the tombstone");
 }
 
 #[cfg(feature = "purge")]

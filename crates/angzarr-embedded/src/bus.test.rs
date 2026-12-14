@@ -586,6 +586,33 @@ async fn a_new_subscription_to_a_purged_stream_is_handed_its_tombstone_then_what
 }
 
 #[cfg(feature = "purge")]
+/// Why: a subscription registered after a purge, nothing written since, has
+/// only the tombstone to be handed; every event below it is deleted. That
+/// is no miss (bus-interface.md section 7): a drain to the heads hands the
+/// tombstone and ends, rather than holding it as missing until it is
+/// dead-lettered and never reaching the head.
+#[tokio::test]
+async fn a_subscription_new_to_a_purged_stream_with_nothing_since_drains_past_its_tombstone() {
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let stream = cover("account", 1);
+    store.purge(sref(&stream), 2).ready().unwrap();
+    let worker = Worker::new("worker");
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    work(&mut bus, &worker, 1).unwrap();
+    let asked = drain(&mut bus).await;
+    assert_eq!(
+        worker.handed(),
+        [(stream.clone(), vec![2])],
+        "the tombstone"
+    );
+    assert_eq!(failures(&asked), [], "no miss");
+    assert_eq!(position(&store, "worker", &stream), 3, "past the tombstone");
+}
+
+#[cfg(feature = "purge")]
 /// A tombstone's book that fails retryably, with retries off, is held and
 /// handed again like any event's.
 #[tokio::test]
