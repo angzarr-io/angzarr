@@ -13,6 +13,9 @@
 # the mutants its `exclude_re` matches, so the run plans none of them, and
 # `plan --no-config` lists them all.
 set -euo pipefail
+# The throwaway tree is its own repository: a caller's git environment (a
+# hook run from a linked worktree exports GIT_DIR) must not reach it.
+while IFS= read -r v; do unset "$v"; done < <(git rev-parse --local-env-vars)
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
 tmp=$(mktemp -d)
