@@ -213,9 +213,10 @@ selftest:
 hooks-install:
     lefthook install
 
-# Module-level layer rules over the router crates (archlint.toml, tools/archlint).
+# Module-level layer rules over the router crates and spool (archlint.toml,
+# tools/archlint).
 archlint:
-    cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance
+    cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance --package spool
 
 # The router for the browser (wasm32-unknown-unknown).
 wasm-router:

@@ -1,0 +1,62 @@
+[package]
+name = "spool"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR BSD-3-Clause"
+description = "A general point-to-point queue: keyed entries claimed oldest-first per ordering key and settled once, under a delivery guarantee fixed per queue, over a Maildir or in memory"
+repository = "https://github.com/angzarr-io/angzarr"
+publish = false
+
+# A member of the angzarr workspace, with every package field set here (as
+# angzarr-store-transfer's): the workspace declares no [workspace.package]
+# field this crate takes, so nothing is inherited. It depends on no angzarr
+# crate (archlint's `spool-is-general`): it moves to rust-support later.
+
+[features]
+# The proto3-JSON codec of a `prost_types::Any`, through the host's
+# descriptor pool (`AnyJson`).
+proto-any = ["dep:prost-types", "dep:prost-reflect"]
+
+[dependencies]
+# Every error is a coded_diagnostic::Diagnostic.
+coded-diagnostic = { workspace = true }
+# Every file operation of the Maildir goes through the host's Fs
+# (rust-support's file-system): its creates, syncs, atomic renames, listings.
+file-system = { workspace = true }
+# The queue's lock (its sequence, its claims) and each consumer's liveness
+# lock: rust-support's flock, taken through the Fs.
+file-lock = { workspace = true }
+# The modes the Maildir's directories (0700) and files (0600) are made with:
+# Fs's own signatures take os's Mode.
+os = { workspace = true }
+# The envelope's and the queue's metadata's versions: a registry from each
+# version this build reads to the current one (rust-support's).
+tidemark = { workspace = true }
+# The envelope is a serde struct, and the default codec is serde's own.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# A consumer's name in the Maildir, random (version 4), so consumers in
+# separate processes never pick one, and a put's scratch file's.
+uuid = { version = "1", default-features = false, features = ["v4"] }
+# `proto-any`: the message, a `prost_types::Any`, and proto3's JSON mapping
+# over the host's descriptor pool, the `Any` expanded.
+prost-types = { version = "0.14", optional = true }
+prost-reflect = { version = "0.16", features = ["serde"], optional = true }
+
+[dev-dependencies]
+# The crate's own tests run with `proto-any` on (as the embedded crates'
+# tests turn on `purge`).
+spool = { path = ".", features = ["proto-any"] }
+# `Recording`: the order of a put's file calls (its sync before its rename).
+file-system = { workspace = true, features = ["test-support"] }
+# The tests encode messages as a writer does.
+prost = "0.14"
+
+# The build writes the catalog's source under the crate's name
+# (coded_diagnostic::build): no catalog spells its crate's name.
+[build-dependencies]
+coded-diagnostic = { workspace = true, features = ["build"] }
+
+# The shared crates' lints: the workspace's (the root Cargo.toml).
+[lints]
+workspace = true

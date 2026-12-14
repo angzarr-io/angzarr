@@ -61,6 +61,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-sealed` | a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers |
 | `angzarr-yaml` | a strict YAML subset |
 | `angzarr-store-transfer` | a store carried across a proto generation |
+| `spool` | a general point-to-point queue: keyed entries claimed oldest-first per ordering key, settled once, under a guarantee fixed per queue; a Maildir backing and an in-memory one |
 | `angzarr-proto` | prost types of the wire contract |
 | `angzarr-proto-component` | the component contract's tonic stubs |
 | `angzarr-proto-transport-embedded` | the local-process transport's constants and keys |

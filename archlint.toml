@@ -1,4 +1,4 @@
-# Architecture rules for angzarr-router, checked by `just archlint`
+# Architecture rules for angzarr-router and spool, checked by `just archlint`
 # (tools/archlint; pattern syntax and rule semantics in
 # tools/archlint/src/rules.rs). `cargo run -p archlint -- --edges` prints the
 # module graph these rules are checked against.
@@ -16,9 +16,9 @@
 #   archlint                    tooling; no product crate depends on it
 #
 # The three below the engine are this workspace's crates, path dependencies,
-# but `just archlint` analyses only angzarr-router and
-# angzarr-router-conformance (`--package`): to the rules every other crate
-# is external, like a crate from a registry.
+# but `just archlint` analyses only angzarr-router,
+# angzarr-router-conformance and spool (`--package`): to the rules every
+# other crate is external, like a crate from a registry.
 #
 # `allow` lists the ONLY analysed targets a module may reference (external
 # crates are constrained by `deny` alone); `self::**` is the module's own
@@ -99,3 +99,11 @@ allow = [
     "angzarr_router::rebuild::**",
     "angzarr_router::context::**",
 ]
+
+# ---- spool: a general crate -------------------------------------------------
+
+[[rule]]
+name = "spool-is-general"
+why = "spool is a general point-to-point queue that moves to rust-support: it depends on no angzarr crate (its MaybeSend is a copy of angzarr-proto's, not a use)"
+from = ["spool::**"]
+deny = ["angzarr*::**"]
