@@ -1721,8 +1721,9 @@ re-runs deduplicate in both, with no switch.
 7. **`Stream::execute`** runs the whole pipeline in memory with no store:
    a test fixture, behind the `test-support` feature. An application runs
    `Kernel::handle`, so the pipeline is assembled once.
-8. **The upcaster is the kernel's.** The router has none (decision
-   14.39); the kernel's `Upcaster` is the in-process `UpcastPort`.
+8. **The upcaster is the kernel's.** The component's router upcasts
+   nothing (decision 14.39); the kernel's `Upcaster`, angzarr-router's
+   `UpcasterDispatch` with typed rules, is the in-process `UpcastPort`.
 9. **Old `annals.log.v1` logs.** I recommend leaving them: hatpick stores
    none.
 

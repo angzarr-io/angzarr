@@ -71,8 +71,11 @@ fully-qualified type name.
 - `UpcasterDispatch`: an upcaster's rules (`rule`, `split_rule`), each
   declaring the types it produces, each payload brought through every rule
   its type reaches, answered keyed (`dispatch`); and its description, what
-  the sidecar answers `Describe` with (`descriptor`, decision 14.155), by
+  the sidecar answers `Describe` with (`descriptor`, decision 14.155), each
+  rule in registration order, a second rule for one type included, by
   which the coordinator checks the rules and sends only what they take.
+  The one implementation of an upcaster's rules: generic over the rule's
+  error (`declare`), it is angzarr-embedded's `Upcaster` too.
 - `RouterBuilder`/`Router`: one component per router (owner ruling: one
   coordinator, one component, one business process), and the descriptor
   it answers `Describe` with (`RouterBuilder::descriptor`,
@@ -106,7 +109,7 @@ fully-qualified type name.
 | Policy | React runs over every page of the book it is handed, in order; an undeclared type or a meta-event answers nothing (C-0051). Its outputs are a root, a payload in the arm of their kind (14.91) and the sequence of the event that caused each (`cause`), as business code returned them (C-0690, C-0783). A handler sees each event's cover, sequence and metadata. ReactToRefusal runs the one refusal callback with the refused command's payload and the typed refusal, the trigger page the command's provenance names and the command as context, answering the fact's payload alone; a refusal it does not handle is a bug (C-0854); with no callback, `ANGZARR_REASON_NO_REFUSAL_HANDLER` naming the refused command's type URL |
 | Process manager | React folds the process manager's history, then runs its reaction for each page of the events it is handed over the state so far, folding the reaction's own events in; it answers those events, the state after them, the outputs (each naming the page that caused it) and the rules version (14.118). ReactToRefusal runs its refusal callback over its state, answering the same shape, its outputs caused by the trigger page |
 | Projector | Folds every page of one stream's run into one projection instance, each fold seeing the cover and the page's sequence; undeclared aggregates fold nothing (C-0032); unmatched types and meta-events are skipped (a WARN for an unmatched type); the answer is the finish step's projection payload, none without one. A failing fold is named as a state fold's is, with the projection type as `state_type_url` |
-| Upcaster | Each payload brought through every rule its type reaches, each rule at most once along its path; a split rule answers one stored event's parts, keyed (n, 0..k) in order with the count on (n, 0), each part brought on through its own type's rules (14.123); a stream's pages answered keyed by their sequence (a meta-event page with no payload), a lone payload keyed `NoSequence`, which cannot split (14.96, 14.97); a failing rule, a split into no parts and a split of a lone payload fail the request as a bug |
+| Upcaster | Each payload brought through every rule its type reaches, each rule at most once along its path; a split rule answers one stored event's parts, keyed (n, 0..k) in order with the count on (n, 0), each part brought on through its own type's rules (14.123); a stream's pages answered keyed by their sequence (a page with no event goes unanswered), a lone payload keyed `NoSequence`, which cannot split (14.96, 14.97); a failing rule, a split into no parts and a split of a lone payload fail the request as a bug |
 | Describe | `Router::component_descriptor` answers the `ComponentDescriptor` the router was given (angzarr-cli generates it at build time), unchanged, and none when given none |
 | One component | A router hosts one component: none is `ANGZARR_REASON_NO_HANDLERS_REGISTERED`, a second of any kind `ANGZARR_REASON_DUPLICATE_COMPONENT` (both INTERNAL; the latter naming the hosted one `registered` and the refused one `refused`); dispatching a kind it does not host is `ANGZARR_REASON_NO_COMPONENT_OF_KIND` (UNIMPLEMENTED) |
 | Type URLs | Emitted type URLs use the bare `/` prefix; incoming ones match by the fully-qualified name after the last `/`, whatever the prefix |

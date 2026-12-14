@@ -666,6 +666,11 @@ fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
         .unwrap();
     let deposited = |cents| pack(&account::Deposited { cents });
     assert_eq!(
+        upcaster.upcast_parts(&pack(&account::v0::Credited { euros: 2 })),
+        Ok(vec![deposited(200), deposited(2), deposited(2)]),
+        "a stored event's parts, in order"
+    );
+    assert_eq!(
         answer.pages,
         [
             part(0, 0, Some(3), deposited(200)),
@@ -691,6 +696,30 @@ fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
             ))),
         })
         .is_err());
+}
+
+/// A split into no parts would drop a stored event (a merge, which is
+/// deferred: upcasting.md section 7), leaving its page's sequence
+/// unanswered, which is a rule bug (section 6): the request is refused at
+/// the rule, naming its source type, never answered short.
+#[test]
+fn a_split_into_no_parts_is_the_rules_bug() {
+    let empty = Upcaster::new("u", "account")
+        .split::<account::v0::Credited>(&["toy.account.v1.Deposited"], |_| Ok(vec![]));
+    let request = UpcastRequest {
+        aggregate: "account".to_string(),
+        input: Some(pages_of(vec![page(
+            0,
+            pack(&account::v0::Credited { euros: 1 }),
+        )])),
+    };
+    assert_eq!(
+        empty.dispatch(&request),
+        Err(crate::UpcastError::LoneSplit {
+            source: "toy.account.v0.Credited".to_string(),
+            parts: 0,
+        })
+    );
 }
 
 /// The account's upcaster splitting an old Credited into the deposit in

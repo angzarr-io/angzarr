@@ -70,6 +70,6 @@ wire-unknown-enum = { $message }.{ $field } holds { $value }, which no variant d
 upcast-unavailable = the upcaster sidecar is not serving ({ $cause }): retry
 upcast-rule = the upcast rule from { $source } failed: { $error }
 upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, a split whole, or one unsequenced payload for a lone one
-upcast-lone-split = the upcast rules split a lone { $source } into { $parts } parts: a command or a fact cannot split
+upcast-lone-split = the upcast rules split a { $source } into { $parts } parts: nothing splits into none, and a command or a fact cannot split
 upcast-answer-type = the upcaster answered a { $from_type } with a { $answered }, which its rules do not produce from it
 upcaster-undescribed = aggregate { $aggregate }'s upcaster sidecar is not described yet: it upcasts nothing until it is
