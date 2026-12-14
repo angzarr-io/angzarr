@@ -868,6 +868,45 @@ async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
     );
 }
 
+/// Why: a stream whose position stays at its handler's failure makes the
+/// subscription behind, the stream named, so a host tells stuck from busy
+/// (decision 14.159); once the position moves past the failure, it is
+/// current again.
+#[tokio::test(start_paused = true)]
+async fn a_stream_held_at_a_failure_is_named_until_its_position_moves() {
+    let rig = Rig::with(2).await;
+    rig.spy.failing.lock().unwrap().extend([0, 0]);
+    let script = Scripted::new([reference(1)]);
+    let policy = RetryPolicy {
+        cap: None,
+        initial: Duration::from_millis(200),
+        multiplier: 1.0,
+        max: Duration::from_secs(1),
+        jitter: 0.0,
+    };
+    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    rig.project(&mut hub, "projector", 1);
+    let watching = hub.caught_up();
+    let spy = rig.spy.clone();
+    let (mut named, mut after) = (None, None);
+    serve(&mut hub, || {
+        let held = watching.held("projector");
+        if named.is_none() && !held.is_empty() {
+            named = Some((held, watching.is("projector")));
+        }
+        let done = spy.handed().len() >= 2;
+        if done {
+            after = Some((watching.held("projector"), watching.is("projector")));
+        }
+        done
+    })
+    .await;
+    let (held, current) = named.expect("the stream was held at its failure");
+    assert_eq!(held.len(), 1, "the failing stream, once: {held:?}");
+    assert!(!current, "a held stream is behind");
+    assert_eq!(after, Some((vec![], true)), "released once handled");
+}
+
 /// A held sequence must not be handed again before its retry delay, however
 /// the stream's next delivery arrives: a delivery ahead of the held mark
 /// recovers it, and without a not-before that spends the retry cap in
@@ -1822,10 +1861,11 @@ async fn following_a_random_history_by_the_feed_or_by_a_full_scan_hands_the_same
 
 // ---------------------------------------------------------------- caught up
 
-/// Why: a host reports a subscription SERVING once the hub has caught it up
-/// from the store, and each subscription is ready on its own. One whose
+/// Why: a host reports a subscription current once the hub has caught it
+/// up from the store (its readiness, never its health: decision 14.159),
+/// and each subscription is current on its own. One whose
 /// handler is still working through the store's backlog must not be
-/// reported ready because another, beside it on the same hub, is done.
+/// reported current because another, beside it on the same hub, is done.
 #[tokio::test(start_paused = true)]
 async fn a_subscription_caught_up_is_signalled_while_another_still_catching_up_is_not() {
     let rig = Rig::with(2).await;
@@ -1856,10 +1896,10 @@ async fn a_subscription_caught_up_is_signalled_while_another_still_catching_up_i
     );
 }
 
-/// Why: SERVING means the subscription has been caught up in a serve that
+/// Why: current means the subscription has been caught up in a serve that
 /// is running. Before its first serve nothing has caught it up, and once
-/// its serve has ended nothing serves it: a host must not report it ready
-/// in either case.
+/// its serve has ended nothing serves it: a host must not report it
+/// current in either case.
 #[tokio::test(start_paused = true)]
 async fn a_subscription_is_not_caught_up_before_its_serve_nor_after_it() {
     let rig = Rig::with(2).await;
@@ -1872,9 +1912,9 @@ async fn a_subscription_is_not_caught_up_before_its_serve_nor_after_it() {
     assert!(!caught.is("projector"), "its serve has ended");
 }
 
-/// Why: a host reports SERVING when the catch-up ends, woken by it, with
-/// no polling loop of its own (a `grpc.health.v1` watch streams the
-/// change); and only once what the store held is handled, so a sync read
+/// Why: a host reports a subscription current when the catch-up ends,
+/// woken by it, with no polling loop of its own (a readiness watch streams
+/// the change); and only once what the store held is handled, so a sync read
 /// of the projection after it sees every event committed before the serve.
 #[tokio::test(start_paused = true)]
 async fn a_host_waiting_on_a_subscription_is_woken_once_its_backlog_is_handled() {

@@ -45,8 +45,10 @@
 //!   recorded first) and closes its transports, and returns what it
 //!   reported ([`Report`], as each delivery settles). [`drain_to_heads`] is
 //!   the stop for "what is there now". What the store can say, the hub
-//!   does: each subscription whose catch-up from it has finished is
-//!   [`CaughtUp`] (a host's readiness), while the serve goes on.
+//!   does: where each subscription stands, its catch-up from it finished
+//!   or not and the streams a failure holds, is [`CaughtUp`] (a host's
+//!   readiness, beside its health, decision 14.159), while the serve goes
+//!   on.
 //! - **A purged stream** is no special case: its tombstone
 //!   ([`angzarr_ports::tombstone`]) is an event delivered at its sequence, a
 //!   projector's reset and nothing a policy is called for.
