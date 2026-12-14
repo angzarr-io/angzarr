@@ -2,7 +2,7 @@
 name = "angzarr-sealed"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.96"
 license = "Apache-2.0 OR BSD-3-Clause"
 description = "A Sealed protobuf message and its seal/open helpers: a field's secret encrypted (RFC 9180 HPKE base mode, X25519/HKDF-SHA256/ChaCha20-Poly1305) to its consumer's public key, so it crosses processes and machines; and per-subject data keys wrapped for crypto-shredding"
 repository = "https://github.com/angzarr-io/angzarr"

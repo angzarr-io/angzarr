@@ -47,11 +47,9 @@ members = [
     "crates/sqlite-store-opener",
     "tools/archlint",
 ]
-# families/ holds each source repository's non-crate files, not code.
-exclude = ["families"]
-# Resolver 2, as core, embedded, platform and router had it: resolver 3
-# (angzarr-build's) is MSRV-aware, and with embedded's rust-version 1.77 in
-# the same workspace it would resolve every dependency down to 1.77.
+# Resolver 2: the lock takes each dependency's newest version whatever
+# rust-version a member declares. Resolver 3 (edition 2024's default) is
+# MSRV-aware and would prefer the versions that fit the members' rust-versions.
 resolver = "2"
 
 [workspace.package]
@@ -88,17 +86,10 @@ file-lock = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861
 tidemark = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861d784b8058f24d3f8d06da653a9782c8080817" }
 tidemark-prost = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861d784b8058f24d3f8d06da653a9782c8080817" }
 
-# Third-party (from platform, build and router; one entry each, no conflicts).
+# Third-party: one entry each, no conflicts.
 serde = { version = "1", features = ["derive"] }
-fluent-syntax = "0.11"
-fs4 = "1.1"
 mutants = "0.0.4"
-tempfile = "3"
-junction = "=2.1.0"
-same-file = "=1.0.6"
-windows-sys = "=0.61.2"
 libc = "0.2"
-typed-path = "=0.12.3"
 tokio = { version = "1", features = ["rt", "time"] }
 prost = "0.14"
 prost-types = "0.14"
@@ -108,7 +99,6 @@ tracing = "0.1"
 # The metrics API only (no SDK, no exporter): the default implementation of
 # angzarr-ports' metrics port. Applications install their own provider.
 opentelemetry = { version = "0.33", default-features = false, features = ["metrics"] }
-process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "process-group"] }
 
 # Every crate opts in with `[lints] workspace = true` (router's crates now
 # inherit the three deny lints it did not have).

@@ -7,9 +7,6 @@ description = "angzarr's component contract, io.angzarr.component.v1: what each 
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-# A member of angzarr-core's workspace, with every package field set here:
-# the workspace declares no [workspace.package], so nothing is inherited.
-
 [dependencies]
 # Core's messages (io.angzarr.v1), which every service here takes and
 # answers: extern-pathed, never generated twice (decision 14.64).

@@ -5,8 +5,7 @@ description = "Serves an embedded kernel over the coordinator edges: angzarr-coo
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
-# It runs angzarr-embedded's kernel, so it needs what angzarr-embedded needs.
-rust-version = "1.89"
+rust-version = "1.96"
 
 # Each dependency, with why:
 [dependencies]

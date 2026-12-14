@@ -7,9 +7,6 @@ description = "angzarr's shared storage contract: the event, snapshot and positi
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-# A member of angzarr-core's workspace, with every package field set here:
-# the workspace declares no [workspace.package], so nothing is inherited.
-
 [features]
 # The conformance suite: `angzarr_ports::contract` and `store_contract!`.
 # A backend enables it for its own tests (under dev-dependencies).

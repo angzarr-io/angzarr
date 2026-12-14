@@ -5,9 +5,7 @@ description = "Hosts an angzarr-embedded application's remote components (aggreg
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
-# uuid 1.28 (through angzarr-proto) needs 1.89; tonic 0.14.8 and its
-# companions (tonic-prost, tonic-types, tonic-health) need 1.88.
-rust-version = "1.89"
+rust-version = "1.96"
 
 # A remote component is a child process serving angzarr's
 # CommandHandlerService, PolicyService or ProjectorService, and

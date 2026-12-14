@@ -7,12 +7,9 @@ description = "The coordinators' gRPC server, shared by the embedded and distrib
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-# A member of angzarr-core's workspace, with every package field set here:
-# the workspace declares no [workspace.package], so nothing is inherited.
-
 # The one crate of core that links tonic and tokio: the transport-free
-# crates (base, reads, coordinator) never do (their tests/dependencies.rs
-# pin it). It serves the edge's `Coordinator` (commands, reads, gate) as the
+# crates (base, reads, coordinator) never do (angzarr-coordinator's
+# tests/dependencies.rs pins it). It serves the edge's `Coordinator` (commands, reads, gate) as the
 # command-handler coordinator and event-query services, behind the two
 # features. The coordinator crate's own features are enabled by these.
 [features]

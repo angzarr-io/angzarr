@@ -63,14 +63,6 @@ fn exact_patterns_match_only_that_module() {
 }
 
 #[test]
-fn path_patterns_only_match_path_targets() {
-    assert!(matches("path:bindings/**", "path:bindings/go/x.h"));
-    assert!(!matches("path:bindings/**", "path:crates/router"));
-    assert!(!matches("path:bindings/**", "bindings"));
-    assert!(!matches("bindings::**", "path:bindings/go"));
-}
-
-#[test]
 fn parse_requires_allow_or_deny() {
     let err = parse("[[rule]]\nname='r'\nwhy='w'\nfrom=['a']\n").unwrap_err();
     assert!(err.contains("neither `allow` nor `deny`"), "{err}");
@@ -133,14 +125,10 @@ fn allow_constrains_only_workspace_targets() {
         edge("core_crate::error", "core_crate::proto::v1", Scope::Lib),
         edge("core_crate::error", "prost::Message", Scope::Lib),
         edge("core_crate::error", "core_crate::saga", Scope::Lib),
-        edge("core_crate::error", "path:bindings/x", Scope::Lib),
     ]);
     assert_eq!(
         names(&f, &m),
-        vec![
-            ("leaf".to_string(), "core_crate::saga".to_string()),
-            ("leaf".to_string(), "path:bindings/x".to_string()),
-        ]
+        vec![("leaf".to_string(), "core_crate::saga".to_string())]
     );
 }
 

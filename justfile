@@ -2,7 +2,7 @@
 # platform). The git-hook gates (fmt, test, test-staged = affected crates + dependents,
 # test-commit, push-check, mutants-*, lint-deps, secrets-scan-staged) are
 # gates/gates.just, parameterised below for all crates. Core's own recipes
-# (images, per-crate justfiles, lsp) are the `core` module: `just core::check-shared-crates`.
+# (per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
 # Needs protoc on PATH and network access to github.com (the angzarr-project package
 # is a git dependency).
 
@@ -40,11 +40,6 @@ workspace_wide := "Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml 
 # angzarr-embedded has no path dependency outside its tree, so the staged tree can live
 # under target/.
 staged_tree := "target/staged-tree"
-
-# No crate needs a feature turned on, or a step run, to be tested.
-feature_rules := ""
-features_prepare := ""
-test_also := "test-plain"
 
 # The features `lint-purge` and `test-purge` turn on across the workspace: the
 # flavour with every optional capability on, `purge` and angzarr-coordinator-
@@ -156,41 +151,13 @@ nats-server:
 wasm:
     cargo build --release --target wasm32-unknown-unknown --package angzarr-embedded
 
-# Mutation-test with cargo-mutants (config in .cargo/mutants.toml): the whole
-# workspace, or only the named crates' code (`just mutants angzarr-embedded`). Each
-# mutant runs every crate's tests. Results land in mutants.out/.
-#   cargo install cargo-mutants --locked
-mutants *crates:
-    cargo mutants \
-        {{ if crates == "" { "--workspace" } else { "--package " + replace(crates, " ", " --package ") } }}
-
-# Mutation-test only the lines changed since `base` (default main): the
-# working tree, uncommitted and untracked files included, against the merge
-# base, so it matches the source cargo-mutants mutates, unjudged. No git hook
-# runs mutation: `mutants-push` judges what a push would add and
-# `mutants-staged` the staged diff, both by hand; this is the working tree's.
-mutants-diff base="main":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    patch=target/mutants-diff.patch
-    mkdir -p target
-    git diff "$(git merge-base '{{base}}' HEAD)" -- '*.rs' > "$patch"
-    git ls-files --others --exclude-standard -z -- '*.rs' \
-        | xargs -0 -r -n1 git diff --no-index -- /dev/null >> "$patch" || true
-    if [ ! -s "$patch" ]; then
-        echo "mutants-diff: no Rust changes since '{{base}}'; nothing to mutate."
-        exit 0
-    fi
-    cargo mutants --workspace --in-diff "$patch"
-
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
 # verdict (`_mutants-verdict`) over fixture cargo-mutants outputs, and the
-# Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and the
-# refusal of a feature rule, and every workspace member's place in the
-# mutation pass (a group, a threshold, its sources), and the pre-push gate's
-# shared mutation lock, and the gates' joining of the machine jobserver
-# (gates/jobserver.sh).
+# Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and every
+# workspace member's place in the mutation pass (a group, a threshold, its
+# sources), and the pre-push gate's shared mutation lock, and the gates'
+# joining of the machine jobserver (gates/jobserver.sh).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -239,7 +206,7 @@ test-pkg +packages: (_require-nextest "test-pkg")
 # tests), which `test`'s build of the whole workspace, its dev-dependencies'
 # features on, cannot hold: scripts/plain-test.sh runs the crates holding them
 # alone, as `test-pkg` does, and fails if one of them is built with its X on.
-# `test` runs it after the workspace's tests (`test_also`).
+# `test` runs it after the workspace's tests.
 [no-exit-message]
 test-plain: (_require-nextest "test-plain")
     @just _run test-plain "feature-off tests" tests scripts/plain-test.sh

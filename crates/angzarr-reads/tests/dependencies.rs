@@ -1,16 +1,17 @@
-//! What this crate may link: base, ports, proto and diagnostic, and nothing
-//! above them. A read-only container links this crate alone, so no
-//! command-side crate (the pipeline, the edge, the gRPC server, the router,
-//! the embedded runtime) and no transport or runtime is in its closure.
+//! What this crate links directly: base, ports, proto and diagnostic, and
+//! `prost`/`prost-types`; a new direct dependency fails here. A read-only
+//! container links this crate alone, so its whole closure holds no
+//! command-side crate, transport or runtime: angzarr-coordinator's
+//! tests/dependencies.rs pins that, its closure holding this crate's, and
+//! angzarr-coordinator's tests/wasm.rs its wasm32 build.
 
 use std::collections::BTreeSet;
 use std::process::Command;
 
-/// `cargo tree`'s package names under this crate, every edge kind (its own
-/// dev-dependencies included), at `depth` (all of them when `None`).
-fn tree(depth: Option<u32>) -> BTreeSet<String> {
-    let mut command = Command::new(env!("CARGO"));
-    command
+/// `cargo tree`'s package names directly under this crate, every edge kind
+/// (its own dev-dependencies included).
+fn direct() -> BTreeSet<String> {
+    let output = Command::new(env!("CARGO"))
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args([
             "tree",
@@ -20,12 +21,12 @@ fn tree(depth: Option<u32>) -> BTreeSet<String> {
             "all",
             "--prefix",
             "none",
+            "--depth",
+            "1",
         ])
-        .args(["-p", env!("CARGO_PKG_NAME")]);
-    if let Some(depth) = depth {
-        command.arg("--depth").arg(depth.to_string());
-    }
-    let output = command.output().expect("cargo tree runs");
+        .args(["-p", env!("CARGO_PKG_NAME")])
+        .output()
+        .expect("cargo tree runs");
     assert!(
         output.status.success(),
         "cargo tree failed: {}",
@@ -39,68 +40,15 @@ fn tree(depth: Option<u32>) -> BTreeSet<String> {
         .collect()
 }
 
-const ALLOWED: [&str; 3] = ["angzarr-coordinator-base", "angzarr-ports", "angzarr-proto"];
-
-/// The angzarr crates under this one are exactly base, ports and proto, and
-/// `coded-diagnostic` is linked; every command-side crate, transport and runtime is absent.
-#[test]
-fn reads_depends_on_no_command_side_crate() {
-    let every = tree(None);
-    let angzarr: BTreeSet<_> = every
-        .iter()
-        .filter(|name| name.starts_with("angzarr-") && *name != env!("CARGO_PKG_NAME"))
-        .cloned()
-        .collect();
-    // The spec package angzarr-proto builds its protos from is a build
-    // dependency of proto, so it is in every closure that holds proto.
-    let allowed: BTreeSet<_> = ALLOWED
-        .iter()
-        .chain(&["angzarr-project"])
-        .map(ToString::to_string)
-        .collect();
-    assert_eq!(angzarr, allowed, "the angzarr crates in the closure");
-    assert!(
-        every.contains("coded-diagnostic"),
-        "coded-diagnostic is in the closure"
-    );
-
-    for banned in [
-        "angzarr-pipeline",
-        "angzarr-coordinator",
-        "angzarr-coordinator-grpc",
-        "angzarr-router",
-        "angzarr-embedded",
-        "tonic",
-        "tokio",
-        "hyper",
-        "tower",
-        "h2",
-        "mio",
-        "async-std",
-        "futures",
-    ] {
-        assert!(
-            !every.iter().any(|name| name == banned),
-            "{banned} is in the closure"
-        );
-    }
-    for prefix in ["tonic-", "tokio-", "hyper-", "tower-"] {
-        assert!(
-            !every.iter().any(|name| name.starts_with(prefix)),
-            "a {prefix}* crate is in the closure"
-        );
-    }
-}
-
 /// Directly: the three angzarr crates, `coded-diagnostic` and `prost`/`prost-types`, and no other
 /// third-party crate.
 #[test]
 fn reads_links_no_third_party_crate_of_its_own_but_prost() {
-    let own: BTreeSet<_> = tree(Some(1))
+    let own: BTreeSet<_> = direct()
         .into_iter()
         .filter(|name| name != env!("CARGO_PKG_NAME"))
         .collect();
-    let allowed: BTreeSet<_> = ALLOWED
+    let allowed: BTreeSet<_> = ["angzarr-coordinator-base", "angzarr-ports", "angzarr-proto"]
         .iter()
         .chain(&["coded-diagnostic", "prost", "prost-types"])
         .map(ToString::to_string)

@@ -396,7 +396,7 @@ impl Document {
                 lines.drain(start..=end);
                 // One blank line where two would meet, and none left trailing.
                 let blank_before = start > 0 && blank(&lines[start - 1].text);
-                if blank_before && lines.get(start).map_or(true, |l| blank(&l.text)) {
+                if blank_before && lines.get(start).is_none_or(|l| blank(&l.text)) {
                     lines.remove(start - 1);
                 }
             }
@@ -529,7 +529,7 @@ fn normalize_eol(mut lines: Vec<Raw>, old: &[Raw]) -> Vec<Raw> {
         .find(|l| !l.eol.is_empty())
         .map_or("\n", |l| l.eol.as_str())
         .to_string();
-    let final_newline = old.last().map_or(true, |l| !l.eol.is_empty());
+    let final_newline = old.last().is_none_or(|l| !l.eol.is_empty());
     let n = lines.len();
     for (i, l) in lines.iter_mut().enumerate() {
         if i + 1 < n {

@@ -5,8 +5,7 @@ description = "Running an application's commands through angzarr-embedded's kern
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
-# angzarr-embedded's.
-rust-version = "1.89"
+rust-version = "1.96"
 
 # The kernel it runs commands through, and the reports its outcomes carry,
 # at the rev angzarr-embedded pins.

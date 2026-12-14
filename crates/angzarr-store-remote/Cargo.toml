@@ -7,8 +7,6 @@ description = "The broker-free Subscribe client: angzarr-bus's push Transport ov
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-# A member of angzarr-core's workspace, with every package field set here:
-# the workspace declares no [workspace.package], so nothing is inherited.
 # angzarr-project's docs/design/cross-process-delivery.md is the design;
 # tests/ is the contract.
 

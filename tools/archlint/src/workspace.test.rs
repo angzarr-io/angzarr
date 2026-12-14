@@ -1,5 +1,3 @@
-use std::path::PathBuf;
-
 use super::*;
 
 fn target(name: &str, kind: &str, src: &str) -> Target {
@@ -10,12 +8,11 @@ fn target(name: &str, kind: &str, src: &str) -> Target {
     }
 }
 
-fn dep(name: &str, rename: Option<&str>, kind: Option<&str>, path: Option<&str>) -> Dependency {
+fn dep(name: &str, rename: Option<&str>, kind: Option<&str>) -> Dependency {
     Dependency {
         name: name.into(),
         rename: rename.map(String::from),
         kind: kind.map(String::from),
-        path: path.map(PathBuf::from),
     }
 }
 
@@ -69,16 +66,16 @@ fn non_library_targets_get_kind_tagged_roots_and_scopes() {
 #[test]
 fn dependency_code_name_and_scope() {
     assert_eq!(
-        dep("angzarr-router", None, None, None).code_name(),
+        dep("angzarr-router", None, None).code_name(),
         "angzarr_router"
     );
     assert_eq!(
-        dep("angzarr-router", Some("core-x"), None, None).code_name(),
+        dep("angzarr-router", Some("core-x"), None).code_name(),
         "core_x"
     );
-    assert_eq!(dep("a", None, Some("dev"), None).scope(), Scope::Test);
-    assert_eq!(dep("a", None, Some("build"), None).scope(), Scope::Lib);
-    assert_eq!(dep("a", None, None, None).scope(), Scope::Lib);
+    assert_eq!(dep("a", None, Some("dev")).scope(), Scope::Test);
+    assert_eq!(dep("a", None, Some("build")).scope(), Scope::Lib);
+    assert_eq!(dep("a", None, None).scope(), Scope::Lib);
 }
 
 #[test]
@@ -124,20 +121,9 @@ fn build_model_scans_targets_and_manifest_edges() {
                     ),
                 ],
                 dependencies: vec![
-                    dep(
-                        "core-crate",
-                        None,
-                        None,
-                        Some(dir.join("core").to_str().unwrap()),
-                    ),
-                    dep(
-                        "vendored",
-                        None,
-                        None,
-                        Some(dir.join("third_party/vendored").to_str().unwrap()),
-                    ),
-                    dep("helper", None, Some("dev"), None),
-                    dep("gen", None, Some("build"), None),
+                    dep("core-crate", None, None),
+                    dep("helper", None, Some("dev")),
+                    dep("gen", None, Some("build")),
                 ],
             },
         ],
@@ -153,8 +139,6 @@ fn build_model_scans_targets_and_manifest_edges() {
     for want in [
         ("ffi", "core_crate::error", Scope::Lib),
         ("ffi", "core_crate", Scope::Lib),
-        ("ffi", "path:third_party/vendored", Scope::Lib),
-        ("ffi", "vendored", Scope::Lib),
         ("ffi", "helper", Scope::Test),
         ("ffi::test#abi", "ffi", Scope::Test),
         ("ffi::test#abi", "helper::Y", Scope::Test),
@@ -162,10 +146,6 @@ fn build_model_scans_targets_and_manifest_edges() {
         let want = (want.0.to_string(), want.1.to_string(), want.2);
         assert!(e.contains(&want), "missing {want:?} in {e:?}");
     }
-    assert!(
-        !e.iter().any(|(_, t, _)| t == "path:core"),
-        "workspace path deps are crate edges only"
-    );
     let via = |to: &str| {
         m.edges
             .iter()
@@ -175,7 +155,7 @@ fn build_model_scans_targets_and_manifest_edges() {
             .clone()
     };
     assert_eq!(via("helper"), "[dev-dependencies] helper");
-    assert_eq!(via("vendored"), "[dependencies] vendored");
+    assert_eq!(via("core_crate"), "[dependencies] core-crate");
     assert_eq!(via("gen"), "[build-dependencies] gen");
     assert!(m.modules.contains_key("core_crate::error"));
     assert_eq!(m.workspace_crates.len(), 2);
@@ -224,15 +204,7 @@ fn a_package_outside_the_scope_is_external() {
     let meta = Metadata {
         workspace_root: dir.clone(),
         packages: vec![
-            package(
-                "mine",
-                vec![dep(
-                    "other",
-                    None,
-                    None,
-                    Some(dir.join("other").to_str().unwrap()),
-                )],
-            ),
+            package("mine", vec![dep("other", None, None)]),
             package("other", vec![]),
         ],
     };
@@ -242,11 +214,6 @@ fn a_package_outside_the_scope_is_external() {
         m.workspace_crates.iter().collect::<Vec<_>>(),
         ["mine"],
         "only the scoped package is a workspace crate"
-    );
-    assert!(
-        !m.edges.iter().any(|e| e.to.starts_with("path:")),
-        "a path dependency on a workspace package is not a vendored path: {:?}",
-        m.edges
     );
     assert!(
         !m.modules.keys().any(|k| k.starts_with("other")),

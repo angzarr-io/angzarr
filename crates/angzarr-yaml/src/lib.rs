@@ -1300,7 +1300,7 @@ fn literal(s: &str) -> Option<(&'static str, Vec<&str>)> {
         1 => "|",
         _ => "|+",
     };
-    lines.extend(std::iter::repeat("").take(trailing.saturating_sub(1)));
+    lines.extend(std::iter::repeat_n("", trailing.saturating_sub(1)));
     Some((header, lines))
 }
 

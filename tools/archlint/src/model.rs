@@ -14,9 +14,8 @@ pub enum Scope {
 
 /// A reference from module `from` to `to`.
 ///
-/// `to` is a workspace module path (`angzarr_router::error`), an external
-/// path as written (`std::ffi::c_void`), or an on-disk target
-/// (`path:bindings/go`).
+/// `to` is a workspace module path (`angzarr_router::error`) or an external
+/// path as written (`std::ffi::c_void`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Edge {
     pub from: String,
@@ -39,11 +38,8 @@ pub struct Model {
 
 impl Model {
     /// True iff `target` lies inside the workspace: a module of a workspace
-    /// crate, or an on-disk `path:` target.
+    /// crate.
     pub fn is_internal(&self, target: &str) -> bool {
-        if target.starts_with("path:") {
-            return true;
-        }
         let head = target.split("::").next().unwrap_or_default();
         self.workspace_crates.contains(head)
     }

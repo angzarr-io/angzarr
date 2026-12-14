@@ -2,14 +2,13 @@
 # Self-test of the mutation gates' verdict, `_mutants-verdict` in
 # gates/gates.just (ctxloom rulings 99/105: inline jq over cargo-mutants' own
 # outcomes.json, its `outcomes[]` and its `total_mutants`; no log is read),
-# over fixture cargo-mutants outputs, and of `_mutants-no-features`, the
-# mutation recipes' refusal of a non-empty `feature_rules`.
+# over fixture cargo-mutants outputs.
 #
 # Checks: a pass; a tier below its threshold; mutants found and fewer tested;
 # a file under no threshold; no mutants at all; a run whose every mutant was
 # unviable judged nothing and FAILS, while one tier all unviable beside a tier
 # that judged passes (owner rulings 120, 124); cargo-mutants' red baseline (exit 4) and
-# a run that ended before a verdict fail; and a feature rule is refused.
+# a run that ended before a verdict fail.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 top=$(cd "$here/../.." && pwd)
@@ -94,11 +93,4 @@ dir=$(fixture broke "$D:CaughtMutant")
 if said=$(judge "$dir" 1); then fail "a run cargo mutants ended before a verdict passed: $said"; fi
 grep -q "failed before a verdict (exit 1)" "$dir/verdict.txt" || fail "broke verdict"
 
-# No feature rule reaches the mutation run; a crate turns its own features on
-# through a dev-dependency on itself.
-gate _mutants-no-features mutants-selftest >/dev/null 2>&1 || fail "an empty feature_rules was refused"
-if said=$(gate --set feature_rules "angzarr-embedded=some-feature" _mutants-no-features mutants-selftest 2>&1); then
-    fail "a feature rule was not refused: $said"
-fi
-grep -q "feature_rules" <<< "$said" || fail "the refusal names feature_rules: $said"
 echo "ok   mutants-verdict.selftest"

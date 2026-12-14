@@ -282,19 +282,6 @@ fn paths_inside_macro_arguments_are_references() {
 }
 
 #[test]
-fn include_macros_are_path_edges() {
-    let (m, _) = scan_lib(
-        &[(
-            "src/lib.rs",
-            "const H: &str = include_str!(\"../bindings/go/x.h\"); mod g { include!(\"gen.rs\"); }",
-        )],
-        &[],
-    );
-    assert!(has(&m, "app", "path:bindings/go/x.h", Scope::Lib));
-    assert!(has(&m, "app::g", "path:src/gen.rs", Scope::Lib));
-}
-
-#[test]
 fn cross_crate_paths_walk_into_workspace_crates() {
     let mut s = Scanner::in_memory(
         PathBuf::from(WS),

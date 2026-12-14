@@ -1,7 +1,7 @@
 //! Source scanning: walks each target's module tree (following `mod`
 //! declarations and `#[path]`), collects every path the code references
-//! (`use` trees, expression and type paths, paths inside macro arguments,
-//! `include!` files), and resolves them to module-level edges.
+//! (`use` trees, expression and type paths, paths inside macro arguments),
+//! and resolves them to module-level edges.
 //!
 //! Resolution follows Rust's path rules closely enough for layering:
 //! `crate`/`self`/`super` prefixes, child modules, `use` aliases and
@@ -215,11 +215,7 @@ impl Scanner {
                 other => {
                     let mut c = Collector::new(ctx, scope);
                     c.visit_item(other);
-                    let (refs, includes) = (c.refs, c.includes);
-                    self.refs.extend(refs);
-                    for (line, lit) in includes {
-                        self.record_include(ctx, scope, line, &lit);
-                    }
+                    self.refs.extend(c.refs);
                 }
             }
         }
@@ -297,18 +293,6 @@ impl Scanner {
                 line,
             });
         }
-    }
-
-    fn record_include(&mut self, ctx: &Ctx, scope: Scope, line: usize, lit: &str) {
-        let target = self.relative(&parent_dir(&ctx.file).join(lit));
-        self.edges.push(Edge {
-            from: ctx.module.clone(),
-            to: format!("path:{}", target.display()),
-            scope,
-            file: self.relative(&ctx.file),
-            line,
-            via: format!("include!(\"{lit}\")"),
-        });
     }
 
     /// Resolves a path written in `module` to the deepest workspace module it
@@ -408,7 +392,6 @@ struct Collector {
     ctx: Ctx,
     scopes: Vec<Scope>,
     refs: Vec<RawRef>,
-    includes: Vec<(usize, String)>,
 }
 
 impl Collector {
@@ -417,7 +400,6 @@ impl Collector {
             ctx: ctx.clone(),
             scopes: vec![scope],
             refs: Vec::new(),
-            includes: Vec::new(),
         }
     }
 
@@ -489,22 +471,6 @@ impl<'ast> Visit<'ast> for Collector {
     }
 
     fn visit_macro(&mut self, m: &'ast syn::Macro) {
-        let line = m
-            .path
-            .segments
-            .first()
-            .map_or(0, |s| s.ident.span().start().line);
-        let name = m
-            .path
-            .segments
-            .last()
-            .map(|s| s.ident.to_string())
-            .unwrap_or_default();
-        if matches!(name.as_str(), "include" | "include_str" | "include_bytes") {
-            if let Ok(lit) = m.parse_body::<syn::LitStr>() {
-                self.includes.push((line, lit.value()));
-            }
-        }
         if let Ok(args) = m.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
             for arg in &args {
                 self.visit_expr(arg);

@@ -7,12 +7,10 @@ description = "The coordinators' shared vocabulary, transport-free: Code, Coded 
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
-# A member of angzarr-core's workspace, with every package field set here:
-# the workspace declares no [workspace.package], so nothing is inherited.
-
 # Nothing above angzarr-ports: reads, pipeline and the edge build on this
 # crate, so it links no tonic, no tokio and none of them
-# (tests/dependencies.rs pins it).
+# (angzarr-coordinator's tests/dependencies.rs pins the closure; this
+# crate's, its direct dependencies).
 [dependencies]
 # Every error is a Diagnostic; the catalog's parity test is its.
 coded-diagnostic = { workspace = true }

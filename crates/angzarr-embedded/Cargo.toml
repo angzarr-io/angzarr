@@ -5,8 +5,7 @@ description = "angzarr's in-app runtime: a small, deterministic event-sourcing e
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
-# uuid 1.28 (through angzarr-proto) needs 1.89; prost 0.14 needs 1.85.
-rust-version = "1.89"
+rust-version = "1.96"
 
 # The kernel operates on angzarr's wire types directly (`angzarr_embedded`), so
 # it depends on angzarr-proto: angzarr's own prost crate for io.angzarr.v1,

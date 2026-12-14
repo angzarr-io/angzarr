@@ -23,11 +23,10 @@ fail() { echo "FAIL cherenkov-judge.selftest: $*" >&2; exit 1; }
 # mutants, excluded.rs one its config excludes, lib.rs (its `mod` lines)
 # none, and unbuilt.rs one the run does not build.
 tree=$tmp/tree
-mkdir -p "$tree/just" "$tree/build/images" "$tree/.cargo" "$tree/crates/demo/src"
+mkdir -p "$tree/just" "$tree/.cargo" "$tree/crates/demo/src"
 cp -r "$top/gates" "$tree/"
 cp "$top/justfile" "$tree/"
 cp "$top/just/core.just" "$tree/just/"
-cp "$top/build/images/justfile" "$tree/build/images/"
 printf '[workspace]\nmembers = ["crates/demo"]\nresolver = "2"\n' > "$tree/Cargo.toml"
 printf '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n' > "$tree/crates/demo/Cargo.toml"
 for f in a excluded unbuilt; do echo "// $f" > "$tree/crates/demo/src/$f.rs"; done
