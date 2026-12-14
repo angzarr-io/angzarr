@@ -471,95 +471,6 @@ fn a_malformed_correlated_read_is_invalid_argument() {
     assert_eq!(handle.calls(), 0);
 }
 
-// -------------------------------------------------------------- visibility
-
-fn only_player(stream: &Cover) -> bool {
-    stream.aggregate == "player"
-}
-
-/// A stream the caller may not read answers as an absent one: one empty book
-/// at 0 under the query's cover, with no store call and no upcast, and not
-/// even the edition asked about (so a denied stream in an unknown edition
-/// is not told apart from a denied one in a known edition).
-#[test]
-fn a_read_of_a_stream_not_visible_is_empty() {
-    let handle = Handle::new();
-    block_on(seed(&handle.store, main_stream("player", 1), 3));
-    block_on(seed(&handle.store, main_stream("order", 2), 3));
-    let port = Upcaster::new(false);
-    let reads = reads_over(&handle)
-        .with_visible(Arc::new(only_player))
-        .with_upcast(port.clone());
-    let denied = EventBook {
-        cover: Some(cover("order", 2)),
-        pages: Vec::new(),
-        next_sequence: Some(Sequence::at(0)),
-        ..EventBook::default()
-    };
-    let books = block_on(reads.events(&query(cover("order", 2), Select::All))).unwrap();
-    assert_eq!(books, std::slice::from_ref(&denied));
-    assert_eq!(
-        block_on(reads.event_book(&query(cover("order", 2), Select::All))).unwrap(),
-        denied
-    );
-    assert_eq!(handle.calls(), 0);
-    assert!(port.asked.lock().unwrap().is_empty());
-
-    let books = block_on(reads.events(&query(cover_in("order", 2, "nope"), Select::All))).unwrap();
-    assert!(books[0].pages.is_empty());
-    assert!(handle.editions_asked().is_empty());
-
-    let books = block_on(reads.events(&query(cover("player", 1), Select::All))).unwrap();
-    assert_eq!(sequences(&books[0]), [0, 1, 2], "what is visible reads");
-}
-
-/// A correlation's books and a list leave out every stream not visible.
-#[test]
-fn correlated_reads_and_list_streams_drop_what_is_not_visible() {
-    let handle = Handle::new();
-    block_on(seed(&handle.store, main_stream("player", 1), 1));
-    block_on(seed(&handle.store, main_stream("order", 2), 1));
-    block_on(seed(&handle.store, main_stream("player", 3), 1));
-    let reads = reads_over(&handle).with_visible(Arc::new(only_player));
-
-    let books = block_on(reads.correlated(Some(&uuid(0xC0)), None)).unwrap();
-    let covers: Vec<Option<Cover>> = books.into_iter().map(|b| b.cover).collect();
-    assert_eq!(covers, [Some(cover("player", 1)), Some(cover("player", 3))]);
-
-    let by_aggregate = block_on(reads.events(&Query {
-        cover: Cover {
-            root: None,
-            ..cover("order", 2)
-        },
-        select: Select::All,
-        correlation: Some(uuid(0xC0)),
-    }))
-    .unwrap();
-    assert!(
-        by_aggregate.is_empty(),
-        "an aggregate not visible has no books"
-    );
-
-    let listed = block_on(reads.list_streams(None)).unwrap();
-    assert_eq!(listed, [cover("player", 1), cover("player", 3)]);
-    let of_order = block_on(reads.list_streams(Some("order"))).unwrap();
-    assert!(
-        of_order.is_empty(),
-        "an aggregate filter answers what is visible of it"
-    );
-}
-
-/// A closure is a predicate; the engine's default sees every stream.
-#[test]
-fn every_stream_is_visible_by_default() {
-    let handle = Handle::new();
-    block_on(seed(&handle.store, main_stream("order", 2), 1));
-    let listed = block_on(reads_over(&handle).list_streams(None)).unwrap();
-    assert_eq!(listed, [cover("order", 2)]);
-    assert!(Visible::visible(&only_player, &cover("player", 1)));
-    assert!(!Visible::visible(&only_player, &cover("order", 1)));
-}
-
 // ------------------------------------------------------------- correlated
 
 fn workflow() -> Handle {
@@ -803,7 +714,6 @@ fn a_read_only_store_handle_serves_every_read() {
     let handle = workflow();
     let reads = reads_over(&handle)
         .with_upcast(Upcaster::new(false))
-        .with_visible(Arc::new(|_: &Cover| true))
         .with_time(Arc::new(Clock {
             store: handle.store.clone(),
             asked: 0.into(),

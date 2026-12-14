@@ -89,7 +89,7 @@ pub use angzarr_coordinator_base;
 pub use angzarr_ports;
 /// The wire types, as this crate uses them.
 pub use angzarr_proto;
-/// The reads engine, as this crate uses it (`Reads`, `Visible`).
+/// The reads engine, as this crate uses it (`Reads`).
 #[cfg(feature = "reads")]
 pub use angzarr_reads;
 /// The diagnostic crate every error here implements, as this crate uses it.

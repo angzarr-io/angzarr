@@ -10,7 +10,7 @@ use angzarr_ports::{
 use angzarr_proto::uuid::Uuid as StreamUuid;
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence, Uuid};
 
-use crate::{Invalid, Limits, ReadError, Select, Visible};
+use crate::{Invalid, Limits, ReadError, Select};
 
 /// What the engine needs of a store, and no write: every
 /// [`EventStore`](angzarr_ports::EventStore) with the opt-in reads is one,
@@ -35,19 +35,17 @@ pub struct Reads<S> {
     store: S,
     limits: Limits,
     upcast: Option<Arc<dyn Upcast>>,
-    visible: Option<Arc<dyn Visible>>,
     time: Option<Arc<dyn DynReadUntilTime>>,
 }
 
 impl<S: ReadPorts> Reads<S> {
-    /// An engine over `store`: default [`Limits`], every stream visible, no
-    /// upcaster, no time port.
+    /// An engine over `store`: default [`Limits`], no upcaster, no time
+    /// port.
     pub fn new(store: S) -> Reads<S> {
         Reads {
             store,
             limits: Limits::DEFAULT,
             upcast: None,
-            visible: None,
             time: None,
         }
     }
@@ -61,12 +59,6 @@ impl<S: ReadPorts> Reads<S> {
     /// Every page answered passes `port` first.
     pub fn with_upcast(mut self, port: Arc<dyn Upcast>) -> Reads<S> {
         self.upcast = Some(port);
-        self
-    }
-
-    /// Only what `visible` allows is answered.
-    pub fn with_visible(mut self, visible: Arc<dyn Visible>) -> Reads<S> {
-        self.visible = Some(visible);
         self
     }
 
@@ -85,9 +77,9 @@ impl<S: ReadPorts> Reads<S> {
 
     /// GetEvents: the books `query` selects, each within the limits. A
     /// stream (a cover with a root) answers at least one book, empty at the
-    /// head when it holds nothing selected, and empty at 0 when it is absent
-    /// or not visible; an aggregate and a correlation answer one stream's books
-    /// per matching stream, none when none match.
+    /// head when it holds nothing selected, and empty at 0 when it is
+    /// absent; an aggregate and a correlation answer one stream's books per
+    /// matching stream, none when none match.
     pub async fn events(&self, query: &Query) -> Result<Vec<EventBook>, ReadError> {
         Ok(self.books(self.streams(query).await?))
     }
@@ -134,21 +126,13 @@ impl<S: ReadPorts> Reads<S> {
         Ok(self.books(streams))
     }
 
-    /// ListStreams: one cover per visible stream, every edition's, of
-    /// every aggregate or of `aggregate` alone (decision 14.128).
+    /// ListStreams: one cover per stream, every edition's, of every
+    /// aggregate or of `aggregate` alone (decision 14.128).
     pub async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, ReadError> {
-        let mut covers = ListStreams::list_streams(&self.store, aggregate).await?;
-        covers.retain(|cover| self.sees(cover));
-        Ok(covers)
+        Ok(ListStreams::list_streams(&self.store, aggregate).await?)
     }
 
-    fn sees(&self, stream: &Cover) -> bool {
-        self.visible
-            .as_ref()
-            .is_none_or(|visible| visible.visible(stream))
-    }
-
-    /// The streams `query` selects, validated, visible and upcast.
+    /// The streams `query` selects, validated and upcast.
     async fn streams(&self, query: &Query) -> Result<Vec<Stream>, ReadError> {
         let cover = &query.cover;
         if cover.aggregate.is_empty() {
@@ -196,7 +180,7 @@ impl<S: ReadPorts> Reads<S> {
     }
 
     /// One stream, as the selection reads it (and `correlation` keeps its
-    /// pages): absent when it is not visible, with no store call.
+    /// pages).
     async fn stream(
         &self,
         stream: StreamRef<'_>,
@@ -204,9 +188,6 @@ impl<S: ReadPorts> Reads<S> {
         correlation: Option<StreamUuid>,
     ) -> Result<Stream, ReadError> {
         let cover = stream.to_cover();
-        if !self.sees(&cover) {
-            return Ok(Stream::absent(cover));
-        }
         self.known(stream.edition, &cover).await?;
         let slice = match (select, &self.time) {
             (Select::AsOfTime(time), Some(port)) => port.read_until_time(stream, time).await?,
@@ -228,7 +209,7 @@ impl<S: ReadPorts> Reads<S> {
     }
 
     /// The streams holding pages of `correlation` (of `aggregate`, when
-    /// given), visible and upcast.
+    /// given), upcast.
     async fn by_correlation(
         &self,
         aggregate: Option<&str>,
@@ -250,14 +231,12 @@ impl<S: ReadPorts> Reads<S> {
         let mut streams = Vec::new();
         for book in books {
             let cover = book.cover.unwrap_or_default();
-            if self.sees(&cover) {
-                let pages = self.upcast(&cover.aggregate, book.pages).await?;
-                streams.push(Stream {
-                    cover,
-                    pages,
-                    next_sequence: book.next_sequence.map_or(0, |at| at.sequence),
-                });
-            }
+            let pages = self.upcast(&cover.aggregate, book.pages).await?;
+            streams.push(Stream {
+                cover,
+                pages,
+                next_sequence: book.next_sequence.map_or(0, |at| at.sequence),
+            });
         }
         Ok(streams)
     }
@@ -319,17 +298,6 @@ struct Stream {
     cover: Cover,
     pages: Vec<EventPage>,
     next_sequence: u64,
-}
-
-impl Stream {
-    /// A stream nothing was read of: empty at 0.
-    fn absent(cover: Cover) -> Stream {
-        Stream {
-            cover,
-            pages: Vec::new(),
-            next_sequence: 0,
-        }
-    }
 }
 
 fn empty_book(cover: Cover, next_sequence: u64) -> EventBook {
