@@ -79,6 +79,9 @@ mod broker_like;
 #[path = "reference_contract.rs"]
 pub mod reference;
 
+#[path = "support_contract.rs"]
+mod support;
+
 pub use broker_like::{Brokerish, Carry};
 
 use std::collections::{BTreeMap, VecDeque};
@@ -98,6 +101,7 @@ use super::transport::{
     Body, Delivery as Carried, Feed, Opening, OrderingKey, PullTransport, Settle,
 };
 use super::{Bus, Credit, Failed, MemoryPositions, Outcome, Report, Scope, Served, Subscription};
+use support::{bump, credit, nonzero, stream, yields, Driven};
 
 /// How a bus the suite builds wakes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -622,7 +626,7 @@ pub async fn a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped<H: Harne
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
-    let mut run = Driven::new(&harness, serving.as_mut());
+    let mut run = Driven::new(serving.as_mut(), harness.deadline());
     let mut polls = 0;
     let waited = run.until("waiting", || bump(&mut polls, WAITS * 4)).await;
     assert!(waited.is_none(), "it ended before it was stopped");
@@ -650,7 +654,7 @@ pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
-    let mut run = Driven::new(&harness, serving.as_mut());
+    let mut run = Driven::new(serving.as_mut(), harness.deadline());
     // Caught up first, then three committed live: the first of them, the
     // feed's, is in the handler when the stop fires.
     let caught = run
@@ -699,7 +703,7 @@ pub async fn a_stop_fired_before_the_serve_delivers_nothing<H: Harness>(harness:
     let (handle, stop) = stop();
     handle.fire();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
-    let mut run = Driven::new(&harness, serving.as_mut());
+    let mut run = Driven::new(serving.as_mut(), harness.deadline());
     let served = match run.until("stopped", || false).await {
         Some(Ok(served)) => served,
         Some(Err(error)) => panic!("stopped: the bus stopped: {}", Cause::of(&error)),
@@ -739,7 +743,7 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H) {
         absorbing(report);
     };
     let mut serving = pin!(bus.serve(stop, report));
-    let mut run = Driven::new(&harness, serving.as_mut());
+    let mut run = Driven::new(serving.as_mut(), harness.deadline());
     let early = run.until("two handled", || probe.done().len() >= 2).await;
     assert!(early.is_none(), "it ended before it was stopped");
     handle.fire();
@@ -1088,9 +1092,7 @@ pub async fn a_commit_wakes_the_bus_with_no_poll<H: Harness>(harness: H) {
         // The bus has no way to say it is waiting: a cooperative runtime has
         // run it to the point of waiting once everything else has yielded
         // many times, and no poll will fire to find the commit.
-        for _ in 0..WAITS {
-            YieldNow::default().await;
-        }
+        yields(WAITS).await;
         harness.append(&a).await;
     };
     serve_beside(
@@ -2051,9 +2053,7 @@ impl Sink for Probe {
             if meets {
                 until(|| async { self.met() }).await;
             }
-            for _ in 0..YIELDS {
-                YieldNow::default().await;
-            }
+            yields(YIELDS).await;
             let answer = {
                 let mut state = self.lock();
                 state.now -= 1;
@@ -2289,48 +2289,6 @@ fn agrees(what: &str, served: &Served, tally: &Shared) {
     );
 }
 
-/// A serve being driven by hand, bounded by the harness's deadline.
-struct Driven<'a, F> {
-    serving: Pin<&'a mut F>,
-    deadline: Pin<Box<dyn Future<Output = ()> + 'a>>,
-}
-
-impl<'a, F: Future> Driven<'a, F> {
-    fn new<H: Harness>(harness: &'a H, serving: Pin<&'a mut F>) -> Driven<'a, F> {
-        Driven {
-            serving,
-            deadline: harness.deadline(),
-        }
-    }
-
-    /// Poll the serve until `holds` (`None`, the serve still going) or it
-    /// ends (`Some`: what it returned), by the deadline otherwise. A check
-    /// that must see what a serve does while it waits polls it this way: it
-    /// asks after each poll, and keeps the runtime polling.
-    async fn until(&mut self, what: &str, mut holds: impl FnMut() -> bool) -> Option<F::Output> {
-        poll_fn(|cx| {
-            if let Poll::Ready(ended) = self.serving.as_mut().poll(cx) {
-                return Poll::Ready(Some(ended));
-            }
-            if holds() {
-                return Poll::Ready(None);
-            }
-            cx.waker().wake_by_ref();
-            match self.deadline.as_mut().poll(cx) {
-                Poll::Ready(()) => panic!("{what}: timed out"),
-                Poll::Pending => Poll::Pending,
-            }
-        })
-        .await
-    }
-}
-
-/// Count one, and whether `limit` is reached.
-fn bump(count: &mut usize, limit: usize) -> bool {
-    *count += 1;
-    *count >= limit
-}
-
 /// Serve `bus` until `crash` resolves, then drop it mid-serve.
 async fn crash_when<H: Harness>(
     harness: &H,
@@ -2362,45 +2320,11 @@ async fn crash_when<H: Harness>(
 /// Resolves once `holds` does, asking again after each yield.
 async fn until<F: Future<Output = bool>>(mut holds: impl FnMut() -> F) {
     while !holds().await {
-        YieldNow::default().await;
-    }
-}
-
-/// Pending once, waking itself: lets everything else polled beside it run.
-#[derive(Default)]
-struct YieldNow(bool);
-
-impl Future for YieldNow {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> Poll<()> {
-        if self.0 {
-            return Poll::Ready(());
-        }
-        self.0 = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
+        yields(1).await;
     }
 }
 
 // ---------------------------------------------------------------- values
-
-fn nonzero(count: usize) -> NonZeroUsize {
-    NonZeroUsize::new(count).unwrap_or(NonZeroUsize::MIN)
-}
-
-fn credit(instances: usize) -> Credit {
-    Credit::new(nonzero(instances))
-}
-
-/// Stream `n` of `aggregate`, in main.
-fn stream(aggregate: &str, n: u8) -> Cover {
-    Cover {
-        aggregate: aggregate.to_string(),
-        root: Some(Uuid::from_bytes([n; 16])),
-        edition: None,
-    }
-}
 
 async fn append<H: Harness>(harness: &H, stream: &Cover, count: u64) {
     for _ in 0..count {

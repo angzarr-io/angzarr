@@ -46,17 +46,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{poll_fn, Future};
-use std::num::NonZeroUsize;
 use std::pin::{pin, Pin};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll};
+use std::task::Poll;
 use std::time::Duration;
 
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::CommitSignal;
-use angzarr_proto::v1::{Cover, EventPage, Uuid};
+use angzarr_proto::v1::{Cover, EventPage};
 
+use super::support::{bump, credit, stream, yields, Driven};
 use super::Carry;
 use crate::stop::{stop, StopHandle};
 use crate::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Transport};
@@ -504,7 +504,7 @@ pub async fn a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped<
     let sink = Taking::handling();
     let (handle, stopped) = stop();
     let mut run = pin!(transport.run(opening(&scope, credit(1), &[]), &sink, stopped));
-    let mut driven = Driven::new(&harness, run.as_mut());
+    let mut driven = Driven::new(run.as_mut(), harness.deadline());
     let mut polls = 0;
     let waited = driven.until("waiting", || bump(&mut polls, WAITS)).await;
     assert!(waited.is_none(), "it ended before it was stopped");
@@ -529,7 +529,7 @@ pub async fn a_stop_drains_what_is_in_flight_and_delivers_nothing_new<H: Transpo
     let sink = Taking::manual();
     let (handle, stopped) = stop();
     let mut run = pin!(transport.run(opening(&scope, credit(1), &[]), &sink, stopped));
-    let mut driven = Driven::new(&harness, run.as_mut());
+    let mut driven = Driven::new(run.as_mut(), harness.deadline());
     let first = driven
         .until("the first delivery", || sink.count() == 1)
         .await;
@@ -654,7 +654,7 @@ pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(h
     let (handle, stopped) = stop();
     handle.fire();
     let mut run = pin!(transport.run(opening(&scope, credit(1), &[]), &sink, stopped));
-    let mut driven = Driven::new(&harness, run.as_mut());
+    let mut driven = Driven::new(run.as_mut(), harness.deadline());
     let ended = driven.until("stopped", || false).await;
     assert!(ended.is_some_and(|ended| ended.is_ok()), "it ends, cleanly");
     assert!(sink.received().is_empty(), "nothing was delivered");
@@ -742,18 +742,6 @@ pub const CHECKS: &[&str] = &[
     "a_transport_is_attached_once_before_its_first_delivery",
     "a_stream_opened_now_delivers_only_what_follows_the_attach",
 ];
-
-fn stream(aggregate: &str, n: u8) -> Cover {
-    Cover {
-        aggregate: aggregate.to_string(),
-        root: Some(Uuid::from_bytes([n; 16])),
-        edition: None,
-    }
-}
-
-fn credit(instances: usize) -> Credit {
-    Credit::new(NonZeroUsize::new(instances).unwrap_or(NonZeroUsize::MIN))
-}
 
 /// What a run is opened with: its scope, its credit, and its marks.
 type Opened<'a> = (&'a Scope, Credit, &'a [(Cover, u64)]);
@@ -913,57 +901,6 @@ impl Sink for Taking {
     }
 }
 
-/// A run being driven by hand, bounded by the harness's deadline.
-struct Driven<'a, F> {
-    run: Pin<&'a mut F>,
-    deadline: Pin<Box<dyn Future<Output = ()> + 'a>>,
-}
-
-impl<'a, F: Future> Driven<'a, F> {
-    fn new<H: TransportHarness>(harness: &'a H, run: Pin<&'a mut F>) -> Driven<'a, F> {
-        Driven {
-            run,
-            deadline: harness.deadline(),
-        }
-    }
-
-    /// Poll the run until `holds` (`None`, the run still going) or it ends
-    /// (`Some`: what it returned), by the deadline otherwise. It keeps the
-    /// runtime polling while it waits.
-    async fn until(&mut self, what: &str, mut holds: impl FnMut() -> bool) -> Option<F::Output> {
-        self.polling(what, |_| holds()).await
-    }
-
-    /// As [`Driven::until`], `holds` given the context the run is polled
-    /// with: a future of the check polled beside it.
-    async fn polling(
-        &mut self,
-        what: &str,
-        mut holds: impl FnMut(&mut Context<'_>) -> bool,
-    ) -> Option<F::Output> {
-        poll_fn(|cx| {
-            if let Poll::Ready(ended) = self.run.as_mut().poll(cx) {
-                return Poll::Ready(Some(ended));
-            }
-            if holds(cx) {
-                return Poll::Ready(None);
-            }
-            cx.waker().wake_by_ref();
-            match self.deadline.as_mut().poll(cx) {
-                Poll::Ready(()) => panic!("{what}: timed out"),
-                Poll::Pending => Poll::Pending,
-            }
-        })
-        .await
-    }
-}
-
-/// Count one, and whether `limit` is reached.
-fn bump(count: &mut usize, limit: usize) -> bool {
-    *count += 1;
-    *count >= limit
-}
-
 /// Run `transport` into `sink` while `steps` does its work, then stop it
 /// and require it to drain and end cleanly. A run that ends before it is
 /// stopped, or fails, fails the check.
@@ -996,7 +933,7 @@ async fn running_opened<H, T, F>(
 {
     let (handle, stopped) = stop();
     let mut run = pin!(transport.run(opened, sink, stopped));
-    let mut driven = Driven::new(harness, run.as_mut());
+    let mut driven = Driven::new(run.as_mut(), harness.deadline());
     let mut steps = pin!(steps(handle.clone()));
     let early = driven
         .polling("the check", |cx| steps.as_mut().poll(cx).is_ready())
@@ -1025,7 +962,7 @@ async fn crashing<H, T, F>(
 {
     let (_handle, stopped) = stop();
     let mut run = pin!(transport.run(opening(scope, credit, marks), sink, stopped));
-    let mut driven = Driven::new(harness, run.as_mut());
+    let mut driven = Driven::new(run.as_mut(), harness.deadline());
     let mut steps = pin!(steps);
     let early = driven
         .polling("the check", |cx| steps.as_mut().poll(cx).is_ready())
@@ -1074,21 +1011,4 @@ async fn until<H: TransportHarness>(
         }
     })
     .await;
-}
-
-/// Pending `times` times, waking itself: lets everything else polled beside
-/// it run.
-async fn yields(times: usize) {
-    for _ in 0..times {
-        let mut yielded = false;
-        poll_fn(|cx| {
-            if yielded {
-                return Poll::Ready(());
-            }
-            yielded = true;
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        })
-        .await;
-    }
 }
