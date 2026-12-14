@@ -46,7 +46,7 @@
 //!   and its handler's context. [`Decides`] and [`Ingests`] say what an
 //!   aggregate takes, for the checks on a policy.
 //! - [`AsyncProjector`] and [`ProjectionContext`]: a projector, its
-//!   failure a [`Bug`] ([`ProjectionFailure`]), fatal or retryable.
+//!   failure a [`Bug`] ([`IntoBug`]), fatal or retryable.
 //! - [`assert_step_idempotent`]: the test helper for a continuation step,
 //!   which must be idempotent on its own result (there is no step cap).
 //! - [`TypeName`]: a message's package and name, as the generated
@@ -124,8 +124,8 @@ pub use angzarr_router::error::RetryableStatus;
 /// `Result<FactEmit<Self>, Bug>` as well.
 pub use angzarr_router::aggregate::FactEmit;
 
-/// A fact handler's and a projector's failure: see [`FactEmit`] and
-/// [`Projecting`].
+/// A fact handler's, a projector's and a policy's failure: see
+/// [`FactEmit`], [`Projecting`] and [`Policy::on_event`].
 pub use angzarr_router::error::{Bug, BugExt};
 
 /// What a handler, or a continuation step, reads besides the instance and
@@ -618,8 +618,9 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// a generated policy's adapter implements (answering refusals) and a hand-written policy
 /// implements as it is. Policies should not fail for business reasons:
 /// they react to events the application's own aggregates created, so an `Err`
-/// is a bug, dead-lettered as
-/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed).
+/// is a [`Bug`], dead-lettered as
+/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), or, marked
+/// retryable ([`Bug::retryable`]), retried with capped backoff first.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
 
 /// A typed process manager: the kernel's one
@@ -646,9 +647,9 @@ pub use super::outputs::{
 };
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
-/// is any [`Diagnostic`](coded_diagnostic::Diagnostic): a bug,
-/// dead-lettered as
-/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed)): what it
+/// is a [`Bug`]: dead-lettered as
+/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), or retried
+/// first when it is retryable): what it
 /// sends its target `T` ([`CommandTarget`]: an aggregate here, or a remote
 /// one's command set), each with the root of the stream it is for, in
 /// order: commands of types `T` decides ([`Decides`],
@@ -1527,35 +1528,36 @@ pub fn managed_refusal_answer<E: super::Payload, M, X: coded_diagnostic::Diagnos
 
 /// A policy's event handler's answer as
 /// [`Policy::on_event`] returns it: its commands
-/// for the target `T`, as handled (`Some`); or its error as a [`Report`],
-/// whose code and args are the dead letter's `cause`.
-pub fn policy_answer<T: CommandTarget, E: coded_diagnostic::Diagnostic>(
+/// for the target `T`, as handled (`Some`); or its error as a [`Bug`]
+/// ([`IntoBug`]), whose code and args are the dead letter's `cause`, and
+/// whose status, when it is retryable, the kernel retries it under.
+pub fn policy_answer<T: CommandTarget, E: IntoBug>(
     answer: Result<Commands<T>, E>,
-) -> Result<Option<Commands<T>>, Report> {
-    answer.map(Some).map_err(|error| Report::of(&error))
+) -> Result<Option<Commands<T>>, Bug> {
+    answer.map(Some).map_err(IntoBug::into_bug)
 }
 
 /// A projector handler's run, boxed as [`AsyncProjector::project`]
 /// returns it for the kernel to await, its failure a [`Bug`]
-/// ([`ProjectionFailure`]): a [`Report`] or a [`Bug`].
+/// ([`IntoBug`]): a [`Report`] or a [`Bug`].
 pub fn projecting<'a, F, E>(run: F) -> Projecting<'a>
 where
     F: std::future::Future<Output = Result<(), E>> + Send + 'a,
-    E: ProjectionFailure,
+    E: IntoBug,
 {
-    Box::pin(async move { run.await.map_err(ProjectionFailure::into_bug) })
+    Box::pin(async move { run.await.map_err(IntoBug::into_bug) })
 }
 
-/// What a projector handler's run may fail with, as the [`Bug`] the
-/// kernel answers it by: a [`Report`], a bug under its code and args,
-/// dead-lettered at once (a payload that does not decode); or a [`Bug`]
-/// as it is, retryable when its handler marked it so.
-pub trait ProjectionFailure {
+/// What a projector handler's run or a policy's reaction may fail with,
+/// as the [`Bug`] the kernel answers it by: a [`Report`], a bug under its
+/// code and args, dead-lettered at once (a payload that does not decode);
+/// or a [`Bug`] as it is, retryable when its handler marked it so.
+pub trait IntoBug {
     /// This failure as a bug.
     fn into_bug(self) -> Bug;
 }
 
-impl ProjectionFailure for Report {
+impl IntoBug for Report {
     fn into_bug(self) -> Bug {
         Bug::coded(
             coded_diagnostic::Diagnostic::code(&self),
@@ -1564,7 +1566,7 @@ impl ProjectionFailure for Report {
     }
 }
 
-impl ProjectionFailure for Bug {
+impl IntoBug for Bug {
     fn into_bug(self) -> Bug {
         self
     }

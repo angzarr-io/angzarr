@@ -710,13 +710,14 @@ fn test_adapters_forward_each_handlers_context() {
     let reaction = methods(policy)[0];
     assert_eq!(
         text(&reaction.sig.output),
-        "->::core::result::Result<Commands<WalletOutput>,Report>"
+        "->::core::result::Result<Commands<WalletOutput>,::angzarr_embedded::markup::Bug,>"
     );
-    // Its outputs become the kernel's commands; a bug, or a root its
-    // outputs could not derive, its report.
+    // Its outputs become the kernel's commands; its bug the router's,
+    // retryable as it is marked; a root its outputs could not derive, a
+    // bug of its report.
     assert_eq!(
         text(&reaction.block),
-        "{crate::domain::BuyInWalletPolicy::buy_in_held(&self.0,event,ctx).map_err(|bug|Report::of(&bug))?.into_commands().map_err(|underived|Report::of(&underived))}"
+        "{crate::domain::BuyInWalletPolicy::buy_in_held(&self.0,event,ctx).map_err(::angzarr_embedded::markup::Bug::from)?.into_commands().map_err(|underived|::angzarr_embedded::markup::IntoBug::into_bug(Report::of(&underived),))}"
     );
 }
 

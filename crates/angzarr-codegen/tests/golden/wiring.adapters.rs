@@ -24,15 +24,20 @@ pub mod adapters {
             &self,
             event: &::wa::domain::ApprovalRequested,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<::ws::domain::SchedulerOutput>, Report> {
+        ) -> ::core::result::Result<
+            Commands<::ws::domain::SchedulerOutput>,
+            ::angzarr_embedded::markup::Bug,
+        > {
             crate::domain::ApprovalsSchedulerPolicy::approval_requested(
                     &self.0,
                     event,
                     ctx,
                 )
-                .map_err(|bug| Report::of(&bug))?
+                .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| Report::of(&underived))
+                .map_err(|underived| ::angzarr_embedded::markup::IntoBug::into_bug(
+                    Report::of(&underived),
+                ))
         }
         fn refused(
             &self,
@@ -70,7 +75,7 @@ pub mod adapters {
                     <Self as ::angzarr_embedded::markup::Policy>::Target,
                 >,
             >,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             match ::angzarr_embedded::markup::decode_message::<
                 ::wa::domain::ApprovalRequested,
@@ -84,7 +89,9 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }
@@ -106,11 +113,16 @@ pub mod adapters {
             &self,
             event: &::ws::domain::Fired,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<::wa::domain::ApprovalsOutput>, Report> {
+        ) -> ::core::result::Result<
+            Commands<::wa::domain::ApprovalsOutput>,
+            ::angzarr_embedded::markup::Bug,
+        > {
             crate::domain::SchedulerApprovalsPolicy::fired(&self.0, event, ctx)
-                .map_err(|bug| Report::of(&bug))?
+                .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| Report::of(&underived))
+                .map_err(|underived| ::angzarr_embedded::markup::IntoBug::into_bug(
+                    Report::of(&underived),
+                ))
         }
     }
     impl<I: crate::domain::SchedulerApprovalsPolicy> ::angzarr_embedded::markup::Policy
@@ -127,7 +139,7 @@ pub mod adapters {
                     <Self as ::angzarr_embedded::markup::Policy>::Target,
                 >,
             >,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             match ::angzarr_embedded::markup::decode_message::<
                 ::ws::domain::Fired,
@@ -141,7 +153,9 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }

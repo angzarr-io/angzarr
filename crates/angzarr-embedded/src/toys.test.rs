@@ -1616,7 +1616,7 @@ impl Policy for Bookkeeping {
         &self,
         event: &Any,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
         let cents = match AccountEvent::from_any(event) {
             Ok(AccountEvent::Deposited(cents)) => cents,
             Ok(_) => 0,
@@ -1649,7 +1649,7 @@ impl Policy for TwoLedgers {
         &self,
         _: &Any,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
         let record = ledger::Record {
             source_sequence: trigger_sequence(ctx),
             cents: 0,
@@ -1912,14 +1912,15 @@ impl crate::Policy for Unlucky {
         &self,
         event: &crate::Any,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
         else {
             return Ok(None);
         };
         if cents == 13 {
-            return Err(crate::markup::Report::new("toy-unlucky-deposit").arg("cents", cents));
+            let unlucky = crate::markup::Report::new("toy-unlucky-deposit").arg("cents", cents);
+            return Err(crate::markup::IntoBug::into_bug(unlucky));
         }
         let record = ledger::Record {
             source_sequence: trigger_sequence(ctx),

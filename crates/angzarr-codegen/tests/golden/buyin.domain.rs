@@ -527,8 +527,7 @@ pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
 /// `cause`, and the runtime alerts it and dead-letters the input at
 /// once; or, marked `retryable` (a dependency down for now), under
 /// the status the handler picks, retried with capped backoff, then
-/// dead-lettered. A policy's bug is dead-lettered at once, marked
-/// or not.
+/// dead-lettered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bug {
     pub key: &'static str,
@@ -2027,11 +2026,13 @@ for BuyInWalletPolicySends {}
 /// with a root of the target's aggregate for one naming none. `Outputs` take
 /// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
 /// defect, since a policy reacts to events the application's own aggregates
-/// recorded. Its one `refused` callback, required when a command it sends can
-/// refuse, takes the command refused, a choice of exactly those commands, and
-/// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers as a reaction does, its `Outputs` of what its
-/// `sends` lists, or its `Bug`: it cannot decline.
+/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
+/// for now), reacted to again with capped backoff first. Its one `refused`
+/// callback, required when a command it sends can refuse, takes the command
+/// refused, a choice of exactly those commands, and the refusal, a choice of
+/// exactly their refusal messages (a missing arm does not compile), and answers
+/// as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`:
+/// it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn buy_in_held(
@@ -2154,11 +2155,13 @@ impl WalletTablePolicyRefusal {
 /// with a root of the target's aggregate for one naming none. `Outputs` take
 /// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
 /// defect, since a policy reacts to events the application's own aggregates
-/// recorded. Its one `refused` callback, required when a command it sends can
-/// refuse, takes the command refused, a choice of exactly those commands, and
-/// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers as a reaction does, its `Outputs` of what its
-/// `sends` lists, or its `Bug`: it cannot decline.
+/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
+/// for now), reacted to again with capped backoff first. Its one `refused`
+/// callback, required when a command it sends can refuse, takes the command
+/// refused, a choice of exactly those commands, and the refusal, a choice of
+/// exactly their refusal messages (a missing arm does not compile), and answers
+/// as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`:
+/// it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn captured(

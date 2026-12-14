@@ -1,9 +1,15 @@
 //! What the tests share: the registry of the app's components, books as a
 //! client sends them, and two ways to run them: the pipeline on one stream
 //! in memory, with no store (`Stream::execute`, test support), and the
-//! kernel over angzarr-ports' in-memory store, as an application does.
+//! kernel over angzarr-ports' in-memory store, as an application does;
+//! and the timer and runner a retry test drives the kernel or a bus with.
 
 use std::convert::Infallible;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
 
 use angzarr_embedded::markup::{self, DomainMessage};
 use angzarr_embedded::testing::{MemoryStore, block_on_ready};
@@ -11,8 +17,8 @@ use angzarr_embedded::v1::{
     ClientProvenance, CommandBook, CommandPage, Cover, EventPage, Uuid, command_page,
 };
 use angzarr_embedded::{
-    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, MemoryDeadLetters, Payload,
-    Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Upcaster,
+    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, MemoryDeadLetters, OnRetryable,
+    Payload, Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Upcaster, Wait,
 };
 
 use crate::adapters;
@@ -212,4 +218,78 @@ pub fn pages(store: &Mem, cover: &Cover) -> Option<Vec<EventPage>> {
     let stream = StreamRef::try_from(cover).unwrap();
     let slice = block_on_ready(store.read(stream, 0, None)).unwrap();
     (slice.next_sequence > 0).then_some(slice.pages)
+}
+
+// ------------------------------------------------------------ retries
+
+/// Waits that end as soon as everything else ready has run (one yield),
+/// each backoff kept: the kernel's and the bus's timer, so every retry
+/// runs now and in order, and a bus's poll loop never starves its
+/// deliveries.
+#[derive(Default)]
+pub struct Waits(Mutex<Vec<Duration>>);
+
+/// Pending once, waking itself; then ready.
+struct YieldOnce(bool);
+
+impl Future for YieldOnce {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+impl Waits {
+    pub fn waited(&self) -> Vec<Duration> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Wait for Waits {
+    fn wait(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.0.lock().unwrap().push(backoff);
+        Box::pin(YieldOnce(false))
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+}
+
+/// Two retries, 10 ms doubling, no jitter.
+pub fn two_retries() -> OnRetryable {
+    OnRetryable {
+        max_retries: 2,
+        initial_backoff: Duration::from_millis(10),
+        multiplier: 2.0,
+        max_backoff: Duration::from_secs(1),
+        jitter: 0.0,
+        ..OnRetryable::default()
+    }
+}
+
+/// Run `future` on this thread to its end, parked while it waits, woken
+/// by its own wakes: the bus needs no runtime of angzarr's.
+pub fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::park();
+    }
 }

@@ -6,12 +6,8 @@
 //! from its generated descriptor.
 
 use std::convert::Infallible;
-use std::future::Future;
 use std::num::NonZeroUsize;
-use std::pin::Pin;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
@@ -24,7 +20,7 @@ use angzarr_embedded::v1::Uuid;
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::{
     Answer, Bus, CatchUp, Failure, GeneratedDescriptors as _, Host, Kernel, MemoryDeadLetters,
-    OnRetryable, Registry, StreamRef, Wait,
+    Registry, StreamRef,
 };
 
 use super::*;
@@ -135,58 +131,6 @@ fn a_generated_projector_is_caught_up_from_the_store() {
 
 // ------------------------------------------------------------ retryable
 
-/// Waits that end as soon as everything else ready has run (one yield),
-/// each backoff kept: the kernel's and the bus's timer, so every retry
-/// runs now and in order, and a bus's poll loop never starves its
-/// deliveries.
-#[derive(Default)]
-struct Waits(Mutex<Vec<Duration>>);
-
-/// Pending once, waking itself; then ready.
-struct YieldOnce(bool);
-
-impl Future for YieldOnce {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
-            return Poll::Ready(());
-        }
-        self.0 = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    }
-}
-
-impl Waits {
-    fn waited(&self) -> Vec<Duration> {
-        self.0.lock().unwrap().clone()
-    }
-}
-
-impl Wait for Waits {
-    fn wait(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-        self.0.lock().unwrap().push(backoff);
-        Box::pin(YieldOnce(false))
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
-}
-
-/// Two retries, 10 ms doubling, no jitter.
-fn two_retries() -> OnRetryable {
-    OnRetryable {
-        max_retries: 2,
-        initial_backoff: Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: Duration::from_secs(1),
-        jitter: 0.0,
-        ..OnRetryable::default()
-    }
-}
-
 /// The wallet at [`root`] opened with a bonus of 5 through a kernel
 /// retrying as [`two_retries`], the balances projector on `port`
 /// registered inline: what the call answered, its dead letters and the
@@ -278,26 +222,6 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     assert!(waited.is_empty(), "{waited:?}");
     assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(letters[0].retry_count, 0);
-}
-
-/// Run `future` on this thread to its end, parked while it waits, woken
-/// by its own wakes: the bus needs no runtime of angzarr's.
-fn block_on<F: Future>(future: F) -> F::Output {
-    struct Unpark(std::thread::Thread);
-    impl Wake for Unpark {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
-    loop {
-        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
-            return out;
-        }
-        std::thread::park();
-    }
 }
 
 /// The wallet at [`root`] opened with a bonus of 5 with no projector,

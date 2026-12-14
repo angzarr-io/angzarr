@@ -500,8 +500,7 @@ fn handler_context(serving: bool) -> TokenStream {
         /// `cause`, and the runtime alerts it and dead-letters the input at
         /// once; or, marked `retryable` (a dependency down for now), under
         /// the status the handler picks, retried with capped backoff, then
-        /// dead-lettered. A policy's bug is dead-lettered at once, marked
-        /// or not.
+        /// dead-lettered.
         #[derive(Clone, Debug, PartialEq, Eq)]
         pub struct Bug {
             pub key: &'static str,

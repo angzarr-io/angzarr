@@ -791,7 +791,7 @@ pub trait Policy: Send + Sync + 'static {
                                          // are those of the events it names
     type Target: CommandTarget;          // an Aggregate, or a remote aggregate's name and commands
     fn on_event(&self, event: &Any, ctx: &PolicyContext)
-        -> Result<Option<Commands<Self::Target>>, Report>;
+        -> Result<Option<Commands<Self::Target>>, Bug>;   // a bug, or a retryable one (Bug::retryable)
     fn on_refused(&self, refused: &Refused) -> Result<Any, Report>   // its ONE ReactToRefusal callback
         { /* ANGZARR_REASON_NO_REFUSAL_HANDLER: a bug */ }
 }

@@ -57,6 +57,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::FactEmit",
     "angzarr_embedded::markup::Fails",
     "angzarr_embedded::markup::Ingests",
+    "angzarr_embedded::markup::IntoBug::into_bug",
     "angzarr_embedded::markup::Managed",
     "angzarr_embedded::markup::managed_answer",
     "angzarr_embedded::markup::managed_refusal_answer",

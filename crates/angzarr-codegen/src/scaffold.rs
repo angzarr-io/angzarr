@@ -665,7 +665,9 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              `send` for a type naming its stream by its `(root)` field, `send_to` with a \
              root of the target's aggregate for one naming none. `Outputs` take only what \
              its `sends` lists: anything else does not compile. Or its `Bug`: a defect, \
-             since a policy reacts to events the application's own aggregates recorded. \
+             since a policy reacts to events the application's own aggregates recorded, \
+             dead-lettered at once, or, marked `retryable` (a dependency down for now), \
+             reacted to again with capped backoff first. \
              Its one `refused` \
              callback, required when a command it sends can refuse, takes the command \
              refused, a choice of exactly those commands, and the refusal, a choice of \
@@ -2046,6 +2048,9 @@ pub(crate) fn policy_adapter(
     let events = (component.events.iter())
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
+    // Its interface's `Bug` as the router's: fatal, or retryable under the
+    // status its handler marked it with; a root it cannot derive, fatal.
+    let root = root();
     let methods = component.events.iter().zip(&events).map(|(event, ty)| {
         let m = format_ident!("{}", method(event.name()));
         quote! {
@@ -2053,11 +2058,11 @@ pub(crate) fn policy_adapter(
                 &self,
                 event: &#ty,
                 ctx: &PolicyContext,
-            ) -> ::core::result::Result<Commands<#target_ty>, Report> {
+            ) -> ::core::result::Result<Commands<#target_ty>, #root::markup::Bug> {
                 #interface::#m(&self.0, event, ctx)
-                    .map_err(|bug| Report::of(&bug))?
+                    .map_err(#root::markup::Bug::from)?
                     .into_commands()
-                    .map_err(|underived| Report::of(&underived))
+                    .map_err(|underived| #root::markup::IntoBug::into_bug(Report::of(&underived)))
             }
         }
     });

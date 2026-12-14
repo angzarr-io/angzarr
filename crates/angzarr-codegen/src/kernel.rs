@@ -320,7 +320,7 @@ pub(crate) fn policy(
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
-                    return ::core::result::Result::Err(#m::Report::of(&error));
+                    return ::core::result::Result::Err(#m::IntoBug::into_bug(#m::Report::of(&error)));
                 }
             }
         }
@@ -342,7 +342,7 @@ pub(crate) fn policy(
                 &self,
                 event: &#root::Any,
                 ctx: &#m::PolicyContext,
-            ) -> ::core::result::Result<::core::option::Option<#m::Commands<<Self as #m::Policy>::Target>>, #m::Report> {
+            ) -> ::core::result::Result<::core::option::Option<#m::Commands<<Self as #m::Policy>::Target>>, #m::Bug> {
                 #(#reactions)*
                 let _ = (event, ctx);
                 ::core::result::Result::Ok(::core::option::Option::None)

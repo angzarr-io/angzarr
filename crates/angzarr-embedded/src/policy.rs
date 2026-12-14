@@ -44,7 +44,7 @@ use angzarr_proto::v1::{
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
-use angzarr_router::error::{AngzarrReason, CodedError};
+use angzarr_router::error::{AngzarrReason, Bug, CodedError};
 use angzarr_router::policy::{PolicyDispatch, RefusalContext};
 use angzarr_router::router::PolicyComponent as _;
 use angzarr_router::EventMetaExt as _;
@@ -469,7 +469,11 @@ pub fn no_refusal_handler(refused: &Refused) -> Report {
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
 /// dead-lettered by its code and args, its position moved past the
 /// trigger (unless the kernel says to stay:
-/// [`Kernel::on_policy_bug`](super::Kernel::on_policy_bug)). A fact is
+/// [`Kernel::on_policy_bug`](super::Kernel::on_policy_bug)); one the
+/// policy marks retryable (a dependency down for now:
+/// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted
+/// to again with capped backoff ([`OnRetryable`](super::OnRetryable)), and
+/// at the cap dead-lettered the same way. A fact is
 /// recorded by its target and never refused: one that fails holds the
 /// policy's position, whatever the bug setting, so it is sent again
 /// (decision 14.120); one refused because its edition ended is skipped;
@@ -514,12 +518,13 @@ pub trait Policy: Send + Sync + 'static {
     /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), is
     /// dead-lettered as a handler's bug (its reason
     /// `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, the error's code and args
-    /// its `cause`), and its position moves past the event.
+    /// its `cause`), and its position moves past the event; a retryable
+    /// one is reacted to again first, to the kernel's cap.
     fn on_event(
         &self,
         event: &Any,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Self::Target>>, Report>;
+    ) -> Result<Option<Commands<Self::Target>>, Bug>;
 
     /// angzarr's `PolicyService.ReactToRefusal`, the policy's ONE refusal
     /// callback (decision 14.89), for the refusal of a command it sent: its
@@ -846,7 +851,8 @@ pub(crate) fn described<P: Policy>(
 /// each output for the target's stream at the root it names; and its one
 /// ReactToRefusal callback runs [`Policy::on_refused`]. Either's error is
 /// carried as a handler's bug (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`,
-/// its code and args the cause), but for the default translation, which is
+/// its code and args the cause; `on_event`'s under its status when it is
+/// retryable), but for the default translation, which is
 /// answered as the router answers a policy with no callback,
 /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`. The kernel addresses and checks the
 /// outputs ([`check_outputs`]).
@@ -864,7 +870,7 @@ fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
             let ctx = PolicyContext::of(trigger, page.meta.cloned().unwrap_or_default());
             let outputs = policy
                 .on_event(event, &ctx)
-                .map_err(|failure| super::route::bug(&failure))?
+                .map_err(angzarr_router::error::HandlerError::from)?
                 .map_or_else(Vec::new, Commands::into_outputs);
             Ok(outputs)
         });

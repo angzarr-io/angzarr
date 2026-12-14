@@ -729,11 +729,16 @@ pub mod adapters {
             &self,
             event: &Noted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<AuditOutput>, Report> {
+        ) -> ::core::result::Result<
+            Commands<AuditOutput>,
+            ::angzarr_embedded::markup::Bug,
+        > {
             crate::domain::LedgerAuditPolicy::noted(&self.0, event, ctx)
-                .map_err(|bug| Report::of(&bug))?
+                .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| Report::of(&underived))
+                .map_err(|underived| ::angzarr_embedded::markup::IntoBug::into_bug(
+                    Report::of(&underived),
+                ))
         }
         fn refused(
             &self,
@@ -766,7 +771,7 @@ pub mod adapters {
                     <Self as ::angzarr_embedded::markup::Policy>::Target,
                 >,
             >,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             match ::angzarr_embedded::markup::decode_message::<Noted>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
@@ -778,7 +783,9 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }

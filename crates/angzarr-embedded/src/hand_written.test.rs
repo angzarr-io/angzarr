@@ -31,8 +31,8 @@ use ::angzarr_embedded::angzarr_router::cpb;
 use ::angzarr_embedded::angzarr_router::error::CodedError;
 use ::angzarr_embedded::angzarr_router::router::CommandHandler;
 use ::angzarr_embedded::markup::{
-    self, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed, Ingests,
-    Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
+    self, Bug, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed,
+    Ingests, IntoBug as _, Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
@@ -486,16 +486,13 @@ impl Policy for NoteBumps {
     type Sources = Counter;
     type Target = Counter;
 
-    fn on_event(
-        &self,
-        event: &Any,
-        _: &PolicyContext,
-    ) -> Result<Option<Commands<Counter>>, Report> {
-        let Some(_bumped) = markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e))?
+    fn on_event(&self, event: &Any, _: &PolicyContext) -> Result<Option<Commands<Counter>>, Bug> {
+        let Some(_bumped) =
+            markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
             return Ok(None);
         };
-        markup::policy_answer::<Counter, Infallible>(Ok(Commands::none().to(notes(), Note)))
+        markup::policy_answer::<Counter, Bug>(Ok(Commands::none().to(notes(), Note)))
     }
 }
 
@@ -557,12 +554,13 @@ impl Policy for BankBumps {
     type Sources = Counter;
     type Target = Bank;
 
-    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Bank>>, Report> {
-        let Some(bumped) = markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e))?
+    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Bank>>, Bug> {
+        let Some(bumped) =
+            markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
             return Ok(None);
         };
-        markup::policy_answer::<Bank, Infallible>(Ok(Commands::none().to(
+        markup::policy_answer::<Bank, Bug>(Ok(Commands::none().to(
             ctx.source_root().clone(),
             Deposit {
                 cents: bumped.by * 100,
@@ -928,15 +926,11 @@ impl Policy for PlayerBumps {
     type Sources = Player;
     type Target = Counter;
 
-    fn on_event(
-        &self,
-        event: &Any,
-        ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Counter>>, Report> {
+    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Counter>>, Bug> {
         if type_name(&event.type_url) != MOVE_DECIDED {
             return Ok(None);
         }
-        markup::policy_answer::<Counter, Infallible>(Ok(
+        markup::policy_answer::<Counter, Bug>(Ok(
             Commands::none().to(ctx.source_root().clone(), Bump { by: 1 })
         ))
     }
