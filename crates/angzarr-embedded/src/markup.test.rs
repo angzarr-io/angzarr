@@ -2,8 +2,10 @@
 //! on the projector port ([`Projected`]), taken out while a dispatch runs
 //! it, which must always come back, a dispatch waiting for it sleeping
 //! until it does; the contexts a handler, a policy and a projector read;
-//! a handler's failure ([`Failed`]); and the typed readers of a payload
-//! ([`decode_message`], [`TypedRefusal`]).
+//! a handler's failure ([`Failed`]); the typed readers of a payload
+//! ([`decode_message`], [`TypedRefusal`]); and the client library's step
+//! idempotence test helpers, on the hand-written counter
+//! (`hand_written.test.rs`).
 
 use std::future::Future;
 use std::pin::pin;
@@ -387,4 +389,117 @@ fn a_process_managers_answer_is_its_reaction_or_its_reported_bug() {
     let failed =
         managed_refusal_answer::<Recorded, Unsendable, _>(Err(NegativeTotal { total: -1 }));
     assert!(failed.is_err());
+}
+
+/// The client library's step idempotence test helpers (C-0853, C-0878;
+/// decision 14.104), on the hand-written counter: an aggregate of
+/// angzarr-embedded as a dependent sees it (`::angzarr_embedded`, the
+/// build of this crate its tests depend on), whose unit tests are where the
+/// helpers are called.
+mod step_helpers {
+    use ::angzarr_embedded::markup::{
+        assert_fact_step_idempotent, assert_step_idempotent, Bug, CommandContext, Context, Emit,
+        FactEmit, Failed, Unrefusable,
+    };
+    use ::angzarr_embedded::Payload as _;
+
+    use crate::hand_written::{Bumped, Counter, CounterEvent};
+    use crate::toys::instant;
+
+    /// The counter's continuation step bumping it up to ten: idempotent on
+    /// its own result, since at ten it emits nothing.
+    fn up_to_ten(counter: &Counter, _: &Context) -> Result<Option<Bumped>, Failed<Unrefusable>> {
+        Ok((counter.total < 10).then(|| Bumped {
+            by: 10 - counter.total,
+        }))
+    }
+
+    /// A step bumping the counter by one whenever it runs: never
+    /// idempotent.
+    fn always_one(_: &Counter, _: &Context) -> Result<Bumped, Failed<Unrefusable>> {
+        Ok(Bumped { by: 1 })
+    }
+
+    /// A step emitting nothing that continues every time it runs: never
+    /// idempotent, though it emits nothing.
+    fn always_continues(_: &Counter, _: &Context) -> Result<Emit<Counter>, Failed<Unrefusable>> {
+        let nothing = |_: &Counter, _: &Context| Ok::<_, Failed<Unrefusable>>(None::<Bumped>);
+        Ok(Emit::none().then(nothing))
+    }
+
+    /// The step helper passes a step idempotent on its own result and
+    /// hands back the instance its first run left (C-0853): here the
+    /// counter brought to ten. Guards the helper that skips applying the
+    /// first run's events (it would see the step emit again) or hands back
+    /// the instance it was given.
+    #[test]
+    fn the_step_helper_passes_an_idempotent_step() {
+        let ctx = Context::new(instant(1));
+        let after = assert_step_idempotent(Counter::default(), up_to_ten, &ctx);
+        assert_eq!(after.total, 10);
+    }
+
+    /// The step helper fails a step that emits again on its own result,
+    /// naming what the second run emitted (C-0853): a chain through such a
+    /// step never settles, since there is no step cap.
+    #[test]
+    #[should_panic(
+        expected = "the step is not idempotent: re-run on its own result, it emitted [Bumped(Bumped { by: 1 })]"
+    )]
+    fn the_step_helper_fails_a_step_that_emits_again() {
+        assert_step_idempotent(Counter::default(), always_one, &Context::new(instant(1)));
+    }
+
+    /// The step helper fails a step that emits nothing but continues again
+    /// on its own result: it never settles either.
+    #[test]
+    #[should_panic(
+        expected = "the step is not idempotent: re-run on its own result, it emitted [] and continued"
+    )]
+    fn the_step_helper_fails_a_step_that_continues_again() {
+        assert_step_idempotent(
+            Counter::default(),
+            always_continues,
+            &Context::new(instant(1)),
+        );
+    }
+
+    /// The counter's fact step bumping it up to ten: idempotent on its own
+    /// result.
+    fn fact_up_to_ten(counter: &Counter, _: &CommandContext) -> Result<FactEmit<Counter>, Bug> {
+        let bump = (counter.total < 10).then(|| {
+            CounterEvent::Bumped(Bumped {
+                by: 10 - counter.total,
+            })
+            .to_any()
+        });
+        Ok(FactEmit::of(bump))
+    }
+
+    /// A fact step bumping the counter by one whenever it runs: never
+    /// idempotent.
+    fn fact_always_one(_: &Counter, _: &CommandContext) -> Result<FactEmit<Counter>, Bug> {
+        Ok(FactEmit::of([
+            CounterEvent::Bumped(Bumped { by: 1 }).to_any()
+        ]))
+    }
+
+    /// The fact step helper passes a fact step idempotent on its own result
+    /// (C-0878; decisions 14.104 and 14.110), its own events folded in
+    /// through the counter's applier. Guards the helper that skips the fold
+    /// (it would see the step emit again).
+    #[test]
+    fn the_fact_step_helper_passes_an_idempotent_step() {
+        let ctx = CommandContext::default();
+        assert_fact_step_idempotent(&Counter::default(), fact_up_to_ten, &ctx);
+    }
+
+    /// The fact step helper fails a fact step that emits again on its own
+    /// result, naming what the second run emitted (C-0878).
+    #[test]
+    #[should_panic(expected = "the fact step is not idempotent: EmittedAgain")]
+    fn the_fact_step_helper_fails_a_step_that_emits_again() {
+        let ctx = CommandContext::default();
+        assert_fact_step_idempotent(&Counter::default(), fact_always_one, &ctx);
+    }
 }

@@ -145,7 +145,7 @@ pub struct Bump {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Bumped {
-    by: i64,
+    pub(crate) by: i64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -376,7 +376,7 @@ impl markup::Fails<Counter> for BumpRefuses {
 /// A running total, written by hand.
 #[derive(Clone, Debug, Default)]
 pub struct Counter {
-    total: i64,
+    pub(crate) total: i64,
 }
 
 impl Counter {

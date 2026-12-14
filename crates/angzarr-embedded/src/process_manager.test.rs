@@ -49,6 +49,9 @@ struct Answers {
     pays: bool,
     /// It sends its `Record` twice: two outputs of one step.
     twice: bool,
+    /// It sends its `Record` as a fact: a type the ledger takes as a
+    /// command and in no fact handler, its bad output.
+    record_as_fact: bool,
     /// Its refusal callback's failure, in place of its answer: its own
     /// `Recorded` event (source sequence [`REFUSED`]) caused by the event
     /// that caused the refused command.
@@ -72,6 +75,7 @@ impl Default for Answers {
             cents: 0,
             pays: false,
             twice: false,
+            record_as_fact: false,
             refusal_fails: None,
             refusals: Arc::default(),
         }
@@ -135,9 +139,13 @@ impl ProcessManagerHandler for Onboarding {
                     source_sequence: at.sequence,
                     cents: self.answers.cents,
                 };
+                let body = match self.answers.record_as_fact {
+                    true => cpb::output::Body::Fact(crate::pack(&record)),
+                    false => cpb::output::Body::Command(crate::pack(&record)),
+                };
                 let output = cpb::Output {
                     root: Some(ledger_root()),
-                    body: Some(cpb::output::Body::Command(crate::pack(&record))),
+                    body: Some(body),
                     cause,
                 };
                 if self.answers.twice {
@@ -1323,6 +1331,79 @@ mod failing_destinations {
         assert_eq!(command.cover.unwrap().aggregate, "ledger");
         let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
         assert!(owed.is_empty(), "its entry is done: {owed:?}");
+    }
+
+    /// A fact the process manager sends that its destination refuses as
+    /// the fact itself bad (here its `Record`, a type the ledger takes in no
+    /// fact handler: `ANGZARR_REASON_NO_FACT_HANDLER`) is the process
+    /// manager's bug, never a fact to send again (process-managers.md §6,
+    /// command-handling.md §3, dead-letters.md §1; C-1068): its trigger is
+    /// dead-lettered once, as rejected_events under the destination's
+    /// reason, its outbox entry is done, and a resume sends nothing. Guards
+    /// the failure mode of the bad fact left owed with no letter, sent again
+    /// by every resume for ever.
+    #[test]
+    fn a_sent_fact_refused_as_bad_output_dead_letters_its_trigger_and_is_cleared() {
+        let answers = Answers {
+            record_as_fact: true,
+            ..Answers::default()
+        };
+        let (registry, _handed) = registered(OPENED, answers);
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        run(&store, &registry, &log, AccountCmd::Open, 1);
+        assert_eq!(owed(&store), 0, "its entry is done: {:?}", log.letters());
+        let letter = crate::toys::one_letter(log.letters());
+        assert_eq!(letter.source_component, NAME);
+        let Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) = &letter.payload
+        else {
+            panic!("rejected_events: {:?}", letter.payload);
+        };
+        assert_eq!(book.cover, Some(cover("account", 1)), "its trigger's book");
+        assert!(
+            format!("{:?}", letter.why).contains("ANGZARR_REASON_NO_FACT_HANDLER"),
+            "the destination's reason: {:?}",
+            letter.why
+        );
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries());
+        for n in [2, 3] {
+            let resumed = kernel.resume(&store, &at(n)).ready();
+            assert!(resumed.is_ok(), "{:?}", resumed.err());
+        }
+        assert_eq!(log.letters().len(), 1, "nothing sent again");
+        assert_eq!(owed(&store), 0);
+        assert_eq!(pages(&store, &ledger_cover()), [], "nothing recorded");
+    }
+
+    /// Under `OnPolicyBug::Stay` the process manager's bad fact holds, as
+    /// a policy's relayed bad fact does: its trigger dead-lettered and its
+    /// outbox entry left owed, so a resume sends it again while the bug
+    /// stands. Guards the bug setting ignored on a process manager's send.
+    #[test]
+    fn under_stay_a_sent_fact_refused_as_bad_output_stays_owed() {
+        let answers = Answers {
+            record_as_fact: true,
+            ..Answers::default()
+        };
+        let (registry, _handed) = registered(OPENED, answers);
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_policy_bug(crate::OnPolicyBug::Stay);
+        let _answered = kernel
+            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        assert_eq!(owed(&store), 1, "held");
+        let letter = crate::toys::one_letter(log.letters());
+        assert!(
+            matches!(
+                letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
+            ),
+            "its trigger: {letter:?}"
+        );
     }
 
     /// A refusal callback's events are stamped as React's are, at the
