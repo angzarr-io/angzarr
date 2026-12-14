@@ -114,11 +114,11 @@ use super::policy::{
     answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, page_of,
     refusal_answered, Order,
 };
-use super::registry::{PolicyEntry, ProjectorEntry, Registry};
+use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
 use super::store::StreamRef;
-use super::store::{write_owned_letters, Advance, DeadLetter, Store, StoreError, StorePort, Write};
+use super::store::{Advance, DeadLetter, Store, StoreError, StorePort};
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
@@ -2044,6 +2044,32 @@ fn given_up(failure: &Failure<Rejected>) -> bool {
     )
 }
 
+/// Whose outbox entries a relay sends ([`Run::relay_owed_of`]): a policy
+/// a bus serves, or a process manager, the registry's or a bus's.
+#[derive(Clone, Copy)]
+pub(crate) enum OutboxOwner<'e> {
+    Policy(&'e PolicyEntry),
+    Manager(&'e ProcessManagerEntry),
+}
+
+impl<'e> OutboxOwner<'e> {
+    /// Its name, its entries' origin.
+    fn name(self) -> &'e str {
+        match self {
+            OutboxOwner::Policy(policy) => policy.name(),
+            OutboxOwner::Manager(manager) => &manager.name,
+        }
+    }
+
+    /// Its kind, as its dead letters name it.
+    fn component(self) -> Component<'e> {
+        match self {
+            OutboxOwner::Policy(policy) => Component::policy(policy.name()),
+            OutboxOwner::Manager(manager) => manager.component(),
+        }
+    }
+}
+
 /// What came of an event handler's output whose step failed, neither
 /// landed, settled by its dead letter, nor refused with a typed refusal
 /// ([`Run::unlanded`]).
@@ -2720,9 +2746,8 @@ impl<'k> Run<'k> {
     /// [`Run::settled_by_letter`], `positions` then written alone), what
     /// came of it ([`Unlanded`]), or its typed refusal with the output as
     /// delivered, for the sender's refusal path. One rule for an output
-    /// sent inline ([`Run::output`]), relayed from a policy's outbox
-    /// ([`Run::step_relayed`]) or from a process manager's
-    /// ([`Run::send_managed`]).
+    /// sent inline ([`Run::output`]) or relayed from an outbox
+    /// ([`Run::send_owed`]).
     pub(super) async fn sent<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,

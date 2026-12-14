@@ -55,7 +55,7 @@ use prost_types::Timestamp;
 
 use super::dead_letter::Component;
 use super::error::KernelError;
-use super::handle::{Kernel, Wait};
+use super::handle::{Kernel, OutboxOwner, Wait};
 use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
@@ -441,12 +441,13 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     ) -> Result<(), KernelError> {
         let now = (self.clock)();
         match handler {
-            Handler::Policy(BusPolicy {
-                served: Served::Policy(entry),
-            }) => self.kernel.relay_pending(self.store, entry, now).await,
-            Handler::Policy(BusPolicy {
-                served: Served::Manager(entry),
-            }) => self.kernel.relay_owed_served(self.store, entry, now).await,
+            Handler::Policy(BusPolicy { served }) => {
+                let owner = match served {
+                    Served::Policy(entry) => OutboxOwner::Policy(entry),
+                    Served::Manager(entry) => OutboxOwner::Manager(entry),
+                };
+                self.kernel.relay_served(self.store, owner, now).await
+            }
             Handler::Projector { .. } => Ok(()),
         }
     }

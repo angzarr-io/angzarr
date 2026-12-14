@@ -458,10 +458,13 @@ impl<S: Store> StorePort<'_, S> {
     /// letters the step raised, placed at `trigger` where a letter names no
     /// place of its own: another component's each in its own write first,
     /// so a crash between leaves the entry pending, never a step cleared
-    /// without its letter.
+    /// without its letter (a letter is keyed by its place: written again,
+    /// it is the one letter). With no letter of `owner`'s own to keep, a
+    /// `plain` clear is the store's outbox's alone (a policy's entry); any
+    /// other is a write (a process manager's).
     pub(crate) async fn clear_entry(
         &mut self,
-        owner: &str,
+        (owner, plain): (&str, bool),
         id: &angzarr_ports::Uuid,
         trigger: Option<(&Cover, u64)>,
     ) -> Result<(), StoreError> {
@@ -469,9 +472,29 @@ impl<S: Store> StorePort<'_, S> {
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
             (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
         write_owned_letters(self.store, &others).await?;
+        let cleared = std::slice::from_ref(id);
+        if let (true, true, Some(outbox)) = (plain, own.is_empty(), self.store.outbox()) {
+            return outbox.clear(owner, cleared).await.map(drop);
+        }
         let write = Write {
-            cleared: std::slice::from_ref(id),
+            cleared,
             dead_letters: &own,
+            ..Write::by(owner)
+        };
+        self.store.write(write).await.map(drop)
+    }
+
+    /// `owner`'s outbox entry `id` replaced by `outbox`, in one write: a
+    /// refused command's entry by what its refusal callback answered.
+    pub(crate) async fn replace_entry(
+        &mut self,
+        owner: &str,
+        id: &angzarr_ports::Uuid,
+        outbox: &[OutboxEntry],
+    ) -> Result<(), StoreError> {
+        let write = Write {
+            outbox,
+            cleared: std::slice::from_ref(id),
             ..Write::by(owner)
         };
         self.store.write(write).await.map(drop)

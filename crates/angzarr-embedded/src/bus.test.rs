@@ -7,6 +7,7 @@
 //! remote source refused, a policy moved from inline keeping its place, and
 //! `Kernel::resume` leaving it alone.
 
+use crate::handle::OutboxOwner;
 use crate::toys::Declares as _;
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -2772,8 +2773,8 @@ async fn an_owed_output_is_sent_when_the_process_manager_is_next_served() {
     assert!(pending.is_empty(), "sent, and cleared");
 }
 
-/// What opening a subscription relays (`Kernel::relay_pending`,
-/// `Kernel::relay_owed_served`) answers a store failure inside a relayed
+/// What opening a subscription relays (`Kernel::relay_served`, for a
+/// policy and a process manager alike) answers a store failure inside a relayed
 /// step: the owner's ruling (2026-12-12) that a store failure on open is
 /// loud. Guards the failure mode of the store's error, carried up from the
 /// step, swallowed as a step's own failure: the subscription opened as if
@@ -2844,7 +2845,8 @@ async fn a_store_failure_relaying_a_pending_entry_is_answered() {
     let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
     relayed_on_open::pending_policy(&store, &kernel, &served, 0).await;
     store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_pending(&store, entry_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -2866,7 +2868,8 @@ async fn a_store_failure_sending_an_owed_output_is_answered() {
             .unwrap();
     relayed_on_open::owed_manager(&store, &kernel, &served, 1).await;
     store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -2913,7 +2916,8 @@ async fn a_relayed_steps_own_failure_on_open_leaves_its_entry_pending() {
     let stepped = kernel.react_served(&store, entry_of(&served), at, &page, clock());
     assert!(stepped.await.is_err(), "the relay failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
-    let relayed = (kernel.relay_pending(&store, entry_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
     assert_eq!(relayed, Ok(()), "a step's own failure is not answered");
     assert_eq!(relayed_on_open::pending(&store), 1, "still pending");
 }
@@ -2935,7 +2939,8 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
     let stepped = kernel.manage_served(&store, manager_of(&served), at, &page, clock());
     assert!(stepped.await.is_err(), "the send failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
-    let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
     assert_eq!(relayed, Ok(()), "a step's own failure is not answered");
     assert_eq!(relayed_on_open::pending(&store), 1, "still owed");
 }
@@ -3000,7 +3005,8 @@ async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_ans
     assert_eq!(relayed_on_open::pending(&store), 1);
     let awaiting = registry_awaiting_the_upcaster();
     let kernel = kernel(&awaiting);
-    let relayed = (kernel.relay_pending(&store, entry_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
     assert!(upcaster_unavailable(&relayed), "{relayed:?}");
     assert_eq!(relayed_on_open::pending(&store), 1, "still pending");
     assert!(ledger_records(&store).is_empty());
@@ -3026,7 +3032,8 @@ async fn an_owed_output_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answ
     assert_eq!(relayed_on_open::pending(&store), 1);
     let awaiting = registry_awaiting_the_upcaster();
     let kernel = kernel(&awaiting);
-    let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
     assert!(upcaster_unavailable(&relayed), "{relayed:?}");
     assert_eq!(relayed_on_open::pending(&store), 1, "still owed");
     assert!(ledger_records(&store).is_empty());
@@ -3050,7 +3057,8 @@ async fn a_store_failure_after_a_steps_own_failure_relaying_pending_entries_is_a
     let down_once = crate::toys::ledger_failing_first(unavailable);
     let kernel = kernel(&down_once);
     store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_pending(&store, entry_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -3078,7 +3086,8 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
     let down_once = crate::toys::ledger_failing_first(unavailable);
     let kernel = kernel(&down_once);
     store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_owed_served(&store, manager_of(&served), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -3109,7 +3118,7 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
     assert!(stepped.await.is_err(), "its letter unkept");
     assert_eq!(relayed_on_open::pending(store.inner()), 1, "pending");
     store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_pending(&store, entry_of(&bad), clock())).await;
+    let relayed = (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&bad)), clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"

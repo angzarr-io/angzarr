@@ -104,8 +104,9 @@ angzarr code starts its own runtime.
   - The hub keeps per-(subscription, stream) marks in lanes:
     `Positions::marks` is read once per serve, and `CreditGate` admits by
     `OrderingKey` up to `Credit`, all inside ONE `serve` future (no spawn).
-  - `Kernel::react_served` and `relay_pending` (`served.rs`) follow the
-    outbox design for a bus policy; `Kernel::project_served` handles a
+  - `Kernel::react_served` and `relay_served` (`served.rs`) follow the
+    outbox design for a bus policy, through the one outbox path a process
+    manager's outputs take (`Run::relay_entries`, `StorePort::clear_entry`); `Kernel::project_served` handles a
     projector's item, its mark written by the hub.
   - A subscription reports when it has caught up from the store
     (`angzarr_bus::CaughtUp`, `Bus::caught_up`).
@@ -607,7 +608,7 @@ Remains:
 - **The policy task:** one per policy, implementing
   `PolicyCoordinatorService.Execute`.
   - It is fed by its hub subscription and uses the `react_served` and
-    `relay_pending` outbox path for every policy.
+    `relay_served` outbox path for every policy.
   - Its outputs are relayed through the target aggregate task's local
     `CommandHandlerCoordinatorService.Handle/Record` client, never the
     target's handler directly (X2).
