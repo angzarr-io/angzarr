@@ -2156,9 +2156,12 @@ mod hosted {
             &'a self,
             stream: &'a Cover,
             _pages: &'a [EventPage],
-        ) -> angzarr_embedded::angzarr_ports::BoxFuture<'a, bool> {
+        ) -> angzarr_embedded::angzarr_ports::BoxFuture<
+            'a,
+            Result<(), Box<dyn angzarr_embedded::PublishFailure + 'a>>,
+        > {
             self.0.lock().unwrap().push(stream.clone());
-            Box::pin(async { true })
+            Box::pin(async { Ok(()) })
         }
     }
 

@@ -39,10 +39,6 @@
 //!   [`Kernel::resume`](super::Kernel::resume) never touches it. Its
 //!   position is an inline one's (the next sequence, under its name), so
 //!   one moved between the two keeps its place.
-//! - **A bus over another transport sweeps** ([`Bus::over`]): what its
-//!   broker was never given (a publish that failed after the commit,
-//!   [`Publishes`](crate::Publishes)) is handed at the next sweep of the
-//!   store. The store's own transport needs none: its scan is the sweep.
 
 use std::future::Future;
 use std::time::Duration;
@@ -230,8 +226,8 @@ impl<'h, S> Host<'h, S> {
     /// Served from `store`, through `kernel` (whose registry's catalog
     /// upcasts, and whose retry and bug settings hold), at `clock`'s instant,
     /// on `wait` (the caller's timer): over the store's own transport
-    /// ([`Bus::new`]) polling its change token every `every`, over another
-    /// ([`Bus::over`]) sweeping the store every `every`.
+    /// ([`Bus::new`]) polling its change token every `every`; over another
+    /// ([`Bus::over`]), `every` unused.
     pub fn new(
         store: &'h S,
         kernel: &'h Kernel<'h>,
@@ -312,32 +308,21 @@ impl<'h, S: Store + Outbox + ReadStore + Processed + Watch> Bus<'h, S> {
         if let Some(push) = host.push {
             transport = transport.pushed_by(push);
         }
-        Bus::hosted(Pumped::new(transport), host)
+        Bus::over(Pumped::new(transport), host)
     }
 }
 
 impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
-    /// A bus with no subscription, served on `host` (its push unused), its
-    /// deliveries made by `transport`, each subscription's scope swept
-    /// every `host`'s `every` on its timer once caught up
-    /// ([`Hub::sweeping`]): what `transport` never delivers (an event its
-    /// broker was never given, the last of its stream) is handed within
-    /// that period. Its held deliveries are retried as the host says
+    /// A bus with no subscription, served on `host` (its push and its
+    /// `every` unused), its deliveries made by `transport`. What
+    /// `transport` never delivers (an event its broker was never given) is
+    /// handed when a later event of its stream reveals the gap, filled from
+    /// the store, or at the next serve's catch-up: a stream's last event
+    /// waits until then. Its held deliveries are retried as the host says
     /// ([`Host::retrying`]), else as the kernel retries
     /// ([`Kernel::retryable`]): its retries the cap (none: never given up),
     /// its backoff each delay, its timer's draw the jitter.
     pub fn over(transport: T, host: Host<'h, S>) -> Bus<'h, S, T> {
-        let every = host.every;
-        let Bus { hub } = Bus::hosted(transport, host);
-        Bus {
-            hub: hub.sweeping(every),
-        }
-    }
-
-    /// A bus with no subscription, served on `host` (its push and its
-    /// `every` unused), its deliveries made by `transport`, unswept: its
-    /// held deliveries retried as [`Bus::over`] says.
-    fn hosted(transport: T, host: Host<'h, S>) -> Bus<'h, S, T> {
         let dispatch = KernelDispatch {
             store: host.store,
             kernel: host.kernel,

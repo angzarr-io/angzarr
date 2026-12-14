@@ -1978,6 +1978,50 @@ pub mod prelude {
     pub use crate::{EventStore, PositionStore, SnapshotStore, Write};
 }
 
+/// A broker's error, as a broker adapter's is: coded, its args the
+/// sequence it failed at, its `source` the client library's own error
+/// (`connection refused`). Shared by the tests of publishing after commit.
+#[derive(Debug)]
+pub struct BrokerDown {
+    pub sequence: u64,
+    pub source: std::io::Error,
+}
+
+impl BrokerDown {
+    /// Its code.
+    pub const CODE: &'static str = "toy-broker-down";
+
+    /// Down at `sequence`.
+    pub fn at(sequence: u64) -> BrokerDown {
+        BrokerDown {
+            sequence,
+            source: std::io::Error::other("connection refused"),
+        }
+    }
+}
+
+impl fmt::Display for BrokerDown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for BrokerDown {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
+impl Diagnostic for BrokerDown {
+    fn code(&self) -> &str {
+        BrokerDown::CODE
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        vec![("sequence", self.sequence.into())]
+    }
+}
+
 /// A contention refusal as the log seam records it
 /// ([`crate::log::contention`]): who lost, on which stream, the sequence
 /// it expected and the one the store held, and what became of its step.

@@ -518,7 +518,8 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// Where each step's committed events are published, right after its
-    /// write lands ([`Kernel::publish_to`]): a bus's transport, say.
+    /// write lands ([`Kernel::publish_to`]: a publish that fails retried
+    /// as the kernel retries, then reported): a bus's transport, say.
     /// Nowhere until given.
     pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
         self.seams.publish = Some(publish);
@@ -660,9 +661,11 @@ where
     /// committed events are published to it right after its write lands
     /// ([`AppBuilder::publish_to`]), and each subscription's feed pulled
     /// from it (angzarr-bus-nats' `NatsTransport`, over the host's NATS
-    /// client). What the feed does not carry (what was committed before
-    /// it attached, or not published) is caught up from the store. Its
-    /// failures reach the bus as the store's `Unavailable`
+    /// client). What was committed before the feed attached is caught up
+    /// from the store. What was committed and not published is read from
+    /// the store when a later event of its stream reveals the gap, or at
+    /// the next serve's catch-up: a stream's last event waits until then.
+    /// Its failures reach the bus as the store's `Unavailable`
     /// ([`crate::bus`]).
     ///
     /// Which components run on the bus is what each subscription says: a
@@ -691,6 +694,7 @@ where
     where
         P: PullTransport + Publish + Clone + Send + Sync + 'static,
         <P as PullTransport>::Error: coded_diagnostic::Diagnostic,
+        <P as Publish>::Error: angzarr_embedded::PublishFailure,
     {
         self.seams.publish = Some(Arc::new(transport.clone()));
         self.bus = Some(crate::bus::Planned {
