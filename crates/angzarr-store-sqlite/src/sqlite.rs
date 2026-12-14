@@ -447,7 +447,8 @@ impl SqliteStore {
 /// [`SqliteStore::integrity_check`] on `conn`, any connection to the
 /// database: what it says of its result and its failures holds here.
 pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, StoreError> {
-    let reported: Vec<String> = match sqlx::query_scalar("PRAGMA integrity_check")
+    let (sql, values) = statements::sqlite(&statements::integrity_check());
+    let reported: Vec<String> = match sqlx::query_scalar_with(&sql, values)
         .fetch_all(&mut *conn)
         .await
     {

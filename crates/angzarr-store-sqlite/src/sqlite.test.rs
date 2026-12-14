@@ -2124,8 +2124,9 @@ async fn a_file_whose_schema_is_beyond_reading_checked_before_it_is_opened_is_da
         bytes[100..page_size].fill(0xff);
     })
     .await;
-    let Ok(Some(Integrity::Damaged(damage))) = checked_at(&path).await else {
-        panic!("the damaged schema went unseen");
+    let checked = checked_at(&path).await;
+    let Ok(Some(Integrity::Damaged(damage))) = &checked else {
+        panic!("the damaged schema went unseen: {checked:?}");
     };
     assert_eq!(damage.problems(), ["database disk image is malformed"]);
 }

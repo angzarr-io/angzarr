@@ -108,6 +108,14 @@ pub(crate) enum PragmaDataVersion {
     DataVersion,
 }
 
+/// SQLite's `integrity_check` pragma, as a table: one row per problem
+/// found, or the one row `ok`.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum PragmaIntegrityCheck {
+    Table,
+    IntegrityCheck,
+}
+
 /// SQLite's schema table.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum SqliteMaster {
