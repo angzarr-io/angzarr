@@ -108,8 +108,10 @@ angzarr code starts its own runtime.
     outbox design for a bus policy, through the one outbox path a process
     manager's outputs take (`Run::relay_entries`, `StorePort::clear_entry`); `Kernel::project_served` handles a
     projector's item, its mark written by the hub.
-  - A subscription reports when it has caught up from the store
-    (`angzarr_bus::CaughtUp`, `Bus::caught_up`).
+  - A subscription reports where it stands against the store, its
+    catch-up pass finished or not and the streams a failure holds
+    (`angzarr_bus::CaughtUp`, `Bus::caught_up`): its part of the
+    component's readiness (decision 14.159).
 - **Catch-up**: `CatchUp<P>` (`projector.rs`) is a projector path the
   application runs, its marks in memory (`HeldRecord`) or in a `Positions`
   tracker the subscriber supplies (`CatchUp::tracked`).
@@ -124,7 +126,9 @@ angzarr code starts its own runtime.
     `NatsTransport` over the host's client) or
     `AppBuilder::bus_from_store(every, subscriptions)`; its serve is a task
     handed to the host's spawner (`AppBuilder::spawn_on`). It is offered over
-    one store (`OneStore`). `App::caught_up` is its readiness;
+    one store (`OneStore`). `App::readiness` is each component's readiness
+    (BEHIND from the bus, DEGRADED and UNDELIVERED from the store's letter
+    counts), never its health, which stays SERVING;
     `App::shutdown` drains it first (`Shutdown::bus`).
   - **`AppBuilder::start` returns `Result<App, Misconfigured>`**: it resumes
     the owed inline work, then builds the bus and subscribes every
@@ -692,7 +696,7 @@ crates, plus the conformance crates.
 | Row / part | Relation |
 |---|---|
 | hydrated-fiftieth (1): a sync call moves the position; the bus re-delivery is dropped | **Is S4.** Registering and sync-calling a host projector work (`Registry::described_projector`), and the call moves the named projector's mark; the dropped re-delivery comes with projectors on the bus. |
-| hydrated-fiftieth (2): a per-subscription caught-up signal (SERVING) | In place: `angzarr_bus::CaughtUp`, `Hub::caught_up`, `Bus::caught_up`, `App::caught_up`. It survives S4, because the hub becomes the dispatcher. |
+| hydrated-fiftieth (2): a per-subscription caught-up signal | In place, as readiness beside health (decision 14.159): `angzarr_bus::CaughtUp` (behind, held streams), `DeadLetterStore::letter_counts` (degraded, undelivered), `App::readiness`. It survives S4, because the hub becomes the dispatcher. |
 | crested-wrongness: owner-scoped `Write`, conditional marks, the process managers' outbox, catch-up then bus handover, every reader's position through one `step_write` | In place. S4 and S5 build on them. |
 | crested-wrongness, the rest: projectors moved onto the bus, an outbox for inline policies, Handle answering its own stream, `Kernel::resume` removed | **In S4 and S5** (D5). |
 | unsent-transfer (1) `Any.value` as `Bytes`; (2) no clone of pages no upcast rule names | In place. Fan-out of one `EventBook` to N task inboxes shares each payload's one allocation. |

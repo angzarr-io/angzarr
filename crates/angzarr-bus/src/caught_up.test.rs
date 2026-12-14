@@ -4,6 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
+use angzarr_ports::LetterCount;
+use angzarr_proto::v1::{ComponentKind, Cover, ReadinessCondition};
+
 use super::CaughtUp;
 
 /// A waker that remembers it was woken.
@@ -16,8 +19,8 @@ impl Wake for Woken {
     }
 }
 
-/// A name never marked is not caught up: a host must not report SERVING
-/// for a subscription the hub has not caught up (or does not serve).
+/// A name never marked is not current: a host must not report a
+/// subscription the hub has not caught up (or does not serve) as current.
 #[test]
 fn a_name_never_marked_is_not_caught_up() {
     let caught = CaughtUp::new();
@@ -45,7 +48,7 @@ fn a_clone_sees_the_hubs_marks() {
 }
 
 /// A serve that ends clears what it marked, and only that: a host must
-/// report NOT_SERVING once nothing serves the subscription.
+/// report a subscription nothing serves as behind.
 #[test]
 fn a_clear_unmarks_the_names_given() {
     let caught = CaughtUp::new();
@@ -68,8 +71,8 @@ fn a_wait_on_a_caught_up_subscription_resolves_at_once() {
     assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()));
 }
 
-/// A wait is woken by the mark, not found by polling: a host reports
-/// SERVING when the catch-up ends, with no loop of its own. Another
+/// A wait is woken by the mark, not found by polling: a host reports the
+/// subscription current when the catch-up ends, with no loop of its own. Another
 /// subscription's mark wakes it but does not resolve it.
 #[test]
 fn a_wait_is_woken_by_its_subscriptions_mark_and_resolves_on_it_alone() {
@@ -85,4 +88,89 @@ fn a_wait_is_woken_by_its_subscriptions_mark_and_resolves_on_it_alone() {
     caught.mark("slow");
     assert!(woken.0.load(Ordering::SeqCst), "its mark wakes it");
     assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()));
+}
+
+fn stream(n: u8) -> Cover {
+    Cover {
+        aggregate: format!("order-{n}"),
+        ..Cover::default()
+    }
+}
+
+fn conditions(caught: &CaughtUp, name: &str, letters: LetterCount) -> Vec<ReadinessCondition> {
+    let readiness = caught.readiness(name, ComponentKind::Projector, letters);
+    readiness.conditions().collect()
+}
+
+/// Why: a stream held at a failure makes its handler behind though its
+/// pass finished (decision 14.159), and a host is told which stream, so it
+/// tells stuck from busy; once the position moves it is current again.
+#[test]
+fn a_held_stream_is_behind_named_until_released() {
+    let caught = CaughtUp::new();
+    caught.mark("projector");
+    caught.hold("projector", &stream(1));
+    caught.hold("projector", &stream(1));
+    assert!(!caught.is("projector"), "a held stream is behind");
+    let none = LetterCount::default();
+    let readiness = caught.readiness("projector", ComponentKind::Projector, none);
+    assert_eq!(readiness.held_streams, [stream(1)], "named, once");
+    assert_eq!(
+        conditions(&caught, "projector", none),
+        [ReadinessCondition::Behind]
+    );
+    caught.release("projector", &stream(1));
+    assert!(caught.is("projector"), "released, current again");
+    assert_eq!(conditions(&caught, "projector", none), []);
+}
+
+/// Why: being current is not being complete: a subscription whose pass
+/// finished but holds a letter reports DEGRADED, never caught up, and one
+/// still catching up reports BEHIND beside it, neither hiding the other.
+#[test]
+fn the_letters_given_are_reported_beside_behind() {
+    let caught = CaughtUp::new();
+    let letters = LetterCount {
+        unreplayed_letters: 1,
+        undelivered_outputs: 0,
+    };
+    use ReadinessCondition::{Behind, Degraded};
+    assert_eq!(
+        conditions(&caught, "projector", letters),
+        [Behind, Degraded]
+    );
+    caught.mark("projector");
+    assert_eq!(conditions(&caught, "projector", letters), [Degraded]);
+}
+
+/// Why: a host watching readiness is woken by each change of standing, a
+/// held stream and its release included, not only by a finished pass.
+#[test]
+fn a_hold_and_a_release_wake_a_change_wait() {
+    let caught = CaughtUp::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut held = pin!(caught.changed());
+    assert_eq!(held.as_mut().poll(&mut cx), Poll::Pending);
+    caught.hold("projector", &stream(1));
+    assert_eq!(held.as_mut().poll(&mut cx), Poll::Ready(()));
+    let mut released = pin!(caught.changed());
+    caught.release("projector", &stream(2));
+    assert_eq!(
+        released.as_mut().poll(&mut cx),
+        Poll::Pending,
+        "not held: no change"
+    );
+    caught.release("projector", &stream(1));
+    assert_eq!(released.as_mut().poll(&mut cx), Poll::Ready(()));
+}
+
+/// Why: a serve that ends leaves nothing held: a stream it held is no
+/// longer served, so it names none.
+#[test]
+fn a_clear_lets_go_of_the_held_streams() {
+    let caught = CaughtUp::new();
+    caught.mark("projector");
+    caught.hold("projector", &stream(1));
+    caught.clear(["projector"]);
+    assert_eq!(caught.held("projector"), []);
 }

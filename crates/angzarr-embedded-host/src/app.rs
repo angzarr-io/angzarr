@@ -81,12 +81,14 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, Served};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
-use angzarr_embedded::v1::{CommandBook, Cover, EventBook, EventPage, ReferenceBook};
+use angzarr_embedded::v1::{
+    CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
+};
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
-    DeadLetterLog, EventStore, Failure, Handled, Kernel, KernelError, Malformed, OnPolicyBug,
-    OnRetryable, Publishes, Recorded, Registry, Sampled, SnapshotPolicy, Spawn, StoreError,
-    StreamRef, Wait,
+    CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, Handled, Kernel,
+    KernelError, Malformed, OnPolicyBug, OnRetryable, Publishes, Recorded, Registry, Sampled,
+    SnapshotPolicy, Spawn, StoreError, StreamRef, Wait,
 };
 use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
@@ -682,7 +684,7 @@ where
     ///         Subscription::policy(one, BusPolicy::new(descriptor, fulfillment)?),
     ///     ])
     ///     .start()
-    ///     .await?; // the bus served on a task the host's spawner runs, or refused; app.caught_up() its readiness
+    ///     .await?; // the bus served on a task the host's spawner runs, or refused; app.readiness(name) each component's readiness
     /// app.shutdown().await; // the bus drained first
     /// ```
     pub fn bus_over<P>(
@@ -856,9 +858,11 @@ impl<R: Stores> App<R> {
         self.core.kernel()
     }
 
-    /// Which of its bus's subscriptions have caught up from the store, by
-    /// name (a host's readiness, its `grpc.health.v1` SERVING; see
-    /// `angzarr_bus::CaughtUp`): `None` when it serves no bus.
+    /// Where its bus's subscriptions stand against the store, by name
+    /// (their catch-up passes, their held streams; see
+    /// `angzarr_bus::CaughtUp`): `None` when it serves no bus. A
+    /// component's whole readiness, its letters counted, is
+    /// [`App::readiness`]; neither changes health.
     pub fn caught_up(&self) -> Option<CaughtUp> {
         self.bus.as_ref().map(|bus| bus.caught_up.clone())
     }
@@ -1355,6 +1359,105 @@ where
     /// The application's one store.
     pub fn store(&self) -> &S {
         self.stores.get()
+    }
+}
+
+/// Readiness (decision 14.159): each component's second status, beside the
+/// host's `grpc.health.v1`, which it never changes: a component is SERVING
+/// whatever its readiness, behind included.
+impl<R: Stores> App<R>
+where
+    R::Store: DeadLetterStore,
+{
+    /// Component `component`'s readiness now, its letters counted in the
+    /// store of `key` (`DeadLetterStore::letter_counts`): a bus
+    /// subscription's behind and held streams as its bus says
+    /// (`CaughtUp::readiness`); a projector, policy or process manager the
+    /// kernel runs inline is never behind (it has no catch-up pass: each
+    /// runs in its trigger's chain); an aggregate's is empty. `None` for a
+    /// name no component of the App has.
+    pub async fn readiness_in(
+        &self,
+        key: &R::Key,
+        component: &str,
+    ) -> Result<Option<ComponentReadiness>, StoreError> {
+        let on_bus =
+            (self.bus.as_ref()).and_then(|bus| Some((&bus.caught_up, *bus.kinds.get(component)?)));
+        let Some(kind) = on_bus
+            .map(|(_, kind)| kind)
+            .or_else(|| self.registry().kind_of(component))
+        else {
+            return Ok(None);
+        };
+        let letters = self.stores.store(key).await?.letter_counts().await?;
+        let letters = letters.of(component);
+        Ok(Some(match on_bus {
+            Some((caught_up, kind)) => caught_up.readiness(component, kind, letters),
+            None => letters.readiness(component, kind, false, Vec::new()),
+        }))
+    }
+
+    /// Component `component`'s readiness once it differs from `last`: at
+    /// once if it does now, else woken by the next change that may move it
+    /// (a bus subscription's standing, or a commit of the store of `key`:
+    /// a letter kept or removed), never by polling. `None` for a name no
+    /// component of the App has. What a host streams readiness from.
+    pub async fn readiness_change_in(
+        &self,
+        key: &R::Key,
+        component: &str,
+        last: &ComponentReadiness,
+    ) -> Result<Option<ComponentReadiness>, StoreError>
+    where
+        R::Store: CommitNotify,
+    {
+        let store = self.stores.store(key).await?;
+        loop {
+            // Armed before the read: a change after it ends the wait.
+            let committed = store.next_commit();
+            let standing = self.bus.as_ref().map(|bus| bus.caught_up.changed());
+            let now = self.readiness_in(key, component).await?;
+            if now.as_ref() != Some(last) {
+                return Ok(now);
+            }
+            let mut committed = std::pin::pin!(committed);
+            let mut standing = standing.map(Box::pin);
+            std::future::poll_fn(|cx| {
+                let moved = standing
+                    .as_mut()
+                    .is_some_and(|wait| wait.as_mut().poll(cx).is_ready());
+                match moved || committed.as_mut().poll(cx).is_ready() {
+                    true => std::task::Poll::Ready(()),
+                    false => std::task::Poll::Pending,
+                }
+            })
+            .await;
+        }
+    }
+}
+
+impl<R: Stores<Key = ()>> App<R>
+where
+    R::Store: DeadLetterStore,
+{
+    /// [`App::readiness_in`] its one store.
+    pub async fn readiness(
+        &self,
+        component: &str,
+    ) -> Result<Option<ComponentReadiness>, StoreError> {
+        self.readiness_in(&(), component).await
+    }
+
+    /// [`App::readiness_change_in`] its one store.
+    pub async fn readiness_change(
+        &self,
+        component: &str,
+        last: &ComponentReadiness,
+    ) -> Result<Option<ComponentReadiness>, StoreError>
+    where
+        R::Store: CommitNotify,
+    {
+        self.readiness_change_in(&(), component, last).await
     }
 }
 

@@ -128,6 +128,7 @@ use crate::changes::{Changed, Changes};
 use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::CommitNotify;
+use crate::readiness::{LetterCount, LetterCounts};
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
@@ -3336,6 +3337,148 @@ fn keys(letters: &[DeadLetter]) -> Vec<DeadLetterKey<'_>> {
     letters.iter().map(|l| l.key().unwrap()).collect()
 }
 
+/// A letter of `component` about `stream` holding a command `sender` sent
+/// (`produced` provenance), which `component`, its destination, could not
+/// take: the sender's letter, whatever its `source_component`.
+pub fn sent_letter(
+    stream: StreamRef<'_>,
+    at: DeadLetterAt,
+    component: &str,
+    sender: &str,
+) -> DeadLetter {
+    use angzarr_proto::v1::angzarr_dead_letter::Payload;
+    use angzarr_proto::v1::{command_page, CommandBook, CommandPage, Produced};
+    let mut letter = dead_letter(stream, at, component, 1);
+    letter.letter.source_component_kind = ComponentKind::Aggregate.into();
+    letter.letter.payload = Some(Payload::RejectedCommand(CommandBook {
+        cover: Some(stream.to_cover()),
+        page: Some(CommandPage {
+            provenance: Some(command_page::Provenance::Produced(Produced {
+                component: sender.to_string(),
+                ..Produced::default()
+            })),
+            ..CommandPage::default()
+        }),
+    }));
+    letter
+}
+
+/// Why: a handler's readiness counts its unreplayed letters from what the
+/// store keeps, never from a counter beside it (decision 14.159): every
+/// letter kept, on every stream and edition, counts once, a receiver's
+/// against its `source_component` and a sent command's against its sender,
+/// never against the aggregate that could not take it.
+pub async fn letter_counts_tally_every_kept_letter_by_receiver_and_sender<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    assert_eq!(
+        store.letter_counts().await,
+        Ok(LetterCounts::default()),
+        "none kept"
+    );
+    let (a, b) = (main_stream("order", 1), main_stream("order", 2));
+    let e = edition_stream("order", 1, "what-if");
+    put_dead_letters(
+        &store,
+        &[
+            dead_letter(a, DeadLetterAt::Sequence(1), "summary", 1),
+            dead_letter(a, DeadLetterAt::Sequence(2), "summary", 2),
+            dead_letter(b, DeadLetterAt::Sequence(0), "summary", 3),
+        ],
+    )
+    .await;
+    put_dead_letters(
+        &store,
+        &[dead_letter(e, DeadLetterAt::Sequence(1), "summary", 4)],
+    )
+    .await;
+    put_dead_letters(
+        &store,
+        &[dead_letter(a, DeadLetterAt::Sequence(1), "auditor", 5)],
+    )
+    .await;
+    let sent = sent_letter(b, DeadLetterAt::Command(command(1)), "order", "to-order");
+    put_dead_letters(&store, &[sent]).await;
+    let counts = store.letter_counts().await.unwrap();
+    let receiver = |n| LetterCount {
+        unreplayed_letters: n,
+        undelivered_outputs: 0,
+    };
+    assert_eq!(
+        counts.of("summary"),
+        receiver(4),
+        "every stream and edition"
+    );
+    assert_eq!(counts.of("auditor"), receiver(1), "each component its own");
+    let sender = LetterCount {
+        unreplayed_letters: 0,
+        undelivered_outputs: 1,
+    };
+    assert_eq!(counts.of("to-order"), sender, "the sender's");
+    assert_eq!(
+        counts.of("order"),
+        LetterCount::default(),
+        "never the destination's"
+    );
+}
+
+/// `summary`'s letters as receiver, as `store` counts them.
+async fn summary_letters<S: DeadLetterStore>(store: &S) -> u64 {
+    let counts = store.letter_counts().await.unwrap();
+    counts.of("summary").unreplayed_letters
+}
+
+/// Why: a letter stops counting once it is gone (deleted, drained or
+/// replaced), so a handler whose letters are all removed reports no
+/// DEGRADED: a count that kept a removed letter would leave it degraded
+/// for good, and one that counted a replaced letter twice would never
+/// clear.
+pub async fn a_letter_removed_drained_or_replaced_counts_as_kept<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let (a, b) = (main_stream("order", 1), main_stream("order", 2));
+    let kept = [
+        dead_letter(a, DeadLetterAt::Sequence(1), "summary", 1),
+        dead_letter(a, DeadLetterAt::Sequence(2), "summary", 2),
+        dead_letter(b, DeadLetterAt::Sequence(0), "summary", 3),
+    ];
+    put_dead_letters(&store, &kept).await;
+    put_dead_letters(
+        &store,
+        &[dead_letter(a, DeadLetterAt::Sequence(1), "summary", 9)],
+    )
+    .await;
+    assert_eq!(
+        summary_letters(&store).await,
+        3,
+        "a letter written again replaces the one kept"
+    );
+    let removed = store.remove_dead_letters(&[kept[0].key().unwrap()]).await;
+    assert_eq!(removed, Ok(1));
+    assert_eq!(
+        summary_letters(&store).await,
+        2,
+        "a removed letter no longer counts"
+    );
+    store.drain_dead_letters(b).await.unwrap();
+    assert_eq!(
+        summary_letters(&store).await,
+        1,
+        "a drained letter no longer counts"
+    );
+    store
+        .remove_dead_letters(&[kept[1].key().unwrap()])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.letter_counts().await,
+        Ok(LetterCounts::default()),
+        "all gone"
+    );
+}
+
 /// Q5 (owner, 2026-10-31): a dead letter lands in the same atomic write
 /// as the position its step moved past, or not at all.
 pub async fn a_dead_letter_lands_with_its_write_or_not_at_all<S>(store: S)
@@ -5217,6 +5360,8 @@ macro_rules! store_contract {
             dead_lettered_lists_an_aggregates_streams_holding_letters,
             a_dead_letter_on_a_malformed_stream_refuses_its_write,
             a_write_holding_another_components_letter_is_refused,
+            letter_counts_tally_every_kept_letter_by_receiver_and_sender,
+            a_letter_removed_drained_or_replaced_counts_as_kept,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {

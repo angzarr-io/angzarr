@@ -1,0 +1,500 @@
+//! readiness.feature (decision 14.159): each component's second status
+//! beside health, read as an embedded application's host reads it,
+//! `App::readiness` (angzarr-embedded-host) over the scenario's store and
+//! registry. A projector is served on the App's bus (its catch-up pass and
+//! its held streams are the bus's, `angzarr_bus::CaughtUp`); a policy and
+//! a process manager run inline, in their trigger's chain, but for a
+//! policy whose bug setting stays at a failed trigger, served on the bus
+//! so its held stream is the bus's to name. Every letter is counted from
+//! the store (`DeadLetterStore::letter_counts`).
+//!
+//! The App is started at the When and read once the bus has come to what
+//! the Givens set up (its letters kept, its streams held, its pass
+//! finished), woken by each change (`App::readiness_change`), never by
+//! polling; then every stream a Given kept from finishing is let go and
+//! the App shut down. Embedded's health is its serve's: "still serving" is
+//! the bus's serve still running after the read, ended only by the
+//! shutdown, and well.
+
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use cucumber::{given, then, when};
+
+use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
+use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
+use angzarr_embedded::v1::{ComponentReadiness, Cover, ReadinessCondition};
+use angzarr_embedded::{
+    BusPolicy, DeadLetterLog, DeadLetterStore, OnPolicyBug, OnRetryable, StreamRef,
+};
+use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
+use tokio::sync::Notify;
+
+use crate::tests::policy::{internal, locked, Arm, Reaction, Root};
+use crate::tests::world::Coordinator;
+
+/// The event a scenario's stream holds.
+const EVENT: &str = "OrderCreated";
+
+/// How often the App's bus polls the store, beside the commits that wake
+/// it.
+const EVERY: Duration = Duration::from_millis(5);
+
+/// How long a scenario waits for the bus before it is a hang.
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// Streams a projector does not finish until they are let go.
+#[derive(Default)]
+struct Gate {
+    held: Mutex<Vec<Cover>>,
+    open: AtomicBool,
+    opened: Notify,
+}
+
+impl Gate {
+    /// Whether `stream` waits for the gate.
+    fn holds(&self, stream: Option<&Cover>) -> bool {
+        stream.is_some_and(|s| self.held.lock().unwrap().contains(s))
+    }
+
+    /// Waits until the gate is open.
+    async fn passed(&self) {
+        loop {
+            let opened = self.opened.notified();
+            if self.open.load(Ordering::SeqCst) {
+                return;
+            }
+            opened.await;
+        }
+    }
+
+    fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+        self.opened.notify_waiters();
+    }
+}
+
+/// A projector the App's bus serves: it fails each stream a Given made it
+/// fail on, waits at its gate on each stream a Given kept from finishing,
+/// and handles the rest.
+#[derive(Clone)]
+pub(crate) struct Projecting {
+    name: String,
+    source: String,
+    failing: Arc<Mutex<Vec<(Cover, CodedError)>>>,
+    gate: Arc<Gate>,
+}
+
+impl ProjectorHandler for Projecting {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
+        let stream = request.events.as_ref().and_then(|book| book.cover.as_ref());
+        if self.gate.holds(stream) {
+            self.gate.passed().await;
+        }
+        let failing = self.failing.lock().unwrap();
+        match failing.iter().find(|(s, _)| Some(s) == stream) {
+            Some((_, failure)) => Err(failure.clone()),
+            None => Ok(ProjectResponse::default()),
+        }
+    }
+}
+
+/// What a readiness scenario set up, and what its read came to.
+#[derive(Default)]
+pub(crate) struct Readied {
+    /// The projectors on the App's bus.
+    projectors: Vec<Projecting>,
+    /// The policies served on the App's bus, not the registry.
+    pub(crate) bus_policies: Vec<String>,
+    /// Whether the kernel keeps a policy's position at a failed trigger.
+    stay: bool,
+    /// The letters the bus is to have kept before the read.
+    letters: u64,
+    /// The streams the bus is to hold before the read.
+    held: Vec<Cover>,
+    /// Whether the bus is to have finished the pass before the read.
+    current: bool,
+    /// The readiness read, and whether the bus served on after it.
+    read: Option<(ComponentReadiness, bool)>,
+}
+
+impl Readied {
+    /// Whether the policy `name` is served on the App's bus, not the
+    /// registry.
+    pub(crate) fn on_bus(&self, name: &str) -> bool {
+        self.bus_policies.iter().any(|policy| policy == name)
+    }
+
+    /// Whether `readiness` shows what the Givens set up.
+    fn come_to(&self, readiness: &ComponentReadiness) -> bool {
+        let letters = readiness.unreplayed_letters + readiness.undelivered_outputs;
+        let held = (self.held.iter()).all(|s| readiness.held_streams.contains(s));
+        let behind = readiness
+            .conditions()
+            .any(|c| c == ReadinessCondition::Behind);
+        letters >= self.letters && held && !(self.current && behind)
+    }
+}
+
+/// The projector `name` of `source`, on the App's bus.
+fn projector<'w>(w: &'w mut Coordinator, name: &str, source: &str) -> &'w Projecting {
+    w.aggregate(source);
+    let readied = &mut w.readied;
+    if !readied.projectors.iter().any(|p| p.name == name) {
+        readied.projectors.push(Projecting {
+            name: name.to_string(),
+            source: source.to_string(),
+            failing: Arc::default(),
+            gate: Arc::default(),
+        });
+    }
+    (readied.projectors.iter())
+        .find(|p| p.name == name)
+        .expect("just added")
+}
+
+/// The projector `name`, if the scenario has one.
+fn projector_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Projecting> {
+    w.readied.projectors.iter().find(|p| p.name == name)
+}
+
+#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is caught up$"#)]
+fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
+    projector(w, &name, &source);
+    w.readied.current = true;
+}
+
+#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose catch-up has not finished$"#)]
+fn catching_up_projector(w: &mut Coordinator, name: String, source: String) {
+    let blocked = w.cover(&source, "0192a6b0-0000-7000-8000-0000000000ff");
+    w.write(&blocked, &[EVENT]);
+    let gate = Arc::clone(&projector(w, &name, &source).gate);
+    gate.held.lock().unwrap().push(blocked);
+}
+
+#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose retry policy has no cap$"#)]
+fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
+    projector(w, &name, &source);
+    // The bus's cap is the kernel's retries; none is no cap.
+    w.retry = OnRetryable {
+        max_retries: 0,
+        initial_backoff: Duration::from_millis(1),
+        max_backoff: Duration::from_millis(1),
+        ..w.retry
+    };
+}
+
+#[given(regex = r#"^a projector "(\w+)" that reports degraded with (\d+) unreplayed letter$"#)]
+fn degraded_projector(w: &mut Coordinator, name: String, letters: u64) {
+    caught_up_projector(w, name.clone(), "order".to_string());
+    for n in 0..letters {
+        let order = format!("0192a6b0-0000-7000-8000-0000000001{n:02}");
+        projector_fails(
+            w,
+            &name,
+            &order,
+            internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
+        );
+    }
+    read(w, &name);
+    let (readiness, _) = w.readied.read.take().expect("read");
+    assert_eq!(conditions(&readiness), [ReadinessCondition::Degraded]);
+    assert_eq!(readiness.unreplayed_letters, letters);
+}
+
+/// `name` fails on order `order`'s event with `failure`: one more letter,
+/// at the cap of a capped retry policy.
+fn projector_fails(w: &mut Coordinator, name: &str, order: &str, failure: CodedError) {
+    let cover = w.cover("order", order);
+    w.write(&cover, &[EVENT]);
+    let failing = Arc::clone(&projector_named(w, name).expect("the projector").failing);
+    failing.lock().unwrap().push((cover, failure));
+    w.retry = OnRetryable {
+        max_retries: 1,
+        initial_backoff: Duration::from_millis(1),
+        max_backoff: Duration::from_millis(1),
+        ..w.retry
+    };
+    w.readied.letters += 1;
+}
+
+#[given(
+    regex = r#"^"(\w+)" failed (?:during its catch-up )?on an event of order "([\w-]+)", which was dead-lettered( and passed)?$"#
+)]
+async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, passed: String) {
+    let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    if projector_named(w, &name).is_some() {
+        projector_fails(w, &name, &order, bug);
+        return;
+    }
+    locked(&named_policy(w, &name)).fails = Some(bug);
+    let cover = w.cover("order", &order);
+    if passed.is_empty() {
+        // Kept at the trigger: the policy is the bus's, its held stream
+        // named.
+        w.write(&cover, &[EVENT]);
+        w.readied.letters += 1;
+        w.readied.held.push(cover);
+        return;
+    }
+    w.begin();
+    w.record(&cover, EVENT, None).await;
+}
+
+/// The script of the policy `name`.
+fn named_policy(w: &Coordinator, name: &str) -> Arc<Mutex<crate::tests::policy::Script>> {
+    let def = (w.policies.iter()).find(|def| def.name == name);
+    Arc::clone(&def.unwrap_or_else(|| panic!("a policy {name}")).script)
+}
+
+#[given(
+    regex = r#"^"(\w+)" keeps failing with a retryable status on an event of order "([\w-]+)"$"#
+)]
+fn keeps_failing(w: &mut Coordinator, name: String, order: String) {
+    let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    unavailable.grpc = GrpcCode::Unavailable;
+    let cover = w.cover("order", &order);
+    w.write(&cover, &[EVENT]);
+    let failing = Arc::clone(&projector_named(w, &name).expect("the projector").failing);
+    failing.lock().unwrap().push((cover.clone(), unavailable));
+    w.readied.held.push(cover);
+}
+
+#[given(
+    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is caught up$"#
+)]
+fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
+    w.policy(&name, &from, &to);
+}
+
+/// Served on the App's bus, so the stream its trigger holds is the bus's
+/// to name.
+#[given(
+    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" whose bug setting stays at a failed trigger$"#
+)]
+fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
+    w.policy(&name, &from, &to);
+    w.readied.stay = true;
+    w.readied.bus_policies.push(name);
+}
+
+#[given(
+    regex = r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)" that is caught up$"#
+)]
+fn caught_up_manager(w: &mut Coordinator, name: String, first: String, second: String) {
+    crate::tests::pm_events::handling_aggregates(w, name, first, second);
+}
+
+#[given(
+    regex = r#"^the refusal callback of "(\w+)" failed on a refused command, which was dead-lettered$"#
+)]
+async fn callback_failed(w: &mut Coordinator, name: String) {
+    let sent = crate::tests::pm_events::command_for("inventory", "ReserveStock", "inventory-1");
+    crate::tests::pm_events::answers(w, &name, "Happened", Vec::new(), vec![sent]);
+    crate::tests::refusals::callback_fails(w, name);
+    let refuses = (
+        "inventory".to_string(),
+        "ReserveStock".to_string(),
+        "StockShort".to_string(),
+    );
+    crate::tests::pm_events::aggregate_refuses_with(w, refuses.0, refuses.1, refuses.2);
+    w.begin();
+    let cover = w.cover("order", "order-1");
+    w.record(
+        &cover,
+        "Happened",
+        Some("0192a6b0-0000-7000-8000-000000000098"),
+    )
+    .await;
+}
+
+#[given(
+    regex = r#"^a command "(\w+)" sent to inventory "([\w-]+)" was dead-lettered for the destination's bug$"#
+)]
+async fn command_dead_lettered(w: &mut Coordinator, name: String, inventory: String) {
+    let script = w.policy(&name, "order", "inventory");
+    locked(&script).reactions.push(Reaction {
+        on: EVENT.to_string(),
+        aggregate: "inventory".to_string(),
+        command: "ReserveStock".to_string(),
+        arm: Arm::Command,
+        root: Root::Named(inventory),
+    });
+    let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    let refusal = crate::tests::business::Refusal::Error(bug);
+    w.business("inventory").every(|a| a.refuse = Some(refusal));
+    w.begin();
+    let cover = w.cover("order", "0192a6b0-0000-7000-8000-000000000099");
+    w.record(&cover, EVENT, None).await;
+}
+
+/// The scenario's application, its registry the world's less the
+/// policies on the bus, its bus every projector and bus policy.
+fn subscriptions(w: &Coordinator) -> Vec<BusSubscription> {
+    let one = NonZeroUsize::MIN;
+    let projectors = (w.readied.projectors.iter()).map(|p| {
+        let projector: Box<dyn DynProjectorHandler> = Box::new(p.clone());
+        let credit = Credit::new(NonZeroUsize::new(2).expect("two"));
+        Subscription::projector(Scope::aggregate(&p.source), credit, projector)
+    });
+    let policies = (w.readied.bus_policies.iter()).map(|name| {
+        let (descriptor, policy) = w.policy_parts(name);
+        let policy = BusPolicy::described(descriptor, policy).expect("the policy is described");
+        Subscription::policy(one, policy)
+    });
+    projectors.chain(policies).collect()
+}
+
+#[when(regex = r#"^the readiness of (?:the )?"([\w-]+)"(?: aggregate)? is asked$"#)]
+fn asked(w: &mut Coordinator, name: String) {
+    read(w, &name);
+}
+
+/// `name`'s readiness, read from the scenario's App once its bus has come
+/// to what the Givens set up; then every gate opened and the App shut
+/// down.
+fn read(w: &mut Coordinator, name: &str) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let log: Arc<dyn DeadLetterLog> = w.log.clone();
+    let mut builder = App::builder(OneStore::new(w.store.clone()), w.registry())
+        .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
+        .dead_letter_log(log)
+        .on_retryable(w.retry);
+    if w.readied.stay {
+        builder = builder.on_policy_bug(OnPolicyBug::Stay);
+    }
+    let subscriptions = subscriptions(w);
+    if !subscriptions.is_empty() {
+        builder = builder.bus_from_store(EVERY, subscriptions);
+    }
+    let readied = &w.readied;
+    let read = runtime.block_on(async {
+        let app = builder.start().await.expect("the app starts");
+        let read = tokio::time::timeout(PATIENCE, async {
+            let mut now = app
+                .readiness(name)
+                .await
+                .expect("read")
+                .expect("a component");
+            while !readied.come_to(&now) {
+                let next = app.readiness_change(name, &now).await.expect("read");
+                now = next.expect("a component");
+            }
+            now
+        });
+        let read = read.await.expect("the bus came to the Givens in time");
+        for projector in &readied.projectors {
+            projector.gate.open();
+        }
+        let stopped = app.shutdown().await;
+        let serving = stopped.bus.is_none_or(|served| served.is_ok());
+        (read, serving)
+    });
+    w.readied.read = Some(read);
+}
+
+/// What the last read reported.
+fn the_read(w: &Coordinator) -> &ComponentReadiness {
+    &w.readied.read.as_ref().expect("a readiness read").0
+}
+
+fn conditions(readiness: &ComponentReadiness) -> Vec<ReadinessCondition> {
+    readiness.conditions().collect()
+}
+
+/// `said`, "degraded", "behind and degraded" or "no", as conditions.
+fn named_conditions(said: &str) -> Vec<ReadinessCondition> {
+    (said.split(" and ").filter(|word| *word != "no"))
+        .map(|word| match word {
+            "behind" => ReadinessCondition::Behind,
+            "degraded" => ReadinessCondition::Degraded,
+            "undelivered" => ReadinessCondition::Undelivered,
+            other => panic!("no condition {other}"),
+        })
+        .collect()
+}
+
+#[then(
+    regex = r#"^(?:"(\w+)"|it) reports (\w+(?: and \w+)?)(?: condition)?(?: and no other condition)?, with (\d+) unreplayed letters?(?: and (\d+) undelivered outputs?)?(?: and order "([\w-]+)" among its held streams)?$"#
+)]
+fn reports(
+    w: &mut Coordinator,
+    name: String,
+    said: String,
+    letters: u64,
+    outputs: String,
+    held: String,
+) {
+    let read = the_read(w);
+    if !name.is_empty() {
+        assert_eq!(read.component, name);
+    }
+    assert_eq!(conditions(read), named_conditions(&said), "{read:?}");
+    assert_eq!(read.unreplayed_letters, letters, "{read:?}");
+    if !outputs.is_empty() {
+        assert_eq!(read.undelivered_outputs.to_string(), outputs, "{read:?}");
+    }
+    if !held.is_empty() {
+        assert!(
+            read.held_streams.contains(&w.cover("order", &held)),
+            "{read:?}"
+        );
+    }
+}
+
+#[then(
+    regex = r#"^"(\w+)" reports behind and no other condition, with order "([\w-]+)" among its held streams$"#
+)]
+fn reports_held(w: &mut Coordinator, name: String, order: String) {
+    let read = the_read(w);
+    assert_eq!(read.component, name);
+    assert_eq!(conditions(read), [ReadinessCondition::Behind], "{read:?}");
+    assert_eq!(read.held_streams, [w.cover("order", &order)], "{read:?}");
+}
+
+#[then("its health is still serving")]
+fn still_serving(w: &mut Coordinator) {
+    let (_, serving) = w.readied.read.as_ref().expect("a readiness read");
+    assert!(serving, "the bus served on after the read, to its shutdown");
+}
+
+/// Deleted as an embedded application deletes one: from the store, by its
+/// key.
+#[when("the letter is deleted")]
+fn letter_deleted(w: &mut Coordinator) {
+    let projector = w.readied.projectors.first().expect("a projector").clone();
+    let streams: Vec<Cover> = (projector.failing.lock().unwrap().iter())
+        .map(|(stream, _)| stream.clone())
+        .collect();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let removed = runtime.block_on(async {
+        let mut removed = 0;
+        for stream in &streams {
+            let kept = w.store.dead_letters(StreamRef::try_from(stream).unwrap());
+            let kept = kept.await.expect("the letters");
+            let keys: Vec<_> = (kept.iter())
+                .filter(|l| l.letter.source_component == projector.name)
+                .map(|l| l.key().expect("a key"))
+                .collect();
+            removed += w.store.remove_dead_letters(&keys).await.expect("removed");
+        }
+        removed
+    });
+    assert_eq!(removed, w.readied.letters, "its letters, each once");
+    w.readied.letters = 0;
+    read(w, &projector.name);
+}

@@ -168,6 +168,8 @@ pub(crate) struct Coordinator {
     /// The inputs whose callers dropped their calls before an answer, in
     /// order.
     pub(crate) dropped: Vec<Input>,
+    /// What a readiness scenario set up, and what its read came to.
+    pub(crate) readied: crate::tests::readiness::Readied,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -328,6 +330,7 @@ impl Coordinator {
             forked: None,
             on_bus: Vec::new(),
             dropped: Vec::new(),
+            readied: Default::default(),
         }
     }
 
@@ -685,27 +688,39 @@ impl Coordinator {
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         for def in &self.policies {
-            let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
-            let descriptor = ComponentDescriptor {
-                name: def.name.clone(),
-                rules_version: "conformance".to_string(),
-                kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
-                    input_aggregates: def.inputs.clone(),
-                    output_aggregate: def.output.clone(),
-                    sends: sends.clone(),
-                })),
-            };
-            let policy = Policy {
-                name: def.name.clone(),
-                inputs: def.inputs.clone(),
-                sends,
-                script: Arc::clone(&def.script),
-            };
+            if self.readied.on_bus(&def.name) {
+                continue;
+            }
+            let (descriptor, policy) = self.policy_parts(&def.name);
             registry
                 .described_policy(descriptor, policy)
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         registry
+    }
+
+    /// The policy `name`'s descriptor, and its scripted business process.
+    pub(crate) fn policy_parts(&self, name: &str) -> (ComponentDescriptor, Policy) {
+        let def = (self.policies.iter())
+            .find(|def| def.name == name)
+            .unwrap_or_else(|| panic!("a policy {name}"));
+        let sends = crate::tests::policy::locked(&def.script).sends(&def.output);
+        let descriptor = ComponentDescriptor {
+            name: def.name.clone(),
+            rules_version: "conformance".to_string(),
+            kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
+                input_aggregates: def.inputs.clone(),
+                output_aggregate: def.output.clone(),
+                sends: sends.clone(),
+            })),
+        };
+        let policy = Policy {
+            name: def.name.clone(),
+            inputs: def.inputs.clone(),
+            sends,
+            script: Arc::clone(&def.script),
+        };
+        (descriptor, policy)
     }
 
     /// Every aggregate present here registered into `registry` by its

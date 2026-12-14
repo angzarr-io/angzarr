@@ -80,9 +80,12 @@
 //! - **Reports**: each delivery's outcome is reported as it settles
 //!   ([`Report`]): handled with its position recorded, or failed with what
 //!   became of it. The totals are returned at the end.
-//! - **Caught up**: a subscription whose catch-up pass has finished is
-//!   marked [`CaughtUp`] ([`Hub::caught_up`]), on its own, while its serve
-//!   goes on; the serve ending, returned or dropped, unmarks every one.
+//! - **Where each subscription stands** ([`CaughtUp`], [`Hub::caught_up`]):
+//!   its catch-up pass finished, on its own, while its serve goes on, and
+//!   each stream a failure holds, from the failure that keeps its position
+//!   until the position moves; the serve ending, returned or dropped,
+//!   clears every one. A host's readiness (decision 14.159), never its
+//!   health.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::{poll_fn, Future};
@@ -355,9 +358,9 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
         &self.transport
     }
 
-    /// Which of its subscriptions are caught up, by name: a handle the host
-    /// keeps (taken before it serves, which borrows the hub) and reads as
-    /// its readiness. See [`CaughtUp`].
+    /// Where each of its subscriptions stands, by name: a handle the host
+    /// keeps (taken before it serves, which borrows the hub) and reads its
+    /// readiness from. See [`CaughtUp`].
     pub fn caught_up(&self) -> CaughtUp {
         self.caught_up.clone()
     }
@@ -569,7 +572,8 @@ struct Shared<'s, P, D, R> {
     budget: Option<Duration>,
     /// The serve's stop: it cuts a wait short.
     stop: Stop,
-    /// Where each subscription's finished catch-up is marked.
+    /// Where each subscription's finished catch-up and held streams are
+    /// marked.
     caught_up: &'s CaughtUp,
 }
 
@@ -870,6 +874,12 @@ where
         cause: Cause,
         outcome: Outcome,
     ) {
+        // A handler's failure (or a miss) that keeps the position holds
+        // its stream until the position moves; the hub's own failure, at
+        // no sequence, holds none.
+        if sequence.is_some() && outcome != Outcome::Passed {
+            self.shared.caught_up.hold(&self.runs[at].pool.name, stream);
+        }
         let failed = Failed {
             subscription: self.runs[at].pool.name.clone(),
             stream: stream.clone(),
@@ -1378,6 +1388,7 @@ where
             lane.recorded = lane.recorded.max(sequence + 1);
             lane.hold = None;
         });
+        self.shared.caught_up.release(&run.pool.name, stream);
         match answer {
             Answer::Passed(cause) => {
                 self.fail(at, stream, Some(sequence), cause, Outcome::Passed);

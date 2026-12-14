@@ -641,6 +641,10 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
         self.inner.remove_dead_letters(keys).await
     }
+
+    async fn letter_counts(&self) -> Result<crate::LetterCounts, StoreError> {
+        self.inner.letter_counts().await
+    }
 }
 
 /// A read unit over a [`FaultyStore`]: as hollow as the store is, its

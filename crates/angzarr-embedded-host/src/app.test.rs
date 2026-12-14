@@ -1983,6 +1983,62 @@ mod parts {
         assert_eq!(log.lines().len(), 1, "and logged");
     }
 
+    /// The conditions `readiness` reports.
+    fn conditions(
+        readiness: &angzarr_embedded::v1::ComponentReadiness,
+    ) -> Vec<angzarr_embedded::v1::ReadinessCondition> {
+        readiness.conditions().collect()
+    }
+
+    /// Why: a host reads each component's readiness from the App (decision
+    /// 14.159): a policy that dead-lettered its trigger reports DEGRADED
+    /// with its letter counted from the store, never BEHIND (it runs in
+    /// its trigger's chain); the aggregate the letter is about reports
+    /// nothing; a name no component has, no readiness. Removing the
+    /// letter clears it, and a host waiting for the change is woken by the
+    /// removal, not by polling.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_components_readiness_counts_its_kept_letters_and_wakes_at_their_removal() {
+        use angzarr_embedded::v1::{ComponentKind, ReadinessCondition};
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        registry.dispatch_policy(buggy()).unwrap();
+        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
+            .start()
+            .await
+            .expect("the app starts");
+        let failure = app.handle(meet("left", 1), &sampled(1)).await;
+        let letters = failure
+            .expect_err("the policy's bug")
+            .dead_letters()
+            .to_vec();
+        let degraded = app
+            .readiness("left-right")
+            .await
+            .unwrap()
+            .expect("a policy");
+        assert_eq!(degraded.component_kind(), ComponentKind::Policy);
+        assert_eq!(conditions(&degraded), [ReadinessCondition::Degraded]);
+        assert_eq!(degraded.unreplayed_letters, 1);
+        let left = app.readiness("left").await.unwrap().expect("an aggregate");
+        assert_eq!((conditions(&left), left.unreplayed_letters), (vec![], 0));
+        assert_eq!(app.readiness("nowhere").await, Ok(None));
+        let keys: Vec<_> = letters.iter().map(|l| l.key().unwrap()).collect();
+        let mut changed = std::pin::pin!(app.readiness_change("left-right", &degraded));
+        let waiting = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
+        });
+        assert!(waiting.await, "unchanged: it waits");
+        let removed = app.store().remove_dead_letters(&keys).await;
+        assert_eq!(removed, Ok(1));
+        let cleared = changed.await.unwrap().expect("a policy");
+        assert_eq!(
+            (conditions(&cleared), cleared.unreplayed_letters),
+            (vec![], 0)
+        );
+    }
+
     /// Counts the books it is handed.
     #[derive(Clone, Default)]
     struct Counted(Arc<Mutex<usize>>);

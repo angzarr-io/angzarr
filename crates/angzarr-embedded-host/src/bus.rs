@@ -21,8 +21,10 @@
 //! ([`AppBuilder::spawn_on`](crate::AppBuilder::spawn_on)): no thread,
 //! runtime or task of its own, and no connection: the transport, and the
 //! client under it, are the host's.
-//! [`App::caught_up`](crate::App::caught_up) says which subscriptions have
-//! caught up from the store (a readiness). [`App::shutdown`](crate::App::shutdown)
+//! [`App::caught_up`](crate::App::caught_up) says where each subscription
+//! stands against the store (its catch-up pass, its held streams), and
+//! [`App::readiness`](crate::App::readiness) each component's readiness,
+//! its letters counted: never its health. [`App::shutdown`](crate::App::shutdown)
 //! stops the bus first and awaits its drain (positions recorded, the
 //! transport closed), then the children, then the stores; dropping the App
 //! tells the bus to stop, and the serve drains on its own.
@@ -31,16 +33,18 @@
 //! its cause `angzarr-embedded-host-bus-transport`: the transport's code
 //! and its own text as data.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
-    self, CaughtUp, Delivery, Feed, Following, MaybeSend, Opening, PullTransport, Pumped, Served,
-    Settle, Stop, StopHandle, Subscription,
+    self, CaughtUp, Delivery, Feed, Following, Handler, MaybeSend, Opening, PullTransport, Pumped,
+    Served, Settle, Stop, StopHandle, Subscription,
 };
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
+use angzarr_embedded::v1::ComponentKind;
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Outbox, Processed,
     ReadStore, Spawn, Store, StoreError, Timestamp, Watch,
@@ -245,18 +249,34 @@ pub(crate) struct Planned {
     pub(crate) subscriptions: Vec<BusSubscription>,
 }
 
-/// A bus being served: its stop, its serve's end, and which of its
-/// subscriptions are caught up. Dropped, it tells the serve to stop.
+/// A bus being served: its stop, its serve's end, and where each of its
+/// subscriptions stands. Dropped, it tells the serve to stop.
 pub(crate) struct Hosted {
     stop: StopHandle,
     task: Option<Joined<Ended>>,
     pub(crate) caught_up: CaughtUp,
+    /// Each subscription's kind, by its name: what its readiness reports
+    /// it as.
+    pub(crate) kinds: BTreeMap<String, ComponentKind>,
 }
 
 /// What [`start`] came to: the bus served, or its subscription refused.
 pub(crate) enum Started {
     Serving(Hosted),
     Refused(Misconfigured),
+}
+
+/// Each of `subscriptions`' kind, by its handler's name: a projector, or
+/// the policy's or process manager's own.
+fn kinds(subscriptions: &[BusSubscription]) -> BTreeMap<String, ComponentKind> {
+    (subscriptions.iter())
+        .map(|subscription| match subscription.handler() {
+            Handler::Projector { projector, .. } => {
+                (projector.name().to_string(), ComponentKind::Projector)
+            }
+            Handler::Policy(policy) => (policy.name().to_string(), policy.kind()),
+        })
+        .collect()
 }
 
 /// What a serve the host's executor dropped before its end leaves: [`Spawn`]
@@ -267,6 +287,7 @@ const DROPPED: &str = "the host's spawner dropped the bus's serve before its end
 /// through `core`'s kernel: once every subscription is subscribed (or one
 /// refused), what it came to.
 pub(crate) async fn start(planned: Planned, core: Arc<Core>, spawn: &dyn Spawn) -> Started {
+    let kinds = kinds(&planned.subscriptions);
     let (stop_handle, stop) = angzarr_bus::stop();
     let (told, said) = oneshot::channel();
     let serving = (planned.launch)(core, planned.subscriptions, stop, told);
@@ -276,6 +297,7 @@ pub(crate) async fn start(planned: Planned, core: Arc<Core>, spawn: &dyn Spawn) 
             stop: stop_handle,
             task: Some(task),
             caught_up,
+            kinds,
         }),
         Ok(Err(refused)) => {
             drop(task.ended().await);

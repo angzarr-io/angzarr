@@ -415,6 +415,37 @@ fn an_aggregate_is_named_as_a_component_by_its_kind() {
     assert_eq!(names(manager), (Some("pmg-hello".to_string()), None));
 }
 
+/// Why: a component's readiness is judged by its kind (an aggregate
+/// reports no condition, decision 14.159), so the registry names each
+/// registered component's kind by its name, and none for a name no
+/// component has.
+#[test]
+fn a_component_is_known_by_its_kind_from_its_name() {
+    use angzarr_proto::v1::ComponentKind;
+    let mut registry = crate::Registry::new();
+    registry
+        .command_handler("hello", Hello, hello(Some(base_state())))
+        .unwrap();
+    let mut descriptor = named(
+        "fulfil",
+        process_manager_of("fulfil", Some(base_state()), &[]),
+    );
+    if let Some(angzarr_proto::v1::component_descriptor::Kind::ProcessManager(pm)) =
+        &mut descriptor.kind
+    {
+        pm.input_aggregates = vec!["hello".to_string()];
+    }
+    registry
+        .described_process_manager(descriptor, Idle)
+        .unwrap();
+    assert_eq!(registry.kind_of("hello"), Some(ComponentKind::Aggregate));
+    assert_eq!(
+        registry.kind_of("fulfil"),
+        Some(ComponentKind::ProcessManager)
+    );
+    assert_eq!(registry.kind_of("nowhere"), None);
+}
+
 /// A process manager, as the router's `ProcessManagerHandler`, that
 /// answers nothing.
 struct Idle;

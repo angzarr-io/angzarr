@@ -136,7 +136,7 @@ fn no_callback(w: &mut Coordinator, name: String) {
 }
 
 #[given(regex = r#"^"(\w+)"'s refusal callback fails with INTERNAL$"#)]
-fn callback_fails(w: &mut Coordinator, name: String) {
+pub(crate) fn callback_fails(w: &mut Coordinator, name: String) {
     let code = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     if let Some(def) = w.managers.iter().find(|def| def.name == name) {
         locked(&def.script).refusal_fails = Some(code);

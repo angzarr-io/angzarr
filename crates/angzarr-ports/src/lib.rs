@@ -33,7 +33,7 @@
 //! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
-//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]) | opt-in |
+//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and counted per component for its readiness ([`LetterCounts`]) | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |
 //! | [`Export`] | every row the store keeps, as stored, at one moment: for carrying a store across a proto generation | opt-in |
@@ -50,7 +50,7 @@
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator holds
 //!   through one (the base ports, [`ListStreams`], [`Processed`],
 //!   [`ReadByCorrelation`], [`ReadUntilTime`], [`Watch`], [`EditionKnown`],
-//!   [`CommitNotify`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`]
+//!   [`CommitNotify`], [`DeadLetterStore`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`]
 //!   again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
 //!
@@ -90,6 +90,7 @@ mod changes;
 mod error;
 pub mod import;
 mod notify;
+mod readiness;
 mod send;
 mod store;
 mod stream;
@@ -114,6 +115,7 @@ pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
+pub use readiness::{Against, CountsAgainst, LetterCount, LetterCounts};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{

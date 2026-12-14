@@ -360,8 +360,9 @@ async fn no_event_is_read_twice_per_handling() {
     );
 }
 
-/// Why: a host (ctxloom's daemon) reports SERVING once its projector has
-/// caught up from the store, and reads that through the embedded bus, which
+/// Why: a host reports its projector not behind once it has caught up from
+/// the store (its readiness, never its health: decision 14.159), and reads
+/// that through the embedded bus, which
 /// holds the hub: the signal says caught up only after what the store held
 /// was handled, and not once the serve has ended.
 #[tokio::test]

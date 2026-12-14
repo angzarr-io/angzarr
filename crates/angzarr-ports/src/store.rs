@@ -29,6 +29,7 @@ use angzarr_proto::Any;
 use prost_types::Timestamp;
 
 use crate::error::StoreError;
+use crate::readiness::LetterCounts;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
 
@@ -804,6 +805,16 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         &self,
         keys: &[DeadLetterKey<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
+
+    /// Every component's letters, counted from every letter kept, on every
+    /// stream and edition, at one moment: each a receiver's (its
+    /// `source_component`) or a sender's (its page's `produced` provenance),
+    /// as [`CountsAgainst`](crate::CountsAgainst) says; one that is no
+    /// component's is not counted. A letter counts while it is kept: a
+    /// store keeps no record of a replay, so a letter stops counting once
+    /// it is removed, drained or purged. What a component's readiness
+    /// reports as DEGRADED and UNDELIVERED (decision 14.159).
+    fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1059,6 +1070,47 @@ impl<T: EditionKnown + ?Sized> EditionKnown for Arc<T> {
         name: &str,
     ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
         (**self).edition_known(name)
+    }
+}
+
+impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
+    fn dead_letters(
+        &self,
+        stream: StreamRef<'_>,
+    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend {
+        (**self).dead_letters(stream)
+    }
+
+    fn dead_letter(
+        &self,
+        key: DeadLetterKey<'_>,
+    ) -> impl Future<Output = Result<Option<DeadLetter>, StoreError>> + MaybeSend {
+        (**self).dead_letter(key)
+    }
+
+    fn dead_lettered(
+        &self,
+        aggregate: &str,
+    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
+        (**self).dead_lettered(aggregate)
+    }
+
+    fn drain_dead_letters(
+        &self,
+        stream: StreamRef<'_>,
+    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend {
+        (**self).drain_dead_letters(stream)
+    }
+
+    fn remove_dead_letters(
+        &self,
+        keys: &[DeadLetterKey<'_>],
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
+        (**self).remove_dead_letters(keys)
+    }
+
+    fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend {
+        (**self).letter_counts()
     }
 }
 

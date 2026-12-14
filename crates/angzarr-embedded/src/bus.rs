@@ -48,7 +48,7 @@ use angzarr_bus::{
     Transport,
 };
 use angzarr_ports::{tombstone, BoxFuture};
-use angzarr_proto::v1::{ComponentDescriptor, Cover};
+use angzarr_proto::v1::{ComponentDescriptor, ComponentKind, Cover};
 use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProcessManagerHandler};
 use coded_diagnostic::Report;
 use prost_types::Timestamp;
@@ -165,6 +165,12 @@ impl BusPolicy {
             Served::Policy(entry) => entry.sources(),
             Served::Manager(entry) => &entry.sources,
         }
+    }
+
+    /// Its kind: a policy or a process manager, as its readiness and its
+    /// dead letters name it.
+    pub fn kind(&self) -> ComponentKind {
+        self.component().kind
     }
 
     /// Its kind, as its dead letters name it.
@@ -316,10 +322,13 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         }
     }
 
-    /// Which of its subscriptions are caught up from the store, by name:
-    /// the handle a host keeps (taken before it serves) and reports its
-    /// readiness from (its `grpc.health.v1` SERVING). See
-    /// [`angzarr_bus::CaughtUp`].
+    /// Where each of its subscriptions stands against the store, by name
+    /// (its catch-up pass finished, its held streams): the handle a host
+    /// keeps (taken before it serves) and reads each subscription's
+    /// readiness from, its letters counted by the store
+    /// ([`DeadLetterStore::letter_counts`](super::DeadLetterStore::letter_counts)).
+    /// Readiness never changes health: a subscription behind is served
+    /// (decision 14.159). See [`angzarr_bus::CaughtUp`].
     pub fn caught_up(&self) -> angzarr_bus::CaughtUp {
         self.hub.caught_up()
     }
