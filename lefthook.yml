@@ -1,26 +1,73 @@
 # Git hooks for the merged angzarr workspace, managed by lefthook
-# (`just hooks-install`, once per clone). The gates are gates/lefthook.yml
-# (the embedded/platform gates: format the staged files, secrets, clippy over
-# the workspace, deps, tests of the staged files' crates and their dependents
-# at commit; the WHOLE workspace's tests per pushed commit at push).
-# Added here: archlint.
+# (`just hooks-install`, once per clone, and again when a hook is added). The
+# gates are gates/lefthook.yml (the embedded/platform gates: format the staged
+# files, secrets, clippy over the workspace, deps, tests of the staged files'
+# crates and their dependents at commit; the WHOLE workspace's tests per pushed
+# commit at push). Added here: the local pins and archlint.
+#
+# Local pins (`just local-pins`, which says so and passes where cargo-local-pins
+# is not installed): rust-support, which the developer's home config lists, is
+# built from its local checkout through the gitignored .cargo/local-pins.toml,
+# while Cargo.toml and the committed Cargo.lock keep a pinned commit. The pre
+# hooks commit what is pinned, the post hooks patch the working tree back.
+# lefthook runs a priority of 0 (or none) last, so the pin steps take 1 to 3
+# and the gates follow from 4.
 extends:
   - gates/lefthook.yml
 
 pre-commit:
   commands:
-    archlint:
+    # Refuses the commit (exit 48, cascade-pending) while a repository below
+    # this one has steps left (rust-support unpushed, dirty, ...).
+    cascade:
+      priority: 1
+      run: just local-pins repin --cascade
+    # Moves the rust-support pins to its checkout's HEAD and stages the
+    # UNPATCHED lock, so every gate after it judges what is committed.
+    repin:
+      priority: 2
+      run: just local-pins repin --stage
+    # A patched Cargo.lock names a local path: it is never committed.
+    pins-check:
       priority: 3
+      run: just local-pins check
+    archlint:
+      priority: 6
       glob: "crates/{angzarr-router,angzarr-router-conformance}/**/*.rs"
       run: just archlint
 
-# Added here: the pre-push gate beyond the pushed commit's tests (gates/
-# lefthook.yml's `tests`, priority 1): `just check` (gates/pre-push.sh). No
-# hook runs mutation: the weekly CI pass (`just mutants-all`,
-# .github/workflows/mutation.yml) holds every crate to its threshold.
+# Added here: first, the refusal of a patched lock or a pin its remote lacks;
+# after the pushed commit's tests (gates/lefthook.yml's `tests`, priority 2),
+# `just check` (gates/pre-push.sh). No hook runs mutation: the weekly CI pass
+# (`just mutants-all`, .github/workflows/mutation.yml) holds every crate to its
+# threshold. `files` with `{files}` in `run` keeps lefthook from skipping a
+# command for a push that changes no file; the recipes ignore it.
 pre-push:
   commands:
+    pins-check:
+      priority: 1
+      files: echo Cargo.lock
+      run: just local-pins-push {files}
     check:
-      priority: 2
+      priority: 3
       files: echo justfile
       run: gates/pre-push.sh {1} {files}
+
+# The working tree patched again after a commit, a merge or a branch checkout.
+post-commit:
+  commands:
+    reapply:
+      run: just local-pins --reapply
+
+post-checkout:
+  commands:
+    reapply:
+      # {3} is 1 for a branch checkout, 0 for a file checkout (`git restore`,
+      # `git checkout -- <file>`), which must not re-patch what it just restored.
+      run: just local-pins-checkout {3}
+
+post-merge:
+  commands:
+    reapply:
+      priority: 2
+      run: just local-pins --reapply

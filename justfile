@@ -180,6 +180,22 @@ selftest:
 hooks-install:
     lefthook install
 
+# `cargo local-pins` for the hooks (lefthook.yml): rust-support built from the
+# developer's local checkout, its pins moved at commit. Where cargo-local-pins
+# is not installed it says so and passes, so a clone without it still commits.
+local-pins *args:
+    @if command -v cargo-local-pins >/dev/null 2>&1; then cargo local-pins {{args}}; else echo "cargo-local-pins is not installed, local-pins {{args}} skipped"; fi
+
+# The pre-push pin check; `lefthook` is what lefthook.yml passes to stop
+# lefthook skipping it, and is ignored.
+local-pins-push *lefthook:
+    @just local-pins check
+
+# The post-checkout reapply: only for a branch checkout (`flag` 1), never a
+# file checkout, which must not re-patch the Cargo.lock it just restored.
+local-pins-checkout flag:
+    @if [ "{{flag}}" = 1 ]; then just local-pins --reapply; fi
+
 # Module-level layer rules over the router crates and spool (archlint.toml,
 # tools/archlint).
 archlint:
