@@ -13,12 +13,11 @@
 //! Patterns are `::`-separated module paths: `*` matches within one segment,
 //! `**` matches zero or more segments. A leading `self` segment in `allow` or
 //! `deny` stands for the edge's source module (`self::**` is its own
-//! subtree). `path:<glob>` patterns match on-disk targets (path dependencies
-//! outside the workspace, `include!` files) by `/`-separated segments.
+//! subtree).
 //!
-//! `allow` constrains edges into the workspace (workspace modules and `path:`
-//! targets); edges to external crates are constrained only by `deny`. An edge
-//! from a module to itself is never a violation.
+//! `allow` constrains edges into the workspace (workspace modules); edges to
+//! external crates are constrained only by `deny`. An edge from a module to
+//! itself is never a violation.
 
 use std::path::Path;
 
@@ -148,15 +147,11 @@ fn expand_self(pattern: &str, from: &str) -> String {
 
 /// True iff `path` matches `pattern` (see the module docs for the syntax).
 pub fn matches(pattern: &str, path: &str) -> bool {
-    match (pattern.strip_prefix("path:"), path.strip_prefix("path:")) {
-        (Some(p), Some(q)) => segments_match(&split(p, "/"), &split(q, "/")),
-        (None, None) => segments_match(&split(pattern, "::"), &split(path, "::")),
-        _ => false,
-    }
+    segments_match(&split(pattern), &split(path))
 }
 
-fn split<'s>(s: &'s str, sep: &str) -> Vec<&'s str> {
-    s.split(sep).filter(|seg| !seg.is_empty()).collect()
+fn split(s: &str) -> Vec<&str> {
+    s.split("::").filter(|seg| !seg.is_empty()).collect()
 }
 
 fn segments_match(pattern: &[&str], path: &[&str]) -> bool {

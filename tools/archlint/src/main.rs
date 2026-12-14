@@ -1,11 +1,12 @@
 //! archlint — module-level architecture rules for a Cargo workspace.
 //!
 //! Builds a module dependency model of every workspace target (source `use`
-//! and path references, `include!` files, manifest dependencies) and checks
-//! it against the rules in `archlint.toml` (see [`rules`] for the format).
+//! and path references, manifest dependencies) and checks it against the
+//! rules in `archlint.toml` (see [`rules`] for the format). Run from the
+//! workspace root: it reads `archlint.toml` and `Cargo.toml` there.
 //!
 //! ```text
-//! archlint [--rules archlint.toml] [--manifest-path Cargo.toml] [--package NAME]... [--edges]
+//! archlint [--package NAME]... [--edges]
 //! ```
 //!
 //! `--package` (repeatable) limits the model to the named workspace packages; the
@@ -19,32 +20,28 @@ mod rules;
 mod scan;
 mod workspace;
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::ExitCode;
 
 use model::{Model, Scope};
 
+/// The rules file and the workspace manifest, both at the workspace root.
+const RULES: &str = "archlint.toml";
+const MANIFEST: &str = "Cargo.toml";
+
 struct Args {
-    rules: PathBuf,
-    manifest: PathBuf,
     packages: Vec<String>,
     edges: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
-        rules: PathBuf::from("archlint.toml"),
-        manifest: PathBuf::from("Cargo.toml"),
         packages: Vec::new(),
         edges: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
-            "--rules" => args.rules = it.next().ok_or("--rules needs a path")?.into(),
-            "--manifest-path" => {
-                args.manifest = it.next().ok_or("--manifest-path needs a path")?.into()
-            }
             "--package" => args
                 .packages
                 .push(it.next().ok_or("--package needs a name")?),
@@ -68,7 +65,7 @@ fn main() -> ExitCode {
 
 fn run() -> Result<bool, String> {
     let args = parse_args()?;
-    let meta = workspace::metadata(&args.manifest)?;
+    let meta = workspace::metadata(Path::new(MANIFEST))?;
     let (model, warnings) = workspace::build_model(&meta, &args.packages)?;
     for w in &warnings {
         eprintln!("archlint: warning: {w}");
@@ -77,7 +74,7 @@ fn run() -> Result<bool, String> {
         print_edges(&model);
         return Ok(true);
     }
-    let file = rules::load(&args.rules)?;
+    let file = rules::load(Path::new(RULES))?;
     let stale = rules::unmatched_from(&file, &model);
     if !stale.is_empty() {
         let list: Vec<String> = stale
@@ -98,11 +95,7 @@ fn run() -> Result<bool, String> {
         );
         return Ok(true);
     }
-    eprintln!(
-        "archlint: {} violation(s) of {}",
-        violations.len(),
-        args.rules.display()
-    );
+    eprintln!("archlint: {} violation(s) of {RULES}", violations.len());
     for v in &violations {
         let at = match v.edge.line {
             0 => v.edge.file.display().to_string(),

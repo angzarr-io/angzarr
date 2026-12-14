@@ -36,7 +36,6 @@ pub struct Dependency {
     pub name: String,
     pub rename: Option<String>,
     pub kind: Option<String>,
-    pub path: Option<PathBuf>,
 }
 
 const LIB_KINDS: [&str; 6] = ["lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"];
@@ -162,11 +161,6 @@ pub fn build_model(meta: &Metadata, scope: &[String]) -> Result<(Model, Vec<Stri
                 &package.manifest_path,
                 &via,
             );
-            let in_workspace = meta.packages.iter().any(|p| p.name == dep.name);
-            if let Some(path) = dep.path.as_ref().filter(|_| !in_workspace) {
-                let target = format!("path:{}", scanner.relative(path).display());
-                scanner.add_manifest_edge(&lib, &target, dep.scope(), &package.manifest_path, &via);
-            }
         }
     }
     Ok(scanner.finish())
