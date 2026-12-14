@@ -322,8 +322,7 @@ Each is shown to the owner before it lands.
    - It is started with a `Spawn`, owns its tasks, and returns local clients.
    - `Kernel::new(&registry)` and the borrowing builder setters (`log_with`,
      `wait_with`, `metrics`, `publish_to`) take `Arc<dyn ..>`.
-   - Affects angzarr-embedded-runner (`Kernel::new(registry).on_retryable(..)`),
-     the App, the conformance crates and ctxloom.
+   - Affects the App, the conformance crates and ctxloom.
 2. `Handled`, `Recorded` and `Failure`: Handle answers its own stream;
    `Downstream` and `Projection` are removed (D5).
 3. `Registry`:
