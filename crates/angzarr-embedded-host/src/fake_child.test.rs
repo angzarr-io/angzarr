@@ -258,6 +258,10 @@ fn refusing_commands() -> Vec<pb::CommandDescriptor> {
 /// The full name of the one event the fake answers every input with.
 const NOTED: &str = "test.player.v1.Noted";
 
+/// The full name of the player's current event, the shape the tests'
+/// upcasters bring a stored `Noted` to.
+const NOTED_AGAIN: &str = "test.player.v1.NotedAgain";
+
 /// The typed refusal a `...Refuse` command is answered with.
 pub(crate) fn refusal() -> Any {
     Any {
@@ -814,7 +818,13 @@ impl ComponentService for Fake {
                 aggregate: aggregate.clone(),
                 state,
                 commands: refusing_commands(),
-                events: Vec::new(),
+                // Its current event is what the tests' upcasters bring the
+                // `Noted` it records to: an upcaster's chain ends in a
+                // current type (decision 14.155).
+                events: vec![pb::EventDescriptor {
+                    type_name: NOTED_AGAIN.to_string(),
+                    ..pb::EventDescriptor::default()
+                }],
                 ..Default::default()
             }),
         };

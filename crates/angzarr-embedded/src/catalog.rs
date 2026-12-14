@@ -373,13 +373,17 @@ pub struct Catalog {
 type Routed<'c> = (&'c dyn UpcastPort, Arc<Routes>);
 
 impl Catalog {
-    /// List the aggregate `descriptor` names by its descriptor, its payloads
-    /// upcast through the in-process `upcaster`, if any. Refused when the
-    /// aggregate is taken (here or remote), and as [`validate_descriptor`]
-    /// refuses the descriptor; refused, nothing is listed.
+    /// List the aggregate `descriptor` names by its descriptor, its current
+    /// types the descriptor's and `current` (full names: a typed
+    /// aggregate's Rust types'), its payloads upcast through the in-process
+    /// `upcaster`, if any. Refused when the aggregate is taken (here or
+    /// remote), as [`validate_descriptor`] refuses the descriptor, and for
+    /// the first problem decision 14.155 finds in the upcaster's rules
+    /// ([`Routes::refusal`]); refused, nothing is listed.
     pub(crate) fn list_aggregate(
         &mut self,
         descriptor: ComponentDescriptor,
+        current: Vec<String>,
         upcaster: Option<Upcaster>,
     ) -> Result<Description, Misconfigured> {
         validate_descriptor(&descriptor)?;
@@ -390,8 +394,10 @@ impl Catalog {
             })?
             .to_string();
         self.free(&aggregate)?;
+        let mut described = described(&aggregate, kind, descriptor)?;
+        described.current.extend(current);
         let shared = ListedShared {
-            described: Arc::new(RwLock::new(described(&aggregate, kind, descriptor)?)),
+            described: Arc::new(RwLock::new(described)),
             held: upcast_rules::Shared::default(),
         };
         let mut listed = Listed {
@@ -399,7 +405,7 @@ impl Catalog {
             upcast: None,
         };
         if let Some(upcaster) = upcaster {
-            in_process(&mut listed, upcaster);
+            in_process(&mut listed, upcaster)?;
         }
         self.aggregates.insert(aggregate.clone(), listed);
         Ok(Description {
@@ -411,14 +417,14 @@ impl Catalog {
 
     /// Upcast `aggregate`'s payloads through `upcaster`, in process, routed
     /// by its rules as registered (decision 14.155); refused for an
-    /// aggregate not listed here.
+    /// aggregate not listed here, and for the first problem 14.155 finds in
+    /// the rules ([`Routes::refusal`]), the upcaster it had kept.
     pub(crate) fn upcast_with(
         &mut self,
         aggregate: &str,
         upcaster: Upcaster,
     ) -> Result<(), Misconfigured> {
-        in_process(self.listed_mut(aggregate)?, upcaster);
-        Ok(())
+        in_process(self.listed_mut(aggregate)?, upcaster)
     }
 
     /// Upcast `aggregate`'s payloads through `port`, its sidecar configured
@@ -763,18 +769,6 @@ impl Catalog {
             .map(|(aggregate, _)| aggregate.as_str())
     }
 
-    /// `aggregate`, a typed aggregate's, has `current` among its current
-    /// types besides those its descriptor lists (full names): its Rust
-    /// types', which its upcaster's chain may end in.
-    pub(crate) fn declare_current(&mut self, aggregate: &str, current: Vec<String>) {
-        if let Some(listed) = self.aggregates.get(aggregate) {
-            let mut described = (listed.shared.described)
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            described.current.extend(current);
-        }
-    }
-
     /// `aggregate`'s upcaster's chain checked against its current types
     /// (decision 14.155): every problem of an in-process upcaster's rules,
     /// or the refusal of a sidecar's last description. `None` for a sidecar
@@ -850,11 +844,18 @@ impl Catalog {
 }
 
 /// `upcaster` as `listed`'s, in process: described by its rules as
-/// registered.
-fn in_process(listed: &mut Listed, upcaster: Upcaster) {
+/// registered, checked against its current types (decision 14.155).
+/// Refused for the first problem in them ([`Routes::refusal`]), `listed`
+/// left as it was: an upcaster installed with a rule taking a current type,
+/// or a chain not ending in one, would fail every read of the type.
+fn in_process(listed: &mut Listed, upcaster: Upcaster) -> Result<(), Misconfigured> {
     let routes = Routes::of(upcaster.descriptor().rules);
+    if let Some(refusal) = routes.refusal(&listed.described().component()) {
+        return Err(refusal);
+    }
     *upcast_rules::write(&listed.shared.held) = Some(Held::InProcess(Arc::new(routes)));
     listed.upcast = Some(Arc::new(upcaster));
+    Ok(())
 }
 
 /// The catalog's declarations, as the pipeline's rules read them

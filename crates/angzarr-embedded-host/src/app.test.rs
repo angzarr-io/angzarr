@@ -247,7 +247,7 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
-                &["test.player.v1.Noted"],
+                &["test.player.v1.NotedAgain"],
                 |_| Err(UpcastError::AnswerKeys),
             ),
         )?;

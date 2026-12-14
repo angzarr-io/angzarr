@@ -345,38 +345,41 @@ fn an_old_command_is_upcast_then_decided() {
     );
 }
 
-/// What `Registry::check` refuses in `upcaster`'s chain, registered for
-/// the account.
-fn problems(upcaster: Upcaster) -> Vec<Misconfigured> {
+/// What registering `upcaster` for the account refuses it for (the first
+/// problem in its chain); `None`, registered, after which
+/// [`Registry::check`] passes too.
+fn refused(upcaster: Upcaster) -> Option<Misconfigured> {
     let mut registry = Registry::new();
-    registry
+    let refusal = registry
         .register::<Account>(
             crate::toys::generated::<Account>(),
             upcaster,
             crate::toys::handlers::<crate::toys::Account>(),
         )
-        .unwrap();
-    registry.check().err().unwrap_or_default()
+        .err();
+    assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
+    refusal
 }
 
 /// Decision 14.155: an in-process upcaster's chain is checked from the
 /// rules registered with it, as a sidecar's is from its description, under
 /// the same keys: a chain ending in a type the account does not have, and
-/// two rules taking one type, are refused before anything is read.
+/// two rules taking one type, are refused when it is registered, before
+/// anything is read.
 #[test]
 fn an_upcaster_is_checked_whole() {
-    assert_eq!(problems(account_upcaster()), []);
+    assert_eq!(refused(account_upcaster()), None);
     let dead_end =
         Upcaster::new("u", "account").rule::<account::v0::Credited, account::v9::Bonus>(|c| {
             Ok(account::v9::Bonus { cents: c.euros })
         });
     assert_eq!(
-        problems(dead_end),
-        [Misconfigured::UpcastChainNotCurrent {
+        refused(dead_end),
+        Some(Misconfigured::UpcastChainNotCurrent {
             component: "account".to_string(),
             from_type: "toy.account.v0.Credited".to_string(),
             to_type: "toy.account.v9.Bonus".to_string(),
-        }],
+        }),
         "v9 is not a type the account has"
     );
     let twice = account_upcaster().rule::<account::v0::Credited, account::Deposited>(|c| {
@@ -385,11 +388,11 @@ fn an_upcaster_is_checked_whole() {
         })
     });
     assert_eq!(
-        problems(twice),
-        [Misconfigured::UpcastRuleDuplicate {
+        refused(twice),
+        Some(Misconfigured::UpcastRuleDuplicate {
             component: "account".to_string(),
             from_type: "toy.account.v0.Credited".to_string(),
-        }]
+        })
     );
 }
 
@@ -410,7 +413,7 @@ fn a_chain_is_followed_by_type_whatever_the_order_rules_are_registered_in() {
         later_first.upcast_event(&pack(&account::v0::Credited { euros: 4 })),
         Ok(pack(&account::Deposited { cents: 4 }))
     );
-    assert_eq!(problems(later_first), [], "v0 -> v9 -> current finishes");
+    assert_eq!(refused(later_first), None, "v0 -> v9 -> current finishes");
     let by_hand = Upcaster::new("u", "account")
         .rule::<account::v0::Credited, account::v9::Bonus>(|c| {
             Ok(account::v9::Bonus { cents: c.euros })
@@ -419,20 +422,13 @@ fn a_chain_is_followed_by_type_whatever_the_order_rules_are_registered_in() {
             Ok(any.clone())
         });
     assert_eq!(
-        problems(by_hand),
-        [
-            Misconfigured::UpcastChainNotCurrent {
-                component: "account".to_string(),
-                from_type: "toy.account.v0.Credited".to_string(),
-                to_type: "toy.account.v9.Bonus".to_string(),
-            },
-            Misconfigured::UpcastChainNotCurrent {
-                component: "account".to_string(),
-                from_type: "toy.account.v9.Bonus".to_string(),
-                to_type: "toy.account.v9.Bonus".to_string(),
-            }
-        ],
-        "a rule given by hand is followed: v9 onto itself comes back to v9"
+        refused(by_hand),
+        Some(Misconfigured::UpcastChainNotCurrent {
+            component: "account".to_string(),
+            from_type: "toy.account.v0.Credited".to_string(),
+            to_type: "toy.account.v9.Bonus".to_string(),
+        }),
+        "a rule given by hand is followed: v0 to v9, then v9 onto itself, comes back to v9"
     );
 }
 
@@ -510,38 +506,100 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     );
 }
 
-/// Each problem is named once, under its own key: a rule taking one of
-/// the account's own types is refused, the current type it produces
-/// ending its chain.
+/// A registration is refused for the first problem, in rule order, under
+/// its own key: a rule taking one of the account's own types is refused
+/// for that, the current type it produces ending its chain; two rules to a
+/// dead end are refused for the dead end, the first rule's.
 #[test]
-fn an_upcaster_names_itself_and_each_problem_once() {
+fn an_upcaster_names_itself_and_is_refused_for_its_first_problem() {
     assert_eq!(account_upcaster().name(), "account-upcaster");
     let same = Upcaster::new("u", "account").rule::<account::Deposited, account::Deposited>(Ok);
     assert_eq!(
-        problems(same),
-        [Misconfigured::UpcastFromCurrentType {
+        refused(same),
+        Some(Misconfigured::UpcastFromCurrentType {
             component: "account".to_string(),
             from_type: "toy.account.v1.Deposited".to_string(),
-        }]
+        })
     );
     let rule = |c: account::v0::Credited| Ok(account::v9::Bonus { cents: c.euros });
     let twice = Upcaster::new("u", "account")
         .rule::<account::v0::Credited, account::v9::Bonus>(rule)
         .rule::<account::v0::Credited, account::v9::Bonus>(rule);
     assert_eq!(
-        problems(twice),
-        [
-            Misconfigured::UpcastChainNotCurrent {
-                component: "account".to_string(),
-                from_type: "toy.account.v0.Credited".to_string(),
-                to_type: "toy.account.v9.Bonus".to_string(),
-            },
-            Misconfigured::UpcastRuleDuplicate {
-                component: "account".to_string(),
-                from_type: "toy.account.v0.Credited".to_string(),
-            },
-        ],
-        "one chain, one dead end"
+        refused(twice),
+        Some(Misconfigured::UpcastChainNotCurrent {
+            component: "account".to_string(),
+            from_type: "toy.account.v0.Credited".to_string(),
+            to_type: "toy.account.v9.Bonus".to_string(),
+        })
+    );
+}
+
+/// Decision 14.155: an upcaster with a rule taking a current type (the
+/// account's `Deposited` onto itself) is refused when it is registered, by
+/// [`Registry::upcast_with`] as by [`Registry::register`], and never
+/// installed. Installed, the kernel would send every `Deposited` page to it
+/// and refuse each answer (`UpcastError::AnswerType`): every read of the
+/// account would fail long after start-up, instead of the application
+/// failing at it.
+#[test]
+fn an_upcaster_taking_a_current_type_is_refused_when_registered() {
+    let same = || Upcaster::new("u", "account").rule::<account::Deposited, account::Deposited>(Ok);
+    let refusal = Misconfigured::UpcastFromCurrentType {
+        component: "account".to_string(),
+        from_type: "toy.account.v1.Deposited".to_string(),
+    };
+
+    let mut registry = registry();
+    assert_eq!(
+        registry.upcast_with("account", same()).err(),
+        Some(refusal.clone())
+    );
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 300);
+    let deposit = command(
+        cover("account", 1),
+        pack(&account::cmd::Deposit { cents: 200 }),
+    )
+    .id(5);
+    let handled = accepted(handle::<Account>(&store, &registry, deposit, &at(20)).unwrap());
+    assert_eq!(
+        payloads::<AccountEvent>(&handled.books()),
+        [AccountEvent::Deposited(200)],
+        "the account's Deposited history is read as stored: the refused upcaster is not installed"
+    );
+
+    let mut fresh = Registry::new();
+    assert_eq!(
+        crate::toys::register::<Account>(&mut fresh, same()).err(),
+        Some(refusal)
+    );
+    assert_eq!(
+        fresh.catalog().aggregates().count(),
+        0,
+        "nothing of the refused registration is kept"
+    );
+}
+
+/// An upcaster whose every chain ends in the account's current types is
+/// registered by [`Registry::upcast_with`] and upcasts: the refusal at
+/// registration refuses only what 14.155 refuses.
+#[test]
+fn an_upcaster_whose_chains_end_in_current_types_is_registered_and_upcasts() {
+    let mut registry = registry();
+    registry.upcast_with("account", account_upcaster()).unwrap();
+    assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 0);
+    let old = command(
+        cover("account", 1),
+        pack(&account::cmd::v0::Credit { euros: 2 }),
+    )
+    .id(5);
+    let handled = accepted(handle::<Account>(&store, &registry, old, &at(20)).unwrap());
+    assert_eq!(
+        payloads::<AccountEvent>(&handled.books()),
+        [AccountEvent::Deposited(200)]
     );
 }
 

@@ -1106,8 +1106,40 @@ mod upcasting {
         }
     }
 
+    /// The account's descriptor at "v2", its events listed as a generated
+    /// descriptor lists them, and `more` (full names) beside them: the
+    /// current types its upcaster's chain is checked against when it is
+    /// registered (decision 14.155).
+    fn account_descriptor(more: &[&str]) -> crate::v1::ComponentDescriptor {
+        let mut descriptor = crate::toys::descriptor_of::<Account>("v2");
+        let Some(crate::v1::component_descriptor::Kind::Aggregate(aggregate)) =
+            &mut descriptor.kind
+        else {
+            panic!("an aggregate's descriptor: {descriptor:?}");
+        };
+        let names = (<AccountEvent as Payload>::type_urls().into_iter())
+            .map(|url| crate::type_name(&url).to_string())
+            .chain(more.iter().map(|name| name.to_string()));
+        aggregate.events = names
+            .map(|type_name| crate::v1::EventDescriptor {
+                type_name,
+                commutes_with: Vec::new(),
+            })
+            .collect();
+        descriptor
+    }
+
     /// A registry whose account is [`Seen`], upcast through `upcaster`.
     fn seen_account(upcaster: Upcaster) -> (Registry, Arc<Mutex<Vec<String>>>) {
+        seen_described(upcaster, account_descriptor(&[]))
+    }
+
+    /// A registry whose account, described by `descriptor`, is [`Seen`],
+    /// upcast through `upcaster`.
+    fn seen_described(
+        upcaster: Upcaster,
+        descriptor: crate::v1::ComponentDescriptor,
+    ) -> (Registry, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let table = crate::route::table::<Account>(Arc::new(account::AccountState::default), "v2");
         let inner = handlers::<Account>()(table);
@@ -1119,7 +1151,7 @@ mod upcasting {
                     inner: Box::new(inner),
                     seen: Arc::clone(&seen),
                 },
-                crate::toys::descriptor_of::<Account>("v2"),
+                descriptor,
             )
             .unwrap();
         registry.upcast_with("account", upcaster).unwrap();
@@ -1246,13 +1278,18 @@ mod upcasting {
         assert!(pages(&store, &cover("account", 1)).is_empty());
     }
 
+    /// A descriptor listing a type its handler does not route (here
+    /// `v9.Bonus`, so a chain may end in it, decision 14.155): a command
+    /// upcast to it is refused by the router, naming the type sent and the
+    /// type the upcaster's chain ended in.
     #[test]
     fn an_unknown_type_after_upcasting_names_the_type_sent_and_the_type_upcast() {
         let upcaster = Upcaster::new("account-upcaster", "account")
             .rule::<account::cmd::v0::Credit, account::v9::Bonus>(|c| {
                 Ok(account::v9::Bonus { cents: c.euros })
             });
-        let (registry, seen) = seen_account(upcaster);
+        let (registry, seen) =
+            seen_described(upcaster, account_descriptor(&["toy.account.v9.Bonus"]));
         let store = MemoryStore::new();
         let old = command(
             cover("account", 1),
@@ -1346,7 +1383,7 @@ mod upcasting {
                     inner: Box::new(inner),
                     seen: Arc::clone(&seen),
                 },
-                crate::toys::descriptor_of::<Account>("v2"),
+                account_descriptor(&[]),
             )
             .unwrap();
         registry.upcast_with("account", upcaster).unwrap();
