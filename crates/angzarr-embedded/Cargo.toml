@@ -34,11 +34,11 @@ angzarr-bus = { path = "../angzarr-bus" }
 # upcasting, snapshots, a policy's output checks, the store writes,
 # positions and resume.
 angzarr-router = { path = "../angzarr-router" }
-# angzarr's pipeline rules (conflict modes, the race and window caps, an
-# answer's checks against its declarations, the edition-ended skip), stated
-# once for every runtime: the kernel judges by them and answers their
-# verdicts as its own errors.
-angzarr-coordination = { path = "../angzarr-coordination" }
+# angzarr's pipeline rules (`angzarr_coordinator_base::rules`: conflict
+# modes, the race and window caps, an answer's checks against its
+# declarations, the edition-ended skip), stated once for every runtime: the
+# kernel judges by them and answers their verdicts as its own errors.
+angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # The kernel's log seam (`angzarr_embedded::log`): what it accepts or fails
 # without a dead letter (a stale COMMUTATIVE command accepted at the head,
 # a fact not recorded) is a `tracing` event, for whatever subscriber the

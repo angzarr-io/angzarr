@@ -44,7 +44,7 @@ fields, the `LICENSE-*` files and this table to it.
 | Crate | What it is |
 |-------|------------|
 | `angzarr-coordinator` | the coordinators' edge and gate, transport-free |
-| `angzarr-coordinator-base` | the coordinators' shared vocabulary |
+| `angzarr-coordinator-base` | the coordinators' shared vocabulary and the pipeline rules |
 | `angzarr-coordinator-grpc` | the coordinators' tonic server |
 | `angzarr-reads` | the coordinators' read engine |
 | `angzarr-store-sqlite` | SQLite adapter of the storage ports |
@@ -53,7 +53,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
-| `angzarr-embedded-runner` | an application's use cases' way to run a command |
+| `angzarr-embedded-runner` | a use case's report of a command: its typed refusal, or why it was not decided |
 | `angzarr-embedded-catalog-check` | test-only: error codes against Fluent catalogs |
 | `angzarr-embedded-conformance` | test-only: the coordinator-contract tier on the kernel |
 | `angzarr-ports` | the shared storage contract and its conformance suite |
@@ -83,7 +83,6 @@ fields, the `LICENSE-*` files and this table to it.
 | `archlint` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | the NATS JetStream adapter of the bus transport port (native only) |
-| `angzarr-coordination` | the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip |
 <!-- END licences.sh -->
 
 ## Building

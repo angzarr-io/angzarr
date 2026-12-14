@@ -6,7 +6,7 @@
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::v1::AngzarrReason;
 
-use crate::Verdict;
+use crate::rules::Verdict;
 
 /// What components' descriptors declare, by aggregate and full type names:
 /// the runtime's registry of them answers.

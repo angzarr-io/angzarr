@@ -3,7 +3,7 @@
 //! never saw, or a safe one is refused.
 
 use super::*;
-use crate::support::{names, pair, Declared};
+use crate::rules::support::{names, pair, Declared};
 
 const MODES: [ConflictMode; 3] = [
     ConflictMode::Unspecified,

@@ -17,9 +17,6 @@
 //! - Cover validation, before any store call: a malformed cover or
 //!   correlation is [`Invalid`], INVALID_ARGUMENT.
 //! - An unknown edition is NOT_FOUND (`EditionKnown`), asked before any read.
-//! - [`Visible`]: a stream the caller may not read answers as an absent one,
-//!   empty at 0, with no store call; a list or a correlation's books leave
-//!   it out.
 //! - [`Limits`]: GetEvents answers books of bounded size; GetEventBook is
 //!   one book, or RESOURCE_EXHAUSTED.
 //! - An optional [`Upcast`](angzarr_coordinator_base::Upcast) port: every
@@ -31,7 +28,6 @@ mod error;
 mod limits;
 mod reads;
 mod select;
-mod visible;
 
 #[cfg(test)]
 #[path = "support.test.rs"]
@@ -41,7 +37,6 @@ pub use error::{Invalid, ReadError};
 pub use limits::Limits;
 pub use reads::{Query, ReadPorts, Reads};
 pub use select::Select;
-pub use visible::Visible;
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,

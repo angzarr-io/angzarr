@@ -1,6 +1,7 @@
-//! The coordinators' shared vocabulary, transport-free: no tonic, no tokio,
-//! nothing above angzarr-ports (the crates that build on it are the reads
-//! engine, the pipeline and the edge, each beside this one, never in it).
+//! The coordinators' shared vocabulary and the pipeline's rules,
+//! transport-free: no tonic, no tokio, nothing above angzarr-ports (the
+//! crates that build on it are the reads engine, the pipeline and the edge,
+//! each beside this one, never in it).
 //!
 //! - [`Code`] and [`Coded`]: a status, a KEY and an ARGUMENT MAP (decision
 //!   14.37), the shape every refusal takes before it crosses a boundary. The
@@ -20,11 +21,17 @@
 //!   coordinator did with an accepted input, the events and the
 //!   [`DeliveryOutcome`](angzarr_proto::v1::DeliveryOutcome) (the
 //!   distributed transport's `Accepted`, without its transport).
+//! - [`rules`]: the pipeline's rules, pure functions every runtime judges
+//!   by (a command's conflict mode against its stream's head and window,
+//!   the race and window caps, an answer's checks against its component's
+//!   declarations, the edition-ended skip), each failure a spec reason key
+//!   and its args.
 
 mod answered;
 mod code;
 mod coded;
 mod editions;
+pub mod rules;
 pub mod store;
 mod upcast;
 mod wait;

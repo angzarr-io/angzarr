@@ -42,12 +42,13 @@ use angzarr_embedded::angzarr_bus::{
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::{
-    Bus, BusPolicy, CommitNotify, Host as BusHost, Kernel, KernelError, Misconfigured, Outbox,
-    Processed, ReadStore, Spawn, Store, StoreError, Timestamp, Wait, Watch,
+    Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Outbox, Processed,
+    ReadStore, Spawn, Store, StoreError, Timestamp, Watch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
 
+use crate::app::Core;
 use crate::spawn::{spawned, Joined};
 
 /// One component the App's bus serves: a projector over its scope, or a
@@ -127,13 +128,6 @@ where
 /// What a bus's serve ends with: what it served, or why it stopped.
 pub(crate) type Ended = Result<Served, KernelError>;
 
-/// The kernel a bus is served through: built per serve from the App's
-/// parts (`crate::app::Core`), which the serve holds.
-pub(crate) trait KernelOf: Send + Sync + 'static {
-    fn kernel(&self) -> Kernel<'_>;
-    fn wait(&self) -> &dyn Wait;
-}
-
 /// What the bus's subscriptions came to at its start: the caught-up handle
 /// of a bus that serves, or the subscription refused.
 type Subscribed = Result<CaughtUp, Misconfigured>;
@@ -142,7 +136,7 @@ type Subscribed = Result<CaughtUp, Misconfigured>;
 /// its stop and where to say how its subscriptions came out, the serve.
 pub(crate) type Launch = Box<
     dyn FnOnce(
-            Arc<dyn KernelOf>,
+            Arc<Core>,
             Vec<BusSubscription>,
             Stop,
             oneshot::Sender<Subscribed>,
@@ -272,7 +266,7 @@ const DROPPED: &str = "the host's spawner dropped the bus's serve before its end
 /// `planned` launched on a task handed to `spawn`, the host's spawner,
 /// through `core`'s kernel: once every subscription is subscribed (or one
 /// refused), what it came to.
-pub(crate) async fn start(planned: Planned, core: Arc<dyn KernelOf>, spawn: &dyn Spawn) -> Started {
+pub(crate) async fn start(planned: Planned, core: Arc<Core>, spawn: &dyn Spawn) -> Started {
     let (stop_handle, stop) = angzarr_bus::stop();
     let (told, said) = oneshot::channel();
     let serving = (planned.launch)(core, planned.subscriptions, stop, told);

@@ -451,7 +451,7 @@ pub(crate) async fn load<S: Store>(
     let window = match command.expected_sequence() {
         None => Vec::new(),
         Some(expected) => {
-            angzarr_coordination::judge(expected, loaded.head, conflict, window_cap)
+            angzarr_coordinator_base::rules::judge(expected, loaded.head, conflict, window_cap)
                 .map_err(|stale| Failure::Kernel(KernelError::Router(route::verdict(stale))))?;
             window(port, registry, &command, &loaded.history, expected)
                 .await
@@ -522,12 +522,12 @@ async fn upcast_window(
 /// A client's expected sequence `expected` that is not the stream's
 /// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
 /// (decision 14.122), whether behind, ahead or past the window cap
-/// ([`angzarr_coordination::mismatch`]). The pipeline answers
-/// [`angzarr_coordination::judge`]'s; the one-stream fixture
+/// ([`angzarr_coordinator_base::rules::mismatch`]). The pipeline answers
+/// [`angzarr_coordinator_base::rules::judge`]'s; the one-stream fixture
 /// (`Stream::execute`) builds its own.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
-    KernelError::Router(route::verdict(angzarr_coordination::mismatch(
+    KernelError::Router(route::verdict(angzarr_coordinator_base::rules::mismatch(
         expected, actual,
     )))
 }
@@ -620,9 +620,9 @@ pub(crate) async fn decide(
 /// `refusal`, a typed refusal answered for `command`: one its command's
 /// descriptor declares, or the handler's bug, INTERNAL
 /// `ANGZARR_REASON_UNDECLARED_REFUSAL` naming both types (decision 14.124;
-/// [`angzarr_coordination::refusal`]).
+/// [`angzarr_coordinator_base::rules::refusal`]).
 fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<(), CodedError> {
-    angzarr_coordination::refusal(
+    angzarr_coordinator_base::rules::refusal(
         &Declares(registry.catalog()),
         command.command.aggregate(),
         type_name(&command.current.type_url),
@@ -635,14 +635,14 @@ fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<
 /// each one its input's emits declares, or a process manager's own events
 /// do, or the handler's bug, INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT`
 /// naming the component, the input and the first undeclared event
-/// (decision 14.146; [`angzarr_coordination::events`]).
+/// (decision 14.146; [`angzarr_coordinator_base::rules::events`]).
 fn emitted(
     command: &Contextual,
     request: &Request,
     registry: &Registry,
     events: &[Any],
 ) -> Result<(), CodedError> {
-    angzarr_coordination::events(
+    angzarr_coordinator_base::rules::events(
         &Declares(registry.catalog()),
         command.command.aggregate(),
         type_name(&command.current.type_url),
@@ -653,7 +653,7 @@ fn emitted(
 }
 
 /// A stale COMMUTATIVE `command`'s answered `events` against its window
-/// (pipeline.md §5; [`angzarr_coordination::commuting`]): accepted when
+/// (pipeline.md §5; [`angzarr_coordinator_base::rules::commuting`]): accepted when
 /// every pair of a window event's type and an answered event's type is
 /// declared commuting; otherwise ABORTED
 /// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
@@ -662,11 +662,13 @@ fn emitted(
 /// window, has nothing to check.
 fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Result<(), KernelError> {
     let types = |payloads: &mut dyn Iterator<Item = &Any>| {
-        angzarr_coordination::distinct(payloads.map(|payload| type_name(&payload.type_url)))
+        angzarr_coordinator_base::rules::distinct(
+            payloads.map(|payload| type_name(&payload.type_url)),
+        )
     };
     let window = types(&mut command.window.iter().filter_map(angzarr_router::page_event));
     let answered = types(&mut events.iter());
-    let checked = angzarr_coordination::commuting(
+    let checked = angzarr_coordinator_base::rules::commuting(
         &Declares(registry.catalog()),
         command.command.aggregate(),
         command.conflict,

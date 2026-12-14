@@ -1,24 +1,15 @@
 [package]
 name = "angzarr-embedded-runner"
 version = "0.1.0"
-description = "Running an application's commands through angzarr-embedded's kernel, as its use cases do: the kernel's retry under a capped, fully jittered backoff, its waits on the application's Delay and Jitter ports, a command stamped by its Clock port, the dead letters each call answers gathered, a refusal typed. Part of angzarr-embedded, angzarr's in-app runtime; for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
+description = "What a use case reports of a command it sent to angzarr-embedded's kernel: the aggregate's typed refusal (Refusal) or why the command was not decided (Unrun). Part of angzarr-embedded, angzarr's in-app runtime; for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 rust-version = "1.96"
 
-# The kernel it runs commands through, and the reports its outcomes carry,
-# at the rev angzarr-embedded pins.
+# The reports a refusal and an unrun command carry.
 [dependencies]
-angzarr-embedded = { path = "../angzarr-embedded" }
 coded-diagnostic = { workspace = true }
-
-# The tests run commands to a toy aggregate written by hand
-# (src/note.test.rs), its wire messages prost's, on the kernel's test
-# support (block_on_ready, angzarr-ports' MemoryStore and FaultyStore).
-[dev-dependencies]
-angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
-prost = "0.14"
 
 [lints]
 workspace = true

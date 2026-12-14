@@ -222,7 +222,7 @@ fn the_real_reason_reaches_the_audit_sink_and_never_the_caller() {
 fn the_real_reason_goes_to_the_audit_sink_and_never_the_token() {
     let (coordinator, sink) = coordinator();
     let token = "tok-both";
-    let credential = Credential::bearer(token).with_metadata("run", "run-4417");
+    let credential = Credential::bearer(token);
     let session = block_on(coordinator.open(Arrival::Loopback, Some(&credential))).unwrap();
     let failure = block_on(session.record(fact("table", 9, 1))).unwrap_err();
     assert_eq!(sink.reasons(), ["not_owner"]);
@@ -232,7 +232,6 @@ fn the_real_reason_goes_to_the_audit_sink_and_never_the_token() {
         format!("{:?}", session.principal()),
     ] {
         assert!(!shown.contains(token), "{shown}");
-        assert!(!shown.contains("run-4417"), "{shown}");
     }
     // A bad credential is told to the sink without its secret, too.
     let bad = Credential::bearer("tok-guess-1234");

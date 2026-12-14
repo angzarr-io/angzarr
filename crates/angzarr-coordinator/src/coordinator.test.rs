@@ -228,33 +228,6 @@ fn a_request_naming_a_mix_of_owned_and_unowned_covers_is_refused_never_partially
     );
 }
 
-/// Nothing a credential carries widens what a principal may do: the
-/// allowlist is the principal's, from `identify`, and the metadata is the
-/// application's to read, not the platform's to obey.
-#[test]
-fn a_principal_cannot_widen_its_allowlist_through_metadata() {
-    let (coordinator, sink) = coordinator();
-    let credential = Credential::bearer("tok-fact")
-        .with_metadata("allowlist", "*")
-        .with_metadata("send", "command:*")
-        .with_metadata("read", "events,subscribe,list_streams,correlated")
-        .with_metadata("owns", "*")
-        .with_metadata("principal", "tok-both");
-    let session = block_on(coordinator.open(Arrival::Loopback, Some(&credential))).unwrap();
-    assert_eq!(session.principal().identity().name, "fact-only");
-    assert_eq!(
-        session.principal().allowlist(),
-        coordinator.gate().principal("tok-fact").allowlist()
-    );
-    assert!(session
-        .authorize_streams(ReadOp::Events, &[cover("table", 1)])
-        .is_err());
-    assert!(session
-        .authorize_streams(ReadOp::Subscribe, &[cover("table", 1)])
-        .is_err());
-    assert_eq!(sink.reasons(), ["selection_not_allowed"; 2]);
-}
-
 /// A session's identity can die while it is open: the gate's `still_valid`.
 #[test]
 fn a_revoked_principal_is_not_still_valid() {

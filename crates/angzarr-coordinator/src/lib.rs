@@ -9,7 +9,7 @@
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
 //!   to take commands through `Handle`, `HandleAsync` and `HandleSync`,
 //!   facts through `Record` and `RecordSync`, and `EndEdition`), [`Synced`],
-//!   [`Unserved`], [`NoCommands`].
+//!   [`NoCommands`].
 //! - With the `reads` feature: [`NoReads`], the typed absent read half, and
 //!   the reads engine (`angzarr_reads`).
 //! - The gate, in every build: [`Gate`] (what the application implements:
@@ -53,7 +53,7 @@ pub use refusal::{NoProvenance, PermissionDenied, Unauthenticated, Unimplemented
 pub use routing::{Arrival, Hidden, Reach, Served};
 
 #[cfg(feature = "commands")]
-pub use commands::{route_command, Commands, NoCommands, Synced, Unserved, COMMANDS_NOT_SERVED};
+pub use commands::{Commands, NoCommands, Synced, COMMANDS_NOT_SERVED};
 #[cfg(feature = "reads")]
 pub use reads::NoReads;
 
@@ -89,7 +89,7 @@ pub use angzarr_coordinator_base;
 pub use angzarr_ports;
 /// The wire types, as this crate uses them.
 pub use angzarr_proto;
-/// The reads engine, as this crate uses it (`Reads`, `Visible`).
+/// The reads engine, as this crate uses it (`Reads`).
 #[cfg(feature = "reads")]
 pub use angzarr_reads;
 /// The diagnostic crate every error here implements, as this crate uses it.

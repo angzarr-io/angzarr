@@ -1,16 +1,13 @@
 use super::*;
 
-/// A credential never prints its secret, or a metadata value: the scheme and
-/// the metadata's names only.
+/// A credential never prints its secret: the scheme only.
 #[test]
 fn credential_debug_never_prints_the_secret() {
-    let credential = Credential::bearer("hunter2-secret").with_metadata("run", "run-4417");
+    let credential = Credential::bearer("hunter2-secret");
     for shown in [format!("{credential:?}"), format!("{credential:#?}")] {
         assert!(!shown.contains("hunter2"), "{shown}");
-        assert!(!shown.contains("run-4417"), "{shown}");
         assert!(shown.contains("redacted"), "{shown}");
         assert!(shown.contains("Bearer"), "{shown}");
-        assert!(shown.contains("run"), "{shown}");
     }
 }
 
@@ -26,7 +23,7 @@ fn a_debug_print_of_a_credential_is_redacted() {
     }
     assert_eq!(
         shown,
-        "Credential { scheme: Bearer, secret: \"<redacted>\", metadata: [] }"
+        "Credential { scheme: Bearer, secret: \"<redacted>\" }"
     );
     let certificate = Credential::peer_certificate(b"cert-bytes".to_vec());
     assert_eq!(certificate.scheme(), Scheme::PeerCertificate);
@@ -35,19 +32,10 @@ fn a_debug_print_of_a_credential_is_redacted() {
 }
 
 #[test]
-fn a_credential_has_a_scheme_a_secret_and_metadata_pairs() {
-    let credential = Credential::bearer("tok")
-        .with_metadata("run", "r1")
-        .with_metadata("host", "h1")
-        .with_metadata("run", "r2");
+fn a_credential_has_a_scheme_and_a_secret() {
+    let credential = Credential::bearer("tok");
     assert_eq!(credential.scheme(), Scheme::Bearer);
     assert_eq!(credential.expose_secret(), b"tok");
-    // A second pair of the same name replaces the first.
-    assert_eq!(credential.metadata("run"), Some("r2"));
-    assert_eq!(credential.metadata("host"), Some("h1"));
-    assert_eq!(credential.metadata("absent"), None);
-    let shown = format!("{credential:?}");
-    assert!(shown.contains("host") && shown.contains("run"));
 }
 
 #[test]
@@ -81,7 +69,4 @@ fn a_credentials_secret_matches_only_the_same_bytes() {
     assert!(!credential.secret_matches(b"tok-2"));
     assert!(!credential.secret_matches(b"tok-"));
     assert!(!credential.secret_matches(b""));
-    // The metadata is no part of the secret.
-    let with_meta = Credential::bearer("tok-1").with_metadata("tok-2", "tok-2");
-    assert!(!with_meta.secret_matches(b"tok-2"));
 }

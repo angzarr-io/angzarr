@@ -151,16 +151,27 @@ impl Clock {
     }
 }
 
-/// One `Check` of the overall server (service `""`) on `channel`, given
-/// `deadline` on `clock`: whether it was answered SERVING. A check that
-/// fails, or is not answered within its deadline, is not.
-pub(crate) async fn check(channel: &Channel, deadline: Duration, clock: &Clock) -> bool {
+/// The status one `Check` of the overall server (service `""`) on
+/// `channel` answers, given `deadline` on `clock`: `None` when the check
+/// fails or is not answered in time.
+pub(crate) async fn checked_status(
+    channel: &Channel,
+    deadline: Duration,
+    clock: &Clock,
+) -> Option<ServingStatus> {
     let mut health = HealthClient::new(channel.clone());
     tokio::select! {
-        answered = health.check(HealthCheckRequest::default()) => answered
-            .is_ok_and(|answer| answer.into_inner().status == ServingStatus::Serving as i32),
-        _ = clock.sleep(deadline) => false,
+        answered = health.check(HealthCheckRequest::default()) => answered.ok().map(|answer| {
+            ServingStatus::try_from(answer.into_inner().status).unwrap_or(ServingStatus::Unknown)
+        }),
+        _ = clock.sleep(deadline) => None,
     }
+}
+
+/// Whether one `Check` ([`checked_status`]) was answered SERVING. A check
+/// that fails, or is not answered within its deadline, is not.
+pub(crate) async fn check(channel: &Channel, deadline: Duration, clock: &Clock) -> bool {
+    checked_status(channel, deadline, clock).await == Some(ServingStatus::Serving)
 }
 
 #[cfg(test)]

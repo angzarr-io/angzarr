@@ -3,7 +3,7 @@
 use std::num::NonZeroU32;
 
 /// The longest window a stale command is judged on, in events, unless the
-/// runtime is told otherwise (pipeline.md §5; [`judge`](crate::judge)).
+/// runtime is told otherwise (pipeline.md §5; [`judge`](crate::rules::judge)).
 pub const DEFAULT_WINDOW_CAP: u64 = 1000;
 
 /// The race re-run cap by default (decision 14.84): ten runs, the first

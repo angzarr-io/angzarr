@@ -6,7 +6,7 @@ use angzarr_coordinator_base::{Answer, Answered, Code, Coded, Refusal};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{CommandBook, Cover, Projection, ReferenceBook};
 
-use crate::{Arrival, Hidden, Reach, Served, Unimplemented};
+use crate::{Reach, Served, Unimplemented};
 
 /// What a sync form answers when accepted: the input's [`Answered`] and the
 /// named projectors' projections, one per projector named.
@@ -170,52 +170,6 @@ fn not_served(aggregate: &str) -> Coded {
         COMMANDS_NOT_SERVED,
         [("aggregate".to_string(), aggregate.to_string())],
     )
-}
-
-/// Why a request was not served: what its caller is answered, and, for a
-/// hidden aggregate, why, which only the frontend's own log may say.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Unserved<F> {
-    /// Its aggregate is not served to where it arrived from: answered
-    /// `answer`, exactly as an unknown aggregate is; `hidden` is the real
-    /// reason, the frontend's to log, never the caller's.
-    Hidden { answer: F, hidden: Hidden },
-    /// The endpoint's own failure, answered as it is.
-    Failed(F),
-}
-
-impl<F> Unserved<F> {
-    /// What the caller is answered.
-    pub fn answer(&self) -> &F {
-        match self {
-            Unserved::Hidden { answer, .. } | Unserved::Failed(answer) => answer,
-        }
-    }
-
-    /// Why the aggregate was hidden, for the frontend's own log: `None` for
-    /// the endpoint's own failure.
-    pub fn hidden(&self) -> Option<&Hidden> {
-        match self {
-            Unserved::Hidden { hidden, .. } => Some(hidden),
-            Unserved::Failed(_) => None,
-        }
-    }
-}
-
-/// `endpoint` serves `aggregate` to `arrival`, or the request is
-/// [`Unserved::Hidden`]: answered as the endpoint's own unknown aggregate, the
-/// real reason beside it.
-pub fn route_command<E: Commands + Served>(
-    endpoint: &E,
-    aggregate: &str,
-    arrival: Arrival,
-) -> Result<(), Unserved<E::Failure>> {
-    endpoint
-        .route(aggregate, arrival)
-        .map_err(|hidden| Unserved::Hidden {
-            answer: endpoint.unknown_aggregate(aggregate),
-            hidden,
-        })
 }
 
 #[cfg(test)]
