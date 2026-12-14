@@ -994,19 +994,16 @@ async fn an_edition_stream_reads_as_main() {
     );
 }
 
-/// How SQLite plans each read of one stream, a row per step of the plan,
-/// on a migrated database.
-async fn plan_of(path: &Path, sql: &str, args: usize) -> Vec<String> {
+/// How SQLite plans `read`, a read of one stream, a row per step of the
+/// plan, on a migrated database.
+async fn plan_of(path: &Path, read: &impl sea_query_binder::SqlxBinder) -> Vec<String> {
     let mut conn = raw(path).await;
+    let (sql, values) = crate::statements::sqlite(read);
     let explain = format!("EXPLAIN QUERY PLAN {sql}");
-    let mut query = sqlx::query_as::<_, (i64, i64, i64, String)>(&explain)
-        .bind("tasks")
-        .bind(vec![1u8; 16])
-        .bind("what-if");
-    for _ in 3..args {
-        query = query.bind(0i64);
-    }
-    let rows = query.fetch_all(&mut conn).await.unwrap();
+    let rows = sqlx::query_as_with::<_, (i64, i64, i64, String), _>(&explain, values)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
     rows.into_iter().map(|(.., detail)| detail).collect()
 }
 
@@ -1019,16 +1016,27 @@ async fn plan_of(path: &Path, sql: &str, args: usize) -> Vec<String> {
 async fn a_read_of_one_stream_searches_that_stream_alone() {
     let database = database();
     drop(open(&database).await.unwrap());
+    let what_if = edition_stream("tasks", 1, "what-if");
+    let id = angzarr_ports::Uuid::nil();
     let reads = [
-        ("LAST", crate::statements::LAST, 3),
-        ("PAGES", crate::statements::PAGES, 5),
-        ("PAGES_AND_LAST", crate::statements::PAGES_AND_LAST, 4),
-        ("OF_COMMAND", crate::statements::OF_COMMAND, 4),
-        ("OF_CORRELATION", crate::statements::OF_CORRELATION, 4),
-        ("UNTIL", crate::statements::UNTIL, 4),
+        ("last", crate::statements::last(what_if)),
+        ("pages", crate::statements::pages(what_if, 0, 0)),
+        (
+            "pages_and_last",
+            crate::statements::pages_and_last(what_if, 0),
+        ),
+        ("of_command", crate::statements::of_command(what_if, id)),
+        (
+            "of_correlation",
+            crate::statements::of_correlation(what_if, id),
+        ),
+        (
+            "until",
+            crate::statements::until(what_if, &Default::default()),
+        ),
     ];
-    for (name, sql, args) in reads {
-        let plan = plan_of(&database, sql, args).await;
+    for (name, read) in reads {
+        let plan = plan_of(&database, &read).await;
         let on_events: Vec<&String> = plan
             .iter()
             .filter(|step| step.contains(" events "))
@@ -3640,8 +3648,11 @@ mod changes {
                  (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70000) \
                   SELECT i FROM n)";
             let mut ex = store.conn.exec().await.unwrap();
-            ex.execute(aged, []).await.expect("the feed is aged");
-            ex.execute(crate::statements::TRIM, [])
+            sqlx::query(aged)
+                .execute(&mut *ex.conn)
+                .await
+                .expect("the feed is aged");
+            ex.execute(crate::statements::trim())
                 .await
                 .expect("and trimmed");
         }

@@ -4,9 +4,9 @@
 //! itself in sqlx's ledger, `_sqlx_migrations`), and the port's own
 //! `validate`, `plan_run` and `plan_undo` judge what to do, so a newer
 //! store is told from a missing migration (sqlx's one `VersionMissing`).
-//! Two things are this adapter's own SQL: reading the ledger whole (sqlx's
-//! `list_applied_migrations` gives a version and a checksum alone), and the
-//! backup, `VACUUM INTO`.
+//! Two things are this adapter's own statements: reading the ledger whole
+//! (sqlx's `list_applied_migrations` gives a version and a checksum alone),
+//! and the backup, `VACUUM INTO`.
 //!
 //! Every open migrates (the owner, 2026-10-31): to write or to read, a
 //! store with migrations pending is backed up as its connections say
@@ -30,6 +30,7 @@ use crate::connect::{Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::{backup_uncreatable, migrations_pending, unavailable};
 use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
+use crate::statements;
 
 /// The migration that adds what the backfill fills: once it is applied,
 /// a migration runs the backfill (which runs once).
@@ -74,22 +75,19 @@ type LedgerRow = (i64, String, String, bool, Vec<u8>, i64);
 pub(crate) async fn ledger(
     conn: &mut SqliteConnection,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
-    let made: Option<String> = sqlx::query_scalar(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'",
-    )
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(opening)?;
+    let (sql, values) = statements::sqlite(&statements::ledger_made());
+    let made: Option<String> = sqlx::query_scalar_with(&sql, values)
+        .fetch_optional(&mut *conn)
+        .await
+        .map_err(opening)?;
     if made.is_none() {
         return Ok(Vec::new());
     }
-    let rows: Vec<LedgerRow> = sqlx::query_as(
-        "SELECT version, description, installed_on, success, checksum, execution_time \
-         FROM _sqlx_migrations ORDER BY version",
-    )
-    .fetch_all(&mut *conn)
-    .await
-    .map_err(opening)?;
+    let (sql, values) = statements::sqlite(&statements::ledger());
+    let rows: Vec<LedgerRow> = sqlx::query_as_with(&sql, values)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(opening)?;
     Ok(rows
         .into_iter()
         .map(

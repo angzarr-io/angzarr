@@ -1,12 +1,13 @@
 //! The tables and columns, as sea-query identifiers: every statement names
 //! them through these, never as strings. Each backend's migrations create
-//! the tables (`migrations/<backend>/`). The column `domain` holds a
+//! the tables (`migrations/<backend>/`), but for SQLite's schema table and
+//! sqlx's ledger of migrations, which are read. The column `domain` holds a
 //! stream's aggregate (`Cover.aggregate`): the name is the stored schema's,
 //! which the spec does not dictate.
 
 use sea_query::Iden;
 
-#[derive(Iden)]
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum Events {
     Table,
     Domain,
@@ -21,7 +22,7 @@ pub(crate) enum Events {
     Parent,
 }
 
-#[derive(Iden)]
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum Snapshots {
     Table,
     Domain,
@@ -29,4 +30,142 @@ pub(crate) enum Snapshots {
     Root,
     Snapshot,
     Wire,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Positions {
+    Table,
+    Domain,
+    Edition,
+    Root,
+    Handler,
+    Next,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Outbox {
+    Table,
+    Id,
+    Origin,
+    Message,
+    Edition,
+    Domain,
+    StreamEdition,
+    Root,
+    Sequence,
+    Place,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum DeadLetters {
+    Table,
+    Domain,
+    Edition,
+    Root,
+    AtKind,
+    At,
+    Component,
+    Letter,
+}
+
+/// The change feed (migration 0007): a row per stream written or purged.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Changes {
+    Table,
+    Seq,
+    Domain,
+    Edition,
+    Root,
+    Purged,
+}
+
+/// The change feed's identity, one row.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Feed {
+    Table,
+    Identity,
+}
+
+/// An import's mark (migration 0011), a row while its rows land.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum BulkLoad {
+    Table,
+    Id,
+}
+
+/// The backfills a migration runs once.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Backfills {
+    Table,
+    Name,
+    Done,
+}
+
+/// SQLite's `data_version` pragma, as a table.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum PragmaDataVersion {
+    Table,
+    DataVersion,
+}
+
+/// SQLite's schema table.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SqliteMaster {
+    Table,
+    Type,
+    Name,
+}
+
+/// The store's wire stamp (migration 0009), one row.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WireStamp {
+    Table,
+    Id,
+    Oldest,
+    Newest,
+}
+
+/// sqlx's ledger of the migrations applied.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SqlxMigrations {
+    #[iden = "_sqlx_migrations"]
+    Table,
+    Version,
+    Description,
+    InstalledOn,
+    Success,
+    Checksum,
+    ExecutionTime,
+}
+
+/// The timeline a stream reads in its edition, a common table expression
+/// of the reads (`statements::chain`): each edition back to main, with the
+/// sequence its rows are read below.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Chain {
+    Table,
+    Edition,
+    Upto,
+}
+
+/// A table whose rows are keyed by stream.
+pub(crate) trait Keyed: Iden + Copy + 'static {
+    /// The key's columns: domain (the aggregate), edition, root.
+    const KEY: [Self; 3];
+}
+
+impl Keyed for Events {
+    const KEY: [Self; 3] = [Events::Domain, Events::Edition, Events::Root];
+}
+
+impl Keyed for Snapshots {
+    const KEY: [Self; 3] = [Snapshots::Domain, Snapshots::Edition, Snapshots::Root];
+}
+
+impl Keyed for Positions {
+    const KEY: [Self; 3] = [Positions::Domain, Positions::Edition, Positions::Root];
+}
+
+impl Keyed for DeadLetters {
+    const KEY: [Self; 3] = [DeadLetters::Domain, DeadLetters::Edition, DeadLetters::Root];
 }

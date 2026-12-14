@@ -1,19 +1,92 @@
-//! Every statement the store runs. The writes of rows are built with
-//! sea-query from the schema's identifiers (`schema`); the reads are SQL
-//! over one shared condition, [`view!`], with numbered parameters.
+//! Every statement the store runs, built with sea-query from the schema's
+//! identifiers (`schema`), but for those sea-query has no builder for, run
+//! as written where they are used: the pragmas (`integrity_check`,
+//! `journal_mode`, `schema_version`), the transaction's `BEGIN` verb, the
+//! backup's `VACUUM INTO` and the migrations' DDL, whose text sqlx's ledger
+//! checksums. The reads of one stream share one condition, [`view`], over
+//! one common table expression, [`chain`]: the stream as read in its
+//! edition.
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{
     event_page, meta_event, Cover, EventPage, MetaEvent, Snapshot,
 };
-use angzarr_ports::{StoreError, WireVersion};
+#[cfg(feature = "purge")]
+use angzarr_ports::tombstone;
+use angzarr_ports::{
+    DeadLetter, DeadLetterKey, Mark, OutboxEntry, PositionKey, StoreError, StreamRef, Uuid,
+    WireVersion,
+};
 use prost::Message;
+#[cfg(feature = "purge")]
+use prost::Name;
 use prost_types::Timestamp;
-use sea_query::{Cond, Condition, DeleteStatement, Expr, InsertStatement, OnConflict, Query};
+use sea_query::{
+    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, Func, Iden,
+    InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
+    UnionType, UpdateStatement, Value, WithClause,
+};
+use sea_query_binder::{SqlxBinder, SqlxValues};
 
 use crate::error::unavailable;
-use crate::schema::{Events, Snapshots};
+use crate::rows;
+use crate::schema::{
+    Backfills, BulkLoad, Chain, Changes, DeadLetters, Events, Feed, Keyed, Outbox, Positions,
+    PragmaDataVersion, Snapshots, SqliteMaster, SqlxMigrations, WireStamp,
+};
 use crate::Dialect;
+
+/// `statement` as SQLite's text and the values it binds, in order.
+pub(crate) fn sqlite(statement: &impl SqlxBinder) -> (String, SqlxValues) {
+    statement.build_sqlx(SqliteQueryBuilder)
+}
+
+/// A stream's key as its rows hold it: the aggregate (column `domain`),
+/// the edition column (`''` for main) and the root's bytes. Its order is
+/// `StreamRef`'s: by aggregate, then main first, then each edition by
+/// name, then root.
+pub(crate) type StoredKey = (String, String, Vec<u8>);
+
+/// `stream`'s key as its rows hold it.
+pub(crate) fn stream_key(stream: StreamRef<'_>) -> StoredKey {
+    (
+        stream.aggregate.to_string(),
+        stream.edition.unwrap_or_default().to_string(),
+        stream.root.as_bytes().to_vec(),
+    )
+}
+
+/// `cover`'s key as its rows hold it.
+fn cover_key<D: Dialect>(cover: &Cover) -> StoredKey {
+    (cover.aggregate.clone(), D::edition(cover), root(cover))
+}
+
+/// Whether a row of `T` is the stream `key`'s, by `T`'s key columns.
+fn keyed<T: Keyed>((aggregate, edition, root): StoredKey) -> Condition {
+    let [domain_column, edition_column, root_column] = T::KEY;
+    Cond::all()
+        .add(Expr::col(domain_column).eq(aggregate))
+        .add(Expr::col(edition_column).eq(edition))
+        .add(Expr::col(root_column).eq(root))
+}
+
+/// `value` as a literal of the statement's own text, not a bound
+/// parameter: its constants (main's `''`, which the partial index
+/// `events_of_editions` is defined by; the chain's unbounded `upto`) are
+/// the same on every run.
+fn literal(value: impl Into<Value>) -> SimpleExpr {
+    SimpleExpr::Constant(value.into())
+}
+
+/// `columns`, each to order by, ascending.
+fn ascending<T, const N: usize>(columns: [T; N]) -> [(T, Order); N] {
+    columns.map(|column| (column, Order::Asc))
+}
+
+/// `select` as a scalar subquery, `(SELECT ..)`.
+fn scalar(select: SelectStatement) -> SimpleExpr {
+    SimpleExpr::SubQuery(None, Box::new(select.into_sub_query_statement()))
+}
 
 /// The root's bytes: the key column every statement matches on.
 pub(crate) fn root(cover: &Cover) -> Vec<u8> {
@@ -37,293 +110,967 @@ pub(crate) fn instant_column(at: &Timestamp) -> i64 {
     i64::try_from(nanos).unwrap_or(if nanos < 0 { i64::MIN } else { i64::MAX })
 }
 
-/// The timeline of one stream as read in its edition (parameters `?1`
-/// domain, `?2` root, `?3` the edition column's value, `''` for main), as
-/// the table `chain (edition, upto)`: the edition, read below no bound,
-/// then each ancestor back to main, each read below the least fork of the
-/// editions after it (decision 14.142). An edition's fork is its first own
-/// row; its `parent` names the edition before it (NULL: main). An edition
-/// stream with no row of its own goes straight to main, unbounded: it reads
-/// as main's. Main ends the chain.
-macro_rules! chain {
-    () => {
-        "WITH RECURSIVE chain(edition, upto) AS (SELECT ?3, 9223372036854775807 UNION ALL \
-         SELECT COALESCE((SELECT f.parent FROM events AS f WHERE f.domain = ?1 \
-         AND f.root = ?2 AND f.edition = c.edition ORDER BY f.sequence LIMIT 1), ''), \
-         min(c.upto, COALESCE((SELECT MIN(f.sequence) FROM events AS f WHERE f.domain = ?1 \
-         AND f.root = ?2 AND f.edition = c.edition), c.upto)) \
-         FROM chain AS c WHERE c.edition <> '') "
+/// The timeline of `stream` as read in its edition, as the table `chain
+/// (edition, upto)`: the edition, read below no bound, then each ancestor
+/// back to main, each read below the least fork of the editions after it
+/// (decision 14.142). An edition's fork is its first own row; its
+/// `parent` names the edition before it (NULL: main). An edition stream
+/// with no row of its own goes straight to main, unbounded: it reads as
+/// main's. Main ends the chain.
+fn chain(stream: StreamRef<'_>) -> WithClause {
+    let (aggregate, edition, root) = stream_key(stream);
+    let (layer, row) = (Alias::new("c"), Alias::new("f"));
+    let of_layer = || {
+        Cond::all()
+            .add(Expr::col((row.clone(), Events::Domain)).eq(aggregate.clone()))
+            .add(Expr::col((row.clone(), Events::Root)).eq(root.clone()))
+            .add(Expr::col((row.clone(), Events::Edition)).equals((layer.clone(), Chain::Edition)))
     };
+    let parent = Query::select()
+        .column((row.clone(), Events::Parent))
+        .from_as(Events::Table, row.clone())
+        .cond_where(of_layer())
+        .order_by((row.clone(), Events::Sequence), Order::Asc)
+        .limit(1)
+        .to_owned();
+    let fork = Query::select()
+        .expr(Func::min(Expr::col((row.clone(), Events::Sequence))))
+        .from_as(Events::Table, row.clone())
+        .cond_where(of_layer())
+        .to_owned();
+    let upto = || Expr::col((layer.clone(), Chain::Upto));
+    let ancestor = Query::select()
+        .expr(Func::coalesce([scalar(parent), literal("")]))
+        .expr(Func::least([
+            upto().into(),
+            Func::coalesce([scalar(fork), upto().into()]).into(),
+        ]))
+        .from_as(Chain::Table, layer.clone())
+        .cond_where(Expr::col((layer.clone(), Chain::Edition)).ne(literal("")))
+        .to_owned();
+    let timeline = Query::select()
+        .expr(Expr::val(edition))
+        .expr(literal(i64::MAX))
+        .union(UnionType::All, ancestor)
+        .to_owned();
+    let table = CommonTableExpression::new()
+        .query(timeline)
+        .columns([Chain::Edition, Chain::Upto])
+        .table_name(Chain::Table)
+        .to_owned();
+    WithClause::new().recursive(true).cte(table).to_owned()
 }
 
-/// The rows of one stream as read in its edition, over [`chain!`]: each
+/// The rows of `stream` as read in its edition, over [`chain`]: each
 /// layer's rows below its bound. `edition IN (SELECT ..)` is there so
 /// SQLite searches the key (domain, edition, root) for the stream's rows,
 /// not the domain's every row.
-macro_rules! view {
-    () => {
-        "domain = ?1 AND root = ?2 AND edition IN (SELECT edition FROM chain) AND sequence < \
-         (SELECT upto FROM chain WHERE chain.edition = events.edition)"
-    };
+fn view(stream: StreamRef<'_>) -> Condition {
+    let (aggregate, _, root) = stream_key(stream);
+    let editions = Query::select()
+        .column(Chain::Edition)
+        .from(Chain::Table)
+        .to_owned();
+    let bound = Query::select()
+        .column(Chain::Upto)
+        .from(Chain::Table)
+        .cond_where(
+            Expr::col((Chain::Table, Chain::Edition)).equals((Events::Table, Events::Edition)),
+        )
+        .to_owned();
+    Cond::all()
+        .add(Expr::col(Events::Domain).eq(aggregate))
+        .add(Expr::col(Events::Root).eq(root))
+        .add(Expr::col(Events::Edition).in_subquery(editions))
+        .add(Expr::col(Events::Sequence).lt(scalar(bound)))
+}
+
+/// Rows `(sequence, page, wire)` of `stream` as read in its edition that
+/// `condition` holds of, over [`chain`]; ordered by the caller.
+fn timeline(stream: StreamRef<'_>, condition: Condition) -> SelectStatement {
+    Query::select()
+        .columns([Events::Sequence, Events::Page, Events::Wire])
+        .from(Events::Table)
+        .cond_where(view(stream))
+        .cond_where(condition)
+        .to_owned()
+}
+
+/// `select` reading [`chain`] of `stream`.
+fn in_edition(stream: StreamRef<'_>, select: &mut SelectStatement) -> SelectStatement {
+    select.with_cte(chain(stream)).to_owned()
 }
 
 /// Rows `(sequence, page, wire)`: the stream's last page, as read in its edition.
-pub(crate) const LAST: &str = concat!(
-    chain!(),
-    "SELECT sequence, page, wire FROM events WHERE ",
-    view!(),
-    " ORDER BY sequence DESC LIMIT 1"
-);
+pub(crate) fn last(stream: StreamRef<'_>) -> SelectStatement {
+    in_edition(
+        stream,
+        timeline(stream, Cond::all())
+            .order_by(Events::Sequence, Order::Desc)
+            .limit(1),
+    )
+}
 
-/// Rows `(sequence, page, wire)` with `?4 <= sequence < ?5`, in order.
-pub(crate) const PAGES: &str = concat!(
-    chain!(),
-    "SELECT sequence, page, wire FROM events WHERE ",
-    view!(),
-    " AND sequence >= ?4 AND sequence < ?5 ORDER BY sequence"
-);
+/// Rows `(sequence, page, wire)` with `from <= sequence < to`, in order.
+pub(crate) fn pages(stream: StreamRef<'_>, from: u64, to: u64) -> SelectStatement {
+    let range = Cond::all()
+        .add(Expr::col(Events::Sequence).gte(sequence_column(from)))
+        .add(Expr::col(Events::Sequence).lt(sequence_column(to)));
+    in_edition(
+        stream,
+        timeline(stream, range).order_by(Events::Sequence, Order::Asc),
+    )
+}
 
-/// Rows `(sequence, page, wire)` with `?4 <= sequence`, and the stream's last
-/// page whether or not it is in that range (once more if it is: the caller
-/// drops the repeat), in one statement: the pages from `?4` to the end and
-/// the head are one moment, with no transaction round trips. Each member
-/// searches the stream's key, as [`PAGES`] and [`LAST`] do.
-pub(crate) const PAGES_AND_LAST: &str = concat!(
-    chain!(),
-    "SELECT sequence, page, wire FROM (SELECT sequence, page, wire FROM events WHERE ",
-    view!(),
-    " AND sequence >= ?4 ORDER BY sequence) UNION ALL \
-     SELECT sequence, page, wire FROM (SELECT sequence, page, wire FROM events WHERE ",
-    view!(),
-    " ORDER BY sequence DESC LIMIT 1)"
-);
+/// Rows `(sequence, page, wire)` with `from <= sequence`, and the stream's
+/// last page whether or not it is in that range (once more if it is: the
+/// caller drops the repeat), in one statement: the pages from `from` to
+/// the end and the head are one moment, with no transaction round trips.
+/// Each member searches the stream's key, as [`pages`] and [`last`] do.
+pub(crate) fn pages_and_last(stream: StreamRef<'_>, from: u64) -> SelectStatement {
+    let rows = |part: &mut SelectStatement, name: &str| {
+        Query::select()
+            .columns([Events::Sequence, Events::Page, Events::Wire])
+            .from_subquery(part.to_owned(), Alias::new(name))
+            .to_owned()
+    };
+    let after = Cond::all().add(Expr::col(Events::Sequence).gte(sequence_column(from)));
+    let mut both = rows(
+        timeline(stream, after).order_by(Events::Sequence, Order::Asc),
+        "pages",
+    );
+    let last = rows(
+        timeline(stream, Cond::all())
+            .order_by(Events::Sequence, Order::Desc)
+            .limit(1),
+        "head",
+    );
+    in_edition(stream, both.union(UnionType::All, last))
+}
 
-/// Rows `(sequence, page, wire)` the command `?4` caused: the dedup lookup.
-pub(crate) const OF_COMMAND: &str = concat!(
-    chain!(),
-    "SELECT sequence, page, wire FROM events WHERE ",
-    view!(),
-    " AND command_id = ?4 ORDER BY sequence"
-);
+/// Rows `(sequence, page, wire)` the command `command_id` caused: the
+/// dedup lookup.
+pub(crate) fn of_command(stream: StreamRef<'_>, command_id: Uuid) -> SelectStatement {
+    let caused = Cond::all().add(Expr::col(Events::CommandId).eq(command_id.as_bytes().to_vec()));
+    in_edition(
+        stream,
+        timeline(stream, caused).order_by(Events::Sequence, Order::Asc),
+    )
+}
 
-/// Rows `(sequence, page, wire)` of the correlation `?4`.
-pub(crate) const OF_CORRELATION: &str = concat!(
-    chain!(),
-    "SELECT sequence, page, wire FROM events WHERE ",
-    view!(),
-    " AND correlation_id = ?4 ORDER BY sequence"
-);
+/// Rows `(sequence, page, wire)` of the correlation `correlation_id`.
+pub(crate) fn of_correlation(stream: StreamRef<'_>, correlation_id: Uuid) -> SelectStatement {
+    let correlated =
+        Cond::all().add(Expr::col(Events::CorrelationId).eq(correlation_id.as_bytes().to_vec()));
+    in_edition(
+        stream,
+        timeline(stream, correlated).order_by(Events::Sequence, Order::Asc),
+    )
+}
 
-/// Rows `(sequence, page, wire)` recorded at or before `?4` (nanoseconds).
-pub(crate) const UNTIL: &str = concat!(
-    chain!(),
-    "SELECT sequence, page, wire FROM events WHERE ",
-    view!(),
-    " AND recorded_at <= ?4 ORDER BY sequence"
-);
+/// Rows `(sequence, page, wire)` recorded at or before `until`.
+pub(crate) fn until(stream: StreamRef<'_>, until: &Timestamp) -> SelectStatement {
+    let before = Cond::all().add(Expr::col(Events::RecordedAt).lte(instant_column(until)));
+    in_edition(
+        stream,
+        timeline(stream, before).order_by(Events::Sequence, Order::Asc),
+    )
+}
 
 /// Rows `(sequence, page, wire)`: the stream's own last two rows in its
-/// edition (`?3`), the latest first: what says it has ended.
-pub(crate) const OWN_LAST_TWO: &str = "SELECT sequence, page, wire FROM events \
-     WHERE domain = ?1 AND root = ?2 AND edition = ?3 ORDER BY sequence DESC LIMIT 2";
+/// edition, the latest first: what says it has ended.
+pub(crate) fn own_last_two(stream: StreamRef<'_>) -> SelectStatement {
+    Query::select()
+        .columns([Events::Sequence, Events::Page, Events::Wire])
+        .from(Events::Table)
+        .cond_where(keyed::<Events>(stream_key(stream)))
+        .order_by(Events::Sequence, Order::Desc)
+        .limit(2)
+        .to_owned()
+}
 
-/// Row `(MIN(sequence))`: the stream's own first sequence in its edition
-/// (`?2`), NULL while it has no row of its own there.
-pub(crate) const OWN_FIRST: &str =
-    "SELECT MIN(sequence) FROM events WHERE domain = ?1 AND edition = ?2 AND root = ?3";
+/// Row `(MIN(sequence))`: the stream's own first sequence in its edition,
+/// NULL while it has no row of its own there.
+pub(crate) fn own_first(stream: StreamRef<'_>) -> SelectStatement {
+    Query::select()
+        .expr(Func::min(Expr::col(Events::Sequence)))
+        .from(Events::Table)
+        .cond_where(keyed::<Events>(stream_key(stream)))
+        .to_owned()
+}
+
+/// Whether a row is an edition's, not main's: the condition of the partial
+/// index `events_of_editions`, which holds exactly those rows, so it stays
+/// in a statement for the planner to use the index.
+fn of_editions() -> SimpleExpr {
+    Expr::col(Events::Edition).ne(literal(""))
+}
 
 /// Rows `(edition, domain, root, fork)` of every edition stream holding a
 /// row of its own, `fork` its first, the sequence of its fork: by edition
-/// name, then stream, as `ListEditions` gives them. The partial index
-/// `events_of_editions` holds exactly these rows, so `edition <> ''` stays
-/// in the condition for the planner to use it.
-pub(crate) const LIST_EDITIONS: &str = "SELECT edition, domain, root, MIN(sequence) FROM events \
-     WHERE edition <> '' GROUP BY edition, domain, root ORDER BY edition, domain, root";
+/// name, then stream, as `ListEditions` gives them.
+pub(crate) fn list_editions() -> SelectStatement {
+    let stream = [Events::Edition, Events::Domain, Events::Root];
+    Query::select()
+        .columns(stream)
+        .expr(Func::min(Expr::col(Events::Sequence)))
+        .from(Events::Table)
+        .cond_where(of_editions())
+        .group_by_columns(stream)
+        .order_by_columns(ascending(stream))
+        .to_owned()
+}
 
-/// Row `(1)` while some stream holds a row of edition `?1`, a fork of it:
-/// the edition exists.
-pub(crate) const EDITION_EXISTS: &str =
-    "SELECT 1 FROM events WHERE edition = ?1 AND edition <> '' LIMIT 1";
+/// Row `(1)` while some stream holds a row of edition `name`, a fork of
+/// it: the edition exists.
+pub(crate) fn edition_exists(name: &str) -> SelectStatement {
+    Query::select()
+        .expr(literal(1))
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::Edition).eq(name))
+        .cond_where(of_editions())
+        .limit(1)
+        .to_owned()
+}
 
-/// Rows `(domain, root)` of every stream forked in edition `?1`, by
-/// stream: what `EndEdition` ends. As [`LIST_EDITIONS`], `edition <> ''`
-/// is there for the planner to use `events_of_editions`.
-pub(crate) const EDITION_STREAMS: &str = "SELECT DISTINCT domain, root FROM events \
-     WHERE edition = ?1 AND edition <> '' ORDER BY domain, root";
+/// Rows `(domain, root)` of every stream forked in edition `name`, by
+/// stream: what `EndEdition` ends.
+pub(crate) fn edition_streams(name: &str) -> SelectStatement {
+    Query::select()
+        .distinct()
+        .columns([Events::Domain, Events::Root])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::Edition).eq(name))
+        .cond_where(of_editions())
+        .order_by_columns(ascending([Events::Domain, Events::Root]))
+        .to_owned()
+}
 
-/// Rows `(edition, root)` of `?1`'s streams holding a row of their own,
-/// main first (`''` sorts first), then by edition, each by root.
-pub(crate) const COVERS: &str =
-    "SELECT DISTINCT edition, root FROM events WHERE domain = ?1 ORDER BY edition, root";
+/// Rows `(edition, root)` of `aggregate`'s streams holding a row of their
+/// own, main first (`''` sorts first), then by edition, each by root.
+pub(crate) fn covers(aggregate: &str) -> SelectStatement {
+    Query::select()
+        .distinct()
+        .columns([Events::Edition, Events::Root])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::Domain).eq(aggregate))
+        .order_by_columns(ascending([Events::Edition, Events::Root]))
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root)` of every stream holding a row, in order.
-pub(crate) const ALL_STREAMS: &str =
-    "SELECT DISTINCT domain, edition, root FROM events ORDER BY domain, edition, root";
+pub(crate) fn all_streams() -> SelectStatement {
+    let stream = [Events::Domain, Events::Edition, Events::Root];
+    Query::select()
+        .distinct()
+        .columns(stream)
+        .from(Events::Table)
+        .order_by_columns(ascending(stream))
+        .to_owned()
+}
 
-/// Rows `(domain, root)` with a row of correlation `?1` in any edition, of
-/// domain `?2` when it is not NULL: the candidates a correlation read
-/// reads each through its timeline ([`OF_CORRELATION`]). Any edition,
+/// Rows `(domain, root)` with a row of correlation `correlation_id` in any
+/// edition, of `aggregate` when there is one: the candidates a correlation
+/// read reads each through its timeline ([`of_correlation`]). Any edition,
 /// since a stream read in an edition reads its ancestors' rows below its
 /// fork (decision 14.142): a correlated row in a parent edition is the
 /// edition's too, and the timeline's read drops what is not.
-pub(crate) const CORRELATED_STREAMS: &str =
-    "SELECT DISTINCT domain, root FROM events WHERE correlation_id = ?1 \
-     AND (?2 IS NULL OR domain = ?2) ORDER BY domain, root";
+pub(crate) fn correlated_streams(correlation_id: Uuid, aggregate: Option<&str>) -> SelectStatement {
+    let aggregate = aggregate.map(str::to_string);
+    Query::select()
+        .distinct()
+        .columns([Events::Domain, Events::Root])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::CorrelationId).eq(correlation_id.as_bytes().to_vec()))
+        .cond_where(
+            Cond::any()
+                .add(Expr::val(aggregate.clone()).is_null())
+                .add(Expr::col(Events::Domain).eq(aggregate)),
+        )
+        .order_by_columns(ascending([Events::Domain, Events::Root]))
+        .to_owned()
+}
 
-/// Row `(next)`: a handler's position (`?4`) on a stream.
-pub(crate) const POSITION: &str = "SELECT next FROM positions \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND handler = ?4";
+/// The columns a position is written in: its stream, its handler, where
+/// it stands.
+const POSITION: [Positions; 5] = [
+    Positions::Domain,
+    Positions::Edition,
+    Positions::Root,
+    Positions::Handler,
+    Positions::Next,
+];
 
-/// Rows `(domain, edition, root, next)` of handler `?1`'s positions above
-/// 0, in stream order.
-pub(crate) const HANDLER_POSITIONS: &str = "SELECT domain, edition, root, next FROM positions \
-     WHERE handler = ?1 AND next > 0 ORDER BY domain, edition, root";
+/// Whether a `positions` row is `key`'s: its handler's, on its stream.
+fn position_of(key: PositionKey<'_>) -> Condition {
+    keyed::<Positions>(stream_key(key.stream)).add(Expr::col(Positions::Handler).eq(key.handler))
+}
 
-/// Move a handler's position on a stream to `?5`, only if it stands at
-/// `?6` (no row standing at 0): one row changed when it moved, none when
-/// the position is elsewhere (another instance moved it).
-pub(crate) const PUT_POSITION: &str =
-    "INSERT INTO positions (domain, edition, root, handler, next) \
-     SELECT ?1, ?2, ?3, ?4, ?5 WHERE COALESCE((SELECT next FROM positions \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND handler = ?4), 0) = ?6 \
-     ON CONFLICT (domain, edition, root, handler) DO UPDATE SET next = excluded.next";
+/// Row `(next)`: a handler's position on a stream.
+pub(crate) fn position(key: PositionKey<'_>) -> SelectStatement {
+    Query::select()
+        .column(Positions::Next)
+        .from(Positions::Table)
+        .cond_where(position_of(key))
+        .to_owned()
+}
 
-/// Keep an outbox entry, unless its id is pending already, under the
-/// stream its write appended to (`?5` to `?7`: domain, edition, root; an
-/// empty domain for none), that write's first sequence (`?8`) and its
-/// place in the write (`?9`).
-pub(crate) const PUT_OUTBOX: &str =
-    "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, sequence, place) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (id) DO NOTHING";
+/// Rows `(domain, edition, root, next)` of `handler`'s positions above 0,
+/// in stream order.
+pub(crate) fn handler_positions(handler: &str) -> SelectStatement {
+    Query::select()
+        .columns(Positions::KEY)
+        .column(Positions::Next)
+        .from(Positions::Table)
+        .cond_where(Expr::col(Positions::Handler).eq(handler))
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .order_by_columns(ascending(Positions::KEY))
+        .to_owned()
+}
 
-/// Rows `(id, origin, message, edition)`: up to `?1` pending entries, each
-/// stream's in its order (its sequence, then the place in the write), so a
-/// limit takes each stream's oldest first. The order across streams is
-/// the index's, which promises nothing.
-pub(crate) const PENDING: &str = "SELECT id, origin, message, edition FROM outbox \
-     ORDER BY domain, stream_edition, root, sequence, place LIMIT ?1";
+/// Move `owner`'s position on `mark`'s stream to `mark.next`, only if it
+/// stands at `mark.expected` (no row standing at 0): one row changed when
+/// it moved, none when the position is elsewhere (another instance moved
+/// it).
+pub(crate) fn put_position(owner: &str, mark: Mark<'_>) -> Result<InsertStatement, StoreError> {
+    let (aggregate, edition, root) = stream_key(mark.stream);
+    let key = PositionKey {
+        handler: owner,
+        stream: mark.stream,
+    };
+    let standing = Func::coalesce([scalar(position(key)), literal(0)]);
+    let moved = Query::select()
+        .exprs([
+            Expr::val(aggregate),
+            Expr::val(edition),
+            Expr::val(root),
+            Expr::val(owner),
+            Expr::val(sequence_column(mark.next)),
+        ])
+        .cond_where(Expr::expr(standing).eq(sequence_column(mark.expected)))
+        .to_owned();
+    Ok(Query::insert()
+        .into_table(Positions::Table)
+        .columns(POSITION)
+        .select_from(moved)
+        .map_err(unavailable)?
+        .on_conflict(
+            OnConflict::columns([
+                Positions::Domain,
+                Positions::Edition,
+                Positions::Root,
+                Positions::Handler,
+            ])
+            .update_column(Positions::Next)
+            .to_owned(),
+        )
+        .to_owned())
+}
 
-/// Rows `(domain, edition, root, sequence, page)`: every stored page, by
-/// stream (the key's order: main's edition `''` first) and sequence. The
-/// export's.
-pub(crate) const EXPORT_PAGES: &str =
-    "SELECT domain, edition, root, sequence, page, wire FROM events \
-     ORDER BY domain, edition, root, sequence";
+/// `count` as a statement's `LIMIT`, saturating at SQL's 64-bit signed
+/// integer.
+fn limit(count: usize) -> u64 {
+    i64::try_from(count).unwrap_or(i64::MAX).unsigned_abs()
+}
+
+/// Keep `entry`, unless its id is pending already, as the `place`th of
+/// its write, under `at`: the stream its write appended to and the
+/// sequence there, or no stream (an empty domain) at 0.
+pub(crate) fn put_outbox(
+    entry: &OutboxEntry,
+    at: Option<(StreamRef<'_>, u64)>,
+    place: usize,
+) -> Result<InsertStatement, StoreError> {
+    let ((aggregate, edition, root), sequence) = match at {
+        Some((stream, sequence)) => (stream_key(stream), sequence),
+        None => ((String::new(), String::new(), Vec::new()), 0),
+    };
+    Ok(Query::insert()
+        .into_table(Outbox::Table)
+        .columns([
+            Outbox::Id,
+            Outbox::Origin,
+            Outbox::Message,
+            Outbox::Edition,
+            Outbox::Domain,
+            Outbox::StreamEdition,
+            Outbox::Root,
+            Outbox::Sequence,
+            Outbox::Place,
+        ])
+        .values([
+            entry.id.as_bytes().to_vec().into(),
+            entry.origin.clone().into(),
+            entry.message.encode_to_vec().into(),
+            entry.edition.clone().into(),
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            sequence_column(sequence).into(),
+            i64::try_from(place).unwrap_or(i64::MAX).into(),
+        ])
+        .map_err(unavailable)?
+        .on_conflict(OnConflict::column(Outbox::Id).do_nothing().to_owned())
+        .to_owned())
+}
+
+/// Rows `(id, origin, message, edition)`: up to `count` pending entries,
+/// each stream's in its order (its sequence, then the place in the
+/// write), so a limit takes each stream's oldest first. The order across
+/// streams is the index's, which promises nothing.
+pub(crate) fn pending(count: usize) -> SelectStatement {
+    let order = [
+        Outbox::Domain,
+        Outbox::StreamEdition,
+        Outbox::Root,
+        Outbox::Sequence,
+        Outbox::Place,
+    ];
+    Query::select()
+        .columns([Outbox::Id, Outbox::Origin, Outbox::Message, Outbox::Edition])
+        .from(Outbox::Table)
+        .order_by_columns(ascending(order))
+        .limit(limit(count))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, sequence, page, wire)`: every stored
+/// page, by stream (the key's order: main's edition `''` first) and
+/// sequence. The export's.
+pub(crate) fn export_pages() -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page, Events::Wire])
+        .from(Events::Table)
+        .order_by_columns(ascending(Events::KEY))
+        .order_by(Events::Sequence, Order::Asc)
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, snapshot, wire)`: every stored snapshot.
-pub(crate) const EXPORT_SNAPSHOTS: &str =
-    "SELECT domain, edition, root, snapshot, wire FROM snapshots ORDER BY domain, edition, root";
+pub(crate) fn export_snapshots() -> SelectStatement {
+    Query::select()
+        .columns(Snapshots::KEY)
+        .columns([Snapshots::Snapshot, Snapshots::Wire])
+        .from(Snapshots::Table)
+        .order_by_columns(ascending(Snapshots::KEY))
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, handler, next)`: every position above 0,
 /// by stream and handler.
-pub(crate) const EXPORT_POSITIONS: &str =
-    "SELECT domain, edition, root, handler, next FROM positions \
-     WHERE next > 0 ORDER BY domain, edition, root, handler";
+pub(crate) fn export_positions() -> SelectStatement {
+    Query::select()
+        .columns(Positions::KEY)
+        .columns([Positions::Handler, Positions::Next])
+        .from(Positions::Table)
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .order_by_columns(ascending(Positions::KEY))
+        .order_by(Positions::Handler, Order::Asc)
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, at_kind, at, component, letter)`: every
 /// dead letter, by stream and then key (place, component).
-pub(crate) const EXPORT_DEAD_LETTERS: &str =
-    "SELECT domain, edition, root, at_kind, at, component, letter FROM dead_letters \
-     ORDER BY domain, edition, root, at_kind, at, component";
+pub(crate) fn export_dead_letters() -> SelectStatement {
+    let place = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
+    Query::select()
+        .columns(DeadLetters::KEY)
+        .columns(place)
+        .column(DeadLetters::Letter)
+        .from(DeadLetters::Table)
+        .order_by_columns(ascending(DeadLetters::KEY))
+        .order_by_columns(ascending(place))
+        .to_owned()
+}
 
 /// One row if the store holds anything an import refuses to land over: an
 /// event, a snapshot, a position above 0, a pending outbox entry or a dead
 /// letter.
-pub(crate) const HOLDS_ANY_ROW: &str = "SELECT 1 WHERE EXISTS (SELECT 1 FROM events) \
-     OR EXISTS (SELECT 1 FROM snapshots) OR EXISTS (SELECT 1 FROM positions WHERE next > 0) \
-     OR EXISTS (SELECT 1 FROM outbox) OR EXISTS (SELECT 1 FROM dead_letters)";
+pub(crate) fn holds_any_row() -> SelectStatement {
+    let one = || Query::select().expr(literal(1)).to_owned();
+    let positions = one()
+        .from(Positions::Table)
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .to_owned();
+    Query::select()
+        .expr(literal(1))
+        .cond_where(
+            Cond::any()
+                .add(Expr::exists(one().from(Events::Table).to_owned()))
+                .add(Expr::exists(one().from(Snapshots::Table).to_owned()))
+                .add(Expr::exists(positions))
+                .add(Expr::exists(one().from(Outbox::Table).to_owned()))
+                .add(Expr::exists(one().from(DeadLetters::Table).to_owned())),
+        )
+        .to_owned()
+}
 
 /// Mark the import's transaction as a bulk load: migration 0011's trigger
 /// lets its rows through, their shape checked before any is inserted.
-pub(crate) const BULK_LOAD_BEGIN: &str = "INSERT INTO bulk_load (id) VALUES (1)";
+pub(crate) fn bulk_load_begin() -> Result<InsertStatement, StoreError> {
+    Ok(Query::insert()
+        .into_table(BulkLoad::Table)
+        .columns([BulkLoad::Id])
+        .values([literal(1)])
+        .map_err(unavailable)?
+        .to_owned())
+}
 
 /// The import's mark, removed before it commits.
-pub(crate) const BULK_LOAD_END: &str = "DELETE FROM bulk_load";
+pub(crate) fn bulk_load_end() -> DeleteStatement {
+    Query::delete().from_table(BulkLoad::Table).to_owned()
+}
 
 /// An imported position, into a store with none.
-pub(crate) const IMPORT_POSITION: &str =
-    "INSERT INTO positions (domain, edition, root, handler, next) VALUES (?1, ?2, ?3, ?4, ?5)";
+pub(crate) fn import_position(
+    stream: StreamRef<'_>,
+    handler: &str,
+    next: u64,
+) -> Result<InsertStatement, StoreError> {
+    let (aggregate, edition, root) = stream_key(stream);
+    Ok(Query::insert()
+        .into_table(Positions::Table)
+        .columns(POSITION)
+        .values([
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            handler.into(),
+            sequence_column(next).into(),
+        ])
+        .map_err(unavailable)?
+        .to_owned())
+}
 
-/// Clear one pending entry by its id, if its origin is `?2`.
-pub(crate) const CLEAR: &str = "DELETE FROM outbox WHERE id = ?1 AND origin = ?2";
+/// Clear one pending entry by its id, if its origin is `owner`.
+pub(crate) fn clear(id: Uuid, owner: &str) -> DeleteStatement {
+    Query::delete()
+        .from_table(Outbox::Table)
+        .cond_where(Expr::col(Outbox::Id).eq(id.as_bytes().to_vec()))
+        .cond_where(Expr::col(Outbox::Origin).eq(owner))
+        .to_owned()
+}
 
-/// Keep a dead letter (`?1` to `?3`: domain, edition, root; `?4` its
-/// place's kind, `?5` its place, `?6` its component, `?7` the letter),
-/// replacing the one kept under its key.
-pub(crate) const PUT_DEAD_LETTER: &str =
-    "INSERT INTO dead_letters (domain, edition, root, at_kind, at, component, letter) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-     ON CONFLICT (domain, edition, root, at_kind, at, component) DO UPDATE SET letter = excluded.letter";
+/// Whether a `dead_letters` row is `key`'s: its stream's, at its place, of
+/// its component.
+fn letter_of(key: DeadLetterKey<'_>) -> Condition {
+    let (kind, at) = rows::place(key.at);
+    keyed::<DeadLetters>(stream_key(key.stream))
+        .add(Expr::col(DeadLetters::AtKind).eq(kind))
+        .add(Expr::col(DeadLetters::At).eq(at))
+        .add(Expr::col(DeadLetters::Component).eq(key.component))
+}
 
-/// Rows `(at_kind, at, letter)`: a stream's dead letters, in key order
+/// Keep `letter`, replacing the one kept under its key.
+pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, StoreError> {
+    let key = letter.key()?;
+    let (aggregate, edition, root) = stream_key(key.stream);
+    let (kind, at) = rows::place(key.at);
+    Ok(Query::insert()
+        .into_table(DeadLetters::Table)
+        .columns([
+            DeadLetters::Domain,
+            DeadLetters::Edition,
+            DeadLetters::Root,
+            DeadLetters::AtKind,
+            DeadLetters::At,
+            DeadLetters::Component,
+            DeadLetters::Letter,
+        ])
+        .values([
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            kind.into(),
+            at.into(),
+            key.component.into(),
+            letter.letter.encode_to_vec().into(),
+        ])
+        .map_err(unavailable)?
+        .on_conflict(
+            OnConflict::columns([
+                DeadLetters::Domain,
+                DeadLetters::Edition,
+                DeadLetters::Root,
+                DeadLetters::AtKind,
+                DeadLetters::At,
+                DeadLetters::Component,
+            ])
+            .update_column(DeadLetters::Letter)
+            .to_owned(),
+        )
+        .to_owned())
+}
+
+/// Rows `(at_kind, at, letter)` of `dead_letters` under `condition`.
+fn letters(condition: Condition) -> SelectStatement {
+    Query::select()
+        .columns([DeadLetters::AtKind, DeadLetters::At, DeadLetters::Letter])
+        .from(DeadLetters::Table)
+        .cond_where(condition)
+        .to_owned()
+}
+
+/// Rows `(at_kind, at, letter)`: `stream`'s dead letters, in key order
 /// (place, then component).
-pub(crate) const DEAD_LETTERS: &str = "SELECT at_kind, at, letter FROM dead_letters \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 ORDER BY at_kind, at, component";
+pub(crate) fn dead_letters_of(stream: StreamRef<'_>) -> SelectStatement {
+    let order = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
+    letters(keyed::<DeadLetters>(stream_key(stream)))
+        .order_by_columns(ascending(order))
+        .to_owned()
+}
 
-/// Rows `(at_kind, at, letter)`: the dead letter of one key.
-pub(crate) const DEAD_LETTER: &str = "SELECT at_kind, at, letter FROM dead_letters \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND at_kind = ?4 AND at = ?5 \
-     AND component = ?6";
+/// Rows `(at_kind, at, letter)`: the dead letter of `key`.
+pub(crate) fn dead_letter(key: DeadLetterKey<'_>) -> SelectStatement {
+    letters(letter_of(key))
+}
 
-/// Rows `(edition, root)` of `?1`'s streams a dead letter is about, main
-/// first, then by edition, each by root.
-pub(crate) const DEAD_LETTERED: &str =
-    "SELECT DISTINCT edition, root FROM dead_letters WHERE domain = ?1 ORDER BY edition, root";
+/// Rows `(edition, root)` of `aggregate`'s streams a dead letter is
+/// about, main first, then by edition, each by root.
+pub(crate) fn dead_lettered(aggregate: &str) -> SelectStatement {
+    Query::select()
+        .distinct()
+        .columns([DeadLetters::Edition, DeadLetters::Root])
+        .from(DeadLetters::Table)
+        .cond_where(Expr::col(DeadLetters::Domain).eq(aggregate))
+        .order_by_columns(ascending([DeadLetters::Edition, DeadLetters::Root]))
+        .to_owned()
+}
 
-/// Delete the dead letter of one key.
-pub(crate) const REMOVE_DEAD_LETTER: &str = "DELETE FROM dead_letters \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND at_kind = ?4 AND at = ?5 \
-     AND component = ?6";
+/// Delete the dead letter of `key`.
+pub(crate) fn remove_dead_letter(key: DeadLetterKey<'_>) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetters::Table)
+        .cond_where(letter_of(key))
+        .to_owned()
+}
 
-/// Delete every dead letter about a stream.
-pub(crate) const DELETE_DEAD_LETTERS: &str =
-    "DELETE FROM dead_letters WHERE domain = ?1 AND edition = ?2 AND root = ?3";
+/// Delete every dead letter about `stream`.
+pub(crate) fn delete_dead_letters(stream: StreamRef<'_>) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetters::Table)
+        .cond_where(keyed::<DeadLetters>(stream_key(stream)))
+        .to_owned()
+}
 
-/// Row `(data_version, total_changes())`: what a change token is made of.
-/// Row `(identity, head)`: the feed's identity and the sequence of its last
-/// change (0 if none).
-pub(crate) const FEED: &str =
-    "SELECT identity, COALESCE((SELECT MAX(seq) FROM changes), 0) FROM feed";
+/// The sequence of the feed's last change, NULL while it has none.
+fn last_change() -> SelectStatement {
+    Query::select()
+        .expr(Func::max(Expr::col(Changes::Seq)))
+        .from(Changes::Table)
+        .to_owned()
+}
 
-/// Rows `(seq, domain, edition, root, purged)` of the changes after `?1`, at
-/// most `?2`, in the order they landed.
-pub(crate) const CHANGES_AFTER: &str = "SELECT seq, domain, edition, root, purged FROM changes \
-     WHERE seq > ?1 ORDER BY seq LIMIT ?2";
+/// Row `(identity, head)`: the feed's identity and the sequence of its
+/// last change (0 if none).
+pub(crate) fn feed() -> SelectStatement {
+    Query::select()
+        .column(Feed::Identity)
+        .expr(Func::coalesce([scalar(last_change()), literal(0)]))
+        .from(Feed::Table)
+        .to_owned()
+}
 
-/// A change: stream `?1` (domain), `?2` (edition column), `?3` (root) was
-/// written to (`?4` 0) or purged (1).
-pub(crate) const TOUCH: &str =
-    "INSERT INTO changes (domain, edition, root, purged) VALUES (?1, ?2, ?3, ?4)";
+/// Rows `(seq, domain, edition, root, purged)` of the changes after `at`,
+/// at most `count`, in the order they landed.
+pub(crate) fn changes_after(at: u64, count: usize) -> SelectStatement {
+    Query::select()
+        .columns([
+            Changes::Seq,
+            Changes::Domain,
+            Changes::Edition,
+            Changes::Root,
+            Changes::Purged,
+        ])
+        .from(Changes::Table)
+        .cond_where(Expr::col(Changes::Seq).gt(at as i64))
+        .order_by(Changes::Seq, Order::Asc)
+        .limit(limit(count))
+        .to_owned()
+}
+
+/// A change: `stream` was written to, or purged.
+pub(crate) fn touch(stream: StreamRef<'_>, purged: bool) -> Result<InsertStatement, StoreError> {
+    let (aggregate, edition, root) = stream_key(stream);
+    Ok(Query::insert()
+        .into_table(Changes::Table)
+        .columns([
+            Changes::Domain,
+            Changes::Edition,
+            Changes::Root,
+            Changes::Purged,
+        ])
+        .values([
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            i64::from(purged).into(),
+        ])
+        .map_err(unavailable)?
+        .to_owned())
+}
 
 /// How many changes the feed keeps.
 pub(crate) const CHANGES_KEPT: i64 = 65_536;
 
 /// Forget the changes before the last [`CHANGES_KEPT`].
-pub(crate) const TRIM: &str =
-    "DELETE FROM changes WHERE seq <= (SELECT MAX(seq) FROM changes) - 65536";
+pub(crate) fn trim() -> DeleteStatement {
+    let kept_from = scalar(last_change()).sub(literal(CHANGES_KEPT));
+    Query::delete()
+        .from_table(Changes::Table)
+        .cond_where(Expr::col(Changes::Seq).lte(kept_from))
+        .to_owned()
+}
 
-pub(crate) const CHANGE_TOKEN: &str =
-    "SELECT data_version, total_changes() FROM pragma_data_version";
+/// Row `(data_version, total_changes())`: what a change token is made of.
+pub(crate) fn change_token() -> SelectStatement {
+    Query::select()
+        .column(PragmaDataVersion::DataVersion)
+        .expr(Func::cust(Alias::new("total_changes")))
+        .from(PragmaDataVersion::Table)
+        .to_owned()
+}
 
-/// Row `(done)`: whether the events' meta columns are filled.
-pub(crate) const BACKFILL_DONE: &str = "SELECT done FROM backfills WHERE name = ?1";
+/// Whether a row of `sqlite_master` is the table `name`.
+fn table_named(name: SimpleExpr) -> Condition {
+    Cond::all()
+        .add(Expr::col(SqliteMaster::Type).eq(literal("table")))
+        .add(Expr::col(SqliteMaster::Name).eq(name))
+}
+
+/// Row `(count(*))`: 1 if the database holds a table `name`, else 0.
+pub(crate) fn tables_named(name: &str) -> SelectStatement {
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from(SqliteMaster::Table)
+        .cond_where(table_named(Expr::val(name).into()))
+        .to_owned()
+}
+
+/// Row `(count(*))`: how many rows `table` holds.
+pub(crate) fn rows_in(table: impl Iden + 'static) -> SelectStatement {
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from(table)
+        .to_owned()
+}
+
+/// Row `(count(*))`: how many entries the database's schema holds.
+pub(crate) fn schema_entries() -> SelectStatement {
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from(SqliteMaster::Table)
+        .to_owned()
+}
+
+/// Row `(done)`: whether the backfill `name` has run.
+pub(crate) fn backfill_done(name: &str) -> SelectStatement {
+    Query::select()
+        .column(Backfills::Done)
+        .from(Backfills::Table)
+        .cond_where(Expr::col(Backfills::Name).eq(name))
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, sequence, page)` with no meta columns.
-pub(crate) const UNFILLED: &str =
-    "SELECT domain, edition, root, sequence, page FROM events WHERE recorded_at IS NULL";
+pub(crate) fn unfilled() -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::RecordedAt).is_null())
+        .to_owned()
+}
 
-/// Fill one event's meta columns.
-pub(crate) const FILL: &str = "UPDATE events SET correlation_id = ?5, recorded_at = ?6 \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND sequence = ?4";
+/// Fill the meta columns of the event at `sequence` of stream `key` from
+/// its `page`.
+pub(crate) fn fill(key: StoredKey, sequence: i64, page: &EventPage) -> UpdateStatement {
+    let (correlation_id, recorded_at) = meta_columns(page);
+    Query::update()
+        .table(Events::Table)
+        .value(Events::CorrelationId, correlation_id)
+        .value(Events::RecordedAt, recorded_at)
+        .cond_where(keyed::<Events>(key))
+        .cond_where(Expr::col(Events::Sequence).eq(sequence))
+        .to_owned()
+}
 
-/// Mark a backfill done.
-pub(crate) const BACKFILL_RAN: &str = "UPDATE backfills SET done = 1 WHERE name = ?1";
+/// Mark the backfill `name` done.
+pub(crate) fn backfill_ran(name: &str) -> UpdateStatement {
+    Query::update()
+        .table(Backfills::Table)
+        .value(Backfills::Done, literal(1))
+        .cond_where(Expr::col(Backfills::Name).eq(name))
+        .to_owned()
+}
 
 /// The backfill of the events' correlation and time columns.
 pub(crate) const EVENTS_META_BACKFILL: &str = "events-meta-columns";
 
+/// Rows `(domain, edition, root, sequence, page)`: every page, by stream
+/// and sequence.
+pub(crate) fn stored_pages() -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page])
+        .from(Events::Table)
+        .order_by_columns(ascending(Events::KEY))
+        .order_by(Events::Sequence, Order::Asc)
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, snapshot)`: every snapshot, by stream.
+pub(crate) fn stored_snapshots() -> SelectStatement {
+    Query::select()
+        .columns(Snapshots::KEY)
+        .column(Snapshots::Snapshot)
+        .from(Snapshots::Table)
+        .order_by_columns(ascending(Snapshots::KEY))
+        .to_owned()
+}
+
+/// Mark every page as written by the wire package `wire`.
+pub(crate) fn stamp_pages(wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(Events::Table)
+        .value(Events::Wire, wire)
+        .to_owned()
+}
+
+/// Mark every snapshot as written by the wire package `wire`.
+pub(crate) fn stamp_snapshots(wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(Snapshots::Table)
+        .value(Snapshots::Wire, wire)
+        .to_owned()
+}
+
+/// Mark the page at `sequence` of the stream `key` as `wire`'s.
+pub(crate) fn stamp_page(wire: i64, key: StoredKey, sequence: i64) -> UpdateStatement {
+    stamp_pages(wire)
+        .cond_where(keyed::<Events>(key))
+        .cond_where(Expr::col(Events::Sequence).eq(sequence))
+        .to_owned()
+}
+
+/// Mark the snapshot of the stream `key` as `wire`'s.
+pub(crate) fn stamp_snapshot(wire: i64, key: StoredKey) -> UpdateStatement {
+    stamp_snapshots(wire)
+        .cond_where(keyed::<Snapshots>(key))
+        .to_owned()
+}
+
+/// The store's stamp: the oldest and newest wire packages its rows were
+/// written by.
+pub(crate) fn insert_stamp(oldest: i64, newest: i64) -> Result<InsertStatement, StoreError> {
+    Ok(Query::insert()
+        .into_table(WireStamp::Table)
+        .columns([WireStamp::Id, WireStamp::Oldest, WireStamp::Newest])
+        .values([literal(1), oldest.into(), newest.into()])
+        .map_err(unavailable)?
+        .to_owned())
+}
+
+/// Row `(oldest, newest)`: the store's stamp.
+pub(crate) fn wire_stamp() -> SelectStatement {
+    Query::select()
+        .columns([WireStamp::Oldest, WireStamp::Newest])
+        .from(WireStamp::Table)
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, sequence, page, wire)` of every page
+/// another wire package than `wire` wrote.
+pub(crate) fn pages_not_of(wire: i64) -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page, Events::Wire])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::Wire).ne(wire))
+        .to_owned()
+}
+
+/// Rewrite the page at `sequence` of the stream `key` as `page`, written
+/// by the wire package `wire`.
+pub(crate) fn rewrite_page(
+    key: StoredKey,
+    sequence: i64,
+    page: Vec<u8>,
+    wire: i64,
+) -> UpdateStatement {
+    Query::update()
+        .table(Events::Table)
+        .value(Events::Page, page)
+        .value(Events::Wire, wire)
+        .cond_where(keyed::<Events>(key))
+        .cond_where(Expr::col(Events::Sequence).eq(sequence))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, snapshot, wire)` of every snapshot
+/// another wire package than `wire` wrote.
+pub(crate) fn snapshots_not_of(wire: i64) -> SelectStatement {
+    Query::select()
+        .columns(Snapshots::KEY)
+        .columns([Snapshots::Snapshot, Snapshots::Wire])
+        .from(Snapshots::Table)
+        .cond_where(Expr::col(Snapshots::Wire).ne(wire))
+        .to_owned()
+}
+
+/// Rewrite the snapshot of the stream `key` as `snapshot`, written by the
+/// wire package `wire`.
+pub(crate) fn rewrite_snapshot(key: StoredKey, snapshot: Vec<u8>, wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(Snapshots::Table)
+        .value(Snapshots::Snapshot, snapshot)
+        .value(Snapshots::Wire, wire)
+        .cond_where(keyed::<Snapshots>(key))
+        .to_owned()
+}
+
+/// Raise the stamp's oldest to `wire`, and its newest with it where that
+/// is below.
+pub(crate) fn raise_stamp(wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(WireStamp::Table)
+        .value(WireStamp::Oldest, wire)
+        .value(
+            WireStamp::Newest,
+            Func::greatest([Expr::col(WireStamp::Newest).into(), Expr::val(wire).into()]),
+        )
+        .to_owned()
+}
+
+/// Row `(name)` once sqlx has made its ledger, `_sqlx_migrations`.
+pub(crate) fn ledger_made() -> SelectStatement {
+    Query::select()
+        .column(SqliteMaster::Name)
+        .from(SqliteMaster::Table)
+        .cond_where(table_named(literal("_sqlx_migrations")))
+        .to_owned()
+}
+
+/// Rows `(version, description, installed_on, success, checksum,
+/// execution_time)`: sqlx's ledger, in version order.
+pub(crate) fn ledger() -> SelectStatement {
+    Query::select()
+        .columns([
+            SqlxMigrations::Version,
+            SqlxMigrations::Description,
+            SqlxMigrations::InstalledOn,
+            SqlxMigrations::Success,
+            SqlxMigrations::Checksum,
+            SqlxMigrations::ExecutionTime,
+        ])
+        .from(SqlxMigrations::Table)
+        .order_by(SqlxMigrations::Version, Order::Asc)
+        .to_owned()
+}
+
 /// The columns a page's metadata fills: its correlation id and instant.
-pub(crate) fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
+fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
     let meta = page.meta.as_ref();
     (
         meta.and_then(|m| m.correlation_id.as_ref())
@@ -333,31 +1080,13 @@ pub(crate) fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
     )
 }
 
-/// Whether a row is `cover`'s, by its table's key columns.
-fn of_stream<D: Dialect>(
-    cover: &Cover,
-    domain: impl sea_query::IntoColumnRef,
-    edition: impl sea_query::IntoColumnRef,
-    root_column: impl sea_query::IntoColumnRef,
-) -> Condition {
-    Cond::all()
-        .add(Expr::col(domain).eq(cover.aggregate.clone()))
-        .add(Expr::col(edition).eq(D::edition(cover)))
-        .add(Expr::col(root_column).eq(root(cover)))
-}
-
 #[cfg(feature = "purge")]
 fn event_of<D: Dialect>(cover: &Cover) -> Condition {
-    of_stream::<D>(cover, Events::Domain, Events::Edition, Events::Root)
+    keyed::<Events>(cover_key::<D>(cover))
 }
 
 fn snapshot_of_stream<D: Dialect>(cover: &Cover) -> Condition {
-    of_stream::<D>(
-        cover,
-        Snapshots::Domain,
-        Snapshots::Edition,
-        Snapshots::Root,
-    )
+    keyed::<Snapshots>(cover_key::<D>(cover))
 }
 
 /// `pages`, as the rows they are stored as: one statement.
@@ -423,7 +1152,7 @@ pub(crate) fn parent(page: &EventPage) -> Option<String> {
 }
 
 /// Row `(snapshot)`: the stream's newest snapshot.
-pub(crate) fn snapshot_of<D: Dialect>(cover: &Cover) -> sea_query::SelectStatement {
+pub(crate) fn snapshot_of<D: Dialect>(cover: &Cover) -> SelectStatement {
     Query::select()
         .column(Snapshots::Snapshot)
         .column(Snapshots::Wire)
@@ -449,11 +1178,26 @@ pub(crate) fn delete_events_between<D: Dialect>(
 }
 
 #[cfg(feature = "purge")]
-/// Rows `(sequence, page, wire)` of a main stream whose page holds the bytes `?4`
-/// (the tombstone's type URL), the latest first: candidates for its
+/// Rows `(sequence, page, wire)` of the stream's own whose page holds the
+/// bytes of the tombstone's type URL, the latest first: candidates for its
 /// tombstones, which the caller decodes to be sure.
-pub(crate) const TOMBSTONE_CANDIDATES: &str = "SELECT sequence, page, wire FROM events WHERE \
-     domain = ?1 AND root = ?2 AND edition = ?3 AND instr(page, ?4) > 0 ORDER BY sequence DESC";
+pub(crate) fn tombstone_candidates(stream: StreamRef<'_>) -> SelectStatement {
+    let marker = tombstone::StreamClosed::type_url().into_bytes();
+    Query::select()
+        .columns([Events::Sequence, Events::Page, Events::Wire])
+        .from(Events::Table)
+        .cond_where(keyed::<Events>(stream_key(stream)))
+        .cond_where(
+            Expr::expr(
+                Func::cust(Alias::new("instr"))
+                    .arg(Expr::col(Events::Page))
+                    .arg(marker),
+            )
+            .gt(literal(0)),
+        )
+        .order_by(Events::Sequence, Order::Desc)
+        .to_owned()
+}
 
 #[cfg(feature = "purge")]
 /// Delete the stream's snapshot.
