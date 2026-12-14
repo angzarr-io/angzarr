@@ -2069,6 +2069,97 @@ async fn a_database_whose_schema_is_beyond_reading_is_damaged_however_it_is_open
     }
 }
 
+// ------------------------------------------- checked before it is opened
+
+/// What `integrity_at` says of `path`, and that it left the file as it was.
+async fn checked_at(path: &Path) -> Result<Option<Integrity>, StoreError> {
+    let before = std::fs::read(path).unwrap();
+    let checked = crate::connect::integrity_at(path, &Default::default()).await;
+    assert_eq!(std::fs::read(path).unwrap(), before, "a check changed it");
+    checked
+}
+
+/// Why: a host checks a store before it opens it; a migrated store's file
+/// reads (its header and schema version) and checks whole, as SQLite's
+/// one row `ok`.
+#[tokio::test]
+async fn a_migrated_file_checked_before_it_is_opened_is_intact() {
+    let path = database();
+    {
+        let store = open(&path).await.unwrap();
+        append(&store, stream(1), 0, &[page(0, 1), page(1, 2)])
+            .await
+            .unwrap();
+    }
+    let mut conn = raw(&path).await;
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(checked_at(&path).await, Ok(Some(Integrity::Intact)));
+}
+
+/// Why: a file that is no database is damage found as an open finds it
+/// (`damaged-file`, SQLITE_NOTADB in SQLite's words), not a check that
+/// could not run: its header is read before anything is checked.
+#[tokio::test]
+async fn a_file_that_is_no_database_checked_before_it_is_opened_is_too_damaged_to_open() {
+    let path = damaged_copy(|bytes| bytes[..16].fill(0)).await;
+    let checked = checked_at(&path).await;
+    let Err(StoreError::Unavailable(cause)) = &checked else {
+        panic!("not refused as the store's own failure: {checked:?}");
+    };
+    assert_eq!(cause.code, code!("damaged-file"));
+    assert_eq!(cause.args, sqlite_said(26, "file is not a database"));
+}
+
+/// Why: a file whose header reads and whose schema does not is damage,
+/// SQLITE_CORRUPT in SQLite's words: reading the header reads nothing of
+/// the schema, so the check itself runs into it and reports it as found.
+#[tokio::test]
+async fn a_file_whose_schema_is_beyond_reading_checked_before_it_is_opened_is_damage_found() {
+    let path = damaged_copy(|bytes| {
+        let page_size = usize::from(u16::from_be_bytes([bytes[16], bytes[17]]));
+        bytes[100..page_size].fill(0xff);
+    })
+    .await;
+    let Ok(Some(Integrity::Damaged(damage))) = checked_at(&path).await else {
+        panic!("the damaged schema went unseen");
+    };
+    assert_eq!(damage.problems(), ["database disk image is malformed"]);
+}
+
+/// Why: SQLite reports one row per problem it finds, and every row is the
+/// damage: none is dropped after the first, and none is the `ok` a sound
+/// file's one row is.
+#[tokio::test]
+async fn every_problem_the_check_finds_is_reported() {
+    let path = database();
+    {
+        let store = open(&path).await.unwrap();
+        append(&store, stream(1), 0, &[page(0, 1), page(1, 2)])
+            .await
+            .unwrap();
+    }
+    for index in ["events_by_command", "events_by_time"] {
+        damage_index(&path, index, |page| *page.last_mut().unwrap() ^= 1).await;
+    }
+    let mut store = open_existing(&path).await.unwrap().unwrap();
+    let Ok(Integrity::Damaged(damage)) = store.integrity_check().await else {
+        panic!("the damaged indexes went unseen");
+    };
+    let problems = damage.problems();
+    for index in ["events_by_command", "events_by_time"] {
+        assert_eq!(
+            problems.iter().filter(|p| p.contains(index)).count(),
+            1,
+            "{problems:?}"
+        );
+    }
+    assert_eq!(problems.len(), 2, "{problems:?}");
+}
+
 // ------------------------------------------------------------------ purge
 
 /// Why: where purge is not enabled the refusal is the build's, decided
