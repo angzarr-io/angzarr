@@ -1,20 +1,23 @@
 //! `GetEvents` over a real Unix socket: what a poller that has only a
-//! socket path and a token sees, selection by selection, and what a caller
-//! beyond an aggregate's reach sees (nothing, as of a stream that is not there).
+//! socket path and a token sees, selection by selection, what a caller
+//! beyond an aggregate's reach sees (nothing, as of a stream that is not
+//! there), and what a read by correlation answers a caller of the streams it
+//! does not own (none).
 
 mod counter;
 mod support;
 
 use angzarr_coordinator::{Arrival, Reach};
 use angzarr_coordinator_grpc::error_info;
-use angzarr_ports::EventRead;
-use angzarr_proto::v1::{EventBook, EventPage, Sequence};
+use angzarr_ports::{EventRead, EventStore, StreamRef, Write};
+use angzarr_proto::v1::{event_page, Cover, EventBook, EventMeta, EventPage, Sequence};
+use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::{
     query, temporal_query, Query, SequenceSet, TemporalQuery,
 };
 use counter::{
     bearing, commands, counted, cover, events, from_sequence, serve, serve_declared, Harness,
-    AGGREGATE, WRITER,
+    AGGREGATE, COUNTED, NOT_EIGHT, WRITER,
 };
 use test_dir::TestDir;
 use tonic::transport::Channel;
@@ -181,5 +184,72 @@ async fn a_malformed_root_is_invalid_argument_with_its_key() {
     assert_eq!(
         error_info(&status).unwrap().reason,
         "angzarr-reads-bad-root"
+    );
+}
+
+/// One page of `correlation` appended to stream `n`, as any writer's
+/// commit lands it: what a root-less query by that correlation finds.
+async fn correlated(store: &angzarr_ports::memory::MemoryStore, n: u8, correlation: [u8; 16]) {
+    let root = angzarr_proto::uuid::Uuid::from_bytes([n; 16]);
+    let stream = StreamRef::main(AGGREGATE, root);
+    let head = EventRead::read(store, stream, 0, None)
+        .await
+        .expect("read")
+        .next_sequence;
+    let page = EventPage {
+        body: Some(event_page::Body::Event(Any {
+            type_url: COUNTED.to_string(),
+            value: vec![n].into(),
+        })),
+        meta: Some(EventMeta {
+            correlation_id: Some(angzarr_proto::v1::Uuid {
+                value: correlation.to_vec().into(),
+            }),
+            ..EventMeta::default()
+        }),
+        sequence: Some(Sequence::at(head)),
+    };
+    let pages = [page];
+    EventStore::write(store, Write::append(AGGREGATE, stream, head, &pages))
+        .await
+        .expect("appended");
+}
+
+/// Why: a read by correlation answers every stream holding a page of it,
+/// and the gate's `owns` is, for a correlation read, a filter: "a stream
+/// not owned is dropped, never errored" (angzarr_coordinator::Gate::owns).
+/// Streams 7 and 8 both hold a page of one correlation; the caller owns
+/// every stream but 8. Its query names the aggregate and the correlation
+/// and no root, so it names no stream, and the gate, asked of that cover,
+/// refuses nothing. The failure mode: stream 8 answered to a caller that
+/// does not own it, because only the root-less cover was asked of the gate
+/// and no stream the read found.
+#[tokio::test]
+async fn a_root_less_read_by_correlation_answers_no_stream_the_caller_does_not_own() {
+    let (_dir, harness, channel) = seeded("events-root-less-owned", 0).await;
+    let correlation = [0xc0; 16];
+    correlated(&harness.store, 7, correlation).await;
+    correlated(&harness.store, 8, correlation).await;
+    let query = Query {
+        cover: Some(Cover {
+            aggregate: AGGREGATE.to_string(),
+            root: None,
+            edition: None,
+        }),
+        selection: None,
+        correlation_id: Some(angzarr_proto::v1::Uuid {
+            value: correlation.to_vec().into(),
+        }),
+    };
+
+    let books = events(&channel, NOT_EIGHT, query)
+        .await
+        .expect("a correlation read is answered, not refused");
+
+    let answered: Vec<Cover> = books.iter().filter_map(|book| book.cover.clone()).collect();
+    assert_eq!(
+        answered,
+        [cover(7)],
+        "stream 7 answered; stream 8, which the caller does not own, dropped"
     );
 }
