@@ -27,7 +27,7 @@
 //!
 //! | Section | Needs | Takes |
 //! |---|---|---|
-//! | `base` (the form with no section name) | [`Store`] | a store |
+//! | `base` | [`Store`] | a store |
 //! | `purge` | [`Purge`] | a store |
 //! | `purge_not_enabled` | [`Purge`], a store built without its `purge` feature | a store |
 //! | `editions` | [`Editions`] | a store |
@@ -75,7 +75,7 @@
 //! keeps its moment while the other writes). A store whose handles are
 //! copies of one in-process object, or whose handles otherwise share
 //! nothing, cannot pass them honestly and is otherwise a valid store: it
-//! runs the `base` form and the one-handle sections, and leaves the
+//! runs the `base` section and the one-handle sections, and leaves the
 //! `shared_handles*` sections out, which says exactly what it provides. A
 //! store whose handles reach one durable store from several handles or
 //! processes runs them all. The capability's checks are listed in
@@ -5024,18 +5024,47 @@ pub const SHARED_HANDLES: &[&str] = &[
 /// One test per check of a section, under the caller's test attribute (its
 /// runtime), each on a fresh store (or pair) from the last argument: an
 /// expression evaluated once per test, inside its `async fn`, so it may
-/// `.await`. `store_contract!(#[tokio::test], $fresh)` is the base section;
-/// `store_contract!(base, #[tokio::test], $fresh)` is the same, spelled out;
-/// `store_contract!(<section>, #[tokio::test], $fresh)` any other (see the
+/// `.await`. `store_contract!(<section>, #[tokio::test], $fresh)` runs a
+/// section: `base`, which every store runs, or any other (see the
 /// module's table). The `shared_handles*` sections are the capability a
 /// single-process store leaves out (the module's header). Several
-/// attributes may be given, as
-/// `#[tokio::test] #[ignore = "..."]`. Tests are named after their checks, so a backend runs
-/// each section in a module of its own.
+/// attributes may be given, as `#[tokio::test] #[ignore = "..."]`. Tests
+/// are named after their checks, so a backend runs each section in a
+/// module of its own.
 #[macro_export]
 macro_rules! store_contract {
     (base, $(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!($(#[$t])+, $f);
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            append_checks_the_expected_length_and_continuity,
+            append_refuses_a_stale_first_sequence,
+            an_empty_append_checks_and_creates_nothing,
+            read_is_bounded_by_from_and_to,
+            a_read_of_no_such_stream_is_empty_at_zero,
+            a_read_past_the_end_is_empty_but_knows_the_end,
+            head_is_the_next_sequence_and_the_last_recorded_at,
+            a_stream_is_aggregate_edition_and_root,
+            covers_orders_main_first_then_by_edition_and_root,
+            an_unforked_edition_stream_reads_as_main,
+            an_edition_stream_takes_only_a_fork_as_its_first_own_event,
+            a_forked_stream_reads_main_below_its_fork_then_its_own,
+            a_fork_below_mains_head_lands_at_its_stated_sequence,
+            a_fork_above_mains_head_is_a_conflict,
+            a_stream_forked_from_an_edition_reads_through_its_ancestors,
+            a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
+            only_a_fork_makes_an_edition,
+            find_command_finds_a_commands_events_on_its_stream,
+            find_command_finds_a_retried_facts_events_by_its_id,
+            find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
+            a_store_keeps_the_newest_snapshot_per_stream,
+            a_position_is_zero_until_put_then_the_last_put,
+            positions_are_per_handler_and_per_stream,
+            a_mark_lands_only_over_the_position_it_expects,
+            a_writes_marks_are_its_owners_positions,
+            a_write_lands_its_events_and_positions_together,
+            a_refused_write_lands_nothing,
+            a_position_only_write_is_a_step_with_no_stream,
+            two_writes_in_flight_at_one_expected_length_land_one,
+        );
     };
     (shared_handles, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
@@ -5295,39 +5324,6 @@ macro_rules! store_contract {
             opening_a_store_with_migrations_pending_backs_it_up_first,
             an_open_with_nothing_pending_or_refused_takes_no_backup,
             an_undo_backs_the_store_up_first,
-        );
-    };
-    ($(#[$t:meta])+, $f:expr) => {
-        $crate::store_contract!(@each [$(#[$t])+], $f;
-            append_checks_the_expected_length_and_continuity,
-            append_refuses_a_stale_first_sequence,
-            an_empty_append_checks_and_creates_nothing,
-            read_is_bounded_by_from_and_to,
-            a_read_of_no_such_stream_is_empty_at_zero,
-            a_read_past_the_end_is_empty_but_knows_the_end,
-            head_is_the_next_sequence_and_the_last_recorded_at,
-            a_stream_is_aggregate_edition_and_root,
-            covers_orders_main_first_then_by_edition_and_root,
-            an_unforked_edition_stream_reads_as_main,
-            an_edition_stream_takes_only_a_fork_as_its_first_own_event,
-            a_forked_stream_reads_main_below_its_fork_then_its_own,
-            a_fork_below_mains_head_lands_at_its_stated_sequence,
-            a_fork_above_mains_head_is_a_conflict,
-            a_stream_forked_from_an_edition_reads_through_its_ancestors,
-            a_fork_from_an_edition_needs_the_parent_to_hold_the_stream,
-            only_a_fork_makes_an_edition,
-            find_command_finds_a_commands_events_on_its_stream,
-            find_command_finds_a_retried_facts_events_by_its_id,
-            find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
-            a_store_keeps_the_newest_snapshot_per_stream,
-            a_position_is_zero_until_put_then_the_last_put,
-            positions_are_per_handler_and_per_stream,
-            a_mark_lands_only_over_the_position_it_expects,
-            a_writes_marks_are_its_owners_positions,
-            a_write_lands_its_events_and_positions_together,
-            a_refused_write_lands_nothing,
-            a_position_only_write_is_a_step_with_no_stream,
-            two_writes_in_flight_at_one_expected_length_land_one,
         );
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {

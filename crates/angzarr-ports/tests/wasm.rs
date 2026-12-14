@@ -69,6 +69,7 @@ impl PositionStore for RcStore {
 mod base_on_a_store_that_is_not_send {
     use super::*;
     angzarr_ports::store_contract!(
+        base,
         #[wasm_bindgen_test],
         RcStore(Rc::new(MemoryStore::new()))
     );

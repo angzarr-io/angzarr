@@ -64,7 +64,7 @@
 //!   unchanged).
 //! - `contract`: the conformance suite, [`contract`] and
 //!   [`store_contract!`]. A store whose handles share nothing runs its
-//!   `base` form and leaves the shared-handles capability out
+//!   `base` section and leaves the shared-handles capability out
 //!   (`contract::SHARED_HANDLES`; the module's header says which sections).
 //! - `faulty`: [`faulty::FaultyStore`], any backend failing what a test
 //!   says (scripted write and read faults) and changed by "another
