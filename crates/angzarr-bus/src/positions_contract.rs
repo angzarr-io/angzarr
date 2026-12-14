@@ -48,20 +48,6 @@ pub trait PositionsHarness {
     }
 }
 
-/// Every check's name, in [`positions_contract!`](crate::positions_contract)'s
-/// order.
-pub const CHECKS: &[&str] = &[
-    "a_stream_starts_at_zero_and_holds_what_is_recorded",
-    "marks_are_per_subscription_and_per_stream",
-    "a_mark_recorded_as_zero_is_forgotten",
-    "marks_list_every_stream_a_subscription_holds_a_mark_on",
-    "marks_are_per_edition_stream",
-    "a_restart_lists_the_marks_where_they_outlive_the_serve_and_none_where_they_do_not",
-    "a_serve_beginning_clears_a_tracker_that_does_not_outlive_it",
-    "a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart",
-    "a_mark_moves_only_from_the_mark_it_was_read_at",
-];
-
 fn stream(n: u8) -> Cover {
     Cover {
         aggregate: "tracked".to_string(),
@@ -294,7 +280,13 @@ pub async fn a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart<H: Po
 #[macro_export]
 macro_rules! positions_contract {
     ($(#[$t:meta])+, $f:expr) => {
-        $crate::positions_contract!(@each [$(#[$t])+], $f;
+        $crate::positions_contract!(@checks @each [$(#[$t])+], $f;);
+    };
+    // The one list of the checks, handed to the arm that follows `@checks`:
+    // the tests, or `CHECKS`'s names.
+    (@checks $($then:tt)*) => {
+        $crate::positions_contract! {
+            $($then)*
             a_stream_starts_at_zero_and_holds_what_is_recorded,
             marks_are_per_subscription_and_per_stream,
             a_mark_recorded_as_zero_is_forgotten,
@@ -304,7 +296,10 @@ macro_rules! positions_contract {
             a_serve_beginning_clears_a_tracker_that_does_not_outlive_it,
             a_tracker_atomic_with_outputs_lists_its_marks_after_a_restart,
             a_mark_moves_only_from_the_mark_it_was_read_at,
-        );
+        }
+    };
+    (@names $($check:ident,)*) => {
+        &[$(stringify!($check),)*]
     };
     (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
         $($a)*
@@ -315,3 +310,7 @@ macro_rules! positions_contract {
     };
     (@each [$($a:tt)*], $f:expr;) => {};
 }
+
+/// Every check's name, from [`positions_contract!`](crate::positions_contract)'s
+/// own list.
+pub const CHECKS: &[&str] = crate::positions_contract!(@checks @names);

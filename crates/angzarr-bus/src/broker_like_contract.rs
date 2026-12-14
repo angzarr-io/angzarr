@@ -26,10 +26,7 @@
 //! transport, or a pull one pumped), and in [`Carry::Exact`] passes it
 //! through unchanged.
 
-use std::future::Future;
-use std::pin::Pin;
-use std::task::{Context, Poll};
-
+use super::support::yields;
 use crate::stop::Stop;
 use crate::transport::{Delivery, Opening, Settle, Sink, Transport};
 
@@ -113,27 +110,5 @@ impl<K: Sink> Sink for Carried<'_, K> {
 
     fn attached(&self) {
         self.inner.attached();
-    }
-}
-
-/// Pending `times` times, waking itself, so what is polled beside it runs.
-async fn yields(times: usize) {
-    for _ in 0..times {
-        Yield(false).await;
-    }
-}
-
-struct Yield(bool);
-
-impl Future for Yield {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        if self.0 {
-            return Poll::Ready(());
-        }
-        self.0 = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
     }
 }
