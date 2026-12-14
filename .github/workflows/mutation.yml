@@ -55,6 +55,7 @@ jobs:
               {"name": "bus", "crates": "angzarr-bus angzarr-bus-nats"},
               {"name": "yaml", "crates": "angzarr-yaml"},
               {"name": "store-transfer", "crates": "angzarr-store-transfer"},
+              {"name": "spool", "crates": "spool"},
               {"name": "coordinator-base", "crates": "angzarr-coordinator-base"},
               {"name": "reads", "crates": "angzarr-reads"},
               {"name": "coordinator", "crates": "angzarr-coordinator"},

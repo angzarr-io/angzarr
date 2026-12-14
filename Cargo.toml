@@ -39,6 +39,7 @@ members = [
     "crates/angzarr-router",
     "crates/angzarr-router-conformance",
     "crates/angzarr-sealed",
+    "crates/spool",
     "crates/angzarr-store-remote",
     "crates/angzarr-store-sqlite",
     "crates/angzarr-store-transfer",
@@ -80,6 +81,8 @@ presentation = { git = "https://github.com/benjaminabbitt/rust-support", rev = "
 test-dir = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861d784b8058f24d3f8d06da653a9782c8080817" }
 os = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861d784b8058f24d3f8d06da653a9782c8080817" }
 file-system = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861d784b8058f24d3f8d06da653a9782c8080817" }
+# The advisory lock spool's Maildir takes its sequence and its claims under.
+file-lock = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861d784b8058f24d3f8d06da653a9782c8080817" }
 # The suite's versioned-document registry (pure) and its protobuf form, for the
 # wire's version steps (tidemark, rust-support).
 tidemark = { git = "https://github.com/benjaminabbitt/rust-support", rev = "861d784b8058f24d3f8d06da653a9782c8080817" }
