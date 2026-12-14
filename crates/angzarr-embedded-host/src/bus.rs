@@ -39,7 +39,7 @@ use angzarr_embedded::angzarr_bus::{
     self, CaughtUp, Delivery, Feed, Following, MaybeSend, Opening, PullTransport, Pumped, Served,
     Settle, Stop, StopHandle, Subscription,
 };
-use angzarr_embedded::angzarr_ports::{Arg, Cause};
+use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, Kernel, KernelError, Misconfigured, Outbox,
@@ -209,11 +209,21 @@ where
     })
 }
 
-/// The serve of a bus over the store's own transport, polled every
+/// The serve of a bus over the store's own transport, told by the
+/// store's change feed which streams each commit touched, polled every
 /// `every` and woken by its commits.
 pub(crate) fn from_store<S>(store: Arc<S>, every: Duration) -> Launch
 where
-    S: Store + Outbox + Processed + ReadStore + Watch + CommitNotify + Send + Sync + 'static,
+    S: Store
+        + Outbox
+        + Processed
+        + ReadStore
+        + Watch
+        + CommitNotify
+        + Changes
+        + Send
+        + Sync
+        + 'static,
 {
     Box::new(move |core, subscriptions, stop, told| {
         Box::pin(async move {
@@ -225,7 +235,7 @@ where
                 &clock,
                 core.wait(),
                 every,
-                Following::FullScan,
+                Following::Changes(&*store),
             )
             .pushed_by(&*store);
             let bus = Bus::new(host);

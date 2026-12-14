@@ -559,3 +559,77 @@ fn a_transport_failure_is_the_stores_unavailable_with_the_transports_code() {
     );
     assert_eq!(cause.args[1].0, "ext_err_txt");
 }
+
+/// A projector of the table telling the test of each event it is handed,
+/// as it is handed it.
+struct Told(tokio::sync::mpsc::UnboundedSender<EventPage>);
+
+/// [`Told`]'s name.
+const TOLD: &str = "projector-table-told";
+
+impl ProjectorHandler for Told {
+    fn name(&self) -> &str {
+        TOLD
+    }
+
+    async fn dispatch(
+        &self,
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        for page in request.events.clone().unwrap_or_default().pages {
+            self.0.send(page).expect("the test listens");
+        }
+        Ok(cpb::ProjectResponse::default())
+    }
+}
+
+/// `future`, within a test's patience: a guard against a hang, never a
+/// wait for something to happen.
+async fn within<F: std::future::Future>(future: F) -> F::Output {
+    let patience = Duration::from_secs(20);
+    tokio::time::timeout(patience, future)
+        .await
+        .expect("within the test's patience")
+}
+
+/// Why: a store with a change feed tells the bus which streams each
+/// commit touched, so a commit costs the bus the streams it touched, not
+/// every stream in its scope: `Following::Changes` is the mode for a
+/// store with a feed, the full scan the explicit choice for a store
+/// without one (docs/embedded/design/audit.md). The App's bus from a
+/// SQLite store learns of a commit from the store's feed: once its
+/// projector has caught up (its feed open, the feed's cursor taken), the
+/// commit is delivered only after the feed is asked what changed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
+    let store = crate::followed::Followed::in_memory().await;
+    let asked = store.since();
+    let (told, mut handed) = tokio::sync::mpsc::unbounded_channel();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Told(told));
+    let scope = Scope::aggregate("table");
+    let subscription = Subscription::projector(scope, Credit::new(one()), projector);
+    let app = App::builder(OneStore::new(store), registry())
+        .spawn_on(crate::counted::current())
+        .bus_from_store(Duration::from_secs(3600), [subscription])
+        .start()
+        .await
+        .expect("the bus serves");
+    let caught_up = app.caught_up().expect("it serves a bus");
+    within(caught_up.wait(TOLD)).await;
+    let before = asked.load(std::sync::atomic::Ordering::SeqCst);
+
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+    let page = within(handed.recv()).await.expect("the projector is told");
+
+    assert_eq!(page.plain_sequence(), 0, "the Seated");
+    let after = asked.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        after > before,
+        "the commit was learned from the store's change feed ({before} asks before it, {after} after)"
+    );
+    let stopped = app.shutdown().await;
+    assert!(stopped.bus.expect("its bus").is_ok());
+}

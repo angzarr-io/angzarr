@@ -157,6 +157,10 @@ pub(crate) mod alone;
 pub(crate) mod counted;
 
 #[cfg(test)]
+#[path = "followed.test.rs"]
+pub(crate) mod followed;
+
+#[cfg(test)]
 #[path = "clock.test.rs"]
 pub(crate) mod clock;
 
