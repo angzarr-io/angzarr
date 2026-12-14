@@ -1376,12 +1376,14 @@ mod failing_destinations {
         assert_eq!(pages(&store, &ledger_cover()), [], "nothing recorded");
     }
 
-    /// Under `OnPolicyBug::Stay` the process manager's bad fact holds, as
-    /// a policy's relayed bad fact does: its trigger dead-lettered and its
-    /// outbox entry left owed, so a resume sends it again while the bug
-    /// stands. Guards the bug setting ignored on a process manager's send.
+    /// Under `OnPolicyBug::Stay` the process manager's bad fact is still
+    /// done (owner's ruling, 2026-12-14: bad parsing never retries, it is
+    /// always dead-lettered): its trigger dead-lettered as the default
+    /// does it, rejected_events under the destination's reason, and its
+    /// outbox entry cleared, so a resume sends nothing. Guards the
+    /// unparseable fact left owed and sent again by every resume for ever.
     #[test]
-    fn under_stay_a_sent_fact_refused_as_bad_output_stays_owed() {
+    fn under_stay_a_sent_fact_refused_as_bad_output_is_still_cleared() {
         let answers = Answers {
             record_as_fact: true,
             ..Answers::default()
@@ -1395,15 +1397,22 @@ mod failing_destinations {
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
-        assert_eq!(owed(&store), 1, "held");
+        assert_eq!(owed(&store), 0, "done: {:?}", log.letters());
         let letter = crate::toys::one_letter(log.letters());
+        assert_eq!(letter.source_component, NAME);
+        let Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) = &letter.payload
+        else {
+            panic!("rejected_events: {:?}", letter.payload);
+        };
+        assert_eq!(book.cover, Some(cover("account", 1)), "its trigger's book");
         assert!(
-            matches!(
-                letter.payload,
-                Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
-            ),
-            "its trigger: {letter:?}"
+            format!("{:?}", letter.why).contains("ANGZARR_REASON_NO_FACT_HANDLER"),
+            "the destination's reason: {:?}",
+            letter.why
         );
+        let resumed = kernel.resume(&store, &at(2)).ready();
+        assert!(resumed.is_ok(), "{:?}", resumed.err());
+        assert_eq!(log.letters().len(), 1, "nothing sent again");
     }
 
     /// A refusal callback's events are stamped as React's are, at the

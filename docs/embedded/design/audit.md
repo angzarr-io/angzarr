@@ -699,8 +699,10 @@ fact that fails holds the policy's position at its trigger, whatever
 fact its destination refuses as the policy's bad output (INVALID_ARGUMENT
 as malformed, or `ANGZARR_REASON_NO_FACT_HANDLER`, no type it takes) is
 the policy's bug, its trigger dead-lettered as rejected_events with the
-destination's reason and its position moved as `on_policy_bug` says, the
-fact itself in no letter (C-1068, C-1076); and a policy's fact refused
+destination's reason and its position moved past it (its outbox entry
+cleared) whatever `on_policy_bug` says, since it cannot be parsed and
+fails the same on every run (owner's ruling, 2026-12-14), the fact itself
+in no letter (C-1068, C-1076); and a policy's fact refused
 because its stream's edition ended (`ANGZARR_REASON_EDITION_ENDED`) is
 skipped and the policy moves on.
 
@@ -849,8 +851,8 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   dead-lettered: whatever else fails it, its position holds the trigger
   and the call fails, so `resume` sends it again (decision 14.120); a fact
   its destination refuses as the policy's bad output is the policy's bug,
-  its trigger dead-lettered and its position moved as `on_policy_bug`
-  says, and a fact refused because its edition ended is skipped. Any other bug (a malformed
+  its trigger dead-lettered and its position moved past it whatever
+  `on_policy_bug` says, and a fact refused because its edition ended is skipped. Any other bug (a malformed
   reaction) writes nothing more: the
   position stays where the last committed step put it, and `resume` runs
   the step again. A store failure at a step's target that a retry may
@@ -922,7 +924,11 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   `OnPolicyBug::MovePast` (the default) the policy's position moves past
   the trigger, the dead letter being the record to replay, and under
   `OnPolicyBug::Stay` it stays at the trigger, so `resume` runs the step
-  again and dead-letters it again while the bug stands. The host reads it
+  again and dead-letters it again while the bug stands. It never holds a
+  fact its destination cannot parse (refused as malformed, or of a type
+  no handler takes): that fails the same on every run, so it is
+  dead-lettered and done either way, a policy's position past it and a
+  relayed fact's outbox entry cleared. The host reads it
   from `angzarr.yaml`'s `policy.on_bug: move_past | stay`
   (`move_past` when left out); the host has no other configuration
   source.

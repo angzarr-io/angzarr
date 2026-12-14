@@ -2554,19 +2554,21 @@ async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
-/// Under `OnPolicyBug::Stay` the same bad fact holds: its entry stays
-/// pending, as a held position would run the step again, and its trigger's
-/// letter is kept.
+/// Under `OnPolicyBug::Stay` the same bad fact is still done (owner's
+/// ruling, 2026-12-14: bad parsing never retries, it is always
+/// dead-lettered): each trigger dead-lettered as the default does it and
+/// each entry cleared. Guards the unparseable fact left pending and sent
+/// again each time the policy is served.
 #[tokio::test]
-async fn under_stay_a_relayed_bad_fact_stays_pending() {
+async fn under_stay_a_relayed_bad_fact_is_still_cleared() {
     let (store, pending) = served_bad_fact(crate::OnPolicyBug::Stay).await;
-    assert_eq!(pending, 2, "held");
+    assert_eq!(pending, 0, "done, not sent again");
     assert_eq!(
-        stored_letters(&store).len(),
-        2,
-        "{:?}",
-        stored_letters(&store)
+        stored_letters(&store),
+        ["ANGZARR_REASON_NO_FACT_HANDLER"; 2],
+        "each trigger dead-lettered with the destination's reason"
     );
+    assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
 /// `onboarding`, a process manager of the account: each `Opened` it is
@@ -2711,14 +2713,24 @@ async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_i
 /// fact handler) is its bug, as an inline one's is (process-managers.md
 /// §6, command-handling.md §3; C-1068): its trigger dead-lettered in the
 /// store with the destination's reason, nothing recorded, and its outbox
-/// entry done, so serving it again sends nothing. Guards the failure mode
-/// of the bad fact left owed, sent again each time it is served.
+/// entry done, so serving it again sends nothing, whatever
+/// `OnPolicyBug` says (owner's ruling, 2026-12-14: bad parsing never
+/// retries, it is always dead-lettered). Guards the failure mode of the
+/// bad fact left owed, sent again each time it is served.
 #[tokio::test]
 async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared() {
+    for on_bug in [crate::OnPolicyBug::MovePast, crate::OnPolicyBug::Stay] {
+        served_process_managers_bad_fact(on_bug).await;
+    }
+}
+
+/// [`a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared`]
+/// on a kernel doing `on_bug`.
+async fn served_process_managers_bad_fact(on_bug: crate::OnPolicyBug) {
     let store = MemoryStore::new();
     let registry = registry();
     opened(&store, &registry, 1, 5);
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(&registry).on_policy_bug(on_bug);
     let pm = Onboarding {
         record_as_fact: true,
         ..Onboarding::default()
@@ -2728,7 +2740,10 @@ async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_clea
         bus.subscribe(onboarding(&pm)).unwrap();
         drain(&mut bus).await;
         let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
-        assert!(pending.is_empty(), "done, not sent again: {pending:?}");
+        assert!(
+            pending.is_empty(),
+            "{on_bug:?}: done, not sent again: {pending:?}"
+        );
     }
     assert_eq!(pm.handed.lock().unwrap().len(), 1, "run once");
     assert_eq!(
@@ -3099,8 +3114,8 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
 
 /// A relayed step's dead letter the store cannot keep fails the open
 /// (owner's ruling "store wins everywhere", 2026-12-12): here a pending
-/// bad fact, under [`crate::OnPolicyBug::Stay`], dead-letters its trigger
-/// again and stays pending, and the letter's write fails. Guards the lost
+/// bad fact dead-letters its trigger again, and the write keeping its
+/// letter with its entry's clear fails, so it stays pending. Guards the lost
 /// letter hidden behind the step's own failure, which opening answers
 /// `Ok`: the subscription opened as if the trigger's letter were kept.
 #[tokio::test]
@@ -3109,10 +3124,11 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
     let store = FaultyStore::new(MemoryStore::new());
     let registry = registry();
     opened(store.inner(), &registry, 1, 0);
-    let kernel = kernel(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let kernel = kernel(&registry);
     let bad = crate::toys::bus_component(BadFact, "account");
     let page = account_page(store.inner(), 0);
-    // The step's write lands; its letter's fails: pending, its letter unkept.
+    // The step's write lands; its letter's, with the clear, fails: pending,
+    // its letter unkept.
     store.fail([Fault::Sound, Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
     let stepped = kernel.react_served(&store, entry_of(&bad), at, &page, clock());

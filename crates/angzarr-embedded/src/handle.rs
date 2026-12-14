@@ -46,7 +46,10 @@
 //!   its caller's: answered, its line logged, never kept. A client's fact
 //!   is never dead-lettered (decision 14.120): its sender is answered and
 //!   retries. A policy's fact that fails holds the policy's position,
-//!   whatever [`OnPolicyBug`] says, so it is sent again; but one refused
+//!   whatever [`OnPolicyBug`] says, so it is sent again; but one its
+//!   destination cannot parse (refused as malformed, or of a type no
+//!   handler takes) is the policy's bug, its trigger dead-lettered and the
+//!   position moved past it, whatever [`OnPolicyBug`] says; one refused
 //!   because its edition ended is skipped, and one its destination's own
 //!   bug keeps from being recorded is retried to the cap, then parked as
 //!   rejected_fact at the destination, and the position moves on
@@ -389,7 +392,12 @@ impl std::future::Future for Sleep {
 /// What a policy step that hits a bug does with the policy's position on
 /// its source, once the step is dead-lettered: the policy's own error
 /// ([`StepError::PolicyFailed`]) and a handler's bug in the step (a
-/// [`KernelError::Router`] the kernel dead-letters) alike.
+/// [`KernelError::Router`] the kernel dead-letters) alike. It holds only
+/// what a fixed build could get past: a fact its destination cannot parse
+/// (refused as malformed, or of a type no handler takes) fails the same
+/// on every run, so it is dead-lettered and done whatever this says, its
+/// position past it and its outbox entry cleared (owner's ruling,
+/// 2026-12-14: bad parsing never retries).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OnPolicyBug {
     /// Move the position past the trigger: the dead letter, kept in the
@@ -2076,7 +2084,8 @@ impl<'e> OutboxOwner<'e> {
 pub(super) enum Unlanded {
     /// The sender's bad fact, refused by its destination as malformed or
     /// of no type it takes ([`bad_output`]): its trigger dead-lettered, the
-    /// step done as the sender's bug is ([`OnPolicyBug`]).
+    /// step done whatever [`OnPolicyBug`] says, since it cannot be parsed
+    /// and so fails the same on every run.
     SendersBug(StepError),
     /// Done: the destination's bug, dead-lettered, or a failure given up at
     /// its cap.
@@ -2088,15 +2097,27 @@ pub(super) enum Unlanded {
 
 impl Unlanded {
     /// A relayed output's: whether its outbox entry is done (the sender's
-    /// bug as `policy_bug` says: [`OnPolicyBug::Stay`] keeps it pending, as
-    /// a held position runs the step again), and its failure.
-    pub(super) fn entry(self, policy_bug: OnPolicyBug) -> (bool, Option<StepError>) {
+    /// bad fact and the destination's bug alike), and its failure.
+    pub(super) fn entry(self) -> (bool, Option<StepError>) {
         match self {
-            Unlanded::SendersBug(error) => (policy_bug == OnPolicyBug::MovePast, Some(error)),
-            Unlanded::Done(error) => (true, Some(error)),
+            Unlanded::SendersBug(error) | Unlanded::Done(error) => (true, Some(error)),
             Unlanded::Held(error) => (false, Some(error)),
         }
     }
+}
+
+/// How far a policy step's failed output moves the policy's position past
+/// its trigger. Ordered: a reaction's outputs together move it as far as
+/// the least of their failures does ([`Run::deliver`]).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Moves {
+    /// Not at all: a failure the kernel would run again.
+    Held,
+    /// As [`OnPolicyBug`] says: a bug, dead-lettered.
+    AsBug,
+    /// Past, whatever [`OnPolicyBug`] says: a fact its destination cannot
+    /// parse, dead-lettered, which fails the same on every run.
+    Always,
 }
 
 /// What a step came to.
@@ -2458,15 +2479,16 @@ impl<'k> Run<'k> {
     /// output), the policy's own error ([`StepError::PolicyFailed`]) and a
     /// handler's bug in one of its steps are the policy's bugs,
     /// dead-lettered by their code and args, and the position moves past
-    /// the event (or stays, under [`OnPolicyBug::Stay`]); a fact its destination dead-lettered is its
+    /// the event (or stays, under [`OnPolicyBug::Stay`]; a fact its
+    /// destination cannot parse moves it past whatever that says); a fact its destination dead-lettered is its
     /// step done; a command refused with a typed refusal goes to the
     /// policy's ReactToRefusal ([`Run::refusal_step`]); one the framework
     /// refuses is dead-lettered, never translated, and a destination's own
     /// ABORTED is its bug ([`route::from_handler`]). Every output is dispatched,
     /// whatever came of those before it (policies.md §5): the step answers
     /// a store failure whatever failed before it, else the first failure
-    /// ([`keep_failure`]), and its position moves past the trigger only
-    /// when every output's failure moves it ([`Run::output`]).
+    /// ([`keep_failure`]), and its position moves past the trigger as far
+    /// as every output's failure moves it ([`Run::output`]).
     async fn react<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -2500,9 +2522,8 @@ impl<'k> Run<'k> {
     /// whatever came of those before it (policies.md §5); `position`
     /// written with the last, or alone when there is none. A store failure
     /// whatever failed before it, else the first failure
-    /// ([`keep_failure`]), and whether every failure moves the position
-    /// past the trigger; the position moves past it when every output's
-    /// failure moves it.
+    /// ([`keep_failure`]), and how far the failures move the position past
+    /// the trigger ([`Moves`]): as far as the least of them does.
     async fn deliver<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -2510,24 +2531,24 @@ impl<'k> Run<'k> {
         orders: Vec<Order>,
         position: &[Advance<'_>],
         path: &[Step],
-    ) -> Result<(), (Failed, bool)> {
+    ) -> Result<(), (Failed, Moves)> {
         if orders.is_empty() {
             let written = port.write_positions(position).await;
             let store = |e| {
                 (
                     (path.to_vec(), StepError::Kernel(KernelError::Store(e))),
-                    false,
+                    Moves::Held,
                 )
             };
             return written.map_err(store);
         }
         let last = orders.len() - 1;
         // The failure answered (`keep_failure`), at which output the
-        // first failed, and whether every failure so far moves the
+        // first failed, and how far every failure so far moves the
         // position past the trigger.
         let mut failed: Option<Failed> = None;
         let mut first = None;
-        let mut moves = true;
+        let mut moves = Moves::Always;
         for (index, order) in orders.iter().enumerate() {
             let mut path = path.to_vec();
             path.push(Step {
@@ -2544,7 +2565,7 @@ impl<'k> Run<'k> {
             let output = (policy, event, order);
             let stepped = Box::pin(self.output(port, output, positions, &path)).await;
             if let Err((error, moved)) = stepped {
-                moves &= moved;
+                moves = moves.min(moved);
                 first.get_or_insert(index);
                 failed = Some(keep_failure(failed, (path, error)));
             }
@@ -2552,20 +2573,21 @@ impl<'k> Run<'k> {
         let (Some(first), Some((path, error))) = (first, failed) else {
             return Ok(());
         };
-        if first < last && moves {
-            self.past_bug(port, position)
+        if first < last {
+            self.moved(port, position, moves)
                 .await
-                .map_err(|e| ((path.clone(), e), false))?;
+                .map_err(|e| ((path.clone(), e), Moves::Held))?;
         }
         Err(((path, error), moves))
     }
 
     /// One output of a reaction (`order`, of `policy`'s answer to `event`)
     /// as a step of its own, at `path`, `positions` written after it, each
-    /// output dispatched on its own (policies.md §5). Its failure, and
-    /// whether that failure moves the position past the trigger (a bug
-    /// dead-lettered, the policy's bad fact among them, or a failure given
-    /// up at its cap: [`Run::unlanded`]), unless the kernel keeps it there
+    /// output dispatched on its own (policies.md §5). Its failure, and how
+    /// far that failure moves the position past the trigger ([`Moves`]):
+    /// the policy's bad fact, which cannot be parsed, past it whatever
+    /// [`OnPolicyBug`] says; a bug dead-lettered or a failure given up at
+    /// its cap ([`Run::unlanded`]) past it unless the kernel keeps it there
     /// ([`OnPolicyBug::Stay`]); a malformed output, and a failure the
     /// kernel would run again (a fact not recorded among them: decision
     /// 14.120), hold it.
@@ -2575,12 +2597,12 @@ impl<'k> Run<'k> {
         (policy, event, order): (&PolicyEntry, &EventBook, &Order),
         positions: &[Advance<'_>],
         path: &[Step],
-    ) -> Result<(), (StepError, bool)> {
+    ) -> Result<(), (StepError, Moves)> {
         let checked = order
             .check_logged(self.registry.catalog(), self.letters, event)
-            .map_err(|m| (StepError::Kernel(KernelError::Malformed(m)), false))?;
+            .map_err(|m| (StepError::Kernel(KernelError::Malformed(m)), Moves::Held))?;
         let sender = (Component::policy(policy.name()), event);
-        let error = match self.sent(port, sender, checked, positions, path).await {
+        let (error, moves) = match self.sent(port, sender, checked, positions, path).await {
             Ok(None) => return Ok(()),
             // A typed refusal goes to the policy's ReactToRefusal.
             Err((rejected, delivered)) => {
@@ -2589,13 +2611,14 @@ impl<'k> Run<'k> {
                     .refusal_step(port, (policy, event), refused, positions, path)
                     .await;
             }
-            Ok(Some(Unlanded::Held(error))) => return Err((error, false)),
-            Ok(Some(Unlanded::SendersBug(error) | Unlanded::Done(error))) => error,
+            Ok(Some(Unlanded::Held(error))) => return Err((error, Moves::Held)),
+            Ok(Some(Unlanded::SendersBug(error))) => (error, Moves::Always),
+            Ok(Some(Unlanded::Done(error))) => (error, Moves::AsBug),
         };
-        self.past_bug(port, positions)
+        self.moved(port, positions, moves)
             .await
-            .map_err(|e| (e, false))?;
-        Err((error, true))
+            .map_err(|e| (e, Moves::Held))?;
+        Err((error, moves))
     }
 
     /// `policy`'s answer to `event` (one stored event: its one page, or a
@@ -2721,6 +2744,25 @@ impl<'k> Run<'k> {
     fn enqueue(&mut self, stepped: Stepped, path: Vec<Step>) {
         if let Stepped::Wrote(cover) = stepped {
             self.queue.push_back((cover, path));
+        }
+    }
+
+    /// Write `positions` as far as a failed output `moves` them: past the
+    /// trigger (a fact its destination cannot parse), as a bug's
+    /// ([`Run::past_bug`]), or not at all.
+    async fn moved<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        positions: &[Advance<'_>],
+        moves: Moves,
+    ) -> Result<(), StepError> {
+        match moves {
+            Moves::Always => port
+                .write_positions(positions)
+                .await
+                .map_err(|e| StepError::Kernel(KernelError::Store(e))),
+            Moves::AsBug => self.past_bug(port, positions).await,
+            Moves::Held => Ok(()),
         }
     }
 
@@ -2862,7 +2904,7 @@ impl<'k> Run<'k> {
         (rejected, delivered): (&Rejected, &Identified),
         positions: &[Advance<'_>],
         path: &[Step],
-    ) -> Result<(), (StepError, bool)> {
+    ) -> Result<(), (StepError, Moves)> {
         let orders = match self
             .react_to_refusal(policy, event, (rejected, delivered))
             .await
@@ -2871,8 +2913,8 @@ impl<'k> Run<'k> {
             Err(failed) => {
                 self.past_bug(port, positions)
                     .await
-                    .map_err(|e| (e, false))?;
-                return Err((failed, true));
+                    .map_err(|e| (e, Moves::Held))?;
+                return Err((failed, Moves::AsBug));
             }
         };
         let delivered = self.deliver(port, (policy, event), orders, positions, path);

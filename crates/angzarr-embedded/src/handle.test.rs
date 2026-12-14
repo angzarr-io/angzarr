@@ -2972,13 +2972,85 @@ fn a_policys_fact_of_no_handlers_type_is_the_policys_bug_and_its_trigger_dead_le
     );
 }
 
-/// Under [`OnPolicyBug::Stay`] the same bad fact holds the position at the
-/// trigger: its bug setting decides, as for any of the policy's bugs.
+/// Under [`OnPolicyBug::Stay`] the same bad fact is still dead-lettered
+/// and moves the position past the trigger (owner's ruling, 2026-12-14:
+/// bad parsing never retries, it is always dead-lettered): a fact its
+/// destination cannot take fails identically on every run, so the bug
+/// setting, which holds what a fixed build could get past, does not
+/// apply. Guards the bad fact run again, and dead-lettered again, by every
+/// resume for ever.
 #[test]
-fn under_stay_a_policys_fact_of_no_handlers_type_holds_the_position() {
-    let (_, store, log) = a_fact_of_no_handlers_type(OnPolicyBug::Stay);
+fn under_stay_a_policys_fact_of_no_handlers_type_still_moves_past() {
+    let (failure, store, log) = a_fact_of_no_handlers_type(OnPolicyBug::Stay);
+    assert_eq!(failure.recovery(), Recovery::Bug, "{failure:?}");
+    let letter = crate::toys::one_letter(log.letters());
+    assert!(
+        matches!(
+            &letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
+                if book.cover == Some(cover("account", 1))
+        ),
+        "the trigger, as the default dead-letters it: {letter:?}"
+    );
+    assert!(
+        format!("{letter:?}").contains("ANGZARR_REASON_NO_FACT_HANDLER"),
+        "the destination's reason: {letter:?}"
+    );
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        1,
+        "past the trigger"
+    );
+}
+
+/// Under [`OnPolicyBug::Stay`], a bad fact that is the first of two
+/// outputs still moves the position past the trigger once the second is
+/// delivered (owner's ruling, 2026-12-14): the position is decided after
+/// every output, and an output that cannot be parsed never holds it.
+/// Guards the bad fact held by the later output's success, where no
+/// output's write carries the position.
+#[test]
+fn under_stay_a_bad_fact_before_a_delivered_output_still_moves_past() {
+    let mut registry = registry();
+    registry
+        .component_policy(
+            Unchecked::answering(|source| {
+                let bad = crate::angzarr_router::policy::fact(
+                    cover("account", 2).root,
+                    crate::toys::AccountEvent::Opened.to_any(),
+                );
+                let open = crate::angzarr_router::policy::command(
+                    cover("account", 3).root,
+                    AccountCmd::Open.to_any(),
+                );
+                match source.cover.as_ref() == Some(&cover("account", 1)) {
+                    true => vec![bad, open],
+                    false => Vec::new(),
+                }
+            }),
+            "account",
+        )
+        .unwrap();
+    let log = MemoryDeadLetters::new();
+    let store = MemoryStore::new();
+    let _failed = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(crate::toys::no_retries())
+        .on_policy_bug(OnPolicyBug::Stay)
+        .handle::<Account, _>(
+            &store,
+            command(cover("account", 1), AccountCmd::Open.to_any()),
+            &at(30),
+        )
+        .ready()
+        .expect_err("the bad fact's step fails");
     assert_eq!(log.letters().len(), 1, "the trigger dead-lettered");
-    assert_eq!(position(&store, "unchecked", &cover("account", 1)), 0);
+    assert_eq!(pages(&store, &cover("account", 3)).len(), 1, "delivered");
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        1,
+        "past the trigger"
+    );
 }
 
 /// A ledger whose coordinator answers every fact INVALID_ARGUMENT, as
@@ -3008,9 +3080,19 @@ impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
 /// is the policy's bad output, not a failure to retry (C-1068): the step
 /// fails as the policy's bug, its trigger is dead-lettered as
 /// rejected_events with the destination's reason, the fact is sent once
-/// and in no letter, and the position moves past the trigger.
+/// and in no letter, and the position moves past the trigger, whatever
+/// [`OnPolicyBug`] says (owner's ruling, 2026-12-14: bad parsing never
+/// retries, it is always dead-lettered).
 #[test]
 fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
+    for on_bug in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
+        a_fact_rejected_as_malformed_moves_past(on_bug);
+    }
+}
+
+/// [`a_policys_fact_rejected_as_malformed_is_the_policys_bug`] on a kernel
+/// doing `on_bug`.
+fn a_fact_rejected_as_malformed_moves_past(on_bug: OnPolicyBug) {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -3042,6 +3124,7 @@ fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
     let store = MemoryStore::new();
     let failure = Kernel::new(&registry)
         .log_with(&log)
+        .on_policy_bug(on_bug)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3063,7 +3146,11 @@ fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
         format!("{letter:?}").contains("TOY_MALFORMED"),
         "{letter:?}"
     );
-    assert_eq!(position(&store, "unchecked", &cover("account", 1)), 1);
+    assert_eq!(
+        position(&store, "unchecked", &cover("account", 1)),
+        1,
+        "past the trigger under {on_bug:?}"
+    );
 }
 
 /// A ledger whose business process answers every input with a business
