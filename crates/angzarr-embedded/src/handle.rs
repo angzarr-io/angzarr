@@ -2655,7 +2655,7 @@ impl<'k> Run<'k> {
 
     /// An event handler's React (`react`, a policy's or a process
     /// manager's), run again while it fails retryably, under the retry
-    /// policy ([`Run::policy_retried`], C-0444): its answer, or its failure
+    /// policy ([`Run::retrying`], C-0444): its answer, or its failure
     /// as the handler's bug, `book`, the events it was handed,
     /// dead-lettered as rejected_events from `component` (at its retries
     /// when it was retried), `position` following the bug setting
@@ -2666,25 +2666,14 @@ impl<'k> Run<'k> {
     async fn reacted<S: Store, T, Call>(
         &self,
         port: &mut StorePort<'_, S>,
-        mut react: impl FnMut() -> Call,
+        react: impl FnMut() -> Call,
         (book, component): (&EventBook, Component<'_>),
         position: &[Advance<'_>],
     ) -> Result<T, StepError>
     where
         Call: std::future::Future<Output = Result<T, angzarr_router::error::CodedError>>,
     {
-        let mut retries = 0;
-        let reacted = loop {
-            let reacted = react().await.map_err(route::from_handler);
-            match &reacted {
-                Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
-                    let backoff = self.retry.backoff(retries, self.wait.draw());
-                    self.wait.wait(backoff).await;
-                    retries += 1;
-                }
-                _ => break reacted,
-            }
-        };
+        let (reacted, retries) = self.retrying(react).await;
         let error = match reacted {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
@@ -2706,6 +2695,32 @@ impl<'k> Run<'k> {
             true => StepError::Kernel(error),
             false => StepError::PolicyFailed(failure),
         })
+    }
+
+    /// An event handler's own call (`call`: a React or a refusal callback,
+    /// a policy's or a process manager's), run again after each backoff
+    /// while it fails retryably, up to the retry policy's cap
+    /// (command-handling.md §3: one retry rule for every framework loop):
+    /// its last answer, and the retries made.
+    pub(super) async fn retrying<T, Call>(
+        &self,
+        mut call: impl FnMut() -> Call,
+    ) -> (Result<T, angzarr_router::error::CodedError>, u32)
+    where
+        Call: std::future::Future<Output = Result<T, angzarr_router::error::CodedError>>,
+    {
+        let mut retries = 0;
+        loop {
+            let answered = call().await.map_err(route::from_handler);
+            match &answered {
+                Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
+                    let backoff = self.retry.backoff(retries, self.wait.draw());
+                    self.wait.wait(backoff).await;
+                    retries += 1;
+                }
+                _ => return (answered, retries),
+            }
+        }
     }
 
     /// Whether a policy's own call failing with `error` is run again: a
@@ -2935,8 +2950,10 @@ impl<'k> Run<'k> {
     /// answer its checks refuse, its cause not in the handed book among
     /// them), the request it was handed dead-lettered whole
     /// (rejected_refusal; decision 14.151), so a redrive re-runs the
-    /// callback, never the command. Inline
-    /// ([`Run::refusal_step`]) and relayed from the outbox alike.
+    /// callback, never the command. A retryable failure is run again first
+    /// ([`Run::retrying`]), as React's is, and dead-lettered at the cap
+    /// with its retries. Inline ([`Run::refusal_step`]) and relayed from
+    /// the outbox alike.
     pub(super) async fn react_to_refusal(
         &self,
         policy: &PolicyEntry,
@@ -2950,8 +2967,9 @@ impl<'k> Run<'k> {
             // A policy's: no process manager instance.
             instance: None,
         };
-        let answered = policy.dispatch.react_to_refusal(&request).await;
-        let error = match answered.map_err(route::from_handler) {
+        let call = || policy.dispatch.react_to_refusal(&request);
+        let (answered, retries) = self.retrying(call).await;
+        let error = match answered {
             Ok(answer) => match self.refusal_orders(policy, event, delivered, answer) {
                 Ok(orders) => return Ok(orders),
                 Err(error) => error,
@@ -2959,26 +2977,40 @@ impl<'k> Run<'k> {
             Err(error) => error,
         };
         let component = Component::policy(policy.name());
-        Err(self.refusal_bug(component, request, KernelError::Router(error)))
+        Err(self.refusal_bug(component, request, KernelError::Router(error), retries))
     }
 
     /// An event handler's refusal callback's bug, `error`: `refused`, the
     /// request it was handed, dead-lettered rejected_refusal from
-    /// `component` (decision 14.151).
+    /// `component` (decision 14.151). A retryable one was run again
+    /// `retries` times ([`Run::retrying`]) and is dead-lettered at its cap,
+    /// with its retries, as React's is.
     pub(super) fn refusal_bug(
         &self,
         component: Component<'_>,
         refused: angzarr_router::pb::RefusedCommand,
         error: KernelError,
+        retries: u32,
     ) -> StepError {
-        dead_letter::write(
-            self.letters,
-            dead_letter::refusal(refused),
-            component,
-            Cause::Kernel(&error),
-        );
+        let payload = dead_letter::refusal(refused);
+        let retried = match &error {
+            KernelError::Router(coded) => self.policy_retried(coded),
+            _ => false,
+        };
+        match retried {
+            true => write_at_cap(
+                self.letters,
+                payload,
+                component,
+                Cause::Kernel(&error),
+                retries,
+            ),
+            false => dead_letter::write(self.letters, payload, component, Cause::Kernel(&error)),
+        }
         match error {
-            KernelError::Router(coded) => StepError::PolicyFailed(route::report(&coded)),
+            KernelError::Router(coded) if !retried => {
+                StepError::PolicyFailed(route::report(&coded))
+            }
             error => StepError::Kernel(error),
         }
     }
@@ -3332,7 +3364,7 @@ mod tests;
 
 #[cfg(test)]
 #[path = "handle_retries.test.rs"]
-mod retries_tests;
+pub(crate) mod retries_tests;
 
 // A handler's failures, as the kernel answers, retries and dead-letters
 // them: a remote handler's, a hand-written table's, a refusal fact's source.

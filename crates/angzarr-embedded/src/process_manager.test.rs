@@ -56,6 +56,9 @@ struct Answers {
     /// `Recorded` event (source sequence [`REFUSED`]) caused by the event
     /// that caused the refused command.
     refusal_fails: Option<CodedError>,
+    /// How many of its refusal callback's first calls `refusal_fails`
+    /// fails: every one when `None`.
+    refusal_fails_times: Option<usize>,
     /// Every request its refusal callback was handed.
     refusals: Arc<Mutex<Vec<cpb::ProcessManagerReactToRefusalRequest>>>,
 }
@@ -77,6 +80,7 @@ impl Default for Answers {
             twice: false,
             record_as_fact: false,
             refusal_fails: None,
+            refusal_fails_times: None,
             refusals: Arc::default(),
         }
     }
@@ -161,9 +165,15 @@ impl ProcessManagerHandler for Onboarding {
         &self,
         req: &cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        self.answers.refusals.lock().unwrap().push(req.clone());
+        let calls = {
+            let mut refusals = self.answers.refusals.lock().unwrap();
+            refusals.push(req.clone());
+            refusals.len()
+        };
         if let Some(error) = &self.answers.refusal_fails {
-            return Err(error.clone());
+            if (self.answers.refusal_fails_times).is_none_or(|times| calls <= times) {
+                return Err(error.clone());
+            }
         }
         let refused = req.refused.clone().unwrap_or_default();
         let trigger = refused.trigger.unwrap_or_default();
@@ -1699,6 +1709,83 @@ mod retries {
         let (store, waits) = (MemoryStore::new(), Waits::default());
         assert_eq!(run_retrying(&store, answers, &waits), 1, "run once");
         assert!(waits.waited().is_empty(), "{:?}", waits.waited());
+    }
+
+    /// `onboarding` sending a `Record` the ledger refuses, its refusal
+    /// callback failing as a retryable bug (UNAVAILABLE) its first
+    /// `fail_first` calls, through a kernel retrying 3 times, waiting on
+    /// `waits`, over `store`: the callback's calls and the dead letters.
+    fn refused_retrying(
+        store: &MemoryStore,
+        fail_first: Option<usize>,
+        waits: &Waits,
+    ) -> (usize, Vec<crate::v1::AngzarrDeadLetter>) {
+        let answers = Answers {
+            cents: crate::toys::LEDGER_LIMIT + 1,
+            refusal_fails: Some(CodedError::retryable_bug(
+                RetryableStatus::Unavailable,
+                "onboarding-down",
+                [],
+            )),
+            refusal_fails_times: fail_first,
+            ..Answers::default()
+        };
+        let refusals = Arc::clone(&answers.refusals);
+        let (registry, _handed) = registered(OPENED, answers);
+        let log = MemoryDeadLetters::new();
+        let retry = OnRetryable {
+            max_retries: 3,
+            ..OnRetryable::default()
+        };
+        let _answered = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(retry)
+            .wait_with(waits)
+            .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        let calls = refusals.lock().unwrap().len();
+        (calls, log.letters())
+    }
+
+    /// A refusal callback failing as a retryable bug is a process manager's
+    /// handler failing (process-managers.md §6, command-handling.md §3):
+    /// run again, backing off longer each time, and its third run's event
+    /// lands on the instance, nothing dead-lettered. Guards the callback's
+    /// retryable bug dead-lettered at once where React's is retried.
+    #[test]
+    fn a_retryable_refusal_callback_failure_is_run_again_and_lands() {
+        let (store, waits) = (MemoryStore::new(), Waits::default());
+        let (calls, letters) = refused_retrying(&store, Some(2), &waits);
+        assert_eq!(calls, 3);
+        let retry = OnRetryable::default();
+        let backoffs = vec![retry.backoff(0, 0.0), retry.backoff(1, 0.0)];
+        assert_eq!(waits.waited(), backoffs, "backed off longer each retry");
+        assert!(letters.is_empty(), "{letters:?}");
+        assert_eq!(
+            pages(&store, &instance(None)).len(),
+            2,
+            "React's event, then the callback's"
+        );
+    }
+
+    /// One that never recovers is run to the cap, then the refused command
+    /// it was handed is dead-lettered as rejected_refusal with its retries
+    /// (decision 14.151), and nothing of it is appended.
+    #[test]
+    fn a_retryable_refusal_callback_failure_at_the_cap_is_dead_lettered_with_its_retries() {
+        let (store, waits) = (MemoryStore::new(), Waits::default());
+        let (calls, letters) = refused_retrying(&store, None, &waits);
+        assert_eq!(calls, 4, "the first run and three retries");
+        let letter = crate::toys::one_letter(letters);
+        assert!(
+            matches!(
+                letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+            ),
+            "{letter:?}"
+        );
+        assert_eq!(letter.retry_count, 3, "{letter:?}");
+        assert_eq!(pages(&store, &instance(None)).len(), 1, "React's alone");
     }
 
     /// A command the process manager sent whose destination's write keeps

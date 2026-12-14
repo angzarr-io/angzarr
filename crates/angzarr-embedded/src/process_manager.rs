@@ -497,9 +497,11 @@ impl Run<'_> {
     /// answer checked and stamped as React's ([`Run::checked`]), its
     /// outputs' ids the refused command's (decision 14.145); its events and
     /// outputs in one write, run again on the new head while it loses the
-    /// race, then its outputs sent. Its failure, an answer failing its checks included, is its
-    /// bug: the refused command dead-lettered rejected_refusal, its
-    /// instance named (decision 14.151). What came of it: whether the
+    /// race, then its outputs sent. A retryable failure is run again first
+    /// ([`Run::retrying`]). Its failure, an answer failing its checks
+    /// included, is its bug: the refused command dead-lettered
+    /// rejected_refusal, its instance named (decision 14.151), with its
+    /// retries when it was retried to the cap. What came of it: whether the
     /// refused command's entry is done (a store's failure leaves it
     /// pending), and its failure.
     async fn refused_managed<S: Store>(
@@ -539,8 +541,9 @@ impl Run<'_> {
                 }),
                 recorded_at: Some(recorded_at),
             };
-            let answered = (manager.handler.react_to_refusal(&request).await)
-                .map_err(|error| KernelError::Router(route::from_handler(error)));
+            let call = || manager.handler.react_to_refusal(&request);
+            let (answered, retries) = self.retrying(call).await;
+            let answered = answered.map_err(KernelError::Router);
             let checked = answered.and_then(|response| {
                 let refused_id = Some(delivered.command_id());
                 let at = (&instance, head, recorded_at);
@@ -549,7 +552,7 @@ impl Run<'_> {
             let managed = match checked {
                 Ok(managed) => managed,
                 Err(error) => {
-                    let bug = self.refusal_bug(manager.component(), refused, error);
+                    let bug = self.refusal_bug(manager.component(), refused, error, retries);
                     return (true, Some(bug));
                 }
             };

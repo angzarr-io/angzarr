@@ -40,27 +40,27 @@ fn two_retries() -> OnRetryable {
 /// Waits that complete at once, kept in order; every jitter draw `draw`
 /// (0 by default).
 #[derive(Default)]
-pub(super) struct Waits {
+pub(crate) struct Waits {
     waited: Mutex<Vec<Duration>>,
     draw: f64,
 }
 
 impl Waits {
     /// Waits whose every jitter draw is `draw`.
-    pub(super) fn drawing(draw: f64) -> Waits {
+    pub(crate) fn drawing(draw: f64) -> Waits {
         Waits {
             waited: Mutex::default(),
             draw,
         }
     }
 
-    pub(super) fn waited(&self) -> Vec<Duration> {
+    pub(crate) fn waited(&self) -> Vec<Duration> {
         self.waited.lock().unwrap().clone()
     }
 
     /// Each wait, in microseconds, rounded: a jittered wait is a float's
     /// product, exact only to the nanosecond.
-    pub(super) fn micros(&self) -> Vec<u128> {
+    pub(crate) fn micros(&self) -> Vec<u128> {
         self.waited()
             .iter()
             .map(|d| (d.as_nanos() + 500) / 1_000)
@@ -739,6 +739,145 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         assert_eq!(letter.retry_count, 0, "never run again");
         assert_eq!(position, 3, "past the deposit, the account's third event");
     }
+}
+
+// ------------------------------------------------------- refusal callbacks
+
+/// Account deposits to the ledger, translating each refusal into a payment
+/// of 0 cents, a fact of the account; but its refusal callback fails as a
+/// retryable bug (UNAVAILABLE) its first `fail_first` calls.
+pub(crate) struct FlakyAnswering {
+    pub(crate) fail_first: usize,
+    pub(crate) calls: Arc<AtomicUsize>,
+}
+
+impl crate::Policy for FlakyAnswering {
+    type Sources = Account;
+    type Target = crate::toys::Ledger;
+
+    fn on_event(
+        &self,
+        event: &crate::Any,
+        ctx: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+        crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
+    }
+
+    fn on_refused(&self, refused: &crate::Refused) -> Result<Vec<cpb::Output>, crate::markup::Bug> {
+        if self.calls.fetch_add(1, SeqCst) < self.fail_first {
+            return Err(crate::markup::Bug::retryable(
+                RetryableStatus::Unavailable,
+                "toy-answering-down",
+                [],
+            ));
+        }
+        Ok(vec![crate::angzarr_router::policy::fact(
+            Some(refused.source_root()),
+            crate::toys::AccountFact::PaymentReceived(0).to_any(),
+        )])
+    }
+}
+
+impl crate::toys::DeclaredPolicy for FlakyAnswering {
+    const NAME: &'static str = "flaky-answering";
+    const SENDS: &'static [crate::markup::TypeName] = &[
+        crate::markup::TypeName::of::<crate::toys::ledger::Record>(),
+        crate::markup::TypeName::of::<crate::toys::account::fact::PaymentReceived>(),
+    ];
+}
+
+/// The payments (a refusal's translation) recorded on account 1: its
+/// `Received` events.
+pub(crate) fn refusals_answered(store: &MemoryStore) -> usize {
+    let pages = crate::toys::pages(store, &cover("account", 1));
+    let answered = |page: &&crate::v1::EventPage| {
+        crate::angzarr_router::page_event(page)
+            .is_some_and(|event| event.type_url.ends_with("Received"))
+    };
+    pages.iter().filter(answered).count()
+}
+
+/// A deposit above the ledger's limit, whose record the ledger refuses,
+/// through a kernel whose `FlakyAnswering` fails its first `fail_first`
+/// refusals, retrying as `retry` says: the callback's calls, the waits,
+/// the dead letters and the refusals answered on the account.
+fn through_refusal(
+    fail_first: usize,
+    retry: OnRetryable,
+) -> (
+    usize,
+    Vec<Duration>,
+    Vec<crate::v1::AngzarrDeadLetter>,
+    usize,
+) {
+    let plain = registry();
+    let mut registry = registry();
+    let calls = Arc::new(AtomicUsize::new(0));
+    registry
+        .declared_policy(FlakyAnswering {
+            fail_first,
+            calls: calls.clone(),
+        })
+        .unwrap();
+    let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(retry)
+        .wait_with(&waits);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+    let _answered = kernel
+        .handle::<Account, _>(&store, deposit(3, crate::toys::LEDGER_LIMIT + 1), &at(30))
+        .ready();
+    let answered = refusals_answered(&store);
+    (calls.load(SeqCst), waits.waited(), log.letters(), answered)
+}
+
+/// A policy's refusal callback failing as a retryable bug is a policy's
+/// call like React: run again after each backoff (command-handling.md §3,
+/// every framework retry loop), and its answer lands, with nothing
+/// dead-lettered. Guards the callback's retryable bug dead-lettered at
+/// once, never retried, where React's is.
+#[test]
+fn a_refusal_callback_failing_retryably_is_called_again_until_it_recovers() {
+    let (calls, waited, letters, answered) = through_refusal(2, two_retries());
+    assert_eq!(calls, 3);
+    assert_eq!(
+        waited,
+        [Duration::from_millis(10), Duration::from_millis(20)]
+    );
+    assert!(letters.is_empty(), "{letters:?}");
+    assert_eq!(answered, 1, "the third call's payment recorded");
+}
+
+/// One that never recovers is called `max_retries` more times, then its
+/// request dead-lettered as rejected_refusal with its retries (decision
+/// 14.151), so a redrive re-runs the callback.
+#[test]
+fn a_refusal_callback_failing_retryably_to_its_cap_is_dead_lettered_with_its_retries() {
+    let (calls, waited, letters, answered) = through_refusal(usize::MAX, two_retries());
+    assert_eq!(calls, 3);
+    assert_eq!(waited.len(), 2);
+    let letter = crate::toys::one_letter(letters);
+    assert!(
+        matches!(
+            letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+        ),
+        "{letter:?}"
+    );
+    assert_eq!(letter.retry_count, 2, "{letter:?}");
+    assert_eq!(answered, 0);
+}
+
+/// With retrying off the refusal callback is called once, its request
+/// dead-lettered with no retries.
+#[test]
+fn a_refusal_callback_failing_retryably_with_retrying_off_is_called_once() {
+    let (calls, waited, letters, _) = through_refusal(usize::MAX, crate::toys::no_retries());
+    assert_eq!(calls, 1);
+    assert!(waited.is_empty());
+    assert_eq!(crate::toys::one_letter(letters).retry_count, 0);
 }
 
 /// The sequence of the first page `request` hands: the cause a one-event
