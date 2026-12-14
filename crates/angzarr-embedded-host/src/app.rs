@@ -704,16 +704,20 @@ where
         self
     }
 
-    /// Delivered by the store itself (`angzarr_bus::StoreTransport`): woken
-    /// by its commits, and polled every `every` for what another process
-    /// commits.
+    /// Delivered by the store itself (`angzarr_bus::StoreTransport`): told
+    /// by the store's change feed which streams each commit touched
+    /// (`angzarr_bus::Following::Changes`, so a commit costs the bus the
+    /// streams it touched, not every stream in scope), woken by its
+    /// commits, and polled every `every` for what another process commits.
     pub fn bus_from_store(
         mut self,
         every: Duration,
         subscriptions: impl IntoIterator<Item = BusSubscription>,
     ) -> AppBuilder<OneStore<S>>
     where
-        S: angzarr_embedded::Watch + angzarr_embedded::angzarr_ports::CommitNotify,
+        S: angzarr_embedded::Watch
+            + angzarr_embedded::angzarr_ports::CommitNotify
+            + angzarr_embedded::angzarr_ports::Changes,
     {
         self.bus = Some(crate::bus::Planned {
             launch: crate::bus::from_store(self.stores.shared(), every),
