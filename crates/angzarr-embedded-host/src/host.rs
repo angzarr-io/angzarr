@@ -93,7 +93,7 @@ use crate::remote::{
 #[cfg(unix)]
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
-use crate::vitals::{check, Clock, Verdict, Vitals};
+use crate::vitals::{check, checked_status, Clock, Verdict, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
@@ -840,23 +840,6 @@ async fn connect(
 ) -> Option<tonic::transport::Channel> {
     tokio::select! {
         connected = connect_unix(socket.to_path_buf(), Arc::clone(spawn)) => connected.ok(),
-        _ = clock.sleep(deadline) => None,
-    }
-}
-
-/// The status one `Check` of the child's overall server (service `""`)
-/// on `channel` answers, given `deadline` on `clock`: `None` when the
-/// check fails or is not answered in time.
-async fn checked_status(
-    channel: &tonic::transport::Channel,
-    deadline: Duration,
-    clock: &Clock,
-) -> Option<ServingStatus> {
-    let mut health = HealthClient::new(channel.clone());
-    tokio::select! {
-        answered = health.check(HealthCheckRequest::default()) => answered.ok().map(|answer| {
-            ServingStatus::try_from(answer.into_inner().status).unwrap_or(ServingStatus::Unknown)
-        }),
         _ = clock.sleep(deadline) => None,
     }
 }
