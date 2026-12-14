@@ -441,26 +441,14 @@ impl Run<'_> {
         checked: Checked,
         path: &[Step],
     ) -> (bool, Option<StepError>) {
-        let delivered = checked.identify(self.sampled);
-        let raised = self.letters.count();
-        let failure = match self.step(port, delivered.clone(), &[]).await {
-            Ok(stepped) => {
-                self.enqueue(stepped, path.to_vec());
-                return (true, None);
-            }
-            Err(failure) => failure,
-        };
-        if self.settled_by_letter(&delivered, &failure, raised) {
-            return (true, None);
-        }
         let sender = (Component::policy(policy.name()), event);
-        match self.unlanded(sender, &delivered, failure, raised) {
-            Err(rejected) => {
+        match self.sent(port, sender, checked, &[], path).await {
+            Ok(unlanded) => unlanded.map_or((true, None), |u| u.entry(self.policy_bug)),
+            Err((rejected, delivered)) => {
                 let refused = (&rejected, &delivered);
                 let failed = Box::pin(self.translated(store, port, policy, event, entry, refused));
                 (false, failed.await)
             }
-            Ok(unlanded) => unlanded.entry(self.policy_bug),
         }
     }
 }

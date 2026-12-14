@@ -498,25 +498,13 @@ impl Run<'_> {
             Ok(checked) => checked,
             Err(m) => return (true, Some(StepError::Kernel(KernelError::Malformed(m)))),
         };
-        let delivered = checked.identify(self.sampled);
-        let raised = self.letters.count();
-        let failure = match self.step(port, delivered.clone(), &[]).await {
-            Ok(stepped) => {
-                self.enqueue(stepped, Vec::new());
-                return (true, None);
-            }
-            Err(failure) => failure,
-        };
-        if self.settled_by_letter(&delivered, &failure, raised) {
-            return (true, None);
-        }
         let sender = (manager.component(), book);
-        match self.unlanded(sender, &delivered, failure, raised) {
-            Err(rejected) => {
+        match self.sent(port, sender, checked, &[], &[]).await {
+            Ok(unlanded) => unlanded.map_or((true, None), |u| u.entry(self.policy_bug)),
+            Err((rejected, delivered)) => {
                 let refused = (&rejected, &delivered);
                 Box::pin(self.refused_managed(port, manager, book, refused)).await
             }
-            Ok(unlanded) => unlanded.entry(self.policy_bug),
         }
     }
 }

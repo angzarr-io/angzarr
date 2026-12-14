@@ -2552,37 +2552,21 @@ impl<'k> Run<'k> {
         positions: &[Advance<'_>],
         path: &[Step],
     ) -> Result<(), (StepError, bool)> {
-        let store = |e| (StepError::Kernel(KernelError::Store(e)), false);
         let checked = order
             .check_logged(self.registry.catalog(), self.letters, event)
             .map_err(|m| (StepError::Kernel(KernelError::Malformed(m)), false))?;
-        let delivered = checked.identify(self.sampled);
-        let raised = self.letters.count();
-        let failure = match self.step(port, delivered.clone(), positions).await {
-            Ok(stepped) => {
-                self.enqueue(stepped, path.to_vec());
-                return Ok(());
-            }
-            Err(failure) => failure,
-        };
-        if self.settled_by_letter(&delivered, &failure, raised) {
-            // Its dead letter is its record: the step is done.
-            if !positions.is_empty() {
-                port.write_positions(positions).await.map_err(store)?;
-            }
-            return Ok(());
-        }
         let sender = (Component::policy(policy.name()), event);
-        let error = match self.unlanded(sender, &delivered, failure, raised) {
+        let error = match self.sent(port, sender, checked, positions, path).await {
+            Ok(None) => return Ok(()),
             // A typed refusal goes to the policy's ReactToRefusal.
-            Err(rejected) => {
+            Err((rejected, delivered)) => {
                 let refused = (&rejected, &delivered);
                 return self
                     .refusal_step(port, (policy, event), refused, positions, path)
                     .await;
             }
-            Ok(Unlanded::Held(error)) => return Err((error, false)),
-            Ok(Unlanded::SendersBug(error) | Unlanded::Done(error)) => error,
+            Ok(Some(Unlanded::Held(error))) => return Err((error, false)),
+            Ok(Some(Unlanded::SendersBug(error) | Unlanded::Done(error))) => error,
         };
         self.past_bug(port, positions)
             .await
@@ -2725,15 +2709,50 @@ impl<'k> Run<'k> {
         }
     }
 
+    /// `checked`, an output `sender` sent for its trigger, as a step of its
+    /// own, `positions` written with it, what it wrote queued at `path`:
+    /// none when it is done (landed, or settled by its dead letter,
+    /// [`Run::settled_by_letter`], `positions` then written alone), what
+    /// came of it ([`Unlanded`]), or its typed refusal with the output as
+    /// delivered, for the sender's refusal path. One rule for an output
+    /// sent inline ([`Run::output`]), relayed from a policy's outbox
+    /// ([`Run::step_relayed`]) or from a process manager's
+    /// ([`Run::send_managed`]).
+    pub(super) async fn sent<P: Port>(
+        &mut self,
+        port: &mut P,
+        sender: (Component<'_>, &EventBook),
+        checked: Checked,
+        positions: &[Advance<'_>],
+        path: &[Step],
+    ) -> Result<Option<Unlanded>, (Rejected, Identified)> {
+        let delivered = checked.identify(self.sampled);
+        let raised = self.letters.count();
+        let failure = match self.step(port, delivered.clone(), positions).await {
+            Ok(stepped) => {
+                self.enqueue(stepped, path.to_vec());
+                return Ok(None);
+            }
+            Err(failure) => failure,
+        };
+        if self.settled_by_letter(&delivered, &failure, raised) {
+            // Its dead letter is its record: the step is done.
+            if positions.is_empty() {
+                return Ok(None);
+            }
+            let written = port.write_positions(positions).await.err();
+            return Ok(written.map(|e| Unlanded::Held(StepError::Kernel(KernelError::Store(e)))));
+        }
+        (self.unlanded(sender, &delivered, failure, raised))
+            .map(Some)
+            .map_err(|rejected| (rejected, delivered))
+    }
+
     /// `failure` of `delivered`, an output `sender` sent for `trigger`,
     /// its step neither landed nor settled by its dead letter
     /// ([`Run::settled_by_letter`]; `raised` the letters before the step):
-    /// what came of it ([`Unlanded`]), or its typed refusal, handed back
-    /// for the sender's refusal path. One rule for an output sent inline
-    /// ([`Run::output`]), relayed from a policy's outbox
-    /// ([`Run::step_relayed`]) or from a process manager's
-    /// ([`Run::send_managed`]).
-    pub(super) fn unlanded(
+    /// what came of it ([`Unlanded`]), or its typed refusal ([`Run::sent`]).
+    fn unlanded(
         &self,
         (sender, trigger): (Component<'_>, &EventBook),
         delivered: &Identified,
