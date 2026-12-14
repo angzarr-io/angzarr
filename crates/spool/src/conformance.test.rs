@@ -41,12 +41,12 @@ fn put<Q: Queue<String>>(queue: &Q, key: &str, ordering_key: Option<&str>) -> u6
 
 /// The next entry, which must be a delivery.
 fn claim<Q: Queue<String>>(queue: &Q) -> (Q::Token, Delivery<String>) {
-    delivery(block_on(queue.next()).expect("no error"))
+    delivery(block_on(queue.try_next()).expect("no error"))
 }
 
 /// That nothing is claimable now.
 fn nothing<Q: Queue<String>>(queue: &Q) {
-    match block_on(queue.next()).expect("no error") {
+    match block_on(queue.try_next()).expect("no error") {
         None => {}
         Some(Next::Delivery(_, d) | Next::Unconfirmed(_, d)) => {
             panic!("expected nothing, got {}", d.key)
@@ -63,7 +63,7 @@ fn settle<Q: Queue<String>>(queue: &Q, token: Q::Token, settle: Settle) -> Settl
 /// Claim and handle every claimable entry: their keys, in claim order.
 fn handled<Q: Queue<String>>(queue: &Q) -> Vec<String> {
     let mut keys = Vec::new();
-    while let Some(next) = block_on(queue.next()).expect("no error") {
+    while let Some(next) = block_on(queue.try_next()).expect("no error") {
         let (token, delivery) = delivery(Some(next));
         settle(queue, token, Settle::Handled);
         keys.push(delivery.key);
@@ -315,7 +315,7 @@ pub(crate) fn a_crash_under_at_most_once_is_reported_and_never_resent(bit: &impl
     claim(&first);
     drop(first);
     let second = bit.open(Guarantee::AtMostOnce).expect("opened");
-    let (token, reported) = match block_on(second.next()).expect("no error") {
+    let (token, reported) = match block_on(second.try_next()).expect("no error") {
         Some(Next::Unconfirmed(token, reported)) => (token, reported),
         other => panic!("expected an unconfirmed leftover, got {other:?}"),
     };
@@ -342,7 +342,7 @@ pub(crate) fn an_unconfirmed_leftover_held_goes_back_in_its_place(bit: &impl Bit
     claim(&first);
     drop(first);
     let second = bit.open(Guarantee::AtMostOnce).expect("opened");
-    let token = match block_on(second.next()).expect("no error") {
+    let token = match block_on(second.try_next()).expect("no error") {
         Some(Next::Unconfirmed(token, _)) => token,
         other => panic!("expected an unconfirmed leftover, got {other:?}"),
     };

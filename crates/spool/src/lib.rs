@@ -1,9 +1,11 @@
 //! A general point-to-point queue: writers put keyed entries, consumers
-//! compete to claim them, and each claimed entry is settled once. Its names
-//! and shapes are a pull bus feed's (angzarr-bus's `Feed`): [`Queue::next`]
-//! hands a token and a [`Delivery`], and [`Queue::settle`] answers it with a
-//! [`Settle`]. It is a separate interface all the same: nothing fans out, no
-//! consumer has a position, and the queue has a [`Guarantee`].
+//! compete to claim them, and each claimed entry is settled once. Its shapes
+//! are a pull bus feed's (angzarr-bus's `Feed`): [`Queue::try_next`] hands a
+//! token and a [`Delivery`], and [`Queue::settle`] answers it with a
+//! [`Settle`]. It shares a bus name only where it behaves as the bus does:
+//! the feed's `next` waits for a delivery, and `try_next` never waits. It is
+//! a separate interface all the same: nothing fans out, no consumer has a
+//! position, and the queue has a [`Guarantee`].
 //!
 //! It depends on no angzarr crate (archlint's `spool-is-general`), so it can
 //! move to rust-support whole.
@@ -32,7 +34,7 @@
 //!
 //! Each entry has a key (the receiver's dedupe id) and may have an ORDERING
 //! KEY; the entries with none form one sequence of their own. Within an
-//! ordering key, [`Queue::next`] hands entries strictly in the order they
+//! ordering key, [`Queue::try_next`] hands entries strictly in the order they
 //! were put, each a sequence number one more than the last put. An entry
 //! claimed and not yet settled, or held until a time still to come, blocks
 //! its ordering key (head of line); the other keys pass it, the oldest head
@@ -140,7 +142,7 @@ pub trait Clock: MaybeSend + MaybeSync {
     fn now(&self) -> SystemTime;
 }
 
-/// One claimed entry, as [`Queue::next`] hands it.
+/// One claimed entry, as [`Queue::try_next`] hands it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Delivery<M> {
     /// The receiver's dedupe id, as it was put.
@@ -159,7 +161,7 @@ pub struct Delivery<M> {
     pub body: M,
 }
 
-/// What [`Queue::next`] hands.
+/// What [`Queue::try_next`] hands.
 #[derive(Debug)]
 pub enum Next<T, M> {
     /// An entry, claimed: deliver it, then settle it by its token.
@@ -232,7 +234,7 @@ pub trait Queue<M>: MaybeSend + MaybeSync {
     /// The next entry, claimed: a leftover first, then, of the ordering
     /// keys not blocked, the head with the least sequence. `None` when
     /// nothing is claimable now (the queue does not wait for an entry).
-    fn next(
+    fn try_next(
         &self,
     ) -> impl Future<Output = Result<Option<Next<Self::Token, M>>, QueueError>> + MaybeSend;
 

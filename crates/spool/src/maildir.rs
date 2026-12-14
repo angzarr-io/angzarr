@@ -367,7 +367,7 @@ impl<M, C: Codec<M>> Maildir<M, C> {
         }
     }
 
-    fn next_now(&self) -> Result<Option<Next<Token, M>>, QueueError> {
+    fn try_next_now(&self) -> Result<Option<Next<Token, M>>, QueueError> {
         self.live()?;
         let _lock = self.lock()?;
         let now = order::nanos(self.clock.now());
@@ -633,8 +633,10 @@ impl<M: MaybeSend, C: Codec<M>> Queue<M> for Maildir<M, C> {
         ready(self.put_now(key, ordering_key, body))
     }
 
-    fn next(&self) -> impl Future<Output = Result<Option<Next<Token, M>>, QueueError>> + MaybeSend {
-        ready(self.next_now())
+    fn try_next(
+        &self,
+    ) -> impl Future<Output = Result<Option<Next<Token, M>>, QueueError>> + MaybeSend {
+        ready(self.try_next_now())
     }
 
     fn settle(

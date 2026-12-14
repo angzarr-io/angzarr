@@ -156,7 +156,7 @@ impl<M, C: Codec<M> + Clone> Memory<M, C> {
         Ok(sequence)
     }
 
-    fn next_now(&self) -> Result<Option<Next<MemoryToken, M>>, QueueError> {
+    fn try_next_now(&self) -> Result<Option<Next<MemoryToken, M>>, QueueError> {
         let now = order::nanos(self.clock.now());
         let mut state = self.state();
         let leftover = (state.slots.iter())
@@ -312,10 +312,10 @@ impl<M: MaybeSend, C: Codec<M> + Clone> Queue<M> for Memory<M, C> {
         ready(self.put_now(key, ordering_key, body))
     }
 
-    fn next(
+    fn try_next(
         &self,
     ) -> impl Future<Output = Result<Option<Next<MemoryToken, M>>, QueueError>> + MaybeSend {
-        ready(self.next_now())
+        ready(self.try_next_now())
     }
 
     fn settle(
