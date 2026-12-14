@@ -2030,6 +2030,35 @@ fn given_up(failure: &Failure<Rejected>) -> bool {
     )
 }
 
+/// What came of an event handler's output whose step failed, neither
+/// landed, settled by its dead letter, nor refused with a typed refusal
+/// ([`Run::unlanded`]).
+pub(super) enum Unlanded {
+    /// The sender's bad fact, refused by its destination as malformed or
+    /// of no type it takes ([`bad_output`]): its trigger dead-lettered, the
+    /// step done as the sender's bug is ([`OnPolicyBug`]).
+    SendersBug(StepError),
+    /// Done: the destination's bug, dead-lettered, or a failure given up at
+    /// its cap.
+    Done(StepError),
+    /// To send again: a fact not recorded (decision 14.120), or a failure
+    /// the kernel would run again.
+    Held(StepError),
+}
+
+impl Unlanded {
+    /// A relayed output's: whether its outbox entry is done (the sender's
+    /// bug as `policy_bug` says: [`OnPolicyBug::Stay`] keeps it pending, as
+    /// a held position runs the step again), and its failure.
+    pub(super) fn entry(self, policy_bug: OnPolicyBug) -> (bool, Option<StepError>) {
+        match self {
+            Unlanded::SendersBug(error) => (policy_bug == OnPolicyBug::MovePast, Some(error)),
+            Unlanded::Done(error) => (true, Some(error)),
+            Unlanded::Held(error) => (false, Some(error)),
+        }
+    }
+}
+
 /// What a step came to.
 enum Stepped {
     /// Its events are on this stream: it wrote them, or found them there
@@ -2495,9 +2524,11 @@ impl<'k> Run<'k> {
     /// as a step of its own, at `path`, `positions` written after it, each
     /// output dispatched on its own (policies.md §5). Its failure, and
     /// whether that failure moves the position past the trigger (a bug
-    /// dead-lettered, a failure given up at its cap), unless the kernel
-    /// keeps it there ([`OnPolicyBug::Stay`]); a malformed output, and a
-    /// failure the kernel would run again, hold it.
+    /// dead-lettered, the policy's bad fact among them, or a failure given
+    /// up at its cap: [`Run::unlanded`]), unless the kernel keeps it there
+    /// ([`OnPolicyBug::Stay`]); a malformed output, and a failure the
+    /// kernel would run again (a fact not recorded among them: decision
+    /// 14.120), hold it.
     async fn output<P: Port>(
         &mut self,
         port: &mut P,
@@ -2525,36 +2556,22 @@ impl<'k> Run<'k> {
             }
             return Ok(());
         }
-        match failure {
-            // A fact not parked holds its policy, to send it again
-            // (decision 14.120), unless its destination refuses it as
-            // the policy's bad output.
-            failure if delivered.arm() == Arm::Fact => Err(self
-                .fact_failed(port, (policy, event), positions, failure)
-                .await),
+        let sender = (Component::policy(policy.name()), event);
+        let error = match self.unlanded(sender, &delivered, failure, raised) {
             // A typed refusal goes to the policy's ReactToRefusal.
-            Failure::Rejected(rejected) => {
+            Err(rejected) => {
                 let refused = (&rejected, &delivered);
-                self.refusal_step(port, (policy, event), refused, positions, path)
-                    .await
+                return self
+                    .refusal_step(port, (policy, event), refused, positions, path)
+                    .await;
             }
-            Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
-                let error = KernelError::Router(error);
-                if self.letters.count() == raised {
-                    dead_letter::write_command(
-                        self.letters,
-                        self.registry.catalog(),
-                        &delivered,
-                        &error,
-                    );
-                }
-                self.past_bug(port, positions)
-                    .await
-                    .map_err(|e| (e, false))?;
-                Err((StepError::Kernel(error), true))
-            }
-            failure => Err(self.step_failed(port, positions, failure, false).await),
-        }
+            Ok(Unlanded::Held(error)) => return Err((error, false)),
+            Ok(Unlanded::SendersBug(error) | Unlanded::Done(error)) => error,
+        };
+        self.past_bug(port, positions)
+            .await
+            .map_err(|e| (e, false))?;
+        Err((error, true))
     }
 
     /// `policy`'s answer to `event` (one stored event: its one page, or a
@@ -2692,62 +2709,59 @@ impl<'k> Run<'k> {
         }
     }
 
-    /// A policy's step's `failure`, as the chain's, and whether it moves
-    /// the position past the trigger: a command retried or re-run to its
-    /// cap and dead-lettered, `positions` do what a bug's do
-    /// ([`Run::past_bug`]); any other holds them, and a `fact` not parked
-    /// always does: its policy holds it and retries (decision 14.120).
-    async fn step_failed<P: Port>(
+    /// `failure` of `delivered`, an output `sender` sent for `trigger`,
+    /// its step neither landed nor settled by its dead letter
+    /// ([`Run::settled_by_letter`]; `raised` the letters before the step):
+    /// what came of it ([`Unlanded`]), or its typed refusal, handed back
+    /// for the sender's refusal path. One rule for an output sent inline
+    /// ([`Run::output`]), relayed from a policy's outbox
+    /// ([`Run::step_relayed`]) or from a process manager's
+    /// ([`Run::send_managed`]).
+    pub(super) fn unlanded(
         &self,
-        port: &mut P,
-        positions: &[Advance<'_>],
+        (sender, trigger): (Component<'_>, &EventBook),
+        delivered: &Identified,
         failure: Failure<Rejected>,
-        fact: bool,
-    ) -> (StepError, bool) {
-        let moves = !fact && (self.retried(&failure, Caller::Kernel) || given_up(&failure));
-        if moves {
-            if let Err(error) = self.past_bug(port, positions).await {
-                return (error, false);
+        raised: usize,
+    ) -> Result<Unlanded, Rejected> {
+        Ok(match failure {
+            // A fact not parked is sent again (decision 14.120), unless
+            // its destination refuses it as the sender's bad output.
+            failure if delivered.arm() == Arm::Fact => {
+                match self.bad_fact(sender, trigger, failure) {
+                    Ok(error) => Unlanded::SendersBug(error),
+                    Err(failure) => Unlanded::Held(step_error(failure)),
+                }
             }
-        }
-        (step_error(failure), moves)
+            Failure::Rejected(rejected) => return Err(rejected),
+            Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
+                let error = KernelError::Router(error);
+                if self.letters.count() == raised {
+                    dead_letter::write_command(
+                        self.letters,
+                        self.registry.catalog(),
+                        delivered,
+                        &error,
+                    );
+                }
+                Unlanded::Done(StepError::Kernel(error))
+            }
+            failure => match self.retried(&failure, Caller::Kernel) || given_up(&failure) {
+                true => Unlanded::Done(step_error(failure)),
+                false => Unlanded::Held(step_error(failure)),
+            },
+        })
     }
 
-    /// A policy's fact's `failure` (an output's, or a refusal fact's), as
-    /// the chain's, and whether it moves the position past the trigger. A
-    /// fact its destination refuses as malformed or as no type it takes
-    /// ([`bad_output`]) is the policy's bad output, not a failure to retry
-    /// (C-1068, C-1076): `event`, its trigger, is dead-lettered as
-    /// rejected_events with the destination's reason, and the position does
-    /// what a bug's does ([`Run::past_bug`]). Any other failure holds the
-    /// position, to send the fact again (decision 14.120); a parked fact
-    /// never reaches here ([`Run::settled_by_letter`]).
-    async fn fact_failed<P: Port>(
+    /// An event handler's fact's `failure`, when its destination refuses it
+    /// as the handler's bad output ([`bad_output`]): `event`, its trigger,
+    /// dead-lettered as rejected_events with the destination's reason, from
+    /// `sender`, and the sender's bug, whatever status its destination
+    /// answered (command-handling.md §3; C-1068, C-1076). Any other
+    /// failure, given back.
+    fn bad_fact(
         &self,
-        port: &mut P,
-        (policy, event): (&PolicyEntry, &EventBook),
-        positions: &[Advance<'_>],
-        failure: Failure<Rejected>,
-    ) -> (StepError, bool) {
-        let step = match self.bad_fact(policy, event, failure) {
-            Ok(step) => step,
-            Err(failure) => return self.step_failed(port, positions, failure, true).await,
-        };
-        if let Err(error) = self.past_bug(port, positions).await {
-            return (error, false);
-        }
-        (step, true)
-    }
-
-    /// A policy's fact's `failure`, when its destination refuses it as the
-    /// policy's bad output ([`bad_output`]): `event`, its trigger,
-    /// dead-lettered as rejected_events with the destination's reason, and
-    /// the policy's bug, whatever status its destination answered. Any
-    /// other failure, given back. Inline ([`Run::fact_failed`]) and relayed
-    /// from the outbox alike.
-    pub(super) fn bad_fact(
-        &self,
-        policy: &PolicyEntry,
+        sender: Component<'_>,
         event: &EventBook,
         failure: Failure<Rejected>,
     ) -> Result<StepError, Failure<Rejected>> {
@@ -2755,7 +2769,7 @@ impl<'k> Run<'k> {
         dead_letter::write(
             self.letters,
             Payload::RejectedEvents(event.clone()),
-            Component::policy(policy.name()),
+            sender,
             Cause::Kernel(&error),
         );
         Ok(match &error {

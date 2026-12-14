@@ -2573,6 +2573,9 @@ async fn under_stay_a_relayed_bad_fact_stays_pending() {
 #[derive(Clone, Default)]
 struct Onboarding {
     handed: Arc<Mutex<Vec<crate::angzarr_router::cpb::ProcessManagerRequest>>>,
+    /// It sends its `Record` as a fact: a type the ledger takes as a
+    /// command and in no fact handler, its bad output.
+    record_as_fact: bool,
 }
 
 const ONBOARDING: &str = "onboarding";
@@ -2606,9 +2609,13 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
                 source_sequence: at.sequence,
                 cents: 0,
             };
+            let body = match self.record_as_fact {
+                true => cpb::output::Body::Fact(crate::pack(&record)),
+                false => cpb::output::Body::Command(crate::pack(&record)),
+            };
             response.outputs.push(cpb::Output {
                 root: Some(crate::toys::ledger_root()),
-                body: Some(cpb::output::Body::Command(crate::pack(&record))),
+                body: Some(body),
                 cause: Some(at),
             });
         }
@@ -2695,6 +2702,39 @@ async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_i
     let resumed = kernel.resume(&store, &at(60)).await.ok().unwrap();
     assert!(resumed.steps().is_empty(), "resume owes it nothing");
     assert_eq!(ledger_records(&store), [0]);
+}
+
+/// A served process manager's fact its destination refuses as the fact
+/// itself bad (its `Record` sent as a fact, which the ledger takes in no
+/// fact handler) is its bug, as an inline one's is (process-managers.md
+/// §6, command-handling.md §3; C-1068): its trigger dead-lettered in the
+/// store with the destination's reason, nothing recorded, and its outbox
+/// entry done, so serving it again sends nothing. Guards the failure mode
+/// of the bad fact left owed, sent again each time it is served.
+#[tokio::test]
+async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 5);
+    let kernel = Kernel::new(&registry);
+    let pm = Onboarding {
+        record_as_fact: true,
+        ..Onboarding::default()
+    };
+    for _served in 0..2 {
+        let mut bus = bus_on(&store, &kernel, &Never);
+        bus.subscribe(onboarding(&pm)).unwrap();
+        drain(&mut bus).await;
+        let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+        assert!(pending.is_empty(), "done, not sent again: {pending:?}");
+    }
+    assert_eq!(pm.handed.lock().unwrap().len(), 1, "run once");
+    assert_eq!(
+        stored_letters(&store),
+        ["ANGZARR_REASON_NO_FACT_HANDLER"],
+        "its trigger dead-lettered with the destination's reason"
+    );
+    assert!(ledger_records(&store).is_empty(), "nothing recorded");
 }
 
 /// A served process manager's output whose send failed stays owed in the

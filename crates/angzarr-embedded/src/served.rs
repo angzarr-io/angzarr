@@ -433,7 +433,7 @@ impl Run<'_> {
     }
 
     /// `checked`'s step, and what came of it: whether its entry is done,
-    /// and its failure.
+    /// and its failure ([`Run::unlanded`]).
     async fn step_relayed<S: Store + Outbox, P: Port>(
         &mut self,
         port: &mut P,
@@ -453,39 +453,14 @@ impl Run<'_> {
         if self.settled_by_letter(&delivered, &failure, raised) {
             return (true, None);
         }
-        match failure {
-            // A fact not parked stays pending, relayed again (decision
-            // 14.120); but a fact its destination
-            // refuses as the policy's bad output dead-letters its trigger,
-            // and is done as the kernel's policy bug setting says
-            // (C-1068, C-1076).
-            failure if delivered.arm() == Arm::Fact => {
-                match self.bad_fact(policy, event, failure) {
-                    Ok(step) => (self.policy_bug == OnPolicyBug::MovePast, Some(step)),
-                    Err(failure) => (false, Some(step_error(failure))),
-                }
-            }
-            Failure::Rejected(rejected) => {
+        let sender = (Component::policy(policy.name()), event);
+        match self.unlanded(sender, &delivered, failure, raised) {
+            Err(rejected) => {
                 let refused = (&rejected, &delivered);
                 let failed = Box::pin(self.translated(store, port, policy, event, entry, refused));
                 (false, failed.await)
             }
-            Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
-                let error = KernelError::Router(error);
-                if self.letters.count() == raised {
-                    dead_letter::write_command(
-                        self.letters,
-                        self.registry.catalog(),
-                        &delivered,
-                        &error,
-                    );
-                }
-                (true, Some(StepError::Kernel(error)))
-            }
-            failure => {
-                let done = self.retried(&failure, Caller::Kernel) || given_up(&failure);
-                (done, Some(step_error(failure)))
-            }
+            Ok(unlanded) => unlanded.entry(self.policy_bug),
         }
     }
 }
