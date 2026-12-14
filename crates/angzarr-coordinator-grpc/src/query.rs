@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::slice::from_ref;
 
-use angzarr_coordinator::{Gate, Reach, ReadOp, Served};
+use angzarr_coordinator::{Gate, Reach, ReadOp, Served, Session};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
@@ -118,6 +118,38 @@ fn read_query(query: Query) -> ReadQuery {
     }
 }
 
+impl<C, R: Queries, G: Gate> Edge<C, R, G> {
+    /// GetEvents of a query that names no root (a read by correlation): it
+    /// names no stream, so the gate is asked of the operation alone, and
+    /// then, as ListStreams and a subscription are, of each stream the read
+    /// finds; a book of a stream it may not see is dropped, never errored,
+    /// and nothing of it is audited. A caller that may not read events at
+    /// all is PERMISSION_DENIED.
+    async fn root_less_events(
+        &self,
+        session: &Session<'_, C, R, G>,
+        query: &ReadQuery,
+    ) -> Result<Response<Books>, Status> {
+        if let Err(denied) = session.authorize_streams(ReadOp::Events, &[]) {
+            read_denied(&denied, ReadOp::Events)?;
+        }
+        let mut books = self
+            .coordinator
+            .reads()
+            .events(query)
+            .await
+            .map_err(|failure| status_of(&failure))?;
+        books.retain(|book| {
+            book.cover
+                .as_ref()
+                .is_some_and(|cover| session.may_see(ReadOp::Events, cover))
+        });
+        Ok(Response::new(Box::pin(tokio_stream::iter(
+            books.into_iter().map(Ok),
+        ))))
+    }
+}
+
 #[tonic::async_trait]
 impl<C, R, G> EventQueryService for Edge<C, R, G>
 where
@@ -134,6 +166,11 @@ where
 
     type GetEventsStream = Books;
 
+    /// The books of the query. A query naming a stream (a root) is asked of
+    /// the gate as a whole: a stream the caller may not read is
+    /// PERMISSION_DENIED, one beyond the arrival's reach an absent one. A
+    /// query naming none (a read by correlation) answers only the streams
+    /// the caller may see ([`Session::may_see`]), as ListStreams does.
     async fn get_events(&self, request: Request<Query>) -> Result<Response<Books>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
@@ -143,6 +180,9 @@ where
             return Err(status_of(&angzarr_coordinator::Unauthenticated.coded()));
         }
         let query = read_query(request.into_inner());
+        if query.cover.root.is_none() {
+            return self.root_less_events(&session, &query).await;
+        }
         let books = match session.authorize_streams(ReadOp::Events, from_ref(&query.cover)) {
             Ok(()) => self
                 .coordinator

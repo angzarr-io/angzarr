@@ -17,7 +17,7 @@ use angzarr_proto_transport_distributed::v1::{
 };
 use counter::{
     bearing, commands, counted, cover, events, from_sequence, serve, serve_declared, Harness,
-    AGGREGATE, COUNTED, NOT_EIGHT, WRITER,
+    AGGREGATE, COUNTED, NOT_EIGHT, SEVEN, WRITER,
 };
 use test_dir::TestDir;
 use tonic::transport::Channel;
@@ -252,4 +252,56 @@ async fn a_root_less_read_by_correlation_answers_no_stream_the_caller_does_not_o
         [cover(7)],
         "stream 7 answered; stream 8, which the caller does not own, dropped"
     );
+}
+
+/// A query of the aggregate by `correlation`, naming no root.
+fn root_less(correlation: [u8; 16]) -> Query {
+    Query {
+        cover: Some(Cover {
+            aggregate: AGGREGATE.to_string(),
+            root: None,
+            edition: None,
+        }),
+        selection: None,
+        correlation_id: Some(angzarr_proto::v1::Uuid {
+            value: correlation.to_vec().into(),
+        }),
+    }
+}
+
+/// Why: a root-less read by correlation names no stream, so the gate is
+/// asked of the streams it finds, one by one, and never of the root-less
+/// cover. A caller that owns only stream 7 owns no root-less cover; the
+/// failure mode is refusing it the whole read (PERMISSION_DENIED) instead
+/// of answering the one stream of the correlation it owns.
+#[tokio::test]
+async fn a_root_less_read_by_correlation_answers_the_one_stream_owned_by_a_caller_owning_one() {
+    let (_dir, harness, channel) = seeded("events-root-less-seven", 0).await;
+    let correlation = [0xc1; 16];
+    correlated(&harness.store, 7, correlation).await;
+    correlated(&harness.store, 8, correlation).await;
+
+    let books = events(&channel, SEVEN, root_less(correlation))
+        .await
+        .expect("a correlation read is answered, not refused");
+
+    let answered: Vec<Cover> = books.iter().filter_map(|book| book.cover.clone()).collect();
+    assert_eq!(answered, [cover(7)]);
+}
+
+/// Why: a correlation read whose every stream the caller does not own is
+/// a filter that left nothing, answered as a correlation no stream holds
+/// (no book), never as a refusal that would tell the caller the streams
+/// exist.
+#[tokio::test]
+async fn a_root_less_read_by_correlation_of_streams_none_owned_answers_no_book() {
+    let (_dir, harness, channel) = seeded("events-root-less-none", 0).await;
+    let correlation = [0xc2; 16];
+    correlated(&harness.store, 8, correlation).await;
+
+    let books = events(&channel, SEVEN, root_less(correlation))
+        .await
+        .expect("a correlation read is answered, not refused");
+
+    assert_eq!(books, Vec::<EventBook>::new());
 }
