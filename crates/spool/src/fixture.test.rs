@@ -1,5 +1,5 @@
 //! What the tests share: a re-rooted temporary filesystem, the test's own
-//! [`TestClock`], the well-known types' pool and messages encoded as a
+//! [`TestClock`] (the suite's), the well-known types' pool and messages encoded as a
 //! writer encodes them, and [`Faulty`], a filesystem that fails the calls a
 //! test names, so a test reaches each failure without waiting for the disk
 //! to fail.
@@ -8,7 +8,6 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use file_system::{CwdError, Entry, Fs, Meta, Open, Perms, Rooted};
 use os::Mode;
@@ -16,8 +15,6 @@ use prost::encoding::{encode_key, encode_varint, WireType};
 use prost::Message;
 use prost_reflect::DescriptorPool;
 use prost_types::Any;
-
-use crate::{Clock, Delivery, Next};
 
 /// Where the tests' queue is, on its filesystem.
 pub(crate) const DIR: &str = "/queue";
@@ -28,37 +25,7 @@ pub(crate) const PREFIX: &str = "type.googleapis.com/";
 /// A type no pool here names.
 pub(crate) const MISSING: &str = "type.googleapis.com/nowhere.v1.Missing";
 
-/// The test's clock: it stands still until the test moves it.
-#[derive(Debug)]
-pub(crate) struct TestClock(Mutex<SystemTime>);
-
-impl TestClock {
-    /// A clock at `nanos` after the Unix epoch.
-    pub(crate) fn at(nanos: u64) -> Arc<TestClock> {
-        Arc::new(TestClock(Mutex::new(at(nanos))))
-    }
-
-    /// Set it to `nanos` after the Unix epoch.
-    pub(crate) fn set(&self, nanos: u64) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = at(nanos);
-    }
-
-    /// Move it on by `by`.
-    pub(crate) fn advance(&self, by: Duration) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) += by;
-    }
-}
-
-impl Clock for TestClock {
-    fn now(&self) -> SystemTime {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-/// The time `nanos` after the Unix epoch.
-pub(crate) fn at(nanos: u64) -> SystemTime {
-    UNIX_EPOCH + Duration::from_nanos(nanos)
-}
+pub(crate) use crate::contract::{delivery, TestClock};
 
 /// A temporary filesystem of the test's own, removed when dropped.
 pub(crate) fn temp() -> Arc<Rooted> {
@@ -121,16 +88,6 @@ pub(crate) fn plant(fs: &dyn Fs, sub: &str, name: &str, bytes: &[u8]) {
         .expect("the directory is made");
     fs.write_atomic(&dir.join(name), bytes, Perms::Exact(Mode::from_bits(0o600)))
         .expect("the file is written");
-}
-
-/// The delivery `try_next` handed, which must be one, and its token.
-pub(crate) fn delivery<T: std::fmt::Debug, M: std::fmt::Debug>(
-    next: Option<Next<T, M>>,
-) -> (T, Delivery<M>) {
-    match next {
-        Some(Next::Delivery(token, delivery)) => (token, delivery),
-        other => panic!("expected a delivery, got {other:?}"),
-    }
 }
 
 /// A filesystem call [`Faulty`] can fail.

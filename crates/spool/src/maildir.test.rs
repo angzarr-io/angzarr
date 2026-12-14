@@ -13,7 +13,7 @@ use serde_json::json;
 use tidemark::MigrateError;
 
 use super::*;
-use crate::conformance::{suite, Bit};
+use crate::contract::Bit;
 use crate::envelope;
 use crate::fixture::{
     any_of, bytes, delivery, names, plant, pool, temp, Faulty, Op, TestClock, DIR, MISSING,
@@ -72,7 +72,7 @@ impl Bit for MaildirBit {
     }
 }
 
-suite!(MaildirBit::new());
+crate::queue_contract!(MaildirBit::new());
 
 /// The queue at [`DIR`] on `fs`, at-least-once, its clock at 1.
 fn queue_on(fs: Arc<dyn Fs>) -> Maildir<String> {

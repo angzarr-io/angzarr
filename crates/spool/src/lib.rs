@@ -56,7 +56,8 @@
 //! when the host calls it. The memory queue leaves nothing behind a
 //! consumer dropped, and has no sweep.
 //!
-//! Both pass the one conformance suite (`conformance.test.rs`).
+//! Both pass the one conformance suite: `contract` and `queue_contract!`,
+//! under the `contract` feature, for any backing's own tests.
 //!
 //! # Codecs
 //!
@@ -101,6 +102,8 @@
 mod any;
 mod block;
 mod codec;
+#[cfg(feature = "contract")]
+pub mod contract;
 pub mod envelope;
 mod error;
 mod maildir;
@@ -268,7 +271,3 @@ pub trait Queue<M>: MaybeSend + MaybeSync {
 #[cfg(test)]
 #[path = "fixture.test.rs"]
 mod fixture;
-
-#[cfg(test)]
-#[path = "conformance.test.rs"]
-mod conformance;
