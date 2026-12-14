@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::*;
-use crate::conformance::{suite, Bit};
+use crate::contract::Bit;
 use crate::fixture::TestClock;
 
 /// The memory queue's built-in test: each create a new queue, kept (by a
@@ -47,4 +47,4 @@ impl Bit for MemoryBit {
     }
 }
 
-suite!(MemoryBit::new());
+crate::queue_contract!(MemoryBit::new());

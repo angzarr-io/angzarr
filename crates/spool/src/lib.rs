@@ -51,7 +51,13 @@
 //!   [`file_system::Fs`]; its layout and its files are its own docs'.
 //! - [`Memory`]: in one process, for tests and in-process use.
 //!
-//! Both pass the one conformance suite (`conformance.test.rs`).
+//! A Maildir leaves files behind a process that dies (a put's scratch
+//! file, a consumer's liveness lock file): [`Maildir::sweep`] removes them
+//! when the host calls it. The memory queue leaves nothing behind a
+//! consumer dropped, and has no sweep.
+//!
+//! Both pass the one conformance suite: `contract` and `queue_contract!`,
+//! under the `contract` feature, for any backing's own tests.
 //!
 //! # Codecs
 //!
@@ -96,6 +102,8 @@
 mod any;
 mod block;
 mod codec;
+#[cfg(feature = "contract")]
+pub mod contract;
 pub mod envelope;
 mod error;
 mod maildir;
@@ -115,7 +123,7 @@ pub use any::AnyJson;
 pub use block::block_on;
 pub use codec::{Codec, Json, Undecoded};
 pub use error::{diagnostic_samples, QueueError, Unreadable, EN_US, LOCALES};
-pub use maildir::{Durability, Maildir, Token, BAD, CUR, DEAD, NEW, TMP};
+pub use maildir::{Durability, Maildir, Swept, Token, BAD, CUR, DEAD, NEW, TMP};
 pub use memory::{Memory, MemoryToken};
 pub use send::{MaybeSend, MaybeSync};
 
@@ -263,7 +271,3 @@ pub trait Queue<M>: MaybeSend + MaybeSync {
 #[cfg(test)]
 #[path = "fixture.test.rs"]
 mod fixture;
-
-#[cfg(test)]
-#[path = "conformance.test.rs"]
-mod conformance;

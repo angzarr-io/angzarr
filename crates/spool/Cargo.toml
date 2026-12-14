@@ -13,6 +13,9 @@ publish = false
 # crate (archlint's `spool-is-general`): it moves to rust-support later.
 
 [features]
+# The conformance suite: `spool::contract` and `queue_contract!`. A backing
+# enables it for its own tests (under dev-dependencies).
+contract = []
 # The proto3-JSON codec of a `prost_types::Any`, through the host's
 # descriptor pool (`AnyJson`).
 proto-any = ["dep:prost-types", "dep:prost-reflect"]
@@ -44,9 +47,9 @@ prost-types = { version = "0.14", optional = true }
 prost-reflect = { version = "0.16", features = ["serde"], optional = true }
 
 [dev-dependencies]
-# The crate's own tests run with `proto-any` on (as the embedded crates'
+# The crate's own tests run with `proto-any` and `contract` on (as the embedded crates'
 # tests turn on `purge`).
-spool = { path = ".", features = ["proto-any"] }
+spool = { path = ".", features = ["contract", "proto-any"] }
 # `Recording`: the order of a put's file calls (its sync before its rename).
 file-system = { workspace = true, features = ["test-support"] }
 # The tests encode messages as a writer does.

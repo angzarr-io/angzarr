@@ -13,7 +13,7 @@ use serde_json::json;
 use tidemark::MigrateError;
 
 use super::*;
-use crate::conformance::{suite, Bit};
+use crate::contract::Bit;
 use crate::envelope;
 use crate::fixture::{
     any_of, bytes, delivery, names, plant, pool, temp, Faulty, Op, TestClock, DIR, MISSING,
@@ -72,7 +72,7 @@ impl Bit for MaildirBit {
     }
 }
 
-suite!(MaildirBit::new());
+crate::queue_contract!(MaildirBit::new());
 
 /// The queue at [`DIR`] on `fs`, at-least-once, its clock at 1.
 fn queue_on(fs: Arc<dyn Fs>) -> Maildir<String> {
@@ -886,4 +886,149 @@ fn a_hold_that_cannot_move_back_fails_and_the_entry_stays() {
     faulty.heal();
     assert_eq!(names(&*faulty, CUR), [token.name()]);
     assert!(block_on(queue.try_next()).expect("no error").is_none());
+}
+
+/// WHY: a put that died mid-write (the process killed between its create
+/// in `tmp/` and its rename) leaves a file there that nothing reads and
+/// nothing else removes: a sweep removes it, reports it, and touches no
+/// entry.
+#[test]
+fn a_sweep_removes_what_a_crashed_put_left_in_tmp() {
+    let fs = temp();
+    let queue = queue_on(fs.clone());
+    put(&queue, "k", None);
+    plant(&*fs, TMP, "7.dead", b"half a line");
+    plant(&*fs, TMP, "8.dead", b"");
+    assert_eq!(
+        queue.sweep(),
+        Ok(Swept {
+            tmp: vec!["7.dead".to_string(), "8.dead".to_string()],
+            consumers: Vec::new(),
+        })
+    );
+    assert_eq!(names(&*fs, TMP), Vec::<String>::new());
+    assert_eq!(names(&*fs, NEW), [waiting(1)]);
+}
+
+/// WHY: a consumer that died (killed, never dropped) leaves its liveness
+/// lock file, free; a sweep removes it. A consumer that lives holds its
+/// lock, as one in another process does (here the test, or a claiming
+/// consumer of this one): kept, and its claim still blocks its key. The
+/// dead consumer's claim is no sweep's: it stays a leftover, delivered
+/// again.
+#[test]
+fn a_sweep_removes_the_liveness_locks_of_consumers_gone_and_keeps_the_living() {
+    let fs = temp();
+    let living = queue_on(fs.clone());
+    put(&living, "a1", Some("a"));
+    put(&living, "a2", Some("a"));
+    put(&living, "b1", Some("b"));
+    let (token, _) = delivery(block_on(living.try_next()).expect("no error"));
+    let dead = queue_on(fs.clone());
+    let (_, claimed) = delivery(block_on(dead.try_next()).expect("no error"));
+    assert_eq!(claimed.key, "b1");
+    let gone = dead.consumer.clone();
+    drop(dead);
+    plant(&*fs, "consumers", &gone, b"");
+    plant(&*fs, "consumers", "elsewhere", b"");
+    let consumers = Path::new(DIR).join("consumers");
+    let held = hold(&*fs, &consumers.join("elsewhere"));
+    let sweeper = queue_on(fs.clone());
+    assert_eq!(
+        sweeper.sweep(),
+        Ok(Swept {
+            tmp: Vec::new(),
+            consumers: vec![gone],
+        })
+    );
+    let mut kept = vec![living.consumer.clone(), "elsewhere".to_string()];
+    kept.sort();
+    assert_eq!(names(&*fs, "consumers"), kept);
+    let (_, again) = delivery(block_on(sweeper.try_next()).expect("no error"));
+    assert_eq!((again.key.as_str(), again.attempt), ("b1", 1));
+    assert!(block_on(sweeper.try_next()).expect("no error").is_none());
+    settle_handled(&living, token);
+    drop(held);
+}
+
+/// Settle `token` handled on `queue`.
+fn settle_handled(queue: &Maildir<String>, token: Token) {
+    assert_eq!(
+        block_on(queue.settle(token, Settle::Handled)),
+        Ok(Settled::Spent)
+    );
+}
+
+/// WHY: a put writes `tmp/` only under the queue's lock, so a sweep that
+/// finds the lock held (a put mid-write, as here the test) may be racing
+/// one: it answers busy, never waits, and removes nothing.
+#[test]
+fn a_sweep_with_the_queue_lock_held_is_busy_and_removes_nothing() {
+    let fs = temp();
+    let queue = queue_on(fs.clone());
+    plant(&*fs, TMP, "7.writing", b"half");
+    plant(&*fs, "consumers", "gone", b"");
+    let held = hold(&*fs, &Path::new(DIR).join("lock"));
+    assert_eq!(
+        queue.sweep(),
+        Err(QueueError::Busy {
+            lock: format!("{DIR}/lock"),
+        })
+    );
+    assert_eq!(names(&*fs, TMP), ["7.writing"]);
+    assert_eq!(names(&*fs, "consumers"), ["gone"]);
+    drop(held);
+    assert_eq!(
+        queue.sweep(),
+        Ok(Swept {
+            tmp: vec!["7.writing".to_string()],
+            consumers: vec!["gone".to_string()],
+        })
+    );
+}
+
+/// WHY: a sweep's own consumer is living while it sweeps: its liveness
+/// lock is never removed, so its claims never become leftovers.
+#[test]
+fn a_sweep_keeps_its_own_consumers_liveness_lock() {
+    let fs = temp();
+    let queue = queue_on(fs.clone());
+    put(&queue, "k", None);
+    delivery(block_on(queue.try_next()).expect("no error"));
+    assert_eq!(queue.sweep(), Ok(Swept::default()));
+    assert_eq!(
+        names(&*fs, "consumers"),
+        std::slice::from_ref(&queue.consumer)
+    );
+}
+
+/// WHY: a sweep that cannot list or remove fails, naming the path, and is
+/// never reported as done.
+#[test]
+fn a_sweep_that_cannot_list_or_remove_fails() {
+    let (faulty, queue) = faulty();
+    plant(&*faulty, TMP, "7.dead", b"");
+    faulty.fail(Op::Remove, &format!("{DIR}/{TMP}"));
+    assert_eq!(
+        queue.sweep(),
+        Err(QueueError::Remove {
+            path: format!("{DIR}/{TMP}/7.dead"),
+            ext_err_txt: "injected".to_string(),
+        })
+    );
+    faulty.heal();
+    plant(&*faulty, "consumers", "gone", b"");
+    faulty.fail(Op::Remove, &format!("{DIR}/consumers"));
+    assert_eq!(
+        queue.sweep(),
+        Err(QueueError::Remove {
+            path: format!("{DIR}/consumers/gone"),
+            ext_err_txt: "injected".to_string(),
+        })
+    );
+    faulty.heal();
+    faulty.fail(Op::List, &format!("{DIR}/consumers"));
+    assert!(
+        matches!(queue.sweep(), Err(QueueError::List { path, .. }) if path == format!("{DIR}/consumers"))
+    );
 }

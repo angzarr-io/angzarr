@@ -40,6 +40,11 @@
 //!   hold `new/`, before it returns: at most once rests on a claim that
 //!   survives the machine.
 //!
+//! - **A sweep** ([`Maildir::sweep`], when the host calls it) takes the
+//!   lock and removes every file in `tmp/` (a put writes there only under
+//!   the lock, so each is a put that died) and each liveness lock file no
+//!   consumer holds.
+//!
 //! A consumer is a `Maildir` value: it takes its liveness lock at its first
 //! claim and removes it when dropped. A consumer that dies (or is dropped)
 //! holding claims leaves them in `cur/`, leftovers to the next claim of any
@@ -94,6 +99,15 @@ pub enum Durability {
     /// sequence file and the metadata are written whole and synced either
     /// way (rust-support's `write_atomic`).
     Unsynced,
+}
+
+/// What [`Maildir::sweep`] removed: names, sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Swept {
+    /// The files removed from `tmp/`: puts that died before they landed.
+    pub tmp: Vec<String>,
+    /// The liveness lock files removed from `consumers/`: consumers gone.
+    pub consumers: Vec<String>,
 }
 
 /// A claimed entry's handle: its file's name in `cur/`.
@@ -183,6 +197,50 @@ impl<M, C: Codec<M>> Maildir<M, C> {
     /// Its directory.
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// Remove what nothing alive can still own, when the host says (spool
+    /// starts no timer): the files in `tmp/`, puts that died before they
+    /// landed, and the liveness lock files in `consumers/` no consumer
+    /// holds, consumers gone. Under the queue's lock, tried once: held
+    /// elsewhere, [`QueueError::Busy`] with nothing removed. A put writes
+    /// `tmp/` only under that lock, so none is mid-write while a sweep
+    /// holds it; a living consumer holds its liveness lock, so its file is
+    /// kept, and one taking it re-takes it at a new file (rust-support's
+    /// `file-lock` re-checks the path). A dead consumer's claims stay in
+    /// `cur/`, leftovers to the next claim. A failure ends the sweep, what
+    /// it removed before it unreported.
+    pub fn sweep(&self) -> Result<Swept, QueueError> {
+        let _lock = self.lock()?;
+        let mut swept = Swept::default();
+        for name in self.list(TMP)? {
+            self.remove(TMP, &name)?;
+            swept.tmp.push(name);
+        }
+        for consumer in self.list(CONSUMERS)? {
+            if consumer != self.consumer && self.gone(&consumer)? {
+                swept.consumers.push(consumer);
+            }
+        }
+        swept.tmp.sort();
+        swept.consumers.sort();
+        Ok(swept)
+    }
+
+    /// `name` in `sub`, removed.
+    fn remove(&self, sub: &str, name: &str) -> Result<(), QueueError> {
+        let path = self.path(sub, name);
+        (self.fs.remove_file(&path)).map_err(|e| failed(Failed::Remove, &path, &e))
+    }
+
+    /// Whether `consumer` is gone (its liveness lock free): if so, its lock
+    /// file removed while its lock is held here.
+    fn gone(&self, consumer: &str) -> Result<bool, QueueError> {
+        let path = self.path(CONSUMERS, consumer);
+        match try_lock(&*self.fs, &path).map_err(|cause| QueueError::Lock { cause })? {
+            Some(_gone) => self.remove(CONSUMERS, consumer).map(|()| true),
+            None => Ok(false),
+        }
     }
 
     /// `name` in the queue's `sub`.
