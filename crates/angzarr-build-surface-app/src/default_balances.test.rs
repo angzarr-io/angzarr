@@ -1,17 +1,27 @@
 //! The balances projector on the generated surface, registered by the
 //! generated registration: run after the commit by the kernel, one
 //! instance for every stream, the events its interface lists alone, and
-//! its `Bug` dead-lettered; or caught up from the store, built from its
-//! generated descriptor.
+//! its `Bug` dead-lettered, at once, or, marked retryable, retried to the
+//! kernel's cap, inline and on a bus; or caught up from the store, built
+//! from its generated descriptor.
 
+use std::convert::Infallible;
+use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
+use angzarr_embedded::angzarr_bus::{self, Bus as _};
+use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::Projected;
 use angzarr_embedded::testing::block_on_ready;
+use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::Uuid;
 use angzarr_embedded::v1::component_descriptor::Kind;
-use angzarr_embedded::{CatchUp, Failure, GeneratedDescriptors as _, Registry};
+use angzarr_embedded::{
+    Answer, Bus, CatchUp, Failure, GeneratedDescriptors as _, Host, Kernel, MemoryDeadLetters,
+    Registry, StreamRef,
+};
 
 use super::*;
 use crate::adapters;
@@ -117,4 +127,207 @@ fn a_generated_projector_is_caught_up_from_the_store() {
     let mut lines = port.lines.lock().unwrap().clone();
     lines.sort_by_key(|(_, cents)| *cents);
     assert_eq!(lines.iter().map(|(_, c)| *c).collect::<Vec<_>>(), [5, 7]);
+}
+
+// ------------------------------------------------------------ retryable
+
+/// The wallet at [`root`] opened with a bonus of 5 through a kernel
+/// retrying as [`two_retries`], the balances projector on `port`
+/// registered inline: what the call answered, its dead letters and the
+/// waits.
+fn opened_retrying(
+    port: &BalancePort,
+) -> (
+    Result<Answer, Failure<Infallible>>,
+    Vec<AngzarrDeadLetter>,
+    Vec<Duration>,
+) {
+    let projectors = Projectors {
+        balances: DefaultBalances::writing_to(port),
+        ..Projectors::default()
+    };
+    let registry = generated_with(projectors);
+    let (store, log, waits) = (Mem::new(), MemoryDeadLetters::new(), Waits::default());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(two_retries())
+        .wait_with(&waits);
+    let book = send("wallet", 1, any(Open { bonus: 5 }), None);
+    let answered = block_on(kernel.handle::<adapters::Wallet, _>(&store, book, &sampled(1)));
+    (answered, log.letters(), waits.waited())
+}
+
+/// Why: a projector whose port is down for now marks its bug retryable
+/// (`Bug::retryable`, UNAVAILABLE), and the kernel runs it again after
+/// each backoff rather than dead-lettering an event a retry would have
+/// projected: two failed tries, then the balance written, no letter.
+#[test]
+fn a_retryable_bug_is_retried_inline_until_the_projector_recovers() {
+    let port = BalancePort::default();
+    port.down.store(2, Ordering::SeqCst);
+    let (answered, letters, waited) = opened_retrying(&port);
+    assert!(answered.is_ok(), "{answered:?}");
+    assert_eq!(
+        port.tries.load(Ordering::SeqCst),
+        3,
+        "a try and two retries"
+    );
+    assert_eq!(
+        waited,
+        [Duration::from_millis(10), Duration::from_millis(20)]
+    );
+    assert_eq!(*port.lines.lock().unwrap(), [(1, 5)]);
+    assert!(letters.is_empty(), "{letters:?}");
+}
+
+/// Why: a retryable bug is retried to the cap, never forever: then the
+/// event is dead-lettered with the retries it had, its cause the
+/// projector's own code, and the caller answered `Failure::Projection`.
+#[test]
+fn a_retryable_bug_is_dead_lettered_inline_at_the_cap() {
+    let port = BalancePort::default();
+    port.down.store(u32::MAX, Ordering::SeqCst);
+    let (answered, letters, waited) = opened_retrying(&port);
+    let Err(Failure::Projection { failures, .. }) = &answered else {
+        panic!("a projection failed to its cap, not {answered:?}");
+    };
+    let report = failures[0].1.to_string();
+    assert!(
+        report.contains("cause=surface-balances-unavailable"),
+        "{report}"
+    );
+    assert_eq!(
+        port.tries.load(Ordering::SeqCst),
+        3,
+        "a try and two retries"
+    );
+    assert_eq!(waited.len(), 2);
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert_eq!(letters[0].retry_count, 2);
+    assert_eq!(letters[0].source_component, "projector-balances");
+}
+
+/// Why: a plain `Bug` keeps its meaning, a defect: with retrying on it
+/// is still dead-lettered at once, tried once, never waited on.
+#[test]
+fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
+    let port = BalancePort::default();
+    port.fail.store(true, Ordering::SeqCst);
+    let (answered, letters, waited) = opened_retrying(&port);
+    assert!(
+        matches!(answered, Err(Failure::Projection { .. })),
+        "{answered:?}"
+    );
+    assert_eq!(port.tries.load(Ordering::SeqCst), 1, "tried once");
+    assert!(waited.is_empty(), "{waited:?}");
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert_eq!(letters[0].retry_count, 0);
+}
+
+/// The wallet at [`root`] opened with a bonus of 5 with no projector,
+/// then the balances projector on `port` served on a bus over the store,
+/// retrying as [`two_retries`], until it is at the wallet's head, over
+/// `store`: what the bus served and its backoffs.
+fn served_retrying(port: &BalancePort, store: &Mem) -> (angzarr_bus::Served, Vec<Duration>) {
+    let registry = registry();
+    accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .on_retryable(two_retries())
+        .wait_with(&waits);
+    let clock = || at(50);
+    let every = Duration::from_secs(3600);
+    let host = Host::new(
+        store,
+        &kernel,
+        &clock,
+        &waits,
+        every,
+        angzarr_bus::Following::FullScan,
+    );
+    let mut bus = Bus::new(host);
+    let projector = adapters::Balances(DefaultBalances::writing_to(port));
+    let projector: Box<dyn DynProjectorHandler> =
+        Box::new(Projected::new("projector-balances", projector));
+    let scope = angzarr_bus::Scope::aggregate("wallet");
+    let credit = angzarr_bus::Credit::new(NonZeroUsize::MIN);
+    bus.subscribe(angzarr_bus::Subscription::projector(
+        scope.clone(),
+        credit,
+        projector,
+    ))
+    .unwrap();
+    let served = block_on(async {
+        let subscriptions = [("projector-balances", &scope)];
+        let (stop, watching) = angzarr_bus::drain_to_heads(store, &subscriptions)
+            .await
+            .unwrap();
+        bus.serve(stop, watching).await.unwrap()
+    });
+    // The backoffs alone: the transport's polls wait `every`.
+    let waited = waits.waited().into_iter().filter(|w| *w < every);
+    (served, waited.collect())
+}
+
+/// The wallet's dead letters, as the store keeps them.
+fn kept_letters(store: &Mem) -> Vec<AngzarrDeadLetter> {
+    use angzarr_embedded::DeadLetterStore as _;
+    let wallet = stream::<adapters::Wallet>();
+    let stream = StreamRef::try_from(wallet.cover()).unwrap();
+    block_on_ready(store.dead_letters(stream))
+        .unwrap()
+        .into_iter()
+        .map(|kept| kept.letter)
+        .collect()
+}
+
+/// Why: a served projector's retryable bug holds its event and the bus
+/// hands it again on the kernel's backoff; at the cap it is dead-lettered,
+/// its letter kept at the event, and the stream passes it.
+#[test]
+fn a_retryable_bug_is_held_on_the_bus_then_dead_lettered_at_the_cap() {
+    let port = BalancePort::default();
+    port.down.store(u32::MAX, Ordering::SeqCst);
+    let store = Mem::new();
+    let (served, waited) = served_retrying(&port, &store);
+    assert_eq!(
+        port.tries.load(Ordering::SeqCst),
+        3,
+        "a try and two retries"
+    );
+    assert_eq!(served.failures().len(), 3, "{:?}", served.failures());
+    assert!(!waited.is_empty(), "held on a backoff");
+    let letters = kept_letters(&store);
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert_eq!(letters[0].retry_count, 2);
+    assert!(port.lines.lock().unwrap().is_empty());
+}
+
+/// Why: a served projector that recovers before the cap projects the
+/// held event, with nothing dead-lettered.
+#[test]
+fn a_retryable_bug_is_held_on_the_bus_until_the_projector_recovers() {
+    let port = BalancePort::default();
+    port.down.store(1, Ordering::SeqCst);
+    let store = Mem::new();
+    let (served, _) = served_retrying(&port, &store);
+    assert_eq!(port.tries.load(Ordering::SeqCst), 2, "a try and a retry");
+    assert_eq!(served.handled(), 2, "the wallet's two events");
+    assert_eq!(*port.lines.lock().unwrap(), [(1, 5)]);
+    assert!(kept_letters(&store).is_empty());
+}
+
+/// Why: on the bus too, a plain `Bug` is dead-lettered at once, tried
+/// once, never held for a retry.
+#[test]
+fn a_plain_bug_is_dead_lettered_at_once_on_the_bus() {
+    let port = BalancePort::default();
+    port.fail.store(true, Ordering::SeqCst);
+    let store = Mem::new();
+    let (_, waited) = served_retrying(&port, &store);
+    assert_eq!(port.tries.load(Ordering::SeqCst), 1, "tried once");
+    assert!(waited.is_empty(), "{waited:?}");
+    let letters = kept_letters(&store);
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert_eq!(letters[0].retry_count, 0);
 }

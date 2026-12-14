@@ -15,7 +15,7 @@ from dataclasses import dataclass
 # re-exported so the logic imports only this module. A business "no" is
 # not raised: a decision returns one of its typed refusals.
 # - Bug(key, **args): a defect, never a business answer; the runtime alerts
-#   it and dead-letters the command (ROUTER_REASON_UNHANDLED_HANDLER_ERROR,
+#   it and dead-letters the command (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR,
 #   its key and args the cause).
 from angzarr_client.router import Bug as Bug
 from angzarr_client.router import CommandContext as CommandContext

@@ -654,7 +654,9 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
     let what = match component.kind {
         ComponentKind::Projector => {
             "One async method per projected event, of any of its source aggregates \
-             (`ctx.stream()` says which), returning its `Bug` when the projection fails."
+             (`ctx.stream()` says which), returning its `Bug` when the projection fails: \
+             dead-lettered at once, or, marked `retryable` (a dependency down for now), \
+             retried with capped backoff first."
         }
         ComponentKind::Policy => {
             "Each reaction takes the event and its context and returns, as a value, its \
@@ -663,7 +665,9 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              `send` for a type naming its stream by its `(root)` field, `send_to` with a \
              root of the target's aggregate for one naming none. `Outputs` take only what \
              its `sends` lists: anything else does not compile. Or its `Bug`: a defect, \
-             since a policy reacts to events the application's own aggregates recorded. \
+             since a policy reacts to events the application's own aggregates recorded, \
+             dead-lettered at once, or, marked `retryable` (a dependency down for now), \
+             reacted to again with capped backoff first. \
              Its one `refused` \
              callback, required when a command it sends can refuse, takes the command \
              refused, a choice of exactly those commands, and the refusal, a choice of \
@@ -686,7 +690,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
              `Managed` answer: the events it records (`record`), each its own, and what \
              it sends (`send`, `send_to`), a command or a fact of any aggregate, only \
              what its `sends` lists: anything else does not compile. Or its `Bug`: a \
-             defect. Its one `refused` callback, required when a command it sends can \
+             defect, dead-lettered at once, or, marked `retryable` (a dependency down for \
+             now), reacted to again with capped backoff first. Its one `refused` callback, required when a command it sends can \
              refuse, takes the command refused and the refusal, each a choice of exactly \
              those that can be, and answers the same way: it cannot decline. Each \
              `apply_` folds one of its own events into the state, and only assigns it; \
@@ -1288,11 +1293,11 @@ pub fn adapters_with(
         let is_remote = remote.contains(&component.aggregate.as_str());
         let tokens = match component.kind {
             ComponentKind::Projector => {
-                markup.extend(["ProjectionContext", "Report"]);
+                markup.push("ProjectionContext");
                 projector_adapter(component, &paths, domain)?
             }
             ComponentKind::Policy => {
-                markup.extend(["Commands", "PolicyContext", "Report"]);
+                markup.extend(["Commands", "IntoBug", "PolicyContext", "Report"]);
                 let home = home(component, &components, Generation::Ordinary)?;
                 let methods = policy_methods(component, &components, home, &paths)?;
                 let refused = methods.iter().any(|m| m.refused);
@@ -1402,7 +1407,7 @@ pub(crate) fn wiring_adapters(
     paths: &crate::Paths,
     files: &[&str],
 ) -> Result<String, CodegenError> {
-    let mut markup = vec!["Commands", "PolicyContext", "Report"];
+    let mut markup = vec!["Commands", "IntoBug", "PolicyContext", "Report"];
     let mut adapters = TokenStream::new();
     for policy in policies {
         let methods = policy_methods(policy, pool, Home::Wiring, paths)?;
@@ -2044,6 +2049,9 @@ pub(crate) fn policy_adapter(
     let events = (component.events.iter())
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
+    // Its interface's `Bug` as the router's: fatal, or retryable under the
+    // status its handler marked it with; a root it cannot derive, fatal.
+    let root = root();
     let methods = component.events.iter().zip(&events).map(|(event, ty)| {
         let m = format_ident!("{}", method(event.name()));
         quote! {
@@ -2051,11 +2059,11 @@ pub(crate) fn policy_adapter(
                 &self,
                 event: &#ty,
                 ctx: &PolicyContext,
-            ) -> ::core::result::Result<Commands<#target_ty>, Report> {
+            ) -> ::core::result::Result<Commands<#target_ty>, #root::markup::Bug> {
                 #interface::#m(&self.0, event, ctx)
-                    .map_err(|bug| Report::of(&bug))?
+                    .map_err(#root::markup::Bug::from)?
                     .into_commands()
-                    .map_err(|underived| Report::of(&underived))
+                    .map_err(|underived| Report::of(&underived).into_bug())
             }
         }
     });
@@ -2114,13 +2122,20 @@ fn projector_adapter(
         .map(|event| crate::rust::at_home(event, home, paths))
         .collect::<Result<Vec<_>, _>>()?;
     let kernel = crate::kernel::projector(component, head, &events);
+    // Its interface's `Bug` as the router's: fatal, or retryable under the
+    // status its handler marked it with.
+    let root = root();
     let methods = component.events.iter().zip(&events).map(|(event, ty)| {
         let m = format_ident!("{}", method(event.name()));
         quote! {
-            async fn #m(&mut self, event: &#ty, ctx: &ProjectionContext) -> Result<(), Report> {
+            async fn #m(
+                &mut self,
+                event: &#ty,
+                ctx: &ProjectionContext,
+            ) -> Result<(), #root::markup::Bug> {
                 #interface::#m(&mut self.0, event, ctx)
                     .await
-                    .map_err(|bug| Report::of(&bug))
+                    .map_err(Into::into)
             }
         }
     });

@@ -593,24 +593,45 @@ pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
-/// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a policy as its
-/// `Err`, since a policy reacts to events the application's own
-/// aggregates recorded. A diagnostic key and its args, never text; it
-/// goes out as ROUTER_REASON_UNHANDLED_HANDLER_ERROR, the key its
-/// `cause`, and the runtime alerts it and dead-letters the input.
+/// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
+/// a policy, a process manager and a projector as their `Err`, since what they handle
+/// already happened. A diagnostic key and its args, never text; it
+/// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
+/// `cause`, and the runtime alerts it and dead-letters the input at
+/// once; or, marked `retryable` (a dependency down for now), under
+/// the status the handler picks, retried with capped backoff, then
+/// dead-lettered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bug {
     pub key: &'static str,
     pub args: Vec<(&'static str, String)>,
+    /// The status it is retried under, when the handler marks it
+    /// retryable; `None`, a bug dead-lettered at once.
+    pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
 }
 impl Bug {
-    /// A bug keyed `key`, with no args yet.
+    /// A bug keyed `key`, with no args yet, not retryable.
     pub fn new(key: &'static str) -> Bug {
-        Bug { key, args: Vec::new() }
+        Bug {
+            key,
+            args: Vec::new(),
+            retryable: None,
+        }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
         self.args.push((name, value.to_string()));
+        self
+    }
+    /// This bug marked retryable under `status`: `Unavailable`,
+    /// resend (the dependency is down for now); `DeadlineExceeded`,
+    /// resend only if the work is idempotent; `ResourceExhausted`,
+    /// wait longer before resending.
+    pub fn retryable(
+        mut self,
+        status: ::angzarr_embedded::markup::RetryableStatus,
+    ) -> Bug {
+        self.retryable = Some(status);
         self
     }
 }
@@ -629,21 +650,30 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Bug {
         self.args.iter().map(|(name, value)| (*name, value.as_str().into())).collect()
     }
 }
-/// A command handler's bug, as it fails: `Failed::Bug`.
+/// A command handler's bug, as it fails: `Failed::Bug`, or
+/// `Failed::RetryableBug` under its status when it is retryable.
 impl ::core::convert::From<Bug> for Failed<Unrefusable> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
-/// A fact handler's failure: the router's `Bug`, under this bug's
-/// key and args (a fact is never refused, so a bug is its one
+/// A fact handler's, a projector's, a policy's or a process
+/// manager's failure: the router's `Bug`,
+/// under this bug's key and args, retryable under its status when
+/// it is (a fact or an event is never refused, so a bug is its one
 /// failure).
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
-        ::angzarr_embedded::markup::Bug::coded(
-            bug.key,
-            bug.args.into_iter().map(|(name, value)| (name.to_string(), value)),
-        )
+        let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        match bug.retryable {
+            Some(status) => {
+                ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
+            }
+            None => ::angzarr_embedded::markup::Bug::coded(bug.key, args),
+        }
     }
 }
 /// A command of Ledger.
@@ -1515,10 +1545,14 @@ impl ::angzarr_embedded::markup::EventSource for AuditEvent {
     }
 }
 /// A bug of the handler refusing with this, as it fails:
-/// `Failed::Bug`.
+/// `Failed::Bug`, or `Failed::RetryableBug` under its status when
+/// it is retryable.
 impl ::core::convert::From<Bug> for Failed<PostRefused> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
 /// This refusal, packed as the kernel answers it.
@@ -1616,10 +1650,14 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for PostRefused {
     }
 }
 /// A bug of the handler refusing with this, as it fails:
-/// `Failed::Bug`.
+/// `Failed::Bug`, or `Failed::RetryableBug` under its status when
+/// it is retryable.
 impl ::core::convert::From<Bug> for Failed<Unreasoned> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
 /// This refusal, packed as the kernel answers it.
@@ -1653,10 +1691,14 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Unreasoned {
     }
 }
 /// A bug of the handler refusing with this, as it fails:
-/// `Failed::Bug`.
+/// `Failed::Bug`, or `Failed::RetryableBug` under its status when
+/// it is retryable.
 impl ::core::convert::From<Bug> for Failed<Listed> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
 /// This refusal, packed as the kernel answers it.
@@ -1680,10 +1722,14 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Listed {
     }
 }
 /// A bug of the handler refusing with this, as it fails:
-/// `Failed::Bug`.
+/// `Failed::Bug`, or `Failed::RetryableBug` under its status when
+/// it is retryable.
 impl ::core::convert::From<Bug> for Failed<Elsewhere> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
 /// This refusal, packed as the kernel answers it.
@@ -1717,10 +1763,14 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Elsewhere {
     }
 }
 /// A bug of the handler refusing with this, as it fails:
-/// `Failed::Bug`.
+/// `Failed::Bug`, or `Failed::RetryableBug` under its status when
+/// it is retryable.
 impl ::core::convert::From<Bug> for Failed<Mislabeled> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
 /// This refusal, packed as the kernel answers it.
@@ -1810,10 +1860,14 @@ impl ::core::convert::From<PostRefuses> for ::angzarr_embedded::markup::TypedRef
     }
 }
 /// A bug of the handler refusing with this, as it fails:
-/// `Failed::Bug`.
+/// `Failed::Bug`, or `Failed::RetryableBug` under its status when
+/// it is retryable.
 impl ::core::convert::From<Bug> for Failed<PostRefuses> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
 impl ::std::fmt::Display for PostRefuses {
@@ -1898,10 +1952,14 @@ for ::angzarr_embedded::markup::TypedRefusal {
     }
 }
 /// A bug of the handler refusing with this, as it fails:
-/// `Failed::Bug`.
+/// `Failed::Bug`, or `Failed::RetryableBug` under its status when
+/// it is retryable.
 impl ::core::convert::From<Bug> for Failed<RunAuditRefuses> {
     fn from(bug: Bug) -> Self {
-        Failed::bug(&bug)
+        match bug.retryable {
+            Some(status) => Failed::retryable_bug(status, &bug),
+            None => Failed::bug(&bug),
+        }
     }
 }
 impl ::std::fmt::Display for RunAuditRefuses {
@@ -2307,7 +2365,9 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// it.
 ///
 /// One async method per projected event, of any of its source aggregates
-/// (`ctx.stream()` says which), returning its `Bug` when the projection fails.
+/// (`ctx.stream()` says which), returning its `Bug` when the projection fails:
+/// dead-lettered at once, or, marked `retryable` (a dependency down for now),
+/// retried with capped backoff first.
 #[allow(clippy::result_large_err)]
 pub trait LedgerView: ::core::marker::Send + 'static {
     fn posted(
@@ -2330,7 +2390,9 @@ pub trait LedgerView: ::core::marker::Send + 'static {
 /// markup and calls it.
 ///
 /// One async method per projected event, of any of its source aggregates
-/// (`ctx.stream()` says which), returning its `Bug` when the projection fails.
+/// (`ctx.stream()` says which), returning its `Bug` when the projection fails:
+/// dead-lettered at once, or, marked `retryable` (a dependency down for now),
+/// retried with capped backoff first.
 #[allow(clippy::result_large_err)]
 pub trait Tally: ::core::marker::Send + 'static {
     fn posted(
@@ -2476,11 +2538,13 @@ impl LedgerAuditPolicyRefusal {
 /// with a root of the target's aggregate for one naming none. `Outputs` take
 /// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
 /// defect, since a policy reacts to events the application's own aggregates
-/// recorded. Its one `refused` callback, required when a command it sends can
-/// refuse, takes the command refused, a choice of exactly those commands, and
-/// the refusal, a choice of exactly their refusal messages (a missing arm does
-/// not compile), and answers as a reaction does, its `Outputs` of what its
-/// `sends` lists, or its `Bug`: it cannot decline.
+/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
+/// for now), reacted to again with capped backoff first. Its one `refused`
+/// callback, required when a command it sends can refuse, takes the command
+/// refused, a choice of exactly those commands, and the refusal, a choice of
+/// exactly their refusal messages (a missing arm does not compile), and answers
+/// as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`:
+/// it cannot decline.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(

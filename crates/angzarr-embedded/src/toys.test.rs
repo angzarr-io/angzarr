@@ -1616,7 +1616,7 @@ impl Policy for Bookkeeping {
         &self,
         event: &Any,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
         let cents = match AccountEvent::from_any(event) {
             Ok(AccountEvent::Deposited(cents)) => cents,
             Ok(_) => 0,
@@ -1649,7 +1649,7 @@ impl Policy for TwoLedgers {
         &self,
         _: &Any,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
         let record = ledger::Record {
             source_sequence: trigger_sequence(ctx),
             cents: 0,
@@ -1912,14 +1912,15 @@ impl crate::Policy for Unlucky {
         &self,
         event: &crate::Any,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
         else {
             return Ok(None);
         };
         if cents == 13 {
-            return Err(crate::markup::Report::new("toy-unlucky-deposit").arg("cents", cents));
+            let unlucky = crate::markup::Report::new("toy-unlucky-deposit").arg("cents", cents);
+            return Err(crate::markup::IntoBug::into_bug(unlucky));
         }
         let record = ledger::Record {
             source_sequence: trigger_sequence(ctx),
@@ -1940,7 +1941,7 @@ impl crate::toys::DeclaredPolicy for Unlucky {
 /// Account deposits → the ledger, reading each deposit as a generated
 /// adapter reads its trigger: here its bytes do not decode, so it answers
 /// the payload's decode failure as the adapter does (`Report::of` the
-/// [`crate::PayloadError`]).
+/// [`crate::PayloadError`], into a [`crate::markup::Bug`]).
 pub struct Undecodable;
 
 impl crate::Policy for Undecodable {
@@ -1951,7 +1952,7 @@ impl crate::Policy for Undecodable {
         &self,
         event: &crate::Any,
         _ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         let Ok(crate::toys::AccountEvent::Deposited(_)) =
             crate::toys::AccountEvent::from_any(event)
         else {
@@ -1962,7 +1963,9 @@ impl crate::Policy for Undecodable {
             value: vec![0xff_u8].into(),
         };
         match crate::toys::AccountEvent::from_any(&garbled) {
-            Err(error) => Err(crate::markup::Report::of(&error)),
+            Err(error) => Err(crate::markup::IntoBug::into_bug(crate::markup::Report::of(
+                &error,
+            ))),
             Ok(decoded) => panic!("garbled bytes decoded: {decoded:?}"),
         }
     }

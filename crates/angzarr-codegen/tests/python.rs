@@ -375,7 +375,7 @@ fn test_the_users_files_name_nothing_of_the_harness() {
 
 /// A decision fails in one class of angzarr-client-python's, re-exported by
 /// the domain module: `Bug`, a defect the runtime alerts and dead-letters
-/// (ROUTER_REASON_UNHANDLED_HANDLER_ERROR, its key the cause), a diagnostic
+/// (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key the cause), a diagnostic
 /// key and its args, never text. A business "no" is a returned typed
 /// refusal, never a raised untyped `Rejection` (decision 14.95).
 #[test]

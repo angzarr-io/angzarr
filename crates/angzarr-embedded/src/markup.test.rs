@@ -16,8 +16,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use angzarr_router::router::ProjectorHandler as _;
 
 use super::{
-    decode_message, pack_message, AsyncProjector, CommandContext, Failed, PolicyContext, Projected,
-    Projecting, ProjectionContext, Report, RetryableStatus, TypedRefusal,
+    decode_message, pack_message, projecting, AsyncProjector, CommandContext, Failed,
+    PolicyContext, Projected, Projecting, ProjectionContext, Report, RetryableStatus, TypedRefusal,
 };
 use crate::toys::domain::Refusal;
 use crate::toys::{correlation, instant, AccountEvent, NegativeTotal, Refused, ToyRefusal};
@@ -273,6 +273,59 @@ fn a_projector_is_handed_each_events_whole_metadata() {
     assert_eq!(*seen.lock().unwrap(), [full_meta()]);
 }
 
+/// A projector whose every run fails: retryably (a [`super::Bug`] marked
+/// UNAVAILABLE), or with a [`Report`] (a decode failure's shape).
+struct Failing {
+    retryable: bool,
+}
+
+impl AsyncProjector for Failing {
+    fn project<'a>(
+        &'a mut self,
+        _: &'a angzarr_proto::Any,
+        _: &'a ProjectionContext,
+    ) -> Option<Projecting<'a>> {
+        if self.retryable {
+            let down = super::Bug::retryable(RetryableStatus::Unavailable, "toy-view-down", []);
+            return Some(projecting(async move { Err(down) }));
+        }
+        let broke = Report::of(&NegativeTotal { total: -4 });
+        Some(projecting(async move { Err(broke) }))
+    }
+}
+
+/// `projector`'s answer to one event, on the port.
+fn failed_with(projector: Failing) -> angzarr_router::error::CodedError {
+    let port = Projected::new("failing", projector);
+    crate::testing::block_on_ready(port.dispatch(&request())).expect_err("the run fails")
+}
+
+/// Why: a projector's retryable bug must reach the kernel under its
+/// status, as a remote projector's does, or the kernel dead-letters at
+/// once what a retry would have projected.
+#[test]
+fn a_projectors_retryable_bug_answers_its_status() {
+    let error = failed_with(Failing { retryable: true });
+    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Unavailable);
+    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(
+        error.extras.get("cause").map(String::as_str),
+        Some("toy-view-down")
+    );
+}
+
+/// Why: a report (a payload that does not decode) is a bug, INTERNAL,
+/// dead-lettered at once, its code and args the cause.
+#[test]
+fn a_projectors_report_answers_a_bug_with_its_cause() {
+    let error = failed_with(Failing { retryable: false });
+    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Internal);
+    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    let cause = |name: &str| error.extras.get(name).map(String::as_str);
+    assert_eq!(cause("cause"), Some("toy-ledger-negative-total"));
+    assert_eq!(cause("cause.total"), Some("-4"));
+}
+
 // ---------------------------------------------------------------- failures
 
 /// A failure reads as its refusal's code and args, or its bug's: never
@@ -372,23 +425,59 @@ fn a_process_managers_answer_is_its_reaction_or_its_reported_bug() {
         cents: 0,
     };
     let answered = Managed::<Recorded, Unsendable>::new().record(recorded.clone());
-    let reaction = managed_answer::<_, _, NegativeTotal>(Ok(answered))
+    let broke = || Report::of(&NegativeTotal { total: -1 });
+    let reaction = managed_answer::<_, _, Report>(Ok(answered))
         .unwrap()
         .expect("handled");
     assert_eq!(reaction.events, vec![crate::pack(&recorded)]);
-    let failed = managed_answer::<Recorded, Unsendable, _>(Err(NegativeTotal { total: -1 }));
-    assert_eq!(
-        failed
-            .err()
-            .map(|report| coded_diagnostic::Diagnostic::code(&report).to_string()),
-        Some("toy-ledger-negative-total".to_string())
+    let failed = managed_answer::<Recorded, Unsendable, _>(Err(broke()));
+    let failed = failed.err().map(|bug| bug.to_string()).unwrap_or_default();
+    assert!(
+        failed.contains("cause=toy-ledger-negative-total"),
+        "{failed}"
     );
     let refusal =
-        managed_refusal_answer::<_, Unsendable, NegativeTotal>(Ok(Managed::<Recorded, _>::new()));
+        managed_refusal_answer::<_, Unsendable, Report>(Ok(Managed::<Recorded, _>::new()));
     assert_eq!(refusal.unwrap(), Default::default(), "an answer of nothing");
-    let failed =
-        managed_refusal_answer::<Recorded, Unsendable, _>(Err(NegativeTotal { total: -1 }));
+    let failed = managed_refusal_answer::<Recorded, Unsendable, _>(Err(broke()));
     assert!(failed.is_err());
+}
+
+/// Why: a refusal callback's bug, a policy's or a process manager's, and a
+/// process manager's reaction's reach the kernel as the handler marked
+/// them, a retryable one under its status, never flattened into a fatal
+/// report.
+#[test]
+fn a_refusal_callbacks_and_a_managed_reactions_bug_keep_their_status() {
+    use super::{managed_answer, managed_refusal_answer, refusal_answer, Bug, Managed, Unsendable};
+    use crate::toys::ledger::Recorded;
+    use angzarr_router::error::HandlerError;
+    let down = || Bug::retryable(RetryableStatus::Unavailable, "toy-view-down", []);
+    let grpc = |bug: Option<Bug>| match bug.map(HandlerError::from) {
+        Some(HandlerError::Coded(coded)) => Some(coded.grpc),
+        _ => None,
+    };
+    let unavailable = Some(angzarr_router::error::GrpcCode::Unavailable);
+    let refusal = refusal_answer::<Unsendable, _>(Err(down()));
+    assert_eq!(
+        grpc(refusal.err()),
+        unavailable,
+        "a policy's refusal callback's"
+    );
+    let reaction = managed_answer::<Recorded, Unsendable, _>(Err(down()));
+    assert_eq!(
+        grpc(reaction.err()),
+        unavailable,
+        "a process manager's reaction's"
+    );
+    let managed = managed_refusal_answer::<Recorded, Unsendable, _>(Err(down()));
+    assert_eq!(grpc(managed.err()), unavailable, "its refusal callback's");
+    let answered = managed_refusal_answer::<Recorded, Unsendable, Bug>(Ok(Managed::new()));
+    assert_eq!(
+        answered,
+        Ok(Default::default()),
+        "an answer is still its reaction"
+    );
 }
 
 /// The client library's step idempotence test helpers (C-0853, C-0878;

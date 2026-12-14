@@ -298,8 +298,7 @@ mod tx {
             &self,
             _: &crate::Any,
             _: &crate::markup::PolicyContext,
-        ) -> Result<Option<crate::markup::Commands<ProbeAggregate>>, crate::markup::Report>
-        {
+        ) -> Result<Option<crate::markup::Commands<ProbeAggregate>>, crate::markup::Bug> {
             Ok(Some(
                 crate::markup::Commands::none().send(probe_root(), &Probe {}),
             ))
@@ -481,7 +480,7 @@ mod tx {
             &self,
             _: &crate::Any,
             ctx: &crate::markup::PolicyContext,
-        ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report>
+        ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug>
         {
             let record = crate::toys::ledger::Record {
                 source_sequence: crate::toys::trigger_sequence(ctx),

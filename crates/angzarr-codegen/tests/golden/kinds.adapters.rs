@@ -9,8 +9,8 @@
 pub mod adapters {
     #[allow(unused_imports)]
     use ::angzarr_embedded::markup::{
-        Commands, Context, Emit, FactEmit, PolicyContext, ProjectionContext, Refused,
-        Report,
+        Commands, Context, Emit, FactEmit, IntoBug, PolicyContext, ProjectionContext,
+        Refused, Report,
     };
     #[allow(unused_imports)]
     use crate::domain::*;
@@ -576,19 +576,19 @@ pub mod adapters {
             &mut self,
             event: &Posted,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::LedgerView::posted(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
         async fn audited(
             &mut self,
             event: &Audited,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::LedgerView::audited(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
     }
     impl<I: crate::domain::LedgerView> ::angzarr_embedded::markup::AsyncProjector
@@ -651,19 +651,19 @@ pub mod adapters {
             &mut self,
             event: &Posted,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::Tally::posted(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
         async fn noted(
             &mut self,
             event: &Noted,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::Tally::noted(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
     }
     impl<I: crate::domain::Tally> ::angzarr_embedded::markup::AsyncProjector
@@ -729,11 +729,14 @@ pub mod adapters {
             &self,
             event: &Noted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<AuditOutput>, Report> {
+        ) -> ::core::result::Result<
+            Commands<AuditOutput>,
+            ::angzarr_embedded::markup::Bug,
+        > {
             crate::domain::LedgerAuditPolicy::noted(&self.0, event, ctx)
-                .map_err(|bug| Report::of(&bug))?
+                .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| Report::of(&underived))
+                .map_err(|underived| Report::of(&underived).into_bug())
         }
         fn refused(
             &self,
@@ -752,9 +755,12 @@ pub mod adapters {
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
             ::std::vec::Vec<::angzarr_embedded::markup::Output>,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
-            ::angzarr_embedded::markup::refusal_answer(Self::refused(self, refused))
+            ::angzarr_embedded::markup::refusal_answer(
+                Self::refused(self, refused)
+                    .map_err(::angzarr_embedded::markup::Bug::from),
+            )
         }
         fn on_event(
             &self,
@@ -766,7 +772,7 @@ pub mod adapters {
                     <Self as ::angzarr_embedded::markup::Policy>::Target,
                 >,
             >,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             match ::angzarr_embedded::markup::decode_message::<Noted>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
@@ -778,7 +784,9 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }

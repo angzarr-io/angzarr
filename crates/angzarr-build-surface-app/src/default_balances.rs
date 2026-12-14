@@ -4,16 +4,31 @@
 //! generated `register_balances` (IoC audit F23); built by `Default`, as
 //! the generated `register()` builds it, it writes to a port of its own.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::domain::*;
 
-/// The projector's port: the balances it wrote, and whether to fail.
+/// The projector's port: the balances it wrote, how many deposits it was
+/// handed (each try counted), whether to fail with a bug, and how many
+/// tries still to fail retryably, UNAVAILABLE, as a port that is down
+/// for now does.
 #[derive(Clone, Debug, Default)]
 pub struct BalancePort {
     pub lines: Arc<Mutex<Vec<(u32, i64)>>>,
     pub fail: Arc<AtomicBool>,
+    pub down: Arc<AtomicU32>,
+    pub tries: Arc<AtomicU32>,
+}
+
+impl BalancePort {
+    /// Whether this try finds the port down, counting it off.
+    fn is_down(&self) -> bool {
+        let less = |left: u32| left.checked_sub(1);
+        self.down
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)
+            .is_ok()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -34,8 +49,14 @@ impl DefaultBalances {
 
 impl Balances for DefaultBalances {
     async fn deposited(&mut self, event: &Deposited, _ctx: &ProjectionContext) -> Result<(), Bug> {
+        self.port.tries.fetch_add(1, Ordering::SeqCst);
         if self.port.fail.load(Ordering::SeqCst) {
             return Err(Bug::new("surface-balances-down").arg("cents", event.cents));
+        }
+        if self.port.is_down() {
+            return Err(Bug::new("surface-balances-unavailable")
+                .arg("cents", event.cents)
+                .retryable(RetryableStatus::Unavailable));
         }
         self.written += 1;
         let mut lines = self.port.lines.lock().expect("the port's lock");

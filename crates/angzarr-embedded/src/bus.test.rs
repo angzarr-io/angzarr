@@ -987,14 +987,14 @@ impl crate::Policy for Answering {
         &self,
         event: &crate::Any,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
     fn on_refused(
         &self,
         refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         Ok(vec![crate::angzarr_router::policy::fact(
             Some(refused.source_root()),
             crate::toys::AccountFact::PaymentReceived(0).to_any(),
@@ -2025,16 +2025,18 @@ impl crate::Policy for Echoing {
         &self,
         event: &crate::Any,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
     fn on_refused(
         &self,
         refused: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         if refused.trigger().stream.is_none() || refused.meta().recorded_at.is_none() {
-            return Err(crate::markup::Report::new("toy-echoing-no-trigger"));
+            return Err(crate::markup::IntoBug::into_bug(
+                crate::markup::Report::new("toy-echoing-no-trigger"),
+            ));
         }
         Ok(vec![crate::angzarr_router::policy::fact(
             Some(refused.source_root()),
@@ -2080,15 +2082,17 @@ impl crate::Policy for Unanswering {
         &self,
         event: &crate::Any,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
     }
 
     fn on_refused(
         &self,
         _: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
-        Err(crate::markup::Report::new("toy-unanswering-broken"))
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+        Err(crate::markup::IntoBug::into_bug(
+            crate::markup::Report::new("toy-unanswering-broken"),
+        ))
     }
 }
 
@@ -3327,7 +3331,7 @@ impl crate::Policy for Rerouting {
         &self,
         _: &crate::Any,
         _: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
         let deposit = AccountCmd::Deposit(1);
         let commands = crate::markup::Commands::none().send(crate::toys::root(2), &deposit);
         Ok(Some(commands))
@@ -3336,7 +3340,7 @@ impl crate::Policy for Rerouting {
     fn on_refused(
         &self,
         _: &crate::Refused,
-    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Report> {
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
         let record = crate::toys::ledger::Record {
             source_sequence: 0,
             cents: 0,

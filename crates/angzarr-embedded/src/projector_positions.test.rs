@@ -524,7 +524,7 @@ impl crate::Policy for Twice {
         &self,
         event: &crate::Any,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         let Ok(AccountEvent::Deposited(cents)) = AccountEvent::from_any(event) else {
             return Ok(None);
         };

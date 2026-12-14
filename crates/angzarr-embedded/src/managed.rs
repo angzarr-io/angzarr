@@ -19,8 +19,8 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ComponentKind, EventRef};
 use angzarr_proto::Any;
+use angzarr_router::error::Bug;
 use angzarr_router::process_manager::{ProcessManagerDispatch, Reaction};
-use coded_diagnostic::Report;
 
 use super::aggregate::State;
 use super::markup::PolicyContext;
@@ -42,7 +42,9 @@ use super::PageContext;
 ///
 /// **Its handlers should not fail for business reasons**: as a policy's,
 /// an `Err` is a bug, and the book it was handed is dead-lettered
-/// (rejected_events).
+/// (rejected_events); one it marks retryable
+/// ([`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted
+/// to again with capped backoff first ([`OnRetryable`](super::OnRetryable)).
 pub trait ProcessManager: State + Sync {
     /// The aggregate its instances' streams are of: its descriptor's
     /// aggregate.
@@ -64,8 +66,8 @@ pub trait ProcessManager: State + Sync {
     /// Its answer to `event`, an event of a source, packed, on its state as
     /// folded so far: its own events, packed, and its outputs, each a root
     /// and a payload in the arm its type declares; `None` for an event it
-    /// does not handle; or its bug.
-    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Reaction>, Report>;
+    /// does not handle; or its bug, fatal or retryable.
+    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Reaction>, Bug>;
 
     /// angzarr's `ProcessManagerService.ReactToRefusal`, its ONE refusal
     /// callback, for the refusal of a command it sent, on its state as
@@ -74,8 +76,9 @@ pub trait ProcessManager: State + Sync {
     /// refused command's (decision 14.145). By default it answers nothing
     /// but a bug ([`no_refusal_handler`], `ANGZARR_REASON_NO_REFUSAL_HANDLER`);
     /// either way a failure dead-letters the request whole, as
-    /// rejected_refusal (decision 14.151).
-    fn on_refused(&self, refused: &Refused) -> Result<Reaction, Report> {
+    /// rejected_refusal (decision 14.151), a retryable bug under its status;
+    /// the kernel does not run a refusal callback again.
+    fn on_refused(&self, refused: &Refused) -> Result<Reaction, Bug> {
         Err(no_refusal_handler(refused))
     }
 }
@@ -123,14 +126,14 @@ pub(crate) fn described<P: ProcessManager>(
             let ctx = PolicyContext::of(trigger, page.meta.cloned().unwrap_or_default());
             (state.on_event(event, &ctx))
                 .map(Option::unwrap_or_default)
-                .map_err(|failure| super::route::bug(&failure))
+                .map_err(angzarr_router::error::HandlerError::from)
         });
     }
     Ok(table.on_refused(|_command, refusal, state: &P, ctx| {
         let refused = Refused::of(refusal, ctx);
         state
             .on_refused(&refused)
-            .map_err(|failure| super::policy::refusal_failure(&failure))
+            .map_err(angzarr_router::error::HandlerError::from)
     }))
 }
 

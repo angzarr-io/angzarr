@@ -9,7 +9,8 @@
 pub mod adapters {
     #[allow(unused_imports)]
     use ::angzarr_embedded::markup::{
-        Commands, Context, Emit, FactEmit, Managed, PolicyContext, Refused, Report,
+        Commands, Context, Emit, FactEmit, IntoBug, Managed, PolicyContext, Refused,
+        Report,
     };
     #[allow(unused_imports)]
     use crate::domain::*;
@@ -340,31 +341,41 @@ pub mod adapters {
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<::angzarr_embedded::markup::Reaction>,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             match ::angzarr_embedded::markup::decode_message::<Held>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    let answer = crate::domain::BuyIn::held(&self.0, &event, ctx);
                     return ::angzarr_embedded::markup::managed_answer(
-                        crate::domain::BuyIn::held(&self.0, &event, ctx),
+                        answer.map_err(::angzarr_embedded::markup::Bug::from),
                     );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }
             match ::angzarr_embedded::markup::decode_message::<SeatRequested>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
+                    let answer = crate::domain::BuyIn::seat_requested(
+                        &self.0,
+                        &event,
+                        ctx,
+                    );
                     return ::angzarr_embedded::markup::managed_answer(
-                        crate::domain::BuyIn::seat_requested(&self.0, &event, ctx),
+                        answer.map_err(::angzarr_embedded::markup::Bug::from),
                     );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }
@@ -376,10 +387,11 @@ pub mod adapters {
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
             ::angzarr_embedded::markup::Reaction,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             ::angzarr_embedded::markup::managed_refusal_answer(
-                Self::refused(self, refused),
+                Self::refused(self, refused)
+                    .map_err(::angzarr_embedded::markup::Bug::from),
             )
         }
     }
@@ -573,11 +585,14 @@ pub mod adapters {
             &self,
             event: &BuyInHeld,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<WalletOutput>, Report> {
+        ) -> ::core::result::Result<
+            Commands<WalletOutput>,
+            ::angzarr_embedded::markup::Bug,
+        > {
             crate::domain::BuyInWalletPolicy::buy_in_held(&self.0, event, ctx)
-                .map_err(|bug| Report::of(&bug))?
+                .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| Report::of(&underived))
+                .map_err(|underived| Report::of(&underived).into_bug())
         }
     }
     impl<I: crate::domain::BuyInWalletPolicy> ::angzarr_embedded::markup::Policy
@@ -594,7 +609,7 @@ pub mod adapters {
                     <Self as ::angzarr_embedded::markup::Policy>::Target,
                 >,
             >,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             match ::angzarr_embedded::markup::decode_message::<BuyInHeld>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
@@ -606,7 +621,9 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }
@@ -628,11 +645,14 @@ pub mod adapters {
             &self,
             event: &Captured,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<Commands<TableOutput>, Report> {
+        ) -> ::core::result::Result<
+            Commands<TableOutput>,
+            ::angzarr_embedded::markup::Bug,
+        > {
             crate::domain::WalletTablePolicy::captured(&self.0, event, ctx)
-                .map_err(|bug| Report::of(&bug))?
+                .map_err(::angzarr_embedded::markup::Bug::from)?
                 .into_commands()
-                .map_err(|underived| Report::of(&underived))
+                .map_err(|underived| Report::of(&underived).into_bug())
         }
         fn refused(
             &self,
@@ -651,9 +671,12 @@ pub mod adapters {
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
             ::std::vec::Vec<::angzarr_embedded::markup::Output>,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
-            ::angzarr_embedded::markup::refusal_answer(Self::refused(self, refused))
+            ::angzarr_embedded::markup::refusal_answer(
+                Self::refused(self, refused)
+                    .map_err(::angzarr_embedded::markup::Bug::from),
+            )
         }
         fn on_event(
             &self,
@@ -665,7 +688,7 @@ pub mod adapters {
                     <Self as ::angzarr_embedded::markup::Policy>::Target,
                 >,
             >,
-            ::angzarr_embedded::markup::Report,
+            ::angzarr_embedded::markup::Bug,
         > {
             match ::angzarr_embedded::markup::decode_message::<Captured>(event) {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
@@ -677,7 +700,9 @@ pub mod adapters {
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
                     return ::core::result::Result::Err(
-                        ::angzarr_embedded::markup::Report::of(&error),
+                        ::angzarr_embedded::markup::IntoBug::into_bug(
+                            ::angzarr_embedded::markup::Report::of(&error),
+                        ),
                     );
                 }
             }

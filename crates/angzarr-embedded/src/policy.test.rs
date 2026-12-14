@@ -376,10 +376,11 @@ fn a_refusal_reads_back_its_command_and_its_typed_object() {
         None,
         "and as no other type"
     );
-    let report = super::no_refusal_handler(&refused);
-    assert_eq!(
-        coded_diagnostic::Diagnostic::code(&report),
-        "ANGZARR_REASON_NO_REFUSAL_HANDLER"
+    let bug = super::no_refusal_handler(&refused);
+    assert!(
+        bug.to_string()
+            .starts_with("ANGZARR_REASON_NO_REFUSAL_HANDLER "),
+        "{bug}"
     );
 }
 
@@ -398,7 +399,7 @@ impl crate::Policy for Witness {
         &self,
         _event: &crate::Any,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         WITNESSED.lock().unwrap().push(ctx.meta().clone());
         Ok(None)
     }
@@ -435,7 +436,7 @@ impl crate::Policy for Both {
         &self,
         _event: &crate::Any,
         _ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Report> {
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         Ok(None)
     }
 }
