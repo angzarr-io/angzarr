@@ -754,7 +754,6 @@ enum Value {
     Text(String),
     Blob(Vec<u8>),
     Int(i64),
-    MaybeText(Option<String>),
 }
 
 /// The view's three parameters for `stream`: aggregate, root, edition column.
@@ -775,21 +774,6 @@ fn view_of(stream: StreamRef<'_>) -> [Value; 3] {
         Value::Text(stream.aggregate.to_string()),
         Value::Blob(stream.root.as_bytes().to_vec()),
         Value::Text(stream.edition.unwrap_or_default().to_string()),
-    ]
-}
-
-/// A dead letter's key as its statements' parameters: aggregate, edition
-/// column, root, place kind, place, component.
-fn letter_key(key: DeadLetterKey<'_>) -> [Value; 6] {
-    let [aggregate, root, edition] = view_of(key.stream);
-    let (kind, at) = rows::place(key.at);
-    [
-        aggregate,
-        edition,
-        root,
-        Value::Int(kind),
-        Value::Blob(at),
-        Value::Text(key.component.to_string()),
     ]
 }
 
@@ -815,7 +799,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 Value::Text(text) => query.bind(text),
                 Value::Blob(blob) => query.bind(blob),
                 Value::Int(int) => query.bind(int),
-                Value::MaybeText(text) => query.bind(text),
             };
         }
         self.count();
@@ -833,7 +816,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 Value::Text(text) => query.bind(text),
                 Value::Blob(blob) => query.bind(blob),
                 Value::Int(int) => query.bind(int),
-                Value::MaybeText(text) => query.bind(text),
             };
         }
         self.count();
@@ -1158,16 +1140,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// refused [`StoreError::PositionMoved`] otherwise, with the position
     /// found.
     async fn put_position(&mut self, owner: &str, mark: Mark<'_>) -> Result<(), StoreError> {
-        let [aggregate, root, edition] = view_of(mark.stream);
-        let values = [
-            aggregate,
-            edition,
-            root,
-            Value::Text(owner.to_string()),
-            Value::Int(statements::sequence_column(mark.next)),
-            Value::Int(statements::sequence_column(mark.expected)),
-        ];
-        if self.execute_sql(statements::PUT_POSITION, values).await? == 1 {
+        if self.execute(statements::put_position(owner, mark)?).await? == 1 {
             return Ok(());
         }
         let key = PositionKey {
@@ -1187,7 +1160,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn remove_letters(&mut self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
         let mut removed = 0;
         for key in keys {
-            removed += (self.execute_sql(statements::REMOVE_DEAD_LETTER, letter_key(*key))).await?;
+            removed += self.execute(statements::remove_dead_letter(*key)).await?;
         }
         Ok(removed)
     }
@@ -1195,24 +1168,13 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn clear_owned(&mut self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         let mut cleared = 0;
         for id in ids {
-            let values = [
-                Value::Blob(id.as_bytes().to_vec()),
-                Value::Text(owner.to_string()),
-            ];
-            cleared += self.execute_sql(statements::CLEAR, values).await?;
+            cleared += self.execute(statements::clear(*id, owner)).await?;
         }
         Ok(cleared)
     }
 
     async fn position(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        let [aggregate, root, edition] = view_of(key.stream);
-        let values = [
-            aggregate,
-            edition,
-            root,
-            Value::Text(key.handler.to_string()),
-        ];
-        let rows = self.rows_sql(statements::POSITION, values).await?;
+        let rows = self.rows(statements::position(key)).await?;
         let next: i64 = match rows.first() {
             Some(row) => row.try_get(0).map_err(unavailable)?,
             None => 0,
@@ -1231,46 +1193,14 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         at: Option<(StreamRef<'_>, u64)>,
         place: usize,
     ) -> Result<(), StoreError> {
-        let ([aggregate, root, edition], sequence) = match at {
-            Some((stream, sequence)) => (view_of(stream), sequence),
-            None => (
-                [
-                    Value::Text(String::new()),
-                    Value::Blob(Vec::new()),
-                    Value::Text(String::new()),
-                ],
-                0,
-            ),
-        };
-        let values = [
-            Value::Blob(entry.id.as_bytes().to_vec()),
-            Value::Text(entry.origin.clone()),
-            Value::Blob(entry.message.encode_to_vec()),
-            Value::MaybeText(entry.edition.clone()),
-            aggregate,
-            edition,
-            root,
-            Value::Int(i64::try_from(sequence).unwrap_or(i64::MAX)),
-            Value::Int(i64::try_from(place).unwrap_or(i64::MAX)),
-        ];
-        self.execute_sql(statements::PUT_OUTBOX, values)
+        self.execute(statements::put_outbox(entry, at, place)?)
             .await
             .map(drop)
     }
 
     /// Keep `letter`, replacing the one kept under its key.
     async fn put_dead_letter(&mut self, letter: &DeadLetter) -> Result<(), StoreError> {
-        let [aggregate, edition, root, kind, at, component] = letter_key(letter.key()?);
-        let values = [
-            aggregate,
-            edition,
-            root,
-            kind,
-            at,
-            component,
-            Value::Blob(letter.letter.encode_to_vec()),
-        ];
-        self.execute_sql(statements::PUT_DEAD_LETTER, values)
+        self.execute(statements::put_dead_letter(letter)?)
             .await
             .map(drop)
     }
@@ -1279,12 +1209,11 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn dead_letters(
         &mut self,
         stream: StreamRef<'_>,
-        sql: &str,
-        values: impl IntoIterator<Item = Value>,
+        statement: impl SqlxBinder,
     ) -> Result<Vec<DeadLetter>, StoreError> {
         let cover = stream.to_cover();
         let mut letters = Vec::new();
-        for row in self.rows_sql(sql, values).await? {
+        for row in self.rows(statement).await? {
             let kind: i64 = row.try_get(0).map_err(unavailable)?;
             let at: Vec<u8> = row.try_get(1).map_err(unavailable)?;
             let letter: Vec<u8> = row.try_get(2).map_err(unavailable)?;
@@ -1295,16 +1224,13 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
 
     /// Every letter about `stream`, in key order.
     async fn letters_of(&mut self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        let [aggregate, root, edition] = view_of(stream);
-        self.dead_letters(stream, statements::DEAD_LETTERS, [aggregate, edition, root])
+        self.dead_letters(stream, statements::dead_letters_of(stream))
             .await
     }
 
     /// Delete every letter about `stream`: how many.
     async fn delete_letters(&mut self, stream: StreamRef<'_>) -> Result<u64, StoreError> {
-        let [aggregate, root, edition] = view_of(stream);
-        self.execute_sql(statements::DELETE_DEAD_LETTERS, [aggregate, edition, root])
-            .await
+        self.execute(statements::delete_dead_letters(stream)).await
     }
 
     /// `EndEdition` in the caller's transaction: an `EditionEnded` stamped
@@ -1594,7 +1520,7 @@ impl DeadLetterStore for SqliteStore {
             .settling(async {
                 let mut ex = self.conn.exec().await?;
                 let found = ex
-                    .dead_letters(key.stream, statements::DEAD_LETTER, letter_key(key))
+                    .dead_letters(key.stream, statements::dead_letter(key))
                     .await?;
                 Ok(found.into_iter().next())
             })
@@ -1714,12 +1640,11 @@ impl Outbox for SqliteStore {
     async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
         self.conn
             .settling(async {
-                let limit = i64::try_from(limit).unwrap_or(i64::MAX);
                 let rows = self
                     .conn
                     .exec()
                     .await?
-                    .rows_sql(statements::PENDING, [Value::Int(limit)])
+                    .rows(statements::pending(limit))
                     .await?;
                 outbox_entries(rows)
             })
@@ -2049,10 +1974,7 @@ impl Processed for SqliteStore {
                     .conn
                     .exec()
                     .await?
-                    .rows_sql(
-                        statements::HANDLER_POSITIONS,
-                        [Value::Text(handler.to_string())],
-                    )
+                    .rows(statements::handler_positions(handler))
                     .await?;
                 let mut positions = Vec::new();
                 for row in rows {
@@ -2133,16 +2055,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.execute(upsert).await?;
         }
         for (stream, handler, next) in &plan.positions {
-            let [aggregate, root, edition] = view_of(StreamRef::try_from(stream)?);
-            let values = [
-                aggregate,
-                edition,
-                root,
-                Value::Text(handler.clone()),
-                Value::Int(statements::sequence_column(*next)),
-            ];
-            self.execute_sql(statements::IMPORT_POSITION, values)
-                .await?;
+            let position =
+                statements::import_position(StreamRef::try_from(stream)?, handler, *next)?;
+            self.execute(position).await?;
         }
         for letter in &plan.dead_letters {
             self.put_dead_letter(letter).await?;
@@ -2221,9 +2136,7 @@ impl Export for SqliteStore {
                         stored: row.try_get(6).map_err(unavailable)?,
                     })
                 })?;
-                let pending = moment
-                    .rows_sql(statements::PENDING, [Value::Int(i64::MAX)])
-                    .await?;
+                let pending = moment.rows(statements::pending(usize::MAX)).await?;
                 let outbox = outbox_entries(pending)?;
                 let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
                 rows.extend(outbox.into_iter().map(ExportRow::Outbox));

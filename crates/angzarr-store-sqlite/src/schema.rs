@@ -32,11 +32,39 @@ pub(crate) enum Snapshots {
 }
 
 #[derive(Iden, Clone, Copy)]
+pub(crate) enum Positions {
+    Table,
+    Domain,
+    Edition,
+    Root,
+    Handler,
+    Next,
+}
+
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Outbox {
+    Table,
+    Id,
+    Origin,
+    Message,
+    Edition,
+    Domain,
+    StreamEdition,
+    Root,
+    Sequence,
+    Place,
+}
+
+#[derive(Iden, Clone, Copy)]
 pub(crate) enum DeadLetters {
     Table,
     Domain,
     Edition,
     Root,
+    AtKind,
+    At,
+    Component,
+    Letter,
 }
 
 /// The timeline a stream reads in its edition, a common table expression
@@ -61,4 +89,12 @@ impl Keyed for Events {
 
 impl Keyed for Snapshots {
     const KEY: [Self; 3] = [Snapshots::Domain, Snapshots::Edition, Snapshots::Root];
+}
+
+impl Keyed for Positions {
+    const KEY: [Self; 3] = [Positions::Domain, Positions::Edition, Positions::Root];
+}
+
+impl Keyed for DeadLetters {
+    const KEY: [Self; 3] = [DeadLetters::Domain, DeadLetters::Edition, DeadLetters::Root];
 }

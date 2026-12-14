@@ -9,7 +9,10 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
-use angzarr_ports::{StoreError, StreamRef, Uuid, WireVersion};
+use angzarr_ports::{
+    DeadLetter, DeadLetterKey, Mark, OutboxEntry, PositionKey, StoreError, StreamRef, Uuid,
+    WireVersion,
+};
 use prost::Message;
 #[cfg(feature = "purge")]
 use prost::Name;
@@ -22,7 +25,8 @@ use sea_query::{
 use sea_query_binder::{SqlxBinder, SqlxValues};
 
 use crate::error::unavailable;
-use crate::schema::{Chain, DeadLetters, Events, Keyed, Snapshots};
+use crate::rows;
+use crate::schema::{Chain, DeadLetters, Events, Keyed, Outbox, Positions, Snapshots};
 use crate::Dialect;
 
 /// `statement` as SQLite's text and the values it binds, in order.
@@ -380,38 +384,148 @@ pub(crate) fn correlated_streams(correlation_id: Uuid, aggregate: Option<&str>) 
         .to_owned()
 }
 
-/// Row `(next)`: a handler's position (`?4`) on a stream.
-pub(crate) const POSITION: &str = "SELECT next FROM positions \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND handler = ?4";
+/// The columns a position is written in: its stream, its handler, where
+/// it stands.
+const POSITION: [Positions; 5] = [
+    Positions::Domain,
+    Positions::Edition,
+    Positions::Root,
+    Positions::Handler,
+    Positions::Next,
+];
 
-/// Rows `(domain, edition, root, next)` of handler `?1`'s positions above
-/// 0, in stream order.
-pub(crate) const HANDLER_POSITIONS: &str = "SELECT domain, edition, root, next FROM positions \
-     WHERE handler = ?1 AND next > 0 ORDER BY domain, edition, root";
+/// Whether a `positions` row is `key`'s: its handler's, on its stream.
+fn position_of(key: PositionKey<'_>) -> Condition {
+    keyed::<Positions>(stream_key(key.stream)).add(Expr::col(Positions::Handler).eq(key.handler))
+}
 
-/// Move a handler's position on a stream to `?5`, only if it stands at
-/// `?6` (no row standing at 0): one row changed when it moved, none when
-/// the position is elsewhere (another instance moved it).
-pub(crate) const PUT_POSITION: &str =
-    "INSERT INTO positions (domain, edition, root, handler, next) \
-     SELECT ?1, ?2, ?3, ?4, ?5 WHERE COALESCE((SELECT next FROM positions \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND handler = ?4), 0) = ?6 \
-     ON CONFLICT (domain, edition, root, handler) DO UPDATE SET next = excluded.next";
+/// Row `(next)`: a handler's position on a stream.
+pub(crate) fn position(key: PositionKey<'_>) -> SelectStatement {
+    Query::select()
+        .column(Positions::Next)
+        .from(Positions::Table)
+        .cond_where(position_of(key))
+        .to_owned()
+}
 
-/// Keep an outbox entry, unless its id is pending already, under the
-/// stream its write appended to (`?5` to `?7`: domain, edition, root; an
-/// empty domain for none), that write's first sequence (`?8`) and its
-/// place in the write (`?9`).
-pub(crate) const PUT_OUTBOX: &str =
-    "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, sequence, place) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) ON CONFLICT (id) DO NOTHING";
+/// Rows `(domain, edition, root, next)` of `handler`'s positions above 0,
+/// in stream order.
+pub(crate) fn handler_positions(handler: &str) -> SelectStatement {
+    Query::select()
+        .columns(Positions::KEY)
+        .column(Positions::Next)
+        .from(Positions::Table)
+        .cond_where(Expr::col(Positions::Handler).eq(handler))
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .order_by_columns(ascending(Positions::KEY))
+        .to_owned()
+}
 
-/// Rows `(id, origin, message, edition)`: up to `?1` pending entries, each
-/// stream's in its order (its sequence, then the place in the write), so a
-/// limit takes each stream's oldest first. The order across streams is
-/// the index's, which promises nothing.
-pub(crate) const PENDING: &str = "SELECT id, origin, message, edition FROM outbox \
-     ORDER BY domain, stream_edition, root, sequence, place LIMIT ?1";
+/// Move `owner`'s position on `mark`'s stream to `mark.next`, only if it
+/// stands at `mark.expected` (no row standing at 0): one row changed when
+/// it moved, none when the position is elsewhere (another instance moved
+/// it).
+pub(crate) fn put_position(owner: &str, mark: Mark<'_>) -> Result<InsertStatement, StoreError> {
+    let (aggregate, edition, root) = stream_key(mark.stream);
+    let key = PositionKey {
+        handler: owner,
+        stream: mark.stream,
+    };
+    let standing = Func::coalesce([scalar(position(key)), literal(0)]);
+    let moved = Query::select()
+        .exprs([
+            Expr::val(aggregate),
+            Expr::val(edition),
+            Expr::val(root),
+            Expr::val(owner),
+            Expr::val(sequence_column(mark.next)),
+        ])
+        .cond_where(Expr::expr(standing).eq(sequence_column(mark.expected)))
+        .to_owned();
+    Ok(Query::insert()
+        .into_table(Positions::Table)
+        .columns(POSITION)
+        .select_from(moved)
+        .map_err(unavailable)?
+        .on_conflict(
+            OnConflict::columns([
+                Positions::Domain,
+                Positions::Edition,
+                Positions::Root,
+                Positions::Handler,
+            ])
+            .update_column(Positions::Next)
+            .to_owned(),
+        )
+        .to_owned())
+}
+
+/// `count` as a statement's `LIMIT`, saturating at SQL's 64-bit signed
+/// integer.
+fn limit(count: usize) -> u64 {
+    i64::try_from(count).unwrap_or(i64::MAX).unsigned_abs()
+}
+
+/// Keep `entry`, unless its id is pending already, as the `place`th of
+/// its write, under `at`: the stream its write appended to and the
+/// sequence there, or no stream (an empty domain) at 0.
+pub(crate) fn put_outbox(
+    entry: &OutboxEntry,
+    at: Option<(StreamRef<'_>, u64)>,
+    place: usize,
+) -> Result<InsertStatement, StoreError> {
+    let ((aggregate, edition, root), sequence) = match at {
+        Some((stream, sequence)) => (stream_key(stream), sequence),
+        None => ((String::new(), String::new(), Vec::new()), 0),
+    };
+    Ok(Query::insert()
+        .into_table(Outbox::Table)
+        .columns([
+            Outbox::Id,
+            Outbox::Origin,
+            Outbox::Message,
+            Outbox::Edition,
+            Outbox::Domain,
+            Outbox::StreamEdition,
+            Outbox::Root,
+            Outbox::Sequence,
+            Outbox::Place,
+        ])
+        .values([
+            entry.id.as_bytes().to_vec().into(),
+            entry.origin.clone().into(),
+            entry.message.encode_to_vec().into(),
+            entry.edition.clone().into(),
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            sequence_column(sequence).into(),
+            i64::try_from(place).unwrap_or(i64::MAX).into(),
+        ])
+        .map_err(unavailable)?
+        .on_conflict(OnConflict::column(Outbox::Id).do_nothing().to_owned())
+        .to_owned())
+}
+
+/// Rows `(id, origin, message, edition)`: up to `count` pending entries,
+/// each stream's in its order (its sequence, then the place in the
+/// write), so a limit takes each stream's oldest first. The order across
+/// streams is the index's, which promises nothing.
+pub(crate) fn pending(count: usize) -> SelectStatement {
+    let order = [
+        Outbox::Domain,
+        Outbox::StreamEdition,
+        Outbox::Root,
+        Outbox::Sequence,
+        Outbox::Place,
+    ];
+    Query::select()
+        .columns([Outbox::Id, Outbox::Origin, Outbox::Message, Outbox::Edition])
+        .from(Outbox::Table)
+        .order_by_columns(ascending(order))
+        .limit(limit(count))
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, sequence, page)`: every stored page, by
 /// stream (the key's order: main's edition `''` first) and sequence. The
@@ -451,29 +565,108 @@ pub(crate) const BULK_LOAD_BEGIN: &str = "INSERT INTO bulk_load (id) VALUES (1)"
 pub(crate) const BULK_LOAD_END: &str = "DELETE FROM bulk_load";
 
 /// An imported position, into a store with none.
-pub(crate) const IMPORT_POSITION: &str =
-    "INSERT INTO positions (domain, edition, root, handler, next) VALUES (?1, ?2, ?3, ?4, ?5)";
+pub(crate) fn import_position(
+    stream: StreamRef<'_>,
+    handler: &str,
+    next: u64,
+) -> Result<InsertStatement, StoreError> {
+    let (aggregate, edition, root) = stream_key(stream);
+    Ok(Query::insert()
+        .into_table(Positions::Table)
+        .columns(POSITION)
+        .values([
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            handler.into(),
+            sequence_column(next).into(),
+        ])
+        .map_err(unavailable)?
+        .to_owned())
+}
 
-/// Clear one pending entry by its id, if its origin is `?2`.
-pub(crate) const CLEAR: &str = "DELETE FROM outbox WHERE id = ?1 AND origin = ?2";
+/// Clear one pending entry by its id, if its origin is `owner`.
+pub(crate) fn clear(id: Uuid, owner: &str) -> DeleteStatement {
+    Query::delete()
+        .from_table(Outbox::Table)
+        .cond_where(Expr::col(Outbox::Id).eq(id.as_bytes().to_vec()))
+        .cond_where(Expr::col(Outbox::Origin).eq(owner))
+        .to_owned()
+}
 
-/// Keep a dead letter (`?1` to `?3`: domain, edition, root; `?4` its
-/// place's kind, `?5` its place, `?6` its component, `?7` the letter),
-/// replacing the one kept under its key.
-pub(crate) const PUT_DEAD_LETTER: &str =
-    "INSERT INTO dead_letters (domain, edition, root, at_kind, at, component, letter) \
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
-     ON CONFLICT (domain, edition, root, at_kind, at, component) DO UPDATE SET letter = excluded.letter";
+/// Whether a `dead_letters` row is `key`'s: its stream's, at its place, of
+/// its component.
+fn letter_of(key: DeadLetterKey<'_>) -> Condition {
+    let (kind, at) = rows::place(key.at);
+    keyed::<DeadLetters>(stream_key(key.stream))
+        .add(Expr::col(DeadLetters::AtKind).eq(kind))
+        .add(Expr::col(DeadLetters::At).eq(at))
+        .add(Expr::col(DeadLetters::Component).eq(key.component))
+}
 
-/// Rows `(at_kind, at, letter)`: a stream's dead letters, in key order
+/// Keep `letter`, replacing the one kept under its key.
+pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, StoreError> {
+    let key = letter.key()?;
+    let (aggregate, edition, root) = stream_key(key.stream);
+    let (kind, at) = rows::place(key.at);
+    Ok(Query::insert()
+        .into_table(DeadLetters::Table)
+        .columns([
+            DeadLetters::Domain,
+            DeadLetters::Edition,
+            DeadLetters::Root,
+            DeadLetters::AtKind,
+            DeadLetters::At,
+            DeadLetters::Component,
+            DeadLetters::Letter,
+        ])
+        .values([
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            kind.into(),
+            at.into(),
+            key.component.into(),
+            letter.letter.encode_to_vec().into(),
+        ])
+        .map_err(unavailable)?
+        .on_conflict(
+            OnConflict::columns([
+                DeadLetters::Domain,
+                DeadLetters::Edition,
+                DeadLetters::Root,
+                DeadLetters::AtKind,
+                DeadLetters::At,
+                DeadLetters::Component,
+            ])
+            .update_column(DeadLetters::Letter)
+            .to_owned(),
+        )
+        .to_owned())
+}
+
+/// Rows `(at_kind, at, letter)` of `dead_letters` under `condition`.
+fn letters(condition: Condition) -> SelectStatement {
+    Query::select()
+        .columns([DeadLetters::AtKind, DeadLetters::At, DeadLetters::Letter])
+        .from(DeadLetters::Table)
+        .cond_where(condition)
+        .to_owned()
+}
+
+/// Rows `(at_kind, at, letter)`: `stream`'s dead letters, in key order
 /// (place, then component).
-pub(crate) const DEAD_LETTERS: &str = "SELECT at_kind, at, letter FROM dead_letters \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 ORDER BY at_kind, at, component";
+pub(crate) fn dead_letters_of(stream: StreamRef<'_>) -> SelectStatement {
+    let order = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
+    letters(keyed::<DeadLetters>(stream_key(stream)))
+        .order_by_columns(ascending(order))
+        .to_owned()
+}
 
-/// Rows `(at_kind, at, letter)`: the dead letter of one key.
-pub(crate) const DEAD_LETTER: &str = "SELECT at_kind, at, letter FROM dead_letters \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND at_kind = ?4 AND at = ?5 \
-     AND component = ?6";
+/// Rows `(at_kind, at, letter)`: the dead letter of `key`.
+pub(crate) fn dead_letter(key: DeadLetterKey<'_>) -> SelectStatement {
+    letters(letter_of(key))
+}
 
 /// Rows `(edition, root)` of `aggregate`'s streams a dead letter is
 /// about, main first, then by edition, each by root.
@@ -487,14 +680,21 @@ pub(crate) fn dead_lettered(aggregate: &str) -> SelectStatement {
         .to_owned()
 }
 
-/// Delete the dead letter of one key.
-pub(crate) const REMOVE_DEAD_LETTER: &str = "DELETE FROM dead_letters \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND at_kind = ?4 AND at = ?5 \
-     AND component = ?6";
+/// Delete the dead letter of `key`.
+pub(crate) fn remove_dead_letter(key: DeadLetterKey<'_>) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetters::Table)
+        .cond_where(letter_of(key))
+        .to_owned()
+}
 
-/// Delete every dead letter about a stream.
-pub(crate) const DELETE_DEAD_LETTERS: &str =
-    "DELETE FROM dead_letters WHERE domain = ?1 AND edition = ?2 AND root = ?3";
+/// Delete every dead letter about `stream`.
+pub(crate) fn delete_dead_letters(stream: StreamRef<'_>) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetters::Table)
+        .cond_where(keyed::<DeadLetters>(stream_key(stream)))
+        .to_owned()
+}
 
 /// Row `(data_version, total_changes())`: what a change token is made of.
 /// Row `(identity, head)`: the feed's identity and the sequence of its last
