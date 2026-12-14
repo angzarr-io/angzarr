@@ -66,9 +66,8 @@ fully-qualified type name.
   14.118), answering `policy::command` and `policy::fact` outputs)
   and the one refusal callback (`on_refused`).
 - `ProjectorDispatch<P>`: the aggregates it consumes (`for_aggregates`, each
-  named; no wildcard, 14.53), event folds (`on_event`) or one batched
-  fold (`with_fold`), and a finish step answering the projection payload
-  (`finish`).
+  named; no wildcard, 14.53), event folds (`on_event`), and a finish
+  step answering the projection payload (`finish`).
 - `UpcasterDispatch`: an upcaster's rules (`rule`, `split_rule`), each
   declaring the types it produces, each payload brought through every rule
   its type reaches, answered keyed (`dispatch`); and its description, what

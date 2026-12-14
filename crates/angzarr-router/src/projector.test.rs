@@ -360,126 +360,6 @@ fn folds_observe_the_run_cover_and_page_sequence() {
     );
 }
 
-// --- the batched fold (a projection a host folds itself, a batch at a time) -
-
-/// Each batched fold call: its page sequences and cover aggregate.
-type FoldCalls = Arc<Mutex<Vec<(Vec<u64>, String)>>>;
-
-/// A projector whose batched fold records each call's page sequences and
-/// cover aggregate, and counts the pages folded.
-fn batched(calls: FoldCalls) -> ProjectorDispatch<Folded> {
-    ProjectorDispatch::new("write-model", Folded::default)
-        .for_aggregates(["order"])
-        .with_fold(move |p: &mut Folded, pages, cover| {
-            calls.lock().unwrap().push((
-                pages.iter().map(pb::EventPage::plain_sequence).collect(),
-                cover.aggregate.clone(),
-            ));
-            p.entries.extend(pages.iter().map(|_| "folded".to_string()));
-            Ok(())
-        })
-        .finish(|p, _events| Ok(counted(p.entries.len())))
-}
-
-#[test]
-fn a_batched_fold_sees_every_page_of_a_consumed_run_in_one_call() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let mut events = run("order", cover_pages("order", 3));
-    for (seq, page) in events.pages.iter_mut().enumerate() {
-        page.sequence = Some(pb::Sequence::at(seq as u64 + 4));
-    }
-    let proj = batched(calls.clone())
-        .dispatch(&project(events))
-        .expect("dispatch");
-    assert_eq!(count(&proj), 3, "all three pages folded");
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec![(vec![4, 5, 6], "order".to_string())]
-    );
-}
-
-#[test]
-fn a_batched_fold_is_not_called_for_an_undeclared_aggregate_or_no_pages() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let d = batched(calls.clone());
-    let proj = d
-        .dispatch(&book("billing", cover_pages("billing", 2)))
-        .expect("dispatch");
-    assert_eq!(count(&proj), 0, "finish still runs");
-    d.dispatch(&book("order", vec![])).expect("dispatch");
-    assert!(calls.lock().unwrap().is_empty());
-}
-
-#[test]
-fn a_batched_fold_failure_names_its_page_or_the_batchs_range() {
-    let mut events = run("order", cover_pages("order", 3));
-    for (page, seq) in events.pages.iter_mut().zip(4..) {
-        page.sequence = Some(pb::Sequence::at(seq));
-    }
-    let events = project(events);
-    let failing = |page_index: Option<usize>| {
-        ProjectorDispatch::new("write-model", Folded::default)
-            .with_projection_type("test.Board")
-            .with_fold(move |_p, _pages, _c| {
-                Err(crate::rebuild::FoldFailure {
-                    page_index,
-                    cause: None,
-                })
-            })
-    };
-    let err = failing(Some(2))
-        .dispatch(&events)
-        .expect_err("the fold failed");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED",
-        &[(angzarr_proto::v1::reason_args::SEQUENCE, "6")],
-        "/test.Board",
-    );
-    let err = failing(Some(9))
-        .dispatch(&events)
-        .expect_err("the fold failed");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED",
-        &[
-            (angzarr_proto::v1::reason_args::FIRST_SEQUENCE, "4"),
-            (angzarr_proto::v1::reason_args::LAST_SEQUENCE, "6"),
-        ],
-        "/test.Board",
-    );
-}
-
-// A batched fold is business code like any per-type fold: its panic is
-// answered, never unwound into the host. The fold names no page, so the
-// failure names the batch's range, its cause ANGZARR_REASON_HANDLER_PANICKED
-// (decision 14.37).
-#[test]
-fn a_panicking_batched_fold_is_a_fold_failure_caused_by_handler_panicked() {
-    let mut events = run("order", cover_pages("order", 2));
-    for (page, seq) in events.pages.iter_mut().zip(4..) {
-        page.sequence = Some(pb::Sequence::at(seq));
-    }
-    let err = ProjectorDispatch::new("write-model", Folded::default)
-        .with_projection_type("test.Board")
-        .with_fold(|_p, _pages, _cover| panic!("index out of bounds"))
-        .dispatch(&project(events))
-        .expect_err("the fold panicked");
-    assert_fold_failed(
-        &err,
-        "ANGZARR_REASON_FOLD_FAILED",
-        &[
-            (angzarr_proto::v1::reason_args::FIRST_SEQUENCE, "4"),
-            (angzarr_proto::v1::reason_args::LAST_SEQUENCE, "5"),
-        ],
-        "/test.Board",
-    );
-    assert_eq!(
-        err.extras.get("cause").map(String::as_str),
-        Some("ANGZARR_REASON_HANDLER_PANICKED")
-    );
-}
-
 // A tombstone (a purge's) puts the projection back to its default: what was
 // folded before it is gone, and the events after it are the projection's
 // alone.
@@ -558,23 +438,9 @@ fn a_projector_with_no_tombstone_handler_skips_it_without_a_handler_warning() {
     assert_eq!(count(&proj), 2);
 }
 
-#[test]
-fn a_batched_fold_is_handed_the_pages_from_the_latest_tombstone() {
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let proj = batched(calls.clone())
-        .dispatch(&book("order", purged_run(3, 2)))
-        .expect("dispatch");
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec![(vec![3, 4, 5], "order".to_string())],
-        "the tombstone first, nothing before it"
-    );
-    assert_eq!(count(&proj), 3);
-}
-
 // An incoming type matches by the fully-qualified name after the last `/`,
 // whatever the prefix (architecture.md, "Type URLs"): a tombstone packed
-// under a resolver host resets the projection, per-type and batched alike.
+// under a resolver host resets the projection.
 #[test]
 fn a_tombstone_under_any_type_url_prefix_resets_the_projection() {
     let mut pages = purged_run(3, 2);
@@ -582,17 +448,7 @@ fn a_tombstone_under_any_type_url_prefix_resets_the_projection() {
         event.type_url = format!("type.googleapis.com{}", event.type_url);
     }
     let proj = counting_projector(None)
-        .dispatch(&book("order", pages.clone()))
-        .expect("dispatch");
-    assert_eq!(count(&proj), 2, "only what follows the tombstone is folded");
-
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    batched(calls.clone())
         .dispatch(&book("order", pages))
         .expect("dispatch");
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec![(vec![3, 4, 5], "order".to_string())],
-        "the tombstone first, nothing before it"
-    );
+    assert_eq!(count(&proj), 2, "only what follows the tombstone is folded");
 }

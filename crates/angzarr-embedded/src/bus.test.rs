@@ -2437,8 +2437,8 @@ async fn a_durable_and_an_ephemeral_projector_share_a_bus() {
 
 #[cfg(feature = "purge")]
 /// A projector the router holds the projection of is handed a purged
-/// stream's tombstone on the bus as its own one-event book: its fold sees
-/// the tombstone first, as in a catch-up.
+/// stream's tombstone on the bus as its own one-event book: its projection
+/// is reset and handed the tombstone, as in a catch-up.
 #[tokio::test]
 async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
     let registry = registry();
@@ -2447,17 +2447,18 @@ async fn a_router_held_projector_is_handed_the_tombstone_on_the_bus() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
     let projector: Box<dyn DynProjectorHandler> = Box::new(
-        angzarr_router::projector::ProjectorDispatch::new("folder", || ()).with_fold(
-            move |_, pages, _| {
-                sink.lock().unwrap().push(
-                    pages
-                        .iter()
-                        .map(|p| p.plain_sequence())
-                        .collect::<Vec<u64>>(),
-                );
-                Ok(())
-            },
-        ),
+        angzarr_router::projector::ProjectorDispatch::new("folder", Vec::new)
+            .on_event(
+                &<angzarr_ports::tombstone::StreamClosed as prost::Name>::full_name(),
+                |projection: &mut Vec<u64>, _, page| {
+                    projection.push(page.sequence.sequence);
+                    Ok(())
+                },
+            )
+            .finish(move |projection, _| {
+                sink.lock().unwrap().push(std::mem::take(projection));
+                Ok(crate::Any::default())
+            }),
     );
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);

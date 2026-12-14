@@ -19,8 +19,8 @@
 //! after it are the projection's alone. A projector that keeps state
 //! outside its projection (an external store) opts into being handed the
 //! tombstone by registering a handler for [`StreamClosed`]'s type name
-//! ([`ProjectorDispatch::on_event`]); a batched fold is always handed it,
-//! first. One with no such handler skips it silently.
+//! ([`ProjectorDispatch::on_event`]). One with no such handler skips it
+//! silently.
 //!
 //! [`StreamClosed`]: angzarr_ports::tombstone::StreamClosed
 
@@ -31,10 +31,7 @@ use angzarr_proto::Any;
 use crate::cpb;
 use crate::error::{call_handler, map_handler_error, CodedError, HandlerError};
 use crate::pb;
-use crate::rebuild::{
-    fold_cause, fold_error, is_tombstone, page_fold_error, run_fold, run_page_fold, FoldFailure,
-    PageOrigin,
-};
+use crate::rebuild::{fold_cause, is_tombstone, page_fold_error, run_page_fold, PageOrigin};
 
 pub use crate::PageContext;
 
@@ -48,19 +45,12 @@ pub type EventFn<P> =
 pub type FinishFn<P> =
     Box<dyn Fn(&mut P, &pb::EventBook) -> Result<angzarr_proto::Any, HandlerError> + Send + Sync>;
 
-/// Folds every page of a consumed book into the projection in one call: the
-/// batched alternative to per-type folds, for a host that folds its
-/// projection itself, a batch at a time.
-pub type BatchFoldFn<P> =
-    Box<dyn Fn(&mut P, &[pb::EventPage], &pb::Cover) -> Result<(), FoldFailure> + Send + Sync>;
-
 /// The dispatch table for one projector component.
 pub struct ProjectorDispatch<P> {
     name: String,
     factory: Box<dyn Fn() -> P + Send + Sync>,
     aggregates: Option<HashSet<String>>,
     handlers: HashMap<String, EventFn<P>>,
-    fold: Option<BatchFoldFn<P>>,
     finish: Option<FinishFn<P>>,
     /// The projection message's type URL ("" when undeclared).
     projection_type_url: String,
@@ -74,26 +64,9 @@ impl<P> ProjectorDispatch<P> {
             factory: Box::new(factory),
             aggregates: None,
             handlers: HashMap::new(),
-            fold: None,
             finish: None,
             projection_type_url: String::new(),
         }
-    }
-
-    /// Folds through one batched `fold` instead of the per-type folds: a
-    /// delivery whose aggregate the projector consumes hands it every page (and
-    /// the book's cover) in a single call, and none when there are none. Its
-    /// failure, or its panic, fails the delivery as a handler bug
-    /// ([`fold_error`]; a panic's cause ANGZARR_REASON_HANDLER_PANICKED).
-    pub fn with_fold(
-        mut self,
-        fold: impl Fn(&mut P, &[pb::EventPage], &pb::Cover) -> Result<(), FoldFailure>
-            + Send
-            + Sync
-            + 'static,
-    ) -> Self {
-        self.fold = Some(Box::new(fold));
-        self
     }
 
     /// Declares the projection message's fully-qualified name, named by a
@@ -169,23 +142,7 @@ impl<P> ProjectorDispatch<P> {
             None => true,
         };
 
-        if let (true, Some(fold)) = (consumed, self.fold.as_ref()) {
-            // A tombstone resets the projection: what the run holds before
-            // the latest one is not folded, and the fold is handed the
-            // tombstone itself, first, so a projector that keeps state
-            // outside its projection can clear it.
-            let pages = &events.pages[events.pages.iter().rposition(is_tombstone).unwrap_or(0)..];
-            if !pages.is_empty() {
-                run_fold(|| fold(&mut projection, pages, cover)).map_err(|failure| {
-                    fold_error(
-                        PageOrigin::Persisted,
-                        pages,
-                        &failure,
-                        &self.projection_type_url,
-                    )
-                })?;
-            }
-        } else if consumed {
+        if consumed {
             for page in &events.pages {
                 let Some(event_any) = crate::page_event(page) else {
                     continue;

@@ -1005,8 +1005,7 @@ sequence (`next_sequence` counts it), and whoever folds the stream wipes
 what came before it. The framework does the wiping wherever it holds the
 state (owner ruling 2026-11-26): an aggregate's rebuild, and the router's
 projector fold (`ProjectorDispatch`), which puts a projection back to its
-default at a tombstone before what follows folds, a batched fold being
-handed the run from the latest tombstone, inclusive. A projector that keeps
+default at a tombstone before what follows folds. A projector that keeps
 state outside its projection (an external store) is handed the tombstone
 itself, by registering a handler for `StreamClosed`'s type name, to clear
 it; one with no handler skips it silently. A projector the framework does
