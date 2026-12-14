@@ -47,26 +47,33 @@ impl Run<'_> {
     /// 2026-12-12). An entry whose trigger is no longer read is left; one
     /// whose trigger does not upcast is left too, its failure answered, as
     /// a step's on that trigger is ([`Run::settle_managers`]).
-    pub(super) async fn relay_owed<P: Port>(&mut self, port: &mut P) -> Result<(), Failed> {
+    pub(super) async fn relay_owed<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+    ) -> Result<(), Failed> {
         let registry = self.registry;
         let mut failed = None;
         for manager in registry.all_managers() {
-            if let Err(error) = self.relay_owed_of(port, manager).await {
+            if let Err(error) = self
+                .relay_owed_of(port, OutboxOwner::Manager(manager))
+                .await
+            {
                 failed = Some(keep_failure(failed, error));
             }
         }
         failed.map_or(Ok(()), Err)
     }
 
-    /// [`Run::relay_owed`] for `manager` alone, the registry's or a bus's.
-    pub(super) async fn relay_owed_of<P: Port>(
+    /// [`Run::relay_owed`] for `owner` alone: a process manager, the
+    /// registry's or a bus's, or a policy a bus serves.
+    pub(super) async fn relay_owed_of<S: Store>(
         &mut self,
-        port: &mut P,
-        manager: &ProcessManagerEntry,
+        port: &mut StorePort<'_, S>,
+        owner: OutboxOwner<'_>,
     ) -> Result<(), Failed> {
         let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
         let mut failed = None;
-        for entry in port.owed(&manager.name).await.map_err(store)? {
+        for entry in port.owed(owner.name()).await.map_err(store)? {
             let Some(order) = Order::unpacked(&entry.message) else {
                 continue;
             };
@@ -89,7 +96,7 @@ impl Run<'_> {
                 ..EventBook::default()
             };
             let entries = std::slice::from_ref(&entry);
-            let relayed = self.relay_managed(port, manager, &book, vec![order], entries, &[]);
+            let relayed = self.relay_entries(port, owner, &book, vec![order], entries, &[]);
             if let Err(error) = relayed.await {
                 failed = Some(keep_failure(failed, error));
             }
@@ -102,9 +109,9 @@ impl Run<'_> {
     /// is never a trigger, an edition's run starts at its fork (below it is
     /// its parent's timeline, handled there; decision 14.107), and a step
     /// that fails holds the position at its trigger.
-    pub(super) async fn settle_managers<P: Port>(
+    pub(super) async fn settle_managers<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         source: &Cover,
         path: &[Step],
     ) -> Result<(), Failed> {
@@ -139,9 +146,9 @@ impl Run<'_> {
     /// failure keeping them is the step's answer over its own failure
     /// ([`keep_failure`]), a lost letter never hidden behind the failure it
     /// records.
-    pub(super) async fn run_manager<P: Port>(
+    pub(super) async fn run_manager<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         source: &Cover,
         (held, parts): (u64, &[EventPage]),
@@ -166,9 +173,9 @@ impl Run<'_> {
     /// instance's stream, up to the race re-run cap. A write another
     /// instance of the kernel covered (it moved the position past the
     /// trigger) is the step done, with nothing of its own sent.
-    async fn manage<P: Port>(
+    async fn manage<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         source: &Cover,
         (held, parts): (u64, &[EventPage]),
@@ -221,10 +228,10 @@ impl Run<'_> {
                 }),
                 recorded_at: Some(recorded_at),
             };
-            let managed = (self
-                .reacted(port, manager, &book, &request, &position)
-                .await)
-                .map_err(failed)?;
+            let request = &request;
+            let react = move || manager.handler.react(request);
+            let reacted = self.reacted(port, react, (&book, manager.component()), &position);
+            let managed = reacted.await.map_err(failed)?;
             let at = (&instance, head, recorded_at);
             let managed = match self.checked(manager, &book, at, managed, None) {
                 Ok(managed) => managed,
@@ -262,58 +269,16 @@ impl Run<'_> {
                 self.queue.push_back((instance, path.to_vec()));
             }
             return self
-                .relay_managed(port, manager, &book, managed.orders, &entries, path)
+                .relay_entries(
+                    port,
+                    OutboxOwner::Manager(manager),
+                    &book,
+                    managed.orders,
+                    &entries,
+                    path,
+                )
                 .await;
         }
-    }
-
-    /// `manager`'s React for `request`, retried as a policy's is
-    /// ([`Run::policy_retried`]). Its failure dead-letters the handed book as
-    /// rejected_events, at its retries when it was retried, the position
-    /// following the bug setting.
-    async fn reacted<P: Port>(
-        &self,
-        port: &mut P,
-        manager: &ProcessManagerEntry,
-        book: &EventBook,
-        request: &cpb::ProcessManagerRequest,
-        position: &[Advance<'_>],
-    ) -> Result<cpb::ProcessManagerResponse, StepError> {
-        let mut retries = 0;
-        let reacted = loop {
-            let reacted = (manager.handler.react(request).await).map_err(route::from_handler);
-            match &reacted {
-                Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
-                    let backoff = self.retry.backoff(retries, self.wait.draw());
-                    self.wait.wait(backoff).await;
-                    retries += 1;
-                }
-                _ => break reacted,
-            }
-        };
-        let error = match reacted {
-            Ok(response) => return Ok(response),
-            Err(error) => error,
-        };
-        let retried = self.policy_retried(&error);
-        let failure = route::report(&error);
-        let error = KernelError::Router(error);
-        let (payload, component) = (Payload::RejectedEvents(book.clone()), manager.component());
-        match retried {
-            true => write_at_cap(
-                self.letters,
-                payload,
-                component,
-                Cause::Kernel(&error),
-                retries,
-            ),
-            false => dead_letter::write(self.letters, payload, component, Cause::Kernel(&error)),
-        }
-        self.past_bug(port, position).await?;
-        Err(match retried {
-            true => StepError::Kernel(error),
-            false => StepError::PolicyFailed(failure),
-        })
     }
 
     /// `response`, `manager`'s answer to `book`, checked and stamped: its
@@ -438,14 +403,16 @@ impl Run<'_> {
         );
     }
 
-    /// Send `orders`, `manager`'s outputs for `book`, each its outbox
-    /// entry of `entries`, each a step of its own whatever came of those
-    /// before it. Of the failures, a store failure whatever failed before
-    /// it, else the first ([`keep_failure`]).
-    async fn relay_managed<P: Port>(
+    /// Send `orders`, `owner`'s outputs for `book`, each its outbox entry
+    /// of `entries`, each a step of its own whatever came of those before
+    /// it, each entry cleared once its step is done, with the dead letters
+    /// the step raised ([`StorePort::clear_entry`]). Of the failures, a
+    /// store failure whatever failed before it, else the first
+    /// ([`keep_failure`]).
+    pub(super) async fn relay_entries<S: Store>(
         &mut self,
-        port: &mut P,
-        manager: &ProcessManagerEntry,
+        port: &mut StorePort<'_, S>,
+        owner: OutboxOwner<'_>,
         book: &EventBook,
         orders: Vec<Order>,
         entries: &[OutboxEntry],
@@ -458,16 +425,13 @@ impl Run<'_> {
                 stream: order.cover().clone(),
                 cause: order.trigger().clone(),
             });
-            let (done, error) = Box::pin(self.send_managed(port, manager, book, &order)).await;
+            let sent = Box::pin(self.send_owed(port, owner, (book, &order, entry), &path));
+            let (done, error) = sent.await;
             if done {
-                let at = (order.trigger().stream.as_ref()).map(|stream| {
-                    (
-                        stream,
-                        order.trigger().sequence.unwrap_or_default().sequence,
-                    )
-                });
-                let cleared = port.clear_entry(&manager.name, &entry.id, at).await;
-                if let Err(e) = cleared {
+                let plain = matches!(owner, OutboxOwner::Policy(_));
+                let at = placed_at(order.trigger());
+                let cleared = port.clear_entry((owner.name(), plain), &entry.id, at);
+                if let Err(e) = cleared.await {
                     let store = StepError::Kernel(KernelError::Store(e));
                     failed = Some(keep_failure(failed, (path.clone(), store)));
                 }
@@ -479,44 +443,47 @@ impl Run<'_> {
         failed.map_or(Ok(()), Err)
     }
 
-    /// `order`'s step, and what came of it: whether its outbox entry is
-    /// done (landed, settled by its dead letter, a handler's bug
-    /// dead-lettered, a failure given up at its cap, or a fact its
-    /// destination refuses as bad output, its trigger dead-lettered as
-    /// `manager`'s bug: process-managers.md §6), and its failure
-    /// ([`Run::unlanded`]). A fact not recorded, a failure the kernel would
-    /// run again, and `manager`'s bad fact under [`OnPolicyBug::Stay`],
-    /// leave the entry pending.
-    async fn send_managed<P: Port>(
+    /// `order`'s step, `owner`'s output for `book` (its outbox `entry`),
+    /// and what came of it ([`Run::sent`]): whether its entry is done
+    /// (landed, settled by its dead letter, a handler's bug dead-lettered,
+    /// a failure given up at its cap, a typed refusal its owner's refusal
+    /// callback answered, or a fact its destination refuses as bad output,
+    /// its trigger dead-lettered as `owner`'s bug: process-managers.md §6),
+    /// and its failure. A fact not recorded, a failure the kernel would run
+    /// again, and the owner's bad fact under [`OnPolicyBug::Stay`] leave
+    /// the entry pending; so does a policy's refused command, whose entry
+    /// its refusal callback's answer replaces ([`Run::translated`]). What
+    /// a policy's output wrote is queued at `path`, a process manager's at
+    /// none.
+    async fn send_owed<S: Store>(
         &mut self,
-        port: &mut P,
-        manager: &ProcessManagerEntry,
-        book: &EventBook,
-        order: &Order,
+        port: &mut StorePort<'_, S>,
+        owner: OutboxOwner<'_>,
+        (book, order, entry): (&EventBook, &Order, &OutboxEntry),
+        path: &[Step],
     ) -> (bool, Option<StepError>) {
         let checked = match order.check_logged(self.registry.catalog(), self.letters, book) {
             Ok(checked) => checked,
             Err(m) => return (true, Some(StepError::Kernel(KernelError::Malformed(m)))),
         };
-        let delivered = checked.identify(self.sampled);
-        let raised = self.letters.count();
-        let failure = match self.step(port, delivered.clone(), &[]).await {
-            Ok(stepped) => {
-                self.enqueue(stepped, Vec::new());
-                return (true, None);
-            }
-            Err(failure) => failure,
+        let queued = match owner {
+            OutboxOwner::Policy(_) => path,
+            OutboxOwner::Manager(_) => &[],
         };
-        if self.settled_by_letter(&delivered, &failure, raised) {
-            return (true, None);
-        }
-        let sender = (manager.component(), book);
-        match self.unlanded(sender, &delivered, failure, raised) {
-            Err(rejected) => {
-                let refused = (&rejected, &delivered);
+        let sender = (owner.component(), book);
+        let (rejected, delivered) = match self.sent(port, sender, checked, &[], queued).await {
+            Ok(unlanded) => return unlanded.map_or((true, None), |u| u.entry(self.policy_bug)),
+            Err(refused) => refused,
+        };
+        let refused = (&rejected, &delivered);
+        match owner {
+            OutboxOwner::Policy(policy) => {
+                let translated = self.translated(port, policy, book, entry, refused);
+                (false, Box::pin(translated).await)
+            }
+            OutboxOwner::Manager(manager) => {
                 Box::pin(self.refused_managed(port, manager, book, refused)).await
             }
-            Ok(unlanded) => unlanded.entry(self.policy_bug),
         }
     }
 }
@@ -536,9 +503,9 @@ impl Run<'_> {
     /// instance named (decision 14.151). What came of it: whether the
     /// refused command's entry is done (a store's failure leaves it
     /// pending), and its failure.
-    async fn refused_managed<P: Port>(
+    async fn refused_managed<S: Store>(
         &mut self,
-        port: &mut P,
+        port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         book: &EventBook,
         (rejected, delivered): (&Rejected, &Identified),
@@ -582,7 +549,10 @@ impl Run<'_> {
             });
             let managed = match checked {
                 Ok(managed) => managed,
-                Err(error) => return (true, Some(self.refusal_bug(manager, refused, error))),
+                Err(error) => {
+                    let bug = self.refusal_bug(manager.component(), refused, error);
+                    return (true, Some(bug));
+                }
             };
             let entries: Vec<OutboxEntry> = (managed.orders.iter())
                 .map(|order| entry(&manager.name, order))
@@ -606,7 +576,14 @@ impl Run<'_> {
                 self.queue.push_back((instance, Vec::new()));
             }
             let relayed = self
-                .relay_managed(port, manager, book, managed.orders, &entries, &[])
+                .relay_entries(
+                    port,
+                    OutboxOwner::Manager(manager),
+                    book,
+                    managed.orders,
+                    &entries,
+                    &[],
+                )
                 .await;
             return (true, relayed.err().map(|(_, error)| error));
         }
@@ -620,26 +597,12 @@ impl Run<'_> {
     fn recorded_at(&self, history: &angzarr_ports::Slice) -> prost_types::Timestamp {
         crate::not_before(history.last_recorded_at.as_ref(), self.sampled.now)
     }
+}
 
-    /// `manager`'s refusal callback's bug, `error`: `refused`, the request
-    /// it was handed, dead-lettered rejected_refusal (decision 14.151).
-    fn refusal_bug(
-        &self,
-        manager: &ProcessManagerEntry,
-        refused: angzarr_router::pb::RefusedCommand,
-        error: KernelError,
-    ) -> StepError {
-        dead_letter::write(
-            self.letters,
-            dead_letter::refusal(refused),
-            manager.component(),
-            Cause::Kernel(&error),
-        );
-        match error {
-            KernelError::Router(coded) => StepError::PolicyFailed(route::report(&coded)),
-            error => StepError::Kernel(error),
-        }
-    }
+/// Where the letters of a step `trigger` set off are placed: its stream
+/// and sequence.
+pub(super) fn placed_at(trigger: &EventRef) -> Option<(&Cover, u64)> {
+    (trigger.stream.as_ref()).map(|stream| (stream, trigger.sequence.unwrap_or_default().sequence))
 }
 
 /// The instance `trigger` of `source` belongs to: `manager`'s aggregate,

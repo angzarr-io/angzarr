@@ -1064,8 +1064,8 @@ reads the predecessors from the store and hands them first.
   entry replaced by its ReactToRefusal fact's in one write), and settles the
   inline chain and projectors after it; an entry left pending (a crash, a
   failure run again) is relayed when the policy is next served
-  (`Kernel::relay_pending`), as a served process manager's owed output
-  is sent (`Kernel::relay_owed_served`), before its subscription is
+  (`Kernel::relay_served`), as a served process manager's owed output
+  is sent (the same), before its subscription is
   served, each with its trigger upcast as its step's was. A store failure
   there, a relayed step's or one keeping its dead letters included, fails
   the serve (owner's rulings, 2026-12-12): the entry stays pending (unless

@@ -54,13 +54,12 @@ use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
 use super::dead_letter::Component;
-use super::error::{Failure, KernelError};
-use super::handle::{Kernel, Wait};
+use super::error::KernelError;
+use super::handle::{Kernel, OutboxOwner, Wait};
 use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
 use super::registry::{PolicyEntry, ProcessManagerEntry};
-use super::route::Rejected;
 use super::store::{
     step_mark, Advance, CommitNotify, Outbox, PositionKey, Processed, ReadStore, Store, StoreError,
     StreamRef, Watch,
@@ -175,33 +174,6 @@ impl BusPolicy {
             Served::Manager(entry) => entry.component(),
         }
     }
-}
-
-/// A served policy's step's failure, as a report.
-fn step_report(failure: Failure<std::convert::Infallible>) -> Report {
-    let failure: Failure<Rejected> = match failure {
-        Failure::Rejected(never) => match never {},
-        Failure::Downstream {
-            path,
-            error,
-            dead_letters,
-        } => Failure::Downstream {
-            path,
-            error,
-            dead_letters,
-        },
-        Failure::Kernel(error) => Failure::Kernel(error),
-        Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        } => Failure::Projection {
-            committed,
-            failures,
-            dead_letters,
-        },
-    };
-    Report::of(&failure)
 }
 
 /// What a bus is served on: the store, the kernel its handlers' failures
@@ -469,12 +441,13 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     ) -> Result<(), KernelError> {
         let now = (self.clock)();
         match handler {
-            Handler::Policy(BusPolicy {
-                served: Served::Policy(entry),
-            }) => self.kernel.relay_pending(self.store, entry, now).await,
-            Handler::Policy(BusPolicy {
-                served: Served::Manager(entry),
-            }) => self.kernel.relay_owed_served(self.store, entry, now).await,
+            Handler::Policy(BusPolicy { served }) => {
+                let owner = match served {
+                    Served::Policy(entry) => OutboxOwner::Policy(entry),
+                    Served::Manager(entry) => OutboxOwner::Manager(entry),
+                };
+                self.kernel.relay_served(self.store, owner, now).await
+            }
             Handler::Projector { .. } => Ok(()),
         }
     }
@@ -571,7 +544,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         let Err(failure) = reacted else {
             return Answer::Handled;
         };
-        let failure = step_report(failure);
+        let failure = Report::of(&failure);
         let at = match StreamRef::try_from(item.stream) {
             Ok(stream) => {
                 let position = PositionKey {

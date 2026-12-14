@@ -2,6 +2,7 @@
 //! the store refuses it, so a policy, a process manager and the bus's
 //! tombstone all agree on when a step is done.
 
+use std::future::Future;
 use std::pin::Pin;
 use std::sync::Mutex;
 use std::task::{Context, Poll, Waker};
@@ -288,7 +289,7 @@ fn a_clear_keeps_its_owners_letters_and_others_first() {
     }
     let mut port = StorePort::new(&store, &letters, None);
     let id = angzarr_ports::Uuid::try_from(&crate::toys::command_id(1)).unwrap();
-    let cleared = port.clear_entry(READER, &id, Some((&account, 0)));
+    let cleared = port.clear_entry((READER, false), &id, Some((&account, 0)));
     crate::testing::block_on_ready(cleared).unwrap();
     assert_eq!(letter_writes(&store), [vec![OTHER], vec![READER]]);
     let last = store.writes().pop().unwrap();
@@ -695,7 +696,7 @@ fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
 }
 
 /// A process manager's step writes its events through a write of its own
-/// ([`Port::write_managed`]): its publish is retried and, given up,
+/// ([`StorePort::write_managed`]): its publish is retried and, given up,
 /// reported once as a command's is, or a process manager's events would
 /// go unpublished with no trace.
 #[test]
