@@ -41,11 +41,6 @@ workspace_wide := "Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml 
 # under target/.
 staged_tree := "target/staged-tree"
 
-# No crate needs a feature turned on, or a step run, to be tested.
-feature_rules := ""
-features_prepare := ""
-test_also := "test-plain"
-
 # The features `lint-purge` and `test-purge` turn on across the workspace: the
 # flavour with every optional capability on, `purge` and angzarr-coordinator-
 # grpc's `tls`, which no crate turns on (ring is its one crypto provider; it
@@ -159,11 +154,10 @@ wasm:
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
 # verdict (`_mutants-verdict`) over fixture cargo-mutants outputs, and the
-# Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and the
-# refusal of a feature rule, and every workspace member's place in the
-# mutation pass (a group, a threshold, its sources), and the pre-push gate's
-# shared mutation lock, and the gates' joining of the machine jobserver
-# (gates/jobserver.sh).
+# Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and every
+# workspace member's place in the mutation pass (a group, a threshold, its
+# sources), and the pre-push gate's shared mutation lock, and the gates'
+# joining of the machine jobserver (gates/jobserver.sh).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -211,7 +205,7 @@ test-pkg +packages: (_require-nextest "test-pkg")
 # tests), which `test`'s build of the whole workspace, its dev-dependencies'
 # features on, cannot hold: scripts/plain-test.sh runs the crates holding them
 # alone, as `test-pkg` does, and fails if one of them is built with its X on.
-# `test` runs it after the workspace's tests (`test_also`).
+# `test` runs it after the workspace's tests.
 [no-exit-message]
 test-plain: (_require-nextest "test-plain")
     @just _run test-plain "feature-off tests" tests scripts/plain-test.sh

@@ -23,27 +23,17 @@
 #   workspace_wide       bash globs (`*` crossing `/`) of staged paths outside
 #                        any crate that test the whole workspace.
 #   staged_tree          where `_staged-tree` puts its throwaway worktree,
-#                        relative to the checkout; `{name}` is replaced by the
-#                        checkout directory's name. Inside target/ unless a
+#                        relative to the checkout. Inside target/ unless a
 #                        relative path dependency needs the same depth.
-#   feature_rules        "<package>=<feature> ...": a feature turned on whenever
-#                        that package is tested. Never in a mutation run: the
-#                        mutation recipes refuse a non-empty one
-#                        (`_mutants-no-features`; a crate turns its own
-#                        features on for its tests through a dev-dependency
-#                        on itself).
-#   features_prepare     a recipe of the justfile's, run before the tests
-#                        whenever a feature rule turns a feature on.
-#   test_also            a recipe of the justfile's that `test` runs once the
-#                        workspace's tests pass: tests a build of the whole
-#                        workspace cannot hold (one with a feature off that
-#                        another crate's dev-dependency turns on).
 #   purge_flavour        the features `test-purge` turns on across the
 #                        workspace (space separated, `<package>/<feature>`
 #                        for one package's): the flavour with every optional
 #                        capability on.
 #
-# and this recipe, which the hooks call: `lint` (clippy, through `_run`).
+# and these recipes: `lint` (clippy, through `_run`), which the hooks call,
+# and `test-plain`, which `test` runs once the workspace's tests pass: the
+# tests a build of the whole workspace cannot hold (one with a feature off
+# that another crate's dev-dependency turns on).
 #
 # Needs bash, git, jq, flock, setsid, ps and pkill (util-linux, procps),
 # cargo-nextest, cargo-deny, cargo-mutants (mutants-staged), cherenkov (mutants-push,
@@ -210,12 +200,11 @@ secrets-scan-staged:
         gitleaks git --pre-commit --staged --redact --verbose --no-banner --no-color \
         --config '{{gates_root}}/.gitleaks.toml' '{{gates_root}}'
 
-# Every test in the workspace, by cargo-nextest (`_tests`), every feature of
-# `feature_rules` on; then `test_also`, if any.
+# Every test in the workspace, by cargo-nextest (`_tests`); then `test-plain`.
 [no-exit-message]
 test: (_require-nextest "test")
     @just --justfile '{{gates_root}}/justfile' _run test workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
-    @if [ -n '{{test_also}}' ]; then just --justfile '{{gates_root}}/justfile' {{test_also}}; fi
+    @just --justfile '{{gates_root}}/justfile' test-plain
 
 # `test`, with `purge_flavour`'s features on (the flavour with the purge
 # capability, and every other optional one). `GATE_FEATURES` is read by
@@ -337,12 +326,11 @@ _test-affected:
 # The test run of `test` and `test-staged`: cargo-nextest over the packages
 # named (or --workspace), each test in its own process, without stopping at
 # the first failure; then the doc tests of those with a library, which nextest
-# cannot run, once the rest pass. `feature_rules` turns on the features of the
-# packages selected (all of them for --workspace), after `features_prepare`.
-# The tests are built first by cargo, whose short messages nextest has no
-# form of. Exits 101 if they did not build, else with nextest's code if it
-# failed (100: a test failed), else 102 if a doc test failed. 100 and 102 are
-# red tests, which `test-commit` allows off the default branch; 101 is not.
+# cannot run, once the rest pass. The tests are built first by cargo, whose
+# short messages nextest has no form of. Exits 101 if they did not build, else
+# with nextest's code if it failed (100: a test failed), else 102 if a doc
+# test failed. 100 and 102 are red tests, which `test-commit` allows off the
+# default branch; 101 is not.
 [positional-arguments]
 [no-exit-message]
 _tests +packages:
@@ -359,20 +347,13 @@ _tests +packages:
         terse=(--status-level pass --final-status-level flaky --success-output never --failure-output immediate)
         cargo_terse=()
     fi
-    read -ra rules <<< "{{feature_rules}}"
     features=()
     if [ "$1" = --workspace ]; then
         selection=(--workspace)
         doc=(--workspace)
-        for rule in ${rules[@]+"${rules[@]}"}; do features+=(--features "${rule#*=}"); done
     else
         selection=() doc=()
-        for name in "$@"; do
-            selection+=(--package "$name")
-            for rule in ${rules[@]+"${rules[@]}"}; do
-                [ "${rule%%=*}" = "$name" ] && features+=(--features "${rule#*=}")
-            done
-        done
+        for name in "$@"; do selection+=(--package "$name"); done
         # `cargo test --doc` refuses a package without a library (a proc-macro
         # crate is one: its doc examples, compile_fail ones too, run).
         # (jq on Windows ends its lines with CRLF: \r is a delimiter here.)
@@ -392,14 +373,8 @@ _tests +packages:
         for extra in ${GATE_FEATURES:-}; do
             if printf '%s\n' "$declared" | grep -qx "$extra"; then printf '%s\n' --features "$extra"; fi
         done
-        for rule in ${rules[@]+"${rules[@]}"}; do
-            [ "${rule%%=*}" = "$1" ] && printf '%s\n' --features "${rule#*=}"
-        done
         return 0
     }
-    if [ "${#features[@]}" -gt 0 ] && [ -n "{{features_prepare}}" ]; then
-        just --justfile "$root/justfile" {{features_prepare}}
-    fi
     cargo test --manifest-path "$root/Cargo.toml" --no-run ${cargo_terse[@]+"${cargo_terse[@]}"} "${selection[@]}" ${features[@]+"${features[@]}"}
     # A test target with `harness = false` (a cucumber runner) cannot be listed by
     # nextest (it has no `--list`): nextest skips it by binary id and `cargo test`
@@ -474,11 +449,10 @@ _require-nextest gate:
 # turns the tests green.
 #
 # A pushed commit is judged by its own tree's recipes, so a commit from before
-# this recipe existed cannot be: merge or rebase it first. A non-empty
-# `feature_rules` is refused before anything runs (`_mutants-no-features`).
+# this recipe existed cannot be: merge or rebase it first.
 [positional-arguments]
 [no-exit-message]
-mutants-push remote *lefthook: (_mutants-no-features "mutants-push")
+mutants-push remote *lefthook:
     #!/usr/bin/env bash
     set -euo pipefail
     root='{{gates_root}}'
@@ -567,7 +541,7 @@ _cherenkov-pushed scope files:
 # log, as `_mutants-judge` does.
 [positional-arguments]
 [no-exit-message]
-_cherenkov-judge gate files: (_mutants-no-features gate)
+_cherenkov-judge gate files:
     #!/usr/bin/env bash
     set -euo pipefail
     gate=$1
@@ -697,9 +671,9 @@ _cherenkov-judge gate files: (_mutants-no-features gate)
 #
 # Red tests fail it, as they do `mutants-push`, on every branch: when the
 # staged tree's tests fail unmutated (cargo-mutants' baseline, exit 4), no
-# mutant can be judged. A non-empty `feature_rules` is refused, as there.
+# mutant can be judged.
 [no-exit-message]
-mutants-staged: (_mutants-no-features "mutants-staged")
+mutants-staged:
     #!/usr/bin/env bash
     set -euo pipefail
     just --justfile '{{gates_root}}/justfile' _require-mutants mutants-staged
@@ -722,7 +696,7 @@ mutants-staged: (_mutants-no-features "mutants-staged")
 # judges the tree as it stands.
 # Mutation-test every crate (HEAD) with Cherenkov, judged per tier.
 [no-exit-message]
-mutants-all: (_mutants-no-features "mutants-all")
+mutants-all:
     #!/usr/bin/env bash
     set -euo pipefail
     root='{{gates_root}}'
@@ -796,20 +770,6 @@ _require-mutants gate:
         exit 1
     fi
 
-# No feature rule reaches a mutation run (ctxloom rulings 99/105): cargo
-# mutants builds every package it mutates with the features it is given, so a
-# rule for one crate is a configuration error for every other (ctxloom's
-# hollow pass of 2026-11-10: 300 builds unviable, judged nothing). A crate
-# whose tests need a feature of its own turns it on through a dev-dependency
-# on itself (`<crate> = { path = ".", features = ["<feature>"] }`).
-[no-exit-message]
-_mutants-no-features gate:
-    #!/usr/bin/env bash
-    if [ -n "{{feature_rules}}" ]; then
-        echo "FAIL {{gate}}: feature_rules is set (\"{{feature_rules}}\"), and no feature rule may reach the mutation run; a crate turns its own features on for its tests through a dev-dependency on itself" >&2
-        exit 1
-    fi
-
 # Inside the staged tree: `_mutants-judge` over the staged diff, run as the gate.
 [no-exit-message]
 _mutants-affected:
@@ -841,7 +801,7 @@ _mutants-affected:
 # started outside the run is in it.
 [positional-arguments]
 [no-exit-message]
-_mutants-judge gate patch: (_mutants-no-features gate)
+_mutants-judge gate patch:
     #!/usr/bin/env bash
     set -euo pipefail
     gate=$1
@@ -1049,8 +1009,7 @@ _scratch-tree source +recipe:
     mkdir -p "$top/target"
     exec 9> "$top/target/.staged-tree.lock"
     flock 9
-    relative='{{staged_tree}}'
-    tree=$(realpath -m "$top/${relative//\{name\}/$(basename "$top")}")
+    tree=$(realpath -m "$top/{{staged_tree}}")
     scratch=$(mktemp -d)
     # Only this tree and its own record: never a repository-wide prune, which
     # in a container that mounts only this checkout deletes every other
