@@ -603,7 +603,8 @@ pub(crate) mod stall {
 /// Whether the database holds nothing committed: no table, index or
 /// anything else in its schema.
 pub(crate) async fn empty(conn: &mut SqliteConnection) -> Result<bool, StoreError> {
-    let entries: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_master")
+    let (sql, values) = statements::sqlite(&statements::schema_entries());
+    let entries: i64 = sqlx::query_scalar_with(&sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(opening)?;
@@ -618,15 +619,17 @@ type StoredRow = (String, String, Vec<u8>, i64, Vec<u8>);
 /// Run under the migration's lock, the first time a store migrates the
 /// file past 0003, and marked done, so a reopen scans nothing again.
 pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreError> {
-    let done: i64 = sqlx::query_scalar(statements::BACKFILL_DONE)
-        .bind(statements::EVENTS_META_BACKFILL)
+    let (sql, values) =
+        statements::sqlite(&statements::backfill_done(statements::EVENTS_META_BACKFILL));
+    let done: i64 = sqlx::query_scalar_with(&sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(unavailable)?;
     if done != 0 {
         return Ok(());
     }
-    let unfilled: Vec<StoredRow> = sqlx::query_as(statements::UNFILLED)
+    let (sql, values) = statements::sqlite(&statements::unfilled());
+    let unfilled: Vec<StoredRow> = sqlx::query_as_with(&sql, values)
         .fetch_all(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -641,20 +644,16 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
                 .0,
         );
         let page = rows::page(&cover, sequence, wire, &bytes)?;
-        let (correlation_id, recorded_at) = statements::meta_columns(&page);
-        sqlx::query(statements::FILL)
-            .bind(aggregate)
-            .bind(edition)
-            .bind(root)
-            .bind(sequence)
-            .bind(correlation_id)
-            .bind(recorded_at)
+        let fill = statements::fill((aggregate, edition, root), sequence, &page);
+        let (sql, values) = statements::sqlite(&fill);
+        sqlx::query_with(&sql, values)
             .execute(&mut *conn)
             .await
             .map_err(unavailable)?;
     }
-    sqlx::query(statements::BACKFILL_RAN)
-        .bind(statements::EVENTS_META_BACKFILL)
+    let ran = statements::backfill_ran(statements::EVENTS_META_BACKFILL);
+    let (sql, values) = statements::sqlite(&ran);
+    sqlx::query_with(&sql, values)
         .execute(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -749,14 +748,6 @@ const SQLITE_NOTADB: i32 = 26;
 // fork rows and removes an edition stream's rows, and the opt-in
 // `EditionKnown` is derived from the listing.
 
-/// A value bound to a statement's parameter.
-enum Value {
-    Text(String),
-    Blob(Vec<u8>),
-    Int(i64),
-}
-
-/// The view's three parameters for `stream`: aggregate, root, edition column.
 /// Whether `page` is a purge's tombstone.
 #[cfg(feature = "purge")]
 fn closes(page: &EventPage) -> bool {
@@ -769,14 +760,6 @@ fn closes(_page: &EventPage) -> bool {
     false
 }
 
-fn view_of(stream: StreamRef<'_>) -> [Value; 3] {
-    [
-        Value::Text(stream.aggregate.to_string()),
-        Value::Blob(stream.root.as_bytes().to_vec()),
-        Value::Text(stream.edition.unwrap_or_default().to_string()),
-    ]
-}
-
 /// Statements run on one connection, each counted.
 struct Exec<'a, C> {
     conn: C,
@@ -786,41 +769,6 @@ struct Exec<'a, C> {
 impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     fn count(&self) {
         self.sent.fetch_add(1, Ordering::Relaxed);
-    }
-
-    async fn rows_sql(
-        &mut self,
-        sql: &str,
-        values: impl IntoIterator<Item = Value>,
-    ) -> Result<Vec<SqliteRow>, StoreError> {
-        let mut query = sqlx::query(sql);
-        for value in values {
-            query = match value {
-                Value::Text(text) => query.bind(text),
-                Value::Blob(blob) => query.bind(blob),
-                Value::Int(int) => query.bind(int),
-            };
-        }
-        self.count();
-        query.fetch_all(&mut *self.conn).await.map_err(unavailable)
-    }
-
-    async fn execute_sql(
-        &mut self,
-        sql: &str,
-        values: impl IntoIterator<Item = Value>,
-    ) -> Result<u64, StoreError> {
-        let mut query = sqlx::query(sql);
-        for value in values {
-            query = match value {
-                Value::Text(text) => query.bind(text),
-                Value::Blob(blob) => query.bind(blob),
-                Value::Int(int) => query.bind(int),
-            };
-        }
-        self.count();
-        let done = query.execute(&mut *self.conn).await.map_err(unavailable)?;
-        Ok(done.rows_affected())
     }
 
     /// The rows `statement` answers.
@@ -1121,15 +1069,13 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// The change feed learns `stream` was written to, or purged, in this
     /// transaction; it keeps the last [`statements::CHANGES_KEPT`].
     async fn touch(&mut self, stream: StreamRef<'_>, purged: bool) -> Result<(), StoreError> {
-        let [aggregate, root, edition] = view_of(stream);
-        let values = [aggregate, edition, root, Value::Int(i64::from(purged))];
-        self.execute_sql(statements::TOUCH, values).await?;
-        self.execute_sql(statements::TRIM, []).await.map(drop)
+        self.execute(statements::touch(stream, purged)?).await?;
+        self.execute(statements::trim()).await.map(drop)
     }
 
     /// The feed's identity and the sequence of its last change.
     async fn feed(&mut self) -> Result<(u64, u64), StoreError> {
-        let rows = self.rows_sql(statements::FEED, []).await?;
+        let rows = self.rows(statements::feed()).await?;
         let row = rows.first().ok_or_else(no_data_version)?;
         let identity: i64 = row.try_get(0).map_err(unavailable)?;
         let head: i64 = row.try_get(1).map_err(unavailable)?;
@@ -1799,15 +1745,7 @@ impl Changes for SqliteStore {
                         })
                     }
                 };
-                let taken = ex
-                    .rows_sql(
-                        statements::CHANGES_AFTER,
-                        [
-                            Value::Int(at as i64),
-                            Value::Int(i64::try_from(limit.max(1)).unwrap_or(i64::MAX)),
-                        ],
-                    )
-                    .await?;
+                let taken = ex.rows(statements::changes_after(at, limit.max(1))).await?;
                 let mut next = at;
                 let mut changes: Vec<StreamChange> = Vec::new();
                 for row in taken {
@@ -1863,7 +1801,7 @@ impl Watch for SqliteStore {
                     conn: self.conn.watching().await?,
                     sent: &self.conn.sent,
                 };
-                let rows = watch.rows_sql(statements::CHANGE_TOKEN, []).await?;
+                let rows = watch.rows(statements::change_token()).await?;
                 let row = rows.first().ok_or_else(no_data_version)?;
                 let version: i64 = row.try_get(0).map_err(unavailable)?;
                 let changes: i64 = row.try_get(1).map_err(unavailable)?;
@@ -2033,14 +1971,10 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// streams' pages under migration 0011's bulk-load mark, each stream
     /// touched once; then its snapshots, positions and dead letters.
     async fn land_import(&mut self, plan: &ImportPlan) -> Result<(), StoreError> {
-        if !self
-            .rows_sql(statements::HOLDS_ANY_ROW, [])
-            .await?
-            .is_empty()
-        {
+        if !self.rows(statements::holds_any_row()).await?.is_empty() {
             return Err(StoreError::ImportTargetNotEmpty);
         }
-        self.execute_sql(statements::BULK_LOAD_BEGIN, []).await?;
+        self.execute(statements::bulk_load_begin()?).await?;
         for planned in &plan.streams {
             for chunk in planned.pages.chunks(IMPORT_CHUNK) {
                 let insert = statements::insert_pages::<SqliteDialect>(&planned.stream, chunk)?;
@@ -2049,7 +1983,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             self.touch(StreamRef::try_from(&planned.stream)?, false)
                 .await?;
         }
-        self.execute_sql(statements::BULK_LOAD_END, []).await?;
+        self.execute(statements::bulk_load_end()).await?;
         for (stream, snapshot) in &plan.snapshots {
             let upsert = statements::upsert_snapshot::<SqliteDialect>(stream, snapshot)?;
             self.execute(upsert).await?;
@@ -2096,7 +2030,7 @@ impl Export for SqliteStore {
         self.conn
             .settling(self.conn.moment(async |moment| {
                 let mut gathered = Gathered::default();
-                let pages = moment.rows_sql(statements::EXPORT_PAGES, []).await?;
+                let pages = moment.rows(statements::export_pages()).await?;
                 gathered.add(pages, |stream, row| {
                     let sequence: i64 = row.try_get(3).map_err(unavailable)?;
                     let wire: i64 = row.try_get(5).map_err(unavailable)?;
@@ -2107,7 +2041,7 @@ impl Export for SqliteStore {
                         sequence: sequence.unsigned_abs(),
                     })
                 })?;
-                let snapshots = moment.rows_sql(statements::EXPORT_SNAPSHOTS, []).await?;
+                let snapshots = moment.rows(statements::export_snapshots()).await?;
                 gathered.add(snapshots, |stream, row| {
                     let wire: i64 = row.try_get(4).map_err(unavailable)?;
                     let stored: Vec<u8> = row.try_get(3).map_err(unavailable)?;
@@ -2116,7 +2050,7 @@ impl Export for SqliteStore {
                         stream,
                     })
                 })?;
-                let positions = moment.rows_sql(statements::EXPORT_POSITIONS, []).await?;
+                let positions = moment.rows(statements::export_positions()).await?;
                 gathered.add(positions, |stream, row| {
                     let next: i64 = row.try_get(4).map_err(unavailable)?;
                     Ok(ExportRow::Position {
@@ -2125,7 +2059,7 @@ impl Export for SqliteStore {
                         next: next.unsigned_abs(),
                     })
                 })?;
-                let letters = moment.rows_sql(statements::EXPORT_DEAD_LETTERS, []).await?;
+                let letters = moment.rows(statements::export_dead_letters()).await?;
                 gathered.add(letters, |stream, row| {
                     let kind: i64 = row.try_get(3).map_err(unavailable)?;
                     let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;

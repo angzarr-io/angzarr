@@ -67,6 +67,52 @@ pub(crate) enum DeadLetters {
     Letter,
 }
 
+/// The change feed (migration 0007): a row per stream written or purged.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Changes {
+    Table,
+    Seq,
+    Domain,
+    Edition,
+    Root,
+    Purged,
+}
+
+/// The change feed's identity, one row.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Feed {
+    Table,
+    Identity,
+}
+
+/// An import's mark (migration 0011), a row while its rows land.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum BulkLoad {
+    Table,
+    Id,
+}
+
+/// The backfills a migration runs once.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum Backfills {
+    Table,
+    Name,
+    Done,
+}
+
+/// SQLite's `data_version` pragma, as a table.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum PragmaDataVersion {
+    Table,
+    DataVersion,
+}
+
+/// SQLite's schema table.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SqliteMaster {
+    Table,
+}
+
 /// The timeline a stream reads in its edition, a common table expression
 /// of the reads (`statements::chain`): each edition back to main, with the
 /// sequence its rows are read below.

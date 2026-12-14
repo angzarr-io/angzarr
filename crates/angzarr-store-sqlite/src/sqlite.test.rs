@@ -3644,8 +3644,11 @@ mod changes {
                  (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70000) \
                   SELECT i FROM n)";
             let mut ex = store.conn.exec().await.unwrap();
-            ex.execute_sql(aged, []).await.expect("the feed is aged");
-            ex.execute_sql(crate::statements::TRIM, [])
+            sqlx::query(aged)
+                .execute(&mut *ex.conn)
+                .await
+                .expect("the feed is aged");
+            ex.execute(crate::statements::trim())
                 .await
                 .expect("and trimmed");
         }

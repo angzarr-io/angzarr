@@ -78,11 +78,12 @@
 //! and mapped to the current types, and every write is current (migration
 //! 0009, `stamp.rs`).
 //!
-//! The rows are written with sea-query from the schema's identifiers
-//! (`schema`, `statements`) and read with SQL over one condition, a stream
-//! as read in its edition; stored rows decode in `rows`. Pages are stored
-//! as written and never decoded except to read them back (and, once, to
-//! fill the columns migration 0003 added: `migrations/sqlite/`).
+//! The store's statements are built with sea-query from the schema's
+//! identifiers (`schema`, `statements`); the reads of a stream share one
+//! condition, the stream as read in its edition. Stored rows decode in
+//! `rows`. Pages are stored as written and never decoded except to read
+//! them back (and, once, to fill the columns migration 0003 added:
+//! `migrations/sqlite/`).
 
 // clippy::result_large_err: angzarr-ports' StoreError is over clippy's
 // 128-byte default, and the ports fix it, unboxed, as every method's error;

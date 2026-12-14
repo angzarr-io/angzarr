@@ -18,15 +18,18 @@ use prost::Message;
 use prost::Name;
 use prost_types::Timestamp;
 use sea_query::{
-    Alias, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, Func, InsertStatement,
-    OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder, UnionType, Value,
-    WithClause,
+    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, Func,
+    InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
+    UnionType, UpdateStatement, Value, WithClause,
 };
 use sea_query_binder::{SqlxBinder, SqlxValues};
 
 use crate::error::unavailable;
 use crate::rows;
-use crate::schema::{Chain, DeadLetters, Events, Keyed, Outbox, Positions, Snapshots};
+use crate::schema::{
+    Backfills, BulkLoad, Chain, Changes, DeadLetters, Events, Feed, Keyed, Outbox, Positions,
+    PragmaDataVersion, Snapshots, SqliteMaster,
+};
 use crate::Dialect;
 
 /// `statement` as SQLite's text and the values it binds, in order.
@@ -527,42 +530,93 @@ pub(crate) fn pending(count: usize) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, sequence, page)`: every stored page, by
-/// stream (the key's order: main's edition `''` first) and sequence. The
-/// export's.
-pub(crate) const EXPORT_PAGES: &str =
-    "SELECT domain, edition, root, sequence, page, wire FROM events \
-     ORDER BY domain, edition, root, sequence";
+/// Rows `(domain, edition, root, sequence, page, wire)`: every stored
+/// page, by stream (the key's order: main's edition `''` first) and
+/// sequence. The export's.
+pub(crate) fn export_pages() -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page, Events::Wire])
+        .from(Events::Table)
+        .order_by_columns(ascending(Events::KEY))
+        .order_by(Events::Sequence, Order::Asc)
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, snapshot, wire)`: every stored snapshot.
-pub(crate) const EXPORT_SNAPSHOTS: &str =
-    "SELECT domain, edition, root, snapshot, wire FROM snapshots ORDER BY domain, edition, root";
+pub(crate) fn export_snapshots() -> SelectStatement {
+    Query::select()
+        .columns(Snapshots::KEY)
+        .columns([Snapshots::Snapshot, Snapshots::Wire])
+        .from(Snapshots::Table)
+        .order_by_columns(ascending(Snapshots::KEY))
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, handler, next)`: every position above 0,
 /// by stream and handler.
-pub(crate) const EXPORT_POSITIONS: &str =
-    "SELECT domain, edition, root, handler, next FROM positions \
-     WHERE next > 0 ORDER BY domain, edition, root, handler";
+pub(crate) fn export_positions() -> SelectStatement {
+    Query::select()
+        .columns(Positions::KEY)
+        .columns([Positions::Handler, Positions::Next])
+        .from(Positions::Table)
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .order_by_columns(ascending(Positions::KEY))
+        .order_by(Positions::Handler, Order::Asc)
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, at_kind, at, component, letter)`: every
 /// dead letter, by stream and then key (place, component).
-pub(crate) const EXPORT_DEAD_LETTERS: &str =
-    "SELECT domain, edition, root, at_kind, at, component, letter FROM dead_letters \
-     ORDER BY domain, edition, root, at_kind, at, component";
+pub(crate) fn export_dead_letters() -> SelectStatement {
+    let place = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
+    Query::select()
+        .columns(DeadLetters::KEY)
+        .columns(place)
+        .column(DeadLetters::Letter)
+        .from(DeadLetters::Table)
+        .order_by_columns(ascending(DeadLetters::KEY))
+        .order_by_columns(ascending(place))
+        .to_owned()
+}
 
 /// One row if the store holds anything an import refuses to land over: an
 /// event, a snapshot, a position above 0, a pending outbox entry or a dead
 /// letter.
-pub(crate) const HOLDS_ANY_ROW: &str = "SELECT 1 WHERE EXISTS (SELECT 1 FROM events) \
-     OR EXISTS (SELECT 1 FROM snapshots) OR EXISTS (SELECT 1 FROM positions WHERE next > 0) \
-     OR EXISTS (SELECT 1 FROM outbox) OR EXISTS (SELECT 1 FROM dead_letters)";
+pub(crate) fn holds_any_row() -> SelectStatement {
+    let one = || Query::select().expr(literal(1)).to_owned();
+    let positions = one()
+        .from(Positions::Table)
+        .cond_where(Expr::col(Positions::Next).gt(literal(0)))
+        .to_owned();
+    Query::select()
+        .expr(literal(1))
+        .cond_where(
+            Cond::any()
+                .add(Expr::exists(one().from(Events::Table).to_owned()))
+                .add(Expr::exists(one().from(Snapshots::Table).to_owned()))
+                .add(Expr::exists(positions))
+                .add(Expr::exists(one().from(Outbox::Table).to_owned()))
+                .add(Expr::exists(one().from(DeadLetters::Table).to_owned())),
+        )
+        .to_owned()
+}
 
 /// Mark the import's transaction as a bulk load: migration 0011's trigger
 /// lets its rows through, their shape checked before any is inserted.
-pub(crate) const BULK_LOAD_BEGIN: &str = "INSERT INTO bulk_load (id) VALUES (1)";
+pub(crate) fn bulk_load_begin() -> Result<InsertStatement, StoreError> {
+    Ok(Query::insert()
+        .into_table(BulkLoad::Table)
+        .columns([BulkLoad::Id])
+        .values([literal(1)])
+        .map_err(unavailable)?
+        .to_owned())
+}
 
 /// The import's mark, removed before it commits.
-pub(crate) const BULK_LOAD_END: &str = "DELETE FROM bulk_load";
+pub(crate) fn bulk_load_end() -> DeleteStatement {
+    Query::delete().from_table(BulkLoad::Table).to_owned()
+}
 
 /// An imported position, into a store with none.
 pub(crate) fn import_position(
@@ -696,51 +750,138 @@ pub(crate) fn delete_dead_letters(stream: StreamRef<'_>) -> DeleteStatement {
         .to_owned()
 }
 
-/// Row `(data_version, total_changes())`: what a change token is made of.
-/// Row `(identity, head)`: the feed's identity and the sequence of its last
-/// change (0 if none).
-pub(crate) const FEED: &str =
-    "SELECT identity, COALESCE((SELECT MAX(seq) FROM changes), 0) FROM feed";
+/// The sequence of the feed's last change, NULL while it has none.
+fn last_change() -> SelectStatement {
+    Query::select()
+        .expr(Func::max(Expr::col(Changes::Seq)))
+        .from(Changes::Table)
+        .to_owned()
+}
 
-/// Rows `(seq, domain, edition, root, purged)` of the changes after `?1`, at
-/// most `?2`, in the order they landed.
-pub(crate) const CHANGES_AFTER: &str = "SELECT seq, domain, edition, root, purged FROM changes \
-     WHERE seq > ?1 ORDER BY seq LIMIT ?2";
+/// Row `(identity, head)`: the feed's identity and the sequence of its
+/// last change (0 if none).
+pub(crate) fn feed() -> SelectStatement {
+    Query::select()
+        .column(Feed::Identity)
+        .expr(Func::coalesce([scalar(last_change()), literal(0)]))
+        .from(Feed::Table)
+        .to_owned()
+}
 
-/// A change: stream `?1` (domain), `?2` (edition column), `?3` (root) was
-/// written to (`?4` 0) or purged (1).
-pub(crate) const TOUCH: &str =
-    "INSERT INTO changes (domain, edition, root, purged) VALUES (?1, ?2, ?3, ?4)";
+/// Rows `(seq, domain, edition, root, purged)` of the changes after `at`,
+/// at most `count`, in the order they landed.
+pub(crate) fn changes_after(at: u64, count: usize) -> SelectStatement {
+    Query::select()
+        .columns([
+            Changes::Seq,
+            Changes::Domain,
+            Changes::Edition,
+            Changes::Root,
+            Changes::Purged,
+        ])
+        .from(Changes::Table)
+        .cond_where(Expr::col(Changes::Seq).gt(at as i64))
+        .order_by(Changes::Seq, Order::Asc)
+        .limit(limit(count))
+        .to_owned()
+}
+
+/// A change: `stream` was written to, or purged.
+pub(crate) fn touch(stream: StreamRef<'_>, purged: bool) -> Result<InsertStatement, StoreError> {
+    let (aggregate, edition, root) = stream_key(stream);
+    Ok(Query::insert()
+        .into_table(Changes::Table)
+        .columns([
+            Changes::Domain,
+            Changes::Edition,
+            Changes::Root,
+            Changes::Purged,
+        ])
+        .values([
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+            i64::from(purged).into(),
+        ])
+        .map_err(unavailable)?
+        .to_owned())
+}
 
 /// How many changes the feed keeps.
 pub(crate) const CHANGES_KEPT: i64 = 65_536;
 
 /// Forget the changes before the last [`CHANGES_KEPT`].
-pub(crate) const TRIM: &str =
-    "DELETE FROM changes WHERE seq <= (SELECT MAX(seq) FROM changes) - 65536";
+pub(crate) fn trim() -> DeleteStatement {
+    let kept_from = scalar(last_change()).sub(literal(CHANGES_KEPT));
+    Query::delete()
+        .from_table(Changes::Table)
+        .cond_where(Expr::col(Changes::Seq).lte(kept_from))
+        .to_owned()
+}
 
-pub(crate) const CHANGE_TOKEN: &str =
-    "SELECT data_version, total_changes() FROM pragma_data_version";
+/// Row `(data_version, total_changes())`: what a change token is made of.
+pub(crate) fn change_token() -> SelectStatement {
+    Query::select()
+        .column(PragmaDataVersion::DataVersion)
+        .expr(Func::cust(Alias::new("total_changes")))
+        .from(PragmaDataVersion::Table)
+        .to_owned()
+}
 
-/// Row `(done)`: whether the events' meta columns are filled.
-pub(crate) const BACKFILL_DONE: &str = "SELECT done FROM backfills WHERE name = ?1";
+/// Row `(count(*))`: how many entries the database's schema holds.
+pub(crate) fn schema_entries() -> SelectStatement {
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from(SqliteMaster::Table)
+        .to_owned()
+}
+
+/// Row `(done)`: whether the backfill `name` has run.
+pub(crate) fn backfill_done(name: &str) -> SelectStatement {
+    Query::select()
+        .column(Backfills::Done)
+        .from(Backfills::Table)
+        .cond_where(Expr::col(Backfills::Name).eq(name))
+        .to_owned()
+}
 
 /// Rows `(domain, edition, root, sequence, page)` with no meta columns.
-pub(crate) const UNFILLED: &str =
-    "SELECT domain, edition, root, sequence, page FROM events WHERE recorded_at IS NULL";
+pub(crate) fn unfilled() -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::RecordedAt).is_null())
+        .to_owned()
+}
 
-/// Fill one event's meta columns.
-pub(crate) const FILL: &str = "UPDATE events SET correlation_id = ?5, recorded_at = ?6 \
-     WHERE domain = ?1 AND edition = ?2 AND root = ?3 AND sequence = ?4";
+/// Fill the meta columns of the event at `sequence` of stream `key` from
+/// its `page`.
+pub(crate) fn fill(key: StoredKey, sequence: i64, page: &EventPage) -> UpdateStatement {
+    let (correlation_id, recorded_at) = meta_columns(page);
+    Query::update()
+        .table(Events::Table)
+        .value(Events::CorrelationId, correlation_id)
+        .value(Events::RecordedAt, recorded_at)
+        .cond_where(keyed::<Events>(key))
+        .cond_where(Expr::col(Events::Sequence).eq(sequence))
+        .to_owned()
+}
 
-/// Mark a backfill done.
-pub(crate) const BACKFILL_RAN: &str = "UPDATE backfills SET done = 1 WHERE name = ?1";
+/// Mark the backfill `name` done.
+pub(crate) fn backfill_ran(name: &str) -> UpdateStatement {
+    Query::update()
+        .table(Backfills::Table)
+        .value(Backfills::Done, literal(1))
+        .cond_where(Expr::col(Backfills::Name).eq(name))
+        .to_owned()
+}
 
 /// The backfill of the events' correlation and time columns.
 pub(crate) const EVENTS_META_BACKFILL: &str = "events-meta-columns";
 
 /// The columns a page's metadata fills: its correlation id and instant.
-pub(crate) fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
+fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {
     let meta = page.meta.as_ref();
     (
         meta.and_then(|m| m.correlation_id.as_ref())
