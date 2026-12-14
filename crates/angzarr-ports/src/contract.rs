@@ -9,7 +9,7 @@
 //!   naming what failed. Pages are opaque to a store (but for a fork's
 //!   `EditionCreated`, a framework meta-event): the checks write their own.
 //! - The checks are generic over the one trait set, so they run on any
-//!   backend, `Arc<dyn DynStore>` included, under the caller's runtime.
+//!   backend under the caller's runtime.
 //! - [`store_contract!`](crate::store_contract) stamps one test per check of
 //!   a section.
 //! - Every check is proven able to fail: `tests/meta.rs` runs it on a store
@@ -89,7 +89,7 @@
 //! checks that a handle's change token moves when that handle commits. They
 //! need the opt-in traits ([`ReadStore`], [`Purge`], [`Watch`]), so they are
 //! sections beside the bare base form, not in it (a store without those
-//! traits, `Arc<dyn DynStore>` among them, runs the base).
+//! traits runs the base).
 //!
 //! The export's single-moment check is the capability's too
 //! (`shared_handles_export`): it reads through one handle while a write

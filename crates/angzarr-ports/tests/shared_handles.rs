@@ -1,8 +1,9 @@
 //! The shared handles and the read-side capabilities (coordinator slice C1):
-//! `Arc<T>` and `dyn` forward the opt-in ports a reader holds
-//! (`ReadByCorrelation`, `ReadUntilTime`, `Watch`), `EventRead` is the read
-//! half of `EventStore` (a handle with no `write` is one), and
-//! `EditionKnown` says whether an edition exists without a write.
+//! `Arc<T>` forwards the opt-in ports a reader holds
+//! (`ReadByCorrelation`, `ReadUntilTime`, `Watch`), `dyn DynReadUntilTime`
+//! is `ReadUntilTime`, `EventRead` is the read half of `EventStore` (a
+//! handle with no `write` is one), and `EditionKnown` says whether an
+//! edition exists without a write.
 //!
 //! Run over `MemoryStore`. The `Arc` tests re-run the ports' own contract
 //! on `Arc<MemoryStore>`: a forwarding that answers anything else than its
@@ -15,15 +16,14 @@ compile_error!("run `just test` (every feature)");
 
 use std::sync::Arc;
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, Sequence};
+use angzarr_ports::angzarr_proto::v1::Cover;
 use angzarr_ports::contract::{
-    self, at, command, correlated, created_page, edition_stream, main_stream, page,
+    self, at, correlated, created_page, edition_stream, main_stream, page,
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    DynEditionKnown, DynReadByCorrelation, DynReadUntilTime, DynStore, DynWatch, EditionKnown,
-    EventRead, EventStore, Head, ReadByCorrelation, ReadUntilTime, Slice, StoreError, StreamRef,
-    Watch, Write,
+    DynReadUntilTime, EditionKnown, EventRead, EventStore, Head, ReadUntilTime, Slice, StoreError,
+    StreamRef, Watch, Write,
 };
 
 // ------------------------------------------------------------ Arc forwards
@@ -68,10 +68,6 @@ async fn arc_and_dyn_forward_commit_notify() {
 // ------------------------------------------------------- dyn is the trait
 
 /// A generic reader, which is all `dyn` must satisfy.
-async fn correlated_books<R: ReadByCorrelation + ?Sized>(r: &R) -> Vec<EventBook> {
-    r.read_by_correlation(None, None, command(7)).await.unwrap()
-}
-
 async fn until<R: ReadUntilTime + ?Sized>(r: &R, s: StreamRef<'_>) -> Slice {
     r.read_until_time(s, &at(0)).await.unwrap()
 }
@@ -85,26 +81,6 @@ async fn known<E: EditionKnown + ?Sized>(e: &E, name: &str) -> bool {
 }
 
 #[tokio::test]
-async fn dyn_read_by_correlation_implements_the_base_trait() {
-    let store = MemoryStore::new();
-    let s = main_stream("account", 1);
-    let pages = [correlated(0, 1, 7), correlated(1, 2, 8)];
-    contract::append(&store, s, 0, &pages).await.unwrap();
-    let by: Arc<dyn DynReadByCorrelation> = Arc::new(store);
-    assert_eq!(
-        correlated_books(&*by).await,
-        [EventBook {
-            cover: Some(s.to_cover()),
-            pages: vec![correlated(0, 1, 7)],
-            next_sequence: Some(Sequence::at(2)),
-            ..EventBook::default()
-        }]
-    );
-    // and through the Arc of the dyn: both forwardings compose
-    assert_eq!(correlated_books(&by).await.len(), 1);
-}
-
-#[tokio::test]
 async fn dyn_read_until_time_implements_the_base_trait() {
     let store = MemoryStore::new();
     let s = main_stream("account", 1);
@@ -115,30 +91,6 @@ async fn dyn_read_until_time_implements_the_base_trait() {
     assert_eq!(slice.pages, [correlated(0, 1, 7)]);
     assert_eq!(slice.next_sequence, 2, "the stream's end, as read");
     assert_eq!(until(&t, s).await, slice);
-}
-
-#[tokio::test]
-async fn dyn_watch_implements_the_base_trait() {
-    let store = MemoryStore::new();
-    let w: Arc<dyn DynWatch> = Arc::new(store.clone());
-    let before = token(&*w).await;
-    assert_eq!(token(&*w).await, before, "nothing committed: steady");
-    contract::append(&store, main_stream("account", 1), 0, &[page(0, 1)])
-        .await
-        .unwrap();
-    let after = token(&*w).await;
-    assert_ne!(after, before, "a commit through another handle");
-    assert_eq!(token(&w).await, after, "through the Arc of the dyn too");
-}
-
-#[tokio::test]
-async fn dyn_edition_known_implements_the_base_trait() {
-    let store = MemoryStore::new();
-    let k: Arc<dyn DynEditionKnown> = Arc::new(store.clone());
-    assert!(!known(&*k, "what-if").await);
-    fork(&store, "what-if").await;
-    assert!(known(&*k, "what-if").await);
-    assert!(known(&k, "what-if").await, "through the Arc of the dyn too");
 }
 
 // --------------------------------------------------------------- EventRead
@@ -161,18 +113,16 @@ async fn an_event_store_is_an_event_read() {
     assert_eq!(slice.pages, pages);
     assert_eq!(head.next_sequence, 2);
     assert_eq!(covers, [s.to_cover()]);
-    // the shared and boxed handles are stores, so readers too
-    let shared = Arc::new(store.clone());
+    // the shared handle is a store, so a reader too
+    let shared = Arc::new(store);
     assert_eq!(read_all(&shared, s).await.0.pages, pages);
-    let boxed: Arc<dyn DynStore> = Arc::new(store);
-    assert_eq!(read_all(&*boxed, s).await.0.pages, pages);
     // a range and an absent stream read as the store's own do
     assert_eq!(
-        EventRead::read(&*boxed, s, 1, Some(2)).await.unwrap().pages,
+        EventRead::read(&shared, s, 1, Some(2)).await.unwrap().pages,
         [page(1, 2)]
     );
     assert_eq!(
-        EventRead::head(&*boxed, main_stream("account", 9))
+        EventRead::head(&shared, main_stream("account", 9))
             .await
             .unwrap(),
         Head::default()
@@ -319,19 +269,4 @@ async fn arc_forwards_edition_known() {
     let names = Arc::new(Names(&["a"]));
     assert!(known(&names, "a").await);
     assert!(!known(&names, "b").await);
-    let boxed: Arc<dyn DynEditionKnown> = names;
-    assert!(known(&boxed, "a").await);
-    assert!(!known(&boxed, "b").await);
-}
-
-// The dyn store's write is not needed above; keep the import honest.
-#[tokio::test]
-async fn a_dyn_store_still_writes_beside_the_readers() {
-    let store: Arc<dyn DynStore> = Arc::new(MemoryStore::new());
-    let s = main_stream("account", 1);
-    let pages = [page(0, 1)];
-    EventStore::write(&*store, Write::append(s.aggregate, s, 0, &pages))
-        .await
-        .unwrap();
-    assert_eq!(read_all(&*store, s).await.0.pages, pages);
 }

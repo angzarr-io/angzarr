@@ -101,7 +101,8 @@
 //!   An error is a code and args, never English (14.37): a `Cause` is an
 //!   adapter's code and args, and the display is the code then its args
 //!   (`no_store_error_carries_rendered_text`).
-//! - **RULED(15) dyn:** `DynStore` plus per-port dyn traits
+//! - **RULED(15) dyn** (the owner, 2026-12-13): a dyn twin only where a
+//!   caller needs one: `DynReadUntilTime` and `DynOutbox`
 //!   (tests/dyn_adapter.rs).
 //! - **RULED(16) All now:** read units, watch, core's three reads, and the
 //!   outbox, each an opt-in trait with its own section.
