@@ -18,7 +18,7 @@ use angzarr_embedded::{Failure, Input, Recovery};
 
 use crate::tests::business::{recorded, Delivered, Refusal, Rule};
 use crate::tests::outcomes::reason_of;
-use crate::tests::policies::{arm_of, reaction, reacts, Address, Header};
+use crate::tests::policies::{arm_of, quoted, reaction, reacts, Address, Header};
 use crate::tests::policy::{bare, locked, Root};
 use crate::tests::world::{cause_of, origin_of, root, Coordinator};
 
@@ -291,15 +291,6 @@ fn produced(input: &Input) -> Produced {
         },
     };
     produced.unwrap_or_else(|| panic!("a produced provenance: {input:?}"))
-}
-
-/// The quoted words of `text`, in order.
-fn quoted(text: &str) -> Vec<String> {
-    text.split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect()
 }
 
 #[then(

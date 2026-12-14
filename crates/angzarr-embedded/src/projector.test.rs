@@ -718,14 +718,26 @@ fn a_catch_up_with_no_source_is_refused() {
 }
 
 /// A projector the router holds the projection of (a [`ProjectorDispatch`]):
-/// its batched fold records the sequences of each run it is handed.
-fn folding(seen: Arc<Mutex<Vec<Vec<u64>>>>) -> ProjectorDispatch<()> {
-    ProjectorDispatch::new("folder", || ()).with_fold(move |_, pages, _| {
-        seen.lock()
-            .unwrap()
-            .push(pages.iter().map(|page| page.plain_sequence()).collect());
+/// its projection is the sequences it folded, the account's events and the
+/// tombstone, recorded as each run finishes.
+fn folding(seen: Arc<Mutex<Vec<Vec<u64>>>>) -> ProjectorDispatch<Vec<u64>> {
+    use prost::Name as _;
+    fn folded(
+        projection: &mut Vec<u64>,
+        _: &crate::Any,
+        page: &angzarr_router::PageContext<'_>,
+    ) -> Result<(), angzarr_router::error::HandlerError> {
+        projection.push(page.sequence.sequence);
         Ok(())
-    })
+    }
+    ProjectorDispatch::new("folder", Vec::new)
+        .on_event(&crate::toys::account::Opened::full_name(), folded)
+        .on_event(&crate::toys::account::Deposited::full_name(), folded)
+        .on_event(&angzarr_ports::tombstone::StreamClosed::full_name(), folded)
+        .finish(move |projection, _| {
+            seen.lock().unwrap().push(std::mem::take(projection));
+            Ok(crate::Any::default())
+        })
 }
 
 /// The account `n`'s stream with a tombstone appended at its head and
@@ -746,8 +758,8 @@ fn tombstoned_in_place(store: &MemoryStore, n: u128) {
 }
 
 /// A projection the framework holds is reset at a tombstone inside a book,
-/// held or stored alike: the fold is handed the tombstone and what follows
-/// it, nothing from before.
+/// held or stored alike: it holds the tombstone and what follows it,
+/// nothing from before.
 #[test]
 fn a_book_holding_events_then_a_tombstone_folds_from_the_tombstone() {
     let registry = registry();

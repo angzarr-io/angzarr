@@ -313,9 +313,11 @@ pub enum UpcastError {
     /// a rule bug, with no spec key of its own). A split is answered whole:
     /// parts 0, 1, ... with the count on part 0 alone (decision 14.123).
     AnswerKeys,
-    /// The rules split a lone payload of `source`, a command's or a fact's,
-    /// into `parts`: a lone payload has no sequence to split under
-    /// (decision 14.97), so this is a rule bug.
+    /// The rules split a payload of `source` where none can be split: a
+    /// lone payload, a command's or a fact's, into `parts` (it has no
+    /// sequence to split under, decision 14.97), or any payload into no
+    /// parts (which would drop a stored event; a merge is deferred,
+    /// upcasting.md §7). A rule bug.
     LoneSplit { source: String, parts: usize },
     /// The upcaster answered a payload of type `from_type` with one of type
     /// `answered`, which its rules do not produce from it (`from_type`

@@ -7,10 +7,10 @@ use std::collections::BTreeMap;
 use cucumber::then;
 
 use angzarr_embedded::v1::angzarr_dead_letter::{Payload, Why};
-use angzarr_embedded::v1::{AngzarrDeadLetter, DeliveryOutcome};
+use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::{type_name, Answer, Handled};
 
-use crate::tests::answer::{status, Answered};
+use crate::tests::answer::status;
 use crate::tests::world::Coordinator;
 
 /// The `name "value"` args a step lists, and a `refusal_type X` (or
@@ -153,11 +153,6 @@ fn persisted_types(w: &Coordinator) -> Vec<(u64, String)> {
             (page.plain_sequence(), name)
         })
         .collect()
-}
-
-#[then(regex = r"^the (?:command|reaction) succeeds$")]
-fn succeeds(w: &mut Coordinator) {
-    assert_eq!(w.answer(), Answered::Ok(DeliveryOutcome::Applied));
 }
 
 #[then("no events are persisted and no snapshot is stored")]

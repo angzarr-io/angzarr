@@ -10,7 +10,11 @@ use angzarr_embedded::OnRetryable;
 use crate::tests::business::Race;
 use crate::tests::world::Coordinator;
 
-#[given(regex = r"^the business process answers every (?:delivery|run) with an ItemAdded event$")]
+/// Business code's default answer to AddItem is its ItemAdded event (in a
+/// conflict window: the window resolved by adding the item).
+#[given(
+    regex = r"^(?:the business process answers every (?:delivery|run) with an ItemAdded event|business code resolves the window by adding the item)$"
+)]
 fn answers_every(w: &mut Coordinator) {
     w.business("order").every(|a| a.refuse = None);
 }

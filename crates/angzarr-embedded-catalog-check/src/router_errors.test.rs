@@ -148,7 +148,7 @@ pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
             failing_emitted,
         ),
         ("Project: a fold handler that refuses", refusing_projector),
-        ("Project: a batched fold that panics", panicking_projector),
+        ("Project: a fold handler that panics", panicking_projector),
         ("Handle: an unclassified failure", unclassified),
         ("Handle: a handler that panics", panicking_handler),
         ("Handle: a handler's own bug", own_bug),
@@ -251,7 +251,7 @@ fn refusing_projector() -> CodedError {
 fn panicking_projector() -> CodedError {
     let projector = ProjectorDispatch::new("toy-projector", || ())
         .with_projection_type("toy.v1.Board")
-        .with_fold(|_, _, _| panic!("a fold bug"));
+        .on_event(TAKEN, |_, _, _| panic!("a fold bug"));
     let run = cpb::ProjectRequest {
         events: Some(taken([0, 1])),
     };

@@ -99,20 +99,55 @@ fn a_streams_pages_are_answered_keyed_by_sequence() {
     );
 }
 
-// A page that is no aggregate event (a meta-event, never upcast) is answered
-// keyed by its sequence with no payload: every requested sequence has its
-// entry.
+// A page that is no aggregate event (a meta-event, never upcast) is not
+// answered: the coordinator sends only the payloads a rule takes
+// (upcasting.md section 8), and its splice refuses an answer with no
+// payload.
 #[test]
-fn a_meta_event_page_is_answered_with_no_payload() {
+fn a_page_with_no_event_is_not_answered() {
     let fork = pb::EventPage {
         body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent::default())),
         sequence: Some(pb::Sequence::at(2)),
         ..Default::default()
     };
     let answer = order_upcaster()
-        .dispatch(&pages(vec![fork]))
+        .dispatch(&pages(vec![
+            fork,
+            sequenced_event_page(3, typed("orders.v1.ItemAdded", 1)),
+        ]))
         .expect("upcast");
-    assert_eq!(answer.pages, vec![keyed(2, None)]);
+    assert_eq!(
+        answer.pages,
+        vec![keyed(3, Some(typed("orders.v3.ItemAdded", 1)))]
+    );
+}
+
+// Two rules taking one type are both described, so the coordinator can
+// refuse the upcaster ANGZARR_REASON_UPCAST_RULE_DUPLICATE (decision
+// 14.155, upcasting.md section 8); neither replaces the other, and the one
+// registered first is the one a payload is brought through.
+#[test]
+fn two_rules_taking_one_type_are_both_described_and_the_first_runs() {
+    let twice = UpcasterDispatch::new("u", "order")
+        .rule("orders.v1.Note", &["orders.v2.Note"], |any| {
+            Ok(typed("orders.v2.Note", any.value[0]))
+        })
+        .rule("orders.v1.Note", &["orders.v3.Note"], |any| {
+            Ok(typed("orders.v3.Note", any.value[0]))
+        });
+    let Some(pb::component_descriptor::Kind::Upcaster(described)) =
+        twice.descriptor("Order", "order-7").kind
+    else {
+        panic!("an upcaster's description");
+    };
+    let taken: Vec<&str> = (described.rules.iter())
+        .map(|rule| rule.from_type.as_str())
+        .collect();
+    assert_eq!(taken, ["orders.v1.Note", "orders.v1.Note"]);
+    assert_eq!(
+        twice.upcast(&typed("orders.v1.Note", 1)),
+        Ok(typed("orders.v2.Note", 1))
+    );
 }
 
 // A lone command or fact payload is answered keyed NoSequence (decision
@@ -174,10 +209,15 @@ fn a_failing_rule_fails_the_request_as_a_bug() {
 }
 
 #[test]
-fn accessors_report_name_and_aggregate() {
+fn accessors_report_name_aggregate_and_the_types_taken() {
     let u = order_upcaster();
     assert_eq!(u.name(), "order-upcaster");
     assert_eq!(u.aggregate(), "order");
+    assert_eq!(
+        u.source_types().collect::<Vec<_>>(),
+        ["orders.v1.ItemAdded", "orders.v2.ItemAdded"],
+        "in registration order"
+    );
 }
 
 /// orders.v1.Batch splits into one v2 ItemAdded per byte of its value; v2
@@ -270,7 +310,8 @@ fn a_split_into_no_parts_or_of_a_lone_payload_is_a_rule_bug() {
 // description names the component the upcaster is part of (never the
 // upcaster's own name, which would be refused
 // ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT), its aggregate, and each
-// rule, a split's every part type included, in type order.
+// rule, a split's every part type included, in the order they were
+// registered: the order the coordinator names each problem it finds in.
 #[test]
 fn the_upcaster_describes_its_rules() {
     let described = splitting_upcaster().descriptor("Order", "order-7");
@@ -287,9 +328,9 @@ fn the_upcaster_describes_its_rules() {
                 pb::UpcasterDescriptor {
                     aggregate: "order".to_string(),
                     rules: vec![
-                        rule("orders.v1.Batch", &["orders.v2.ItemAdded"]),
                         rule("orders.v1.ItemAdded", &["orders.v2.ItemAdded"]),
                         rule("orders.v2.ItemAdded", &["orders.v3.ItemAdded"]),
+                        rule("orders.v1.Batch", &["orders.v2.ItemAdded"]),
                     ],
                 }
             )),

@@ -20,30 +20,6 @@ use crate::tests::business::Refusal;
 use crate::tests::policy::bare;
 use crate::tests::world::{root, Coordinator};
 
-/// An instant as a scenario writes it, `2026-10-28T12:00:00Z`, as
-/// seconds since the epoch (UTC, whole seconds).
-fn instant(text: &str) -> Timestamp {
-    let number = |range: std::ops::Range<usize>| -> i64 {
-        text[range]
-            .parse()
-            .unwrap_or_else(|_| panic!("no instant {text}"))
-    };
-    let (year, month, day) = (number(0..4), number(5..7), number(8..10));
-    let (hour, minute, second) = (number(11..13), number(14..16), number(17..19));
-    // Days from the civil date (Howard Hinnant's days_from_civil).
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    Timestamp {
-        seconds: days * 86_400 + hour * 3_600 + minute * 60 + second,
-        nanos: 0,
-    }
-}
-
 #[given(regex = r#"^an "order" aggregate with (\d+) existing events$"#)]
 fn existing_events(w: &mut Coordinator, count: usize) {
     let cover = w.order();
@@ -108,7 +84,7 @@ fn continue_from(w: &mut Coordinator, head: usize) {
     assert_eq!(w.pages(&cover).len(), head);
 }
 
-#[then(regex = r#"^the "order" aggregate still has (\d+) events$"#)]
+#[then(regex = r#"^the (?:"order" )?aggregate still has (\d+) events$"#)]
 fn still_has(w: &mut Coordinator, count: usize) {
     let cover = w.order();
     assert_eq!(w.pages(&cover).len(), count);
@@ -134,7 +110,7 @@ fn already_processed(w: &mut Coordinator) {
 
 #[given(regex = r#"^the coordinator's clock reads "([^"]+)"$"#)]
 fn clock_reads(w: &mut Coordinator, at: String) {
-    w.clock = Some(instant(&at));
+    w.clock = Some(at.parse().expect("an RFC 3339 instant"));
 }
 
 #[when(regex = r#"^an? (\w+) (command|fact) is accepted for an "order" aggregate$"#)]
@@ -156,7 +132,8 @@ async fn accepted_for_order(w: &mut Coordinator, name: String, kind: String) {
 )]
 fn delivered_recorded_at(w: &mut Coordinator, at: String) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
-    assert_eq!(delivered.recorded_at(), Some(&instant(&at)));
+    let at: Timestamp = at.parse().expect("an RFC 3339 instant");
+    assert_eq!(delivered.recorded_at(), Some(&at));
 }
 
 #[given(
@@ -175,7 +152,9 @@ fn stream_with_snapshot(w: &mut Coordinator, snapshot: u64) {
     w.snapshot(&cover, snapshot, &state_type, &version);
 }
 
-#[when("the coordinator delivers a command to the stream")]
+/// The kernel assembles the book and hands it with a command: business
+/// code reads what it holds (its snapshot, its next_sequence).
+#[when(regex = r"^(?:the coordinator delivers a command to the stream|I get next_sequence)$")]
 async fn delivers_a_command(w: &mut Coordinator) {
     w.begin();
     let cover = w.order();
@@ -183,7 +162,9 @@ async fn delivers_a_command(w: &mut Coordinator) {
     w.handle(book).await;
 }
 
-#[then(regex = r"^the delivered EventBook carries the snapshot at sequence (\d+)$")]
+#[then(
+    regex = r"^(?:the delivered EventBook carries|business code receives) the snapshot at sequence (\d+)$"
+)]
 fn carries_snapshot(w: &mut Coordinator, sequence: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let snapshot = (delivered.history())
@@ -216,7 +197,7 @@ fn folds_both(w: &mut Coordinator) {
     );
 }
 
-#[then("the answer is accepted")]
+#[then(regex = r"^(?:the answer is accepted|the (?:command|reaction) succeeds)$")]
 fn answer_accepted(w: &mut Coordinator) {
     assert_eq!(w.answer(), Answered::Ok(DeliveryOutcome::Applied));
 }

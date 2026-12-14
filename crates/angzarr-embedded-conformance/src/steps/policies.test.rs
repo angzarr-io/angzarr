@@ -19,7 +19,7 @@ pub(crate) struct Header {
 }
 
 /// The quoted words of `text`, in order.
-fn quoted(text: &str) -> Vec<String> {
+pub(crate) fn quoted(text: &str) -> Vec<String> {
     text.split('"')
         .skip(1)
         .step_by(2)

@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use angzarr_embedded::angzarr_proto::google::rpc::Code;
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::v1::DeliveryOutcome;
@@ -147,23 +148,9 @@ impl Answered {
     }
 }
 
-/// A gRPC status by its spec name: `ABORTED`.
+/// A gRPC status by its spec name (`ABORTED`): `google.rpc.Code`'s.
 pub(crate) fn status(name: &str) -> GrpcCode {
-    match name {
-        "UNKNOWN" => GrpcCode::Unknown,
-        "INVALID_ARGUMENT" => GrpcCode::InvalidArgument,
-        "DEADLINE_EXCEEDED" => GrpcCode::DeadlineExceeded,
-        "NOT_FOUND" => GrpcCode::NotFound,
-        "ALREADY_EXISTS" => GrpcCode::AlreadyExists,
-        "PERMISSION_DENIED" => GrpcCode::PermissionDenied,
-        "RESOURCE_EXHAUSTED" => GrpcCode::ResourceExhausted,
-        "FAILED_PRECONDITION" => GrpcCode::FailedPrecondition,
-        "ABORTED" => GrpcCode::Aborted,
-        "OUT_OF_RANGE" => GrpcCode::OutOfRange,
-        "UNIMPLEMENTED" => GrpcCode::Unimplemented,
-        "INTERNAL" => GrpcCode::Internal,
-        "UNAVAILABLE" => GrpcCode::Unavailable,
-        "DATA_LOSS" => GrpcCode::DataLoss,
-        other => panic!("no gRPC status {other}"),
-    }
+    Code::from_str_name(name)
+        .and_then(|code| GrpcCode::from_wire(code as i32))
+        .unwrap_or_else(|| panic!("no gRPC status {name}"))
 }

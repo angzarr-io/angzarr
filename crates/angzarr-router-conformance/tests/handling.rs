@@ -9,6 +9,7 @@
 mod common;
 
 use angzarr_router::aggregate::{Emit, FactEmit, NotIdempotent};
+use angzarr_router::angzarr_proto::google::rpc::Code;
 use angzarr_router::cpb;
 use angzarr_router::error::{CodedError, GrpcCode, HandlerError, RetryableStatus};
 use angzarr_router::pb;
@@ -295,23 +296,11 @@ fn order_payload(any: &angzarr_router::angzarr_proto::Any) -> (String, String) {
     (name, text)
 }
 
+/// The spec's name of `code` (`FAILED_PRECONDITION`): `google.rpc.Code`'s.
 fn grpc_name(code: GrpcCode) -> &'static str {
-    match code {
-        GrpcCode::Unknown => "UNKNOWN",
-        GrpcCode::InvalidArgument => "INVALID_ARGUMENT",
-        GrpcCode::DeadlineExceeded => "DEADLINE_EXCEEDED",
-        GrpcCode::ResourceExhausted => "RESOURCE_EXHAUSTED",
-        GrpcCode::NotFound => "NOT_FOUND",
-        GrpcCode::AlreadyExists => "ALREADY_EXISTS",
-        GrpcCode::PermissionDenied => "PERMISSION_DENIED",
-        GrpcCode::OutOfRange => "OUT_OF_RANGE",
-        GrpcCode::Unavailable => "UNAVAILABLE",
-        GrpcCode::FailedPrecondition => "FAILED_PRECONDITION",
-        GrpcCode::Aborted => "ABORTED",
-        GrpcCode::Unimplemented => "UNIMPLEMENTED",
-        GrpcCode::Internal => "INTERNAL",
-        GrpcCode::DataLoss => "DATA_LOSS",
-    }
+    Code::try_from(code as i32)
+        .expect("every router status is a google.rpc.Code")
+        .as_str_name()
 }
 
 /// `name "value"` and bare `name` (present, any value) pairs of

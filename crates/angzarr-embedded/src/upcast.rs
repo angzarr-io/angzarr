@@ -1,5 +1,6 @@
-//! Upcasting by type URL (decision 14.39): the kernel's own, the router
-//! has none. Every payload the kernel hands on is upcast first, through
+//! Upcasting by type URL (decision 14.39): the kernel's, on the rules of
+//! angzarr-router's [`UpcasterDispatch`] (the component's router upcasts
+//! nothing). Every payload the kernel hands on is upcast first, through
 //! the aggregate's ONE upcaster, which every reader reads through: its
 //! [`UpcastPort`], a sidecar, or an in-process [`Upcaster`], called
 //! directly under the same contract.
@@ -52,10 +53,11 @@
 use std::borrow::Cow;
 
 use angzarr_ports::tombstone;
-use angzarr_proto::v1::{EventPage, UpcastRule, UpcasterDescriptor};
+use angzarr_proto::v1::{EventPage, UpcasterDescriptor};
 use angzarr_proto::Any;
 use angzarr_router::cpb::{self, upcast_request, upcasted, UpcastRequest, UpcastResponse};
 use angzarr_router::send::BoxFuture;
+use angzarr_router::upcaster::{Rule, RuleFn, SplitBug, UpcasterDispatch};
 use coded_diagnostic::Report;
 use prost::{Message, Name};
 
@@ -64,7 +66,7 @@ use super::payload::{pack, type_name};
 use super::upcast_rules::Routes;
 
 /// Transforms one payload to its next schema version.
-pub type UpcastFn = Box<dyn Fn(&Any) -> Result<Any, UpcastError> + Send + Sync>;
+pub type UpcastFn = RuleFn<UpcastError>;
 
 /// What the kernel upcasts an incoming payload through (decision 14.39):
 /// its component's upcaster sidecar, `UpcasterService.Upcast`'s body. An
@@ -251,30 +253,23 @@ fn in_place<'p>(
     out
 }
 
-/// One split: a stored event's payload to its parts, in order (decision
-/// 14.123).
-pub type SplitFn = Box<dyn Fn(&Any) -> Result<Vec<Any>, UpcastError> + Send + Sync>;
-
-/// What a rule does with a payload of its source type: brings it to one
-/// newer shape, or splits it into parts.
-enum Transform {
-    One(UpcastFn),
-    Split(SplitFn),
+impl From<SplitBug> for UpcastError {
+    /// [`UpcastError::LoneSplit`]: a split into no parts, or a lone
+    /// payload's into several.
+    fn from(bug: SplitBug) -> Self {
+        UpcastError::LoneSplit {
+            source: bug.source,
+            parts: bug.parts,
+        }
+    }
 }
 
-/// One rule: the full name of the type it casts from, those of the types
-/// it casts to (several for a split), and the transform.
-struct Rule {
-    source: String,
-    targets: Vec<String>,
-    transform: Transform,
-}
-
-/// The rule table for one aggregate.
+/// The rule table for one aggregate: angzarr-router's [`UpcasterDispatch`],
+/// the one implementation of an upcaster's rules, failing with
+/// [`UpcastError`], with typed rules ([`Upcaster::rule`],
+/// [`Upcaster::split`]). A rule's own failure is answered as it is.
 pub struct Upcaster {
-    name: String,
-    aggregate: String,
-    rules: Vec<Rule>,
+    rules: UpcasterDispatch<UpcastError>,
 }
 
 impl Upcaster {
@@ -282,9 +277,14 @@ impl Upcaster {
     /// nothing to upcast registers.
     pub fn new(name: impl Into<String>, aggregate: impl Into<String>) -> Self {
         Upcaster {
-            name: name.into(),
-            aggregate: aggregate.into(),
-            rules: Vec::new(),
+            rules: UpcasterDispatch::new(name, aggregate),
+        }
+    }
+
+    /// `rule` registered for `source_type`, producing `to_types`.
+    fn declare(self, source_type: &str, to_types: &[&str], rule: Rule<UpcastError>) -> Self {
+        Upcaster {
+            rules: self.rules.declare(source_type, to_types, rule),
         }
     }
 
@@ -293,17 +293,12 @@ impl Upcaster {
     /// is described as casting to (decision 14.155), which its every answer
     /// is held to.
     pub fn on_event(
-        mut self,
+        self,
         source_type: &str,
         to_types: &[&str],
         thunk: impl Fn(&Any) -> Result<Any, UpcastError> + Send + Sync + 'static,
     ) -> Self {
-        self.rules.push(Rule {
-            source: source_type.to_string(),
-            targets: to_types.iter().map(|t| t.to_string()).collect(),
-            transform: Transform::One(Box::new(thunk)),
-        });
-        self
+        self.declare(source_type, to_types, Rule::One(Box::new(thunk)))
     }
 
     /// Registers a typed rule from `From` to `To`: unpack `From`, run
@@ -326,28 +321,20 @@ impl Upcaster {
                 Ok(pack(&to))
             }
         };
-        let mut upcaster = self;
-        upcaster.rules.push(Rule {
-            source,
-            targets: vec![To::full_name()],
-            transform: Transform::One(Box::new(transform)),
-        });
-        upcaster
+        let to = To::full_name();
+        self.declare(&source, &[&to], Rule::One(Box::new(transform)))
     }
 
     /// Registers a split rule from `From` (decision 14.123): unpack
     /// `From`, run `step`, and answer its parts, in order, each in a newer
-    /// shape. Each part goes on through the rules registered after this
-    /// one, so a part may be split again. A stored event is answered as its
-    /// parts, keyed (n, 0), (n, 1), ...; a lone command or fact payload
-    /// cannot split ([`UpcastError::LoneSplit`]). `to_types` are the
-    /// fully-qualified types of its parts: what it is described as casting
-    /// to (decision 14.155).
-    pub fn split<From>(
-        mut self,
-        to_types: &[&str],
-        step: fn(From) -> Result<Vec<Any>, Report>,
-    ) -> Self
+    /// shape, at least one. Each part goes on through the rule its own type
+    /// is taken by, so a part may be split again. A stored event is
+    /// answered as its parts, keyed (n, 0), (n, 1), ...; a split into no
+    /// parts, and a split of a lone command or fact payload, are the rule's
+    /// bug ([`UpcastError::LoneSplit`]). `to_types` are the fully-qualified
+    /// types of its parts: what it is described as casting to (decision
+    /// 14.155).
+    pub fn split<From>(self, to_types: &[&str], step: fn(From) -> Result<Vec<Any>, Report>) -> Self
     where
         From: Message + Name + Default + 'static,
     {
@@ -362,149 +349,56 @@ impl Upcaster {
                 })
             }
         };
-        self.rules.push(Rule {
-            source,
-            targets: to_types.iter().map(|t| t.to_string()).collect(),
-            transform: Transform::Split(Box::new(transform)),
-        });
-        self
+        self.declare(&source, to_types, Rule::Split(Box::new(transform)))
     }
 
     /// The component name.
     pub fn name(&self) -> &str {
-        &self.name
+        self.rules.name()
     }
 
     /// The aggregate whose payloads this upcaster transforms.
     pub fn aggregate(&self) -> &str {
-        &self.aggregate
+        self.rules.aggregate()
     }
 
     /// The registered source types, in registration order.
     pub fn source_types(&self) -> Vec<&str> {
-        self.rules.iter().map(|r| r.source.as_str()).collect()
+        self.rules.source_types().collect()
     }
 
     /// Runs one payload (a command's or fact's, or an unsplit stored
     /// event's) through the rule chain. A split is [`UpcastError::LoneSplit`]:
     /// a lone payload has no sequence to split under (decision 14.97).
     pub fn upcast_event(&self, event: &Any) -> Result<Any, UpcastError> {
-        let mut parts = self.upcast_parts(event)?;
-        match parts.len() {
-            1 => Ok(parts.remove(0)),
-            parts => Err(UpcastError::LoneSplit {
-                source: type_name(&event.type_url).to_string(),
-                parts,
-            }),
-        }
+        self.rules.upcast(event)
     }
 
     /// Its description (decision 14.155): the aggregate it upcasts for and
     /// each rule, the type it casts from and the types it casts to, in
     /// registration order. What the kernel routes by and checks.
     pub fn descriptor(&self) -> UpcasterDescriptor {
-        UpcasterDescriptor {
-            aggregate: self.aggregate.clone(),
-            rules: (self.rules.iter())
-                .map(|rule| UpcastRule {
-                    from_type: rule.source.clone(),
-                    to_types: rule.targets.clone(),
-                })
-                .collect(),
-        }
+        self.rules.described()
     }
 
     /// One stored event's payload through the rule chain: its parts in
     /// order, one unless a split rule applies.
     pub fn upcast_parts(&self, event: &Any) -> Result<Vec<Any>, UpcastError> {
-        self.bring_on(event.clone(), &[])
+        self.rules.upcast_parts(event)
     }
 
-    /// `current` through the rule its type is taken by, then on through
-    /// the rule its result's type is taken by, each rule at most once along
-    /// the path (`applied`, by index): a rule re-encoding its own type runs
-    /// once. A split's parts each go on from there.
-    fn bring_on(&self, current: Any, applied: &[usize]) -> Result<Vec<Any>, UpcastError> {
-        let name = type_name(&current.type_url);
-        let Some(index) = self.rules.iter().position(|rule| rule.source == name) else {
-            return Ok(vec![current]);
-        };
-        if applied.contains(&index) {
-            return Ok(vec![current]);
-        }
-        let path: Vec<usize> = applied.iter().copied().chain([index]).collect();
-        let parts = match &self.rules[index].transform {
-            Transform::One(transform) => vec![transform(&current)?],
-            Transform::Split(split) => split(&current)?,
-        };
-        let mut out = Vec::with_capacity(parts.len());
-        for part in parts {
-            out.extend(self.bring_on(part, &path)?);
-        }
-        Ok(out)
-    }
-
-    /// Each of `events`' event through the rule chain when `mine`, else as
-    /// it is, keyed by its sequence ([`keyed_parts`]).
-    fn answered(
-        &self,
-        mine: bool,
-        events: &[EventPage],
-    ) -> Result<Vec<cpb::Upcasted>, UpcastError> {
-        let mut answered = Vec::with_capacity(events.len());
-        for page in events {
-            let Some(event) = angzarr_router::page_event(page) else {
-                continue;
-            };
-            let parts = match mine {
-                true => self.upcast_parts(event)?,
-                false => vec![event.clone()],
-            };
-            answered.extend(keyed_parts(page.plain_sequence(), parts));
-        }
-        Ok(answered)
-    }
-
-    /// `UpcasterService.Upcast`'s body: each page's event through the rule
-    /// chain, answered keyed by its sequence, a split's parts keyed (n, 0),
-    /// (n, 1), ... with the count on (n, 0) (decision 14.123), or a lone
-    /// payload keyed `NoSequence` (decisions 14.96 and 14.97); a request
-    /// for another aggregate unchanged.
+    /// `UpcasterService.Upcast`'s body ([`UpcasterDispatch::dispatch`]):
+    /// each page's event through the rule chain, answered keyed by its
+    /// sequence, a split's parts keyed (n, 0), (n, 1), ... with the count on
+    /// (n, 0) (decision 14.123), or a lone payload keyed `NoSequence`
+    /// (decisions 14.96 and 14.97); a request for another aggregate
+    /// unchanged, by a table with no rules.
     pub fn dispatch(&self, request: &UpcastRequest) -> Result<UpcastResponse, UpcastError> {
-        let mine = request.aggregate == self.aggregate;
-        let pages = match &request.input {
-            None => Vec::new(),
-            Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
-                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
-                payload: Some(match mine {
-                    true => self.upcast_event(payload)?,
-                    false => payload.clone(),
-                }),
-            }],
-            Some(upcast_request::Input::Pages(pages)) => self.answered(mine, &pages.events)?,
-        };
-        Ok(UpcastResponse { pages })
+        match request.aggregate == self.aggregate() {
+            true => self.rules.dispatch(request),
+            false => UpcasterDispatch::new(self.name(), &request.aggregate).dispatch(request),
+        }
     }
-}
-
-/// `parts` of the stored event at `sequence`, keyed: the plain sequence
-/// for one, else (n, 0), (n, 1), ... with the count on (n, 0).
-fn keyed_parts(sequence: u64, parts: Vec<Any>) -> Vec<cpb::Upcasted> {
-    let count = match parts.len() {
-        1 => None,
-        n => u32::try_from(n).ok(),
-    };
-    (0u32..)
-        .zip(parts)
-        .map(|(sub, payload)| cpb::Upcasted {
-            key: Some(upcasted::Key::Sequence(angzarr_proto::v1::Sequence {
-                sequence,
-                sub,
-                sub_count: (sub == 0).then_some(count).flatten(),
-            })),
-            payload: Some(payload),
-        })
-        .collect()
 }
 
 /// `any` decoded as `From`, a rule's input.

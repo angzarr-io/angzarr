@@ -624,26 +624,6 @@ pub fn ledger_fact(fact: &str, prior: u64) -> cpb::RecordRequest {
     }
 }
 
-/// (root bytes, sequence) pairs a projector fold observed.
-pub type PageSink = Arc<Mutex<Vec<(Vec<u8>, u64)>>>;
-
-/// The tracking projector: every Increased fold records its book's root and
-/// the page's sequence.
-pub fn tracking_projector(seen: PageSink) -> ProjectorDispatch<()> {
-    ProjectorDispatch::new("tracker", || ()).on_event(
-        "test.counter.Increased",
-        move |_p, _e, ctx| {
-            let root = ctx
-                .cover
-                .and_then(|c| c.root.as_ref())
-                .map(|r| r.value.to_vec())
-                .unwrap_or_default();
-            seen.lock().unwrap().push((root, ctx.sequence.sequence));
-            Ok(())
-        },
-    )
-}
-
 /// A run of Increased events of "counter" root `label` at `sequences`.
 pub fn tracked_book(label: &str, sequences: &[u64]) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
@@ -1160,29 +1140,6 @@ pub fn refused(answer: &cpb::HandleResponse) -> Option<&angzarr_router::angzarr_
     match &answer.answer {
         Some(cpb::handle_response::Answer::Refused(refusal)) => Some(refusal),
         _ => None,
-    }
-}
-
-/// The router's status of a gRPC code's name (`FAILED_PRECONDITION`), as
-/// the features spell it.
-pub fn status_named(name: &str) -> angzarr_router::error::GrpcCode {
-    use angzarr_router::error::GrpcCode;
-    match name {
-        "UNKNOWN" => GrpcCode::Unknown,
-        "INVALID_ARGUMENT" => GrpcCode::InvalidArgument,
-        "DEADLINE_EXCEEDED" => GrpcCode::DeadlineExceeded,
-        "NOT_FOUND" => GrpcCode::NotFound,
-        "ALREADY_EXISTS" => GrpcCode::AlreadyExists,
-        "PERMISSION_DENIED" => GrpcCode::PermissionDenied,
-        "RESOURCE_EXHAUSTED" => GrpcCode::ResourceExhausted,
-        "FAILED_PRECONDITION" => GrpcCode::FailedPrecondition,
-        "ABORTED" => GrpcCode::Aborted,
-        "OUT_OF_RANGE" => GrpcCode::OutOfRange,
-        "UNIMPLEMENTED" => GrpcCode::Unimplemented,
-        "INTERNAL" => GrpcCode::Internal,
-        "UNAVAILABLE" => GrpcCode::Unavailable,
-        "DATA_LOSS" => GrpcCode::DataLoss,
-        other => panic!("no status {other}"),
     }
 }
 

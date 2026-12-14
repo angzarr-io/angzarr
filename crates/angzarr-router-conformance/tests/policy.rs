@@ -49,13 +49,9 @@ async fn an_order_policy(w: &mut PolicyWorld, target: String) {
     w.target = target;
 }
 
-#[when(regex = r"^React is handed a book holding only an Increased event at sequence (\d+)$")]
-async fn react_handed(w: &mut PolicyWorld, seq: u64) {
-    w.react(conf::policy_event_source("test.counter.Increased", seq))
-        .await;
-}
-
-#[when(regex = r"^an Increased event at sequence (\d+) is dispatched$")]
+#[when(
+    regex = r"^(?:React is handed a book holding only an|an) Increased event at sequence (\d+)(?: is dispatched)?$"
+)]
 async fn increased_at(w: &mut PolicyWorld, seq: u64) {
     w.react(conf::policy_event_source("test.counter.Increased", seq))
         .await;

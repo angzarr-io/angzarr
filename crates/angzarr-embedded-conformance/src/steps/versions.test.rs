@@ -226,15 +226,6 @@ fn snapshot_records(w: &mut Coordinator, what: String, value: String) {
     }
 }
 
-#[then(regex = r"^business code receives the snapshot at sequence (\d+)$")]
-fn receives_snapshot(w: &mut Coordinator, sequence: u64) {
-    let delivered = w.business("order").delivered().pop().expect("delivered");
-    let snapshot = (delivered.history())
-        .and_then(|e| e.snapshot.clone())
-        .expect("a snapshot");
-    assert_eq!(snapshot.plain_sequence(), sequence);
-}
-
 #[then(regex = r"^business code receives the events at sequences (\d+) (?:and|to) (\d+)$")]
 fn receives_events(w: &mut Coordinator, first: u64, last: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");

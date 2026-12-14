@@ -1005,8 +1005,7 @@ sequence (`next_sequence` counts it), and whoever folds the stream wipes
 what came before it. The framework does the wiping wherever it holds the
 state (owner ruling 2026-11-26): an aggregate's rebuild, and the router's
 projector fold (`ProjectorDispatch`), which puts a projection back to its
-default at a tombstone before what follows folds, a batched fold being
-handed the run from the latest tombstone, inclusive. A projector that keeps
+default at a tombstone before what follows folds. A projector that keeps
 state outside its projection (an external store) is handed the tombstone
 itself, by registering a handler for `StreamClosed`'s type name, to clear
 it; one with no handler skips it silently. A projector the framework does
@@ -1722,8 +1721,9 @@ re-runs deduplicate in both, with no switch.
 7. **`Stream::execute`** runs the whole pipeline in memory with no store:
    a test fixture, behind the `test-support` feature. An application runs
    `Kernel::handle`, so the pipeline is assembled once.
-8. **The upcaster is the kernel's.** The router has none (decision
-   14.39); the kernel's `Upcaster` is the in-process `UpcastPort`.
+8. **The upcaster is the kernel's.** The component's router upcasts
+   nothing (decision 14.39); the kernel's `Upcaster`, angzarr-router's
+   `UpcasterDispatch` with typed rules, is the in-process `UpcastPort`.
 9. **Old `annals.log.v1` logs.** I recommend leaving them: hatpick stores
    none.
 

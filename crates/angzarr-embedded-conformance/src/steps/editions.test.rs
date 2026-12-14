@@ -30,7 +30,7 @@ use angzarr_embedded::Failure;
 use crate::tests::answer::{status, Answered};
 use crate::tests::business::Delivered;
 use crate::tests::outcomes::reason_of;
-use crate::tests::policies::{last_policy, reaction, reacts, Address, Header};
+use crate::tests::policies::{last_policy, quoted, reaction, reacts, Address, Header};
 use crate::tests::policy::{bare, locked, Arm, Root, Translation};
 use crate::tests::world::Coordinator;
 
@@ -1011,13 +1011,7 @@ async fn end(w: &mut Coordinator, name: &str) {
 /// The quoted streams of `text`, `"player" "p-1" and "table" "t-1"`, as
 /// (aggregate, root) pairs.
 fn streams_named(text: &str) -> Vec<(String, String)> {
-    let quoted: Vec<String> = text
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .map(str::to_string)
-        .collect();
-    quoted
+    quoted(text)
         .chunks(2)
         .map(|pair| (pair[0].clone(), pair[1].clone()))
         .collect()
@@ -1032,13 +1026,8 @@ fn both_forked(w: &mut Coordinator, streams: String, edition: String) {
     }
 }
 
-#[given(regex = r#"^"([\w-]+)" "([\w-]+)" is also forked into edition "([\w-]+)"$"#)]
-fn also_forked(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
-    forked_into(w, aggregate, name, edition, String::new());
-}
-
 #[given(
-    regex = r#"^"([\w-]+)" "([\w-]+)" was forked into edition "([\w-]+)" with ForkStream, and no policy flow leads to it from "[\w-]+"$"#
+    regex = r#"^"([\w-]+)" "([\w-]+)" (?:is also|was) forked into edition "([\w-]+)"(?: with ForkStream, and no policy flow leads to it from "[\w-]+")?$"#
 )]
 fn forked_apart(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     forked_into(w, aggregate, name, edition, String::new());
@@ -1266,12 +1255,6 @@ fn end_answers_ok(w: &mut Coordinator) {
 fn gains_nothing(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
-}
-
-#[then(regex = r"^the aggregate still has (\d+) events$")]
-fn aggregate_still_has(w: &mut Coordinator, count: usize) {
-    let cover = w.order();
-    assert_eq!(w.pages(&cover).len(), count);
 }
 
 #[then("it is dead-lettered as rejected_command with that reason, and an alert is raised")]
