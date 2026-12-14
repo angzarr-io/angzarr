@@ -482,6 +482,75 @@ fn a_failing_handler_dead_letters_the_book() {
     );
 }
 
+/// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
+/// dead-lettered. A process manager's React that cannot parse its input
+/// (its trigger, or its instance's history as it rebuilds its state),
+/// answered under the router's keys for it
+/// (ANGZARR_REASON_ANY_DECODE_FAILED; ANGZARR_REASON_PERSISTED_EVENT_CORRUPT)
+/// or as its own decode failure's cause, fails the same on every run:
+/// under [`crate::OnPolicyBug::Stay`] too its book is dead-lettered once
+/// and its position moves past the trigger, so a resume finds nothing
+/// owed. Told by its key, never its status: its own bug under any other
+/// key is still held under Stay and run again.
+#[test]
+fn under_stay_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_stays() {
+    let decode = <Cover as prost::Message>::decode(&[0xff_u8][..]).expect_err("not a Cover");
+    let fold = |cause: &str| {
+        let cause = crate::v1::Diagnostic {
+            code: cause.to_string(),
+            ..Default::default()
+        };
+        crate::angzarr_router::error::CodedError::fold_failed(
+            crate::v1::AngzarrReason::FoldFailed,
+            crate::angzarr_router::error::FoldAt::Page {
+                sequence: 0,
+                type_url: "/toy.ledger.v1.Recorded",
+            },
+            "/toy.ledger.v1.LedgerSnapshot",
+            Some(&cause),
+        )
+    };
+    for (error, unparseable) in [
+        (
+            CodedError::undecodable("toy.account.v1.Opened", &decode),
+            true,
+        ),
+        (
+            CodedError::persisted_corrupt("/toy.ledger.v1.Recorded"),
+            true,
+        ),
+        (fold("angzarr-embedded-payload-decode"), true),
+        (CodedError::bug("angzarr-embedded-payload-decode", []), true),
+        (CodedError::bug("toy-broken", []), false),
+        (fold("ANGZARR_REASON_HANDLER_PANICKED"), false),
+    ] {
+        let answers = Answers {
+            fails: Some(error.clone()),
+            ..Answers::default()
+        };
+        let (registry, _) = registered(OPENED, answers);
+        let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_policy_bug(crate::OnPolicyBug::Stay);
+        let failed = kernel
+            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+            .ready();
+        assert!(
+            matches!(failed, Err(crate::Failure::Downstream { .. })),
+            "{failed:?}"
+        );
+        assert_eq!(log.letters().len(), 1, "{error}");
+        let moved = position(&store, NAME, &cover("account", 1));
+        assert_eq!(moved, u64::from(unparseable), "{error}");
+        let resumed = kernel.resume(&store, &at(2)).ready();
+        assert_eq!(resumed.is_ok(), unparseable, "{error}: {:?}", resumed.err());
+        let letters = if unparseable { 1 } else { 2 };
+        assert_eq!(log.letters().len(), letters, "{error}");
+    }
+}
+
 /// A store failure keeping a process manager step's dead letters is the
 /// step's answer over the step's own failure (owner's ruling "store wins
 /// everywhere", 2026-12-12): here its handler's bug, under

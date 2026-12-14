@@ -1089,6 +1089,35 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
     );
 }
 
+/// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
+/// dead-lettered. A served policy whose trigger does not decode fails the
+/// same on every run: under `OnPolicyBug::Stay` too its dead letter is
+/// kept in the store, the decode failure its cause, and its position moves
+/// past the trigger, where a policy's own bug holds it
+/// ([`a_policys_failed_step_is_reported`]).
+#[tokio::test]
+async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 13);
+    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let undecodable = crate::toys::bus_policy(crate::toys::Undecodable);
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), undecodable))
+        .unwrap();
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    assert_eq!(
+        position(&store, "undecodable", &cover("account", 1)),
+        2,
+        "moved past the deposit"
+    );
+    assert_eq!(
+        stored_letters(&store),
+        ["ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"],
+        "the decode failure, kept in the store"
+    );
+}
+
 /// A store failure keeping a served policy step's dead letters is the
 /// step's answer over the step's own failure (owner's ruling "store wins
 /// everywhere", 2026-12-12): here the policy's bug, under
@@ -2607,6 +2636,8 @@ struct Onboarding {
     /// It sends its `Record` as a fact: a type the ledger takes as a
     /// command and in no fact handler, its bad output.
     record_as_fact: bool,
+    /// Its React's failure, in place of its answer.
+    fails: Option<CodedError>,
 }
 
 const ONBOARDING: &str = "onboarding";
@@ -2622,6 +2653,9 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
     ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
         use crate::angzarr_router::cpb;
         self.handed.lock().unwrap().push(req.clone());
+        if let Some(error) = &self.fails {
+            return Err(error.clone());
+        }
         let mut response = cpb::ProcessManagerResponse {
             rules_version: "1.0.0".to_string(),
             ..cpb::ProcessManagerResponse::default()
@@ -2748,6 +2782,45 @@ async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_i
 async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared() {
     for on_bug in [crate::OnPolicyBug::MovePast, crate::OnPolicyBug::Stay] {
         served_process_managers_bad_fact(on_bug).await;
+    }
+}
+
+/// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
+/// dead-lettered. A served process manager's React that cannot parse its
+/// trigger (ANGZARR_REASON_ANY_DECODE_FAILED) fails the same on every run:
+/// under `OnPolicyBug::Stay` too its letter is kept in the store and its
+/// position moves past the trigger; its own bug under another key is held
+/// there.
+#[tokio::test]
+async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
+    let decode = <Cover as prost::Message>::decode(&[0xff_u8][..]).expect_err("not a Cover");
+    for (error, past) in [
+        (CodedError::undecodable("toy.account.v1.Opened", &decode), 1),
+        (CodedError::bug("toy-broken", []), 0),
+    ] {
+        let store = MemoryStore::new();
+        let registry = registry();
+        opened(&store, &registry, 1, 0);
+        let kernel = Kernel::new(&registry)
+            .on_retryable(no_retries())
+            .on_policy_bug(crate::OnPolicyBug::Stay);
+        let pm = Onboarding {
+            fails: Some(error.clone()),
+            ..Onboarding::default()
+        };
+        let served = BusPolicy::process_manager(onboarding_descriptor(ONBOARDING), pm);
+        let served = served.unwrap();
+        let page = account_page(&store, 0);
+        let at = (&cover("account", 1), 0);
+        let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+        assert!(stepped.is_err(), "{error}: its bug answered");
+        assert_eq!(
+            stored_letters(&store),
+            std::slice::from_ref(&error.code),
+            "{error}"
+        );
+        let position = position(&store, ONBOARDING, &cover("account", 1));
+        assert_eq!(position, past, "{error}");
     }
 }
 

@@ -259,3 +259,41 @@ fn a_spec_key_is_coded_under_its_declared_status() {
         "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH"
     );
 }
+
+/// Owner's ruling, 2026-12-14: bad parsing never retries. A handler's
+/// input that does not parse is told by its key, as the code or as the
+/// cause: the router's keys for it and the kernel's own payload decode
+/// failure. Any other key, whatever its status, and any other cause, are
+/// not: a handler's own bug stays its bug, run again under
+/// `OnPolicyBug::Stay`.
+#[test]
+fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
+    use angzarr_proto::v1::AngzarrReason;
+    use angzarr_router::error::{CodedError, GrpcCode};
+    let keyed = |code: &str, cause: Option<&str>| CodedError {
+        code: code.to_string(),
+        extras: cause
+            .map(|cause| ("cause".to_string(), cause.to_string()))
+            .into_iter()
+            .collect(),
+        grpc: GrpcCode::Internal,
+    };
+    let any = AngzarrReason::AnyDecodeFailed.as_str_name();
+    let corrupt = AngzarrReason::PersistedEventCorrupt.as_str_name();
+    let decode = code!("payload-decode");
+    let bug = AngzarrReason::UnhandledHandlerError.as_str_name();
+    for (error, unparseable) in [
+        (keyed(any, None), true),
+        (keyed(corrupt, None), true),
+        (keyed(decode, None), true),
+        (keyed(bug, Some(any)), true),
+        (keyed(bug, Some(corrupt)), true),
+        (keyed(bug, Some(decode)), true),
+        (keyed(bug, Some("toy-broken")), false),
+        (keyed(bug, None), false),
+        (keyed("toy-broken", Some("toy-cause")), false),
+        (keyed(code!("payload-invalid"), None), false),
+    ] {
+        assert_eq!(super::is_unparseable(&error), unparseable, "{error:?}");
+    }
+}

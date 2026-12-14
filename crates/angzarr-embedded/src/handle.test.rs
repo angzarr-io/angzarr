@@ -24,7 +24,7 @@ use crate::{
 use crate::toys::{
     accepted, at, command, cover, cover_in, ledger, ledger_root, opened, payloads, registry,
     two_ledgers, two_ledgers_root, Account, AccountCmd, Bookkeeping, Edit, Ledger, TwoLedgers,
-    Unlucky, LEDGER_LIMIT,
+    Undecodable, Unlucky, LEDGER_LIMIT,
 };
 
 /// Event `sequence` of `stream`, as a cause names it.
@@ -1212,6 +1212,57 @@ fn under_stay_a_policys_error_holds_its_position() {
         resumed.as_ref().err()
     );
     assert_eq!(log.lines().len(), 2, "dead-lettered again");
+}
+
+/// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
+/// dead-lettered. A generated policy whose trigger does not decode fails
+/// the same on every run: under [`OnPolicyBug::Stay`] too it is
+/// dead-lettered once, as [`StepError::PolicyFailed`] with the decode
+/// failure its cause, and its position moves past the trigger, so a
+/// resume finds nothing owed and dead-letters nothing more.
+#[test]
+fn under_stay_a_policys_trigger_that_does_not_decode_moves_past_it() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Undecodable).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_policy_bug(OnPolicyBug::Stay);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+    let account = cover("account", 1);
+    crate::toys::caught_up(&store, &registry, &account);
+    let held = position(&store, "undecodable", &account);
+
+    let failure = kernel
+        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .ready()
+        .expect_err("the policy's decode failure fails the call");
+    assert!(
+        matches!(
+            &failure,
+            Failure::Downstream {
+                error: StepError::PolicyFailed(_),
+                ..
+            }
+        ),
+        "{failure:?}"
+    );
+    let lines = log.lines();
+    assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
+    assert!(
+        lines[0].contains("cause=angzarr-embedded-payload-decode"),
+        "the reason as recorded: {lines:?}"
+    );
+    assert_eq!(
+        position(&store, "undecodable", &account),
+        held + 1,
+        "moved past the trigger"
+    );
+    let resumed = kernel.resume(&store, &at(31)).ready();
+    assert!(resumed.is_ok(), "nothing owed: {:?}", resumed.err());
+    assert_eq!(log.lines().len(), 1, "never dead-lettered again");
 }
 
 /// Under [`OnPolicyBug::Stay`], a policy's refusal answer that fails is
