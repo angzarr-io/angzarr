@@ -29,7 +29,7 @@
 //! | [`a_stream_opened_now_delivers_only_what_follows_the_attach`] | [`Start::Now`]: nothing from before the attach, everything after it |
 //!
 //! **Broker-like.** [`transport_contract!`](crate::transport_contract) runs
-//! every check twice: exact, and with the harness [`Brokered`]: the transport
+//! every check twice: [`Carry::Exact`], and [`Carry::Broker`]: the transport
 //! redelivers what was settled (a lost ack), and each stream's deliveries
 //! lag by their own amount, and the consumer is slow to take and to settle.
 //! A delivery of what was settled handled and recorded is then a duplicate
@@ -69,12 +69,6 @@ pub trait TransportHarness {
     where
         Self: 'h;
 
-    /// How the transport carries deliveries: what the checks pass to
-    /// [`TransportHarness::transport`]. Exact unless the suite runs
-    /// broker-like ([`Brokered`]).
-    fn carry(&self) -> Carry {
-        Carry::Exact
-    }
     /// An aggregate whose streams the checks append to.
     fn aggregate(&self) -> String;
     /// A new transport over the harness's durable state: built again after
@@ -94,53 +88,6 @@ pub trait TransportHarness {
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>>;
 }
 
-/// A harness run broker-like: the same harness, its transport carried as a
-/// broker would carry it ([`Carry::Broker`]).
-pub struct Brokered<H>(H);
-
-impl<H> Brokered<H> {
-    /// `harness`, run broker-like.
-    pub fn new(harness: H) -> Brokered<H> {
-        Brokered(harness)
-    }
-}
-
-impl<H: TransportHarness> TransportHarness for Brokered<H> {
-    type Transport<'h>
-        = H::Transport<'h>
-    where
-        Self: 'h;
-
-    fn carry(&self) -> Carry {
-        Carry::Broker
-    }
-
-    fn aggregate(&self) -> String {
-        self.0.aggregate()
-    }
-
-    fn transport(&self, carry: Carry) -> Self::Transport<'_> {
-        self.0.transport(carry)
-    }
-
-    fn append(&self, stream: &Cover) -> impl Future<Output = ()> {
-        self.0.append(stream)
-    }
-
-    #[cfg(feature = "purge")]
-    fn purge(&self, stream: &Cover) -> impl Future<Output = ()> {
-        self.0.purge(stream)
-    }
-
-    fn stored(&self, stream: &Cover, sequence: u64) -> impl Future<Output = Option<EventPage>> {
-        self.0.stored(stream, sequence)
-    }
-
-    fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
-        self.0.deadline()
-    }
-}
-
 /// The subscription the checks open.
 const NAME: &str = "feed";
 
@@ -150,10 +97,13 @@ const WAITS: usize = 64;
 
 /// Each delivery names its stream and sequence, its key is its stream's,
 /// and its body is the stored event or a reference the store resolves.
-pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHarness>(harness: H) {
+pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHarness>(
+    harness: H,
+    carry: Carry,
+) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 2).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let wait = received(&harness, &sink, 2, "two deliveries");
@@ -184,18 +134,19 @@ pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHar
 /// is delivered again.
 pub async fn an_unsettled_delivery_is_delivered_again_after_reopening<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
     let scope = Scope::aggregate(&harness.aggregate());
     {
-        let transport = harness.transport(harness.carry());
+        let transport = harness.transport(carry);
         let sink = Taking::manual();
         let wait = received(&harness, &sink, 1, "the first delivery");
         crashing(&harness, &transport, (&scope, credit(1), &[]), &sink, wait).await;
         assert_eq!(sink.received()[0].sequence, 0);
     }
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let sink = Taking::handling();
     let wait = received(&harness, &sink, 1, "the delivery again");
     running(
@@ -216,12 +167,13 @@ pub async fn an_unsettled_delivery_is_delivered_again_after_reopening<H: Transpo
 /// answers it.
 pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
     let scope = Scope::aggregate(&harness.aggregate());
     let handled = {
-        let transport = harness.transport(harness.carry());
+        let transport = harness.transport(carry);
         let sink = Taking::manual();
         let steps = |_: StopHandle| async {
             received(&harness, &sink, 1, "the delivery").await;
@@ -231,7 +183,7 @@ pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: Transport
         sink.received().remove(0)
     };
     append(&harness, &a, 1).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let sink = Taking::handling().knowing(&handled);
     let wait = received(&harness, &sink, 1, "what is new");
     let marks = [(a.clone(), 1)];
@@ -243,7 +195,7 @@ pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: Transport
         |_| wait,
     )
     .await;
-    let delivered_again = sink.duplicates() > 0 && harness.carry() == Carry::Exact;
+    let delivered_again = sink.duplicates() > 0 && carry == Carry::Exact;
     assert!(
         !delivered_again,
         "nothing is owed once handled and recorded"
@@ -263,6 +215,7 @@ pub async fn a_handled_and_recorded_delivery_is_not_delivered_again<H: Transport
 /// duplicate of what was settled may come, and the bus answers it.
 pub async fn a_transport_starts_each_stream_at_the_mark_it_is_opened_with<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let (a, b) = (
         stream(&harness.aggregate(), 1),
@@ -270,7 +223,7 @@ pub async fn a_transport_starts_each_stream_at_the_mark_it_is_opened_with<H: Tra
     );
     append(&harness, &a, 3).await;
     append(&harness, &b, 1).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let marks = [(a.clone(), 2)];
@@ -297,7 +250,10 @@ pub async fn a_transport_starts_each_stream_at_the_mark_it_is_opened_with<H: Tra
 /// Two covers that differ only in edition start each at its own mark; a
 /// transport that keys marks by aggregate and root alone starts one at the
 /// other's.
-pub async fn two_editions_of_a_root_start_each_at_its_own_mark<H: TransportHarness>(harness: H) {
+pub async fn two_editions_of_a_root_start_each_at_its_own_mark<H: TransportHarness>(
+    harness: H,
+    carry: Carry,
+) {
     let main = stream(&harness.aggregate(), 1);
     let edition = Cover {
         edition: Some("what-if".to_string()),
@@ -306,7 +262,7 @@ pub async fn two_editions_of_a_root_start_each_at_its_own_mark<H: TransportHarne
     append(&harness, &main, 3).await;
     // Forked at main's head (3), its own event at 4.
     append(&harness, &edition, 1).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let marks = [(main.clone(), 2), (edition.clone(), 4)];
@@ -338,6 +294,7 @@ pub async fn two_editions_of_a_root_start_each_at_its_own_mark<H: TransportHarne
 /// way); its own event is delivered.
 pub async fn an_edition_forked_after_the_transport_opened_is_delivered<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let main = stream(&harness.aggregate(), 1);
     let edition = Cover {
@@ -345,7 +302,7 @@ pub async fn an_edition_forked_after_the_transport_opened_is_delivered<H: Transp
         ..main.clone()
     };
     append(&harness, &main, 2).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let delivered = |at: u64| {
@@ -374,10 +331,13 @@ fn starts(sink: &Taking) -> Vec<(Cover, u64)> {
 
 /// A delivery settled held with no delay is delivered again, its attempt
 /// one more where the transport counts attempts.
-pub async fn a_held_delivery_is_delivered_again_one_attempt_more<H: TransportHarness>(harness: H) {
+pub async fn a_held_delivery_is_delivered_again_one_attempt_more<H: TransportHarness>(
+    harness: H,
+    carry: Carry,
+) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let held = Settle::Held {
         after: Some(Duration::ZERO),
@@ -402,10 +362,10 @@ pub async fn a_held_delivery_is_delivered_again_one_attempt_more<H: TransportHar
 
 /// A delivery held for an hour is not delivered again now, nor anything
 /// after it on its stream.
-pub async fn a_held_delivery_waits_out_its_delay<H: TransportHarness>(harness: H) {
+pub async fn a_held_delivery_waits_out_its_delay<H: TransportHarness>(harness: H, carry: Carry) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 2).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let held = Settle::Held {
         after: Some(Duration::from_secs(3600)),
@@ -425,7 +385,7 @@ pub async fn a_held_delivery_waits_out_its_delay<H: TransportHarness>(harness: H
 
 /// With two instances, two deliveries are unsettled at most, and of one
 /// stream one: a stream's second waits for its first.
-pub async fn credit_bounds_what_is_unsettled<H: TransportHarness>(harness: H) {
+pub async fn credit_bounds_what_is_unsettled<H: TransportHarness>(harness: H, carry: Carry) {
     let (a, b, c) = (
         stream(&harness.aggregate(), 1),
         stream(&harness.aggregate(), 2),
@@ -434,7 +394,7 @@ pub async fn credit_bounds_what_is_unsettled<H: TransportHarness>(harness: H) {
     for s in [&a, &b, &c] {
         append(&harness, s, 2).await;
     }
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::manual();
     let steps = |_: StopHandle| async {
@@ -461,12 +421,13 @@ pub async fn credit_bounds_what_is_unsettled<H: TransportHarness>(harness: H) {
 /// nothing.
 pub async fn a_purged_stream_delivers_its_tombstone_then_what_follows<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
     harness.purge(&a).await;
     append(&harness, &a, 1).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let wait = received(&harness, &sink, 2, "the tombstone, then what follows it");
@@ -498,8 +459,9 @@ pub async fn a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped<
     H: TransportHarness,
 >(
     harness: H,
+    carry: Carry,
 ) {
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let (handle, stopped) = stop();
@@ -521,10 +483,11 @@ pub async fn a_transport_with_nothing_to_deliver_ends_only_when_it_is_stopped<
 /// that delivery to be settled, and then ends: the drain.
 pub async fn a_stop_drains_what_is_in_flight_and_delivers_nothing_new<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 3).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::manual();
     let (handle, stopped) = stop();
@@ -549,10 +512,13 @@ pub async fn a_stop_drains_what_is_in_flight_and_delivers_nothing_new<H: Transpo
 /// pending `next` is dropped by the pump) was not settled, and the next run,
 /// opened over what was recorded, is delivered what the first did not
 /// receive. A broker that counts a delivery taken on receipt would lose it.
-pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>(harness: H) {
+pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>(
+    harness: H,
+    carry: Carry,
+) {
     let a = stream(&harness.aggregate(), 1);
     let scope = Scope::aggregate(&harness.aggregate());
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let sink = Taking::handling();
     let steps = |_: StopHandle| async {
         yields(WAITS).await;
@@ -564,7 +530,7 @@ pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>
     let taken = sink.received().len();
     assert!(taken <= 1, "one event was written");
     let marks: Vec<(Cover, u64)> = (taken > 0).then(|| (a.clone(), 1)).into_iter().collect();
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let again = Taking::handling();
     let wait = received(&harness, &again, 1 - taken, "what the stop cancelled");
     running(
@@ -589,10 +555,11 @@ pub async fn a_delivery_taken_as_the_stop_fires_is_not_lost<H: TransportHarness>
 /// or says it late, leaves a gap between the store and the feed.
 pub async fn a_transport_is_attached_once_before_its_first_delivery<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 1).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let wait = received(&harness, &sink, 1, "the delivery");
@@ -616,13 +583,14 @@ pub async fn a_transport_is_attached_once_before_its_first_delivery<H: Transport
 /// the catch-up; one that starts at its first poll loses what fell between.
 pub async fn a_stream_opened_now_delivers_only_what_follows_the_attach<H: TransportHarness>(
     harness: H,
+    carry: Carry,
 ) {
     let (a, b) = (
         stream(&harness.aggregate(), 1),
         stream(&harness.aggregate(), 2),
     );
     append(&harness, &a, 2).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let steps = |_: StopHandle| async {
@@ -645,10 +613,13 @@ pub async fn a_stream_opened_now_delivers_only_what_follows_the_attach<H: Transp
 }
 
 /// A stop fired before the run begins delivers nothing: it ends at once.
-pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(harness: H) {
+pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(
+    harness: H,
+    carry: Carry,
+) {
     let a = stream(&harness.aggregate(), 1);
     append(&harness, &a, 2).await;
-    let transport = harness.transport(harness.carry());
+    let transport = harness.transport(carry);
     let scope = Scope::aggregate(&harness.aggregate());
     let sink = Taking::handling();
     let (handle, stopped) = stop();
@@ -663,10 +634,11 @@ pub async fn a_stop_fired_before_the_run_delivers_nothing<H: TransportHarness>(h
 /// One test per check, under the caller's test attribute, each on a fresh
 /// harness from the last argument.
 ///
-/// Every check runs twice: exact, and again in a `broker_like_transport`
-/// module beside it ([`Brokered`]: the transport redelivers what was settled, its
-/// streams lag apart, its consumer is slow, and it never says idle). An
-/// implementation cannot take the first without the second.
+/// Every check runs twice: [`Carry::Exact`], and again in a
+/// `broker_like_transport` module beside it, [`Carry::Broker`] (the transport
+/// redelivers what was settled, its streams lag apart, its consumer is slow,
+/// and it never says idle). An implementation cannot take the first without
+/// the second.
 #[macro_export]
 macro_rules! transport_contract {
     ($(#[$t:meta])+, $f:expr) => {
@@ -712,31 +684,20 @@ macro_rules! transport_contract {
         &[$(stringify!($check),)* $(#[cfg(feature = "purge")] stringify!($purged),)*]
     };
     (@both $module:ident, [$($a:tt)*], $f:expr; $($check:ident,)*) => {
-        $crate::transport_contract!(@each [$($a)*], $f; $($check,)*);
+        $crate::transport_contract!(@each Exact, [$($a)*], $f; $($check,)*);
         mod $module {
             use super::*;
-            $crate::transport_contract!(@each_brokered [$($a)*], $f; $($check,)*);
+            $crate::transport_contract!(@each Broker, [$($a)*], $f; $($check,)*);
         }
     };
-    (@each [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
+    (@each $carry:ident, [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
         $($a)*
         async fn $check() {
-            $crate::contract::transport::$check($f).await;
+            $crate::contract::transport::$check($f, $crate::contract::Carry::$carry).await;
         }
-        $crate::transport_contract!(@each [$($a)*], $f; $($rest,)*);
+        $crate::transport_contract!(@each $carry, [$($a)*], $f; $($rest,)*);
     };
-    (@each [$($a:tt)*], $f:expr;) => {};
-    (@each_brokered [$($a:tt)*], $f:expr; $check:ident, $($rest:ident,)*) => {
-        $($a)*
-        async fn $check() {
-            $crate::contract::transport::$check(
-                $crate::contract::transport::Brokered::new($f),
-            )
-            .await;
-        }
-        $crate::transport_contract!(@each_brokered [$($a)*], $f; $($rest,)*);
-    };
-    (@each_brokered [$($a:tt)*], $f:expr;) => {};
+    (@each $carry:ident, [$($a:tt)*], $f:expr;) => {};
 }
 
 /// Every check's name, from [`transport_contract!`](crate::transport_contract)'s

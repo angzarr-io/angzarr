@@ -957,12 +957,16 @@ async fn panicked<F: Future<Output = ()>>(check: F) -> Option<String> {
     .await
 }
 
-/// `check` must fail a [`Broken`] with `flaw`, its panic naming `expected`:
-/// and pass the same wrapper with no flaw.
-async fn catches<F: Future<Output = ()>>(flaw: Flaw, expected: &str, check: impl Fn(Broken) -> F) {
-    let honest = panicked(check(Broken::new(None))).await;
+/// `check`, run exact, must fail a [`Broken`] with `flaw`, its panic naming
+/// `expected`: and pass the same wrapper with no flaw.
+async fn catches<F: Future<Output = ()>>(
+    flaw: Flaw,
+    expected: &str,
+    check: impl Fn(Broken, Carry) -> F,
+) {
+    let honest = panicked(check(Broken::new(None), Carry::Exact)).await;
     assert_eq!(honest, None, "the check fails an honest implementation");
-    match panicked(check(Broken::new(Some(flaw)))).await {
+    match panicked(check(Broken::new(Some(flaw)), Carry::Exact)).await {
         Some(message) => assert!(
             message.contains(expected),
             "{flaw:?} failed the check, but as {message:?}, not {expected:?}"
@@ -971,9 +975,10 @@ async fn catches<F: Future<Output = ()>>(flaw: Flaw, expected: &str, check: impl
     }
 }
 
-/// `check` must pass a [`Broken`] with `flaw`: an allowed variation.
-async fn allows<F: Future<Output = ()>>(flaw: Flaw, check: impl Fn(Broken) -> F) {
-    let message = panicked(check(Broken::new(Some(flaw)))).await;
+/// `check`, run exact, must pass a [`Broken`] with `flaw`: an allowed
+/// variation.
+async fn allows<F: Future<Output = ()>>(flaw: Flaw, check: impl Fn(Broken, Carry) -> F) {
+    let message = panicked(check(Broken::new(Some(flaw)), Carry::Exact)).await;
     assert_eq!(message, None, "{flaw:?} is allowed by the check");
 }
 
