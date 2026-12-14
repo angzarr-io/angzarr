@@ -28,7 +28,9 @@
 //!   args) and a handler's bug in the step (a [`KernelError::Router`]
 //!   dead-lettered by its code and args), and the kernel's refusal of its
 //!   answer (a malformed or undeclared output), move the position past the
-//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]). A
+//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]); a
+//!   handler that cannot parse its input (its trigger, or a process
+//!   manager's history) moves it past whatever that says. A
 //!   store failure at a step's target that a retry may mend is run again
 //!   under [`OnRetryable`], and a policy's command still failing at the cap
 //!   is dead-lettered with its retries, its position doing what a bug's
@@ -394,10 +396,14 @@ impl std::future::Future for Sleep {
 /// ([`StepError::PolicyFailed`]) and a handler's bug in the step (a
 /// [`KernelError::Router`] the kernel dead-letters) alike. It holds only
 /// what a fixed build could get past: a fact its destination cannot parse
-/// (refused as malformed, or of a type no handler takes) fails the same
-/// on every run, so it is dead-lettered and done whatever this says, its
-/// position past it and its outbox entry cleared (owner's ruling,
-/// 2026-12-14: bad parsing never retries).
+/// (refused as malformed, or of a type no handler takes), and a handler's
+/// input it cannot parse (its trigger, or a process manager's history,
+/// answered ANGZARR_REASON_ANY_DECODE_FAILED or
+/// ANGZARR_REASON_PERSISTED_EVENT_CORRUPT, or with either or a payload's
+/// decode failure as its cause), fail the same on every run, so they are
+/// dead-lettered and done whatever this says, the position past the
+/// trigger and an outbox entry cleared (owner's ruling, 2026-12-14: bad
+/// parsing never retries).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum OnPolicyBug {
     /// Move the position past the trigger: the dead letter, kept in the
@@ -2115,8 +2121,9 @@ enum Moves {
     Held,
     /// As [`OnPolicyBug`] says: a bug, dead-lettered.
     AsBug,
-    /// Past, whatever [`OnPolicyBug`] says: a fact its destination cannot
-    /// parse, dead-lettered, which fails the same on every run.
+    /// Past, whatever [`OnPolicyBug`] says: what cannot be parsed (a fact
+    /// its destination cannot parse, or a handler's own input), dead-lettered,
+    /// which fails the same on every run.
     Always,
 }
 
@@ -2662,7 +2669,10 @@ impl<'k> Run<'k> {
     /// as the handler's bug, `book`, the events it was handed,
     /// dead-lettered as rejected_events from `component` (at its retries
     /// when it was retried), `position` following the bug setting
-    /// ([`Run::past_bug`]).
+    /// ([`Run::past_bug`]); but past the trigger whatever that says when
+    /// the handler could not parse its input ([`route::is_unparseable`]:
+    /// its trigger, or a process manager's history), which fails the same
+    /// on every run.
     async fn reacted<S: Store, T, Call>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -2690,6 +2700,10 @@ impl<'k> Run<'k> {
             Err(error) => error,
         };
         let retried = self.policy_retried(&error);
+        let moves = match route::is_unparseable(&error) {
+            true => Moves::Always,
+            false => Moves::AsBug,
+        };
         let failure = route::report(&error);
         let error = KernelError::Router(error);
         let (payload, cause) = (Payload::RejectedEvents(book.clone()), Cause::Kernel(&error));
@@ -2697,7 +2711,7 @@ impl<'k> Run<'k> {
             true => write_at_cap(self.letters, payload, component, cause, retries),
             false => dead_letter::write(self.letters, payload, component, cause),
         }
-        self.past_bug(port, position).await?;
+        self.moved(port, position, moves).await?;
         Err(match retried {
             true => StepError::Kernel(error),
             false => StepError::PolicyFailed(failure),

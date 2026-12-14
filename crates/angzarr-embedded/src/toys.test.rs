@@ -1937,6 +1937,43 @@ impl crate::toys::DeclaredPolicy for Unlucky {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
+/// Account deposits → the ledger, reading each deposit as a generated
+/// adapter reads its trigger: here its bytes do not decode, so it answers
+/// the payload's decode failure as the adapter does (`Report::of` the
+/// [`crate::PayloadError`]).
+pub struct Undecodable;
+
+impl crate::Policy for Undecodable {
+    type Sources = Account;
+    type Target = Ledger;
+
+    fn on_event(
+        &self,
+        event: &crate::Any,
+        _ctx: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Report> {
+        let Ok(crate::toys::AccountEvent::Deposited(_)) =
+            crate::toys::AccountEvent::from_any(event)
+        else {
+            return Ok(None);
+        };
+        let garbled = crate::Any {
+            type_url: event.type_url.clone(),
+            value: vec![0xff_u8].into(),
+        };
+        match crate::toys::AccountEvent::from_any(&garbled) {
+            Err(error) => Err(crate::markup::Report::of(&error)),
+            Ok(decoded) => panic!("garbled bytes decoded: {decoded:?}"),
+        }
+    }
+}
+
+impl crate::toys::DeclaredPolicy for Undecodable {
+    const NAME: &'static str = "undecodable";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
 /// The one letter of `letters`.
 pub fn one_letter(letters: Vec<crate::v1::AngzarrDeadLetter>) -> crate::v1::AngzarrDeadLetter {
     assert_eq!(letters.len(), 1, "one dead letter: {letters:?}");

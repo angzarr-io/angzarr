@@ -894,6 +894,95 @@ fn under_stay_a_handlers_bug_in_a_policys_step_holds_its_position() {
     );
 }
 
+/// The account toy, the toy ledger, and a policy (a hand-written table, as
+/// a remote one answers) whose React fails each account's `Deposited`
+/// with `error`.
+fn reacting_with(error: CodedError) -> Registry {
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, Upcaster::new("account-upcaster", "account"))
+        .unwrap();
+    crate::toys::register::<Ledger>(&mut registry, Upcaster::new("ledger-upcaster", "ledger"))
+        .unwrap();
+    registry
+        .dispatch_policy(
+            PolicyDispatch::new("account-ledger", "ledger")
+                .sending([record_type()])
+                .on_event("account", "toy.account.v1.Deposited", move |_, _| {
+                    Err(HandlerError::Coded(error.clone()))
+                }),
+        )
+        .unwrap();
+    registry
+}
+
+/// prost's error for bytes that do not decode.
+fn decode_error() -> prost::DecodeError {
+    <Cover as prost::Message>::decode(&[0xff_u8][..]).expect_err("not a Cover")
+}
+
+/// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
+/// dead-lettered. A policy's React that cannot parse its input, answered
+/// under the router's keys for it (ANGZARR_REASON_ANY_DECODE_FAILED, a
+/// payload that does not decode; ANGZARR_REASON_PERSISTED_EVENT_CORRUPT, a
+/// stored event or snapshot that does not), fails the same on every run:
+/// under `OnPolicyBug::Stay` too its trigger is dead-lettered once, the
+/// reason as answered, and its position moves past it, so a resume finds
+/// nothing owed. Told by its key, never its status: the policy's own
+/// INTERNAL error under any other key, bare or as a handler's bug, is
+/// still held under Stay and run again, as a fixed build would be.
+#[test]
+fn under_stay_a_policys_unparseable_input_moves_past_and_its_own_bug_stays() {
+    let own = CodedError {
+        code: "TOY_POLICY_BROKE".to_string(),
+        extras: Default::default(),
+        grpc: GrpcCode::Internal,
+    };
+    for (error, unparseable) in [
+        (
+            CodedError::undecodable("toy.account.v1.Deposited", &decode_error()),
+            true,
+        ),
+        (
+            CodedError::persisted_corrupt("/toy.account.v1.Deposited"),
+            true,
+        ),
+        (own, false),
+        (CodedError::bug("TOY_POLICY_BROKE", []), false),
+    ] {
+        let registry = reacting_with(error.clone());
+        let store = MemoryStore::new();
+        let log = MemoryDeadLetters::new();
+        let kernel = Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_policy_bug(OnPolicyBug::Stay);
+        let failed = open_then_deposit(&kernel, &store).expect_err("the policy's step fails");
+        assert!(
+            matches!(
+                failed,
+                Failure::Downstream {
+                    error: StepError::PolicyFailed(_),
+                    ..
+                }
+            ),
+            "{failed:?}"
+        );
+        let lines = log.lines();
+        assert_eq!(lines.len(), 1, "{}: {lines:?}", error.code);
+        assert!(lines[0].contains(&error.code), "as answered: {lines:?}");
+        let resumed = kernel.resume(&store, &at(9)).ready();
+        assert_eq!(
+            resumed.is_ok(),
+            unparseable,
+            "{}: moved past only when unparseable: {:?}",
+            error.code,
+            resumed.err()
+        );
+        let letters = if unparseable { 1 } else { 2 };
+        assert_eq!(log.lines().len(), letters, "{}", error.code);
+    }
+}
+
 /// A handler's bug (angzarr-router's `CodedError::bug`, decision 14.37) is
 /// INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with the handler's own
 /// code and args as its cause: `Recovery::Bug`, dead-lettered by that code

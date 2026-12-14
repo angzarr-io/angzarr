@@ -346,6 +346,66 @@ fn one_with_no_refusal_callback_dead_letters_the_refusal() {
     );
 }
 
+/// `instance`'s next page: its own event's type, in bytes that do not
+/// decode, as a store holding a corrupt row hands it back.
+fn garbled(store: &MemoryStore, instance: &Cover) {
+    let head = slice(store, instance).next_sequence;
+    let page = crate::v1::EventPage {
+        sequence: Some(crate::v1::Sequence::at(head)),
+        body: Some(crate::v1::event_page::Body::Event(angzarr_proto::Any {
+            type_url: format!("/{RECORDED}"),
+            value: vec![0xff_u8].into(),
+        })),
+        meta: None,
+    };
+    let write = crate::Write::append(NAME, sref(instance), head, std::slice::from_ref(&page));
+    store.write(write).ready().expect("the page is written");
+}
+
+/// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
+/// dead-lettered. A process manager whose instance's history does not
+/// decode cannot rebuild its state on any run: under
+/// [`crate::OnPolicyBug::Stay`] too the trigger it was handed is
+/// dead-lettered once and its position moves past it, so a resume finds
+/// nothing owed.
+#[test]
+fn under_stay_a_history_that_does_not_decode_moves_the_process_manager_past() {
+    let registry = registered(Tracking::default);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    garbled(&store, &instance());
+    let mut book = command(cover("account", 1), AccountCmd::Deposit(5).to_any());
+    let page = book.page.as_mut().unwrap();
+    page.correlation_id = Some(correlation());
+    page.command_id = Some(crate::toys::command_id(2));
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries())
+        .on_policy_bug(crate::OnPolicyBug::Stay);
+    let failed = kernel.handle::<Account, _>(&store, book, &at(2)).ready();
+    assert!(
+        matches!(failed, Err(crate::Failure::Downstream { .. })),
+        "{failed:?}"
+    );
+    let letters = log.letters();
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert!(
+        format!("{:?}", letters[0].why).contains("ANGZARR_REASON_FOLD_FAILED\"")
+            && format!("{:?}", letters[0].why).contains("angzarr-embedded-payload-decode"),
+        "the history's decode failure: {:?}",
+        letters[0].why
+    );
+    assert_eq!(
+        position(&store, NAME, &cover("account", 1)),
+        2,
+        "moved past"
+    );
+    let resumed = kernel.resume(&store, &at(3)).ready();
+    assert!(resumed.is_ok(), "nothing owed: {:?}", resumed.err());
+    assert_eq!(log.letters().len(), 1, "never dead-lettered again");
+}
+
 /// A typed process manager registers on what its descriptor says: refused
 /// for another kind's descriptor, and for one of another aggregate or
 /// reading a source it does not, which is another process manager's

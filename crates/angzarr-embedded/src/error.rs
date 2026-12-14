@@ -896,11 +896,18 @@ impl fmt::Display for PayloadError {
 
 impl std::error::Error for PayloadError {}
 
+impl PayloadError {
+    /// [`PayloadError::Decode`]'s code: what the kernel tells a handler's
+    /// input that does not decode by, as the cause of the handler's bug
+    /// ([`route::is_unparseable`](super::route::is_unparseable)).
+    pub(crate) const DECODE: &'static str = code!("payload-decode");
+}
+
 impl Diagnostic for PayloadError {
     fn code(&self) -> &str {
         match self {
             PayloadError::UnknownType { .. } => code!("payload-unknown-type"),
-            PayloadError::Decode { .. } => code!("payload-decode"),
+            PayloadError::Decode { .. } => PayloadError::DECODE,
             PayloadError::Invalid { .. } => code!("payload-invalid"),
         }
     }
