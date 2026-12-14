@@ -576,19 +576,19 @@ pub mod adapters {
             &mut self,
             event: &Posted,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::LedgerView::posted(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
         async fn audited(
             &mut self,
             event: &Audited,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::LedgerView::audited(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
     }
     impl<I: crate::domain::LedgerView> ::angzarr_embedded::markup::AsyncProjector
@@ -651,19 +651,19 @@ pub mod adapters {
             &mut self,
             event: &Posted,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::Tally::posted(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
         async fn noted(
             &mut self,
             event: &Noted,
             ctx: &ProjectionContext,
-        ) -> Result<(), Report> {
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
             crate::domain::Tally::noted(&mut self.0, event, ctx)
                 .await
-                .map_err(|bug| Report::of(&bug))
+                .map_err(Into::into)
         }
     }
     impl<I: crate::domain::Tally> ::angzarr_embedded::markup::AsyncProjector

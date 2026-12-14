@@ -16,8 +16,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use angzarr_router::router::ProjectorHandler as _;
 
 use super::{
-    decode_message, pack_message, AsyncProjector, CommandContext, Failed, PolicyContext, Projected,
-    Projecting, ProjectionContext, Report, RetryableStatus, TypedRefusal,
+    decode_message, pack_message, projecting, AsyncProjector, CommandContext, Failed,
+    PolicyContext, Projected, Projecting, ProjectionContext, Report, RetryableStatus, TypedRefusal,
 };
 use crate::toys::domain::Refusal;
 use crate::toys::{correlation, instant, AccountEvent, NegativeTotal, Refused, ToyRefusal};
@@ -271,6 +271,59 @@ fn a_projector_is_handed_each_events_whole_metadata() {
     book.pages[0].meta = Some(full_meta());
     crate::testing::block_on_ready(witness.dispatch(&request)).unwrap();
     assert_eq!(*seen.lock().unwrap(), [full_meta()]);
+}
+
+/// A projector whose every run fails: retryably (a [`super::Bug`] marked
+/// UNAVAILABLE), or with a [`Report`] (a decode failure's shape).
+struct Failing {
+    retryable: bool,
+}
+
+impl AsyncProjector for Failing {
+    fn project<'a>(
+        &'a mut self,
+        _: &'a angzarr_proto::Any,
+        _: &'a ProjectionContext,
+    ) -> Option<Projecting<'a>> {
+        if self.retryable {
+            let down = super::Bug::retryable(RetryableStatus::Unavailable, "toy-view-down", []);
+            return Some(projecting(async move { Err(down) }));
+        }
+        let broke = Report::of(&NegativeTotal { total: -4 });
+        Some(projecting(async move { Err(broke) }))
+    }
+}
+
+/// `projector`'s answer to one event, on the port.
+fn failed_with(projector: Failing) -> angzarr_router::error::CodedError {
+    let port = Projected::new("failing", projector);
+    crate::testing::block_on_ready(port.dispatch(&request())).expect_err("the run fails")
+}
+
+/// Why: a projector's retryable bug must reach the kernel under its
+/// status, as a remote projector's does, or the kernel dead-letters at
+/// once what a retry would have projected.
+#[test]
+fn a_projectors_retryable_bug_answers_its_status() {
+    let error = failed_with(Failing { retryable: true });
+    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Unavailable);
+    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(
+        error.extras.get("cause").map(String::as_str),
+        Some("toy-view-down")
+    );
+}
+
+/// Why: a report (a payload that does not decode) is a bug, INTERNAL,
+/// dead-lettered at once, its code and args the cause.
+#[test]
+fn a_projectors_report_answers_a_bug_with_its_cause() {
+    let error = failed_with(Failing { retryable: false });
+    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Internal);
+    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    let cause = |name: &str| error.extras.get(name).map(String::as_str);
+    assert_eq!(cause("cause"), Some("toy-ledger-negative-total"));
+    assert_eq!(cause("cause.total"), Some("-4"));
 }
 
 // ---------------------------------------------------------------- failures

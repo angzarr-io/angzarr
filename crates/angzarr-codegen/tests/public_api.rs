@@ -41,6 +41,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::Bug",
     "angzarr_embedded::markup::Bug::coded",
     "angzarr_embedded::markup::Bug::from",
+    "angzarr_embedded::markup::Bug::retryable",
     "angzarr_embedded::markup::CommandContext",
     "angzarr_embedded::markup::CommandTarget",
     "angzarr_embedded::markup::Compensated",
