@@ -107,6 +107,31 @@ fn test_a_command_refusing_several_types_refuses_with_their_choice() {
     );
 }
 
+/// Why: a choice of refusals as large as its largest refusal message makes
+/// every handler's `Result<_, Failed<Choice>>` trip clippy's
+/// `result_large_err` once one refusal grows. The owner's ruling
+/// (2026-12-14): every variant boxes its refusal, and is still built from
+/// the bare refusal (`From`), packed and shown as the refusal it holds.
+#[test]
+fn test_a_choice_of_refusals_boxes_every_refusal() {
+    let flat = squash(&kinds_domain());
+    let choice = "pubenumPostRefuses{\
+                  PostRefused(::std::boxed::Box<PostRefused>),\
+                  Unreasoned(::std::boxed::Box<Unreasoned>),\
+                  Listed(::std::boxed::Box<Listed>),\
+                  Elsewhere(::std::boxed::Box<Elsewhere>),\
+                  Mislabeled(::std::boxed::Box<Mislabeled>),\
+                  }";
+    assert!(flat.contains(&squash(choice)), "{flat}");
+    for built in [
+        "PostRefuses::Listed(::std::boxed::Box::new(refusal))",
+        "PostRefuses::Listed(refusal)=>{::angzarr_embedded::markup::TypedRefusal::of(&*refusal)",
+        "PostRefuses::Listed(refusal)=>{::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)",
+    ] {
+        assert!(flat.contains(built), "{built}:\n{flat}");
+    }
+}
+
 #[test]
 fn test_markup_domain_refuses_a_type_named_as_a_refusal_choice() {
     const FILE: &str = "bad/v1/refusal_choice.proto";
