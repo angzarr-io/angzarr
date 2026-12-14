@@ -271,6 +271,11 @@ pub async fn integrity_at(
 /// connection's first statement, not at the connect, so a file that is no
 /// database, or one too damaged to open, is found here, as an open finds
 /// it ([`opening`]).
+///
+/// The pragma as written, not a `SELECT` over `pragma_schema_version`:
+/// preparing a `SELECT` reads the schema as well as the header, so a file
+/// whose schema alone is damaged would be refused here as too damaged to
+/// open, where the check that follows reports it as damage found.
 async fn opened(conn: &mut SqliteConnection) -> Result<(), StoreError> {
     sqlx::query_scalar::<_, i64>("PRAGMA schema_version")
         .fetch_one(conn)

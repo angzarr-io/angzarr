@@ -231,7 +231,7 @@ fn pair() -> (MemoryStore, MemoryStore) {
 
 mod base {
     use super::*;
-    angzarr_ports::store_contract!(#[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(base, #[tokio::test], MemoryStore::new());
 }
 
 mod shared_handles {
@@ -253,11 +253,6 @@ mod shared_handles_read_purge {
 mod shared_handles_watch {
     use super::*;
     angzarr_ports::store_contract!(shared_handles_watch, #[tokio::test], pair());
-}
-
-mod base_explicit {
-    use super::*;
-    angzarr_ports::store_contract!(base, #[tokio::test], MemoryStore::new());
 }
 
 mod read_one_handle {

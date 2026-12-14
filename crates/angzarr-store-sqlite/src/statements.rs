@@ -1,8 +1,10 @@
 //! Every statement the store runs, built with sea-query from the schema's
-//! identifiers (`schema`), but for those sea-query has no builder for, run
-//! as written where they are used: the pragmas (`integrity_check`,
-//! `journal_mode`, `schema_version`), the transaction's `BEGIN` verb, the
-//! backup's `VACUUM INTO` and the migrations' DDL, whose text sqlx's ledger
+//! identifiers (`schema`), a pragma SQLite reads as a table among them
+//! (`data_version`, `integrity_check`), but for these, run as written
+//! where they are used: the pragmas `journal_mode` (a setting) and
+//! `schema_version` (read for the file's header alone, see
+//! `connect::opened`), the transaction's `BEGIN` verb, the backup's
+//! `VACUUM INTO` and the migrations' DDL, whose text sqlx's ledger
 //! checksums. The reads of one stream share one condition, [`view`], over
 //! one common table expression, [`chain`]: the stream as read in its
 //! edition.
@@ -32,7 +34,7 @@ use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
     Backfills, BulkLoad, Chain, Changes, DeadLetters, Events, Feed, Keyed, Outbox, Positions,
-    PragmaDataVersion, Snapshots, SqliteMaster, SqlxMigrations, WireStamp,
+    PragmaDataVersion, PragmaIntegrityCheck, Snapshots, SqliteMaster, SqlxMigrations, WireStamp,
 };
 use crate::Dialect;
 
@@ -829,6 +831,15 @@ pub(crate) fn change_token() -> SelectStatement {
         .column(PragmaDataVersion::DataVersion)
         .expr(Func::cust(Alias::new("total_changes")))
         .from(PragmaDataVersion::Table)
+        .to_owned()
+}
+
+/// Rows `integrity_check`: each problem SQLite finds checking the whole
+/// file, or the one row `ok`.
+pub(crate) fn integrity_check() -> SelectStatement {
+    Query::select()
+        .column(PragmaIntegrityCheck::IntegrityCheck)
+        .from(PragmaIntegrityCheck::Table)
         .to_owned()
 }
 
