@@ -103,6 +103,13 @@ fn features() -> String {
     format!("{}/coordinator-contract", angzarr_project::FEATURES_DIR)
 }
 
+/// The real filesystem, as a host hands it in: the tier is read where Cargo
+/// checked the `angzarr-project` package out.
+fn fs() -> file_system::Os {
+    let cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    file_system::Os::new(os::host(), cwd).expect("the real filesystem")
+}
+
 /// The handler-contract tier's compensation.feature, the one file of that
 /// tier this crate binds.
 fn compensation_feature() -> String {
@@ -159,12 +166,15 @@ fn coordinator_contract() {
             })
             .fail_on_skipped()
             .filter_run(features(), |_, _, scenario| {
-                tags::of(scenario).is_none() && built(scenario)
+                tags::TIER.of(scenario).is_none() && built(scenario)
             }),
     );
     let ended = tagged_run();
     let unrun: &[&str] = if PURGES { &[] } else { PURGE_SCENARIOS };
-    print!("{}", tags::listing(&features(), &ended, unrun));
+    print!(
+        "{}",
+        tags::TIER.listing(&fs(), std::path::Path::new(&features()), &ended, unrun)
+    );
     assert!(
         !writer.execution_has_failed(),
         "{} scenarios failed ({} steps failed, {} skipped), {} parsing errors: see the output above",
@@ -201,14 +211,14 @@ fn tagged_run() -> Vec<tags::Ended> {
                 Box::pin(std::future::ready(()))
             })
             .after(move |_, _, scenario, finished, _| {
-                if let (Some(key), Some(tag)) = (tags::key(scenario), tags::of(scenario)) {
+                if let (Some(key), Some(tag)) = (tags::key(scenario), tags::TIER.of(scenario)) {
                     let ending = tags::Ending::of(finished);
                     kept.lock().expect("the endings").push((key, tag, ending));
                 }
                 Box::pin(std::future::ready(()))
             })
             .filter_run(features(), |_, _, scenario| {
-                tags::of(scenario).is_some() && built(scenario)
+                tags::TIER.of(scenario).is_some() && built(scenario)
             }),
     );
     let mut ended = ended.lock().expect("the endings");

@@ -35,6 +35,13 @@ test-dir.workspace = true
 # Runs the spec's codegen tier (tests/spec.rs): angzarr-router's runner,
 # at the version its conformance crate runs its features with.
 cucumber = "0.21"
+# The codegen tier's tags and their checks (tests/spec/tags.rs holds the
+# tier's tags; the rules are shared with angzarr-embedded-conformance's).
+angzarr-scenario-tags = { path = "../angzarr-scenario-tags" }
+# The real filesystem the tier is read through (rust-support's file-system
+# over os's host), handed to angzarr-scenario-tags as a host hands it.
+file-system.workspace = true
+os.workspace = true
 prost = "0.14"
 # The generated JSON's runtime (src/json/runtime.rs), compiled by its own
 # tests as a wire crate compiles it: it names prost's well-known types.
