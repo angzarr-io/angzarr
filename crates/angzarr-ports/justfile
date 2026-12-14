@@ -71,28 +71,3 @@ wasm:
 # installs the runner). Needs node on PATH.
 wasm-test:
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test --locked -p angzarr-ports --target wasm32-unknown-unknown --all-features --test wasm
-
-# Mutation kill-rate threshold, percent, over viable mutants (caught or timed
-# out = killed; unviable mutants count neither way); 90 is the org's bar.
-MUTATION_THRESHOLD := "90"
-
-# No git hook runs mutation. The full pass runs weekly in CI
-# (.github/workflows/mutation.yml, its `ports` group); by hand, through these
-# recipes only, never a host `cargo mutants` outside `just` (CLAUDE.md):
-# cargo-mutants copies the workspace to a scratch directory and mutates the
-# copy (never --in-place). A run mutates angzarr-ports alone: angzarr-proto
-# under it is judged in its own group (`proto`).
-
-# Mutation-test the whole crate, judged by MUTATION_THRESHOLD: the full pass.
-# mutants.out is target/mutants/mutants.out (in this crate's directory). The
-# work is the root justfile's `core::shared-mutation`, which every shared
-# crate uses.
-mutation-test:
-    just -f '{{justfile_directory()}}/../../justfile' core::shared-mutation angzarr-ports {{MUTATION_THRESHOLD}} 120 target/mutants
-
-# Mutation-test only the lines the diff PATCH changes (paths relative to the
-# workspace root, a/ and b/ prefixes; this tree's lines on the b side),
-# judged the same way. Exits 4 when the tests fail unmutated (cargo-mutants'
-# baseline), so no mutant can be judged.
-mutation-diff PATCH:
-    just -f '{{justfile_directory()}}/../../justfile' core::shared-mutation angzarr-ports {{MUTATION_THRESHOLD}} 120 target/mutants-diff '{{PATCH}}'

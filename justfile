@@ -156,33 +156,6 @@ nats-server:
 wasm:
     cargo build --release --target wasm32-unknown-unknown --package angzarr-embedded
 
-# Mutation-test with cargo-mutants (config in .cargo/mutants.toml): the whole
-# workspace, or only the named crates' code (`just mutants angzarr-embedded`). Each
-# mutant runs every crate's tests. Results land in mutants.out/.
-#   cargo install cargo-mutants --locked
-mutants *crates:
-    cargo mutants \
-        {{ if crates == "" { "--workspace" } else { "--package " + replace(crates, " ", " --package ") } }}
-
-# Mutation-test only the lines changed since `base` (default main): the
-# working tree, uncommitted and untracked files included, against the merge
-# base, so it matches the source cargo-mutants mutates, unjudged. No git hook
-# runs mutation: `mutants-push` judges what a push would add and
-# `mutants-staged` the staged diff, both by hand; this is the working tree's.
-mutants-diff base="main":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    patch=target/mutants-diff.patch
-    mkdir -p target
-    git diff "$(git merge-base '{{base}}' HEAD)" -- '*.rs' > "$patch"
-    git ls-files --others --exclude-standard -z -- '*.rs' \
-        | xargs -0 -r -n1 git diff --no-index -- /dev/null >> "$patch" || true
-    if [ ! -s "$patch" ]; then
-        echo "mutants-diff: no Rust changes since '{{base}}'; nothing to mutate."
-        exit 0
-    fi
-    cargo mutants --workspace --in-diff "$patch"
-
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
 # verdict (`_mutants-verdict`) over fixture cargo-mutants outputs, and the

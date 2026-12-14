@@ -54,7 +54,7 @@ just test           # cargo-nextest over the workspace
 just lint           # clippy, and the licence lists
 just lint-deps      # cargo-deny: licences, sources, bans, advisories (deny.toml)
 just fmt            # cargo fmt over the workspace's crates (just fmt-check changes nothing)
-just mutants        # cargo-mutants over the workspace; `just mutants angzarr-embedded` for one crate
+just mutants-staged # cargo-mutants over the staged diff, judged per crate (by hand)
 just mutants-all    # the full pass: every mutant at HEAD, judged per crate (weekly in CI)
 just test-ignored   # the #[ignore]d tests: the slow local apps, the pin's ancestry (weekly in CI)
 just wasm           # build angzarr-embedded for wasm32-unknown-unknown
@@ -66,9 +66,10 @@ angzarr-embedded depends on angzarr-proto, whose build reads the spec from the
 `cargo build --workspace`) needs `protoc` on `PATH` and access to
 github.com. The crates that do not depend on angzarr-embedded need nothing beyond
 Rust. The recipes need [`just`](https://just.systems).
-`just mutants` also needs
-[`cargo-mutants`](https://mutants.rs) (`cargo install cargo-mutants --locked`);
-its config is `.cargo/mutants.toml`.
+`just mutants-staged` also needs
+[`cargo-mutants`](https://mutants.rs) (`cargo install cargo-mutants --locked`),
+and `just mutants-all` Cherenkov; `MUTANTS_ONLY=angzarr-embedded just mutants-all`
+mutates one crate. The embedded crates' config is `.cargo/mutants.embedded.toml`.
 
 ## Design
 

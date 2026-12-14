@@ -109,47 +109,6 @@ clean:
 # root clippy.toml) are a gate here as in the root's `lint`.
 check-shared-crates: (_each-crate "check")
 
-# Mutation-test a shared crate, judged by MIN, its kill-rate threshold in
-# percent, each mutant's tests given TIMEOUT seconds: the whole crate, or
-# with PATCH only the lines that diff changes (paths relative to the
-# workspace root, a/ and b/ prefixes; this tree's lines on the b side). OUT
-# is relative to the crate's directory. Each shared crate's justfile calls
-# this (`mutation-test`, `mutation-diff`). cargo-mutants copies the
-# workspace to a scratch directory under TMPDIR and mutates the copy (never
-# --in-place), so no mutated source reaches this tree; no git hook runs it.
-# The verdict is the root justfile's, `_mutants-verdict`, every mutation
-# gate's, with MIN the one tier (`crates/<crate>=MIN`): exit 4 when the
-# tests fail unmutated, and a failure when it found mutants and tested
-# fewer, or judged none (every one unviable).
-# --no-config: a shared crate's run is configured here and by its justfile,
-# never by a mutants.toml.
-[positional-arguments]
-shared-mutation crate min timeout out patch="":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    crate=$1 min=$2 timeout=$3 out=$4 patch=${5:-}
-    cd '{{TOP}}/crates/'"$crate"
-    if ! cargo mutants --version >/dev/null 2>&1; then
-        echo "FAIL mutation: cargo-mutants is not installed; the gate cannot pass by not running." >&2
-        echo "Install it: cargo install cargo-mutants --locked" >&2
-        exit 1
-    fi
-    scope=()
-    [ -n "$patch" ] && scope=(--in-diff "$(realpath "$patch")")
-    out=$(realpath -m "$out")
-    rm -rf "$out"
-    mkdir -p "$out"
-    rc=0
-    cargo mutants --no-config --package "$crate" "${scope[@]}" --all-features --timeout "$timeout" --output "$out" --colors never \
-        > "$out/cargo-mutants.log" 2>&1 || rc=$?
-    verdict=0
-    just --justfile '{{TOP}}/justfile' _mutants-verdict shared-mutation "$out" "$rc" "crates/$crate=$min" || verdict=$?
-    if [ "$verdict" -ne 0 ]; then
-        echo "FAIL mutation: $crate (log: $out/cargo-mutants.log; verdict: $out/verdict.txt)" >&2
-        exit "$verdict"
-    fi
-    echo "ok   mutation: $crate, threshold $min%"
-
 # === Claude Code LSP Setup ===
 
 # Check LSP configuration and server availability
