@@ -4491,26 +4491,22 @@ fn every_store_check_has_a_broken_store_that_fails_it() {
     assert!(unrun.is_empty(), "checks no section runs: {unrun:?}");
 }
 
-/// The arms of `store_contract!` by name, each with whether it only runs
-/// another arm (an alias).
-fn section_arms(suite: &str) -> Vec<(String, bool)> {
+/// The arms of `store_contract!` by name.
+fn section_arms(suite: &str) -> Vec<String> {
     let at = suite
         .find("macro_rules! store_contract")
         .expect("the suite's macro");
     let mut arms = Vec::new();
     for arm in suite[at..].split("\n    (").skip(1) {
-        let Some((name, body)) = arm.split_once(", $(#[$t:meta])+, $f:expr) => {") else {
-            continue;
-        };
-        let alias = !body[..body.find("\n    };").expect("an arm ends")].contains("@each");
-        arms.push((name.to_string(), alias));
+        if let Some((name, _)) = arm.split_once(", $(#[$t:meta])+, $f:expr) => {") {
+            arms.push(name.to_string());
+        }
     }
     arms
 }
 
 /// Why: a store author runs the sections the module's table names, so a
-/// section missing from it is never run; the table holds every section,
-/// and the module names every alias.
+/// section missing from it is never run; the table holds every section.
 #[test]
 fn the_suites_table_names_every_section() {
     let suite = include_str!("../src/contract.rs");
@@ -4521,12 +4517,7 @@ fn the_suites_table_names_every_section() {
     let arms = section_arms(suite);
     assert!(arms.len() > 30, "the arms are read: {}", arms.len());
     let missing: Vec<&String> = (arms.iter())
-        .filter(|(name, alias)| {
-            let row = format!("| `{name}` ");
-            let named = format!("`{name}`");
-            !(doc.contains(&row) || (*alias && doc.contains(&named)))
-        })
-        .map(|(name, _)| name)
+        .filter(|name| !doc.contains(&format!("| `{name}` ")))
         .collect();
     assert!(
         missing.is_empty(),

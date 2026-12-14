@@ -86,9 +86,9 @@ mod base {
     );
 }
 
-mod pair {
+mod shared_handles {
     use super::*;
-    angzarr_ports::store_contract!(pair, #[tokio::test], pair(&database()).await);
+    angzarr_ports::store_contract!(shared_handles, #[tokio::test], pair(&database()).await);
 }
 
 /// Why: on a file the calls' pool holds several connections, so two
@@ -155,9 +155,9 @@ mod editions_purge {
     );
 }
 
-mod read {
+mod shared_handles_read {
     use super::*;
-    angzarr_ports::store_contract!(read, #[tokio::test], pair(&database()).await);
+    angzarr_ports::store_contract!(shared_handles_read, #[tokio::test], pair(&database()).await);
 }
 
 /// A read unit and a write through the one handle that began it.
@@ -181,9 +181,13 @@ mod read_one_handle_purge {
 }
 
 #[cfg(feature = "purge")]
-mod read_purge {
+mod shared_handles_read_purge {
     use super::*;
-    angzarr_ports::store_contract!(read_purge, #[tokio::test], pair(&database()).await);
+    angzarr_ports::store_contract!(
+        shared_handles_read_purge,
+        #[tokio::test],
+        pair(&database()).await
+    );
 }
 
 mod read_forks {
@@ -204,9 +208,9 @@ mod watch {
     );
 }
 
-mod watch_pair {
+mod shared_handles_watch {
     use super::*;
-    angzarr_ports::store_contract!(watch_pair, #[tokio::test], pair(&database()).await);
+    angzarr_ports::store_contract!(shared_handles_watch, #[tokio::test], pair(&database()).await);
 }
 
 mod until_time {
@@ -310,9 +314,9 @@ mod export {
     );
 }
 
-mod export_pair {
+mod shared_handles_export {
     use super::*;
-    angzarr_ports::store_contract!(export_pair, #[tokio::test], pair(&database()).await);
+    angzarr_ports::store_contract!(shared_handles_export, #[tokio::test], pair(&database()).await);
 }
 
 mod export_dead_letters {

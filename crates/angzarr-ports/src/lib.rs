@@ -45,12 +45,12 @@
 //!   [`MaybeSend`]/[`MaybeSync`] are `Send`/`Sync` on every target but
 //!   `wasm32`, where a browser backend's futures need not be. **A native
 //!   backend whose futures are not `Send` is not supported.**
-//! - **dyn.** [`dyn_store`] boxes the ports for core's `Arc<dyn DynStore>`.
+//! - **dyn.** [`dyn_store`] boxes a port only where a caller holds it as a
+//!   trait object: [`DynReadUntilTime`] and [`DynOutbox`].
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator holds
 //!   through one (the base ports, [`ListStreams`], [`Processed`],
 //!   [`ReadByCorrelation`], [`ReadUntilTime`], [`Watch`], [`EditionKnown`],
-//!   [`CommitNotify`]), and `dyn` of each of [`ReadByCorrelation`],
-//!   [`ReadUntilTime`], [`Watch`] and [`EditionKnown`]'s twins is the port
+//!   [`CommitNotify`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`]
 //!   again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
 //!
@@ -108,10 +108,7 @@ pub mod faulty;
 pub mod memory;
 
 pub use changes::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
-pub use dyn_store::{
-    BoxFuture, DynEditionKnown, DynEditions, DynEventStore, DynListStreams, DynOutbox,
-    DynPositionStore, DynReadByCorrelation, DynReadUntilTime, DynSnapshotStore, DynStore, DynWatch,
-};
+pub use dyn_store::{BoxFuture, DynOutbox, DynReadUntilTime};
 pub use error::{Arg, Cause, Recovery, StoreError};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,

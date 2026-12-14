@@ -101,7 +101,8 @@
 //!   An error is a code and args, never English (14.37): a `Cause` is an
 //!   adapter's code and args, and the display is the code then its args
 //!   (`no_store_error_carries_rendered_text`).
-//! - **RULED(15) dyn:** `DynStore` plus per-port dyn traits
+//! - **RULED(15) dyn** (the owner, 2026-12-13): a dyn twin only where a
+//!   caller needs one: `DynReadUntilTime` and `DynOutbox`
 //!   (tests/dyn_adapter.rs).
 //! - **RULED(16) All now:** read units, watch, core's three reads, and the
 //!   outbox, each an opt-in trait with its own section.
@@ -233,11 +234,6 @@ mod base {
     angzarr_ports::store_contract!(#[tokio::test], MemoryStore::new());
 }
 
-mod pair {
-    use super::*;
-    angzarr_ports::store_contract!(pair, #[tokio::test], pair());
-}
-
 mod shared_handles {
     use super::*;
     angzarr_ports::store_contract!(shared_handles, #[tokio::test], pair());
@@ -298,17 +294,6 @@ mod editions_purge {
     angzarr_ports::store_contract!(editions_purge, #[tokio::test], MemoryStore::new());
 }
 
-mod read {
-    use super::*;
-    angzarr_ports::store_contract!(read, #[tokio::test], pair());
-}
-
-#[cfg(feature = "purge")]
-mod read_purge {
-    use super::*;
-    angzarr_ports::store_contract!(read_purge, #[tokio::test], pair());
-}
-
 mod read_forks {
     use super::*;
     angzarr_ports::store_contract!(read_forks, #[tokio::test], MemoryStore::new());
@@ -327,11 +312,6 @@ mod notify {
 mod shared_handles_notify {
     use super::*;
     angzarr_ports::store_contract!(shared_handles_notify, #[tokio::test], pair());
-}
-
-mod watch_pair {
-    use super::*;
-    angzarr_ports::store_contract!(watch_pair, #[tokio::test], pair());
 }
 
 mod until_time {
@@ -394,11 +374,6 @@ mod export {
 mod shared_handles_export {
     use super::*;
     angzarr_ports::store_contract!(shared_handles_export, #[tokio::test], pair());
-}
-
-mod export_pair {
-    use super::*;
-    angzarr_ports::store_contract!(export_pair, #[tokio::test], pair());
 }
 
 mod export_dead_letters {

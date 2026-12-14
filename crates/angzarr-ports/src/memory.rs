@@ -35,8 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{
-    event_page, meta_event, Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef,
-    MetaEvent, Sequence, Snapshot,
+    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -46,38 +45,17 @@ use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait};
 use crate::store::{
-    edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow, Imported,
-    ListStreams, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation, ReadStore,
-    ReadUnit, ReadUntilTime, SnapshotStore, Watch, Write, Written,
+    edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
+    DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow,
+    Imported, ListStreams, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation,
+    ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
-use crate::stream::{PositionKey, Slice, StreamRef};
+use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
 use crate::tombstone;
 
-/// A stream's place: its fields, ordered as [`StreamRef`] orders them
-/// (aggregate, then main before each edition by name, then root as bytes).
-type Key = (String, Option<String>, Uuid);
-
-fn key(stream: StreamRef<'_>) -> Key {
-    (
-        stream.aggregate.to_string(),
-        stream.edition.map(str::to_string),
-        stream.root,
-    )
-}
-
 fn main_key(k: &Key) -> Key {
     (k.0.clone(), None, k.2)
-}
-
-fn cover(key: &Key) -> Cover {
-    StreamRef {
-        aggregate: &key.0,
-        edition: key.1.as_deref(),
-        root: key.2,
-    }
-    .to_cover()
 }
 
 /// A dead letter's place: its stream, where on it, its component.
@@ -92,12 +70,6 @@ type PositionPlace = (Key, String);
 
 fn place(position: PositionKey<'_>) -> PositionPlace {
     (key(position.stream), position.handler.to_string())
-}
-
-/// One pending outbox entry.
-#[derive(Clone)]
-struct Pending {
-    entry: OutboxEntry,
 }
 
 /// The most pages a log's chunk grows to.
@@ -318,17 +290,6 @@ impl<'d> View<'d> {
     }
 }
 
-/// The edition a fork page names as its parent: `None` for main, or for a
-/// page that is no fork.
-fn parent_of(page: &EventPage) -> Option<&str> {
-    match &page.body {
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(created)),
-        })) => created.parent.as_deref(),
-        _ => None,
-    }
-}
-
 /// The store's data. Each collection is copy-on-write behind its own
 /// `Arc`, and so is each stream's log: while a read unit holds the data, a
 /// write copies only the collections it changes, and of those only the
@@ -342,7 +303,7 @@ struct Data {
     positions: Arc<BTreeMap<PositionPlace, u64>>,
     /// Pending outbox entries, oldest write first (which keeps each
     /// stream's order; the contract promises none across streams).
-    outbox: Arc<Vec<Pending>>,
+    outbox: Arc<Vec<OutboxEntry>>,
     /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
     /// them: by stream, then place, then component.
     dead_letters: Arc<BTreeMap<LetterPlace, DeadLetter>>,
@@ -424,11 +385,7 @@ impl Data {
             .into_iter()
             .flat_map(|k| self.export_stream(k))
             .collect();
-        rows.extend(
-            self.outbox
-                .iter()
-                .map(|p| ExportRow::Outbox(p.entry.clone())),
-        );
+        rows.extend(self.outbox.iter().cloned().map(ExportRow::Outbox));
         rows
     }
 
@@ -932,17 +889,14 @@ impl EventStore for MemoryStore {
         if !letters.is_empty() {
             Arc::make_mut(&mut data.dead_letters).extend(letters);
         }
-        let cleared = |kept: &Pending| {
-            kept.entry.origin == write.owner && write.cleared.contains(&kept.entry.id)
-        };
+        let cleared =
+            |kept: &OutboxEntry| kept.origin == write.owner && write.cleared.contains(&kept.id);
         if data.outbox.iter().any(cleared) {
             Arc::make_mut(&mut data.outbox).retain(|kept| !cleared(kept));
         }
         for entry in write.outbox {
-            if !data.outbox.iter().any(|kept| kept.entry.id == entry.id) {
-                Arc::make_mut(&mut data.outbox).push(Pending {
-                    entry: entry.clone(),
-                });
+            if !data.outbox.iter().any(|kept| kept.id == entry.id) {
+                Arc::make_mut(&mut data.outbox).push(entry.clone());
             }
         }
         data.commits += 1;
@@ -1423,14 +1377,14 @@ impl Outbox for MemoryStore {
             .outbox
             .iter()
             .take(limit)
-            .map(|p| p.entry.clone())
+            .cloned()
             .collect())
     }
 
     async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         let mut state = self.lock();
         let before = state.data.outbox.len();
-        let cleared = |p: &Pending| p.entry.origin == owner && ids.contains(&p.entry.id);
+        let cleared = |p: &OutboxEntry| p.origin == owner && ids.contains(&p.id);
         if !state.data.outbox.iter().any(cleared) {
             return Ok(0);
         }
