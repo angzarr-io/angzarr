@@ -1,7 +1,11 @@
 //! Every statement the store runs, built with sea-query from the schema's
-//! identifiers (`schema`). The reads of one stream share one condition,
-//! [`view`], over one common table expression, [`chain`]: the stream as
-//! read in its edition.
+//! identifiers (`schema`), but for those sea-query has no builder for, run
+//! as written where they are used: the pragmas (`integrity_check`,
+//! `journal_mode`, `schema_version`), the transaction's `BEGIN` verb, the
+//! backup's `VACUUM INTO` and the migrations' DDL, whose text sqlx's ledger
+//! checksums. The reads of one stream share one condition, [`view`], over
+//! one common table expression, [`chain`]: the stream as read in its
+//! edition.
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{
@@ -18,7 +22,7 @@ use prost::Message;
 use prost::Name;
 use prost_types::Timestamp;
 use sea_query::{
-    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, Func,
+    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, Func, Iden,
     InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
     UnionType, UpdateStatement, Value, WithClause,
 };
@@ -28,7 +32,7 @@ use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
     Backfills, BulkLoad, Chain, Changes, DeadLetters, Events, Feed, Keyed, Outbox, Positions,
-    PragmaDataVersion, Snapshots, SqliteMaster,
+    PragmaDataVersion, Snapshots, SqliteMaster, SqlxMigrations, WireStamp,
 };
 use crate::Dialect;
 
@@ -828,6 +832,30 @@ pub(crate) fn change_token() -> SelectStatement {
         .to_owned()
 }
 
+/// Whether a row of `sqlite_master` is the table `name`.
+fn table_named(name: SimpleExpr) -> Condition {
+    Cond::all()
+        .add(Expr::col(SqliteMaster::Type).eq(literal("table")))
+        .add(Expr::col(SqliteMaster::Name).eq(name))
+}
+
+/// Row `(count(*))`: 1 if the database holds a table `name`, else 0.
+pub(crate) fn tables_named(name: &str) -> SelectStatement {
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from(SqliteMaster::Table)
+        .cond_where(table_named(Expr::val(name).into()))
+        .to_owned()
+}
+
+/// Row `(count(*))`: how many rows `table` holds.
+pub(crate) fn rows_in(table: impl Iden + 'static) -> SelectStatement {
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from(table)
+        .to_owned()
+}
+
 /// Row `(count(*))`: how many entries the database's schema holds.
 pub(crate) fn schema_entries() -> SelectStatement {
     Query::select()
@@ -879,6 +907,167 @@ pub(crate) fn backfill_ran(name: &str) -> UpdateStatement {
 
 /// The backfill of the events' correlation and time columns.
 pub(crate) const EVENTS_META_BACKFILL: &str = "events-meta-columns";
+
+/// Rows `(domain, edition, root, sequence, page)`: every page, by stream
+/// and sequence.
+pub(crate) fn stored_pages() -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page])
+        .from(Events::Table)
+        .order_by_columns(ascending(Events::KEY))
+        .order_by(Events::Sequence, Order::Asc)
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, snapshot)`: every snapshot, by stream.
+pub(crate) fn stored_snapshots() -> SelectStatement {
+    Query::select()
+        .columns(Snapshots::KEY)
+        .column(Snapshots::Snapshot)
+        .from(Snapshots::Table)
+        .order_by_columns(ascending(Snapshots::KEY))
+        .to_owned()
+}
+
+/// Mark every page as written by the wire package `wire`.
+pub(crate) fn stamp_pages(wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(Events::Table)
+        .value(Events::Wire, wire)
+        .to_owned()
+}
+
+/// Mark every snapshot as written by the wire package `wire`.
+pub(crate) fn stamp_snapshots(wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(Snapshots::Table)
+        .value(Snapshots::Wire, wire)
+        .to_owned()
+}
+
+/// Mark the page at `sequence` of the stream `key` as `wire`'s.
+pub(crate) fn stamp_page(wire: i64, key: StoredKey, sequence: i64) -> UpdateStatement {
+    stamp_pages(wire)
+        .cond_where(keyed::<Events>(key))
+        .cond_where(Expr::col(Events::Sequence).eq(sequence))
+        .to_owned()
+}
+
+/// Mark the snapshot of the stream `key` as `wire`'s.
+pub(crate) fn stamp_snapshot(wire: i64, key: StoredKey) -> UpdateStatement {
+    stamp_snapshots(wire)
+        .cond_where(keyed::<Snapshots>(key))
+        .to_owned()
+}
+
+/// The store's stamp: the oldest and newest wire packages its rows were
+/// written by.
+pub(crate) fn insert_stamp(oldest: i64, newest: i64) -> Result<InsertStatement, StoreError> {
+    Ok(Query::insert()
+        .into_table(WireStamp::Table)
+        .columns([WireStamp::Id, WireStamp::Oldest, WireStamp::Newest])
+        .values([literal(1), oldest.into(), newest.into()])
+        .map_err(unavailable)?
+        .to_owned())
+}
+
+/// Row `(oldest, newest)`: the store's stamp.
+pub(crate) fn wire_stamp() -> SelectStatement {
+    Query::select()
+        .columns([WireStamp::Oldest, WireStamp::Newest])
+        .from(WireStamp::Table)
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, sequence, page, wire)` of every page
+/// another wire package than `wire` wrote.
+pub(crate) fn pages_not_of(wire: i64) -> SelectStatement {
+    Query::select()
+        .columns(Events::KEY)
+        .columns([Events::Sequence, Events::Page, Events::Wire])
+        .from(Events::Table)
+        .cond_where(Expr::col(Events::Wire).ne(wire))
+        .to_owned()
+}
+
+/// Rewrite the page at `sequence` of the stream `key` as `page`, written
+/// by the wire package `wire`.
+pub(crate) fn rewrite_page(
+    key: StoredKey,
+    sequence: i64,
+    page: Vec<u8>,
+    wire: i64,
+) -> UpdateStatement {
+    Query::update()
+        .table(Events::Table)
+        .value(Events::Page, page)
+        .value(Events::Wire, wire)
+        .cond_where(keyed::<Events>(key))
+        .cond_where(Expr::col(Events::Sequence).eq(sequence))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, snapshot, wire)` of every snapshot
+/// another wire package than `wire` wrote.
+pub(crate) fn snapshots_not_of(wire: i64) -> SelectStatement {
+    Query::select()
+        .columns(Snapshots::KEY)
+        .columns([Snapshots::Snapshot, Snapshots::Wire])
+        .from(Snapshots::Table)
+        .cond_where(Expr::col(Snapshots::Wire).ne(wire))
+        .to_owned()
+}
+
+/// Rewrite the snapshot of the stream `key` as `snapshot`, written by the
+/// wire package `wire`.
+pub(crate) fn rewrite_snapshot(key: StoredKey, snapshot: Vec<u8>, wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(Snapshots::Table)
+        .value(Snapshots::Snapshot, snapshot)
+        .value(Snapshots::Wire, wire)
+        .cond_where(keyed::<Snapshots>(key))
+        .to_owned()
+}
+
+/// Raise the stamp's oldest to `wire`, and its newest with it where that
+/// is below.
+pub(crate) fn raise_stamp(wire: i64) -> UpdateStatement {
+    Query::update()
+        .table(WireStamp::Table)
+        .value(WireStamp::Oldest, wire)
+        .value(
+            WireStamp::Newest,
+            Func::greatest([Expr::col(WireStamp::Newest).into(), Expr::val(wire).into()]),
+        )
+        .to_owned()
+}
+
+/// Row `(name)` once sqlx has made its ledger, `_sqlx_migrations`.
+pub(crate) fn ledger_made() -> SelectStatement {
+    Query::select()
+        .column(SqliteMaster::Name)
+        .from(SqliteMaster::Table)
+        .cond_where(table_named(literal("_sqlx_migrations")))
+        .to_owned()
+}
+
+/// Rows `(version, description, installed_on, success, checksum,
+/// execution_time)`: sqlx's ledger, in version order.
+pub(crate) fn ledger() -> SelectStatement {
+    Query::select()
+        .columns([
+            SqlxMigrations::Version,
+            SqlxMigrations::Description,
+            SqlxMigrations::InstalledOn,
+            SqlxMigrations::Success,
+            SqlxMigrations::Checksum,
+            SqlxMigrations::ExecutionTime,
+        ])
+        .from(SqlxMigrations::Table)
+        .order_by(SqlxMigrations::Version, Order::Asc)
+        .to_owned()
+}
 
 /// The columns a page's metadata fills: its correlation id and instant.
 fn meta_columns(page: &EventPage) -> (Option<Vec<u8>>, Option<i64>) {

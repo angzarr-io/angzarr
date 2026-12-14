@@ -11,7 +11,8 @@ rust-version = "1.89"
 
 # A LEAF: angzarr-ports (and the wire types through it) and SQL, nothing of
 # angzarr-embedded (`a_store_depends_on_nothing_of_angzarr_embedded`), so angzarr's runtimes use
-# it as angzarr-embedded does. Third-party by design (see CLAUDE.md): a SQL store needs
+# it as angzarr-embedded does. Third-party by design (the owner, 2026-12-13:
+# every statement sea-query can build is built with it): a SQL store needs
 # a query builder and a driver, and hand-rolling either is a second,
 # unchecked implementation of the dialect.
 # The purge capability (`Purge for SqliteStore` purging), off by default:

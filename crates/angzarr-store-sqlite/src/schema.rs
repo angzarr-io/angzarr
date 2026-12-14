@@ -1,6 +1,7 @@
 //! The tables and columns, as sea-query identifiers: every statement names
 //! them through these, never as strings. Each backend's migrations create
-//! the tables (`migrations/<backend>/`). The column `domain` holds a
+//! the tables (`migrations/<backend>/`), but for SQLite's schema table and
+//! sqlx's ledger of migrations, which are read. The column `domain` holds a
 //! stream's aggregate (`Cover.aggregate`): the name is the stored schema's,
 //! which the spec does not dictate.
 
@@ -111,6 +112,30 @@ pub(crate) enum PragmaDataVersion {
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum SqliteMaster {
     Table,
+    Type,
+    Name,
+}
+
+/// The store's wire stamp (migration 0009), one row.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum WireStamp {
+    Table,
+    Id,
+    Oldest,
+    Newest,
+}
+
+/// sqlx's ledger of the migrations applied.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum SqlxMigrations {
+    #[iden = "_sqlx_migrations"]
+    Table,
+    Version,
+    Description,
+    InstalledOn,
+    Success,
+    Checksum,
+    ExecutionTime,
 }
 
 /// The timeline a stream reads in its edition, a common table expression
