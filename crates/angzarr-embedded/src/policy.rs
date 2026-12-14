@@ -146,7 +146,7 @@ pub(crate) fn check_outputs(
                     ],
                 )
             })?;
-        angzarr_coordination::output(declared.name, declared.sends, &command_type)
+        angzarr_coordinator_base::rules::output(declared.name, declared.sends, &command_type)
             .map_err(super::route::verdict)?;
         let cover = cover_in(output_aggregate, trigger, &root);
         if cover.aggregate == trigger.aggregate && cover.root == trigger.root {
@@ -203,7 +203,7 @@ pub(crate) fn check_refusal_outputs(
                 )
             })?;
         if !output_type.is_empty() {
-            angzarr_coordination::output(declared.name, declared.sends, &output_type)
+            angzarr_coordinator_base::rules::output(declared.name, declared.sends, &output_type)
                 .map_err(super::route::verdict)?;
         }
         addressed.push((cover_in(&aggregate, trigger, &root), body));

@@ -1,7 +1,7 @@
 //! Declarations written as data, for the rules' tests: what one aggregate,
 //! `agg`, declares.
 
-use crate::Declarations;
+use crate::rules::Declarations;
 
 /// `agg`'s declarations: each command's refusals, each input's emits and
 /// the commuting pairs.

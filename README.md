@@ -44,7 +44,7 @@ fields, the `LICENSE-*` files and this table to it.
 | Crate | What it is |
 |-------|------------|
 | `angzarr-coordinator` | the coordinators' edge and gate, transport-free |
-| `angzarr-coordinator-base` | the coordinators' shared vocabulary |
+| `angzarr-coordinator-base` | the coordinators' shared vocabulary and the pipeline rules |
 | `angzarr-coordinator-grpc` | the coordinators' tonic server |
 | `angzarr-reads` | the coordinators' read engine |
 | `angzarr-store-sqlite` | SQLite adapter of the storage ports |
@@ -82,7 +82,6 @@ fields, the `LICENSE-*` files and this table to it.
 | `archlint` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | the NATS JetStream adapter of the bus transport port (native only) |
-| `angzarr-coordination` | the pipeline rules: conflict modes, caps, declaration checks, the edition-ended skip |
 <!-- END licences.sh -->
 
 ## Building

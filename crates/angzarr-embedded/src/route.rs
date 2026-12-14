@@ -278,9 +278,9 @@ pub fn spec_coded(
     }
 }
 
-/// A pipeline rule's `verdict` ([`angzarr_coordination::Verdict`]), its
+/// A pipeline rule's `verdict` ([`angzarr_coordinator_base::rules::Verdict`]), its
 /// spec key and args, in the router's shape ([`spec_coded`]).
-pub(crate) fn verdict(verdict: angzarr_coordination::Verdict) -> CodedError {
+pub(crate) fn verdict(verdict: angzarr_coordinator_base::rules::Verdict) -> CodedError {
     spec_coded(verdict.reason, verdict.args)
 }
 

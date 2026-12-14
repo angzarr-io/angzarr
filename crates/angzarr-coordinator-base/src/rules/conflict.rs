@@ -5,7 +5,7 @@
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::v1::{AngzarrReason, ConflictMode};
 
-use crate::{Declarations, Verdict};
+use crate::rules::{Declarations, Verdict};
 
 /// A client's `expected` sequence against the stream's `head`, under its
 /// command's `conflict` mode: the mismatch when it is ahead, when its

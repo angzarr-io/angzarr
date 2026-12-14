@@ -2,7 +2,7 @@
 //! passed, it would record or send what no reader of the descriptor expects.
 
 use super::*;
-use crate::support::Declared;
+use crate::rules::support::Declared;
 
 /// A refusal the command declares is the business's answer.
 #[test]

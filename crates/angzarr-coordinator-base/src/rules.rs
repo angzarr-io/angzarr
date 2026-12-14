@@ -1,7 +1,9 @@
-//! angzarr's pipeline rules, runtime-free (pipeline.md): what a coordinator
+//! The pipeline's rules, runtime-free (pipeline.md): what a coordinator
 //! judges an input and its answer by, stated once so every runtime judges
 //! alike. angzarr-embedded's kernel judges by them; the distributed
-//! coordinators are to.
+//! coordinators are to. Pure: no store, no transport, no async; each rule
+//! judges plain inputs (type names, sequences, a conflict mode) or a
+//! component's declarations behind [`Declarations`].
 //!
 //! - [`judge`]: a client's expected sequence against its stream's head,
 //!   under its command's [`ConflictMode`](angzarr_proto::v1::ConflictMode)
@@ -17,8 +19,7 @@
 //!
 //! A rule's failure is a [`Verdict`]: the spec's reason key and its args,
 //! which the runtime answers as its own error under that key. The keys and
-//! their messages are the spec's, so this crate has no error catalog of its
-//! own.
+//! their messages are the spec's, so no rule adds to this crate's catalog.
 
 mod caps;
 mod conflict;
@@ -27,7 +28,7 @@ mod edition;
 mod verdict;
 
 #[cfg(test)]
-#[path = "support.test.rs"]
+#[path = "rules/support.test.rs"]
 mod support;
 
 pub use caps::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP};

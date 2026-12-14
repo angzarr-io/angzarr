@@ -858,10 +858,10 @@ fn in_process(listed: &mut Listed, upcaster: Upcaster) {
 }
 
 /// The catalog's declarations, as the pipeline's rules read them
-/// ([`angzarr_coordination::Declarations`]): its own queries, unchanged.
+/// ([`angzarr_coordinator_base::rules::Declarations`]): its own queries, unchanged.
 pub(crate) struct Declares<'c>(pub(crate) &'c Catalog);
 
-impl angzarr_coordination::Declarations for Declares<'_> {
+impl angzarr_coordinator_base::rules::Declarations for Declares<'_> {
     fn declares_refusal(&self, aggregate: &str, command: &str, refusal: &str) -> bool {
         self.0.declares_refusal(aggregate, command, refusal)
     }
