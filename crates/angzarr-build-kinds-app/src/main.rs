@@ -70,7 +70,7 @@ async fn main() {
     let Err(Failed::Rejected(rejection)) = DefaultLedger::default().post(&Post {}, &ctx) else {
         panic!("post refuses");
     };
-    println!("{}", line(&rejection));
+    println!("{}", line(&*rejection));
     println!("{rejection}");
     println!("{}", Bug::new("kinds-bug").arg("seen", 2).arg("why", "a b"));
     println!("{}", line(&Unreasoned { reason: Tone::Loud }));

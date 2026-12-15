@@ -519,6 +519,11 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// converts into a `Failed` by `From`, so `?` on a `Result<_, X>` works
 /// inside one returning `Failed<X>`.
 ///
+/// The refusal is boxed, as each refusal of a generated choice is, so a
+/// `Failed` is the same small size however large its refusal message
+/// grows, and a handler's `Result` stays under clippy's
+/// `result_large_err` bound.
+///
 /// ```text
 /// fn gauge(&self, cmd: Gauge, ctx: &Context) -> Result<Gauged, Failed<Unrefusable>> {
 ///     if broken { return Err(Failed::bug(&MeterBroke { seat })); }
@@ -533,7 +538,7 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// ```
 #[derive(Clone, PartialEq, Debug)]
 pub enum Failed<X> {
-    Rejected(X),
+    Rejected(Box<X>),
     Bug(Report),
     RetryableBug {
         status: RetryableStatus,
@@ -544,7 +549,7 @@ pub enum Failed<X> {
 impl<X> Failed<X> {
     /// A refusal with `rejection`.
     pub fn rejected(rejection: impl Into<X>) -> Failed<X> {
-        Failed::Rejected(rejection.into())
+        Failed::Rejected(Box::new(rejection.into()))
     }
 
     /// A bug, keyed by `bug`'s code, with its args.
@@ -571,7 +576,7 @@ impl<X> Failed<X> {
         X: Into<Y>,
     {
         match self {
-            Failed::Rejected(rejection) => Failed::Rejected(rejection.into()),
+            Failed::Rejected(rejection) => Failed::Rejected(Box::new((*rejection).into())),
             Failed::Bug(report) => Failed::Bug(report),
             Failed::RetryableBug { status, report } => Failed::RetryableBug { status, report },
         }
@@ -590,7 +595,7 @@ impl<X> From<X> for Failed<X> {
 impl<X: coded_diagnostic::Diagnostic> fmt::Display for Failed<X> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Failed::Rejected(rejection) => coded_diagnostic::display(rejection, f),
+            Failed::Rejected(rejection) => coded_diagnostic::display(&**rejection, f),
             Failed::Bug(report) | Failed::RetryableBug { report, .. } => {
                 coded_diagnostic::display(report, f)
             }
@@ -1315,7 +1320,7 @@ fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
     match failed {
         Failed::Rejected(rejection) => {
             let object = rejection.object.clone();
-            super::route::rejection(rejection, object)
+            super::route::rejection(*rejection, object)
         }
         Failed::Bug(report) => super::route::bug(&report),
         Failed::RetryableBug { status, report } => HandlerError::Coded(CodedError::retryable_bug(
