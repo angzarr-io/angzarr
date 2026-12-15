@@ -24,10 +24,7 @@
 # `compiler-artifact` messages), and a crate with such a body that no group
 # lints with its X off fails the pass.
 #
-# Usage: plain-lint.sh [CRATE...] (from `just lint`, and `just lint-staged`
-# with the crates it lints). With crates named, only they are held: a group
-# runs, whole, when it holds one of them (its features unified as always),
-# and only their bodies must be linted. Prints clippy's diagnostics; exits
+# Usage: plain-lint.sh (from `just lint`). Prints clippy's diagnostics; exits
 # 1 on a warning, an error or a body no group lints with its feature off.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -44,23 +41,11 @@ format=json-diagnostic-short
 [ "${VERBOSE:-}" = 1 ] && format=json-diagnostic-rendered-ansi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-only=("$@")
-# Whether the crate is one to hold: every crate when none is named.
-held() {
-    [ "${#only[@]}" -eq 0 ] && return 0
-    local crate
-    for crate in "${only[@]}"; do [ "$crate" = "$1" ] && return 0; done
-    return 1
-}
-: > "$work/linted"
 
 rc=0
 for n in "${!groups[@]}"; do
     read -ra crates <<< "${groups[$n]%%|*}"
     read -ra args <<< "${groups[$n]#*|}"
-    hit=
-    for crate in "${crates[@]}"; do held "$crate" && hit=1; done
-    [ -n "$hit" ] || continue
     packages=()
     for crate in "${crates[@]}"; do packages+=(-p "$crate"); done
     status=0
@@ -73,7 +58,5 @@ for n in "${!groups[@]}"; do
 done
 [ "$rc" -eq 0 ] || exit 1
 
-scripts/feature-off.sh sites bodies | while read -r crate feature; do
-    if held "$crate"; then echo "$crate $feature"; fi
-done > "$work/sites"
+scripts/feature-off.sh sites bodies > "$work/sites"
 scripts/feature-off.sh guard "$work/sites" "$work/linted" "plain lint (scripts/plain-lint.sh's groups)"

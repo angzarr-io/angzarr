@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# What the staged change touches: the commit hook's one selection, shared by
-# its tests (`test-staged`, inside the staged tree) and its clippy
-# (`lint-staged`, over the working tree).
+# What the staged change touches: the commit hook's selection of the crates
+# its tests judge (`test-staged`, inside the staged tree).
 #
 #     gates/affected.sh <root> "<workspace_wide globs>"
 #

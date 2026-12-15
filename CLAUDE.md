@@ -101,8 +101,8 @@ loop; purging is the cargo feature `purge` (off by default). A history-destroyin
 
 - Hooks are lefthook's (`just hooks-install`, once per clone). Pre-commit: the
   local pins (cascade, repin, check), fmt of the staged files, secrets (gitleaks; a fake secret in a test ends its line with
-  `gitleaks:allow`), deps, and clippy (`just lint-staged`) and tests of the
-  staged files' crates and their dependents. Pre-push checks the pins, runs the
+  `gitleaks:allow`), clippy, deps, and tests of the staged files' crates and
+  their dependents. Pre-push checks the pins, runs the
   pushed commit's tests (left to `check` when it tests that very tree: one ref,
   its tree HEAD's, a clean working tree), then `just check`. Post-merge tests a
   fast-forward of the default branch to local work. No hook runs on a merge

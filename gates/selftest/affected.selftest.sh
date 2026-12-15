@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# Self-test of gates/affected.sh, the one selection of what a commit changes
-# that the commit hook's tests (`test-staged`) and its clippy (`lint-staged`)
-# both use. A crate it misses is a crate the commit hook neither tests nor
-# lints; a staged workspace-wide file it reads as one crate's leaves the rest
-# unjudged until the push.
+# Self-test of gates/affected.sh, the selection of what a commit changes that
+# the commit hook's tests (`test-staged`) judge. A crate it misses is a crate
+# the commit hook does not test; a staged workspace-wide file it reads as one
+# crate's leaves the rest untested until the push.
 #
 # Over a throwaway workspace (a, b depending on a, c alone): a staged change
 # to a selects a and its dependent b; one to c selects c alone; a staged file

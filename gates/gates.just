@@ -266,7 +266,7 @@ test-commit:
     exit "$rc"
 
 # Inside the staged tree: the crates the staged change touches and their
-# dependents (gates/affected.sh, the selection `lint-staged` shares), tested.
+# dependents (gates/affected.sh), tested.
 [no-exit-message]
 _test-affected:
     #!/usr/bin/env bash

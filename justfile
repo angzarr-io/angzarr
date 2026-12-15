@@ -85,8 +85,8 @@ build:
     exec just _run build workspace cargo \
         cargo build "${terse[@]}" --release --workspace --all-targets
 
-# Lint the Rust, and check the licence lists (`just check`'s; the pre-commit
-# clippy gate is `lint-staged`). The complexity gate is among its lints (Cargo.toml's
+# Lint the Rust, and check the licence lists: the pre-commit clippy gate.
+# The complexity gate is among its lints (Cargo.toml's
 # [workspace.lints.clippy] and clippy.toml), denied with every warning. The
 # workspace pass builds every target, so what the dev-dependencies and defaults
 # turn on is on in it (`purge`, and angzarr-embedded's `opentelemetry` by the
@@ -95,56 +95,28 @@ build:
 lint:
     @just _run lint workspace cargo just _lint
 
-# `lint` over what the staged change touches: the pre-commit clippy gate.
-# The crates are the commit's tests' (gates/affected.sh: the crates with a
-# staged change and their workspace dependents, or the whole workspace for a
-# staged workspace-wide file), linted as `lint` lints the workspace, the
-# plain pass included; with no crate touched, only the licence lists are
-# checked. `just check` lints the whole workspace before a push.
-[no-exit-message]
-lint-staged:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    root='{{justfile_directory()}}'
-    selection=$("$root/gates/affected.sh" "$root" "{{workspace_wide}}")
-    read -r kind rest <<< "${selection%%$'\n'*}"
-    case $kind in
-        workspace) exec just _run lint-staged "workspace: $rest is staged" cargo just _lint ;;
-        none) exec just _run lint-staged "nothing to lint: no staged change is in a crate or a workspace-wide file; licences checked" cargo just licence-check ;;
-        *)
-            mapfile -t packages < <(tail -n +2 <<< "$selection")
-            exec just _run lint-staged "changed: $rest; with dependents: ${packages[*]}" cargo just _lint "${packages[@]}" ;;
-    esac
-
 # `lint` with `purge_flavour`'s features on across the workspace.
 [no-exit-message]
 lint-purge:
     @GATE_FEATURES='{{purge_flavour}}' just _run lint-purge workspace cargo just _lint
 
-# Clippy, warnings denied, over the packages named, or the workspace when
-# none is. `GATE_FEATURES` (a space separated list) turns a flavour's
-# features on. With none (the plain flavour) a second pass,
-# scripts/plain-lint.sh, lints every crate (of those named) with a
+# Clippy, warnings denied, over the workspace. `GATE_FEATURES` (a space
+# separated list) turns a flavour's features on. With none (the plain flavour)
+# a second pass, scripts/plain-lint.sh, lints every crate with a
 # `cfg(not(feature = "X"))` body outside its tests on its library alone (no
 # test target, so no dev-dependency) in a build where X is off; a crate no
 # group of that script lints with X off fails the gate.
-[positional-arguments]
 [no-exit-message]
-_lint *packages:
+_lint:
     #!/usr/bin/env bash
     set -euo pipefail
     terse=(-q --message-format=short)
     [ "${VERBOSE:-}" = 1 ] && terse=()
     features=()
     for extra in ${GATE_FEATURES:-}; do features+=(--features "$extra"); done
-    scope=(--workspace)
-    if [ "$#" -gt 0 ]; then
-        scope=()
-        for package in "$@"; do scope+=(-p "$package"); done
-    fi
-    cargo clippy "${terse[@]}" "${scope[@]}" --all-targets ${features[@]+"${features[@]}"} -- -D warnings
+    cargo clippy "${terse[@]}" --workspace --all-targets ${features[@]+"${features[@]}"} -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
-        scripts/plain-lint.sh "$@"
+        scripts/plain-lint.sh
     fi
     just licence-check
 

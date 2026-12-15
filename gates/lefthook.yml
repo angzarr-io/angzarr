@@ -38,11 +38,9 @@ pre-commit:
       priority: 5
       run: just secrets-scan-staged
     clippy:
-      # The repository's own `lint`, over the crates the commit's tests
-      # judge (`just lint-staged`: the staged change's crates and their
-      # dependents). The push's `just check` lints the whole workspace.
+      # The repository's own `lint`.
       priority: 6
-      run: just lint-staged
+      run: just lint
     deps:
       priority: 7
       run: just lint-deps
