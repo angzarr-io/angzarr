@@ -1119,6 +1119,34 @@ async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
     );
 }
 
+/// A served policy's stream parked by its failure (decision 14.163) is
+/// handed nothing while its letter stands: the bus holds the trigger and
+/// asks again, but never runs the policy on it again, so the letter is
+/// raised once. Guards PARK on the bus taken as a retry: the handler run
+/// again, and its failure raised again, at every redelivery.
+#[tokio::test]
+async fn under_park_a_served_policys_parked_stream_is_not_run_again() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 13);
+    let log = crate::MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(crate::OnHandlerFailure::Park);
+    let mut bus = bus_on(&store, &kernel, &Soon);
+    let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
+        .unwrap();
+    let served = serve_until(&mut bus, |served| served.failures().len() >= 3).await;
+    assert!(served.failures().len() >= 3, "held and asked again");
+    assert_eq!(log.lines().len(), 1, "raised once: {:?}", log.lines());
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 1)),
+        1,
+        "parked at the trigger"
+    );
+}
+
 /// A served policy's malformed answer (here a command for an aggregate
 /// the kernel cannot route, C-0736) is refused whole before its outbox
 /// write (policies.md §2: "Any failed check refuses the whole answer

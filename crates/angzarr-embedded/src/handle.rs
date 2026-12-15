@@ -781,6 +781,23 @@ impl<'k> Kernel<'k> {
         self.failure.park_bound
     }
 
+    /// Whether event handler `handler`, its position at `position` on
+    /// `stream`, is handed nothing there (decision 14.163): its stream
+    /// parked, or the handler halted, under this kernel's failure
+    /// setting. What a bus serving it asks before each step.
+    pub(crate) async fn stopped<S: Store>(
+        &self,
+        store: &S,
+        handler: &str,
+        stream: &Cover,
+        position: u64,
+    ) -> Result<bool, StoreError> {
+        let letters = CallLetters::new(self.dead_letters, None);
+        let mut port = StorePort::new(store, &letters, self.publishing());
+        let at = (handler, stream, position);
+        stopped_by(self.failure, self.registry, &mut port, at).await
+    }
+
     /// Whether an event handler with `parked` streams held by its letters
     /// is halted under this kernel's failure setting (decision 14.163):
     /// under HALT at its first, under PARK past the park bound, under SKIP
@@ -2518,15 +2535,13 @@ impl<'k> Run<'k> {
         stream: &Cover,
         position: u64,
     ) -> Result<bool, StoreError> {
-        if self.failure.mode == OnHandlerFailure::Skip {
-            return Ok(false);
-        }
-        if port.parked(handler, stream, position).await? {
-            return Ok(true);
-        }
-        let sources = self.registry.sources_of(handler);
-        let held = port.held_streams(handler, &sources).await?;
-        Ok(self.failure.halted(held.len()))
+        stopped_by(
+            self.failure,
+            self.registry,
+            port,
+            (handler, stream, position),
+        )
+        .await
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now: the
@@ -3382,6 +3397,28 @@ fn senders_failure(failure: Failure<Rejected>) -> Result<KernelError, Failure<Re
 /// Whether `failure` rejects an output as the sender's ([`senders_failure`]).
 fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
     matches!(failure, Failure::Kernel(error) if senders_own(error) || unparsed_output(error))
+}
+
+/// Whether `handler`, at `position` on `stream`, is handed nothing there
+/// under `failure` ([`Run::stopped`]): never under SKIP; its stream parked
+/// by a letter at its position; or the handler halted by the streams its
+/// letters hold.
+async fn stopped_by<S: Store>(
+    failure: FailureSetting,
+    registry: &Registry,
+    port: &mut StorePort<'_, S>,
+    (handler, stream, position): (&str, &Cover, u64),
+) -> Result<bool, StoreError> {
+    if failure.mode == OnHandlerFailure::Skip {
+        return Ok(false);
+    }
+    if port.parked(handler, stream, position).await? {
+        return Ok(true);
+    }
+    let held = port
+        .held_streams(handler, &registry.sources_of(handler))
+        .await?;
+    Ok(failure.halted(held.len()))
 }
 
 /// Whether `error`, a destination's answer to an event handler's output,

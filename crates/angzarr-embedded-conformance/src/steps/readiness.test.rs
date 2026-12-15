@@ -646,7 +646,7 @@ fn asked(w: &mut Coordinator, name: String) {
 /// `name`'s readiness, read from the scenario's App once its bus has come
 /// to what the Givens set up; then every gate opened and the App shut
 /// down.
-fn read(w: &mut Coordinator, name: &str) {
+pub(crate) fn read(w: &mut Coordinator, name: &str) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -691,7 +691,7 @@ fn read(w: &mut Coordinator, name: &str) {
 }
 
 /// What the last read reported.
-fn the_read(w: &Coordinator) -> &ComponentReadiness {
+pub(crate) fn the_read(w: &Coordinator) -> &ComponentReadiness {
     &w.readied.read.as_ref().expect("a readiness read").0
 }
 
