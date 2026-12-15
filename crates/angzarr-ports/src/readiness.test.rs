@@ -2,7 +2,7 @@ use angzarr_proto::v1::angzarr_dead_letter::Payload;
 use angzarr_proto::v1::{
     command_page, fact_page, AngzarrDeadLetter, ClientProvenance, CommandBook, CommandPage,
     ComponentKind, Cover, EventBook, FactOrigin, FactPage, Produced, ReadinessCondition,
-    ReferenceBook,
+    ReferenceBook, UndecodablePayload,
 };
 
 use super::{Against, CountsAgainst, LetterCount, LetterCounts};
@@ -67,6 +67,31 @@ fn a_produced_command_or_fact_counts_against_its_sender_not_its_destination() {
         Some(Against::Sender("to-inventory"))
     );
     assert_eq!(fact.counts_against(), Some(Against::Sender("to-ledger")));
+}
+
+/// Why: an outbox entry whose bytes do not decode is its producer's
+/// undelivered output (decision 14.160): it counts against
+/// `undecodable.component`, whatever the letter's source_component, and
+/// one naming no component counts against none.
+#[test]
+fn an_undecodable_outbox_entry_counts_against_its_producer_as_sender() {
+    let undecodable = |component: &str| {
+        Payload::Undecodable(UndecodablePayload {
+            component: component.to_string(),
+            ..UndecodablePayload::default()
+        })
+    };
+    let entry = letter("someone-else", undecodable("to-inventory"));
+    assert_eq!(
+        entry.counts_against(),
+        Some(Against::Sender("to-inventory"))
+    );
+    assert_eq!(
+        letter("to-inventory", undecodable("")).counts_against(),
+        None
+    );
+    let counts = LetterCounts::tally([&entry]);
+    assert_eq!(counts.of("to-inventory").undelivered_outputs, 1);
 }
 
 /// Why: a client's command and an external fact were sent by no

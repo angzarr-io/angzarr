@@ -24,7 +24,8 @@ its checksum, and a store refuses a database whose applied migrations differ
 from its own (`angzarr-ports-store-migration-changed`, naming the lowest such
 version and its name), one a migration failed in (`-migration-failed`), and
 one a newer build migrated (`-newer-than-build`). No build migrates a store
-across a migration rewritten in place (0008 and 0010 were, after 82f01b8): it
+across a migration rewritten in place (0008 and 0010 were, after 82f01b8, and
+0005, for an outbox entry's trigger, after 185972c): it
 is exported with the build that wrote it and imported into a fresh store
 (angzarr-store-transfer), as the refusal's message says.
 

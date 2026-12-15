@@ -477,6 +477,7 @@ async fn export_refuses_a_pending_outbox() {
         origin: "policy".to_string(),
         message: origin("command"),
         edition: None,
+        trigger: Default::default(),
     };
     store
         .write(Write {

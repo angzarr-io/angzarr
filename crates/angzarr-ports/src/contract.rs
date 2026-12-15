@@ -241,7 +241,9 @@ pub fn refusal_page(sequence: u64, refused: Uuid) -> EventPage {
     page
 }
 
-/// Outbox entry `n` from `origin`, its message `body`.
+/// Outbox entry `n` from `origin`, its message `body`, written past the
+/// event at sequence `n` of the `source` stream `n`: a store gives its
+/// trigger back as written (decision 14.160).
 pub fn entry(n: u8, origin: &str, body: u8) -> OutboxEntry {
     OutboxEntry {
         id: command(n),
@@ -251,6 +253,7 @@ pub fn entry(n: u8, origin: &str, body: u8) -> OutboxEntry {
             value: vec![body; 3].into(),
         },
         edition: None,
+        trigger: event_ref(main_stream("source", n), u64::from(n)),
     }
 }
 

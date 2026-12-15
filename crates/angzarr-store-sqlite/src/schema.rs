@@ -54,6 +54,7 @@ pub(crate) enum Outbox {
     Root,
     Sequence,
     Place,
+    Trigger,
 }
 
 #[derive(Iden, Clone, Copy)]

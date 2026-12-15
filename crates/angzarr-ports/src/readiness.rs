@@ -21,7 +21,12 @@
 //! - `rejected_command` and `rejected_fact` whose page's provenance is
 //!   `produced`: the sender's, `Produced.component`, whatever the letter's
 //!   `source_component`; with any other provenance (a client's command, an
-//!   external fact), no component's.
+//!   external fact), no component's;
+//! - `undecodable`, an outbox entry whose bytes do not decode (decision
+//!   14.160): the sender's, its producer `undecodable.component`, whatever
+//!   the letter's `source_component`.
+//!
+//! A letter whose sender names no component counts against none.
 //!
 //! Where BEHIND and the held streams come from is the runtime's (the bus's
 //! `CaughtUp`); [`LetterCount::readiness`] puts the parts together.
@@ -62,16 +67,16 @@ impl CountsAgainst for AngzarrDeadLetter {
                 return Some(Against::Receiver(&self.source_component));
             }
             Payload::RejectedCommand(book) => match book.page.as_ref()?.provenance.as_ref()? {
-                command_page::Provenance::Produced(produced) => produced,
+                command_page::Provenance::Produced(produced) => &produced.component,
                 command_page::Provenance::Client(_) => return None,
             },
             Payload::RejectedFact(book) => match book.page.as_ref()?.provenance.as_ref()? {
-                fact_page::Provenance::Produced(produced) => produced,
+                fact_page::Provenance::Produced(produced) => &produced.component,
                 fact_page::Provenance::External(_) => return None,
             },
-            Payload::Undecodable(_) => return None,
+            Payload::Undecodable(entry) => &entry.component,
         };
-        Some(Against::Sender(&sender.component))
+        (!sender.is_empty()).then_some(Against::Sender(sender))
     }
 }
 

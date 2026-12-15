@@ -364,7 +364,7 @@ fn answers_miscaused(
     crate::tests::policy::locked(script).cause = Some(named);
 }
 
-#[then(regex = r#"^nothing is sent to "([\w-]+)" "[^"]+"$"#)]
+#[then(regex = r#"^nothing is sent to "([\w-]+)"(?: "[^"]+")?$"#)]
 fn nothing_sent_to(w: &mut Coordinator, aggregate: String) {
     let delivered = w.business(&aggregate).delivered();
     assert!(delivered.is_empty(), "{delivered:?}");

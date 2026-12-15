@@ -24,14 +24,19 @@ use std::time::Duration;
 use cucumber::{given, then, when};
 
 use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
+use angzarr_embedded::angzarr_ports::{EventStore, OutboxEntry, Write};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
-use angzarr_embedded::v1::{ComponentReadiness, Cover, ReadinessCondition};
+use angzarr_embedded::v1::{
+    command_page, CommandBook, CommandPage, ComponentReadiness, Cover, EventRef, Produced,
+    ReadinessCondition, Sequence,
+};
 use angzarr_embedded::{
     BusPolicy, DeadLetterLog, DeadLetterStore, OnPolicyBug, OnRetryable, StreamRef,
 };
 use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
+use prost::{Message as _, Name as _};
 use tokio::sync::Notify;
 
 use crate::tests::policy::{internal, locked, Arm, Reaction, Root};
@@ -124,6 +129,9 @@ pub(crate) struct Readied {
     current: bool,
     /// The readiness read, and whether the bus served on after it.
     read: Option<(ComponentReadiness, bool)>,
+    /// The outbox entry a served policy owes, put in the store when the
+    /// outbox is relayed.
+    pub(crate) owed: Option<OutboxEntry>,
 }
 
 impl Readied {
@@ -288,6 +296,143 @@ fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
     w.readied.stay = true;
     w.readied.bus_policies.push(name);
+}
+
+// ------------------------------------------- an outbox entry that does not decode
+
+/// The policy `name`, served on the App's bus (only a policy a bus serves
+/// writes an outbox entry), owing the command it produced for the event
+/// at `sequence` of `trigger`'s stream to `to`: its entry, as the kernel
+/// writes one, put in the store when the outbox is relayed.
+fn owes(w: &mut Coordinator, name: &str, to: &str, trigger: Cover, sequence: u64) {
+    w.readied.bus_policies.push(name.to_string());
+    let trigger = EventRef {
+        stream: Some(trigger),
+        sequence: Some(Sequence::at(sequence)),
+    };
+    let id = angzarr_embedded::angzarr_ports::Uuid::from_bytes([0xa5; 16]);
+    let produced = Produced {
+        component: name.to_string(),
+        causation: Some(trigger.clone()),
+        ..Produced::default()
+    };
+    let book = CommandBook {
+        cover: Some(w.cover(to, "0192a6b0-0000-7000-8000-0000000000b0")),
+        page: Some(CommandPage {
+            command_id: Some(id.into()),
+            provenance: Some(command_page::Provenance::Produced(produced)),
+            ..CommandPage::default()
+        }),
+    };
+    w.readied.owed = Some(OutboxEntry {
+        id,
+        origin: name.to_string(),
+        message: angzarr_embedded::Any {
+            type_url: format!("/{}", CommandBook::full_name()),
+            value: book.encode_to_vec().into(),
+        },
+        edition: None,
+        trigger,
+    });
+}
+
+/// The owed entry's bytes, made not to decode as its book.
+fn undecodable(w: &mut Coordinator) {
+    let entry = w.readied.owed.as_mut().expect("an owed entry");
+    entry.message.value = vec![0xff, 0xff, 0xff].into();
+}
+
+#[given(
+    regex = r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose outbox holds a command it produced for the \w+ event at sequence (\d+) of order "([\w-]+)"$"#
+)]
+fn owing_policy(
+    w: &mut Coordinator,
+    name: String,
+    from: String,
+    to: String,
+    sequence: u64,
+    order: String,
+) {
+    w.policy(&name, &from, &to);
+    let trigger = w.cover(&from, &order);
+    owes(w, &name, &to, trigger, sequence);
+}
+
+#[given("the outbox entry's bytes do not decode")]
+fn entry_undecodable(w: &mut Coordinator) {
+    undecodable(w);
+}
+
+/// The owed entry put in the store, as its policy's step wrote it, then
+/// the App started: opening the policy's subscription relays what it
+/// owes. Read once the entry's letter counts.
+#[when("the outbox is relayed")]
+fn outbox_relayed(w: &mut Coordinator) {
+    let entry = w.readied.owed.clone().expect("an owed entry");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let write = Write {
+        outbox: std::slice::from_ref(&entry),
+        ..Write::by(&entry.origin)
+    };
+    runtime
+        .block_on(w.store.write(write))
+        .expect("the entry is written");
+    w.readied.letters += 1;
+    w.readied.current = true;
+    read(w, &entry.origin);
+}
+
+#[given(
+    regex = r#"^an outbox entry "(\w+)" produced did not decode, and was dead-lettered and cleared$"#
+)]
+fn entry_dead_lettered(w: &mut Coordinator, name: String) {
+    let trigger = w.cover("order", "0192a6b0-0000-7000-8000-0000000000b1");
+    owes(w, &name, "inventory", trigger, 0);
+    undecodable(w);
+    outbox_relayed(w);
+}
+
+#[given(
+    regex = r#"^a policy "(\w+)" that reports undelivered for (\d+) outbox entry that did not decode$"#
+)]
+fn undelivered_policy(w: &mut Coordinator, name: String, entries: u64) {
+    w.policy(&name, "order", "inventory");
+    entry_dead_lettered(w, name);
+    let read = the_read(w);
+    assert_eq!(conditions(read), [ReadinessCondition::Undelivered]);
+    assert_eq!(read.undelivered_outputs, entries, "{read:?}");
+}
+
+#[then(
+    regex = r#"^the dead letter carries the entry's bytes as undecodable, its origin order "([\w-]+)" at sequence (\d+) and its component "(\w+)"$"#
+)]
+fn carries_undecodable(w: &mut Coordinator, order: String, sequence: u64, component: String) {
+    use angzarr_embedded::v1::angzarr_dead_letter::Payload;
+    let letters = w.log.letters();
+    let [letter] = letters.as_slice() else {
+        panic!("one letter: {letters:?}");
+    };
+    let Some(Payload::Undecodable(entry)) = &letter.payload else {
+        panic!("the undecodable arm: {letter:?}");
+    };
+    let owed = w.readied.owed.as_ref().expect("the owed entry");
+    assert_eq!(entry.payload.as_ref(), Some(&owed.message), "as held");
+    let origin = entry.origin.as_ref().expect("an origin");
+    assert_eq!(origin.stream, Some(w.cover("order", &order)));
+    assert_eq!(origin.sequence.unwrap_or_default().sequence, sequence);
+    assert_eq!(entry.component, component);
+}
+
+#[then("the outbox no longer holds the entry")]
+fn outbox_cleared(w: &mut Coordinator) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let pending = angzarr_embedded::angzarr_ports::Outbox::pending(&w.store, usize::MAX);
+    let pending = runtime.block_on(pending).expect("the outbox");
+    assert!(pending.is_empty(), "{pending:?}");
 }
 
 #[given(
@@ -458,6 +603,14 @@ fn reports(
     }
 }
 
+#[then(regex = r#"^"(\w+)" reports no condition, with (\d+) undelivered outputs?$"#)]
+fn reports_none_undelivered(w: &mut Coordinator, name: String, outputs: u64) {
+    let read = the_read(w);
+    assert_eq!(read.component, name);
+    assert_eq!(conditions(read), [], "{read:?}");
+    assert_eq!(read.undelivered_outputs, outputs, "{read:?}");
+}
+
 #[then(
     regex = r#"^"(\w+)" reports behind and no other condition, with order "([\w-]+)" among its held streams$"#
 )]
@@ -474,14 +627,30 @@ fn still_serving(w: &mut Coordinator) {
     assert!(serving, "the bus served on after the read, to its shutdown");
 }
 
+/// The component a scenario's letters are deleted for, and the streams
+/// they are about: its projector's failing streams, or the origin of its
+/// served policy's undecodable entry.
+fn lettered(w: &Coordinator) -> (String, Vec<Cover>) {
+    if let Some(projector) = w.readied.projectors.first() {
+        let streams = (projector.failing.lock().unwrap().iter())
+            .map(|(stream, _)| stream.clone())
+            .collect();
+        return (projector.name.clone(), streams);
+    }
+    let owed = w
+        .readied
+        .owed
+        .as_ref()
+        .expect("a projector or an owed entry");
+    let origin = owed.trigger.stream.clone().expect("the entry's origin");
+    (owed.origin.clone(), vec![origin])
+}
+
 /// Deleted as an embedded application deletes one: from the store, by its
 /// key.
 #[when("the letter is deleted")]
 fn letter_deleted(w: &mut Coordinator) {
-    let projector = w.readied.projectors.first().expect("a projector").clone();
-    let streams: Vec<Cover> = (projector.failing.lock().unwrap().iter())
-        .map(|(stream, _)| stream.clone())
-        .collect();
+    let (component, streams) = lettered(w);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -491,7 +660,7 @@ fn letter_deleted(w: &mut Coordinator) {
             let kept = w.store.dead_letters(StreamRef::try_from(stream).unwrap());
             let kept = kept.await.expect("the letters");
             let keys: Vec<_> = (kept.iter())
-                .filter(|l| l.letter.source_component == projector.name)
+                .filter(|l| l.letter.source_component == component)
                 .map(|l| l.key().expect("a key"))
                 .collect();
             removed += w.store.remove_dead_letters(&keys).await.expect("removed");
@@ -500,5 +669,5 @@ fn letter_deleted(w: &mut Coordinator) {
     });
     assert_eq!(removed, w.readied.letters, "its letters, each once");
     w.readied.letters = 0;
-    read(w, &projector.name);
+    read(w, &component);
 }

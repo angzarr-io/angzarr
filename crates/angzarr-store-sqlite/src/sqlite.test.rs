@@ -2924,7 +2924,12 @@ async fn pending_entries_survive_the_outbox_rekeying() {
     }
     conn.close().await.unwrap();
     let store = open(&path).await.unwrap();
-    assert_eq!(store.pending(10).await, Ok(entries.to_vec()));
+    // Written before entries kept their trigger: each names none.
+    let untriggered = entries.map(|entry| angzarr_ports::OutboxEntry {
+        trigger: Default::default(),
+        ..entry
+    });
+    assert_eq!(store.pending(10).await, Ok(untriggered.to_vec()));
     drop(store);
     assert!(
         !outbox_schema(&path).await.0.iter().any(|c| c == "seq"),
