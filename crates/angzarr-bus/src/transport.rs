@@ -394,7 +394,13 @@ pub trait Feed: MaybeSend + MaybeSync {
 
 /// A timer, the caller's: what a transport that polls polls on.
 pub trait Timer: MaybeSend + MaybeSync {
-    /// Resolves once `after` has passed.
+    /// Resolves once `after` has passed since the future was made, not
+    /// since it was first polled: the bus starts a wait and may first poll
+    /// it much later. The hub's not-before for a held sequence and the
+    /// transport's redelivery of it are started side by side for one hold,
+    /// and the hub first polls its own when the redelivery arrives; a timer
+    /// counting from its first poll would wait a second delay there.
+    /// `tokio::time::sleep` counts from when it is made.
     fn after(&self, after: Duration) -> BoxFuture<'_, ()>;
 }
 

@@ -937,6 +937,38 @@ async fn a_held_event_is_not_handed_again_before_its_retry_delay_whatever_arrive
     );
 }
 
+/// Why: the hub's not-before for a held sequence and the transport's
+/// redelivery of it are two timers started side by side for one hold: the
+/// hub's at the hold, the transport's at the settle that follows it. The
+/// hub first polls its own when the redelivery arrives, one delay later.
+/// [`angzarr_bus::Timer::after`] counts from when its future is made, so
+/// that poll finds the delay passed and the retry is handed after one
+/// delay, not two (a timer counting from its first poll would wait a
+/// second delay there). On the store's own transport, both timers
+/// `tokio::time::sleep`, made eager, on a paused clock.
+#[tokio::test(start_paused = true)]
+async fn a_held_event_is_handed_again_after_one_retry_delay_not_two() {
+    let rig = Rig::with(2).await;
+    rig.spy.failing.lock().unwrap().push(0);
+    let delay = Duration::from_millis(200);
+    let mut hub =
+        (rig.catching_up(transport_of(&rig.run, &Sleeps))).retrying(delayed(delay), || 0.0);
+    rig.project(&mut hub, "projector", 2);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || spy.handed().len() >= 2).await;
+    let times = rig.spy.seen.lock().unwrap().times.clone();
+    assert_eq!(rig.spy.handed(), [0, 1]);
+    let waited = times[1] - times[0];
+    assert!(
+        waited >= delay,
+        "0 was handed again after {waited:?}, before its delay {delay:?}"
+    );
+    assert!(
+        waited < delay * 2,
+        "0 was handed again after {waited:?}: the hub's timer and the transport's were waited one after the other"
+    );
+}
+
 /// A retry policy whose first delay is `delay`, with no jitter.
 fn delayed(delay: Duration) -> RetryPolicy {
     RetryPolicy {
