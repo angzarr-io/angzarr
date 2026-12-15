@@ -101,3 +101,211 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
     let versions: Vec<u64> = applied.iter().map(|r| r.version).collect();
     assert_eq!(versions, [1, 2]);
 }
+
+// ------------------------------------------------- shipped migrations
+
+/// Every migration this crate has shipped, by file name, with sqlx's
+/// checksum of it (SHA-384 of the file's text, what `Migration::new` takes
+/// and the ledger, `_sqlx_migrations`, records): `sha384sum <file>`. A
+/// shipped migration is never edited, even before a release: a store that
+/// applied it records this checksum and refuses a build whose file differs
+/// (`angzarr-ports-store-migration-changed`). A change to the schema is a
+/// new migration after the last one, pinned here as it is added.
+const PINNED: [(&str, &str); 12] = [
+    (
+        "0001_initial_schema.sql",
+        "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
+    ),
+    (
+        "0002_commit_position.sql",
+        "e3fc061266a9e54e7485243f231037fe0a1cc851c3fa023fb0866f41e881a2f9daf9d7742caa03ddff1c69d838be1afa",
+    ),
+    (
+        "0003_ports.sql",
+        "f8b2753448a4fa20fde3077ca91af003e8e28b2cb946531cb41c2b07382461a1eed18676a4f667c659944d1d1197b936",
+    ),
+    (
+        "0004_no_commit_position.sql",
+        "5530b3176b3b7a5691a7451d14f6a8c1d57d0dfc5a85c5137e153e0b2aa01318e0aef37e85ea14f5494b5e1c0a5df93e",
+    ),
+    (
+        "0005_outbox_per_stream.sql",
+        "9dfea761e68928d64b45fe240baa98aaa79a12067e1dbfd2d0c432194367a9e35e100366bcd0d33c6125064fc7bd890d",
+    ),
+    (
+        "0006_dead_letters.sql",
+        "ccce6ddebeb0569faf155f7ab18549429582f6a2bda15bbb1886d48912081145e202a2527e65abf96e957e5821a6dbf4",
+    ),
+    (
+        "0007_changes.sql",
+        "3b43ac8ce8876ab1ad5e3ebe755982a5091b72a4bc620f3aa411418f03d0471e06d046fe22995fbc0d74c9ee366f11ab",
+    ),
+    (
+        "0008_editions.sql",
+        "fef20d5217bb79e19d934334b51786c0075751ff41742fe6c33f3fa87d2c89fdcf5b8c5d09139187ad6a82a3f3207a12",
+    ),
+    (
+        "0009_wire_stamp.sql",
+        "7f6c8728bc1fd4c8ebed3ab02fc752b47e69a66d737fbc135059cf0e4396b3ec99b770998ebc7503f3fcbf3a19cab029",
+    ),
+    (
+        "0010_contiguous_sequences.sql",
+        "c4d563478b2d8e6ded32eb9ea4aa5906fbd9a7fd539da6a105a266fba34d2b9a66b08ec64038f66b0599ccfd1834f490",
+    ),
+    (
+        "0011_import.sql",
+        "29f835f7623d3c693df0b374c87be4253dfab93290710ba350ee863ee2a5f522e42ff67c4c8c75eb094f18b23329a89d",
+    ),
+    (
+        "0012_outbox_trigger.sql",
+        "d4be7ac848c10d6a7d668057b0f7f08ac39107c0e931782e23971eea45dd814140098f859494bf24a4ab5488a9df6983",
+    ),
+];
+
+/// The file `migration` was read from: sqlx turns the `_`s of its name
+/// into the spaces of its description.
+fn file_name(migration: &sqlx::migrate::Migration) -> String {
+    use sqlx::migrate::MigrationType;
+    let suffix = match migration.migration_type {
+        MigrationType::Simple => ".sql",
+        MigrationType::ReversibleUp => ".up.sql",
+        MigrationType::ReversibleDown => ".down.sql",
+    };
+    let stem = migration.description.replace(' ', "_");
+    format!("{:04}_{stem}{suffix}", migration.version)
+}
+
+/// `bytes` as lowercase hex, as `sha384sum` prints a digest.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// `text`, lowercase hex, as bytes.
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap())
+        .collect()
+}
+
+/// Why: a migration edited after it shipped breaks every database that
+/// applied it, which the ledger then refuses to open
+/// (`angzarr-ports-store-migration-changed`): a consumer's live stores
+/// stop opening. Each file the build embeds must be pinned at the bytes
+/// it shipped with, so an edit fails here, naming the file, before it
+/// reaches a store; a file added without a pin fails too, so a new
+/// migration's pin is written with it; and a pinned file gone from the
+/// build fails, since stores have applied it.
+#[test]
+fn every_shipped_migration_is_pinned_at_its_bytes() {
+    let mut wrong = Vec::new();
+    for migration in crate::sqlite::MIGRATOR.iter() {
+        let name = file_name(migration);
+        let checksum = hex(&migration.checksum);
+        match PINNED.iter().find(|(pinned, _)| *pinned == name) {
+            None => wrong.push(format!(
+                "{name} is not pinned: add it to PINNED with its checksum, {checksum}"
+            )),
+            Some((_, pinned)) if *pinned != checksum => wrong.push(format!(
+                "{name} changed after it shipped (pinned {pinned}, now {checksum}): a store \
+                 that applied it refuses this build; restore it and write the change as a \
+                 new migration after the last one"
+            )),
+            Some(_) => {}
+        }
+    }
+    let built: Vec<String> = crate::sqlite::MIGRATOR.iter().map(file_name).collect();
+    for (pinned, _) in PINNED {
+        if !built.iter().any(|name| name == pinned) {
+            wrong.push(format!(
+                "{pinned} shipped and is gone from the build: stores have applied it"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The highest migration of the builds before the outbox's trigger
+/// column (migration 0012).
+const BEFORE_THE_TRIGGER: u64 = 11;
+
+/// Why: a database a shipped build made, its ledger holding the shipped
+/// migrations' checksums, must open with this build and take the
+/// migrations that came after its own, keeping what it holds. A shipped
+/// migration rewritten in place fails it: the rows a shipped build wrote
+/// no longer fit the schema, or the open is refused
+/// (`angzarr-ports-store-migration-changed`). Entries owed before 0012
+/// stay owed, in their order, each with no trigger on record (the empty
+/// EventRef), and an entry written after keeps its own.
+#[tokio::test]
+async fn a_database_the_shipped_migrations_made_opens_and_keeps_its_owed_entries() {
+    use angzarr_ports::contract::entry;
+    use angzarr_ports::{Outbox, OutboxEntry, Write};
+    use prost::Message;
+    use sqlx::{ConnectOptions, Connection};
+    let path = database();
+    let shipped = sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(
+            (crate::sqlite::MIGRATOR.iter())
+                .filter(|m| m.version as u64 <= BEFORE_THE_TRIGGER)
+                .map(|m| sqlx::migrate::Migration {
+                    checksum: std::borrow::Cow::Owned(unhex(pinned(&file_name(m)))),
+                    ..m.clone()
+                })
+                .collect(),
+        ),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&*path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    crate::sqlite::into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
+    super::run_to(&mut conn, None, &shipped, BEFORE_THE_TRIGGER)
+        .await
+        .unwrap();
+    let owed = [entry(3, "a", 1), entry(1, "b", 2)];
+    for (sequence, owed) in owed.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, \
+             message, edition) VALUES (?, '', '', x'', ?, 0, ?, ?, NULL)",
+        )
+        .bind(owed.id.as_bytes().to_vec())
+        .bind(i64::try_from(sequence).unwrap())
+        .bind(&owed.origin)
+        .bind(owed.message.encode_to_vec())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
+    let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
+    assert_eq!(levels, (1..=PINNED.len() as u64).collect::<Vec<_>>());
+    let untriggered = owed.clone().map(|owed| OutboxEntry {
+        trigger: Default::default(),
+        ..owed
+    });
+    assert_eq!(store.pending(10).await, Ok(untriggered.to_vec()));
+    let written = entry(5, "a", 3);
+    let write = Write {
+        outbox: std::slice::from_ref(&written),
+        ..Write::by("a")
+    };
+    angzarr_ports::EventStore::write(&store, write)
+        .await
+        .unwrap();
+    let pending = store.pending(10).await.unwrap();
+    assert!(pending.contains(&written), "its trigger kept: {pending:?}");
+}
+
+/// The pinned checksum of `name`, which must be pinned.
+fn pinned(name: &str) -> &'static str {
+    let found = PINNED.iter().find(|(pinned, _)| *pinned == name);
+    found.map(|(_, checksum)| *checksum).unwrap()
+}
