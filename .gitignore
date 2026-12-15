@@ -109,6 +109,7 @@ dist/
 *.egg-info/
 
 .claude/settings.local.json
+.claude/scheduled_tasks.lock
 
 # SCM memory (local session data, not shared)
 .scm/memory/
