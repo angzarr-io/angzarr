@@ -2584,10 +2584,11 @@ impl<'k> Run<'k> {
     /// far that failure moves the position past the trigger ([`Moves`]):
     /// the policy's bad fact, which cannot be parsed, past it whatever
     /// [`OnPolicyBug`] says; a bug dead-lettered or a failure given up at
-    /// its cap ([`Run::unlanded`]) past it unless the kernel keeps it there
-    /// ([`OnPolicyBug::Stay`]); a malformed output, and a failure the
-    /// kernel would run again (a fact not recorded among them: decision
-    /// 14.120), hold it.
+    /// its cap ([`Run::unlanded`]), and a malformed output (a refusal
+    /// callback's: React's are checked whole, [`Run::orders`]), past it
+    /// unless the kernel keeps it there ([`OnPolicyBug::Stay`]); a failure
+    /// the kernel would run again (a fact not recorded among them: decision
+    /// 14.120) holds it.
     async fn output<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -2595,9 +2596,16 @@ impl<'k> Run<'k> {
         positions: &[Advance<'_>],
         path: &[Step],
     ) -> Result<(), (StepError, Moves)> {
-        let checked = order
-            .check_logged(self.registry.catalog(), self.letters, event)
-            .map_err(|m| (StepError::Kernel(KernelError::Malformed(m)), Moves::Held))?;
+        let checked = match order.check_logged(self.registry.catalog(), self.letters, event) {
+            Ok(checked) => checked,
+            Err(m) => {
+                let error = StepError::Kernel(KernelError::Malformed(m));
+                self.past_bug(port, positions)
+                    .await
+                    .map_err(|e| (e, Moves::Held))?;
+                return Err((error, Moves::AsBug));
+            }
+        };
         let sender = (Component::policy(policy.name()), event);
         let (error, moves) = match self.sent(port, sender, checked, positions, path).await {
             Ok(None) => return Ok(()),
@@ -2622,7 +2630,10 @@ impl<'k> Run<'k> {
     /// split's parts): its outputs, addressed and checked
     /// ([`check_outputs`]) and each stamped under the page its cause names
     /// ([`by_cause`]), its trigger. Its own failure, and a malformed answer
-    /// (decision 14.141 among them), is dead-lettered, `position` following
+    /// (decision 14.141 among them, and an output the kernel would refuse
+    /// as any input, [`Order::check_logged`]: one for an aggregate it cannot
+    /// route, C-0736), is refused whole, nothing sent (policies.md §2),
+    /// dead-lettered, `position` following
     /// the bug setting ([`Run::past_bug`]); a retryable failure is run again
     /// under the retry policy ([`Run::retried`], C-0444) and at its retries
     /// dead-lettered with them, `position` doing what a bug's does; a
@@ -2641,14 +2652,24 @@ impl<'k> Run<'k> {
         let component = Component::policy(policy.name());
         let react = move || policy.dispatch.react(request);
         let reacted = self.reacted(port, react, (event, component), position);
-        match checked_orders(policy, event, reacted.await?.outputs) {
-            Ok(orders) => Ok(orders),
+        let orders = match checked_orders(policy, event, reacted.await?.outputs) {
+            Ok(orders) => orders,
             Err(error) => {
                 let error = KernelError::Router(error);
                 let payload = Payload::RejectedEvents(event.clone());
                 dead_letter::write(self.letters, payload, component, Cause::Kernel(&error));
                 self.past_bug(port, position).await?;
-                Err(StepError::Kernel(error))
+                return Err(StepError::Kernel(error));
+            }
+        };
+        let catalog = self.registry.catalog();
+        let malformed = (orders.iter())
+            .find_map(|order| order.check_logged(catalog, self.letters, event).err());
+        match malformed {
+            None => Ok(orders),
+            Some(malformed) => {
+                self.past_bug(port, position).await?;
+                Err(StepError::Kernel(KernelError::Malformed(malformed)))
             }
         }
     }

@@ -1321,9 +1321,46 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
 /// A policy's command for an aggregate the kernel cannot route is the policy's
 /// bug: never delivered, its triggering event dead-lettered
 /// (`rejected_events`, C-0736) under
-/// `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, naming the command.
+/// `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, naming the command, and
+/// the position past the trigger as [`OnPolicyBug::MovePast`] says
+/// (bus-interface.md §6: "a malformed reaction is the policy's bug: it is
+/// dead-lettered, and the position moves past the trigger
+/// (`OnPolicyBug::MovePast`, the default)"). Guards a malformed output held
+/// at its trigger whatever the bug setting, its step dead-lettered again by
+/// every later step on the stream.
 #[test]
 fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
+    let (store, path) = unroutable_policy_command(OnPolicyBug::MovePast);
+    assert!(
+        path.is_empty(),
+        "refused whole, no output stepped: {path:?}"
+    );
+    assert_eq!(
+        position(&store, "bookkeeping", &cover("account", 1)),
+        1,
+        "past the trigger, as the bug setting says"
+    );
+}
+
+/// Under [`OnPolicyBug::Stay`] the same malformed output is dead-lettered
+/// and its position stays at the trigger (bus-interface.md §6: "or stays
+/// (`OnPolicyBug::Stay`)"), so the step runs again once the policy is
+/// fixed. Guards Stay ignored for a malformed reaction.
+#[test]
+fn under_stay_a_policy_book_for_an_unregistered_target_holds_its_position() {
+    let (store, _) = unroutable_policy_command(OnPolicyBug::Stay);
+    assert_eq!(
+        position(&store, "bookkeeping", &cover("account", 1)),
+        0,
+        "the position stays"
+    );
+}
+
+/// Bookkeeping, its ledger unregistered, stepped on account 1's opening by
+/// a kernel doing `on_bug`: the step's failure checked (the malformed
+/// command, a bug, its trigger dead-lettered naming the command, nothing
+/// delivered), then the store and the failure's path.
+fn unroutable_policy_command(on_bug: OnPolicyBug) -> (MemoryStore, Vec<Step>) {
     let mut registry = crate::Registry::new();
     registry.declared_policy(Bookkeeping).unwrap();
     registry
@@ -1334,7 +1371,7 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
         )
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(&registry).log_with(&log).on_policy_bug(on_bug);
     let store = MemoryStore::new();
     let failure = kernel
         .handle::<Account, _>(
@@ -1349,7 +1386,6 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
         panic!("downstream: {failure:?}");
     };
     let crate::Downstream { path, error, .. } = &**downstream;
-    assert_eq!(path.len(), 1);
     assert_eq!(
         error,
         &StepError::Kernel(KernelError::Malformed(crate::Malformed::UnknownAggregate {
@@ -1390,11 +1426,8 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
         [cover("account", 1)],
         "the command's commit stands"
     );
-    assert_eq!(
-        position(&store, "bookkeeping", &cover("account", 1)),
-        0,
-        "a bug holds the position, so the step runs again once it is fixed"
-    );
+    let path = path.clone();
+    (store, path)
 }
 
 /// A policy reacts to its source's events in stream order (policies.md §1,
