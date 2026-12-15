@@ -59,6 +59,11 @@ fn every_distributed_service_has_a_generated_client_and_server() {
             list_dead_letters => "ListDeadLetters", get_dead_letter => "GetDeadLetter",
             delete_dead_letter => "DeleteDeadLetter", replay_dead_letter => "ReplayDeadLetter",
         }
+        ReadinessAdminService, readiness_admin_service_server::ReadinessAdminServiceServer, readiness_admin_service_client::ReadinessAdminServiceClient {
+            list_component_readiness => "ListComponentReadiness",
+            get_component_readiness => "GetComponentReadiness",
+            watch_component_readiness => "WatchComponentReadiness",
+        }
     };
 
     let set = prost_types::FileDescriptorSet::decode(
