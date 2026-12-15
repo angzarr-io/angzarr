@@ -691,6 +691,7 @@ impl Coordinator {
                 .described_process_manager(def.descriptor(), def.handler())
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
+        self.readied.register_inline(&mut registry);
         for def in &self.policies {
             if self.readied.on_bus(&def.name) {
                 continue;

@@ -115,7 +115,7 @@ pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
-pub use readiness::{Against, CountsAgainst, LetterCount, LetterCounts};
+pub use readiness::{held_at_failure, Against, CountsAgainst, LetterCount, LetterCounts, Mode};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{

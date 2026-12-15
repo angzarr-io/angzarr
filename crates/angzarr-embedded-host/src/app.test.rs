@@ -2039,6 +2039,35 @@ mod parts {
         );
     }
 
+    /// Why: a handler run inline that holds a stream at a failure (its
+    /// position kept at the trigger it dead-lettered, `OnPolicyBug::Stay`)
+    /// reports it as its error (decision 14.161): DEGRADED once, the
+    /// stream among its held streams, never BEHIND, its letter count the
+    /// letter alone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_inline_policy_holding_a_stream_at_its_failure_reports_it_degraded() {
+        use angzarr_embedded::v1::ReadinessCondition;
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        registry.dispatch_policy(buggy()).unwrap();
+        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
+            .on_policy_bug(angzarr_embedded::OnPolicyBug::Stay)
+            .start()
+            .await
+            .expect("the app starts");
+        let failure = app.handle(meet("left", 1), &sampled(1)).await;
+        let _ = failure.expect_err("the policy's bug");
+        let held = app
+            .readiness("left-right")
+            .await
+            .unwrap()
+            .expect("a policy");
+        assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
+        assert_eq!(held.held_streams, [cover("left", 1)]);
+        assert_eq!(held.unreplayed_letters, 1, "the letter alone");
+    }
+
     /// Counts the books it is handed.
     #[derive(Clone, Default)]
     struct Counted(Arc<Mutex<usize>>);

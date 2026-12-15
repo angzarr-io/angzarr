@@ -2,11 +2,13 @@
 //! beside health, read as an embedded application's host reads it,
 //! `App::readiness` (angzarr-embedded-host) over the scenario's store and
 //! registry. A projector is served on the App's bus (its catch-up pass and
-//! its held streams are the bus's, `angzarr_bus::CaughtUp`); a policy and
-//! a process manager run inline, in their trigger's chain, but for a
-//! policy whose bug setting stays at a failed trigger, served on the bus
-//! so its held stream is the bus's to name. Every letter is counted from
-//! the store (`DeadLetterStore::letter_counts`).
+//! its held streams are the bus's, `angzarr_bus::CaughtUp`) unless a Given
+//! runs it inline; a policy and a process manager run inline, in their
+//! trigger's chain, but for a policy a Given serves on the bus. A handler
+//! run inline is never behind, and a stream it holds at the trigger it
+//! dead-lettered (PARK, the kernel's `OnPolicyBug::Stay`) is degraded and
+//! named (decision 14.161). Every letter is counted from the store
+//! (`DeadLetterStore::letter_counts`).
 //!
 //! The App is started at the When and read once the bus has come to what
 //! the Givens set up (its letters kept, its streams held, its pass
@@ -29,8 +31,9 @@ use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
 use angzarr_embedded::v1::{
-    command_page, CommandBook, CommandPage, ComponentReadiness, Cover, EventRef, Produced,
-    ReadinessCondition, Sequence,
+    command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor,
+    ComponentReadiness, Cover, EventRef, Produced, ProjectorDescriptor, ReadinessCondition,
+    Sequence,
 };
 use angzarr_embedded::{
     BusPolicy, DeadLetterLog, DeadLetterStore, OnPolicyBug, OnRetryable, StreamRef,
@@ -117,6 +120,8 @@ impl ProjectorHandler for Projecting {
 pub(crate) struct Readied {
     /// The projectors on the App's bus.
     projectors: Vec<Projecting>,
+    /// The projectors the kernel runs inline, in the registry.
+    inline: Vec<Projecting>,
     /// The policies served on the App's bus, not the registry.
     pub(crate) bus_policies: Vec<String>,
     /// Whether the kernel keeps a policy's position at a failed trigger.
@@ -137,6 +142,23 @@ pub(crate) struct Readied {
 }
 
 impl Readied {
+    /// Register the projectors run inline in `registry`, as the kernel
+    /// runs them: in their trigger's chain.
+    pub(crate) fn register_inline(&self, registry: &mut angzarr_embedded::Registry) {
+        for projector in &self.inline {
+            let descriptor = ComponentDescriptor {
+                name: projector.name.clone(),
+                rules_version: "conformance".to_string(),
+                kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+                    input_aggregates: vec![projector.source.clone()],
+                })),
+            };
+            registry
+                .described_projector(descriptor, projector.clone())
+                .unwrap_or_else(|e| panic!("{} registers: {e}", projector.name));
+        }
+    }
+
     /// Whether the policy `name` is served on the App's bus, not the
     /// registry.
     pub(crate) fn on_bus(&self, name: &str) -> bool {
@@ -300,6 +322,55 @@ fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
     w.readied.stay = true;
     w.readied.bus_policies.push(name);
+}
+
+// ------------------------------------------- run inline (decision 14.161)
+
+/// Registered in the kernel's registry: run inline, in its trigger's
+/// chain, with no subscription and no catch-up pass.
+#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline$"#)]
+fn inline_projector(w: &mut Coordinator, name: String, source: String) {
+    w.aggregate(&source);
+    w.readied.inline.push(Projecting {
+        name,
+        source,
+        failing: Arc::default(),
+        gate: Arc::default(),
+    });
+}
+
+/// A command whose events the inline projector was handed in its chain:
+/// the call answered, the projection with it.
+#[given(
+    regex = r#"^a command to order "([\w-]+)" was handled, and "(\w+)" projected the events it wrote$"#
+)]
+async fn handled_and_projected(w: &mut Coordinator, order: String, _name: String) {
+    let cover = w.cover("order", &order);
+    w.begin();
+    w.record(&cover, EVENT, None).await;
+    let (_, answer) = w.handled.last().expect("the command's answer");
+    assert!(answer.is_ok(), "handled and projected: {answer:?}");
+}
+
+#[then(regex = r#"^"(\w+)" reports no condition, with 0 unreplayed letters and no held streams$"#)]
+fn reports_nothing(w: &mut Coordinator, name: String) {
+    let read = the_read(w);
+    assert_eq!(read.component, name);
+    assert_eq!(conditions(read), [], "{read:?}");
+    assert_eq!(read.unreplayed_letters, 0, "{read:?}");
+    assert_eq!(read.held_streams, [], "{read:?}");
+}
+
+/// Run inline under the kernel's `OnPolicyBug::Stay`, its stand-in for
+/// PARK: its position kept at the trigger it dead-lettered, the stream
+/// held at its failure.
+#[given(
+    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is run inline, whose failure setting is PARK$"#
+)]
+fn inline_parking_policy(w: &mut Coordinator, name: String, from: String, to: String) {
+    w.policy(&name, &from, &to);
+    w.policy_bug = OnPolicyBug::Stay;
+    w.readied.stay = true;
 }
 
 // ------------------------------------------------- keep-first (decision 14.162)

@@ -156,6 +156,19 @@ const UNBOUND_FOLD: Tag = Tag {
     why: "the fold is business code's (angzarr-router's Rebuilder), and no runner runs these: the router's runs the handler-contract tier only, and this tier's scripted business code folds no typed state",
 };
 
+/// An inline handler's position held at a failure that wrote no letter
+/// (a retryable failure not retried, a chain too deep, a store failure)
+/// leaves nothing persisted that tells it from work owed after a crash or
+/// a chain in flight: the store holds the position and no letter. The
+/// kernel names a stream held at a failure only by the letter at its
+/// position (`angzarr_ports::held_at_failure`, decision 14.161). Naming
+/// the unlettered hold needs state the decision does not settle: held in
+/// the host's memory, or persisted beside the position.
+const UNBOUND_UNLETTERED_HOLD: Tag = Tag {
+    name: "unbound_unlettered_hold",
+    why: "an inline position held at a failure that wrote no letter has no persisted signal",
+};
+
 const UNBOUND: Tag = Tag {
     name: "unbound",
     why: "no step binding drives it yet",
@@ -409,9 +422,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // letter from the store is bound (C-1131).
     ("C-1130", NO_DLQ_ADMIN),
     ("C-1132", NO_DLQ_ADMIN),
-    ("C-1146", UNBOUND),
-    ("C-1147", UNBOUND),
-    ("C-1148", UNBOUND),
+    ("C-1147", UNBOUND_UNLETTERED_HOLD),
     ("C-1171#1", UNBOUND_FAILURE_SETTING),
     ("C-1171#2", UNBOUND_FAILURE_SETTING),
     ("C-1172", UNBOUND_FAILURE_SETTING),

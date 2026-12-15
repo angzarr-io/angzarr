@@ -77,6 +77,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, Served};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_embedded::angzarr_ports::{held_at_failure, Mode};
 use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
@@ -1370,7 +1371,10 @@ where
     /// subscription's behind and held streams as its bus says
     /// (`CaughtUp::readiness`); a projector, policy or process manager the
     /// kernel runs inline is never behind (it has no catch-up pass: each
-    /// runs in its trigger's chain); an aggregate's is empty. `None` for a
+    /// runs in its trigger's chain), and a stream it holds at a failure,
+    /// its position kept at a trigger it dead-lettered
+    /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
+    /// streams (decision 14.161); an aggregate's is empty. `None` for a
     /// name no component of the App has.
     pub async fn readiness_in(
         &self,
@@ -1385,11 +1389,15 @@ where
         else {
             return Ok(None);
         };
-        let letters = self.stores.store(key).await?.letter_counts().await?;
-        let letters = letters.of(component);
+        let store = self.stores.store(key).await?;
+        let letters = store.letter_counts().await?.of(component);
         Ok(Some(match on_bus {
             Some((caught_up, kind)) => caught_up.readiness(component, kind, letters),
-            None => letters.readiness(component, kind, false, Vec::new()),
+            None => {
+                let aggregates = self.registry().catalog().aggregates();
+                let held = held_at_failure(&store, component, aggregates).await?;
+                letters.readiness(component, kind, Mode::Inline, held)
+            }
         }))
     }
 
