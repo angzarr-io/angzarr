@@ -91,14 +91,18 @@ pub fn page_event(page: &pb::EventPage) -> Option<&Any> {
     }
 }
 
-/// Decodes bytes a host handed the router as the message `M`: bytes that do
-/// not decode are ANGZARR_REASON_ANY_DECODE_FAILED naming `M` as `message_type`
-/// ([`error::CodedError::undecodable`]; decision 14.37), one condition
+/// Decodes the payload `any`, a `kind`, as the message `M`: bytes that do
+/// not decode are ANGZARR_REASON_PAYLOAD_UNDECODABLE naming `kind`, the
+/// Any's type URL and `M` as `message_type`
+/// ([`error::CodedError::undecodable`]; decision 14.160), one condition
 /// whatever the message.
 pub fn decode_message<M: prost::Message + prost::Name + Default>(
-    bytes: &[u8],
+    kind: error::PayloadKind,
+    any: &Any,
 ) -> Result<M, error::CodedError> {
-    M::decode(bytes).map_err(|e| error::CodedError::undecodable(&M::full_name(), &e))
+    M::decode(&any.value[..]).map_err(|e| {
+        error::CodedError::undecodable(kind, &any.type_url, &M::full_name(), &e.to_string())
+    })
 }
 
 /// The ANGZARR_REASON_NO_REFUSAL_HANDLER of a hand-written event handler

@@ -910,9 +910,8 @@ fn decode_error() -> prost::DecodeError {
 
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
 /// dead-lettered. A policy's React that cannot parse its input, answered
-/// under the router's keys for it (ANGZARR_REASON_ANY_DECODE_FAILED, a
-/// payload that does not decode; ANGZARR_REASON_PERSISTED_EVENT_CORRUPT, a
-/// stored event or snapshot that does not), fails the same on every run:
+/// under the router's key for it (ANGZARR_REASON_PAYLOAD_UNDECODABLE, a
+/// payload that does not decode, whatever its kind), fails the same on every run:
 /// under `OnPolicyBug::Stay` too its trigger is dead-lettered once, the
 /// reason as answered, and its position moves past it, so a resume finds
 /// nothing owed. Told by its key, never its status: the policy's own
@@ -927,11 +926,12 @@ fn under_stay_a_policys_unparseable_input_moves_past_and_its_own_bug_stays() {
     };
     for (error, unparseable) in [
         (
-            CodedError::undecodable("toy.account.v1.Deposited", &decode_error()),
-            true,
-        ),
-        (
-            CodedError::persisted_corrupt("/toy.account.v1.Deposited"),
+            CodedError::undecodable(
+                crate::angzarr_router::error::PayloadKind::Event,
+                "/toy.account.v1.Deposited",
+                "toy.account.v1.Deposited",
+                &decode_error().to_string(),
+            ),
             true,
         ),
         (own, false),

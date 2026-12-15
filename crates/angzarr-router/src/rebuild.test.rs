@@ -170,7 +170,7 @@ fn of_message_takes_the_state_type_from_the_prost_name() {
 }
 
 #[test]
-fn a_starting_state_the_codec_cannot_decode_is_persisted_event_corrupt() {
+fn a_starting_state_the_codec_cannot_decode_is_an_undecodable_snapshot() {
     let r = fresh_rebuilder().with_state_codec(|_any| Err("bad state".into()), |_| Any::default());
     let book = pb::EventBook {
         snapshot: Some(pb::Snapshot {
@@ -180,7 +180,15 @@ fn a_starting_state_the_codec_cannot_decode_is_persisted_event_corrupt() {
         ..Default::default()
     };
     let err = r.rebuild(Some(&book)).expect_err("unloadable");
-    assert_eq!(err.code, AngzarrReason::PersistedEventCorrupt.as_str_name());
+    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
+    let arg = |name: &str| err.extras.get(name).map(String::as_str);
+    assert_eq!(arg("kind"), Some("snapshot"));
+    assert_eq!(arg("type_url"), Some(cover_any("snap").type_url.as_str()));
+    assert_eq!(
+        arg("ext_err_txt"),
+        Some("bad state"),
+        "the codec's own text"
+    );
 }
 
 #[test]

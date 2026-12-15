@@ -32,8 +32,9 @@ fn next_sequence_absent_book_is_zero() {
     );
 }
 
-// Host bytes decode as the message asked for; bytes that do not are
-// ANGZARR_REASON_ANY_DECODE_FAILED naming it (decision 14.37).
+// A payload decodes as the message asked for; bytes that do not are
+// ANGZARR_REASON_PAYLOAD_UNDECODABLE naming its kind, its type URL and the
+// message (decision 14.160).
 #[test]
 fn decode_message_decodes_or_names_the_message_type() {
     use prost::Message;
@@ -44,17 +45,34 @@ fn decode_message_decodes_or_names_the_message_type() {
         }),
         ..Default::default()
     };
+    let packed = |value: Vec<u8>| Any {
+        type_url: "/io.angzarr.component.v1.HandleRequest".to_string(),
+        value: value.into(),
+    };
     assert_eq!(
-        decode_message::<cpb::HandleRequest>(&sent.encode_to_vec()),
+        decode_message::<cpb::HandleRequest>(
+            error::PayloadKind::Command,
+            &packed(sent.encode_to_vec())
+        ),
         Ok(sent)
     );
-    let err = decode_message::<cpb::HandleRequest>(&[0xff, 0xff, 0xff]).expect_err("undecodable");
+    let err = decode_message::<cpb::HandleRequest>(
+        error::PayloadKind::Command,
+        &packed(vec![0xff, 0xff, 0xff]),
+    )
+    .expect_err("undecodable");
     assert_eq!(
         err.code,
-        error::AngzarrReason::AnyDecodeFailed.as_str_name()
+        error::AngzarrReason::PayloadUndecodable.as_str_name()
+    );
+    let arg = |name: &str| err.extras.get(name).map(String::as_str);
+    assert_eq!(arg("kind"), Some("command"));
+    assert_eq!(
+        arg("type_url"),
+        Some("/io.angzarr.component.v1.HandleRequest")
     );
     assert_eq!(
-        err.extras.get("message_type").map(String::as_str),
+        arg("message_type"),
         Some("io.angzarr.component.v1.HandleRequest")
     );
 }
@@ -126,7 +144,12 @@ fn undecodable_bytes_carry_the_decoders_own_text() {
     let prost_text = <cpb::HandleRequest as prost::Message>::decode(&garbage[..])
         .expect_err("undecodable")
         .to_string();
-    let err = decode_message::<cpb::HandleRequest>(&garbage).expect_err("undecodable");
+    let any = Any {
+        type_url: "/io.angzarr.component.v1.HandleRequest".to_string(),
+        value: garbage.to_vec().into(),
+    };
+    let err = decode_message::<cpb::HandleRequest>(error::PayloadKind::Event, &any)
+        .expect_err("undecodable");
     assert_eq!(
         err.extras.get(angzarr_proto::v1::reason_args::EXT_ERR_TXT),
         Some(&prost_text),

@@ -238,7 +238,7 @@ fn a_spec_key_is_coded_under_its_declared_status() {
             GrpcCode::Unavailable,
         ),
         (
-            super::spec_coded(AngzarrReason::PersistedEventCorrupt, []).grpc,
+            super::spec_coded(AngzarrReason::PayloadUndecodable, []).grpc,
             GrpcCode::DataLoss,
         ),
         (
@@ -263,7 +263,7 @@ fn a_spec_key_is_coded_under_its_declared_status() {
 /// Owner's ruling, 2026-12-14: bad parsing never retries. A handler's
 /// input that does not parse is told by its key, as the code or as the
 /// cause: the router's keys for it and the kernel's own payload decode
-/// failure. Any other key, whatever its status, and any other cause, are
+/// failure (decision 14.160: one key, whatever the kind). Any other key, whatever its status, and any other cause, are
 /// not: a handler's own bug stays its bug, run again under
 /// `OnPolicyBug::Stay`.
 #[test]
@@ -278,16 +278,13 @@ fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
             .collect(),
         grpc: GrpcCode::Internal,
     };
-    let any = AngzarrReason::AnyDecodeFailed.as_str_name();
-    let corrupt = AngzarrReason::PersistedEventCorrupt.as_str_name();
+    let any = AngzarrReason::PayloadUndecodable.as_str_name();
     let decode = code!("payload-decode");
     let bug = AngzarrReason::UnhandledHandlerError.as_str_name();
     for (error, unparseable) in [
         (keyed(any, None), true),
-        (keyed(corrupt, None), true),
         (keyed(decode, None), true),
         (keyed(bug, Some(any)), true),
-        (keyed(bug, Some(corrupt)), true),
         (keyed(bug, Some(decode)), true),
         (keyed(bug, Some("toy-broken")), false),
         (keyed(bug, None), false),

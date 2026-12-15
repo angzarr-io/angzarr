@@ -496,8 +496,7 @@ fn a_failing_handler_dead_letters_the_book() {
 /// dead-lettered. A process manager's React that cannot parse its input
 /// (its trigger, or its instance's history as it rebuilds its state),
 /// answered under the router's keys for it
-/// (ANGZARR_REASON_ANY_DECODE_FAILED; ANGZARR_REASON_PERSISTED_EVENT_CORRUPT)
-/// or as its own decode failure's cause, fails the same on every run:
+/// (ANGZARR_REASON_PAYLOAD_UNDECODABLE) or as its own decode failure's cause, fails the same on every run:
 /// under [`crate::OnPolicyBug::Stay`] too its book is dead-lettered once
 /// and its position moves past the trigger, so a resume finds nothing
 /// owed. Told by its key, never its status: its own bug under any other
@@ -522,11 +521,12 @@ fn under_stay_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
     };
     for (error, unparseable) in [
         (
-            CodedError::undecodable("toy.account.v1.Opened", &decode),
-            true,
-        ),
-        (
-            CodedError::persisted_corrupt("/toy.ledger.v1.Recorded"),
+            CodedError::undecodable(
+                crate::angzarr_router::error::PayloadKind::Event,
+                "/toy.account.v1.Opened",
+                "toy.account.v1.Opened",
+                &decode.to_string(),
+            ),
             true,
         ),
         (fold("angzarr-embedded-payload-decode"), true),

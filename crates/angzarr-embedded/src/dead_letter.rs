@@ -171,7 +171,7 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
-        None => {}
+        Some(Payload::Undecodable(_)) | None => {}
     }
     let mut named = std::collections::BTreeSet::new();
     for (name, value) in fields {
@@ -562,7 +562,7 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                     .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                     .map(DeadLetterAt::Command),
             ),
-        None => None,
+        Some(Payload::Undecodable(_)) | None => None,
     };
     let (stream, at) = named
         .filter(|(cover, _)| StreamRef::try_from(cover).is_ok())

@@ -75,7 +75,7 @@ fn spec_keys_spot_checked_against_the_spec() {
         status(AngzarrReason::EditionNotForked),
         Code::FailedPrecondition
     );
-    assert_eq!(status(AngzarrReason::PersistedEventCorrupt), Code::DataLoss);
+    assert_eq!(status(AngzarrReason::PayloadUndecodable), Code::DataLoss);
     assert_eq!(
         status(AngzarrReason::NoComponentOfKind),
         Code::Unimplemented

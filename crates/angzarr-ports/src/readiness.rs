@@ -69,6 +69,7 @@ impl CountsAgainst for AngzarrDeadLetter {
                 fact_page::Provenance::Produced(produced) => produced,
                 fact_page::Provenance::External(_) => return None,
             },
+            Payload::Undecodable(_) => return None,
         };
         Some(Against::Sender(&sender.component))
     }
@@ -124,6 +125,8 @@ impl LetterCount {
             unreplayed_letters: count.unreplayed_letters,
             undelivered_outputs: count.undelivered_outputs,
             held_streams: held,
+            suspended_streams: Vec::new(),
+            suspended_aggregates: Vec::new(),
         }
     }
 }

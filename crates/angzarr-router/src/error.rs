@@ -336,7 +336,7 @@ impl Bug {
 
     /// The bug `err` is, by a deliberate call: a [`CodedError`] keeps its
     /// code, args and status (it is a bug or a router key already; an
-    /// undecodable payload stays ANGZARR_REASON_ANY_DECODE_FAILED), and a
+    /// undecodable payload stays ANGZARR_REASON_PAYLOAD_UNDECODABLE), and a
     /// [`Refusal`] becomes a bug carrying its key, the refusal's type, as
     /// the cause (C-0875); any other error is an unclassified bug with its
     /// text for the log.
@@ -399,6 +399,33 @@ fn flatten(
     )
 }
 
+/// Where a payload that does not decode sat: the `kind` arg of
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE (decision 14.160), never part of the
+/// key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayloadKind {
+    /// A stored event.
+    Event,
+    /// A stored snapshot, or a delivered starting state.
+    Snapshot,
+    /// A command.
+    Command,
+    /// A fact.
+    Fact,
+}
+
+impl PayloadKind {
+    /// The `kind` arg's value: `event`, `snapshot`, `command` or `fact`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PayloadKind::Event => "event",
+            PayloadKind::Snapshot => "snapshot",
+            PayloadKind::Command => "command",
+            PayloadKind::Fact => "fact",
+        }
+    }
+}
+
 impl CodedError {
     fn coded(
         code: &str,
@@ -441,30 +468,33 @@ impl CodedError {
         )
     }
 
-    /// Bytes that do not decode as the message `message_type` (its
-    /// fully-qualified name): ANGZARR_REASON_ANY_DECODE_FAILED, a bug (INTERNAL), one
-    /// condition whatever the message, `message_type` its arg. prost's
-    /// `error` is a third-party library's, so its own text travels
-    /// verbatim as `ext_err_txt` (decision 14.37, owner's rulings
-    /// 2026-10-29, late); prost gives it no numeric code.
-    pub fn undecodable(message_type: &str, error: &prost::DecodeError) -> Self {
+    /// A payload of `kind` that does not decode: ANGZARR_REASON_PAYLOAD_UNDECODABLE
+    /// (DATA_LOSS, decision 14.160), whatever the payload. `type_url` is
+    /// its Any's type URL as held, `message_type` the fully-qualified type
+    /// it was decoded as, and `ext_err_txt` the decoder's own text,
+    /// verbatim (a third party's, decision 14.37). The bytes held, or sent,
+    /// are not what their type says: no resend mends them, so it is never
+    /// retried.
+    pub fn undecodable(
+        kind: PayloadKind,
+        type_url: &str,
+        message_type: &str,
+        ext_err_txt: &str,
+    ) -> Self {
         Self::keyed(
-            AngzarrReason::AnyDecodeFailed,
+            AngzarrReason::PayloadUndecodable,
             [
+                (reason_args::KIND.to_string(), kind.as_str().to_string()),
+                (reason_args::TYPE_URL.to_string(), type_url.to_string()),
                 (
                     reason_args::MESSAGE_TYPE.to_string(),
                     message_type.to_string(),
                 ),
-                (reason_args::EXT_ERR_TXT.to_string(), error.to_string()),
+                (
+                    reason_args::EXT_ERR_TXT.to_string(),
+                    ext_err_txt.to_string(),
+                ),
             ],
-        )
-    }
-
-    /// Classifies a store-sourced decode failure (DATA_LOSS on the wire).
-    pub fn persisted_corrupt(type_url: &str) -> Self {
-        Self::keyed(
-            AngzarrReason::PersistedEventCorrupt,
-            [(reason_args::TYPE_URL.to_string(), type_url.to_string())],
         )
     }
 

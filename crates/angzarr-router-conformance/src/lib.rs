@@ -908,7 +908,11 @@ pub fn order_aggregate(
     AggregateDispatch::new("order", "order", order_rebuilder())
         .with_rules_version(rules_version)
         .on_command("orders.v1.AddItem", move |cmd, state, cctx| {
-            let item = angzarr_router::decode_message::<orders::v1::AddItem>(&cmd.value)?.item;
+            let item = angzarr_router::decode_message::<orders::v1::AddItem>(
+                angzarr_router::error::PayloadKind::Command,
+                cmd,
+            )?
+            .item;
             seen.lock().unwrap().push(OrderObserved {
                 handled: angzarr_router::type_name_from_url(&cmd.type_url).to_string(),
                 item: item.clone(),
@@ -925,11 +929,14 @@ pub fn order_aggregate(
             Ok(Emit::none())
         })
         .on_fact("orders.v1.ItemDelivered", move |payload, state, cctx| {
-            // A payload that does not decode is ANY_DECODE_FAILED, naming
-            // its message type (C-0670).
-            let item = angzarr_router::decode_message::<orders::v1::ItemDelivered>(&payload.value)
-                .bug()?
-                .item;
+            // A payload that does not decode is PAYLOAD_UNDECODABLE, kind
+            // fact, naming its message type (C-0670).
+            let item = angzarr_router::decode_message::<orders::v1::ItemDelivered>(
+                angzarr_router::error::PayloadKind::Fact,
+                payload,
+            )
+            .bug()?
+            .item;
             facts.lock().unwrap().push(OrderObserved {
                 handled: angzarr_router::type_name_from_url(&payload.type_url).to_string(),
                 item: item.clone(),

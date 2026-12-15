@@ -657,7 +657,7 @@ fn the_routers_codes_say_how_to_recover() {
         ),
         (
             Recovery::Bug,
-            KernelError::Router(router_own(AngzarrReason::AnyDecodeFailed.as_str_name())),
+            KernelError::Router(router_own(AngzarrReason::PayloadUndecodable.as_str_name())),
         ),
         // A framework key under a business status is no refusal (decision
         // 14.95) but recovers as its status says.

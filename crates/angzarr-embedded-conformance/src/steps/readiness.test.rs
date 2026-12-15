@@ -172,7 +172,9 @@ fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
     w.readied.current = true;
 }
 
-#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose catch-up has not finished$"#)]
+#[given(
+    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose catch-up has not finished$"#
+)]
 fn catching_up_projector(w: &mut Coordinator, name: String, source: String) {
     let blocked = w.cover(&source, "0192a6b0-0000-7000-8000-0000000000ff");
     w.write(&blocked, &[EVENT]);
@@ -180,7 +182,9 @@ fn catching_up_projector(w: &mut Coordinator, name: String, source: String) {
     gate.held.lock().unwrap().push(blocked);
 }
 
-#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose retry policy has no cap$"#)]
+#[given(
+    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose retry policy has no cap$"#
+)]
 fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
     projector(w, &name, &source);
     // The bus's cap is the kernel's retries; none is no cap.

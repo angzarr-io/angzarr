@@ -35,8 +35,13 @@ fn every_key() -> Vec<AngzarrReason> {
 #[test]
 fn a_keys_args_are_its_options() {
     assert_eq!(
-        AngzarrReason::AnyDecodeFailed.args(),
-        &[reason_args::MESSAGE_TYPE, reason_args::EXT_ERR_TXT]
+        AngzarrReason::PayloadUndecodable.args(),
+        &[
+            reason_args::KIND,
+            reason_args::TYPE_URL,
+            reason_args::MESSAGE_TYPE,
+            reason_args::EXT_ERR_TXT
+        ]
     );
     assert_eq!(
         AngzarrReason::DuplicateComponent.args(),
@@ -140,7 +145,7 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
     ];
     assert_eq!(pinned.len(), 42, "the decision's forty-two core keys");
     for (n, (key, args)) in pinned.iter().enumerate() {
-        assert_eq!(*key as i32, 57 + i32::try_from(n).unwrap(), "{key:?}");
+        assert_eq!(*key as i32, 56 + i32::try_from(n).unwrap(), "{key:?}");
         assert_eq!(key.args(), *args, "{key:?}");
         assert_eq!(
             key.surface(),
@@ -247,6 +252,9 @@ fn every_declared_name_has_its_constant() {
         reason_args::SUGGESTED_NAME,
         reason_args::TYPE_NAME,
         reason_args::VALUE,
+        // Decision 14.160's payload kind, and 14.163's suspension root.
+        reason_args::KIND,
+        reason_args::ROOT,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }
@@ -273,7 +281,9 @@ fn the_catalog_has_a_message_for_every_key_and_no_other() {
 #[test]
 fn the_generator_reproduces_the_generated_code() {
     let generated = build_reasons::generate(FILE_DESCRIPTOR_SET, CORE, ENUMS);
-    assert!(generated.contains("Self::AnyDecodeFailed => &[\"message_type\", \"ext_err_txt\"],"));
+    assert!(generated.contains(
+        "Self::PayloadUndecodable => &[\"kind\", \"type_url\", \"message_type\", \"ext_err_txt\"],"
+    ));
     assert!(generated.contains("    pub const EXT_ERR_TXT: &str = \"ext_err_txt\";"));
     assert_eq!(generated.matches("pub const fn args").count(), 1);
     assert_eq!(
@@ -283,7 +293,7 @@ fn the_generator_reproduces_the_generated_code() {
         1
     );
     assert!(generated.contains(
-        "Self::PersistedEventCorrupt => Some(crate::ReasonSurface::GrpcStatus(crate::google::rpc::Code::DataLoss)),"
+        "Self::PayloadUndecodable => Some(crate::ReasonSurface::GrpcStatus(crate::google::rpc::Code::DataLoss)),"
     ));
     assert!(
         generated.contains("Self::MissingRulesVersion => Some(crate::ReasonSurface::Readiness),")
@@ -296,7 +306,7 @@ fn the_generator_reproduces_the_generated_code() {
 fn a_keys_surface_is_its_options() {
     let status = |code| Some(ReasonSurface::GrpcStatus(code));
     let pinned = [
-        (AngzarrReason::PersistedEventCorrupt, status(Code::DataLoss)),
+        (AngzarrReason::PayloadUndecodable, status(Code::DataLoss)),
         (
             AngzarrReason::NoComponentOfKind,
             status(Code::Unimplemented),

@@ -2911,7 +2911,7 @@ async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_clea
 
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
 /// dead-lettered. A served process manager's React that cannot parse its
-/// trigger (ANGZARR_REASON_ANY_DECODE_FAILED) fails the same on every run:
+/// trigger (ANGZARR_REASON_PAYLOAD_UNDECODABLE) fails the same on every run:
 /// under `OnPolicyBug::Stay` too its letter is kept in the store and its
 /// position moves past the trigger; its own bug under another key is held
 /// there.
@@ -2919,7 +2919,15 @@ async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_clea
 async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
     let decode = <Cover as prost::Message>::decode(&[0xff_u8][..]).expect_err("not a Cover");
     for (error, past) in [
-        (CodedError::undecodable("toy.account.v1.Opened", &decode), 1),
+        (
+            CodedError::undecodable(
+                crate::angzarr_router::error::PayloadKind::Event,
+                "/toy.account.v1.Opened",
+                "toy.account.v1.Opened",
+                &decode.to_string(),
+            ),
+            1,
+        ),
         (CodedError::bug("toy-broken", []), 0),
     ] {
         let store = MemoryStore::new();
