@@ -7,7 +7,7 @@
 //! generated code to it. Both read it here, through one [`loader`].
 //!
 //! ```yaml
-//! schema_version: 5
+//! schema_version: 7
 //! component:
 //!   - name: table
 //!     kind: aggregate              # required: aggregate, policy, projector or upcaster
@@ -21,6 +21,8 @@
 //!   - name: policy-table-player
 //!     kind: policy              # in-process too: main.rs registers it
 //!     language: rust
+//!     on_handler_failure: halt  # its own failure setting, in place of
+//!     park_bound: 10            # `handlers`' (an event handler's alone)
 //!   - name: player
 //!     kind: aggregate
 //!     language: python          # launched as `uv run --locked -m player.serve`
@@ -66,7 +68,8 @@
 //! handlers:
 //!   on_handler_failure: park    # an event handler's own failure, dead-lettered:
 //!                               # skip moves past it, park holds its stream,
-//!                               # halt stops the handler
+//!                               # halt stops the handler; every handler's
+//!                               # but one whose entry sets its own
 //!   park_bound: 100             # streams one handler may park (at least 1);
 //!                               # one more halts it
 //! retry:
@@ -94,8 +97,8 @@
 //! - **Strict.** Every mapping refuses a key it does not know, a missing
 //!   required key (a component's `name`, `language` or `kind`) is refused,
 //!   and so is a value outside a closed set (`kind`, `expose`,
-//!   `handlers.on_handler_failure`) or of the wrong type (a
-//!   `handlers.park_bound` of 0 among them): each as an
+//!   `handlers.on_handler_failure`, a component's `on_handler_failure`) or
+//!   of the wrong type (a `park_bound` of 0 among them): each as an
 //!   [`angzarr_yaml::versioned::LoadError`] whose problem names the key
 //!   path where it goes wrong (`component[1].kind`, `retry.retries`).
 //! - **`language`** is a closed set too, but of the languages the running
@@ -128,7 +131,7 @@ pub const KIND: &str = "angzarr-host-config";
 pub const KEY: &str = angzarr_yaml::versioned::DEFAULT_KEY;
 
 /// The version this build reads and writes.
-pub const CURRENT: u32 = 6;
+pub const CURRENT: u32 = 7;
 
 /// The config's loader: kind [`KIND`], stamped under [`KEY`], at version
 /// [`CURRENT`], with a step from every older version it still reads:
@@ -161,6 +164,10 @@ pub const CURRENT: u32 = 6;
 ///   mapping's `on_handler_failure`, every event handler's failure
 ///   setting (decision 14.163): `move_past` is `skip`, `stay` is `park`;
 ///   `handlers` gains `park_bound`, left at its default ([`handlers`]).
+/// - **6 to 7**: a `component` entry gains `on_handler_failure` and
+///   `park_bound`, an event handler's own failure setting (decision
+///   14.163: every event handler has its own), each left unset, so the
+///   handler follows the `handlers` mapping as a version-6 file's did.
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
         .step(0, same_shape)
@@ -169,6 +176,7 @@ pub fn loader() -> Loader {
         .step(3, same_shape)
         .step(4, no_domain)
         .step(5, handlers)
+        .step(6, same_shape)
         .build()
         .expect("the host config's migration chain is whole")
 }
@@ -294,11 +302,21 @@ pub const FIXTURES: &[Fixture<'static>] = &[
     Fixture {
         name: "fixtures/v6-documented.yaml",
         input: include_str!("../fixtures/v6-documented.yaml"),
-        expected: None,
+        expected: Some(include_str!("../fixtures/v6-documented.expected.yaml")),
     },
     Fixture {
         name: "fixtures/v6-minimal.yaml",
         input: include_str!("../fixtures/v6-minimal.yaml"),
+        expected: Some(include_str!("../fixtures/v6-minimal.expected.yaml")),
+    },
+    Fixture {
+        name: "fixtures/v7-documented.yaml",
+        input: include_str!("../fixtures/v7-documented.yaml"),
+        expected: None,
+    },
+    Fixture {
+        name: "fixtures/v7-minimal.yaml",
+        input: include_str!("../fixtures/v7-minimal.yaml"),
         expected: None,
     },
 ];
@@ -318,7 +336,8 @@ pub struct HostConfig {
     #[serde(default)]
     pub store: StoreConfig,
     /// What the kernel does once an event handler's own failure is
-    /// dead-lettered.
+    /// dead-lettered: every handler's, but where its `component` entry
+    /// sets its own.
     #[serde(default)]
     pub handlers: HandlersConfig,
     /// How the kernel retries a step's retryable failure.
@@ -394,9 +413,11 @@ impl Default for RetryConfig {
     }
 }
 
-/// The `handlers` mapping: every event handler's failure setting
-/// (decision 14.163). Every key has a default, so the mapping may be left
-/// out.
+/// The `handlers` mapping: the application's failure setting (decision
+/// 14.163), every event handler's but one whose `component` entry sets
+/// its own ([`ComponentConfig::on_handler_failure`],
+/// [`ComponentConfig::park_bound`]). Every key has a default, so the
+/// mapping may be left out.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct HandlersConfig {
@@ -557,6 +578,17 @@ pub struct ComponentConfig {
     /// methods by default.
     #[serde(default)]
     pub scaffold: ComponentScaffold,
+    /// An event handler's own failure setting's mode (decision 14.163:
+    /// every event handler has its own): `skip`, `park` or `halt`, in
+    /// place of `handlers.on_handler_failure`; unset, that. Read for an
+    /// event handler (a policy, a projector, a process manager) alone.
+    #[serde(default)]
+    pub on_handler_failure: Option<OnFailure>,
+    /// An event handler's own park bound, in place of
+    /// `handlers.park_bound`; unset, that. At least 1 (0 is refused when
+    /// the config is loaded).
+    #[serde(default)]
+    pub park_bound: Option<NonZeroU32>,
 }
 
 /// A `component` entry's `scaffold`: what `angzarr scaffold rust` writes

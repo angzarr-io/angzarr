@@ -148,7 +148,8 @@ impl Run<'_> {
     /// position on, in stream order: as a policy's, a framework meta-event
     /// is never a trigger, an edition's run starts at its fork (below it is
     /// its parent's timeline, handled there; decision 14.107), and a step
-    /// that fails moves or holds the position as a policy's does; one
+    /// that fails moves or holds the position, and goes on or ends the
+    /// run, as a policy's does ([`Run::went_on`]); one
     /// parked on the stream, or halted, is handed nothing (decision
     /// 14.163).
     pub(super) async fn settle_managers<S: Store>(
@@ -159,6 +160,7 @@ impl Run<'_> {
     ) -> Result<(), Failed> {
         let registry = self.registry;
         let store = |e| (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
+        let mut failed = None;
         for manager in registry.process_managers(&source.aggregate) {
             let mut held = port.position(&manager.name, source).await.map_err(store)?;
             // Parked on this stream, or halted: handed nothing (decision
@@ -181,12 +183,15 @@ impl Run<'_> {
                     continue;
                 }
                 let parts = self.parts(source, page, path).await?;
-                self.run_manager(port, manager, source, (held, &parts), path)
-                    .await?;
-                held = page.plain_sequence() + 1;
+                let raised = self.letters.count();
+                let ran = (self.run_manager(port, manager, source, (held, &parts), path)).await;
+                self.remember(&manager.name, source, ran.is_ok(), raised);
+                let lettered = self.letters.count() > raised;
+                let at = (manager.name.as_str(), source, page, lettered);
+                held = self.went_on(port, at, ran, &mut failed).await?;
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 
     /// `manager`'s step on one stored event of `source` (`parts`, upcast),
@@ -281,7 +286,8 @@ impl Run<'_> {
             let reacted = self.reacted(port, react, (&book, manager.component()), &position);
             let managed = reacted.await.map_err(failed)?;
             let at = (&instance, head, recorded_at);
-            let managed = match self.checked(manager, &book, at, managed, None) {
+            let checked = self.checked(manager, &book, at, managed, None);
+            let managed = match checked.and_then(|managed| self.routable(managed)) {
                 Ok(managed) => managed,
                 Err(error) => {
                     self.manager_bug(manager, &book, &error);
@@ -430,7 +436,7 @@ impl Run<'_> {
 
     /// The aggregate whose declaration takes `output`'s type, as a command
     /// or a fact; none when no aggregate here declares it (the order is
-    /// then refused as malformed when it is sent).
+    /// then refused as malformed at the step, [`Run::routable`]).
     fn destination(&self, output: &cpb::Output) -> String {
         let payload = match &output.body {
             Some(cpb::output::Body::Command(any) | cpb::output::Body::Fact(any)) => any,
@@ -438,6 +444,20 @@ impl Run<'_> {
         };
         let name = super::super::payload::type_name(&payload.type_url);
         self.registry.catalog().taker(name).unwrap_or_default()
+    }
+
+    /// `managed`, when each of its orders is one the kernel would take as
+    /// any input ([`Order::check`]): checked at the step, before its outbox
+    /// write, as a policy's answer is ([`Run::orders`]); else the first
+    /// order's malformation, the process manager's bug (one for an
+    /// aggregate the kernel cannot route among them).
+    fn routable(&self, managed: Managed) -> Result<Managed, KernelError> {
+        let catalog = self.registry.catalog();
+        let malformed = (managed.orders.iter()).find_map(|order| order.check(catalog).err());
+        match malformed {
+            None => Ok(managed),
+            Some(malformed) => Err(KernelError::Malformed(malformed)),
+        }
     }
 
     /// Dead-letter `book`, handed to `manager`, whose answer is its bug
@@ -598,6 +618,7 @@ impl Run<'_> {
                 let at = (&instance, head, recorded_at);
                 self.checked(manager, book, at, response, refused_id)
             });
+            let checked = checked.and_then(|managed| self.routable(managed));
             let managed = match checked {
                 Ok(managed) => managed,
                 Err(error) => {

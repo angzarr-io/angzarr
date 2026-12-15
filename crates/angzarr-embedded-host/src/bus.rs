@@ -47,7 +47,7 @@ use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::ComponentKind;
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Outbox, Processed,
-    ReadStore, Spawn, Store, StoreError, Timestamp, Watch,
+    ReadStore, RuntimeMemory, Spawn, Store, StoreError, Timestamp, Watch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
@@ -141,6 +141,7 @@ type Subscribed = Result<CaughtUp, Misconfigured>;
 pub(crate) type Launch = Box<
     dyn FnOnce(
             Arc<Core>,
+            Arc<RuntimeMemory>,
             Vec<BusSubscription>,
             Stop,
             oneshot::Sender<Subscribed>,
@@ -188,9 +189,9 @@ where
     P: PullTransport + Send + Sync + 'static,
     P::Error: Diagnostic,
 {
-    Box::new(move |core, subscriptions, stop, told| {
+    Box::new(move |core, memory, subscriptions, stop, told| {
         Box::pin(async move {
-            let kernel = core.kernel();
+            let kernel = core.kernel(memory);
             let clock = wall_clock;
             let host = BusHost::new(
                 &*store,
@@ -223,9 +224,9 @@ where
         + Sync
         + 'static,
 {
-    Box::new(move |core, subscriptions, stop, told| {
+    Box::new(move |core, memory, subscriptions, stop, told| {
         Box::pin(async move {
-            let kernel = core.kernel();
+            let kernel = core.kernel(memory);
             let clock = wall_clock;
             let host = BusHost::new(
                 &*store,
@@ -286,11 +287,16 @@ const DROPPED: &str = "the host's spawner dropped the bus's serve before its end
 /// `planned` launched on a task handed to `spawn`, the host's spawner,
 /// through `core`'s kernel: once every subscription is subscribed (or one
 /// refused), what it came to.
-pub(crate) async fn start(planned: Planned, core: Arc<Core>, spawn: &dyn Spawn) -> Started {
+pub(crate) async fn start(
+    planned: Planned,
+    core: Arc<Core>,
+    memory: Arc<RuntimeMemory>,
+    spawn: &dyn Spawn,
+) -> Started {
     let kinds = kinds(&planned.subscriptions);
     let (stop_handle, stop) = angzarr_bus::stop();
     let (told, said) = oneshot::channel();
-    let serving = (planned.launch)(core, planned.subscriptions, stop, told);
+    let serving = (planned.launch)(core, memory, planned.subscriptions, stop, told);
     let task = spawned(spawn, serving);
     match said.await {
         Ok(Ok(caught_up)) => Started::Serving(Hosted {

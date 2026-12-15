@@ -61,6 +61,8 @@ struct Answers {
     refusal_fails_times: Option<usize>,
     /// Every request its refusal callback was handed.
     refusals: Arc<Mutex<Vec<cpb::ProcessManagerReactToRefusalRequest>>>,
+    /// An output its refusal callback answers beside its event.
+    refusal_output: Option<cpb::Output>,
 }
 
 /// The source sequence of the event `onboarding`'s refusal callback
@@ -82,6 +84,7 @@ impl Default for Answers {
             refusal_fails: None,
             refusal_fails_times: None,
             refusals: Arc::default(),
+            refusal_output: None,
         }
     }
 }
@@ -187,6 +190,7 @@ impl ProcessManagerHandler for Onboarding {
                 event: Some(crate::pack(&recorded)),
                 cause: trigger.pages.first().and_then(|page| page.sequence),
             }],
+            outputs: self.answers.refusal_output.clone().into_iter().collect(),
             ..cpb::ProcessManagerResponse::default()
         })
     }
@@ -1105,6 +1109,76 @@ fn a_failing_refusal_callback_dead_letters_the_refused_command() {
     assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
     let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
     assert!(owed.is_empty(), "the letter holds it: its entry is cleared");
+}
+
+/// An output the kernel cannot route is the process manager's bug, found
+/// at its step, before its outbox write, as a policy's is (`Run::orders`,
+/// C-0736): its trigger dead-lettered as rejected_events, its position
+/// parked at it (PARK, the default; decision 14.163), nothing appended and
+/// nothing owed. Guards the order written to the outbox with the position
+/// past its trigger, refused only when sent, whatever the setting.
+#[test]
+fn an_output_the_kernel_cannot_route_is_refused_at_the_step() {
+    let mut accounts = Registry::new();
+    let upcaster = crate::Upcaster::new("account-upcaster", "account");
+    crate::toys::register::<Account>(&mut accounts, upcaster).unwrap();
+    let (registry, _) = registered_on(accounts, OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let letters = log.letters();
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert!(
+        matches!(
+            letters[0].payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(_))
+        ),
+        "{:?}",
+        letters[0].payload
+    );
+    assert_eq!(letters[0].source_component, NAME);
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 0, "parked");
+    assert!(
+        pages(&store, &instance(None)).is_empty(),
+        "nothing appended"
+    );
+    let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
+    assert!(owed.is_empty(), "nothing owed: {owed:?}");
+}
+
+/// A refusal callback's output the kernel would refuse as any input (a
+/// fact type of the account's sent as a command) is the callback's bug:
+/// the refused command dead-lettered rejected_refusal (decision 14.151),
+/// nothing appended for the callback, nothing owed. Guards the output
+/// written to the outbox and refused only when sent, lettered as the
+/// trigger's rejected_events.
+#[test]
+fn a_refusal_callbacks_malformed_output_is_lettered_rejected_refusal() {
+    let payment = AccountFact::PaymentReceived(1).to_any();
+    let answers = Answers {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        refusal_output: Some(cpb::Output {
+            root: Some(crate::toys::root(2)),
+            body: Some(cpb::output::Body::Command(payment)),
+            cause: None,
+        }),
+        ..Answers::default()
+    };
+    let (registry, _handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    assert_eq!(pages(&store, &instance(None)).len(), 1, "React's alone");
+    let letters = log.letters();
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert!(
+        matches!(
+            letters[0].payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+        ),
+        "rejected_refusal: {:?}",
+        letters[0].payload
+    );
+    let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
+    assert!(owed.is_empty(), "nothing owed: {owed:?}");
 }
 
 /// What a process manager's step runs on when it loses races: a store

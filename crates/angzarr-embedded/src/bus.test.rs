@@ -445,7 +445,7 @@ async fn a_failed_event_holds_its_stream_and_is_handed_again() {
 
 /// With retries on, a retryable failure is held and handed again by the bus
 /// on the kernel's backoff, and at the cap dead-lettered, its letter kept at
-/// the event, and the event passed.
+/// the event, and the event passed (under SKIP; PARK holds it at its letter).
 #[tokio::test]
 async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
     let registry = registry();
@@ -460,7 +460,10 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
         max_retries: 2,
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry).on_retryable(retry).wait_with(&Soon);
+    let kernel = Kernel::new(&registry)
+        .on_retryable(retry)
+        .on_handler_failure(crate::OnHandlerFailure::Skip)
+        .wait_with(&Soon);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
     let asked = [serve_until(&mut bus, |served| served.handled() >= 1).await];
@@ -640,8 +643,8 @@ async fn a_failed_tombstone_book_is_held_and_handed_again() {
 }
 
 #[cfg(feature = "purge")]
-/// A tombstone's book that fails with a bug is dead-lettered and the
-/// position moves past it, as an event's does.
+/// A tombstone's book that fails with a bug is dead-lettered and, under
+/// SKIP, the position moves past it, as an event's does.
 #[tokio::test]
 async fn a_tombstone_books_bug_is_dead_lettered_and_passed() {
     let registry = registry();
@@ -649,7 +652,7 @@ async fn a_tombstone_books_bug_is_dead_lettered_and_passed() {
     opened(&store, &registry, 1, 5);
     let purged = cover("account", 1);
     let worker = Worker::new("worker").fail(purged.clone(), 2).buggy();
-    let kernel = kernel(&registry);
+    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Skip);
     let mut bus = bus_on(&store, &kernel, &Never);
     work(&mut bus, &worker, 1).unwrap();
     drain(&mut bus).await;
@@ -2327,18 +2330,31 @@ impl ProjectorHandler for Faulting {
     }
 }
 
-/// `projector` served on the bus, handed account 1's first event on the
-/// first of several attempts: its failure, whether it was passed (its
-/// letter kept) or held, and the letters raised.
+/// `projector` served on the bus under SKIP, handed account 1's first
+/// event on the first of several attempts: its failure, whether it was
+/// passed (its letter kept) or held, and the letters raised.
 fn served_first(
     projector: Faulting,
 ) -> (
     Option<(coded_diagnostic::Report, bool)>,
     Vec<crate::v1::AngzarrDeadLetter>,
 ) {
+    served_first_under(projector, crate::OnHandlerFailure::Skip)
+}
+
+/// [`served_first`] under the failure setting `setting`.
+fn served_first_under(
+    projector: Faulting,
+    setting: crate::OnHandlerFailure,
+) -> (
+    Option<(coded_diagnostic::Report, bool)>,
+    Vec<crate::v1::AngzarrDeadLetter>,
+) {
     let registry = registry();
     let log = crate::MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(setting);
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let account = cover("account", 1);
@@ -2383,6 +2399,48 @@ fn a_served_projector_that_panics_is_its_bug_dead_lettered_at_once() {
     let code = coded_diagnostic::Diagnostic::code(&report).to_string();
     assert_eq!(code, "angzarr-embedded-projector-panicked");
     assert_eq!(crate::toys::one_letter(letters).retry_count, 0);
+}
+
+/// Decision 14.163, PARK (the default) and HALT: a bus-served projector's
+/// bug is dead-lettered at once and held, never passed: its letter, kept
+/// where its position stays, holds the stream. Guards a served projector
+/// moving past every failure whatever its setting (C-1158, C-1163).
+#[test]
+fn under_park_or_halt_a_served_projectors_bug_is_held_at_its_letter() {
+    for setting in [crate::OnHandlerFailure::Park, crate::OnHandlerFailure::Halt] {
+        let (failure, letters) = served_first_under(Faulting { panics: false }, setting);
+        let Some((_, passed)) = failure else {
+            panic!("{setting:?}: its failure: {failure:?}");
+        };
+        assert!(!passed, "{setting:?}: held at its letter");
+        assert_eq!(crate::toys::one_letter(letters).retry_count, 0);
+    }
+}
+
+/// A served projector's stream parked by its failure (decision 14.163) is
+/// handed nothing while its letter stands: the bus holds the event and
+/// asks again, but never runs the projector on it again, so the letter is
+/// raised once, and the position stays. Guards PARK on the bus taken as a
+/// retry, the projector failing again at every redelivery.
+#[tokio::test]
+async fn under_park_a_served_projectors_parked_stream_is_not_run_again() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 13);
+    let log = crate::MemoryDeadLetters::new();
+    let kernel = kernel(&registry).log_with(&log);
+    let mut bus = bus_on(&store, &kernel, &Soon);
+    let projector: Box<dyn DynProjectorHandler> = Box::new(Faulting { panics: false });
+    let credit = angzarr_bus::Credit::new(n(1));
+    let scope = angzarr_bus::Scope::aggregate("account");
+    bus.subscribe(angzarr_bus::Subscription::projector(
+        scope, credit, projector,
+    ))
+    .unwrap();
+    let served = serve_until(&mut bus, |served| served.failures().len() >= 3).await;
+    assert!(served.failures().len() >= 3, "held and asked again");
+    assert_eq!(log.letters().len(), 1, "raised once");
+    assert_eq!(position(&store, "faulting", &cover("account", 1)), 0);
 }
 
 /// Every dead letter the store keeps about an account or a ledger stream,

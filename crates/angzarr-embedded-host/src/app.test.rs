@@ -331,8 +331,9 @@ async fn the_kernel_follows_the_configs_failure_setting() {
     let app = run(&path, SOCKETS, crate::counted::current(), nothing)
         .await
         .unwrap();
-    assert_eq!(app.kernel().handler_failure(), OnHandlerFailure::Park);
-    assert_eq!(app.kernel().parks_at_most().get(), 100);
+    let setting = app.kernel().failure_setting("any");
+    assert_eq!(setting.mode, OnHandlerFailure::Park);
+    assert_eq!(setting.park_bound.get(), 100);
     drop(app);
     let body =
         "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: halt\n  park_bound: 3\n";
@@ -340,8 +341,9 @@ async fn the_kernel_follows_the_configs_failure_setting() {
     let app = run(&path, SOCKETS, crate::counted::current(), nothing)
         .await
         .unwrap();
-    assert_eq!(app.kernel().handler_failure(), OnHandlerFailure::Halt);
-    assert_eq!(app.kernel().parks_at_most().get(), 3);
+    let setting = app.kernel().failure_setting("any");
+    assert_eq!(setting.mode, OnHandlerFailure::Halt);
+    assert_eq!(setting.park_bound.get(), 3);
     drop(app);
 }
 
@@ -446,7 +448,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         ),
         "{refused:?}"
     );
-    for text in ["[[aggregate]\n", "schema_version: 7\n"] {
+    for text in ["[[aggregate]\n", "schema_version: 8\n"] {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
@@ -473,11 +475,9 @@ async fn a_config_in_hand_runs_as_its_file_does() {
         .await
         .unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
-    assert_eq!(in_hand.kernel().handler_failure(), OnHandlerFailure::Skip);
-    assert_eq!(
-        in_hand.kernel().handler_failure(),
-        from_file.kernel().handler_failure()
-    );
+    let mode = |app: &App<_>| app.kernel().failure_setting("any").mode;
+    assert_eq!(mode(&in_hand), OnHandlerFailure::Skip);
+    assert_eq!(mode(&in_hand), mode(&from_file));
     assert_eq!(in_hand.kernel().retryable(), from_file.kernel().retryable());
 }
 
@@ -1008,6 +1008,8 @@ mod exposure {
             inherit_env: false,
             expose,
             scaffold: Default::default(),
+            on_handler_failure: None,
+            park_bound: None,
         }
     }
 
@@ -1200,6 +1202,8 @@ mod exposure_edges {
             inherit_env: false,
             expose,
             scaffold: Default::default(),
+            on_handler_failure: None,
+            park_bound: None,
         }
     }
 
@@ -1397,6 +1401,8 @@ mod listing {
             inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
+            on_handler_failure: None,
+            park_bound: None,
         }
     }
 
@@ -1657,6 +1663,8 @@ mod resume {
             inherit_env: false,
             expose: Expose::None,
             scaffold: Default::default(),
+            on_handler_failure: None,
+            park_bound: None,
         }
     }
 
@@ -2073,6 +2081,79 @@ mod parts {
         assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
         assert_eq!(held.held_streams, [cover("left", 1)]);
         assert_eq!(held.unreplayed_letters, 1, "the letter alone");
+    }
+
+    /// A projector whose view is away: every book it is handed is a
+    /// retryable failure.
+    struct Away;
+
+    impl ProjectorHandler for Away {
+        fn name(&self) -> &str {
+            "left-view"
+        }
+
+        async fn dispatch(
+            &self,
+            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
+            let away = angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable;
+            Err(CodedError::retryable_bug(away, "toy-view-away", []))
+        }
+    }
+
+    /// Why: an inline projector's retryable failure with retrying off holds
+    /// its stream in the runtime's memory, which no letter and no commit
+    /// records (decision 14.165): a host waiting on the projector's
+    /// readiness must still be woken by the hold, never left waiting on a
+    /// store that did not change. Here the event is stored by another
+    /// writer, the wait armed, and a resume holds the stream writing
+    /// nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_waiting_on_readiness_is_woken_by_an_inline_transient_hold() {
+        use angzarr_embedded::v1::ReadinessCondition;
+        let store = MemoryStore::new();
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        registry.handler_projector(&["left"], Away).unwrap();
+        let app = App::builder(OneStore::new(store.clone()), registry)
+            .spawn_on(crate::counted::current())
+            .on_retryable(angzarr_embedded::OnRetryable {
+                max_retries: 0,
+                ..angzarr_embedded::OnRetryable::default()
+            })
+            .start()
+            .await
+            .expect("the app starts");
+        let mut writer = Registry::new();
+        meeting(&mut writer, "left");
+        let writer = App::builder(OneStore::new(store), writer)
+            .spawn_on(crate::counted::current())
+            .start()
+            .await
+            .expect("the writer starts");
+        writer.handle(meet("left", 1), &sampled(1)).await.unwrap();
+        let ready = app
+            .readiness("left-view")
+            .await
+            .unwrap()
+            .expect("a projector");
+        assert_eq!(conditions(&ready), []);
+
+        let mut changed = std::pin::pin!(app.readiness_change("left-view", &ready));
+        let waiting = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
+        });
+        assert!(waiting.await, "unchanged: it waits");
+        let resumed = app.resume_in(&(), &sampled(2)).await;
+        assert!(resumed.is_err(), "the projector's transient");
+        let woken = tokio::time::timeout(std::time::Duration::from_secs(5), changed).await;
+        let held = woken
+            .expect("woken by the hold")
+            .unwrap()
+            .expect("a projector");
+        assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
+        assert_eq!(held.held_streams, [cover("left", 1)]);
+        assert_eq!(held.unreplayed_letters, 0, "no letter records it");
     }
 
     /// Why: a handler its failure setting halts reports HALTED (decision

@@ -103,6 +103,12 @@ pub(crate) struct Coordinator {
     /// What the kernel does with a policy's position at its bug: the
     /// kernel's default unless a scenario sets its failure setting.
     pub(crate) failure_setting: angzarr_embedded::OnHandlerFailure,
+    /// What the runtime holds of its handlers' failures in memory
+    /// (decision 14.165): a restart starts a fresh one.
+    pub(crate) memory: std::sync::Arc<angzarr_embedded::RuntimeMemory>,
+    /// The handlers a scenario gives a failure setting of their own
+    /// (decision 14.163).
+    pub(crate) failures: angzarr_embedded::HandlerFailures,
     /// Each component's aggregate, by the name a scenario gives it.
     pub(crate) names: BTreeMap<String, String>,
     /// The correlation an order's events are recorded under when a when
@@ -309,6 +315,8 @@ impl Coordinator {
             absent: BTreeSet::new(),
             window_cap: None,
             failure_setting: angzarr_embedded::OnHandlerFailure::default(),
+            memory: std::sync::Arc::default(),
+            failures: angzarr_embedded::HandlerFailures::new(),
             names: BTreeMap::new(),
             order_correlation: None,
             resumed: Vec::new(),
@@ -910,6 +918,8 @@ impl Coordinator {
             .log_with(&*self.log)
             .on_retryable(self.retry)
             .on_handler_failure(self.failure_setting)
+            .handler_failures(&self.failures)
+            .remember_in(std::sync::Arc::clone(&self.memory))
             .wait_with(&self.waits);
         match self.window_cap {
             Some(cap) => kernel.window_cap(cap),

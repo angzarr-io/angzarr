@@ -57,6 +57,8 @@ mod edition_life;
 pub(crate) mod editions;
 #[path = "steps/facts.test.rs"]
 mod facts;
+#[path = "steps/handler_failure.test.rs"]
+mod handler_failure;
 #[path = "steps/history.test.rs"]
 mod history;
 #[path = "steps/inputs.test.rs"]

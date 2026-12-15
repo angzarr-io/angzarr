@@ -1148,31 +1148,30 @@ fn a_policys_error_dead_letters_its_step_and_moves_its_position_past_it() {
 
 /// What a kernel does with an event handler's failure unless told
 /// otherwise (decision 14.163): it parks the stream, PARK, and halts the
-/// handler past 100 parked streams.
+/// handler past 100 parked streams; the application's setting is every
+/// handler's but one given its own. Guards a default that halts or
+/// skips, and one handler's setting leaking to another.
 #[test]
 fn a_kernel_parks_a_handlers_failure_by_default() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
-    assert_eq!(OnHandlerFailure::default(), OnHandlerFailure::Park);
-    assert_eq!(
-        Kernel::new(&registry).log_with(&log).handler_failure(),
-        OnHandlerFailure::Park
-    );
-    assert_eq!(Kernel::new(&registry).parks_at_most().get(), 100);
-    assert_eq!(crate::DEFAULT_PARK_BOUND.get(), 100);
-    assert_eq!(
-        Kernel::new(&registry)
-            .on_handler_failure(OnHandlerFailure::Skip)
-            .handler_failure(),
-        OnHandlerFailure::Skip
-    );
-    assert_eq!(
-        Kernel::new(&registry)
-            .log_with(&log)
-            .on_handler_failure(OnHandlerFailure::Park)
-            .handler_failure(),
-        OnHandlerFailure::Park
-    );
+    let park = crate::FailureSetting::default();
+    assert_eq!(park.mode, OnHandlerFailure::Park);
+    assert_eq!(park.park_bound.get(), 100);
+    let kernel = Kernel::new(&registry).log_with(&log);
+    assert_eq!(kernel.failure_setting("unlucky"), park);
+    let skip = Kernel::new(&registry).on_handler_failure(OnHandlerFailure::Skip);
+    assert_eq!(skip.failure_setting("unlucky").mode, OnHandlerFailure::Skip);
+    let halt = crate::FailureSetting {
+        mode: OnHandlerFailure::Halt,
+        park_bound: std::num::NonZeroU32::new(3).unwrap(),
+    };
+    let own = crate::HandlerFailures::new().component("unlucky", halt);
+    let kernel = Kernel::new(&registry)
+        .on_handler_failure(OnHandlerFailure::Skip)
+        .handler_failures(&own);
+    assert_eq!(kernel.failure_setting("unlucky"), halt);
+    assert_eq!(kernel.failure_setting("other").mode, OnHandlerFailure::Skip);
 }
 
 /// Under [`OnHandlerFailure::Park`], a policy's error is still dead-lettered
@@ -1310,6 +1309,152 @@ fn under_skip_no_failure_stops_a_handler() {
     assert_eq!(log.letters().len(), 2);
 }
 
+/// Removes every letter `store` keeps about `stream`, and moves every
+/// position on it past what it held: an operator's delete (the DLQ
+/// admin's, which moves the position past the deleted letter's event),
+/// through the store.
+fn delete_letters(store: &MemoryStore, registry: &crate::Registry, stream: &crate::v1::Cover) {
+    crate::toys::caught_up(store, registry, stream);
+    let kept = crate::DeadLetterStore::dead_letters(store, sref(stream))
+        .ready()
+        .unwrap();
+    let keys: Vec<_> = kept.iter().map(|l| l.key().unwrap()).collect();
+    crate::DeadLetterStore::remove_dead_letters(store, &keys)
+        .ready()
+        .unwrap();
+}
+
+/// Decision 14.165: a halt clears itself only when every letter holding
+/// the handler is cleared. Under PARK with a bound of one, two parked
+/// streams halt the policy; one letter deleted leaves it halted (a third
+/// account's deposit is not handed to it), the last deleted lets it run.
+/// A fresh kernel, a restart, re-derives the halt from the letters alone:
+/// halted while two remain (C-1206), lifted with one (C-1207). Guards a
+/// halt that lifts once the count is back within the bound, and a halt
+/// kept anywhere but the runtime's memory.
+#[test]
+fn a_halt_clears_only_when_no_letter_holds_the_handler() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let bound = std::num::NonZeroU32::new(1).unwrap();
+    let kernel = || {
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Park)
+            .park_bound(bound)
+    };
+    let running = kernel();
+    let store = MemoryStore::new();
+    for n in 1..=3 {
+        opened(&store, &plain, n, 0);
+        crate::toys::caught_up(&store, &registry, &cover("account", n));
+    }
+    for n in 1..=2 {
+        let failed = (running.handle::<Account, _>(&store, deposit_to(n, 13), &at(30))).ready();
+        assert!(failed.is_err(), "account {n}: the policy's failure");
+    }
+    assert!(
+        running.halted("unlucky", 2),
+        "two parked past a bound of one"
+    );
+    let restarted = kernel();
+    assert!(
+        restarted.halted("unlucky", 2),
+        "re-derived: two letters still call for it"
+    );
+
+    delete_letters(&store, &registry, &cover("account", 1));
+    let lucky_at = position(&store, "unlucky", &cover("account", 3));
+    let _lucky = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 3)),
+        lucky_at,
+        "one letter left within the bound: still halted"
+    );
+    assert!(running.halted("unlucky", 1));
+    assert!(!kernel().halted("unlucky", 1), "a restart lifts it early");
+
+    delete_letters(&store, &registry, &cover("account", 2));
+    let resumed = running.resume(&store, &at(32)).ready();
+    assert!(resumed.is_ok(), "{:?}", resumed.err());
+    assert!(
+        position(&store, "unlucky", &cover("account", 3)) > lucky_at,
+        "no letter holds it: it runs again"
+    );
+}
+
+/// Decision 14.163, SKIP: a handler's own failure "leaves its stream
+/// flowing at once" (handler_failure.feature, C-1157): one call handing a
+/// policy several owed events of a stream, the one it fails on is
+/// dead-lettered and passed, and the events after it are handed in the
+/// same call, the failure still the call's answer. Guards an inline run
+/// that stops at the first failure, leaving later events owed until the
+/// next commit or resume.
+#[test]
+fn under_skip_one_call_hands_the_events_after_a_failure() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 13);
+    crate::toys::handle::<Account>(&store, &plain, deposit_to(1, 5), &at(20)).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip);
+    let resumed = kernel.resume(&store, &at(30)).ready();
+    assert!(resumed.is_err(), "the failure is the call's answer");
+    assert_eq!(log.letters().len(), 1, "the unlucky deposit, lettered");
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 1)),
+        3,
+        "past the failure and the deposit after it, in one call"
+    );
+    let ledger = crate::v1::Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    };
+    assert_eq!(pages(&store, &ledger).len(), 1, "5 recorded");
+}
+
+/// Decision 14.163: each event handler follows its own failure setting.
+/// The application skips, one policy is set to HALT: its failure halts
+/// it, while the application's setting would have moved it past. Guards
+/// a per-handler setting ignored for the application's.
+#[test]
+fn a_handlers_own_setting_overrides_the_applications() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let halt = crate::FailureSetting {
+        mode: OnHandlerFailure::Halt,
+        park_bound: crate::DEFAULT_PARK_BOUND,
+    };
+    let own = crate::HandlerFailures::new().component("unlucky", halt);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip)
+        .handler_failures(&own);
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
+    let held = position(&store, "unlucky", &cover("account", 1));
+    let failed = kernel
+        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .ready();
+    assert!(failed.is_err(), "the policy's failure");
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 1)),
+        held,
+        "held under its own HALT, not moved past under the application's SKIP"
+    );
+    assert!(kernel.halted("unlucky", 1));
+}
+
 /// A stream parked under PARK is handed its trigger again by a kernel
 /// under SKIP, which moves past it: SKIP reads no park, so an operator
 /// switching a handler to SKIP drains what it parked, its letter kept
@@ -1350,25 +1495,26 @@ fn under_skip_a_stream_parked_under_park_moves_past() {
 
 /// Whether a kernel halts a handler with a given number of parked streams
 /// (what a host reports as HALTED): under SKIP never, under PARK past its
-/// bound, under HALT at the first. Guards the halt and the readiness
-/// a host reports disagreeing at the bound.
+/// bound, under HALT at the first, each asked of a fresh kernel, as a
+/// restart re-derives it (decision 14.165). Guards the halt and the
+/// readiness a host reports disagreeing at the bound.
 #[test]
 fn a_kernels_halt_follows_its_setting_and_bound() {
     let registry = registry();
     let bound = std::num::NonZeroU32::new(2).unwrap();
-    let kernel = |setting| {
-        Kernel::new(&registry)
-            .on_handler_failure(setting)
-            .park_bound(bound)
-    };
     let halts = |setting| -> Vec<bool> {
-        let kernel = kernel(setting);
-        (0..=3).map(|parked| kernel.halts_with(parked)).collect()
+        (0..=3)
+            .map(|parked| {
+                Kernel::new(&registry)
+                    .on_handler_failure(setting)
+                    .park_bound(bound)
+                    .halted("unlucky", parked)
+            })
+            .collect()
     };
     assert_eq!(halts(OnHandlerFailure::Skip), [false; 4]);
     assert_eq!(halts(OnHandlerFailure::Park), [false, false, false, true]);
     assert_eq!(halts(OnHandlerFailure::Halt), [false, true, true, true]);
-    assert_eq!(kernel(OnHandlerFailure::Park).parks_at_most(), bound);
 }
 
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always

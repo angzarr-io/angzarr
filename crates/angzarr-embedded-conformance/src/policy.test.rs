@@ -79,6 +79,8 @@ pub(crate) struct Script {
     pub(crate) translation: Option<Translation>,
     /// Every handled source failing so.
     pub(crate) fails: Option<CodedError>,
+    /// The events, by stream and bare type name, it fails on with its bug.
+    pub(crate) fails_on: Vec<(angzarr_embedded::v1::Cover, String)>,
     /// The bare names of what it lists in its sends, when a scenario names
     /// them; otherwise it lists what its reactions send.
     pub(crate) sends: Option<Vec<String>>,
@@ -98,6 +100,34 @@ pub(crate) struct Script {
     /// stream): past it business code answers nothing, so the call
     /// returns. No limit of the kernel's; the scenario's own horizon.
     pub(crate) horizon: Option<u32>,
+}
+
+/// The failure `script` answers `source` with of its own: its bug on an
+/// event a scenario made it fail on there, or, for an event whose bytes do
+/// not decode, ANGZARR_REASON_PAYLOAD_UNDECODABLE, as its router answers a
+/// payload it cannot decode (a scenario's events otherwise carry no bytes).
+fn own_failure(script: &Script, source: &EventBook) -> Option<CodedError> {
+    use angzarr_embedded::angzarr_router::error::PayloadKind;
+    let stream = source.cover.as_ref()?;
+    let events = || {
+        source
+            .pages
+            .iter()
+            .filter_map(angzarr_embedded::angzarr_router::page_event)
+    };
+    if let Some(bad) = events().find(|any| !any.value.is_empty()) {
+        let full = bad.type_url.rsplit('/').next().unwrap_or_default();
+        let text = "the bytes are not the type's";
+        return Some(CodedError::undecodable(
+            PayloadKind::Event,
+            &bad.type_url,
+            full,
+            text,
+        ));
+    }
+    let fails = (script.fails_on.iter())
+        .any(|(s, event)| s == stream && events().any(|any| bare(any) == *event));
+    fails.then(|| internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"))
 }
 
 /// One policy.
@@ -197,6 +227,9 @@ impl PolicyComponent for Policy {
         script.sources.push(source.clone());
         if let Some(fails) = &script.fails {
             return Err(fails.clone());
+        }
+        if let Some(failure) = own_failure(&script, &source) {
+            return Err(failure);
         }
         let horizon = script.horizon.unwrap_or(u32::MAX);
         let outputs = source

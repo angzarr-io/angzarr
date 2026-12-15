@@ -73,7 +73,7 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, Served};
@@ -84,9 +84,9 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
-    CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, Handled, Kernel,
-    KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes, Recorded, Registry, Sampled,
-    SnapshotPolicy, Spawn, StoreError, StreamRef, Wait, DEFAULT_PARK_BOUND,
+    CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
+    HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
+    Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StoreError, StreamRef, Wait,
 };
 use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
@@ -94,7 +94,7 @@ use coded_diagnostic::Report;
 
 use crate::bus::BusSubscription;
 use crate::config::{
-    on_handler_failure, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
+    handler_failures, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
 };
 use crate::error::HostError;
 use crate::exposure::{Arrival, NotExposed, Unserved};
@@ -213,8 +213,8 @@ pub struct Configured {
     host: Host,
     registry: Registry,
     exposed: BTreeMap<String, Expose>,
-    handler_failure: OnHandlerFailure,
-    park_bound: NonZeroU32,
+    failure: FailureSetting,
+    failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
 }
@@ -227,8 +227,9 @@ impl Configured {
         App::builder(stores, self.registry)
             .host(self.host)
             .exposed(self.exposed)
-            .on_handler_failure(self.handler_failure)
-            .park_bound(self.park_bound)
+            .on_handler_failure(self.failure.mode)
+            .park_bound(self.failure.park_bound)
+            .handler_failures(self.failures)
             .on_retryable(self.retry)
             .snapshot_policy(self.snapshots)
     }
@@ -453,14 +454,16 @@ pub struct AppBuilder<R: Stores> {
     registry: Registry,
     stores: R,
     seams: Seams,
-    handler_failure: OnHandlerFailure,
-    park_bound: NonZeroU32,
+    /// The application's failure setting, and each handler's own.
+    failure: FailureSetting,
+    failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
     exposed: BTreeMap<String, Expose>,
     /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
-    /// [`AppBuilder::bus_from_store`]).
-    bus: Option<crate::bus::Planned>,
+    /// [`AppBuilder::bus_from_store`]), with the key of the store it
+    /// serves: whose runtime memory its kernel shares (decision 14.165).
+    bus: Option<(R::Key, crate::bus::Planned)>,
     /// The host's spawner ([`AppBuilder::spawn_on`]): none until given, and
     /// an application given none is refused at start.
     spawn: Option<Arc<dyn Spawn>>,
@@ -558,17 +561,27 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// What an event handler's own failure does once dead-lettered
+    /// What an event handler's own failure does once dead-lettered, for
+    /// every handler not given its own setting
     /// ([`Kernel::on_handler_failure`]; decision 14.163).
     pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> AppBuilder<R> {
-        self.handler_failure = mode;
+        self.failure.mode = mode;
         self
     }
 
     /// How many streams one event handler may park before a failure halts
-    /// it ([`Kernel::park_bound`]).
+    /// it, for every handler not given its own setting
+    /// ([`Kernel::park_bound`]).
     pub fn park_bound(mut self, bound: NonZeroU32) -> AppBuilder<R> {
-        self.park_bound = bound;
+        self.failure.park_bound = bound;
+        self
+    }
+
+    /// Each handler `failures` names follows its own failure setting
+    /// there, in place of the application's ([`Kernel::handler_failures`];
+    /// decision 14.163). None by default.
+    pub fn handler_failures(mut self, failures: HandlerFailures) -> AppBuilder<R> {
+        self.failures = failures;
         self
     }
 
@@ -617,8 +630,8 @@ impl<R: Stores> AppBuilder<R> {
         let core = Arc::new(Core {
             registry: self.registry,
             seams: self.seams,
-            handler_failure: self.handler_failure,
-            park_bound: self.park_bound,
+            failure: self.failure,
+            failures: self.failures,
             retry: self.retry,
             snapshots: self.snapshots,
         });
@@ -629,6 +642,7 @@ impl<R: Stores> AppBuilder<R> {
             stores: self.stores,
             exposed: self.exposed,
             resumed: Vec::new(),
+            memories: Mutex::new(Vec::new()),
         };
         let Some(spawn) = self.spawn else {
             app.shutdown().await;
@@ -642,8 +656,9 @@ impl<R: Stores> AppBuilder<R> {
             }
         }
         app.resumed = failed;
-        if let Some(planned) = self.bus {
-            match crate::bus::start(planned, app.core.clone(), &*spawn).await {
+        if let Some((key, planned)) = self.bus {
+            let memory = app.memory_of(&key);
+            match crate::bus::start(planned, app.core.clone(), memory, &*spawn).await {
                 crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
                 crate::bus::Started::Refused(refused) => {
                     app.shutdown().await;
@@ -709,10 +724,11 @@ where
         <P as Publish>::Error: angzarr_embedded::PublishFailure,
     {
         self.seams.publish = Some(Arc::new(transport.clone()));
-        self.bus = Some(crate::bus::Planned {
+        let planned = crate::bus::Planned {
             launch: crate::bus::over(self.stores.shared(), transport),
             subscriptions: subscriptions.into_iter().collect(),
-        });
+        };
+        self.bus = Some(((), planned));
         self
     }
 
@@ -731,10 +747,11 @@ where
             + angzarr_embedded::angzarr_ports::CommitNotify
             + angzarr_embedded::angzarr_ports::Changes,
     {
-        self.bus = Some(crate::bus::Planned {
+        let planned = crate::bus::Planned {
             launch: crate::bus::from_store(self.stores.shared(), every),
             subscriptions: subscriptions.into_iter().collect(),
-        });
+        };
+        self.bus = Some(((), planned));
         self
     }
 }
@@ -770,6 +787,9 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     exposed: BTreeMap<String, Expose>,
     /// The resumes at start that failed, by store.
     resumed: Vec<(R::Key, Failure<Infallible>)>,
+    /// What it holds in memory of each store's handlers' failures, by
+    /// the store's key ([`App::kernel_in`]).
+    memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
 }
 
 impl App {
@@ -783,8 +803,9 @@ impl App {
     /// registered and not listed, [`HostError::NotListed`]); a component
     /// exposed (`expose`) that is registered as a process manager refused
     /// ([`HostError::NotExposable`]: only an aggregate is served through
-    /// the host's listener); the kernel's settings the config's (`policy`,
-    /// `retry` and `store.snapshots`). On a refusal the host's children are
+    /// the host's listener); the kernel's settings the config's
+    /// (`handlers` and each component's own failure setting, `retry` and
+    /// `store.snapshots`). On a refusal the host's children are
     /// stopped. The store is the caller's: [`Configured::stores`].
     pub async fn from_config(
         config: &HostConfig,
@@ -792,13 +813,14 @@ impl App {
         host: Host,
         register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
     ) -> Result<Configured, HostError> {
+        let (failure, failures) = handler_failures(config);
         match registered(config, languages, &host, register) {
             Ok((registry, exposed)) => Ok(Configured {
                 host,
                 registry,
                 exposed,
-                handler_failure: on_handler_failure(config.handlers.on_handler_failure),
-                park_bound: config.handlers.park_bound,
+                failure,
+                failures,
                 retry: on_retryable(&config.retry),
                 snapshots: snapshot_policy(&config.store.snapshots),
             }),
@@ -855,8 +877,8 @@ impl<R: Stores> App<R> {
             registry,
             stores,
             seams: Seams::default(),
-            handler_failure: OnHandlerFailure::default(),
-            park_bound: DEFAULT_PARK_BOUND,
+            failure: FailureSetting::default(),
+            failures: HandlerFailures::new(),
             retry: OnRetryable::default(),
             snapshots: SnapshotPolicy::default(),
             exposed: BTreeMap::new(),
@@ -865,10 +887,26 @@ impl<R: Stores> App<R> {
         }
     }
 
-    /// The kernel over this application's registry, with its settings
-    /// and every port it was given ([`AppBuilder`]).
-    pub fn kernel(&self) -> Kernel<'_> {
-        self.core.kernel()
+    /// The kernel over this application's registry, for the store of
+    /// `key`, with its settings, every port it was given ([`AppBuilder`])
+    /// and the runtime's memory of that store's handlers' failures
+    /// (decision 14.165).
+    pub fn kernel_in(&self, key: &R::Key) -> Kernel<'_> {
+        self.core.kernel(self.memory_of(key))
+    }
+
+    /// What the application holds in memory of the failures of the store
+    /// of `key`'s handlers ([`RuntimeMemory`]): one per store, from its
+    /// first call on, gone with the application, so a restart re-derives
+    /// it from the store's letters.
+    fn memory_of(&self, key: &R::Key) -> Arc<RuntimeMemory> {
+        let mut memories = (self.memories.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, memory)) = memories.iter().find(|(k, _)| k == key) {
+            return Arc::clone(memory);
+        }
+        let memory = Arc::new(RuntimeMemory::new());
+        memories.push((key.clone(), Arc::clone(&memory)));
+        memory
     }
 
     /// Where its bus's subscriptions stand against the store, by name
@@ -886,19 +924,22 @@ impl<R: Stores> App<R> {
 pub(crate) struct Core {
     registry: Registry,
     seams: Seams,
-    handler_failure: OnHandlerFailure,
-    park_bound: NonZeroU32,
+    failure: FailureSetting,
+    failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
 }
 
 impl Core {
-    /// The kernel over the registry, with its settings and every port.
-    pub(crate) fn kernel(&self) -> Kernel<'_> {
+    /// The kernel over the registry, with its settings and every port,
+    /// holding what it keeps of its handlers' failures in `memory`.
+    pub(crate) fn kernel(&self, memory: Arc<RuntimeMemory>) -> Kernel<'_> {
         let seams = &self.seams;
         let mut kernel = Kernel::new(&self.registry)
-            .on_handler_failure(self.handler_failure)
-            .park_bound(self.park_bound)
+            .on_handler_failure(self.failure.mode)
+            .park_bound(self.failure.park_bound)
+            .handler_failures(&self.failures)
+            .remember_in(memory)
             .on_retryable(self.retry)
             .snapshot_policy(&self.snapshots)
             .wait_with(&*seams.wait);
@@ -943,7 +984,7 @@ impl<R: Stores> App<R> {
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel();
+        let kernel = self.kernel_in(key);
         off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
     }
 
@@ -986,7 +1027,7 @@ impl<R: Stores> App<R> {
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel();
+        let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
             kernel.handle_any(&store, book, sampled),
@@ -1004,7 +1045,7 @@ impl<R: Stores> App<R> {
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel();
+        let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
             kernel.record_any(&store, book, sampled),
@@ -1023,7 +1064,7 @@ impl<R: Stores> App<R> {
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel();
+        let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
             kernel.handle_sync(&store, book, projectors, sampled),
@@ -1041,7 +1082,7 @@ impl<R: Stores> App<R> {
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel();
+        let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
             kernel.record_sync(&store, book, projectors, sampled),
@@ -1090,7 +1131,7 @@ impl<R: Stores> App<R> {
         let stream =
             StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
         let store = self.store_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel();
+        let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
             kernel.purge(&store, stream, expected, sampled),
@@ -1132,7 +1173,7 @@ impl<R: Stores> App<R> {
         R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
     {
         let store = self.stores.store(key).await?;
-        let kernel = self.kernel();
+        let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
             kernel.end_edition(&*store, name, sampled),
@@ -1278,6 +1319,11 @@ pub struct Shutdown {
 
 /// An application of one store: every call is the store's, by key `()`.
 impl<R: Stores<Key = ()>> App<R> {
+    /// [`App::kernel_in`] the one store.
+    pub fn kernel(&self) -> Kernel<'_> {
+        self.kernel_in(&())
+    }
+
     /// [`App::handle_in`] the one store.
     pub async fn handle(
         &self,
@@ -1392,10 +1438,13 @@ where
     /// runs in its trigger's chain), and a stream it holds at a failure,
     /// its position kept at a trigger it dead-lettered
     /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
-    /// streams (decision 14.161); either way it is HALTED when its failure
-    /// setting halts it at the streams its letters hold
-    /// ([`Kernel::halts_with`]; decision 14.163); an aggregate's is empty. `None` for a
-    /// name no component of the App has.
+    /// streams (decision 14.161), as is a stream it holds in the runtime's
+    /// memory at a retryable failure it did not retry, which no letter
+    /// records ([`Kernel::held_in_memory`]; decision 14.165); either way it
+    /// is HALTED from when the streams its letters hold reach its failure
+    /// setting's halt until none does ([`Kernel::halted`]; decisions 14.163
+    /// and 14.165); an aggregate's is empty. `None` for a name no component
+    /// of the App has.
     pub async fn readiness_in(
         &self,
         key: &R::Key,
@@ -1414,11 +1463,17 @@ where
         // The streams its letters hold, a parked stream among them, and so
         // whether its failure setting halts it (decision 14.163).
         let aggregates = self.registry().catalog().aggregates();
-        let held = held_at_failure(&store, component, aggregates).await?;
-        let halted = self.kernel().halts_with(held.len());
+        let mut held = held_at_failure(&store, component, aggregates).await?;
+        let kernel = self.kernel_in(key);
+        let halted = kernel.halted(component, held.len());
         Ok(Some(match on_bus {
             Some((caught_up, kind)) => caught_up.readiness(component, kind, letters, halted),
             None => {
+                for stream in kernel.held_in_memory(component) {
+                    if !held.contains(&stream) {
+                        held.push(stream);
+                    }
+                }
                 let holds = Holds {
                     streams: held,
                     halted,
@@ -1430,8 +1485,10 @@ where
 
     /// Component `component`'s readiness once it differs from `last`: at
     /// once if it does now, else woken by the next change that may move it
-    /// (a bus subscription's standing, or a commit of the store of `key`:
-    /// a letter kept or removed), never by polling. `None` for a name no
+    /// (a bus subscription's standing, a commit of the store of `key`: a
+    /// letter kept or removed, or a change of what the runtime's memory of
+    /// that store holds: a stream held or released, a halt; decision
+    /// 14.165), never by polling. `None` for a name no
     /// component of the App has. What a host streams readiness from.
     pub async fn readiness_change_in(
         &self,
@@ -1446,17 +1503,20 @@ where
         loop {
             // Armed before the read: a change after it ends the wait.
             let committed = store.next_commit();
+            let remembered = self.memory_of(key).changed();
             let standing = self.bus.as_ref().map(|bus| bus.caught_up.changed());
             let now = self.readiness_in(key, component).await?;
             if now.as_ref() != Some(last) {
                 return Ok(now);
             }
             let mut committed = std::pin::pin!(committed);
+            let mut remembered = std::pin::pin!(remembered);
             let mut standing = standing.map(Box::pin);
             std::future::poll_fn(|cx| {
                 let moved = standing
                     .as_mut()
-                    .is_some_and(|wait| wait.as_mut().poll(cx).is_ready());
+                    .is_some_and(|wait| wait.as_mut().poll(cx).is_ready())
+                    || remembered.as_mut().poll(cx).is_ready();
                 match moved || committed.as_mut().poll(cx).is_ready() {
                     true => std::task::Poll::Ready(()),
                     false => std::task::Poll::Pending,

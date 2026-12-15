@@ -146,13 +146,32 @@ impl Diagnostic for Rejected {
 /// [`OnHandlerFailure`](super::OnHandlerFailure) says (owner's ruling, 2026-12-14:
 /// bad parsing never retries).
 pub(crate) fn is_unparseable(error: &CodedError) -> bool {
-    use angzarr_proto::v1::{reason_args, AngzarrReason};
+    let cause = error.extras.get(angzarr_proto::v1::reason_args::CAUSE);
+    unparsed(&error.code, cause.map(String::as_str))
+}
+
+/// [`is_unparseable`], of a failure as the kernel reports it: its code,
+/// and its `cause` arg.
+pub(crate) fn is_unparseable_report(failure: &Report) -> bool {
+    let cause = failure
+        .args()
+        .into_iter()
+        .find_map(|(name, arg)| match arg {
+            Arg::Str(cause) if name == angzarr_proto::v1::reason_args::CAUSE => Some(cause),
+            _ => None,
+        });
+    unparsed(failure.code(), cause.as_deref())
+}
+
+/// Whether `code`, or its `cause`, is the key of an input that does not
+/// parse.
+fn unparsed(code: &str, cause: Option<&str>) -> bool {
+    use angzarr_proto::v1::AngzarrReason;
     let unparsed = [
         AngzarrReason::PayloadUndecodable.as_str_name(),
         PayloadError::DECODE,
     ];
-    let cause = error.extras.get(reason_args::CAUSE).map(String::as_str);
-    unparsed.contains(&error.code.as_str()) || cause.is_some_and(|cause| unparsed.contains(&cause))
+    unparsed.contains(&code) || cause.is_some_and(|cause| unparsed.contains(&cause))
 }
 
 /// Whether the router's `error` is a fatal bug ([`class`](super::class):
@@ -177,23 +196,12 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
 /// `cause.status` the status's name, dead-lettered at once and never run
 /// again as a race would be. An INVALID_ARGUMENT under a key of
 /// `AngzarrReason` is the router's own answer, and it and every other
-/// failure are taken as answered.
+/// failure are taken as answered: the router's one rule
+/// ([`angzarr_router::error::own_status`]), applied again here to a
+/// handler the router does not wrap (a remote one, a hand-written
+/// `DynHandler`).
 pub(crate) fn from_handler(error: CodedError) -> CodedError {
-    use angzarr_proto::v1::AngzarrReason;
-    let status = match error.grpc {
-        GrpcCode::Aborted => "ABORTED",
-        GrpcCode::InvalidArgument if AngzarrReason::from_str_name(&error.code).is_none() => {
-            "INVALID_ARGUMENT"
-        }
-        _ => return error,
-    };
-    let cause = match error.code.as_str() {
-        "" => status,
-        code => code,
-    };
-    let mut args = error.extras;
-    args.insert("status".to_string(), status.to_string());
-    CodedError::bug(cause, args)
+    angzarr_router::error::own_status(error)
 }
 
 /// A hand-written handler's typed refusal (decision 14.124): `refusal`,

@@ -46,9 +46,7 @@ fn status(error: &StoreError) -> Code {
         | StoreError::ImportDuplicateRow { .. }
         | StoreError::ImportSnapshotPastHead { .. }
         | StoreError::ImportUnkeptRow { .. } => Code::InvalidArgument,
-        StoreError::UnknownEdition { .. }
-        | StoreError::EditionNotFound { .. }
-        | StoreError::SuspensionNotFound { .. } => Code::NotFound,
+        StoreError::UnknownEdition { .. } | StoreError::EditionNotFound { .. } => Code::NotFound,
         StoreError::EditionAlreadyForked { .. } => Code::AlreadyExists,
         StoreError::Unreadable { .. }
         | StoreError::DeadLetterUnreadable { .. }
@@ -74,6 +72,9 @@ impl From<&StoreError> for Coded {
                 in_edition(AngzarrReason::EditionNotForked, stream)
             }
             StoreError::EditionEnded { stream } => in_edition(AngzarrReason::EditionEnded, stream),
+            StoreError::SuspensionNotFound { .. } => {
+                Coded::spec(AngzarrReason::SuspensionNotFound, flat_args(error))
+            }
             other => Coded::from_diagnostic(status(other), other),
         }
     }

@@ -12,7 +12,7 @@
 //! from its position on the book's stream: one behind is handed the events
 //! between first, and its position is moved past what it was handed, so
 //! the stream's next commit does not hand those events again. It differs
-//! from the others in three ways:
+//! from the others in four ways:
 //!
 //! - what it answers is kept, as a [`Projection`] the kernel builds
 //!   (decision 14.97: the coordinator builds it, once the projector has
@@ -34,6 +34,15 @@
 //!   the same command id; the resend is a DUPLICATE, and the named
 //!   projectors are handed the command's events again (from their
 //!   positions, if behind) and waited for again;
+//! - a SIMPLE call never answers around a stopped projector: a named
+//!   projector whose stream is parked for it, or which is halted, is
+//!   handed nothing, and the call answers UNAVAILABLE
+//!   `ANGZARR_REASON_SYNC_PROJECTION_FAILED`, its cause the projector
+//!   stopped ([`Waited::stopped`]; `angzarr-embedded-handler-stopped`), the
+//!   decision committed (decision 14.163). That is how sync works (owner's ruling,
+//!   2026-12-15): the caller learns at once that its read model is held,
+//!   and the answer clears when the letters holding the projector are
+//!   replayed or deleted;
 //! - its run is bounded by the kernel's deadline
 //!   ([`Kernel::sync_within`]), timed on the kernel's [`Wait`]: a named
 //!   projector still running when it passes fails the call as a failure of
@@ -333,6 +342,17 @@ impl<'w> Waited<'w> {
     pub(crate) fn unread(&mut self, name: &str, book: &EventBook, error: StoreError) -> Report {
         let cause = Report::of(&KernelError::Store(error));
         Report::of(self.keep(failed_at(name, book, cause), true))
+    }
+
+    /// The call failed at the named projector `name`, handed nothing of
+    /// `book`'s stream: the stream parked for it, or it halted, by its
+    /// failure setting (decision 14.163). Its cause names the projector and
+    /// the stream ([`Stopped`](crate::bus::Stopped)). The call's failure,
+    /// as answered to every named projector after ([`Self::keep`]).
+    pub(crate) fn stopped(&mut self, name: &str, book: &EventBook) -> Report {
+        let stream = book.cover.clone().unwrap_or_default();
+        let cause = Report::of(&crate::bus::Stopped::of(name, &stream));
+        Report::of(self.keep(failed_at(name, book, cause), false))
     }
 
     /// Keep `error`, met at a named projector, the store's or not

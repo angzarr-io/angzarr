@@ -20,6 +20,8 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         inherit_env: true,
         expose: Expose::None,
         scaffold: ComponentScaffold::default(),
+        on_handler_failure: None,
+        park_bound: None,
     }
 }
 
@@ -64,19 +66,20 @@ fn refused_at(body: &str) -> (String, String) {
 }
 
 /// The file is `angzarr.yaml`, of kind `angzarr-host-config`, stamped
-/// `schema_version`, at version 6 (owner rulings, 2026-10-31: one reader,
+/// `schema_version`, at version 7 (owner rulings, 2026-10-31: one reader,
 /// `schema_version` an unsigned integer; 2026-11-01: supervision's health
 /// keys, then its reset window; then a component's scaffold and the
 /// store's snapshots; then the handlers' failure setting, decision
-/// 14.163), reading every older version down to 0, a file with no stamp.
+/// 14.163, then each event handler's own), reading every older version
+/// down to 0, a file with no stamp.
 #[test]
-fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_6() {
+fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_7() {
     assert_eq!(FILE_NAME, "angzarr.yaml");
     let loader = loader();
     assert_eq!(loader.kind(), "angzarr-host-config");
     assert_eq!(loader.key(), "schema_version");
-    assert_eq!((loader.oldest(), loader.current()), (0, 6));
-    assert_eq!(CURRENT, 6);
+    assert_eq!((loader.oldest(), loader.current()), (0, 7));
+    assert_eq!(CURRENT, 7);
     assert_eq!(loader.legacy_key(), None);
 }
 
@@ -101,19 +104,21 @@ fn the_fixtures_load() {
             loader().version_of(&doc).unwrap()
         })
         .collect();
-    assert_eq!(versions, [0, 1, 2, 3, 4, 5, 6].into());
+    assert_eq!(versions, [0, 1, 2, 3, 4, 5, 6, 7].into());
 }
 
 /// A current file loads, every key read as its comment says.
 #[test]
 fn a_current_file_loads() {
-    let documented = fixture("fixtures/v6-documented.yaml");
+    let documented = fixture("fixtures/v7-documented.yaml");
     let config = HostConfig::from_yaml(documented.input, documented.name).unwrap();
     let mut table = aggregate("table", "rust");
     table.expose = Expose::Loopback;
     table.scaffold = ComponentScaffold { snapshots: true };
     let mut policy = aggregate("policy-table-player", "rust");
     policy.kind = ComponentKindConfig::Policy;
+    policy.on_handler_failure = Some(OnFailure::Halt);
+    policy.park_bound = NonZeroU32::new(10);
     let mut player = aggregate("player", "python");
     player.entry = strings(&["-m", "player.serve"]);
     player.dir = Some(PathBuf::from("aggregates/player"));
@@ -168,12 +173,12 @@ fn a_current_file_loads() {
 /// The least a file holds is its stamp: every mapping has its defaults.
 #[test]
 fn a_file_of_only_its_stamp_is_every_default() {
-    let minimal = fixture("fixtures/v6-minimal.yaml");
+    let minimal = fixture("fixtures/v7-minimal.yaml");
     assert_eq!(
         HostConfig::from_yaml(minimal.input, minimal.name),
         Ok(HostConfig::default())
     );
-    assert_eq!(stamped(""), "schema_version: 6\n");
+    assert_eq!(stamped(""), "schema_version: 7\n");
     assert_eq!(read(""), Ok(HostConfig::default()));
 }
 
@@ -262,12 +267,12 @@ fn a_supervision_value_that_would_spin_is_refused_at_its_key() {
 /// reader's code.
 #[test]
 fn a_newer_file_is_refused_with_the_readers_code() {
-    let problem = refused("schema_version: 7\ncomponent: []\n");
+    let problem = refused("schema_version: 8\ncomponent: []\n");
     assert_eq!(
         problem,
         LoadProblem::TooNew {
-            found: 7,
-            current: 6
+            found: 8,
+            current: 7
         }
     );
     assert_eq!(problem.code(), "angzarr-yaml-too-new");
@@ -495,6 +500,54 @@ fn a_park_bound_of_zero_is_refused_at_its_key() {
         refused_at("handlers:\n  park_bound: 0\n").1,
         "handlers.park_bound".to_string()
     );
+}
+
+/// Every event handler has its own failure setting (decision 14.163): a
+/// `component` entry's `on_handler_failure` and `park_bound`, each unset
+/// unless given (the `handlers` mapping's then), a mode outside the
+/// closed set and a bound of 0 refused at the entry's key, as C-1164 has
+/// it for one handler's. Guards a handler's own setting dropped, or its
+/// bound of 0 let through to halt it at every failure.
+#[test]
+fn a_component_entry_sets_its_handlers_own_failure_setting() {
+    let entry = |keys: &str| {
+        format!("component:\n  - name: summary\n    kind: projector\n    language: rust\n{keys}")
+    };
+    let own = |keys: &str| {
+        read(&entry(keys)).map(|c| {
+            (
+                c.components[0].on_handler_failure,
+                c.components[0].park_bound,
+            )
+        })
+    };
+    assert_eq!(own(""), Ok((None, None)));
+    assert_eq!(
+        own("    on_handler_failure: halt\n    park_bound: 2\n"),
+        Ok((Some(OnFailure::Halt), NonZeroU32::new(2)))
+    );
+    assert_eq!(
+        refused_at(&entry("    park_bound: 0\n")).1,
+        "component[0].park_bound".to_string()
+    );
+    assert_eq!(
+        refused_at(&entry("    on_handler_failure: stay\n")).1,
+        "component[0].on_handler_failure".to_string()
+    );
+}
+
+/// A version-6 file loads as version 7 with no handler given its own
+/// failure setting: every one follows `handlers`, as a version-6 file's
+/// did. Guards the 6-to-7 step inventing a setting.
+#[test]
+fn a_version_6_file_loads_with_no_handler_given_its_own_setting() {
+    let v6 = fixture("fixtures/v6-documented.yaml");
+    let old = HostConfig::from_yaml(v6.input, v6.name).unwrap();
+    assert!(old
+        .components
+        .iter()
+        .all(|c| c.on_handler_failure.is_none() && c.park_bound.is_none()));
+    assert_eq!(old.handlers, HandlersConfig::default());
 }
 
 /// A version-5 file's `policy.on_bug` loads as version 6's

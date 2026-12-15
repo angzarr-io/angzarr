@@ -18,6 +18,8 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         inherit_env: true,
         expose: Default::default(),
         scaffold: Default::default(),
+        on_handler_failure: None,
+        park_bound: None,
     }
 }
 
@@ -301,7 +303,7 @@ mod strict {
     #[test]
     fn a_newer_file_is_refused_and_an_unstamped_one_reads() {
         assert_eq!(
-            problem(&refused("schema_version: 7\n")).0,
+            problem(&refused("schema_version: 8\n")).0,
             "angzarr-yaml-too-new"
         );
         assert_eq!(
@@ -378,4 +380,41 @@ fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {
             .aggregate("table", n(2))
             .aggregate("seat", n(9))
     );
+}
+
+/// Every event handler has its own failure setting (decision 14.163): the
+/// config's `handlers` mapping is the application's, and a `component`
+/// entry's `on_handler_failure` or `park_bound` its handler's own, the
+/// key it leaves unset the application's. Guards a handler's own setting
+/// dropped on its way to the kernel, or one entry's leaking to another.
+#[test]
+fn a_components_own_failure_setting_reaches_the_kernel() {
+    use angzarr_embedded::OnHandlerFailure;
+    use std::num::NonZeroU32;
+    let mut halting = aggregate("summary", "rust");
+    halting.on_handler_failure = Some(OnFailure::Halt);
+    let mut bounded = aggregate("ledger", "rust");
+    bounded.park_bound = NonZeroU32::new(2);
+    let config = HostConfig {
+        components: vec![halting, bounded, aggregate("plain", "rust")],
+        handlers: HandlersConfig {
+            on_handler_failure: OnFailure::Skip,
+            park_bound: NonZeroU32::new(7).unwrap(),
+        },
+        ..HostConfig::default()
+    };
+    let (app, own) = handler_failures(&config);
+    assert_eq!(app.mode, OnHandlerFailure::Skip);
+    assert_eq!(app.park_bound.get(), 7);
+    let summary = own.of("summary").expect("its own");
+    assert_eq!(
+        (summary.mode, summary.park_bound.get()),
+        (OnHandlerFailure::Halt, 7)
+    );
+    let ledger = own.of("ledger").expect("its own");
+    assert_eq!(
+        (ledger.mode, ledger.park_bound.get()),
+        (OnHandlerFailure::Skip, 2)
+    );
+    assert_eq!(own.of("plain"), None, "the application's");
 }

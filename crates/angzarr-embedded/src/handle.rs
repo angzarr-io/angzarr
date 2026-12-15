@@ -102,6 +102,7 @@
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use angzarr_proto::v1::{
     CommandBook, Cover, DeliveryOutcome, EventBook, EventPage, EventRef, ReferenceBook, Sequence,
@@ -120,6 +121,7 @@ use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::error::{class, Class};
 use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
+use super::failures::{FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory};
 use super::log;
 use super::policy::{
     answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, page_of,
@@ -146,12 +148,19 @@ use coded_diagnostic::Report;
 /// ([`angzarr_coordinator_base::rules`]).
 pub use angzarr_coordinator_base::rules::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP};
 
+/// No handler set apart: every one follows the application's setting.
+static NO_OWN_SETTINGS: HandlerFailures = HandlerFailures::new();
+
 /// What the application builds once and handles every command through: the
 /// registry, where dead letters go, and how its steps are retried.
 pub struct Kernel<'k> {
     registry: &'k Registry,
     dead_letters: &'k dyn DeadLetterLog,
+    /// The application's failure setting, which every event handler
+    /// follows but one `failures` names.
     failure: FailureSetting,
+    failures: &'k HandlerFailures,
+    memory: Arc<RuntimeMemory>,
     retry: OnRetryable,
     wait: &'k dyn Wait,
     sync_deadline: Option<std::time::Duration>,
@@ -397,68 +406,6 @@ impl std::future::Future for Sleep {
     }
 }
 
-/// What an event handler (a policy, a process manager, a projector) does
-/// once its OWN failure is dead-lettered and alerted (decision 14.163,
-/// `on_handler_failure`): its fatal bug, its retryable failure at the retry
-/// cap, its malformed output (an answer the kernel's checks refuse, an
-/// output its destination rejects as the sender's own) and its refusal
-/// callback's failure. The retry policy ([`OnRetryable`]) applies first: a
-/// retryable failure reaches the setting only at the cap. Two failures
-/// never reach it, whatever it says: an input that does not decode (bad
-/// parsing never retries, [`route::is_unparseable`]), dead-lettered and
-/// moved past; and a destination's failure of a command or fact the
-/// handler sent (its own bug, the retry cap, the race re-run cap), which
-/// moves the sender past while it reports UNDELIVERED.
-///
-/// A held stream is held by its letter: the letter the handler failed on,
-/// at the sequence its position stays on, parks it, so a restart finds it
-/// parked still, and the parked event is not handed again on its own.
-/// Deleting the letter releases it. A store that keeps no dead letters
-/// (`EventStore::letter_reads` offers none) parks nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum OnHandlerFailure {
-    /// Move the position past the failed event: the stream goes on, the
-    /// letter the record to replay.
-    Skip,
-    /// Hold that stream at the failed event: its later events wait behind
-    /// it, in order, while every other stream of the handler flows. Past
-    /// the park bound ([`Kernel::park_bound`]) the handler halts instead.
-    #[default]
-    Park,
-    /// Hold the stream at the failed event and stop the whole handler: no
-    /// stream of it is handed anything until every letter holding it is
-    /// cleared.
-    Halt,
-}
-
-/// How many streams of one handler may be parked at once by default
-/// (decision 14.163): a failure that would park one more halts it.
-pub const DEFAULT_PARK_BOUND: NonZeroU32 = match NonZeroU32::new(100) {
-    Some(bound) => bound,
-    None => unreachable!(),
-};
-
-/// An event handler's failure setting, as a kernel holds it for every
-/// handler it runs: the mode and the park bound.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct FailureSetting {
-    pub(crate) mode: OnHandlerFailure,
-    pub(crate) park_bound: NonZeroU32,
-}
-
-impl FailureSetting {
-    /// Whether a handler with `parked` streams held by its letters is
-    /// halted: under HALT, at its first; under PARK, past its bound; under
-    /// SKIP, never (a stream parked under another setting stays parked).
-    pub(crate) fn halted(self, parked: usize) -> bool {
-        match self.mode {
-            OnHandlerFailure::Skip => false,
-            OnHandlerFailure::Park => parked > self.park_bound.get() as usize,
-            OnHandlerFailure::Halt => parked > 0,
-        }
-    }
-}
-
 /// What a command's handling answers (decision 14.124): accepted, with
 /// what its acceptance came to (`A`: a [`Handled`], or a SIMPLE call's
 /// [`HandledSync`](super::HandledSync)), or refused with one of its typed
@@ -627,10 +574,9 @@ impl<'k> Kernel<'k> {
         Kernel {
             registry,
             dead_letters: &Unlogged,
-            failure: FailureSetting {
-                mode: OnHandlerFailure::default(),
-                park_bound: DEFAULT_PARK_BOUND,
-            },
+            failure: FailureSetting::default(),
+            failures: &NO_OWN_SETTINGS,
+            memory: Arc::new(RuntimeMemory::new()),
             retry: OnRetryable::default(),
             wait: default_wait(THREADS),
             sync_deadline: default_sync_deadline(THREADS),
@@ -754,37 +700,52 @@ impl<'k> Kernel<'k> {
         self.sync_deadline
     }
 
-    /// Does `mode` once an event handler's own failure is dead-lettered
+    /// Does `mode` once an event handler's own failure is dead-lettered,
+    /// for every handler [`Kernel::handler_failures`] does not set apart
     /// ([`OnHandlerFailure::Park`] unless told otherwise; decision 14.163).
     pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> Kernel<'k> {
         self.failure.mode = mode;
         self
     }
 
-    /// What this kernel does once an event handler's own failure is
-    /// dead-lettered.
-    pub fn handler_failure(&self) -> OnHandlerFailure {
-        self.failure.mode
-    }
-
-    /// Parks at most `bound` streams of one handler: a failure that would
-    /// park one more halts the handler instead ([`DEFAULT_PARK_BOUND`]
-    /// unless told otherwise). At least one: a bound of 0 would halt on
-    /// every failure, which is [`OnHandlerFailure::Halt`]'s to say.
+    /// Parks at most `bound` streams of one handler, for every handler
+    /// [`Kernel::handler_failures`] does not set apart: a failure that
+    /// would park one more halts the handler instead
+    /// ([`DEFAULT_PARK_BOUND`](crate::DEFAULT_PARK_BOUND) unless told
+    /// otherwise).
     pub fn park_bound(mut self, bound: NonZeroU32) -> Kernel<'k> {
         self.failure.park_bound = bound;
         self
     }
 
-    /// How many streams of one handler this kernel parks at most.
-    pub fn parks_at_most(&self) -> NonZeroU32 {
-        self.failure.park_bound
+    /// Each handler `failures` names follows its own setting there, in
+    /// place of the application's (decision 14.163: every event handler
+    /// has its own). None by default.
+    pub fn handler_failures(mut self, failures: &'k HandlerFailures) -> Kernel<'k> {
+        self.failures = failures;
+        self
+    }
+
+    /// The failure setting event handler `component` follows: its own, or
+    /// the application's.
+    pub fn failure_setting(&self, component: &str) -> FailureSetting {
+        self.failures.of(component).unwrap_or(self.failure)
+    }
+
+    /// Holds what the runtime keeps of its handlers' failures in `memory`
+    /// (decision 14.165): which are halted, which streams an inline one
+    /// holds at a retryable failure it did not retry. One per store, shared
+    /// by every kernel built over it; by default the kernel's own, gone
+    /// with it.
+    pub fn remember_in(mut self, memory: Arc<RuntimeMemory>) -> Kernel<'k> {
+        self.memory = memory;
+        self
     }
 
     /// Whether event handler `handler`, its position at `position` on
     /// `stream`, is handed nothing there (decision 14.163): its stream
-    /// parked, or the handler halted, under this kernel's failure
-    /// setting. What a bus serving it asks before each step.
+    /// parked, or the handler halted, under its failure setting. What a
+    /// bus serving it asks before each step.
     pub(crate) async fn stopped<S: Store>(
         &self,
         store: &S,
@@ -795,15 +756,55 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, None);
         let mut port = StorePort::new(store, &letters, self.publishing());
         let at = (handler, stream, position);
-        stopped_by(self.failure, self.registry, &mut port, at).await
+        stopped_by(self.halts_of(handler), self.registry, &mut port, at).await
     }
 
-    /// Whether an event handler with `parked` streams held by its letters
-    /// is halted under this kernel's failure setting (decision 14.163):
-    /// under HALT at its first, under PARK past the park bound, under SKIP
-    /// never. What a host reports as HALTED.
-    pub fn halts_with(&self, parked: usize) -> bool {
-        self.failure.halted(parked)
+    /// What halts event handler `handler`: its setting and the runtime's
+    /// memory.
+    fn halts_of(&self, handler: &str) -> Halts<'_> {
+        Halts {
+            setting: self.failure_setting(handler),
+            memory: &self.memory,
+        }
+    }
+
+    /// Whether projector `name`'s failure `failure`, dead-lettered, moves
+    /// its position past the run (decision 14.163): under SKIP, and for a
+    /// run that does not decode under every setting (bad parsing never
+    /// retries). Otherwise the position stays at the run, and its letter
+    /// there parks the stream ([`Self::held_at_letter`]).
+    fn projector_passes(&self, name: &str, failure: &Report) -> bool {
+        self.failure_setting(name).mode == OnHandlerFailure::Skip
+            || super::route::is_unparseable_report(failure)
+    }
+
+    /// Projector `name`'s stream `stream` held at its letter (decision
+    /// 14.163): the halt alerted when the letter halts it, then the letter
+    /// kept, where its run starts; the position is not moved. A letter not
+    /// kept leaves the run owed, handed again.
+    async fn held_at_letter<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        name: &str,
+        stream: &Cover,
+    ) -> Result<(), StoreError> {
+        alert_halt(self.halts_of(name), self.registry, port, (name, stream)).await;
+        port.write_letters(None).await
+    }
+
+    /// Whether event handler `component`, `held` of its streams held by
+    /// its letters, is halted (decisions 14.163 and 14.165): from when they
+    /// reach its failure setting's halt until none holds it. What a host
+    /// reports as HALTED.
+    pub fn halted(&self, component: &str, held: usize) -> bool {
+        (self.memory).halted(component, self.failure_setting(component), held)
+    }
+
+    /// The streams event handler `component`, run inline, holds in memory
+    /// at a retryable failure it did not retry (decision 14.165): no
+    /// letter records them. What a host names among its held streams.
+    pub fn held_in_memory(&self, component: &str) -> Vec<Cover> {
+        self.memory.held_streams(component)
     }
 
     pub fn registry(&self) -> &'k Registry {
@@ -1475,7 +1476,9 @@ impl<'k> Kernel<'k> {
     /// sources, from its position on ([`Self::caught_up`]): what a resume
     /// hands, so what a crash, another process's commit or a projector
     /// registered after the history left owed is handed at least once. A
-    /// projector stops at its first failure, the others go on. The
+    /// projector stops at its first failure that holds a stream, the others
+    /// go on; one it passed (SKIP, or an input that does not decode) lets
+    /// its other streams flow at once (decision 14.163). The
     /// failures, by projector; a store that cannot list a source's streams
     /// or read a position or a stream is the error. A mark the store
     /// refuses or fails to write is neither ([`Self::hand`]): the events
@@ -1503,18 +1506,42 @@ impl<'k> Kernel<'k> {
         entry: &ProjectorEntry,
         letters: &CallLetters<'_>,
     ) -> Result<Result<(), Report>, StoreError> {
+        let mut failed = None;
         for source in &entry.sources {
             for cover in port.covers(source).await? {
                 let held = port.position(&entry.name, &cover).await?;
+                if self.projector_stopped(port, entry, (&cover, held)).await {
+                    continue;
+                }
                 let pages = port.read_from(&cover, held).await?.pages;
+                let end = pages.last().map_or(held, |page| page.plain_sequence() + 1);
                 let mut via = Via::Inline;
                 let caught = self.caught_up(port, entry, (&cover, held), pages, letters, &mut via);
-                if let Err(error) = caught.await {
+                let Err(error) = caught.await else {
+                    continue;
+                };
+                // Passed (SKIP, or a run that does not decode): its other
+                // streams flow at once (decision 14.163).
+                if !self.projector_past(port, entry, (&cover, end)).await {
                     return Ok(Err(error));
                 }
+                failed.get_or_insert(error);
             }
         }
-        Ok(Ok(()))
+        Ok(failed.map_or(Ok(()), Err))
+    }
+
+    /// Whether projector `entry`'s position on `cover`'s stream is at
+    /// `end` or past it: its failure there dead-lettered and passed. A
+    /// store that cannot say has it stop.
+    async fn projector_past<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        entry: &ProjectorEntry,
+        (cover, end): (&Cover, u64),
+    ) -> bool {
+        let at = port.position(&entry.name, cover).await;
+        at.is_ok_and(|at| at >= end)
     }
 
     /// Run every registered projector over what was written.
@@ -1545,9 +1572,9 @@ impl<'k> Kernel<'k> {
 
     /// Every registered projector over the `committed` events of its
     /// sources, in registration order, each handed each committed book
-    /// whole from its position on ([`Self::project_committed`]). A
-    /// projector stops at its first
-    /// failure, the others go on. The failures, by projector, once the
+    /// whole from its position on ([`Self::project_inline`]). A projector
+    /// stops at its first failure that holds a stream, the others go on.
+    /// The failures, by projector, once the
     /// dead letters they raised are kept in a write of their own (a
     /// projector's step has no caller left). A failure to keep them leaves
     /// them the call's answer alone: the failed call is retried, a
@@ -1595,16 +1622,50 @@ impl<'k> Kernel<'k> {
                     .await;
                 continue;
             }
-            let via = &mut Via::Inline;
-            for book in committed.steps.iter().filter(ours) {
-                let committed = self.project_committed(port, entry, book, letters, via);
-                if let Err(error) = committed.await {
-                    failures.push((entry.name.clone(), error));
-                    break;
-                }
+            if let Err(error) = self
+                .project_inline(port, entry, committed.steps, letters)
+                .await
+            {
+                failures.push((entry.name.clone(), error));
             }
         }
         failures
+    }
+
+    /// `books`, those of `entry`'s sources, through the inline projector
+    /// `entry` ([`Self::project_committed`]): its first failure, which
+    /// stops it unless it passed the book (SKIP, or a book that does not
+    /// decode; decision 14.163), when the books after it flow at once.
+    async fn project_inline<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        entry: &ProjectorEntry,
+        books: &[EventBook],
+        letters: &CallLetters<'_>,
+    ) -> Result<(), Report> {
+        let ours = |book: &&EventBook| {
+            !book.pages.is_empty()
+                && (book.cover.as_ref()).is_some_and(|c| entry.sources.contains(&c.aggregate))
+        };
+        let mut failed = None;
+        for book in books.iter().filter(ours) {
+            let via = &mut Via::Inline;
+            let Err(error) = self
+                .project_committed(port, entry, book, letters, via)
+                .await
+            else {
+                continue;
+            };
+            let (Some(cover), Some(last)) = (book.cover.as_ref(), book.pages.last()) else {
+                continue;
+            };
+            let end = last.plain_sequence() + 1;
+            if !self.projector_past(port, entry, (cover, end)).await {
+                return Err(failed.unwrap_or(error));
+            }
+            failed.get_or_insert(error);
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// `books`, what a SIMPLE call committed (a duplicate's own events
@@ -1643,7 +1704,10 @@ impl<'k> Kernel<'k> {
     /// ([`Self::hand`]). A store that cannot read the position or the
     /// events between has the book left unhanded, so nothing is handed out
     /// of stream order: it stays owed, handed from the mark by the stream's
-    /// next commit or a resume ([`Via::owed`]). A SIMPLE call's named
+    /// next commit or a resume ([`Via::owed`]). A projector whose stream
+    /// is parked, or which is halted, is handed nothing
+    /// ([`Self::projector_stopped`]): the book stays owed, and a SIMPLE
+    /// call naming it fails ([`Via::stopped`]). A SIMPLE call's named
     /// projector, `via` [`Via::Named`], is handed a book at or below its
     /// position again ([`Via::again`]): the call waits on its answer.
     async fn project_committed<S: Store>(
@@ -1660,7 +1724,14 @@ impl<'k> Kernel<'k> {
             return Ok(());
         };
         let (first, end) = (first.plain_sequence(), last.plain_sequence() + 1);
+        // An inline projector past the book has been handed it: nothing
+        // to stop. A named one is handed it again, so is asked first.
+        let inline = matches!(via, Via::Inline);
+        let asks = |held: u64| held < end || !inline;
         let held = match port.position(&entry.name, cover).await {
+            Ok(held) if asks(held) && self.projector_stopped(port, entry, (cover, held)).await => {
+                return via.stopped(entry, book);
+            }
             Ok(held) if held >= end => return via.again(entry, book).await,
             Ok(held) if held < first => match port.read_from(cover, held).await {
                 Ok(slice) => {
@@ -1677,6 +1748,22 @@ impl<'k> Kernel<'k> {
         };
         self.hand(port, entry, (cover, held, end), book, letters, via)
             .await
+    }
+
+    /// Whether projector `entry`, at `held` on `cover`'s stream, is
+    /// handed nothing there (decision 14.163): the stream parked by its
+    /// letter, or the projector halted ([`stopped_by`]); the stream's
+    /// events stay owed, handed once its letters are cleared. A store that
+    /// cannot say hands it.
+    async fn projector_stopped<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        entry: &ProjectorEntry,
+        (cover, held): (&Cover, u64),
+    ) -> bool {
+        let at = (entry.name.as_str(), cover, held);
+        let stopped = stopped_by(self.halts_of(&entry.name), self.registry, port, at);
+        stopped.await.unwrap_or(false)
     }
 
     /// `pages`, read from `cover`'s stream at `entry`'s position `held`,
@@ -1718,7 +1805,9 @@ impl<'k> Kernel<'k> {
     /// dead-lettered, the letter in the mark's write: a position moves only
     /// past what was handed or dead-lettered. A failure not dead-lettered
     /// (retrying off, or a named projector's, which is its caller's) leaves
-    /// the position, the book owed. A mark the store refuses leaves the
+    /// the position, the book owed. A dead-lettered failure moves it only
+    /// as the projector's failure setting says ([`Self::projector_passes`]);
+    /// held, its letter parks the stream ([`Self::held_at_letter`]). A mark the store refuses leaves the
     /// book owed below it, handed again by the stream's next commit or a
     /// resume: at least once, and no failure of the projector's.
     async fn hand<S: Store>(
@@ -1731,6 +1820,7 @@ impl<'k> Kernel<'k> {
         via: &mut Via<'_, '_>,
     ) -> Result<(), Report> {
         let raised = letters.count();
+        let inline = matches!(via, Via::Inline);
         let handed = match (book.pages.is_empty(), via) {
             (true, _) => Ok(()),
             (false, Via::Inline) => {
@@ -1743,7 +1833,21 @@ impl<'k> Kernel<'k> {
                     .await
             }
         };
-        let passed = handed.is_ok() || letters.count() > raised;
+        let lettered = letters.count() > raised;
+        // An inline run's hold with no letter (a retryable failure not
+        // retried) is the runtime's memory (decision 14.165).
+        match (&handed, inline && !lettered) {
+            (Ok(()), _) => self.memory.release(&entry.name, cover),
+            (Err(_), true) => self.memory.hold(&entry.name, cover),
+            (Err(_), false) => {}
+        }
+        let passed = match &handed {
+            Ok(()) => true,
+            Err(failure) => lettered && self.projector_passes(&entry.name, failure),
+        };
+        if lettered && !passed {
+            let _owed = self.held_at_letter(port, &entry.name, cover).await;
+        }
         if passed {
             let advance = Advance {
                 handler: &entry.name,
@@ -1874,6 +1978,17 @@ impl<'w> Via<'_, 'w> {
         match self {
             Via::Inline => Ok(()),
             Via::Named { waited, .. } => Err(waited.unread(&entry.name, book, error)),
+        }
+    }
+
+    /// `book`, which `entry` is handed nothing of, its stream parked or
+    /// itself halted (decision 14.163): an inline projector's stays owed,
+    /// no failure; a named one's fails the call, which cannot answer that
+    /// projection and gives no partial answer ([`Waited::stopped`]).
+    fn stopped(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
+        match self {
+            Via::Inline => Ok(()),
+            Via::Named { waited, .. } => Err(waited.stopped(&entry.name, book)),
         }
     }
 
@@ -2013,7 +2128,11 @@ struct Run<'k> {
     sampled: &'k Sampled,
     /// The call's dead letters, the log's lines among them.
     letters: &'k CallLetters<'k>,
+    /// The application's failure setting, and each handler's own.
     failure: FailureSetting,
+    failures: &'k HandlerFailures,
+    /// What the runtime holds of its handlers' failures in memory.
+    memory: Arc<RuntimeMemory>,
     /// The streams to settle, and the path to each: each settled from
     /// each of its policies' positions on.
     queue: VecDeque<(Cover, Vec<Step>)>,
@@ -2229,6 +2348,8 @@ impl<'k> Run<'k> {
             sampled,
             letters,
             failure: kernel.failure,
+            failures: kernel.failures,
+            memory: Arc::clone(&kernel.memory),
             queue: VecDeque::new(),
             recorded: Recorded::default(),
             retry: kernel.retry,
@@ -2236,6 +2357,33 @@ impl<'k> Run<'k> {
             snapshots: kernel.snapshots,
             window_cap: kernel.window_cap,
             metrics: kernel.metrics,
+        }
+    }
+
+    /// The failure setting event handler `handler` follows: its own, or
+    /// the application's.
+    fn failure_of(&self, handler: &str) -> FailureSetting {
+        self.failures.of(handler).unwrap_or(self.failure)
+    }
+
+    /// Keep in memory what `handler`'s step on `source` came to (decision
+    /// 14.165): `ran`, whatever it held there is released; failed with no
+    /// letter raised since `raised` (a retryable failure not retried, a
+    /// store failure), its position stays with no letter to say so, and the
+    /// stream is held in memory until a later step lands.
+    fn remember(&self, handler: &str, source: &Cover, ran: bool, raised: usize) {
+        match ran {
+            true => self.memory.release(handler, source),
+            false if self.letters.count() == raised => self.memory.hold(handler, source),
+            false => {}
+        }
+    }
+
+    /// What halts `handler`: its setting, and the runtime's memory of it.
+    fn halts(&self, handler: &str) -> Halts<'_> {
+        Halts {
+            setting: self.failure_of(handler),
+            memory: &self.memory,
         }
     }
 
@@ -2466,6 +2614,8 @@ impl<'k> Run<'k> {
     /// trigger: no policy is called for it (decision 14.106). Only an event
     /// a policy is handed is upcast ([`Run::parts`]), one stored event at a
     /// time: the parent's below an edition's fork, read with it, never is.
+    /// A failure dead-lettered and passed lets the run go on at once; one
+    /// that holds the position ends it ([`Run::went_on`]).
     async fn settle_stream<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -2491,6 +2641,7 @@ impl<'k> Run<'k> {
         }
         let owed = positions.iter().copied().min().unwrap_or_default();
         let slice = port.read_from(source, owed).await.map_err(store)?;
+        let mut failed = None;
         // An edition's run starts at its fork: below it is its parent's
         // timeline, settled there. Its own fork is the highest read (a
         // stream forked from an edition reads its ancestors' below it).
@@ -2512,19 +2663,56 @@ impl<'k> Run<'k> {
                     continue;
                 }
                 let trigger = (positions[k], parts.as_slice());
-                self.run_policy(port, policy, source, trigger, path).await?;
+                let raised = self.letters.count();
+                let ran = self.run_policy(port, policy, source, trigger, path).await;
+                self.remember(policy.name(), source, ran.is_ok(), raised);
+                let at = (policy.name(), source, page, self.letters.count() > raised);
                 // Settled: its mark moved the position past the trigger.
-                positions[k] = page.plain_sequence() + 1;
+                positions[k] = self.went_on(port, at, ran, &mut failed).await?;
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Where `handler`'s run over `source` goes after its step on `page`
+    /// came to `ran`: the position after the page when it landed, or when
+    /// it failed, was dead-lettered (`lettered`) and its position moved
+    /// past the page anyway (SKIP, or an input that does not parse: the
+    /// stream flows at once, decision 14.163), the failure kept in `failed`
+    /// for the call's answer (a store's over another, [`keep_failure`]). A
+    /// failure no letter records (a store's, a retryable one held) or one
+    /// that holds the position stops the run: the kept failure, or this
+    /// one.
+    pub(super) async fn went_on<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        (handler, source, page, lettered): (&str, &Cover, &EventPage, bool),
+        ran: Result<(), Failed>,
+        failed: &mut Option<Failed>,
+    ) -> Result<u64, Failed> {
+        let next = page.plain_sequence() + 1;
+        let Err(failure) = ran else {
+            return Ok(next);
+        };
+        let kept = keep_failure(failed.take(), failure);
+        if !lettered {
+            return Err(kept);
+        }
+        match port.position(handler, source).await {
+            Ok(at) if at >= next => {
+                *failed = Some(kept);
+                Ok(at)
+            }
+            _ => Err(kept),
+        }
     }
 
     /// Whether event handler `handler`, at `position` on `stream`, is handed
     /// nothing there (decision 14.163): its stream parked, a letter it
     /// failed on sitting at its position ([`StorePort::parked`]); or the
-    /// handler halted, as many streams held by its letters as its failure
-    /// setting halts at ([`FailureSetting::halted`]). Under SKIP nothing
+    /// handler halted, from when the streams its letters hold reach its
+    /// failure setting's halt until none does ([`RuntimeMemory`]; decision
+    /// 14.165). Under SKIP nothing
     /// stops it: a stream parked under another setting is handed its
     /// trigger again, which fails under its kept letter's key and moves
     /// past.
@@ -2535,13 +2723,8 @@ impl<'k> Run<'k> {
         stream: &Cover,
         position: u64,
     ) -> Result<bool, StoreError> {
-        stopped_by(
-            self.failure,
-            self.registry,
-            port,
-            (handler, stream, position),
-        )
-        .await
+        let at = (handler, stream, position);
+        stopped_by(self.halts(handler), self.registry, port, at).await
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now: the
@@ -2949,10 +3132,14 @@ impl<'k> Run<'k> {
         positions: &[Advance<'_>],
     ) -> Result<(), StepError> {
         let store = |e| StepError::Kernel(KernelError::Store(e));
-        if self.failure.mode == OnHandlerFailure::Skip {
-            return port.write_positions(positions).await.map_err(store);
+        let skips = |a: &&Advance<'_>| self.failure_of(a.handler).mode == OnHandlerFailure::Skip;
+        let (past, held): (Vec<&Advance<'_>>, Vec<&Advance<'_>>) =
+            positions.iter().partition(skips);
+        if !past.is_empty() {
+            let past: Vec<Advance<'_>> = past.into_iter().copied().collect();
+            port.write_positions(&past).await.map_err(store)?;
         }
-        for advance in positions {
+        for advance in held {
             let trigger = advance.next.saturating_sub(1);
             self.alert_halt(port, advance.handler, advance.stream).await;
             port.write_letters(Some((advance.stream, trigger)))
@@ -2971,7 +3158,8 @@ impl<'k> Run<'k> {
 
     /// Alert that `handler` halts at the failure about to hold `stream`
     /// (decision 14.163): under HALT, always; under PARK, when its parked
-    /// streams other than `stream` already fill its park bound. Read
+    /// streams other than `stream` already fill its park bound. The halt
+    /// is kept in the runtime's memory from then on (decision 14.165). Read
     /// before the failure's letter is kept; a store that cannot say is no
     /// alert.
     async fn alert_halt<S: Store>(
@@ -2980,14 +3168,7 @@ impl<'k> Run<'k> {
         handler: &str,
         stream: &Cover,
     ) {
-        let sources = self.registry.sources_of(handler);
-        let Ok(held) = port.held_streams(handler, &sources).await else {
-            return;
-        };
-        let others = held.iter().filter(|held| *held != stream).count();
-        if self.failure.halted(others + 1) {
-            log::halted(handler, self.failure.park_bound.get(), others + 1);
-        }
+        alert_halt(self.halts(handler), self.registry, port, (handler, stream)).await;
     }
 
     /// `checked`, an output `sender` sent for its trigger, as a step of its
@@ -3167,13 +3348,24 @@ impl<'k> Run<'k> {
         let (answered, retries) = self.retrying(call).await;
         let error = match answered {
             Ok(answer) => match self.refusal_orders(policy, event, delivered, answer) {
-                Ok(orders) => return Ok(orders),
-                Err(error) => error,
+                Ok(orders) => match self.malformed(&orders) {
+                    None => return Ok(orders),
+                    Some(malformed) => KernelError::Malformed(malformed),
+                },
+                Err(error) => KernelError::Router(error),
             },
-            Err(error) => error,
+            Err(error) => KernelError::Router(error),
         };
         let component = Component::policy(policy.name());
-        Err(self.refusal_bug(component, request, KernelError::Router(error), retries))
+        Err(self.refusal_bug(component, request, error, retries))
+    }
+
+    /// The first of `orders` the kernel would refuse as any input
+    /// ([`Order::check`]): a refusal callback's answer holding it is its
+    /// bug, dead-lettered rejected_refusal before anything is sent.
+    fn malformed(&self, orders: &[Order]) -> Option<crate::Malformed> {
+        let catalog = self.registry.catalog();
+        orders.iter().find_map(|order| order.check(catalog).err())
     }
 
     /// An event handler's refusal callback's bug, `error`: `refused`, the
@@ -3399,17 +3591,25 @@ fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
     matches!(failure, Failure::Kernel(error) if senders_own(error) || unparsed_output(error))
 }
 
+/// What halts an event handler: its failure setting, and the runtime's
+/// memory of its halt (decision 14.165).
+#[derive(Clone, Copy)]
+struct Halts<'h> {
+    setting: FailureSetting,
+    memory: &'h RuntimeMemory,
+}
+
 /// Whether `handler`, at `position` on `stream`, is handed nothing there
-/// under `failure` ([`Run::stopped`]): never under SKIP; its stream parked
-/// by a letter at its position; or the handler halted by the streams its
-/// letters hold.
+/// as `halts` says ([`Run::stopped`]): never under SKIP; its stream parked
+/// by a letter at its position; or the handler halted, the streams its
+/// letters hold having reached its halt and not yet all cleared.
 async fn stopped_by<S: Store>(
-    failure: FailureSetting,
+    halts: Halts<'_>,
     registry: &Registry,
     port: &mut StorePort<'_, S>,
     (handler, stream, position): (&str, &Cover, u64),
 ) -> Result<bool, StoreError> {
-    if failure.mode == OnHandlerFailure::Skip {
+    if halts.setting.mode == OnHandlerFailure::Skip {
         return Ok(false);
     }
     if port.parked(handler, stream, position).await? {
@@ -3418,7 +3618,29 @@ async fn stopped_by<S: Store>(
     let held = port
         .held_streams(handler, &registry.sources_of(handler))
         .await?;
-    Ok(failure.halted(held.len()))
+    Ok(halts.memory.halted(handler, halts.setting, held.len()))
+}
+
+/// Alert that `handler` halts at the failure about to hold `stream`, as
+/// `halts` says (decision 14.163): under HALT, always; under PARK, when its
+/// held streams other than `stream` already fill its park bound. The halt
+/// is kept in the runtime's memory from then on (decision 14.165). Read
+/// before the failure's letter is kept; a store that cannot say is no
+/// alert.
+async fn alert_halt<S: Store>(
+    halts: Halts<'_>,
+    registry: &Registry,
+    port: &mut StorePort<'_, S>,
+    (handler, stream): (&str, &Cover),
+) {
+    let sources = registry.sources_of(handler);
+    let Ok(held) = port.held_streams(handler, &sources).await else {
+        return;
+    };
+    let others = held.iter().filter(|held| *held != stream).count();
+    if halts.memory.halted(handler, halts.setting, others + 1) {
+        log::halted(handler, halts.setting.park_bound.get(), others + 1);
+    }
 }
 
 /// Whether `error`, a destination's answer to an event handler's output,
@@ -3623,6 +3845,12 @@ mod projectors_tests;
 #[cfg(test)]
 #[path = "projector_positions.test.rs"]
 mod projector_positions_tests;
+
+// An inline projector's own failure under its failure setting: SKIP,
+// PARK and HALT, a run that does not decode, a transient held in memory.
+#[cfg(test)]
+#[path = "projector_failures.test.rs"]
+mod projector_failures_tests;
 
 // Same-stream concurrency, optimistic: forced races on one stream.
 #[cfg(test)]

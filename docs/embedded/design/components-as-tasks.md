@@ -82,7 +82,12 @@ angzarr code starts its own runtime.
     a committed book from its position, the events between read from the
     store first: at least once, in stream order;
   - a failure is the caller's `Failure::Projection`; a dead-lettered failure
-    moves the mark with its letter.
+    moves the mark with its letter under SKIP, or for an event that does
+    not decode; under PARK and HALT the letter, kept where the mark stays,
+    holds the stream, and a halted projector is handed nothing (decision
+    14.163); a retryable failure not retried, with no letter, holds the
+    stream in the runtime's memory until a later run lands (decision
+    14.165).
 - **A sync call's named projectors** (`Kernel::handle_sync`) are handed the
   call's books through `sync::Waited::project`, guarded by
   `sync::guarded_dispatch` (`catch_unwind`), and their position moves past

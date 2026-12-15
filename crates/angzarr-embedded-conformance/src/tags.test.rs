@@ -156,19 +156,6 @@ const UNBOUND_FOLD: Tag = Tag {
     why: "the fold is business code's (angzarr-router's Rebuilder), and no runner runs these: the router's runs the handler-contract tier only, and this tier's scripted business code folds no typed state",
 };
 
-/// An inline handler's position held at a failure that wrote no letter
-/// (a retryable failure not retried, a chain too deep, a store failure)
-/// leaves nothing persisted that tells it from work owed after a crash or
-/// a chain in flight: the store holds the position and no letter. The
-/// kernel names a stream held at a failure only by the letter at its
-/// position (`angzarr_ports::held_at_failure`, decision 14.161). Naming
-/// the unlettered hold needs state the decision does not settle: held in
-/// the host's memory, or persisted beside the position.
-const UNBOUND_UNLETTERED_HOLD: Tag = Tag {
-    name: "unbound_unlettered_hold",
-    why: "an inline position held at a failure that wrote no letter has no persisted signal",
-};
-
 const UNBOUND: Tag = Tag {
     name: "unbound",
     why: "no step binding drives it yet",
@@ -251,22 +238,23 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
     why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
-/// The failure setting a policy and a process manager follow
-/// (`Kernel::on_handler_failure`, decision 14.163) is built and unit
-/// tested in angzarr-embedded (handle.test.rs, handler_failures.test.rs,
-/// process_manager.test.rs); these scenarios' steps (a handler given its
-/// setting, its park and its halt as outcomes) are not bound yet.
-const UNBOUND_FAILURE_SETTING: Tag = Tag {
-    name: "unbound_failure_setting",
-    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for a policy and a process manager and unit tested in angzarr-embedded; this scenario's steps are not bound yet",
+/// An outline whose step is a placeholder named with a space
+/// (`<destination failure>`): the runner leaves it unsubstituted, so the
+/// step reaches the bindings as `<destination failure>` and none matches.
+/// A one-word name would be substituted; the spec's to rename.
+const SPACED_PLACEHOLDER: Tag = Tag {
+    name: "unbound_spaced_placeholder",
+    why: "the outline's step is a placeholder named with a space, which the runner leaves unsubstituted, so no binding can match it",
 };
 
-/// A projector's failure setting (decision 14.163): a projector, inline
-/// or served, still moves past a failure it dead-letters; its park and
-/// halt are their own unit of work.
-const UNBOUND_PROJECTOR_FAILURE_SETTING: Tag = Tag {
-    name: "unbound_projector_failure_setting",
-    why: "a projector's PARK and HALT (decision 14.163) are not built: a projector, inline or served, moves past the failure it dead-letters",
+/// The failure setting (SKIP, PARK, HALT; decision 14.163) is built for
+/// every event handler and bound in handler_failure.test.rs; these
+/// scenarios drive what no binding drives yet: an outbox relay's rejection
+/// after the policy's position moved past (C-1168), and a destination
+/// router that cannot decode a policy's fact (C-1145).
+const UNBOUND_FAILURE_SETTING: Tag = Tag {
+    name: "unbound_failure_setting",
+    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for every event handler; this scenario's outbox relay or destination decode failure is not bound yet",
 };
 
 /// The DLQ admin every runtime that keeps dead letters serves (decisions
@@ -277,11 +265,13 @@ const UNBOUND_DLQ_ADMIN: Tag = Tag {
     why: "the DLQ admin's replay, store-wide listing and denial (decisions 14.132 and 14.162) are their own unit of work",
 };
 
-/// ResumeHalt (decision 14.163): an operator's resume of a halted handler,
-/// built with the DLQ admin in its own unit of work.
-const UNBOUND_RESUME_HALT: Tag = Tag {
-    name: "unbound_resume_halt",
-    why: "ResumeHalt (decision 14.163) is built with the DLQ admin, in its own unit of work; no handler halts yet",
+/// A runtime's own liveness and readiness (decision 14.164): the named
+/// grpc.health statuses, core's RuntimeReadiness, the store's failure
+/// classes and UNWRITABLE, a dead serve's rejoin, and the readiness admin's
+/// runtime readiness. Built in its own unit of work.
+const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
+    name: "unbound_runtime_health",
+    why: "a runtime's own liveness and readiness (decision 14.164) is its own unit of work",
 };
 
 /// An operator's suspension of a handler at one root or a whole aggregate
@@ -334,11 +324,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0447", NO_CLAIM_CHECK),
     ("C-0732", IN_PROCESS_CHAIN),
     ("C-0733", IN_PROCESS_CHAIN),
-    ("C-1141#1", UNBOUND_FAILURE_SETTING),
-    ("C-1141#2", UNBOUND_FAILURE_SETTING),
-    ("C-1141#3", UNBOUND_FAILURE_SETTING),
-    ("C-1141#4", UNBOUND),
-    ("C-1141#5", UNBOUND),
     // dlq_admin.feature
     ("C-0802", NO_DLQ_ADMIN),
     ("C-1029", NO_DLQ_ADMIN),
@@ -365,34 +350,18 @@ const TAGGED: &[(&str, Tag)] = &[
     // edition_propagation.feature
     // fact_flow.feature
     // handler_failure.feature
-    ("C-1157", UNBOUND_FAILURE_SETTING),
-    ("C-1158", UNBOUND_PROJECTOR_FAILURE_SETTING),
     ("C-1159", UNBOUND_DLQ_ADMIN),
     ("C-1160#1", UNBOUND_DLQ_ADMIN),
     ("C-1160#2", UNBOUND_DLQ_ADMIN),
-    ("C-1161", UNBOUND_FAILURE_SETTING),
     ("C-1162#1", UNBOUND_DLQ_ADMIN),
     ("C-1162#2", UNBOUND_DLQ_ADMIN),
     ("C-1162#3", UNBOUND_DLQ_ADMIN),
-    ("C-1163", UNBOUND_PROJECTOR_FAILURE_SETTING),
-    ("C-1164", UNBOUND_FAILURE_SETTING),
-    ("C-1165#1", UNBOUND_FAILURE_SETTING),
-    ("C-1165#2", UNBOUND_FAILURE_SETTING),
-    ("C-1165#3", UNBOUND_FAILURE_SETTING),
-    ("C-1166#1", UNBOUND_FAILURE_SETTING),
-    ("C-1166#2", UNBOUND_FAILURE_SETTING),
-    ("C-1166#3", UNBOUND_FAILURE_SETTING),
-    ("C-1166#4", UNBOUND_FAILURE_SETTING),
-    ("C-1167", UNBOUND_FAILURE_SETTING),
+    ("C-1166#1", SPACED_PLACEHOLDER),
+    ("C-1166#2", SPACED_PLACEHOLDER),
+    ("C-1166#3", SPACED_PLACEHOLDER),
+    ("C-1166#4", SPACED_PLACEHOLDER),
     ("C-1168", UNBOUND_FAILURE_SETTING),
-    ("C-1169#1", UNBOUND_FAILURE_SETTING),
-    ("C-1169#2", UNBOUND_FAILURE_SETTING),
-    ("C-1170#1", UNBOUND_PROJECTOR_FAILURE_SETTING),
-    ("C-1170#2", UNBOUND_PROJECTOR_FAILURE_SETTING),
     // handler_suspension.feature
-    ("C-1173", UNBOUND_RESUME_HALT),
-    ("C-1174", UNBOUND_RESUME_HALT),
-    ("C-1175", UNBOUND_RESUME_HALT),
     ("C-1176", UNBOUND_SUSPENSION),
     ("C-1177", UNBOUND_SUSPENSION),
     ("C-1178#1", UNBOUND_SUSPENSION),
@@ -405,6 +374,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1182", UNBOUND_SUSPENSION),
     ("C-1183#1", UNBOUND_SUSPENSION),
     ("C-1183#2", UNBOUND_SUSPENSION),
+    ("C-1209", UNBOUND_SUSPENSION),
+    ("C-1210", UNBOUND_SUSPENSION),
     // policy_addressing.feature
     // policy_facts.feature
     ("C-0977", SLICE_7D_FACT_STALL),
@@ -428,10 +399,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // letter from the store is bound (C-1131).
     ("C-1130", NO_DLQ_ADMIN),
     ("C-1132", NO_DLQ_ADMIN),
-    ("C-1147", UNBOUND_UNLETTERED_HOLD),
-    ("C-1171#1", UNBOUND_PROJECTOR_FAILURE_SETTING),
-    ("C-1171#2", UNBOUND_PROJECTOR_FAILURE_SETTING),
-    ("C-1172", UNBOUND_PROJECTOR_FAILURE_SETTING),
     ("C-1184", UNBOUND_SUSPENSION),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
@@ -446,6 +413,27 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0554#1", NO_QUERY_SNAPSHOT),
     ("C-0555#1", NO_QUERY_SNAPSHOT),
     ("C-0560#1", NO_QUERY_SNAPSHOT),
+    // runtime_health.feature
+    ("C-1185", UNBOUND_RUNTIME_HEALTH),
+    ("C-1186", UNBOUND_RUNTIME_HEALTH),
+    ("C-1187", UNBOUND_RUNTIME_HEALTH),
+    ("C-1188", UNBOUND_RUNTIME_HEALTH),
+    ("C-1189", UNBOUND_RUNTIME_HEALTH),
+    ("C-1190", UNBOUND_RUNTIME_HEALTH),
+    ("C-1191#1", UNBOUND_RUNTIME_HEALTH),
+    ("C-1191#2", UNBOUND_RUNTIME_HEALTH),
+    ("C-1191#3", UNBOUND_RUNTIME_HEALTH),
+    ("C-1192", UNBOUND_RUNTIME_HEALTH),
+    ("C-1193", UNBOUND_RUNTIME_HEALTH),
+    ("C-1194#1", UNBOUND_RUNTIME_HEALTH),
+    ("C-1194#2", UNBOUND_RUNTIME_HEALTH),
+    ("C-1194#3", UNBOUND_RUNTIME_HEALTH),
+    ("C-1195", UNBOUND_RUNTIME_HEALTH),
+    ("C-1196", UNBOUND_RUNTIME_HEALTH),
+    ("C-1197", UNBOUND_RUNTIME_HEALTH),
+    ("C-1198", UNBOUND_RUNTIME_HEALTH),
+    ("C-1199", UNBOUND_RUNTIME_HEALTH),
+    ("C-1200", UNBOUND_RUNTIME_HEALTH),
     // state_building.feature
     ("C-0281", UNBOUND_FOLD),
     ("C-0282", UNBOUND_FOLD),

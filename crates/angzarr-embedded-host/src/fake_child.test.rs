@@ -303,6 +303,8 @@ pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentCon
         inherit_env: false,
         expose: Default::default(),
         scaffold: Default::default(),
+        on_handler_failure: None,
+        park_bound: None,
     }
 }
 

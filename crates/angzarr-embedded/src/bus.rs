@@ -376,6 +376,22 @@ where
     }
 }
 
+impl<S: Store + Outbox> KernelDispatch<'_, S> {
+    /// What the bus answers for `item` when its handler `name` is handed
+    /// nothing: its stream parked, or the handler halted, by its failure
+    /// setting (decision 14.163), held and asked again on the bus's
+    /// backoff until its letters are cleared; held too when the store
+    /// cannot say. None when it is handed the item.
+    async fn stopped(&self, name: &str, item: &Item<'_>) -> Option<Answer> {
+        let stopped = (self.kernel).stopped(self.store, name, item.stream, item.recorded);
+        match stopped.await {
+            Ok(false) => None,
+            Ok(true) => Some(Answer::Held(Report::of(&Stopped::of(name, item.stream)))),
+            Err(error) => Some(Answer::Held(Report::of(&KernelError::Store(error)))),
+        }
+    }
+}
+
 impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     type Projector = Box<dyn DynProjectorHandler>;
     type Policy = BusPolicy;
@@ -469,6 +485,9 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         name: &'a str,
         item: Item<'a>,
     ) -> Answer {
+        if let Some(stopped) = self.stopped(name, &item).await {
+            return stopped;
+        }
         let (book, at) = {
             let catalog = self.kernel.registry().catalog();
             let next = item.sequence + 1;
@@ -540,14 +559,8 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 Err(error) => Answer::Held(Report::of(&KernelError::Store(error))),
             };
         }
-        // A stream parked, or a handler halted, by its failure setting is
-        // handed nothing (decision 14.163): held, asked again on the
-        // bus's backoff, until an operator clears the letter.
-        let stopped = (self.kernel).stopped(self.store, name, item.stream, item.recorded);
-        match stopped.await {
-            Ok(false) => {}
-            Ok(true) => return Answer::Held(Report::of(&Stopped::of(name, item.stream))),
-            Err(error) => return Answer::Held(Report::of(&KernelError::Store(error))),
+        if let Some(stopped) = self.stopped(name, &item).await {
+            return stopped;
         }
         let now = (self.clock)();
         let at = (item.stream, item.recorded);

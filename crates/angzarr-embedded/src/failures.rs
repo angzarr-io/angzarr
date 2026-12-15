@@ -1,0 +1,257 @@
+//! An event handler's failure setting (decision 14.163), each handler's
+//! own with the application's as its default, and what the runtime holds
+//! about its handlers' failures in memory, never in the store (decision
+//! 14.165): which handlers are halted, and which streams an inline handler
+//! holds at a retryable failure it did not retry.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use angzarr_ports::{CommitSignal, CommitWait};
+use angzarr_proto::v1::Cover;
+
+/// What an event handler (a policy, a process manager, a projector) does
+/// once its OWN failure is dead-lettered and alerted (decision 14.163,
+/// `on_handler_failure`): its fatal bug, its retryable failure at the retry
+/// cap, its malformed output (an answer the kernel's checks refuse, an
+/// output its destination rejects as the sender's own) and its refusal
+/// callback's failure. The retry policy ([`OnRetryable`](crate::OnRetryable))
+/// applies first: a retryable failure reaches the setting only at the cap.
+/// Two failures never reach it, whatever it says: an input that does not
+/// decode (bad parsing never retries), dead-lettered and moved past; and a
+/// destination's failure of a command or fact the handler sent (its own
+/// bug, the retry cap, the race re-run cap), which moves the sender past
+/// while it reports UNDELIVERED.
+///
+/// A held stream is held by its letter: the letter the handler failed on,
+/// at the sequence its position stays on, parks it, so a restart finds it
+/// parked still, and the parked event is not handed again on its own.
+/// Deleting the letter releases it. A store that keeps no dead letters
+/// (`EventStore::letter_reads` offers none) parks nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum OnHandlerFailure {
+    /// Move the position past the failed event: the stream goes on, the
+    /// letter the record to replay.
+    Skip,
+    /// Hold that stream at the failed event: its later events wait behind
+    /// it, in order, while every other stream of the handler flows. Past
+    /// the park bound ([`FailureSetting::park_bound`]) the handler halts
+    /// instead.
+    #[default]
+    Park,
+    /// Hold the stream at the failed event and stop the whole handler: no
+    /// stream of it is handed anything until every letter holding it is
+    /// cleared.
+    Halt,
+}
+
+/// How many streams of one handler may be parked at once by default
+/// (decision 14.163): a failure that would park one more halts it.
+pub const DEFAULT_PARK_BOUND: NonZeroU32 = match NonZeroU32::new(100) {
+    Some(bound) => bound,
+    None => unreachable!(),
+};
+
+/// One event handler's failure setting: its mode and its park bound
+/// (decision 14.163). By default [`OnHandlerFailure::Park`] with
+/// [`DEFAULT_PARK_BOUND`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FailureSetting {
+    /// What the handler does once its own failure is dead-lettered.
+    pub mode: OnHandlerFailure,
+    /// How many of its streams may be parked at once: a failure that would
+    /// park one more halts it. At least one: a bound of 0 would halt on
+    /// every failure, which is [`OnHandlerFailure::Halt`]'s to say.
+    pub park_bound: NonZeroU32,
+}
+
+impl Default for FailureSetting {
+    fn default() -> Self {
+        FailureSetting {
+            mode: OnHandlerFailure::default(),
+            park_bound: DEFAULT_PARK_BOUND,
+        }
+    }
+}
+
+impl FailureSetting {
+    /// Whether `held` streams held by a handler's letters halt it: under
+    /// HALT at its first; under PARK past its bound; under SKIP never (a
+    /// stream parked under another setting stays parked). What a halt
+    /// starts at, and what a restart re-derives it from (decision 14.165).
+    pub(crate) fn halts_at(self, held: usize) -> bool {
+        match self.mode {
+            OnHandlerFailure::Skip => false,
+            OnHandlerFailure::Park => held > self.park_bound.get() as usize,
+            OnHandlerFailure::Halt => held > 0,
+        }
+    }
+}
+
+/// Each event handler's own failure setting, by its component name: what
+/// overrides the application's for it (decision 14.163: every event
+/// handler has its own `on_handler_failure`). A handler it does not name
+/// follows the application's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandlerFailures {
+    components: BTreeMap<String, FailureSetting>,
+}
+
+impl HandlerFailures {
+    /// None: every handler follows the application's setting.
+    pub const fn new() -> HandlerFailures {
+        HandlerFailures {
+            components: BTreeMap::new(),
+        }
+    }
+
+    /// The handler `component` follows `setting`, in place of the
+    /// application's.
+    pub fn component(mut self, component: &str, setting: FailureSetting) -> HandlerFailures {
+        self.components.insert(component.to_string(), setting);
+        self
+    }
+
+    /// `component`'s own setting, if it has one.
+    pub fn of(&self, component: &str) -> Option<FailureSetting> {
+        self.components.get(component).copied()
+    }
+}
+
+/// What a runtime holds about its event handlers' failures in memory,
+/// never in its store (decision 14.165), so a restart, which starts with
+/// an empty one, re-derives it from the letters:
+///
+/// - **Halted handlers.** A handler is halted from the moment the letters
+///   holding it reach its failure setting's halt (under HALT the first,
+///   under PARK one past its park bound) until NO letter holds it: a halt
+///   clears itself, and nothing else lifts it, so clearing letters down to
+///   within the park bound leaves it halted. A restart re-derives it from
+///   the letters alone: under PARK halted if they number more than the
+///   bound, under HALT if any remains.
+/// - **Inline transient holds.** A stream an inline handler holds at a
+///   retryable failure it did not retry (retrying off): a transient is
+///   never dead-lettered, so no letter records the hold. Readiness names it
+///   (DEGRADED, 0 letters); the handler's next step that succeeds on the
+///   stream releases it; after a restart the stream is work owed, run by
+///   [`Kernel::resume`](crate::Kernel::resume).
+///
+/// One per store: a handler's letters, and so its halt, are its store's.
+/// Shared by every kernel the application builds over that store
+/// ([`Kernel::remember_in`](crate::Kernel::remember_in)). Neither a hold
+/// nor a halt is a commit, so a host watching readiness waits on
+/// [`RuntimeMemory::changed`] beside the store's commits.
+#[derive(Default)]
+pub struct RuntimeMemory {
+    held: Mutex<Held>,
+    changed: CommitSignal,
+}
+
+impl std::fmt::Debug for RuntimeMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeMemory")
+            .field("held", &*self.lock())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a [`RuntimeMemory`] holds.
+#[derive(Debug, Default)]
+struct Held {
+    halted: BTreeSet<String>,
+    transient: BTreeMap<String, Vec<Cover>>,
+}
+
+impl RuntimeMemory {
+    /// Nothing held: what a runtime starts with.
+    pub fn new() -> RuntimeMemory {
+        RuntimeMemory::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A wait armed now, resolved at the next change of what the memory
+    /// holds (a stream held or released, a handler halted or its halt
+    /// cleared): a host reads readiness again then. Arm it before reading,
+    /// so a change between the read and the wait is not missed.
+    pub fn changed(&self) -> CommitWait {
+        self.changed.wait()
+    }
+
+    /// Wakes every [`RuntimeMemory::changed`] wait when `moved`.
+    fn moved(&self, moved: bool) {
+        if moved {
+            self.changed.notify();
+        }
+    }
+
+    /// Whether `handler`, `held` of its streams held by its letters, is
+    /// halted under `setting`: halted once they reach its halt, and kept
+    /// halted until none holds it (decision 14.165). Kept in memory as it
+    /// is asked.
+    pub(crate) fn halted(&self, handler: &str, setting: FailureSetting, held: usize) -> bool {
+        let (halted, moved) = {
+            let mut memory = self.lock();
+            if held == 0 || setting.mode == OnHandlerFailure::Skip {
+                (false, memory.halted.remove(handler))
+            } else if setting.halts_at(held) {
+                (true, memory.halted.insert(handler.to_string()))
+            } else {
+                (memory.halted.contains(handler), false)
+            }
+        };
+        self.moved(moved);
+        halted
+    }
+
+    /// `handler`, run inline, holds `stream` at a retryable failure it did
+    /// not retry.
+    pub(crate) fn hold(&self, handler: &str, stream: &Cover) {
+        let moved = {
+            let mut memory = self.lock();
+            let held = memory.transient.entry(handler.to_string()).or_default();
+            let new = !held.contains(stream);
+            if new {
+                held.push(stream.clone());
+            }
+            new
+        };
+        self.moved(moved);
+    }
+
+    /// `handler` handled a step on `stream`: whatever it held there in
+    /// memory is released.
+    pub(crate) fn release(&self, handler: &str, stream: &Cover) {
+        let moved = {
+            let mut memory = self.lock();
+            let Some(held) = memory.transient.get_mut(handler) else {
+                return;
+            };
+            let before = held.len();
+            held.retain(|s| s != stream);
+            let moved = held.len() < before;
+            if held.is_empty() {
+                memory.transient.remove(handler);
+            }
+            moved
+        };
+        self.moved(moved);
+    }
+
+    /// The streams `handler` holds in memory at a retryable failure it
+    /// did not retry, in the order it came to hold them.
+    pub fn held_streams(&self, handler: &str) -> Vec<Cover> {
+        self.lock()
+            .transient
+            .get(handler)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+#[path = "failures.test.rs"]
+mod tests;

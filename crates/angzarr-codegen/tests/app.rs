@@ -290,7 +290,7 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
     // its kind (the owner's config rulings): the table, the player a
     // Python child, the two policies between them in process; the wallet
     // policy's target is not in the application, so it is not listed.
-    let hand = "schema_version: 6\
+    let hand = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
                 \n    kind: aggregate\
@@ -864,7 +864,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "component[0].expose",
         ),
         (
-            "schema_version: 6\
+            "schema_version: 7\
              \nhandlers:\
              \n  on_handler_failure: ignore\
              \n",
@@ -906,7 +906,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     // newer version.
     for config in [
         "[[component]]\nname = \"table\"\nkind = \"aggregate\"\nlanguage = \"rust\"\n",
-        "schema_version: 7\n",
+        "schema_version: 8\n",
     ] {
         assert!(
             matches!(
@@ -924,15 +924,15 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
 #[test]
 fn an_unstamped_or_older_config_lints_as_the_current_one() {
     let stamped = golden("blackjack", "angzarr.yaml");
-    assert!(stamped.contains("\nschema_version: 6\n"), "{stamped}");
-    for older in ["1", "2", "3", "4", "5"] {
+    assert!(stamped.contains("\nschema_version: 7\n"), "{stamped}");
+    for older in ["1", "2", "3", "4", "5", "6"] {
         let config = stamped.replace(
-            "\nschema_version: 6\n",
+            "\nschema_version: 7\n",
             &format!("\nschema_version: {older}\n"),
         );
         assert_eq!(lints(&config, BLACKJACK), [], "version {older}");
     }
-    let unstamped = stamped.replace("\nschema_version: 6\n", "\n");
+    let unstamped = stamped.replace("\nschema_version: 7\n", "\n");
     assert_eq!(lints(&unstamped, BLACKJACK), []);
 }
 

@@ -1,6 +1,6 @@
-# fixtures/v5-documented.yaml at version 6: `policy.on_bug` is
+# fixtures/v5-documented.yaml at version 7: `policy.on_bug` is
 # `handlers.on_handler_failure`, its park bound its default.
-schema_version: 6
+schema_version: 7
 
 component:
   - name: table

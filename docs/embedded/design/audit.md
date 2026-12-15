@@ -917,10 +917,12 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   the policy's bug, its trigger dead-lettered, C-1076) and one refused
   because its stream's edition ended, which is skipped.
 - <a id="a-policys-bug-and-its-position"></a>**An event handler's failure
-  and its position** are a setting (decision 14.163):
+  and its position** are a setting (decision 14.163), each handler's own:
   `Kernel::on_handler_failure(OnHandlerFailure)` and
-  `Kernel::park_bound(NonZeroU32)`, one for every policy and process
-  manager. A step that fails as the handler's own (its error,
+  `Kernel::park_bound(NonZeroU32)` the application's, which every policy
+  and process manager follows but one `Kernel::handler_failures`
+  (`HandlerFailures`, a `FailureSetting` by component name) gives its own.
+  A step that fails as the handler's own (its error,
   `StepError::PolicyFailed`; an answer the checks refuse; its refusal
   callback's failure; an output its destination refuses as the sender's,
   a caller-class status, `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
@@ -932,14 +934,26 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   stream again while the letter stands, and its other streams run on.
   Past the park bound (100 by default) of parked streams the handler
   halts: it is handed no stream. Under `OnHandlerFailure::Halt` its first
-  failure halts it. A park and a halt are read from the letters
+  failure halts it. A park is read from the letters
   (`EventStore::letter_reads`), never kept beside them; under SKIP none
-  is read. A failure that is not the handler's moves it past whatever the
-  setting: an input it cannot parse (it fails the same on every run), and
-  an output its destination fails as its own bug, at its retries or its
-  race cap, the letter the command's for the destination's operators. The
-  host reads it from `angzarr.yaml`'s `handlers.on_handler_failure: skip
-  | park | halt` and `handlers.park_bound` (`park` and 100 when left out);
+  is read. A halt is the runtime's memory (`RuntimeMemory`, one per
+  store, `Kernel::remember_in`; decision 14.165): it holds from when the
+  letters holding the handler reach its halt until none does, so
+  clearing letters down to within the bound leaves it halted, and a
+  restart, with a fresh memory, re-derives it from the letters alone
+  (halted under PARK past the bound, under HALT while any remains). A
+  failure that is not the handler's moves it past whatever the setting:
+  an input it cannot parse (it fails the same on every run), and an
+  output its destination fails as its own bug, at its retries or its
+  race cap, the letter the command's for the destination's operators. An
+  inline handler's step that fails with no letter (a retryable failure
+  with retrying off, a store failure) holds its stream in the runtime's
+  memory, readiness DEGRADED with the stream named and no letter counted,
+  until a later step on the stream lands; after a restart it is work
+  owed (decision 14.165). The host reads the application's setting from
+  `angzarr.yaml`'s `handlers.on_handler_failure: skip | park | halt` and
+  `handlers.park_bound` (`park` and 100 when left out), and a handler's
+  own from its `component` entry's `on_handler_failure` and `park_bound`;
   the host has no other configuration source.
 - **Re-runs always deduplicate** (see [below](#re-runs)).
 - **Propagating one aggregate into another** (hatpick's list into its draw
@@ -1105,8 +1119,12 @@ reads the predecessors from the store and hands them first.
   streams' heads (one read unit, as a catch-up step does) only when
   something may have been committed and an instance of it is free.
 - **Failures are classed as an inline projector's**
-  (`Kernel::project_served`): retried to the cap, dead-lettered (the
-  letter kept at the event) and passed; one not yet dead-lettered is
+  (`Kernel::project_served`): retried to the cap and dead-lettered (the
+  letter kept at the event), then passed or held as the projector's
+  failure setting says (decision 14.163): passed under SKIP and for an
+  event that does not decode; under PARK and HALT the letter holds the
+  stream, and the bus hands it nothing more while the letter stands
+  (`Kernel::stopped`, as a served policy's); one not yet dead-lettered is
   held (`Held { after }`, the retry policy's delay) and handed again, its
   stream waiting for it. Attempts are counted in memory: a restart
   resets them. A policy's failure is

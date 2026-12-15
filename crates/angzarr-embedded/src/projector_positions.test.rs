@@ -123,7 +123,8 @@ fn projecting(projector: &Sequences) -> Registry {
 }
 
 /// `book` handled through `registry` over `store` at `seconds`, with no
-/// retries.
+/// retries, under SKIP: a dead-lettered failure moves the mark past (a
+/// projector's hold under PARK and HALT is `projector_failures.test.rs`'s).
 fn handled(
     store: &impl Store,
     registry: &Registry,
@@ -134,6 +135,7 @@ fn handled(
     Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries())
+        .on_handler_failure(crate::OnHandlerFailure::Skip)
         .handle::<Account, _>(store, book, &at(seconds))
         .ready()
 }
@@ -219,8 +221,8 @@ fn a_projector_behind_a_gap_is_caught_up_before_the_commit() {
     assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
 }
 
-/// Why: a projector's failure is dead-lettered and the stream goes on: its
-/// mark moves past the failed book with the dead letter, so the event is
+/// Why: under SKIP a projector's failure is dead-lettered and the stream
+/// goes on: its mark moves past the failed book with the dead letter, so the event is
 /// kept as a letter and never handed again (a mark only on success or
 /// with a dead letter), and the call is still the caller's
 /// `Failure::Projection`.
@@ -543,12 +545,13 @@ impl crate::toys::DeclaredPolicy for Twice {
         &[crate::markup::TypeName::of::<ledger::Record>()];
 }
 
-/// Why: a projector stops at its first failure in a commit; the books
-/// after it on the same stream are not handed, so its mark stays past
-/// the failed book (dead-lettered) and short of them: they are owed, and
-/// the stream's next commit hands them first, in stream order.
+/// Why: under SKIP a projector's own failure leaves its stream flowing at
+/// once (decision 14.163, C-1157): the book it fails on in a commit is
+/// dead-lettered and passed, and the books after it on the same stream
+/// are handed in that same call, in stream order, not left owed until the
+/// stream's next commit.
 #[test]
-fn the_books_after_a_failed_one_in_a_commit_stay_owed() {
+fn the_books_after_a_failed_one_in_a_commit_are_handed_under_skip() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).once();
     let mut ours = registry();
@@ -561,11 +564,11 @@ fn the_books_after_a_failed_one_in_a_commit_stay_owed() {
         root: Some(ledger_root()),
         edition: None,
     };
-    assert_eq!(seen.books(), [vec![0]], "the second book not handed");
+    assert_eq!(seen.books(), [vec![0], vec![1]], "the second book handed");
     assert_eq!(
         position(store.memory(), SEEN, &ledger),
-        1,
-        "past the letter"
+        2,
+        "past the letter and the book after it"
     );
 
     handled(&store, &ours, nth(3), 3).unwrap();

@@ -812,3 +812,60 @@ impl HandlerError {
         }
     }
 }
+
+/// Decision 14.163: only the runtime answers INVALID_ARGUMENT and ABORTED.
+/// A handler's own (its key, not one of the router's `AngzarrReason`
+/// keys, for INVALID_ARGUMENT; any key for ABORTED) is its bug: INTERNAL
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key the cause, its args
+/// `cause.<arg>`, and `cause.status` the status it answered (C-1169).
+/// Guards a handler's decision blaming its caller (INVALID_ARGUMENT), or
+/// telling it to re-read and decide again (ABORTED).
+#[test]
+fn a_handlers_own_invalid_argument_or_aborted_is_its_bug() {
+    for (grpc, status) in [
+        (GrpcCode::InvalidArgument, "INVALID_ARGUMENT"),
+        (GrpcCode::Aborted, "ABORTED"),
+    ] {
+        let own = CodedError {
+            code: "ITEM_REJECTED".to_string(),
+            extras: BTreeMap::from([arg("item", "apple")]),
+            grpc,
+        };
+        let mapped = map_handler_error(HandlerError::Coded(own));
+        assert_eq!(mapped.grpc, GrpcCode::Internal, "{status}");
+        assert_eq!(
+            mapped.code,
+            AngzarrReason::UnhandledHandlerError.as_str_name()
+        );
+        assert_eq!(
+            mapped.extras,
+            BTreeMap::from([
+                arg("cause", "ITEM_REJECTED"),
+                arg("cause.item", "apple"),
+                arg("cause.status", status),
+            ]),
+            "{status}"
+        );
+    }
+}
+
+/// The router's own INVALID_ARGUMENT, under one of its `AngzarrReason`
+/// keys, is its answer and passes as it is, as does every other status a
+/// handler answers. Guards the remap reaching the router's own keys.
+#[test]
+fn the_routers_own_invalid_argument_and_other_statuses_pass_as_answered() {
+    let routers = CodedError {
+        code: AngzarrReason::NotItsStream.as_str_name().to_string(),
+        extras: BTreeMap::new(),
+        grpc: GrpcCode::InvalidArgument,
+    };
+    assert_eq!(
+        map_handler_error(HandlerError::Coded(routers.clone())),
+        routers
+    );
+    let retryable = CodedError::retryable_bug(RetryableStatus::Unavailable, "DOWN", []);
+    assert_eq!(
+        map_handler_error(HandlerError::Coded(retryable.clone())),
+        retryable
+    );
+}

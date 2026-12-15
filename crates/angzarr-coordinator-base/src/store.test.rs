@@ -174,13 +174,14 @@ fn purge_rows() -> Vec<Row> {
 }
 
 /// The runtime's operational state: resuming a suspension that is not in
-/// place names what is not there, NOT_FOUND.
+/// place is the spec's key ANGZARR_REASON_SUSPENSION_NOT_FOUND, NOT_FOUND,
+/// naming what is not there by its declared args.
 fn runtime_rows() -> Vec<Row> {
     vec![row(
         angzarr_ports::Suspension::of_aggregate("account")
             .for_component("projector-account-ledger")
             .not_found(),
-        "angzarr-ports-store-suspension-not-found",
+        "ANGZARR_REASON_SUSPENSION_NOT_FOUND",
         Code::NotFound,
         [
             ("component", "projector-account-ledger"),

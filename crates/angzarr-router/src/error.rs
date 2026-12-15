@@ -633,14 +633,15 @@ impl std::error::Error for CodedError {}
 
 /// The single handler-error mapping where nothing may refuse (a fact's
 /// handling, a policy, a process manager, a projector, an upcaster): coded
-/// errors pass through carrying their resolved gRPC code; a [`Refusal`]
-/// is the bug it is there, its key the cause; unclassified errors become
-/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with no cause, their
-/// text left to the handler's own log.
+/// errors pass through carrying their resolved gRPC code, but a handler's
+/// own INVALID_ARGUMENT or ABORTED, which is its bug ([`own_status`]); a
+/// [`Refusal`] is the bug it is there, its key the cause; unclassified
+/// errors become ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with
+/// no cause, their text left to the handler's own log.
 pub fn map_handler_error(err: HandlerError) -> CodedError {
     match err {
         HandlerError::Refused(refusal) => refusal.as_bug(),
-        HandlerError::Coded(coded) => coded,
+        HandlerError::Coded(coded) => own_status(coded),
         HandlerError::Other(escaped) => {
             tracing::error!(
                 code = AngzarrReason::UnhandledHandlerError.as_str_name(),
@@ -650,6 +651,33 @@ pub fn map_handler_error(err: HandlerError) -> CodedError {
             CodedError::unhandled()
         }
     }
+}
+
+/// A handler's `error` as the runtime takes it (decision 14.163): only the
+/// runtime answers INVALID_ARGUMENT and ABORTED. ABORTED is the
+/// coordinator's alone, and an INVALID_ARGUMENT blames the caller for the
+/// handler's own decision, so a handler answering either under a key of
+/// its own has a bug: INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its
+/// key the `cause` (the status's name when it has none), its args
+/// `cause.<arg>`, and `cause.status` the status's name. An
+/// INVALID_ARGUMENT under one of the router's own keys
+/// ([`AngzarrReason`]) is the router's answer, and it and every other
+/// status pass as answered.
+pub fn own_status(error: CodedError) -> CodedError {
+    let status = match error.grpc {
+        GrpcCode::Aborted => "ABORTED",
+        GrpcCode::InvalidArgument if AngzarrReason::from_str_name(&error.code).is_none() => {
+            "INVALID_ARGUMENT"
+        }
+        _ => return error,
+    };
+    let cause = match error.code.as_str() {
+        "" => status,
+        code => code,
+    };
+    let mut args = error.extras;
+    args.insert("status".to_string(), status.to_string());
+    CodedError::bug(cause, args)
 }
 
 /// Runs a business handler, answering its panic as a bug

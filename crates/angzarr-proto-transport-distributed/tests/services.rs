@@ -63,6 +63,8 @@ fn every_distributed_service_has_a_generated_client_and_server() {
             list_component_readiness => "ListComponentReadiness",
             get_component_readiness => "GetComponentReadiness",
             watch_component_readiness => "WatchComponentReadiness",
+            get_runtime_readiness => "GetRuntimeReadiness",
+            watch_runtime_readiness => "WatchRuntimeReadiness",
         }
     };
 

@@ -633,3 +633,73 @@ async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
     let stopped = app.shutdown().await;
     assert!(stopped.bus.expect("its bus").is_ok());
 }
+
+/// A projector over the table and the player whose every book is its bug.
+struct Broken;
+
+/// [`Broken`]'s name.
+const BROKEN: &str = "projector-seating-broken";
+
+impl ProjectorHandler for Broken {
+    fn name(&self) -> &str {
+        BROKEN
+    }
+
+    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
+        Err(CodedError::bug("toy-seating-broken", []))
+    }
+}
+
+/// The dead letters kept on `stream` in `store`.
+fn letters(store: &MemoryStore, stream: &Cover) -> Vec<angzarr_embedded::DeadLetter> {
+    let stream = StreamRef::try_from(stream).unwrap();
+    let read = angzarr_embedded::DeadLetterStore::dead_letters(store, stream);
+    futures_ready(read).unwrap()
+}
+
+/// Why: the halt a bus-served handler meets is kept in the runtime's
+/// memory of the store the bus serves (decision 14.165), the memory the
+/// App reads that handler's readiness from: under PARK past its bound the
+/// halt holds until no letter does, so clearing one letter of two leaves
+/// it HALTED. Guards a bus kernel remembering into a memory of its own,
+/// its halt lost to the host's readiness once the letters fall within the
+/// bound, and a bus-served handler, which the registry does not hold,
+/// counted as holding no stream, so never halted under PARK and its halt
+/// cleared at its next step. Readiness is read only after the clearing,
+/// so the halt is the bus's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
+    use angzarr_embedded::v1::ReadinessCondition;
+    let store = MemoryStore::new();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Broken);
+    let scope = Scope::of("table", &["player"]);
+    let subscription = Subscription::projector(scope, Credit::new(one()), projector);
+    let app = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
+        .park_bound(std::num::NonZeroU32::MIN)
+        .bus_from_store(Duration::from_millis(10), [subscription])
+        .start()
+        .await
+        .expect("the bus serves");
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+    until(|| !letters(&store, &cover("table")).is_empty()).await;
+    app.handle(send("player", 2, "test.player.v1.SitDown"), &sampled(2))
+        .await
+        .expect("handled");
+    until(|| !letters(&store, &cover("player")).is_empty()).await;
+
+    let player = letters(&store, &cover("player"));
+    let keys: Vec<_> = player.iter().map(|l| l.key().unwrap()).collect();
+    let removed = angzarr_embedded::DeadLetterStore::remove_dead_letters(&store, &keys);
+    assert_eq!(removed.await, Ok(1));
+    let ready = app.readiness(BROKEN).await.unwrap().expect("on the bus");
+    assert!(
+        ready.conditions().any(|c| c == ReadinessCondition::Halted),
+        "{ready:?}"
+    );
+    drop(app.shutdown().await);
+}

@@ -228,8 +228,11 @@ impl<'k> Kernel<'k> {
     /// on its `last` attempt dead-lettered at its cap (`attempt` its
     /// retries so far); any other dead-lettered at once. Its letter is
     /// kept in the store, placed at `at`, stamped `now`. Failed, the
-    /// failure and whether its letter was kept (the bus then moves past
-    /// it; else it is held).
+    /// failure and whether the bus moves past it: its letter kept and its
+    /// failure setting SKIP, or the run not decoding (decision 14.163);
+    /// under PARK and HALT the letter kept holds the stream there, and the
+    /// bus holds it, handing nothing more while the letter stands
+    /// ([`Kernel::stopped`]).
     pub(crate) async fn project_served<S: Store>(
         &self,
         store: &S,
@@ -258,8 +261,13 @@ impl<'k> Kernel<'k> {
             false => dead_letter::write(&letters, payload, component, Cause::Kernel(&error)),
         }
         let mut port = StorePort::new(store, &letters, self.publishing());
+        let passes = self.projector_passes(name, &failure);
+        if let (false, Some((stream, _))) = (passes, at) {
+            let halts = self.halts_of(name);
+            alert_halt(halts, self.registry, &mut port, (name, stream)).await;
+        }
         match port.write_letters(at).await {
-            Ok(()) => Err((failure, true)),
+            Ok(()) => Err((failure, passes)),
             Err(error) => Err((Report::of(&KernelError::Store(error)), false)),
         }
     }

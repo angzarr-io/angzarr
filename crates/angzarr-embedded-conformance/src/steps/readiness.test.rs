@@ -36,7 +36,8 @@ use angzarr_embedded::v1::{
     Sequence,
 };
 use angzarr_embedded::{
-    BusPolicy, DeadLetterLog, DeadLetterStore, OnHandlerFailure, OnRetryable, StreamRef,
+    BusPolicy, DeadLetterLog, DeadLetterStore, FailureSetting, OnHandlerFailure, OnRetryable,
+    StreamRef,
 };
 use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
 use prost::{Message as _, Name as _};
@@ -86,15 +87,83 @@ impl Gate {
     }
 }
 
-/// A projector the App's bus serves: it fails each stream a Given made it
-/// fail on, waits at its gate on each stream a Given kept from finishing,
-/// and handles the rest.
+/// A projector the App's bus serves, or the kernel runs inline: it fails
+/// each stream a Given made it fail on, and each book holding an event a
+/// Given made it fail on there, waits at its gate on each stream a Given
+/// kept from finishing, and handles the rest, keeping the events it
+/// projected.
 #[derive(Clone)]
 pub(crate) struct Projecting {
-    name: String,
-    source: String,
-    failing: Arc<Mutex<Vec<(Cover, CodedError)>>>,
+    pub(crate) name: String,
+    pub(crate) source: String,
+    pub(crate) failing: Arc<Mutex<Vec<(Cover, CodedError)>>>,
+    /// The events, by stream and bare type name, it fails on with its bug.
+    pub(crate) fails_on: Arc<Mutex<Vec<(Cover, String)>>>,
+    /// The events it projected, by stream and bare type name, in order.
+    pub(crate) projected: Arc<Mutex<Vec<(Cover, String)>>>,
+    /// How many books it was handed.
+    pub(crate) attempts: Arc<Mutex<usize>>,
+    /// Its failure on every book, when a Given makes it fail so.
+    pub(crate) every: Arc<Mutex<Option<CodedError>>>,
     gate: Arc<Gate>,
+}
+
+impl Projecting {
+    fn new(name: &str, source: &str) -> Projecting {
+        Projecting {
+            name: name.to_string(),
+            source: source.to_string(),
+            failing: Arc::default(),
+            fails_on: Arc::default(),
+            projected: Arc::default(),
+            attempts: Arc::default(),
+            every: Arc::default(),
+            gate: Arc::default(),
+        }
+    }
+
+    /// Its failure on `book`, if a Given made it fail there.
+    fn failure(&self, book: &angzarr_embedded::v1::EventBook) -> Option<CodedError> {
+        use angzarr_embedded::angzarr_router::error::PayloadKind;
+        if let Some(every) = self.every.lock().unwrap().clone() {
+            return Some(every);
+        }
+        let events = || {
+            book.pages
+                .iter()
+                .filter_map(angzarr_embedded::angzarr_router::page_event)
+        };
+        // A payload whose bytes are not its type's, as its router answers
+        // one: a scenario's events otherwise carry none.
+        if let Some(bad) = events().find(|any| !any.value.is_empty()) {
+            let full = bad.type_url.rsplit('/').next().unwrap_or_default();
+            let text = "the bytes are not the type's";
+            return Some(CodedError::undecodable(
+                PayloadKind::Event,
+                &bad.type_url,
+                full,
+                text,
+            ));
+        }
+        let stream = book.cover.as_ref()?;
+        let failing = self.failing.lock().unwrap();
+        if let Some((_, failure)) = failing.iter().find(|(s, _)| s == stream) {
+            return Some(failure.clone());
+        }
+        let names = event_names(book);
+        let fails_on = self.fails_on.lock().unwrap();
+        (fails_on.iter())
+            .any(|(s, event)| s == stream && names.contains(event))
+            .then(|| internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"))
+    }
+}
+
+/// The bare type names of `book`'s events.
+pub(crate) fn event_names(book: &angzarr_embedded::v1::EventBook) -> Vec<String> {
+    (book.pages.iter())
+        .filter_map(angzarr_embedded::angzarr_router::page_event)
+        .map(crate::tests::policy::bare)
+        .collect()
 }
 
 impl ProjectorHandler for Projecting {
@@ -103,15 +172,20 @@ impl ProjectorHandler for Projecting {
     }
 
     async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let stream = request.events.as_ref().and_then(|book| book.cover.as_ref());
-        if self.gate.holds(stream) {
+        let book = request.events.clone().unwrap_or_default();
+        if self.gate.holds(book.cover.as_ref()) {
             self.gate.passed().await;
         }
-        let failing = self.failing.lock().unwrap();
-        match failing.iter().find(|(s, _)| Some(s) == stream) {
-            Some((_, failure)) => Err(failure.clone()),
-            None => Ok(ProjectResponse::default()),
+        *self.attempts.lock().unwrap() += 1;
+        if let Some(failure) = self.failure(&book) {
+            return Err(failure);
         }
+        let stream = book.cover.clone().unwrap_or_default();
+        let mut projected = self.projected.lock().unwrap();
+        for event in event_names(&book) {
+            projected.push((stream.clone(), event));
+        }
+        Ok(ProjectResponse::default())
     }
 }
 
@@ -121,7 +195,7 @@ pub(crate) struct Readied {
     /// The projectors on the App's bus.
     projectors: Vec<Projecting>,
     /// The projectors the kernel runs inline, in the registry.
-    inline: Vec<Projecting>,
+    pub(crate) inline: Vec<Projecting>,
     /// The policies served on the App's bus, not the registry.
     pub(crate) bus_policies: Vec<String>,
     /// Whether the kernel keeps a policy's position at a failed trigger.
@@ -177,24 +251,19 @@ impl Readied {
 }
 
 /// The projector `name` of `source`, on the App's bus.
-fn projector<'w>(w: &'w mut Coordinator, name: &str, source: &str) -> &'w Projecting {
+pub(crate) fn projector<'w>(w: &'w mut Coordinator, name: &str, source: &str) -> &'w Projecting {
     w.aggregate(source);
     let readied = &mut w.readied;
     if !readied.projectors.iter().any(|p| p.name == name) {
-        readied.projectors.push(Projecting {
-            name: name.to_string(),
-            source: source.to_string(),
-            failing: Arc::default(),
-            gate: Arc::default(),
-        });
+        readied.projectors.push(Projecting::new(name, source));
     }
     (readied.projectors.iter())
         .find(|p| p.name == name)
         .expect("just added")
 }
 
-/// The projector `name`, if the scenario has one.
-fn projector_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Projecting> {
+/// The projector `name` on the App's bus, if the scenario has one.
+pub(crate) fn projector_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Projecting> {
     w.readied.projectors.iter().find(|p| p.name == name)
 }
 
@@ -231,6 +300,7 @@ fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
 #[given(regex = r#"^a projector "(\w+)" that reports degraded with (\d+) unreplayed letter$"#)]
 fn degraded_projector(w: &mut Coordinator, name: String, letters: u64) {
     caught_up_projector(w, name.clone(), "order".to_string());
+    skipping(w, &name);
     for n in 0..letters {
         let order = format!("0192a6b0-0000-7000-8000-0000000001{n:02}");
         projector_fails(
@@ -244,6 +314,16 @@ fn degraded_projector(w: &mut Coordinator, name: String, letters: u64) {
     let (readiness, _) = w.readied.read.take().expect("read");
     assert_eq!(conditions(&readiness), [ReadinessCondition::Degraded]);
     assert_eq!(readiness.unreplayed_letters, letters);
+}
+
+/// `name` set to SKIP (decision 14.163): a failure it dead-letters is
+/// passed, where PARK, the default, would hold the stream at it.
+fn skipping(w: &mut Coordinator, name: &str) {
+    let skip = FailureSetting {
+        mode: OnHandlerFailure::Skip,
+        ..FailureSetting::default()
+    };
+    w.failures = std::mem::take(&mut w.failures).component(name, skip);
 }
 
 /// `name` fails on order `order`'s event with `failure`: one more letter,
@@ -269,6 +349,10 @@ async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, pa
     let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     if projector_named(w, &name).is_some() {
         projector_fails(w, &name, &order, bug);
+        match passed.is_empty() {
+            true => w.readied.held.push(w.cover("order", &order)),
+            false => skipping(w, &name),
+        }
         return;
     }
     locked(&named_policy(w, &name)).fails = Some(bug);
@@ -324,19 +408,171 @@ fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.readied.bus_policies.push(name);
 }
 
+// ------------------------------------------- a halt (decisions 14.163, 14.165)
+
+/// Served on the App's bus, or run inline, under its own setting.
+#[given(
+    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is (served|run inline), whose failure setting is (PARK|HALT)$"#
+)]
+fn projector_with_setting(
+    w: &mut Coordinator,
+    name: String,
+    source: String,
+    mode: String,
+    said: String,
+) {
+    match mode.as_str() {
+        "served" => drop(projector(w, &name, &source)),
+        _ => drop(run_inline(w, &name, &source)),
+    }
+    let mode = match said.as_str() {
+        "HALT" => OnHandlerFailure::Halt,
+        _ => OnHandlerFailure::Park,
+    };
+    let setting = FailureSetting {
+        mode,
+        ..FailureSetting::default()
+    };
+    w.failures = std::mem::take(&mut w.failures).component(&name, setting);
+}
+
+/// Served, it fails on the bus at its retry cap; inline, the command that
+/// recorded the event ran it. Either way its letter halts it, the stream
+/// held at it.
+#[given(
+    regex = r#"^"(\w+)" failed on an event of order "([\w-]+)", which was dead-lettered and halted it$"#
+)]
+async fn failed_and_halted(w: &mut Coordinator, name: String, order: String) {
+    let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    let cover = w.cover("order", &order);
+    w.readied.held.push(cover.clone());
+    if projector_named(w, &name).is_some() {
+        projector_fails(w, &name, &order, bug);
+        return;
+    }
+    let inline = inline_named(w, &name).expect("the projector");
+    inline.failing.lock().unwrap().push((cover.clone(), bug));
+    w.readied.letters += 1;
+    w.begin();
+    w.record(&cover, EVENT, None).await;
+}
+
+#[then(
+    regex = r#"^"(\w+)" reports behind, degraded and halted, with (\d+) unreplayed letter and order "([\w-]+)" among its held streams$"#
+)]
+fn reports_halted_served(w: &mut Coordinator, name: String, letters: u64, order: String) {
+    let read = the_read(w);
+    assert_eq!(read.component, name);
+    let expected = [
+        ReadinessCondition::Behind,
+        ReadinessCondition::Degraded,
+        ReadinessCondition::Halted,
+    ];
+    assert_eq!(conditions(read), expected, "{read:?}");
+    assert_eq!(read.unreplayed_letters, letters, "{read:?}");
+    assert!(
+        read.held_streams.contains(&w.cover("order", &order)),
+        "{read:?}"
+    );
+}
+
+#[then(
+    regex = r#"^"(\w+)" reports behind and degraded and not halted, with order "([\w-]+)" among its held streams$"#
+)]
+fn reports_parked(w: &mut Coordinator, name: String, order: String) {
+    let read = the_read(w);
+    assert_eq!(read.component, name);
+    let expected = [ReadinessCondition::Behind, ReadinessCondition::Degraded];
+    assert_eq!(conditions(read), expected, "{read:?}");
+    assert!(
+        read.held_streams.contains(&w.cover("order", &order)),
+        "{read:?}"
+    );
+}
+
+// ------------------------------------------- an unlettered hold (decision 14.165)
+
+#[given(
+    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline, whose retryable failures are not retried$"#
+)]
+fn inline_unretried(w: &mut Coordinator, name: String, source: String) {
+    run_inline(w, &name, &source);
+    w.retry = OnRetryable {
+        max_retries: 0,
+        ..w.retry
+    };
+}
+
+/// Its failure wrote no letter: the stream is held in the runtime's
+/// memory, the App's own once it starts and runs what is owed.
+#[given(
+    regex = r#"^"(\w+)" failed with a retryable status on an event of order "([\w-]+)", and its position stayed$"#
+)]
+async fn failed_retryable(w: &mut Coordinator, name: String, order: String) {
+    let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    unavailable.grpc = GrpcCode::Unavailable;
+    let cover = w.cover("order", &order);
+    let inline = inline_named(w, &name).expect("the projector");
+    inline
+        .failing
+        .lock()
+        .unwrap()
+        .push((cover.clone(), unavailable));
+    w.begin();
+    w.record(&cover, EVENT, None).await;
+    assert_eq!(w.position(&name, &cover), 0, "its position stayed");
+    assert!(w.log.letters().is_empty(), "no letter");
+    w.readied.held.push(cover);
+}
+
+#[given(regex = r#"^"(\w+)"'s business code no longer fails$"#)]
+fn no_longer_fails(w: &mut Coordinator, name: String) {
+    let inline = inline_named(w, &name).expect("the projector");
+    inline.failing.lock().unwrap().clear();
+}
+
+#[then(regex = r#"^"(\w+)" projects the event of order "([\w-]+)"$"#)]
+fn projects_the_event(w: &mut Coordinator, name: String, order: String) {
+    let cover = w.cover("order", &order);
+    let inline = inline_named(w, &name).expect("the projector");
+    let projected = inline.projected.lock().unwrap().clone();
+    assert!(
+        projected.contains(&(cover, EVENT.to_string())),
+        "{projected:?}"
+    );
+}
+
+#[then(regex = r#"^no dead letter was written for it, and "(\w+)" reports no condition$"#)]
+fn no_letter_no_condition(w: &mut Coordinator, name: String) {
+    assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
+    w.readied.held.clear();
+    read(w, &name);
+    let read = the_read(w);
+    assert_eq!(conditions(read), [], "{read:?}");
+}
+
 // ------------------------------------------- run inline (decision 14.161)
 
 /// Registered in the kernel's registry: run inline, in its trigger's
 /// chain, with no subscription and no catch-up pass.
 #[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline$"#)]
 fn inline_projector(w: &mut Coordinator, name: String, source: String) {
-    w.aggregate(&source);
-    w.readied.inline.push(Projecting {
-        name,
-        source,
-        failing: Arc::default(),
-        gate: Arc::default(),
-    });
+    run_inline(w, &name, &source);
+}
+
+/// The projector `name` of `source`, run inline: registered in the
+/// kernel's registry.
+pub(crate) fn run_inline<'w>(w: &'w mut Coordinator, name: &str, source: &str) -> &'w Projecting {
+    w.aggregate(source);
+    if !w.readied.inline.iter().any(|p| p.name == name) {
+        w.readied.inline.push(Projecting::new(name, source));
+    }
+    inline_named(w, name).expect("just added")
+}
+
+/// The projector `name` run inline, if the scenario has one.
+pub(crate) fn inline_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Projecting> {
+    w.readied.inline.iter().find(|p| p.name == name)
 }
 
 /// A command whose events the inline projector was handed in its chain:
@@ -660,6 +896,7 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
     if w.readied.stay {
         builder = builder.on_handler_failure(OnHandlerFailure::Park);
     }
+    builder = builder.handler_failures(w.failures.clone());
     let subscriptions = subscriptions(w);
     if !subscriptions.is_empty() {
         builder = builder.bus_from_store(EVERY, subscriptions);
@@ -706,6 +943,7 @@ fn named_conditions(said: &str) -> Vec<ReadinessCondition> {
             "behind" => ReadinessCondition::Behind,
             "degraded" => ReadinessCondition::Degraded,
             "undelivered" => ReadinessCondition::Undelivered,
+            "halted" => ReadinessCondition::Halted,
             other => panic!("no condition {other}"),
         })
         .collect()

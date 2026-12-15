@@ -16,8 +16,9 @@ use angzarr_embedded::{ListStreams, Processed, Store, StoreError};
 /// related to each other (ordering is per stream only).
 pub trait Stores: Send + Sync {
     /// What a call names its store by: `()` for one store, a tenant or a
-    /// project for many.
-    type Key: Clone + Send + Sync;
+    /// project for many. Compared to find the store's memory of its
+    /// handlers' failures (`App::kernel_in`).
+    type Key: Clone + PartialEq + Send + Sync;
     /// A store as a call holds it: opened by [`Stores::store`], dropped
     /// when the call is done. A store that is an angzarr-ports
     /// `DeadLetterStore` keeps the call's dead letters durably. It keeps
