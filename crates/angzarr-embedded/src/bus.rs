@@ -203,9 +203,10 @@ pub type Clock = dyn Fn() -> Timestamp + Send + Sync;
 impl<'h, S> Host<'h, S> {
     /// Served from `store`, through `kernel` (whose registry's catalog
     /// upcasts, and whose retry and bug settings hold), at `clock`'s instant,
-    /// on `wait` (the caller's timer): over the store's own transport
-    /// ([`Bus::new`]) polling its change token every `every`; over another
-    /// ([`Bus::over`]), `every` unused.
+    /// on `wait` (the caller's timer, whose wait counts from when its future
+    /// is made, as [`angzarr_bus::Timer::after`] says): over the store's own
+    /// transport ([`Bus::new`]) polling its change token every `every`; over
+    /// another ([`Bus::over`]), `every` unused.
     pub fn new(
         store: &'h S,
         kernel: &'h Kernel<'h>,

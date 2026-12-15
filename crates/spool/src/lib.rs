@@ -122,7 +122,7 @@ use serde::{Deserialize, Serialize};
 pub use any::AnyJson;
 pub use block::block_on;
 pub use codec::{Codec, Json, Undecoded};
-pub use error::{diagnostic_samples, QueueError, Unreadable, EN_US, LOCALES};
+pub use error::{diagnostic_samples, QueueError, SweepError, Unreadable, EN_US, LOCALES};
 pub use maildir::{Durability, Maildir, Swept, Token, BAD, CUR, DEAD, NEW, TMP};
 pub use memory::{Memory, MemoryToken};
 pub use send::{MaybeSend, MaybeSync};

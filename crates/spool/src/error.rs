@@ -9,6 +9,8 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 use file_lock::LockError;
 use tidemark::MigrateError;
 
+use crate::Swept;
+
 /// Why a call on a queue failed or refused. A refused put writes nothing;
 /// a failed claim or settle leaves the entry where it was. [`QueueError::Busy`]
 /// is the one a host retries as it is: nothing was done.
@@ -184,6 +186,41 @@ impl Diagnostic for QueueError {
     }
 }
 
+/// Why [`Maildir::sweep`](crate::Maildir::sweep) failed: `cause`, and
+/// what it had removed before it (`swept`), gone though the sweep did not
+/// finish. A sweep refused before it removed anything ([`QueueError::Busy`]
+/// among them) carries an empty `swept`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SweepError {
+    /// The files the sweep removed before it failed, names sorted.
+    pub swept: Swept,
+    /// Why it failed (boxed: the error stays small, as `result_large_err`
+    /// holds it).
+    pub cause: Box<QueueError>,
+}
+
+impl fmt::Display for SweepError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for SweepError {}
+
+impl Diagnostic for SweepError {
+    fn code(&self) -> &str {
+        code!("sweep")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        vec![
+            ("tmp", Arg::from(self.swept.tmp.len())),
+            ("consumers", Arg::from(self.swept.consumers.len())),
+            ("cause", Arg::nested(&*self.cause)),
+        ]
+    }
+}
+
 /// Why a stored entry could not be read; it was moved aside (a Maildir's
 /// `bad/`), never deleted: `file` is where it is now. The other entries
 /// are delivered.
@@ -277,7 +314,18 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     let unreadable = unreadable_samples()
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn Diagnostic>);
-    errors.chain(unreadable).collect()
+    let sweep = SweepError {
+        swept: Swept {
+            tmp: vec!["7.0123".to_string()],
+            consumers: Vec::new(),
+        },
+        cause: Box::new(QueueError::Remove {
+            path: "/home/u/.app/queue/consumers/c".to_string(),
+            ext_err_txt: "Permission denied (os error 13)".to_string(),
+        }),
+    };
+    let sweep = std::iter::once(Box::new(sweep) as Box<dyn Diagnostic>);
+    errors.chain(unreadable).chain(sweep).collect()
 }
 
 fn url() -> String {
