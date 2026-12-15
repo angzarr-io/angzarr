@@ -69,6 +69,11 @@ runtime is retired and to be brought back (README, "Retired").
   a later commit, and only when generated output changes
   (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites the goldens, every
   test target's).
+- **A shipped migration is never edited, even pre-release** (not even a
+  comment: its checksum is in every consumer's ledger, and a changed one is
+  refused at open). A schema change is a new migration after the last one;
+  `every_shipped_migration_is_pinned_at_its_bytes` pins each file. Collapsing
+  them to one per release is the owner's call, at release.
 - Each package-level field (`edition`, `rust-version`, `version`, `authors`) is set
   in the crate's own manifest; families differ (editions 2021 and 2024). Keep
   resolver 2.
