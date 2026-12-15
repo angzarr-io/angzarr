@@ -413,6 +413,38 @@ impl<S: Store> StorePort<'_, S> {
     pub(crate) async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.store.covers(aggregate).await
     }
+
+    /// Whether `handler`'s stream `stream` is parked at `position`: a
+    /// letter it failed on as the receiver sits there (decision 14.163;
+    /// `angzarr_ports::letter_holds`). Never, on a store that keeps no
+    /// letters ([`EventStore::letter_reads`]).
+    pub(crate) async fn parked(
+        &mut self,
+        handler: &str,
+        stream: &Cover,
+        position: u64,
+    ) -> Result<bool, StoreError> {
+        let Some(letters) = self.store.letter_reads() else {
+            return Ok(false);
+        };
+        let stream = StreamRef::try_from(stream)?;
+        angzarr_ports::letter_holds(letters, handler, stream, position).await
+    }
+
+    /// The streams of `sources` `handler` holds by its letters
+    /// (`angzarr_ports::held_by_letters`): none, on a store that keeps no
+    /// letters.
+    pub(crate) async fn held_streams(
+        &mut self,
+        handler: &str,
+        sources: &[String],
+    ) -> Result<Vec<Cover>, StoreError> {
+        let Some(letters) = self.store.letter_reads() else {
+            return Ok(Vec::new());
+        };
+        let sources = sources.iter().map(String::as_str);
+        angzarr_ports::held_by_letters(letters, self.store, handler, sources).await
+    }
     /// A process manager's step's one write (decision 14.118): `owner`'s
     /// events `pages` appended to its instance's stream at `expected`, its
     /// position moved as `mark` says (conditional on the position its run

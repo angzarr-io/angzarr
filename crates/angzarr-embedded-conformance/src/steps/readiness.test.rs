@@ -6,7 +6,7 @@
 //! runs it inline; a policy and a process manager run inline, in their
 //! trigger's chain, but for a policy a Given serves on the bus. A handler
 //! run inline is never behind, and a stream it holds at the trigger it
-//! dead-lettered (PARK, the kernel's `OnPolicyBug::Stay`) is degraded and
+//! dead-lettered (PARK, `OnHandlerFailure::Park`) is degraded and
 //! named (decision 14.161). Every letter is counted from the store
 //! (`DeadLetterStore::letter_counts`).
 //!
@@ -36,7 +36,7 @@ use angzarr_embedded::v1::{
     Sequence,
 };
 use angzarr_embedded::{
-    BusPolicy, DeadLetterLog, DeadLetterStore, OnPolicyBug, OnRetryable, StreamRef,
+    BusPolicy, DeadLetterLog, DeadLetterStore, OnHandlerFailure, OnRetryable, StreamRef,
 };
 use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
 use prost::{Message as _, Name as _};
@@ -313,8 +313,8 @@ fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
 }
 
 /// Served on the App's bus, so the stream its trigger holds is the bus's
-/// to name. PARK is the kernel's `OnPolicyBug::Stay`: the stream held at
-/// the dead-lettered trigger (decision 14.163 names the failure setting).
+/// to name. PARK, `OnHandlerFailure::Park`: the stream held at the dead-lettered
+/// trigger (decision 14.163).
 #[given(
     regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is served, whose failure setting is PARK$"#
 )]
@@ -361,27 +361,25 @@ fn reports_nothing(w: &mut Coordinator, name: String) {
     assert_eq!(read.held_streams, [], "{read:?}");
 }
 
-/// Run inline under the kernel's `OnPolicyBug::Stay`, its stand-in for
-/// PARK: its position kept at the trigger it dead-lettered, the stream
+/// Run inline under PARK, `OnHandlerFailure::Park`: its position kept at the trigger it dead-lettered, the stream
 /// held at its failure.
 #[given(
     regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is run inline, whose failure setting is PARK$"#
 )]
 fn inline_parking_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
-    w.policy_bug = OnPolicyBug::Stay;
+    w.failure_setting = OnHandlerFailure::Park;
     w.readied.stay = true;
 }
 
 // ------------------------------------------------- keep-first (decision 14.162)
 
-/// Run inline under the kernel's `OnPolicyBug::Stay`, its stand-in for
-/// PARK: its position held at a dead-lettered trigger, which a resume
+/// Run inline under PARK, `OnHandlerFailure::Park`: its position held at a dead-lettered trigger, which a resume
 /// hands it again.
 #[given(regex = r#"^a policy "(\w+)" whose failure setting is PARK$"#)]
 fn parking_policy(w: &mut Coordinator, name: String) {
     w.policy(&name, "order", "inventory");
-    w.policy_bug = OnPolicyBug::Stay;
+    w.failure_setting = OnHandlerFailure::Park;
 }
 
 /// The letters `name` keeps about order `order`, as the store keeps them.
@@ -398,8 +396,11 @@ fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLetter> {
         .collect()
 }
 
-/// The held trigger handed again, as a resume hands it: it fails again,
-/// under the key of the letter kept first.
+/// The held trigger handed again, as a broker's redelivery hands it: it
+/// fails again, under the key of the letter kept first. The runtime never
+/// hands a parked trigger again itself (decision 14.163), so the
+/// redelivery is a resume by a kernel that does not read the park (SKIP),
+/// its letter placed at the same trigger.
 #[when(regex = r#"^that event is delivered to "(\w+)" again and fails again$"#)]
 async fn delivered_again(w: &mut Coordinator, name: String) {
     let order = w.order();
@@ -407,7 +408,9 @@ async fn delivered_again(w: &mut Coordinator, name: String) {
     assert_eq!(first.len(), 1, "one letter kept first: {first:?}");
     w.readied.first_kept = first.into_iter().next();
     let raised = w.log.letters().len();
+    let parking = std::mem::replace(&mut w.failure_setting, OnHandlerFailure::Skip);
     let _resumed = w.resume().await;
+    w.failure_setting = parking;
     assert!(w.log.letters().len() > raised, "it failed again");
 }
 
@@ -655,7 +658,7 @@ fn read(w: &mut Coordinator, name: &str) {
         .dead_letter_log(log)
         .on_retryable(w.retry);
     if w.readied.stay {
-        builder = builder.on_policy_bug(OnPolicyBug::Stay);
+        builder = builder.on_handler_failure(OnHandlerFailure::Park);
     }
     let subscriptions = subscriptions(w);
     if !subscriptions.is_empty() {

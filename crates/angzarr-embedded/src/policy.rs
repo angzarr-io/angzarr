@@ -469,15 +469,15 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 /// the application's own aggregates created, so an `Err` from
 /// [`Policy::on_event`] is a bug. It fails the step as
 /// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), a defect,
-/// dead-lettered by its code and args, its position moved past the
-/// trigger (unless the kernel says to stay:
-/// [`Kernel::on_policy_bug`](super::Kernel::on_policy_bug)); one the
+/// dead-lettered by its code and args, its position as its failure
+/// setting says
+/// ([`Kernel::on_handler_failure`](super::Kernel::on_handler_failure)); one the
 /// policy marks retryable (a dependency down for now:
 /// [`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted
 /// to again with capped backoff ([`OnRetryable`](super::OnRetryable)), and
 /// at the cap dead-lettered the same way. A fact is
 /// recorded by its target and never refused: one that fails holds the
-/// policy's position, whatever the bug setting, so it is sent again
+/// policy's position, whatever the failure setting, so it is sent again
 /// (decision 14.120); one refused because its edition ended is skipped;
 /// one its destination's own bug keeps from being recorded is retried to
 /// the cap, then parked there as rejected_fact, and the position moves on

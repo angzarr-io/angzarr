@@ -96,8 +96,8 @@ pub enum StepError {
     /// events the application's own aggregates recorded, so an error is a
     /// bug. Its report (code and args) is the `cause` of the dead letter's
     /// reason, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, and the
-    /// policy's position moved past the trigger (or stayed at it, under
-    /// [`OnPolicyBug::Stay`](super::OnPolicyBug::Stay)).
+    /// policy's position does as its failure setting says
+    /// ([`OnHandlerFailure`](super::OnHandlerFailure)).
     PolicyFailed(Report),
 }
 

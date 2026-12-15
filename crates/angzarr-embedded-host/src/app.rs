@@ -71,6 +71,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -84,15 +85,17 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
     CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, Handled, Kernel,
-    KernelError, Malformed, OnPolicyBug, OnRetryable, Publishes, Recorded, Registry, Sampled,
-    SnapshotPolicy, Spawn, StoreError, StreamRef, Wait,
+    KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes, Recorded, Registry, Sampled,
+    SnapshotPolicy, Spawn, StoreError, StreamRef, Wait, DEFAULT_PARK_BOUND,
 };
 use angzarr_proto::v1::ComponentKind;
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
 
 use crate::bus::BusSubscription;
-use crate::config::{on_policy_bug, on_retryable, snapshot_policy, Expose, HostConfig, Languages};
+use crate::config::{
+    on_handler_failure, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
+};
 use crate::error::HostError;
 use crate::exposure::{Arrival, NotExposed, Unserved};
 use crate::host::{ChildExit, Host};
@@ -210,7 +213,8 @@ pub struct Configured {
     host: Host,
     registry: Registry,
     exposed: BTreeMap<String, Expose>,
-    policy_bug: OnPolicyBug,
+    handler_failure: OnHandlerFailure,
+    park_bound: NonZeroU32,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
 }
@@ -223,7 +227,8 @@ impl Configured {
         App::builder(stores, self.registry)
             .host(self.host)
             .exposed(self.exposed)
-            .on_policy_bug(self.policy_bug)
+            .on_handler_failure(self.handler_failure)
+            .park_bound(self.park_bound)
             .on_retryable(self.retry)
             .snapshot_policy(self.snapshots)
     }
@@ -448,7 +453,8 @@ pub struct AppBuilder<R: Stores> {
     registry: Registry,
     stores: R,
     seams: Seams,
-    policy_bug: OnPolicyBug,
+    handler_failure: OnHandlerFailure,
+    park_bound: NonZeroU32,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
     exposed: BTreeMap<String, Expose>,
@@ -552,10 +558,17 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// What a policy step's bug does with the policy's position
-    /// ([`Kernel::on_policy_bug`]).
-    pub fn on_policy_bug(mut self, policy_bug: OnPolicyBug) -> AppBuilder<R> {
-        self.policy_bug = policy_bug;
+    /// What an event handler's own failure does once dead-lettered
+    /// ([`Kernel::on_handler_failure`]; decision 14.163).
+    pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> AppBuilder<R> {
+        self.handler_failure = mode;
+        self
+    }
+
+    /// How many streams one event handler may park before a failure halts
+    /// it ([`Kernel::park_bound`]).
+    pub fn park_bound(mut self, bound: NonZeroU32) -> AppBuilder<R> {
+        self.park_bound = bound;
         self
     }
 
@@ -588,7 +601,7 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`Kernel::resume`]: what a crash left between a commit and its
     /// policies' steps) at [`started_at`]. A resume that fails does not
     /// stop the start: the work stays the store's to owe, its step
-    /// dead-lettered and its position where `on_policy_bug` leaves it, and
+    /// dead-lettered and its position where `on_handler_failure` leaves it, and
     /// the failure is the application's to read ([`App::resumed`]).
     ///
     /// Then its bus, if it hosts one ([`AppBuilder::bus_over`],
@@ -604,7 +617,8 @@ impl<R: Stores> AppBuilder<R> {
         let core = Arc::new(Core {
             registry: self.registry,
             seams: self.seams,
-            policy_bug: self.policy_bug,
+            handler_failure: self.handler_failure,
+            park_bound: self.park_bound,
             retry: self.retry,
             snapshots: self.snapshots,
         });
@@ -783,7 +797,8 @@ impl App {
                 host,
                 registry,
                 exposed,
-                policy_bug: on_policy_bug(config.policy.on_bug),
+                handler_failure: on_handler_failure(config.handlers.on_handler_failure),
+                park_bound: config.handlers.park_bound,
                 retry: on_retryable(&config.retry),
                 snapshots: snapshot_policy(&config.store.snapshots),
             }),
@@ -840,7 +855,8 @@ impl<R: Stores> App<R> {
             registry,
             stores,
             seams: Seams::default(),
-            policy_bug: OnPolicyBug::default(),
+            handler_failure: OnHandlerFailure::default(),
+            park_bound: DEFAULT_PARK_BOUND,
             retry: OnRetryable::default(),
             snapshots: SnapshotPolicy::default(),
             exposed: BTreeMap::new(),
@@ -870,7 +886,8 @@ impl<R: Stores> App<R> {
 pub(crate) struct Core {
     registry: Registry,
     seams: Seams,
-    policy_bug: OnPolicyBug,
+    handler_failure: OnHandlerFailure,
+    park_bound: NonZeroU32,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
 }
@@ -880,7 +897,8 @@ impl Core {
     pub(crate) fn kernel(&self) -> Kernel<'_> {
         let seams = &self.seams;
         let mut kernel = Kernel::new(&self.registry)
-            .on_policy_bug(self.policy_bug)
+            .on_handler_failure(self.handler_failure)
+            .park_bound(self.park_bound)
             .on_retryable(self.retry)
             .snapshot_policy(&self.snapshots)
             .wait_with(&*seams.wait);
@@ -1374,7 +1392,9 @@ where
     /// runs in its trigger's chain), and a stream it holds at a failure,
     /// its position kept at a trigger it dead-lettered
     /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
-    /// streams (decision 14.161); an aggregate's is empty. `None` for a
+    /// streams (decision 14.161); either way it is HALTED when its failure
+    /// setting halts it at the streams its letters hold
+    /// ([`Kernel::halts_with`]; decision 14.163); an aggregate's is empty. `None` for a
     /// name no component of the App has.
     pub async fn readiness_in(
         &self,
@@ -1391,12 +1411,19 @@ where
         };
         let store = self.stores.store(key).await?;
         let letters = store.letter_counts().await?.of(component);
+        // The streams its letters hold, a parked stream among them, and so
+        // whether its failure setting halts it (decision 14.163).
+        let aggregates = self.registry().catalog().aggregates();
+        let held = held_at_failure(&store, component, aggregates).await?;
+        let halted = self.kernel().halts_with(held.len());
         Ok(Some(match on_bus {
-            Some((caught_up, kind)) => caught_up.readiness(component, kind, letters, false),
+            Some((caught_up, kind)) => caught_up.readiness(component, kind, letters, halted),
             None => {
-                let aggregates = self.registry().catalog().aggregates();
-                let held = held_at_failure(&store, component, aggregates).await?;
-                letters.readiness(component, kind, Mode::Inline, Holds::streams(held))
+                let holds = Holds {
+                    streams: held,
+                    halted,
+                };
+                letters.readiness(component, kind, Mode::Inline, holds)
             }
         }))
     }

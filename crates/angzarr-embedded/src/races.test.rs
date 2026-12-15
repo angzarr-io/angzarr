@@ -596,8 +596,9 @@ impl CommandHandler for Bell {
 
 /// Decision 14.46: a policy's step (a reaction, stamped with the head) that
 /// loses the race at every write stops at the race re-run cap: it is
-/// dead-lettered, and the policy's position follows `on_policy_bug`
-/// (past the trigger, by default), as at any cap.
+/// dead-lettered, and the race lost at its destination is the
+/// destination's failure (decision 14.163): the policy moves past its
+/// trigger whatever its setting.
 #[test]
 fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
     let store = store_at_three();

@@ -363,7 +363,7 @@ Each is shown to the owner before it lands.
    - `ProcessManagerCoordinatorService.Execute` (D1);
    - the HandleSync and Handle answer wording in embedded's tags.
 9. `Kernel::resume` removed; `CatchUp` reimplemented behind the same API
-   (Q8); `OnPolicyBug` moves to the policy task's config.
+   (Q8); `OnHandlerFailure` moves to the policy task's config.
 10. New dependency: `futures-channel` in angzarr-embedded.
 
 **The spec decision for Q4, drafted** (for angzarr-project; its number is
@@ -632,7 +632,7 @@ Remains:
   - `Registry::policy` beside `BusPolicy` ("never both" becomes one
     registration);
   - `Kernel::resume`, which becomes start-up catch-up per task (Q8);
-  - `OnPolicyBug` moves to the policy task's config.
+  - `OnHandlerFailure` moves to the policy task's config.
 - **Tags:** `divergence_in_process_chain` and `divergence_no_outbox` are
   removed or re-justified per scenario; C-0616 is bound.
 - **Acceptance tests (sketches):**
@@ -657,7 +657,7 @@ which is why S6 comes after S5.
 - In the policy and process-manager tasks: delayed retries with growing
   backoff and jitter.
   - Defaults: a 24 h window, each delay at most 15 min.
-  - The task's config sits beside `on_policy_bug`.
+  - The task's config sits beside `on_handler_failure`.
   - A window not longer than the short bound is refused at start, with a
     coded error.
 - The first-failure time is persisted, so the window survives a restart: a

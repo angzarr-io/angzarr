@@ -143,7 +143,7 @@ impl Diagnostic for Rejected {
 /// key alone, never by status: a handler's own error under any other key
 /// stays its bug. Such a failure fails the same on every run, so it is
 /// dead-lettered and its step done whatever
-/// [`OnPolicyBug`](super::OnPolicyBug) says (owner's ruling, 2026-12-14:
+/// [`OnHandlerFailure`](super::OnHandlerFailure) says (owner's ruling, 2026-12-14:
 /// bad parsing never retries).
 pub(crate) fn is_unparseable(error: &CodedError) -> bool {
     use angzarr_proto::v1::{reason_args, AngzarrReason};
@@ -159,10 +159,10 @@ pub(crate) fn is_unparseable(error: &CodedError) -> bool {
 /// INTERNAL, UNKNOWN, DATA_LOSS). A handler's bug is
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its own code and args its
 /// `cause`; the router's own errors on malformed input are bugs too. The
-/// kernel dead-letters it by its code and args at once, and a policy's step
-/// moves the policy's position past it unless the kernel says to stay
-/// ([`OnPolicyBug`](super::OnPolicyBug)). A retryable bug is retried
-/// first, then dead-lettered.
+/// kernel dead-letters it by its code and args at once, and an event
+/// handler's position does as its failure setting says
+/// ([`OnHandlerFailure`](super::OnHandlerFailure)). A retryable bug is
+/// retried first, then dead-lettered.
 pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
     super::error::class(error.grpc as i32) == super::error::Class::BugFatal
 }

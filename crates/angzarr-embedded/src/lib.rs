@@ -218,8 +218,8 @@ pub use error::{
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::{
-    hasher_draw, Answer, Handled, Kernel, OnPolicyBug, OnRetryable, Recorded, Wait,
-    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
+    hasher_draw, Answer, Handled, Kernel, OnHandlerFailure, OnRetryable, Recorded, Wait,
+    DEFAULT_PARK_BOUND, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
 pub use managed::ProcessManager;

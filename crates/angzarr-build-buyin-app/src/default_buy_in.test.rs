@@ -268,8 +268,12 @@ fn served_retrying(switch: &Switch, store: &Mem) -> (angzarr_bus::Served, Vec<Du
     let asked = block_on_ready(kernel.handle::<adapters::Table, _>(store, join(), &sampled(2)));
     assert!(matches!(asked, Ok(Answer::Accepted(_))), "{asked:?}");
     let waits = Waits::default();
+    // SKIP, so a dead-lettered trigger is passed and the drain reaches the
+    // head; under PARK (the default) the parked stream waits for its
+    // letter's operator.
     let kernel = Kernel::new(&registry)
         .on_retryable(two_retries())
+        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
         .wait_with(&waits);
     let clock = || at(50);
     let every = Duration::from_secs(3600);

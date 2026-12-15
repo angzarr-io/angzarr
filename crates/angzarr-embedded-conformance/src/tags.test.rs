@@ -254,12 +254,10 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
 /// The failure setting every event handler has, `on_handler_failure`
 /// (decision 14.163): SKIP, PARK (the default) and HALT, a park bound, a
 /// sender moved past an output its destination fails, and a component's
-/// own INVALID_ARGUMENT or ABORTED remapped to its bug. The kernel's
-/// setting is still `OnPolicyBug` (MovePast, Stay); the failure setting
-/// is built in its own unit of work.
+/// own INVALID_ARGUMENT or ABORTED remapped to its bug.
 const UNBOUND_FAILURE_SETTING: Tag = Tag {
     name: "unbound_failure_setting",
-    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is its own unit of work: the kernel's setting is still OnPolicyBug (MovePast, Stay)",
+    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is its own unit of work: the kernel's setting is still OnHandlerFailure (MovePast, Stay)",
 };
 
 /// The DLQ admin every runtime that keeps dead letters serves (decisions

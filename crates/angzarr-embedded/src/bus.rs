@@ -27,7 +27,8 @@
 //!   they are relayed when the policy is next served, and the policy is
 //!   not run again for that event. Its failure is the kernel's
 //!   (dead-lettered, the position past it under
-//!   [`OnPolicyBug::MovePast`](super::OnPolicyBug), or held).
+//!   its position as its failure setting says,
+//!   [`OnHandlerFailure`](super::OnHandlerFailure), or held).
 //! - **A process manager's item is its step** (`Kernel::manage_served`),
 //!   served as a policy's is: the kernel's inline step, its events, its
 //!   position past the event and its outputs written to the outbox in one

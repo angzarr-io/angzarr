@@ -17,8 +17,8 @@ use crate::toys::prelude::*;
 use crate::v1::event_meta::Causation;
 use crate::v1::{command_cause, CommandBook, EventMeta, EventRef, Produced, Sequence};
 use crate::{
-    ids, Failure, Kernel, KernelError, MemoryDeadLetters, OnPolicyBug, Payload, Recovery, Step,
-    StepError,
+    ids, Failure, Kernel, KernelError, MemoryDeadLetters, OnHandlerFailure, Payload, Recovery,
+    Step, StepError,
 };
 
 use crate::toys::{
@@ -115,8 +115,8 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
 /// commit stands. What the callback was handed is dead-lettered whole, as
 /// rejected_refusal (decision 14.151; C-1108): the trigger's book, the
 /// refused command as it was sent and the refusal, so a redrive re-runs
-/// that callback, never the command; the policy's position moves past the
-/// trigger (its bug, by default), and nothing runs it again: a retry of the
+/// that callback, never the command; under SKIP the policy's position
+/// moves past the trigger, and nothing runs it again: a retry of the
 /// command is a duplicate, and owes nothing.
 #[test]
 fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is_dead_lettered() {
@@ -124,7 +124,9 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1040,16 +1042,18 @@ impl crate::toys::DeclaredPolicy for DepositsOnly {
 /// dead-lettered with the error's code as its reason and its args, never
 /// its English, the call fails downstream with it as
 /// [`StepError::PolicyFailed`], a defect (not a business rejection), and
-/// the policy's position moves past the trigger, as for a refused
-/// command's step, so nothing runs it again. The command's commit stands,
-/// and the next event is handled as usual.
+/// under SKIP the policy's position moves past the trigger, as for a
+/// refused command's step, so nothing runs it again. The command's commit
+/// stands, and the next event is handled as usual.
 #[test]
 fn a_policys_error_dead_letters_its_step_and_moves_its_position_past_it() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1142,39 +1146,49 @@ fn a_policys_error_dead_letters_its_step_and_moves_its_position_past_it() {
     assert_eq!(log.lines().len(), 1, "nothing more dead-lettered");
 }
 
-/// What a kernel does with a policy's bug unless told otherwise: it moves
-/// the policy's position past the trigger.
+/// What a kernel does with an event handler's failure unless told
+/// otherwise (decision 14.163): it parks the stream, PARK, and halts the
+/// handler past 100 parked streams.
 #[test]
-fn a_kernel_moves_a_policys_position_past_its_bug_by_default() {
+fn a_kernel_parks_a_handlers_failure_by_default() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
-    assert_eq!(OnPolicyBug::default(), OnPolicyBug::MovePast);
+    assert_eq!(OnHandlerFailure::default(), OnHandlerFailure::Park);
     assert_eq!(
-        Kernel::new(&registry).log_with(&log).policy_bug(),
-        OnPolicyBug::MovePast
+        Kernel::new(&registry).log_with(&log).handler_failure(),
+        OnHandlerFailure::Park
+    );
+    assert_eq!(Kernel::new(&registry).parks_at_most().get(), 100);
+    assert_eq!(crate::DEFAULT_PARK_BOUND.get(), 100);
+    assert_eq!(
+        Kernel::new(&registry)
+            .on_handler_failure(OnHandlerFailure::Skip)
+            .handler_failure(),
+        OnHandlerFailure::Skip
     );
     assert_eq!(
         Kernel::new(&registry)
             .log_with(&log)
-            .on_policy_bug(OnPolicyBug::Stay)
-            .policy_bug(),
-        OnPolicyBug::Stay
+            .on_handler_failure(OnHandlerFailure::Park)
+            .handler_failure(),
+        OnHandlerFailure::Park
     );
 }
 
-/// Under [`OnPolicyBug::Stay`], a policy's error is still dead-lettered
+/// Under [`OnHandlerFailure::Park`], a policy's error is still dead-lettered
 /// and fails the call as [`StepError::PolicyFailed`], but the policy's
-/// position stays at the trigger, so a resume runs the step again (and
-/// dead-letters it again).
+/// position stays at the trigger and its letter parks the stream
+/// (decision 14.163): a resume hands the parked trigger nothing again, no
+/// second run and no second letter, until an operator clears the letter.
 #[test]
-fn under_stay_a_policys_error_holds_its_position() {
+fn under_park_a_policys_error_parks_its_stream() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(OnPolicyBug::Stay);
+        .on_handler_failure(OnHandlerFailure::Park);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1196,29 +1210,182 @@ fn under_stay_a_policys_error_holds_its_position() {
     );
 
     let resumed = kernel.resume(&store, &at(31)).ready();
-    assert!(
-        matches!(&resumed, Err(Failure::Downstream(downstream)) if matches!(downstream.error, StepError::PolicyFailed(_))),
-        "the step runs again: {:?}",
-        resumed.as_ref().err()
+    assert!(resumed.is_ok(), "parked, not run: {:?}", resumed.err());
+    assert_eq!(log.lines().len(), 1, "never dead-lettered again");
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 1)),
+        held,
+        "still parked"
     );
-    assert_eq!(log.lines().len(), 2, "dead-lettered again");
+}
+
+/// Account `n`'s deposit of `cents` (command id 3, after its opening's).
+fn deposit_to(n: u128, cents: i64) -> CommandBook {
+    command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(3)
+}
+
+/// Accounts 1 to 3 opened and [`Unlucky`] caught up on each, on a kernel
+/// doing `setting` with a park bound of `bound`; accounts 1 and 2 then
+/// handed an unlucky deposit each (each the policy's failure where it
+/// runs), and account 3 a lucky one. Whether the policy ran on account
+/// 3's (its ledger record written, its position past it), and the letters.
+fn after_two_parked(setting: OnHandlerFailure, bound: u32) -> (bool, MemoryDeadLetters) {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(setting)
+        .park_bound(std::num::NonZeroU32::new(bound).unwrap());
+    let store = MemoryStore::new();
+    for n in 1..=3 {
+        opened(&store, &plain, n, 0);
+        crate::toys::caught_up(&store, &registry, &cover("account", n));
+    }
+    let lucky_at = position(&store, "unlucky", &cover("account", 3));
+    let first = kernel
+        .handle::<Account, _>(&store, deposit_to(1, 13), &at(30))
+        .ready();
+    assert!(first.is_err(), "account 1: the policy's failure");
+    // Account 2's fails too, unless its handler is halted already.
+    let _second = kernel
+        .handle::<Account, _>(&store, deposit_to(2, 13), &at(30))
+        .ready();
+    let _lucky = kernel
+        .handle::<Account, _>(&store, deposit_to(3, 5), &at(31))
+        .ready();
+    let ran = position(&store, "unlucky", &cover("account", 3)) > lucky_at;
+    assert_eq!(
+        ran,
+        !pages(&store, &ledger_cover()).is_empty(),
+        "its record written exactly when it ran"
+    );
+    (ran, log)
+}
+
+/// Decision 14.163: under PARK a handler's failure holds only its stream,
+/// so a handler with parked streams within its park bound still handles
+/// every other stream. Guards a park that stops the whole handler.
+#[test]
+fn under_park_within_its_bound_a_handler_runs_its_other_streams() {
+    let (ran, log) = after_two_parked(OnHandlerFailure::Park, 2);
+    assert!(ran, "two parked streams, a bound of two: still running");
+    assert_eq!(log.letters().len(), 2, "one letter per parked stream");
+}
+
+/// Decision 14.163: under PARK a handler whose parked streams exceed its
+/// park bound HALTs: it handles no stream, including one that never
+/// failed. Guards the bound never reached, a bad deploy parking every
+/// stream one by one.
+#[test]
+fn under_park_past_its_bound_a_handler_halts_on_every_stream() {
+    let (ran, log) = after_two_parked(OnHandlerFailure::Park, 1);
+    assert!(!ran, "two parked streams past a bound of one: halted");
+    assert_eq!(log.letters().len(), 2, "the halt letters nothing more");
+}
+
+/// Decision 14.163: under HALT a handler's first failure halts it: the
+/// first stream is parked, and the handler handles no stream after it,
+/// whatever the park bound. Guards HALT taken as PARK.
+#[test]
+fn under_halt_a_handlers_first_failure_stops_it_on_every_stream() {
+    let (ran, log) = after_two_parked(OnHandlerFailure::Halt, 100);
+    assert!(!ran, "halted at its first failure");
+    assert_eq!(
+        log.letters().len(),
+        1,
+        "the second stream's failure is never reached: {:?}",
+        log.lines()
+    );
+}
+
+/// Decision 14.163: under SKIP a handler's failure moves it past its
+/// trigger, so no failure, however many, stops it. Guards SKIP counting
+/// toward a halt.
+#[test]
+fn under_skip_no_failure_stops_a_handler() {
+    let (ran, log) = after_two_parked(OnHandlerFailure::Skip, 1);
+    assert!(ran, "never halted");
+    assert_eq!(log.letters().len(), 2);
+}
+
+/// A stream parked under PARK is handed its trigger again by a kernel
+/// under SKIP, which moves past it: SKIP reads no park, so an operator
+/// switching a handler to SKIP drains what it parked, its letter kept
+/// once. Guards a park that outlives the setting that made it.
+#[test]
+fn under_skip_a_stream_parked_under_park_moves_past() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let store = MemoryStore::new();
+    opened(&store, &plain, 1, 0);
+    crate::toys::caught_up(&store, &registry, &cover("account", 1));
+    let held = position(&store, "unlucky", &cover("account", 1));
+    let parking = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Park);
+    let failed = parking
+        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .ready();
+    assert!(failed.is_err(), "the policy's failure");
+    assert_eq!(position(&store, "unlucky", &cover("account", 1)), held);
+    let skipping = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip);
+    let _again = skipping.resume(&store, &at(31)).ready();
+    assert_eq!(log.lines().len(), 2, "handed again, and failed again");
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 1)),
+        held + 1,
+        "past the trigger"
+    );
+    let kept = crate::DeadLetterStore::dead_letters(&store, sref(&cover("account", 1)))
+        .ready()
+        .unwrap();
+    assert_eq!(kept.len(), 1, "kept once, under its key: {kept:?}");
+}
+
+/// Whether a kernel halts a handler with a given number of parked streams
+/// (what a host reports as HALTED): under SKIP never, under PARK past its
+/// bound, under HALT at the first. Guards the halt and the readiness
+/// a host reports disagreeing at the bound.
+#[test]
+fn a_kernels_halt_follows_its_setting_and_bound() {
+    let registry = registry();
+    let bound = std::num::NonZeroU32::new(2).unwrap();
+    let kernel = |setting| {
+        Kernel::new(&registry)
+            .on_handler_failure(setting)
+            .park_bound(bound)
+    };
+    let halts = |setting| -> Vec<bool> {
+        let kernel = kernel(setting);
+        (0..=3).map(|parked| kernel.halts_with(parked)).collect()
+    };
+    assert_eq!(halts(OnHandlerFailure::Skip), [false; 4]);
+    assert_eq!(halts(OnHandlerFailure::Park), [false, false, false, true]);
+    assert_eq!(halts(OnHandlerFailure::Halt), [false, true, true, true]);
+    assert_eq!(kernel(OnHandlerFailure::Park).parks_at_most(), bound);
 }
 
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
 /// dead-lettered. A generated policy whose trigger does not decode fails
-/// the same on every run: under [`OnPolicyBug::Stay`] too it is
+/// the same on every run: under [`OnHandlerFailure::Park`] too it is
 /// dead-lettered once, as [`StepError::PolicyFailed`] with the decode
 /// failure its cause, and its position moves past the trigger, so a
 /// resume finds nothing owed and dead-letters nothing more.
 #[test]
-fn under_stay_a_policys_trigger_that_does_not_decode_moves_past_it() {
+fn under_park_a_policys_trigger_that_does_not_decode_moves_past_it() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Undecodable).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(OnPolicyBug::Stay);
+        .on_handler_failure(OnHandlerFailure::Park);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -1249,18 +1416,18 @@ fn under_stay_a_policys_trigger_that_does_not_decode_moves_past_it() {
     assert_eq!(log.lines().len(), 1, "never dead-lettered again");
 }
 
-/// Under [`OnPolicyBug::Stay`], a policy's refusal answer that fails is
+/// Under [`OnHandlerFailure::Park`], a policy's refusal answer that fails is
 /// still dead-lettered as [`StepError::PolicyFailed`], but the policy's
 /// position stays at the trigger.
 #[test]
-fn under_stay_a_policys_refusal_answer_error_holds_its_position() {
+fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(UnansweringBookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(OnPolicyBug::Stay);
+        .on_handler_failure(OnHandlerFailure::Park);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1322,15 +1489,15 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
 /// bug: never delivered, its triggering event dead-lettered
 /// (`rejected_events`, C-0736) under
 /// `ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, naming the command, and
-/// the position past the trigger as [`OnPolicyBug::MovePast`] says
+/// the position past the trigger as [`OnHandlerFailure::Skip`] says
 /// (bus-interface.md §6: "a malformed reaction is the policy's bug: it is
 /// dead-lettered, and the position moves past the trigger
-/// (`OnPolicyBug::MovePast`, the default)"). Guards a malformed output held
+/// (`OnHandlerFailure::Skip`, the default)"). Guards a malformed output held
 /// at its trigger whatever the bug setting, its step dead-lettered again by
 /// every later step on the stream.
 #[test]
 fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
-    let (store, path) = unroutable_policy_command(OnPolicyBug::MovePast);
+    let (store, path) = unroutable_policy_command(OnHandlerFailure::Skip);
     assert!(
         path.is_empty(),
         "refused whole, no output stepped: {path:?}"
@@ -1342,13 +1509,13 @@ fn a_policy_book_for_an_unregistered_target_dead_letters_its_trigger() {
     );
 }
 
-/// Under [`OnPolicyBug::Stay`] the same malformed output is dead-lettered
+/// Under [`OnHandlerFailure::Park`] the same malformed output is dead-lettered
 /// and its position stays at the trigger (bus-interface.md §6: "or stays
-/// (`OnPolicyBug::Stay`)"), so the step runs again once the policy is
-/// fixed. Guards Stay ignored for a malformed reaction.
+/// (`OnHandlerFailure::Park`)"), parked until the policy is
+/// fixed. Guards PARK ignored for a malformed reaction.
 #[test]
-fn under_stay_a_policy_book_for_an_unregistered_target_holds_its_position() {
-    let (store, _) = unroutable_policy_command(OnPolicyBug::Stay);
+fn under_park_a_policy_book_for_an_unregistered_target_parks_its_stream() {
+    let (store, _) = unroutable_policy_command(OnHandlerFailure::Park);
     assert_eq!(
         position(&store, "bookkeeping", &cover("account", 1)),
         0,
@@ -1360,7 +1527,7 @@ fn under_stay_a_policy_book_for_an_unregistered_target_holds_its_position() {
 /// a kernel doing `on_bug`: the step's failure checked (the malformed
 /// command, a bug, its trigger dead-lettered naming the command, nothing
 /// delivered), then the store and the failure's path.
-fn unroutable_policy_command(on_bug: OnPolicyBug) -> (MemoryStore, Vec<Step>) {
+fn unroutable_policy_command(on_bug: OnHandlerFailure) -> (MemoryStore, Vec<Step>) {
     let mut registry = crate::Registry::new();
     registry.declared_policy(Bookkeeping).unwrap();
     registry
@@ -1371,7 +1538,9 @@ fn unroutable_policy_command(on_bug: OnPolicyBug) -> (MemoryStore, Vec<Step>) {
         )
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_policy_bug(on_bug);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(on_bug);
     let store = MemoryStore::new();
     let failure = kernel
         .handle::<Account, _>(
@@ -2000,16 +2169,18 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
 
 /// A policy's refusal answer that fails is a bug: the step fails as
 /// [`StepError::PolicyFailed`], a defect, is dead-lettered by the error's
-/// code and args with no English, writes no refusal fact, and the
-/// policy's position moves past the trigger, so the next event is handled
-/// as usual.
+/// code and args with no English, writes no refusal fact, and under SKIP
+/// the policy's position moves past the trigger, so the next event is
+/// handled as usual.
 #[test]
 fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(UnansweringBookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -2610,14 +2781,14 @@ fn unchecked_refusal(
     output_aggregate: &str,
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
 ) -> CodedError {
-    unchecked_refusal_under(OnPolicyBug::MovePast, output_aggregate, answer)
+    unchecked_refusal_under(OnHandlerFailure::Skip, output_aggregate, answer)
 }
 
-/// [`unchecked_refusal`] under `policy_bug`: the position past the
-/// trigger under [`OnPolicyBug::MovePast`], at it under
-/// [`OnPolicyBug::Stay`].
+/// [`unchecked_refusal`] under `setting`: the position past the
+/// trigger under [`OnHandlerFailure::Skip`], at it under
+/// [`OnHandlerFailure::Park`] and [`OnHandlerFailure::Halt`].
 fn unchecked_refusal_under(
-    policy_bug: OnPolicyBug,
+    setting: OnHandlerFailure,
     output_aggregate: &str,
     answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>,
 ) -> CodedError {
@@ -2629,7 +2800,7 @@ fn unchecked_refusal_under(
     let store = MemoryStore::new();
     let failure = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(policy_bug)
+        .on_handler_failure(setting)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -2660,14 +2831,14 @@ fn unchecked_refusal_under(
         ),
         "the trigger: {letter:?}"
     );
-    let expected = match policy_bug {
-        OnPolicyBug::MovePast => 1,
-        OnPolicyBug::Stay => 0,
+    let expected = match setting {
+        OnHandlerFailure::Skip => 1,
+        OnHandlerFailure::Park | OnHandlerFailure::Halt => 0,
     };
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
         expected,
-        "the position follows the bug setting, {policy_bug:?}"
+        "the position follows the bug setting, {setting:?}"
     );
     error
 }
@@ -2845,13 +3016,16 @@ fn a_policys_output_it_does_not_list_in_its_sends_refuses_its_whole_answer() {
 
 /// An undeclared output is the policy's bug (policies.md section 2, the
 /// UNDECLARED_OUTPUT reason key), so its trigger's position follows
-/// `on_policy_bug` as every policy bug's does: past the trigger by
-/// default, at it under `Stay`. Neither setting leaves the position held
-/// regardless, which would re-run a bug on every resume.
+/// `on_handler_failure` as every policy bug's does: past the trigger under
+/// SKIP, parked at it under PARK and HALT.
 #[test]
 fn an_undeclared_outputs_position_follows_the_bug_setting() {
-    for policy_bug in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
-        let refused = unchecked_refusal_under(policy_bug, "ledger", |_| {
+    for setting in [
+        OnHandlerFailure::Skip,
+        OnHandlerFailure::Park,
+        OnHandlerFailure::Halt,
+    ] {
+        let refused = unchecked_refusal_under(setting, "ledger", |_| {
             let recorded = crate::pack(&ledger::Recorded {
                 source_sequence: 0,
                 cents: 1,
@@ -2863,7 +3037,7 @@ fn an_undeclared_outputs_position_follows_the_bug_setting() {
         });
         assert_eq!(
             refused.code, "ANGZARR_REASON_UNDECLARED_OUTPUT",
-            "{policy_bug:?}"
+            "{setting:?}"
         );
     }
 }
@@ -2954,7 +3128,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
 /// a type account's router has no fact handler for, on a kernel doing
 /// `on_bug`: the failure, the store after, and the letters raised.
 fn a_fact_of_no_handlers_type(
-    on_bug: OnPolicyBug,
+    on_bug: OnHandlerFailure,
 ) -> (
     Failure<std::convert::Infallible>,
     MemoryStore,
@@ -2981,7 +3155,7 @@ fn a_fact_of_no_handlers_type(
     let failure = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(crate::toys::no_retries())
-        .on_policy_bug(on_bug)
+        .on_handler_failure(on_bug)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -2996,11 +3170,11 @@ fn a_fact_of_no_handlers_type(
 /// (ANGZARR_REASON_NO_FACT_HANDLER) is the policy's bad output, not a
 /// failure to retry (C-1068, C-0978): its trigger is dead-lettered as
 /// rejected_events with the destination's reason and the position moves
-/// past it ([`OnPolicyBug::MovePast`]); the fact itself is in no letter and
+/// past it ([`OnHandlerFailure::Skip`]); the fact itself is in no letter and
 /// nothing records it.
 #[test]
 fn a_policys_fact_of_no_handlers_type_is_the_policys_bug_and_its_trigger_dead_lettered() {
-    let (failure, store, log) = a_fact_of_no_handlers_type(OnPolicyBug::MovePast);
+    let (failure, store, log) = a_fact_of_no_handlers_type(OnHandlerFailure::Skip);
     assert_eq!(failure.recovery(), Recovery::Bug, "{failure:?}");
     let letter = crate::toys::one_letter(log.letters());
     assert_eq!(
@@ -3027,16 +3201,14 @@ fn a_policys_fact_of_no_handlers_type_is_the_policys_bug_and_its_trigger_dead_le
     );
 }
 
-/// Under [`OnPolicyBug::Stay`] the same bad fact is still dead-lettered
-/// and moves the position past the trigger (owner's ruling, 2026-12-14:
-/// bad parsing never retries, it is always dead-lettered): a fact its
-/// destination cannot take fails identically on every run, so the bug
-/// setting, which holds what a fixed build could get past, does not
-/// apply. Guards the bad fact run again, and dead-lettered again, by every
-/// resume for ever.
+/// Under [`OnHandlerFailure::Park`] the same bad fact is the sender's own
+/// failure (decision 14.163: `ANGZARR_REASON_NO_FACT_HANDLER` follows the
+/// sender's setting): its trigger is dead-lettered once and parks the
+/// stream at it. Guards the sender's own mistake taken for its
+/// destination's, moving it past whatever its setting.
 #[test]
-fn under_stay_a_policys_fact_of_no_handlers_type_still_moves_past() {
-    let (failure, store, log) = a_fact_of_no_handlers_type(OnPolicyBug::Stay);
+fn under_park_a_policys_fact_of_no_handlers_type_parks_its_stream() {
+    let (failure, store, log) = a_fact_of_no_handlers_type(OnHandlerFailure::Park);
     assert_eq!(failure.recovery(), Recovery::Bug, "{failure:?}");
     let letter = crate::toys::one_letter(log.letters());
     assert!(
@@ -3053,19 +3225,18 @@ fn under_stay_a_policys_fact_of_no_handlers_type_still_moves_past() {
     );
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "past the trigger"
+        0,
+        "parked at the trigger"
     );
 }
 
-/// Under [`OnPolicyBug::Stay`], a bad fact that is the first of two
-/// outputs still moves the position past the trigger once the second is
-/// delivered (owner's ruling, 2026-12-14): the position is decided after
-/// every output, and an output that cannot be parsed never holds it.
-/// Guards the bad fact held by the later output's success, where no
-/// output's write carries the position.
+/// Under [`OnHandlerFailure::Park`], a bad fact that is the first of two
+/// outputs parks the stream at the trigger even once the second is
+/// delivered (decision 14.163): the position is decided after every
+/// output, and the sender's own failure holds it. Guards the bad fact
+/// passed by the later output's write, which would carry the position.
 #[test]
-fn under_stay_a_bad_fact_before_a_delivered_output_still_moves_past() {
+fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
     let mut registry = registry();
     registry
         .component_policy(
@@ -3091,7 +3262,7 @@ fn under_stay_a_bad_fact_before_a_delivered_output_still_moves_past() {
     let _failed = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(crate::toys::no_retries())
-        .on_policy_bug(OnPolicyBug::Stay)
+        .on_handler_failure(OnHandlerFailure::Park)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3103,8 +3274,8 @@ fn under_stay_a_bad_fact_before_a_delivered_output_still_moves_past() {
     assert_eq!(pages(&store, &cover("account", 3)).len(), 1, "delivered");
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "past the trigger"
+        0,
+        "parked at the trigger"
     );
 }
 
@@ -3135,19 +3306,24 @@ impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
 /// is the policy's bad output, not a failure to retry (C-1068): the step
 /// fails as the policy's bug, its trigger is dead-lettered as
 /// rejected_events with the destination's reason, the fact is sent once
-/// and in no letter, and the position moves past the trigger, whatever
-/// [`OnPolicyBug`] says (owner's ruling, 2026-12-14: bad parsing never
-/// retries, it is always dead-lettered).
+/// and in no letter, and the position follows the sender's setting
+/// (decision 14.163: INVALID_ARGUMENT is of the caller's class, the
+/// sender's own): past the trigger under SKIP, parked at it under PARK
+/// and HALT.
 #[test]
 fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
-    for on_bug in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
-        a_fact_rejected_as_malformed_moves_past(on_bug);
+    for on_bug in [
+        OnHandlerFailure::Skip,
+        OnHandlerFailure::Park,
+        OnHandlerFailure::Halt,
+    ] {
+        a_fact_rejected_as_malformed_follows_the_setting(on_bug);
     }
 }
 
 /// [`a_policys_fact_rejected_as_malformed_is_the_policys_bug`] on a kernel
 /// doing `on_bug`.
-fn a_fact_rejected_as_malformed_moves_past(on_bug: OnPolicyBug) {
+fn a_fact_rejected_as_malformed_follows_the_setting(on_bug: OnHandlerFailure) {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -3179,7 +3355,7 @@ fn a_fact_rejected_as_malformed_moves_past(on_bug: OnPolicyBug) {
     let store = MemoryStore::new();
     let failure = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(on_bug)
+        .on_handler_failure(on_bug)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3201,10 +3377,11 @@ fn a_fact_rejected_as_malformed_moves_past(on_bug: OnPolicyBug) {
         format!("{letter:?}").contains("TOY_MALFORMED"),
         "{letter:?}"
     );
+    let expected = u64::from(on_bug == OnHandlerFailure::Skip);
     assert_eq!(
         position(&store, "unchecked", &cover("account", 1)),
-        1,
-        "past the trigger under {on_bug:?}"
+        expected,
+        "the setting's, {on_bug:?}"
     );
 }
 
@@ -3556,7 +3733,7 @@ fn a_refusal_has_no_class_to_run_again() {
 
 /// A position is the policy's record of what it has settled: it must
 /// never move past an event the policy has not settled. Under
-/// [`OnPolicyBug::Stay`] a policy's bug holds its position at the
+/// [`OnHandlerFailure::Park`] a policy's bug holds its position at the
 /// trigger so `Kernel::resume` runs the step again; a later command's
 /// chain on the same stream must not move it past that trigger, or the
 /// held step is lost for good (no resume runs it, no letter says so).
@@ -3567,7 +3744,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(OnPolicyBug::Stay);
+        .on_handler_failure(OnHandlerFailure::Park);
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let account = cover("account", 1);
@@ -3830,7 +4007,7 @@ impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
 /// first and second of [`TwoLedgers`]' ledgers), the first's handler
 /// faulting ([`FaultsFirstLedger`]), on a kernel doing `on_bug`: the store
 /// after, and the letters raised.
-fn first_of_two_outputs_faults(on_bug: OnPolicyBug) -> (MemoryStore, MemoryDeadLetters) {
+fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, MemoryDeadLetters) {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -3859,7 +4036,7 @@ fn first_of_two_outputs_faults(on_bug: OnPolicyBug) -> (MemoryStore, MemoryDeadL
     let store = MemoryStore::new();
     let failure = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(on_bug)
+        .on_handler_failure(on_bug)
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3877,12 +4054,12 @@ fn first_of_two_outputs_faults(on_bug: OnPolicyBug) -> (MemoryStore, MemoryDeadL
 /// Each output of a reaction is dispatched on its own (angzarr-project's
 /// policies.md §5): a handler's bug on one output is dead-lettered, and
 /// the outputs after it are still delivered before the position moves past
-/// the trigger (the default, [`OnPolicyBug::MovePast`]). Else the later
+/// the trigger (the default, [`OnHandlerFailure::Skip`]). Else the later
 /// output is lost: neither delivered nor dead-lettered, and nothing runs it
 /// again.
 #[test]
 fn a_faulting_output_does_not_lose_the_outputs_after_it() {
-    let (store, log) = first_of_two_outputs_faults(OnPolicyBug::MovePast);
+    let (store, log) = first_of_two_outputs_faults(OnHandlerFailure::Skip);
     assert_eq!(
         pages(&store, &two_ledgers(1)).len(),
         1,
@@ -3906,22 +4083,35 @@ fn a_faulting_output_does_not_lose_the_outputs_after_it() {
     );
 }
 
-/// Under [`OnPolicyBug::Stay`], the outputs after a faulting one are still
-/// delivered, but the position stays at the trigger: no later output's
-/// write carries it past, so `Kernel::resume` runs the step again.
+/// A destination's own bug on an output is the destination's failure,
+/// never the sender's (decision 14.163): under [`OnHandlerFailure::Park`]
+/// and HALT too the outputs after it are delivered and the sender's
+/// position moves past the trigger, its letter the command's, for the
+/// destination's operators. Guards a sender parked by a failure that is
+/// not its own.
 #[test]
-fn under_stay_a_faulting_output_holds_the_position_and_the_rest_are_delivered() {
-    let (store, _log) = first_of_two_outputs_faults(OnPolicyBug::Stay);
-    assert_eq!(
-        pages(&store, &two_ledgers(1)).len(),
-        1,
-        "the second output delivered"
-    );
-    assert_eq!(
-        position(&store, "unchecked", &cover("account", 1)),
-        0,
-        "held at the trigger"
-    );
+fn a_destinations_bug_moves_the_sender_past_whatever_its_setting() {
+    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
+        let (store, log) = first_of_two_outputs_faults(setting);
+        assert_eq!(
+            pages(&store, &two_ledgers(1)).len(),
+            1,
+            "the second output delivered, {setting:?}"
+        );
+        assert_eq!(
+            position(&store, "unchecked", &cover("account", 1)),
+            1,
+            "past the trigger, {setting:?}"
+        );
+        let letter = crate::toys::one_letter(log.letters());
+        assert!(
+            matches!(
+                letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+            ),
+            "the command's letter, {setting:?}: {letter:?}"
+        );
+    }
 }
 
 /// A failure that holds the position (the store's, with retries off) on
@@ -4024,7 +4214,7 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
 /// A store failure keeping a policy step's dead letters is the step's
 /// answer over the step's own failure (owner's ruling "store wins
 /// everywhere", 2026-12-12): here the policy's bug, under
-/// [`OnPolicyBug::Stay`], is dead-lettered with its position held, and the
+/// [`OnHandlerFailure::Park`], is dead-lettered with its position held, and the
 /// letter's write fails. Guards the lost letter hidden behind the failure
 /// it records: the call answering the policy's bug as if its letter were
 /// kept. The letter is still the call's answer, and the position holds.
@@ -4033,7 +4223,7 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
-    let kernel = Kernel::new(&registry).on_policy_bug(OnPolicyBug::Stay);
+    let kernel = Kernel::new(&registry).on_handler_failure(OnHandlerFailure::Park);
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -4066,7 +4256,7 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
 
 /// Every output of a reaction failing in a way that moves the position (a
 /// handler's bug on each, dead-lettered, under the default
-/// [`OnPolicyBug::MovePast`]) moves it past the trigger once every output
+/// [`OnHandlerFailure::Skip`]) moves it past the trigger once every output
 /// is dispatched: the last output's write never carried it, an output
 /// before it having failed. Guards the position decided by the last
 /// failing output in place of the first, which leaves it held, so resume

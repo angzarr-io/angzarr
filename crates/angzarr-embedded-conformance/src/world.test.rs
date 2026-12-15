@@ -102,7 +102,7 @@ pub(crate) struct Coordinator {
     pub(crate) window_cap: Option<u64>,
     /// What the kernel does with a policy's position at its bug: the
     /// kernel's default unless a scenario sets its failure setting.
-    pub(crate) policy_bug: angzarr_embedded::OnPolicyBug,
+    pub(crate) failure_setting: angzarr_embedded::OnHandlerFailure,
     /// Each component's aggregate, by the name a scenario gives it.
     pub(crate) names: BTreeMap<String, String>,
     /// The correlation an order's events are recorded under when a when
@@ -308,7 +308,7 @@ impl Coordinator {
             managers: Vec::new(),
             absent: BTreeSet::new(),
             window_cap: None,
-            policy_bug: angzarr_embedded::OnPolicyBug::default(),
+            failure_setting: angzarr_embedded::OnHandlerFailure::default(),
             names: BTreeMap::new(),
             order_correlation: None,
             resumed: Vec::new(),
@@ -909,7 +909,7 @@ impl Coordinator {
             .metrics(&self.metrics)
             .log_with(&*self.log)
             .on_retryable(self.retry)
-            .on_policy_bug(self.policy_bug)
+            .on_handler_failure(self.failure_setting)
             .wait_with(&self.waits);
         match self.window_cap {
             Some(cap) => kernel.window_cap(cap),

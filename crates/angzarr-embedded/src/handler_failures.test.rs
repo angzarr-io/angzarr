@@ -30,8 +30,8 @@ use crate::toys::{
 use crate::v1::event_meta::Causation;
 use crate::v1::{CommandBook, ComponentKind, Cover};
 use crate::{
-    Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnPolicyBug, OnRetryable,
-    Payload, Recovery, Registry, StepError, Upcaster,
+    Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnHandlerFailure,
+    OnRetryable, Payload, Recovery, Registry, StepError, Upcaster,
 };
 
 /// A handler boxed as `dyn`, as a registry takes one it knows only by
@@ -557,16 +557,21 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
 }
 
 /// As a policy's step, the same: retried up to the cap, then
-/// dead-lettered; the policy's position then does what `on_policy_bug`
-/// says: past the trigger by default (a resume does not run the step
-/// again), or at it under `Stay` (a resume does).
+/// dead-lettered. A destination unreachable to the cap is the
+/// destination's failure, never the sender's (decision 14.163): the
+/// policy's position moves past the trigger whatever its setting, so a
+/// resume does not run the step again.
 #[test]
 fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
     let letter = format!(
         "ledger: ANGZARR_REASON_HANDLER_UNAVAILABLE aggregate=ledger cause=not-running stream={} retry_count=3",
         crate::error::cover_text(&ledger_cover())
     );
-    for (policy_bug, resumed_calls) in [(OnPolicyBug::MovePast, 4), (OnPolicyBug::Stay, 8)] {
+    for setting in [
+        OnHandlerFailure::Skip,
+        OnHandlerFailure::Park,
+        OnHandlerFailure::Halt,
+    ] {
         let (registry, calls) = recovering(usize::MAX);
         let store = MemoryStore::new();
         let log = MemoryDeadLetters::new();
@@ -575,20 +580,20 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
             .log_with(&log)
             .on_retryable(capped())
             .wait_with(&waits)
-            .on_policy_bug(policy_bug);
+            .on_handler_failure(setting);
         let held =
             open_then_deposit(&kernel, &store).expect_err("the policy's step is unreachable");
         assert!(
             matches!(&held, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::HandlerUnavailable { .. }))),
             "{held:?}"
         );
-        assert_eq!(calls.load(SeqCst), 4, "{policy_bug:?}");
-        assert_eq!(waits.micros(), [10_000, 30_000, 50_000], "{policy_bug:?}");
+        assert_eq!(calls.load(SeqCst), 4, "{setting:?}");
+        assert_eq!(waits.micros(), [10_000, 30_000, 50_000], "{setting:?}");
         let lines = log.lines();
-        assert_eq!(lines.len(), 1, "{policy_bug:?}: {lines:?}");
+        assert_eq!(lines.len(), 1, "{setting:?}: {lines:?}");
         assert!(lines[0].contains(&letter), "{letter}: {lines:?}");
         let _ = kernel.resume(&store, &at(3)).ready();
-        assert_eq!(calls.load(SeqCst), resumed_calls, "{policy_bug:?}");
+        assert_eq!(calls.load(SeqCst), 4, "not run again, {setting:?}");
     }
 }
 
@@ -855,29 +860,28 @@ fn a_policys_one_failed_output_moves_its_position_in_one_write() {
     );
 }
 
-/// Under `OnPolicyBug::Stay`, a handler's bug in a policy's step is still
-/// dead-lettered, but the policy's position stays at the trigger, so a
-/// resume runs the step again and dead-letters it again.
+/// Under `OnHandlerFailure::Park`, a handler's bug in a policy's step is
+/// still dead-lettered, but its destination's bug is the destination's
+/// failure, never the sender's (decision 14.163): the policy moves past
+/// its trigger whatever its setting, so a resume runs nothing again.
 #[test]
-fn under_stay_a_handlers_bug_in_a_policys_step_holds_its_position() {
+fn under_park_a_destinations_bug_in_a_policys_step_moves_it_past() {
     let registry = faulty(GrpcCode::Internal);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(OnPolicyBug::Stay);
+        .on_handler_failure(OnHandlerFailure::Park);
     let held = open_then_deposit(&kernel, &store).expect_err("the policy's step fails");
     assert!(matches!(held, Failure::Downstream { .. }), "{held:?}");
     assert_eq!(coded(&held).code, "TOY_LEDGER_BROKE");
     assert_eq!(log.lines().len(), 1, "{:?}", log.lines());
-    assert!(
-        kernel.resume(&store, &at(9)).ready().is_err(),
-        "the position stayed, so the step runs again"
-    );
+    let resumed = kernel.resume(&store, &at(9)).ready();
+    assert!(resumed.is_ok(), "nothing owed: {:?}", resumed.err());
     assert_eq!(
         log.lines().len(),
-        2,
-        "dead-lettered again: {:?}",
+        1,
+        "never dead-lettered again: {:?}",
         log.lines()
     );
 }
@@ -912,13 +916,14 @@ fn decode_error() -> prost::DecodeError {
 /// dead-lettered. A policy's React that cannot parse its input, answered
 /// under the router's key for it (ANGZARR_REASON_PAYLOAD_UNDECODABLE, a
 /// payload that does not decode, whatever its kind), fails the same on every run:
-/// under `OnPolicyBug::Stay` too its trigger is dead-lettered once, the
-/// reason as answered, and its position moves past it, so a resume finds
-/// nothing owed. Told by its key, never its status: the policy's own
-/// INTERNAL error under any other key, bare or as a handler's bug, is
-/// still held under Stay and run again, as a fixed build would be.
+/// under `OnHandlerFailure::Park` too its trigger is dead-lettered once, the
+/// reason as answered, and its position moves past it, so the stream is
+/// never parked by it (decision 14.163). Told by its key, never its
+/// status: the policy's own INTERNAL error under any other key, bare or as
+/// a handler's bug, parks the stream at the trigger, and a resume hands
+/// the parked trigger nothing again: no second run, no second letter.
 #[test]
-fn under_stay_a_policys_unparseable_input_moves_past_and_its_own_bug_stays() {
+fn under_park_a_policys_unparseable_input_moves_past_and_its_own_bug_parks() {
     let own = CodedError {
         code: "TOY_POLICY_BROKE".to_string(),
         extras: Default::default(),
@@ -943,7 +948,7 @@ fn under_stay_a_policys_unparseable_input_moves_past_and_its_own_bug_stays() {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
-            .on_policy_bug(OnPolicyBug::Stay);
+            .on_handler_failure(OnHandlerFailure::Park);
         let failed = open_then_deposit(&kernel, &store).expect_err("the policy's step fails");
         assert!(
             matches!(&failed, Failure::Downstream(downstream) if matches!(downstream.error, StepError::PolicyFailed(_))),
@@ -952,16 +957,17 @@ fn under_stay_a_policys_unparseable_input_moves_past_and_its_own_bug_stays() {
         let lines = log.lines();
         assert_eq!(lines.len(), 1, "{}: {lines:?}", error.code);
         assert!(lines[0].contains(&error.code), "as answered: {lines:?}");
-        let resumed = kernel.resume(&store, &at(9)).ready();
+        let trigger = 1;
+        let held = crate::toys::position(&store, "account-ledger", &cover("account", 1));
         assert_eq!(
-            resumed.is_ok(),
+            held > trigger,
             unparseable,
-            "{}: moved past only when unparseable: {:?}",
-            error.code,
-            resumed.err()
+            "{}: moved past only when unparseable, at {held}",
+            error.code
         );
-        let letters = if unparseable { 1 } else { 2 };
-        assert_eq!(log.lines().len(), letters, "{}", error.code);
+        let resumed = kernel.resume(&store, &at(9)).ready();
+        assert!(resumed.is_ok(), "{}: {:?}", error.code, resumed.err());
+        assert_eq!(log.lines().len(), 1, "{}: never run again", error.code);
     }
 }
 
@@ -1095,13 +1101,13 @@ fn source_failed(failure: Failure<Infallible>) -> String {
 /// bug), so a resume sends nothing again.
 #[test]
 fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
-    for setting in [OnPolicyBug::MovePast, OnPolicyBug::Stay] {
+    for setting in [OnHandlerFailure::Skip, OnHandlerFailure::Park] {
         let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
         let log = MemoryDeadLetters::new();
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
-            .on_policy_bug(setting);
+            .on_handler_failure(setting);
         let _ = kernel.handle_any(&store, open(), &at(9)).ready();
         let letters = log.letters();
         let [letter] = letters.as_slice() else {

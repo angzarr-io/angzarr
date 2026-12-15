@@ -708,6 +708,24 @@ impl Registry {
         &self.projectors
     }
 
+    /// The aggregates event handler `name` (a projector, a policy or a
+    /// process manager the registry holds) reads: where its streams held
+    /// by its letters are (decision 14.163). None for a name it does not
+    /// hold.
+    pub(crate) fn sources_of(&self, name: &str) -> Vec<String> {
+        let policy = self.policies.iter().find(|entry| entry.name() == name);
+        if let Some(policy) = policy {
+            return policy.sources().to_vec();
+        }
+        let manager = self.managers.iter().find(|entry| entry.name == name);
+        if let Some(manager) = manager {
+            return manager.sources.clone();
+        }
+        (self.projectors.iter())
+            .find(|entry| entry.name == name)
+            .map_or_else(Vec::new, |entry| entry.sources.clone())
+    }
+
     /// Check every upcaster's chain against its aggregate's current types
     /// as they are now (decision 14.155): an in-process upcaster's rules as
     /// registered (checked when registered too, against the types then), a

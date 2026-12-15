@@ -301,7 +301,7 @@ mod strict {
     #[test]
     fn a_newer_file_is_refused_and_an_unstamped_one_reads() {
         assert_eq!(
-            problem(&refused("schema_version: 6\n")).0,
+            problem(&refused("schema_version: 7\n")).0,
             "angzarr-yaml-too-new"
         );
         assert_eq!(
@@ -318,11 +318,11 @@ mod strict {
     }
 }
 
-/// The config's retry and policy settings are the kernel's: its defaults
+/// The config's retry and failure settings are the kernel's: its defaults
 /// are the kernel's own, and each key carries over.
 #[test]
 fn the_retry_and_policy_settings_are_the_kernels() {
-    use angzarr_embedded::{OnPolicyBug, OnRetryable};
+    use angzarr_embedded::{OnHandlerFailure, OnRetryable};
     use std::time::Duration;
     assert_eq!(
         on_retryable(&RetryConfig::default()),
@@ -346,9 +346,11 @@ fn the_retry_and_policy_settings_are_the_kernels() {
             jitter: 0.5,
         }
     );
-    assert_eq!(on_policy_bug(OnBug::default()), OnPolicyBug::default());
-    assert_eq!(on_policy_bug(OnBug::MovePast), OnPolicyBug::MovePast);
-    assert_eq!(on_policy_bug(OnBug::Stay), OnPolicyBug::Stay);
+    let mode = |m| on_handler_failure(m);
+    assert_eq!(mode(OnFailure::default()), OnHandlerFailure::default());
+    assert_eq!(mode(OnFailure::Skip), OnHandlerFailure::Skip);
+    assert_eq!(mode(OnFailure::Park), OnHandlerFailure::Park);
+    assert_eq!(mode(OnFailure::Halt), OnHandlerFailure::Halt);
 }
 
 /// The config's `store.snapshots` is the kernel's snapshot policy: one at
