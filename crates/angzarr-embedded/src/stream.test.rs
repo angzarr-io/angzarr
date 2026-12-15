@@ -340,7 +340,7 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
         .ready()
         .err(),
         Some(Failure::Kernel(KernelError::WrongAggregate {
-            stream: cover("ledger", 1),
+            stream: Box::new(cover("ledger", 1)),
             expected: "account"
         }))
     );
@@ -485,7 +485,7 @@ fn the_kernels_errors_say_how_to_recover() {
         (
             Recovery::Invalid,
             KernelError::UnknownType {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 type_url: String::new(),
             },
         ),
@@ -494,7 +494,7 @@ fn the_kernels_errors_say_how_to_recover() {
         (
             Recovery::Retry,
             KernelError::RetryCapExhausted {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 attempts: 3,
                 cap: 3,
             },
@@ -502,7 +502,7 @@ fn the_kernels_errors_say_how_to_recover() {
         (
             Recovery::Bug,
             KernelError::Unreadable {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 sequence: 0,
                 reason: Report::new("x-bad"),
             },
@@ -510,7 +510,7 @@ fn the_kernels_errors_say_how_to_recover() {
         (
             Recovery::Bug,
             KernelError::Upcast {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 error: crate::UpcastError::Rule {
                     source: String::new(),
                     error: Report::new("x-bad"),
@@ -520,7 +520,7 @@ fn the_kernels_errors_say_how_to_recover() {
         (
             Recovery::Bug,
             KernelError::WrongAggregate {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 expected: "ledger",
             },
         ),
@@ -533,7 +533,7 @@ fn the_kernels_errors_say_how_to_recover() {
         (
             Recovery::Bug,
             KernelError::BeforeSnapshot {
-                stream: stream.clone(),
+                stream: Box::new(stream.clone()),
                 first: 1,
             },
         ),
@@ -676,10 +676,12 @@ fn a_failure_says_how_to_recover_as_its_error() {
         Failure::Rejected(Malformed::NoCover).recovery(),
         Recovery::Business
     );
-    let downstream = |error| Failure::<Malformed>::Downstream {
-        path: Vec::new(),
-        error,
-        dead_letters: Vec::new(),
+    let downstream = |error| {
+        Failure::<Malformed>::Downstream(Box::new(crate::Downstream {
+            path: Vec::new(),
+            error,
+            dead_letters: Vec::new(),
+        }))
     };
     assert_eq!(
         downstream(StepError::Rejected(Report::new("x-no"))).recovery(),
@@ -708,10 +710,10 @@ fn a_failure_says_how_to_recover_as_its_error() {
 fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
     use coded_diagnostic::Diagnostic;
     let stale = KernelError::BeforeSnapshot {
-        stream: crate::v1::Cover {
+        stream: Box::new(crate::v1::Cover {
             edition: Some("what-if".to_string()),
             ..cover("account", 1)
-        },
+        }),
         first: 4,
     };
     let at = "account/0a000000-0000-0000-0000-000000000001@what-if";
@@ -730,7 +732,7 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
     // A condition the spec keys shows its key and the key's args alone
     // (decision 14.60); one it does not, embedded's own code.
     let keyed = KernelError::RetryCapExhausted {
-        stream: crate::toys::cover("account", 1),
+        stream: Box::new(crate::toys::cover("account", 1)),
         attempts: 3,
         cap: 3,
     };
@@ -752,11 +754,11 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
     assert_eq!(step.to_string(), "toy-account-not-open");
     let step = StepError::Kernel(stale.clone());
     assert_eq!(step.to_string(), text);
-    let downstream = Failure::<crate::toys::Refused>::Downstream {
+    let downstream = Failure::<crate::toys::Refused>::Downstream(Box::new(crate::Downstream {
         path: vec![],
         error: step,
         dead_letters: Vec::new(),
-    };
+    }));
     assert_eq!(
         downstream.to_string(),
         format!(
@@ -819,7 +821,7 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
 fn an_unreachable_handler_carries_its_cause_as_a_key() {
     use coded_diagnostic::{Arg, Diagnostic};
     let unreachable = KernelError::HandlerUnavailable {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         cause: "not-running".to_string(),
     };
     assert_eq!(unreachable.code(), "ANGZARR_REASON_HANDLER_UNAVAILABLE");
@@ -898,7 +900,7 @@ fn a_store_error_keeps_its_angzarr_ports_code_and_args() {
 fn an_event_the_kernel_cannot_replay_is_its_own_error() {
     use coded_diagnostic::Diagnostic;
     let unreadable = KernelError::Unreadable {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         sequence: 4,
         reason: Report::new("x-bad"),
     };

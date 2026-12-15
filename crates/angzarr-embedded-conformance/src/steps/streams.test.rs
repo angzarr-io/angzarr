@@ -135,10 +135,10 @@ fn letters_of(w: &Coordinator, reason: &str) -> Vec<AngzarrDeadLetter> {
 /// names.
 pub(crate) fn chain_reason(w: &Coordinator) -> String {
     let (_, result) = w.handled.last().expect("an input was handled");
-    let Err(angzarr_embedded::Failure::Downstream { error, .. }) = result else {
+    let Err(angzarr_embedded::Failure::Downstream(downstream)) = result else {
         panic!("a failure down the chain, not {result:?}");
     };
-    let answer = crate::tests::answer::Answered::of_step(error);
+    let answer = crate::tests::answer::Answered::of_step(&downstream.error);
     answer.reason().expect("a reason").to_string()
 }
 

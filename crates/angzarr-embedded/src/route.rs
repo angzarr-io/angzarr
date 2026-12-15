@@ -45,10 +45,12 @@ use super::payload::{type_name, Payload};
 /// aggregate's refusal or choice of refusals, a hand-written aggregate's own), which is kept
 /// beside the object, to match as a value ([`Rejected::rejection`]); a
 /// refusal from another process is its object alone. Two rejections are
-/// equal when their objects are.
+/// equal when their objects are. Its report is boxed, so a host's
+/// `Result<_, Failure<Rejected>>` stays under clippy's `result_large_err`
+/// bound.
 #[derive(Clone, Debug)]
 pub struct Rejected {
-    report: Report,
+    report: Box<Report>,
     refusal: Any,
     kept: Option<Kept>,
 }
@@ -77,7 +79,7 @@ impl Rejected {
     /// The typed refusal `refusal`, packed, as the kernel answers it.
     pub(crate) fn of(refusal: Any) -> Rejected {
         Rejected {
-            report: Report::new(type_name(&refusal.type_url).to_string()),
+            report: Box::new(Report::new(type_name(&refusal.type_url).to_string())),
             refusal,
             kept: None,
         }

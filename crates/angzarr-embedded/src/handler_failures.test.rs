@@ -72,11 +72,11 @@ fn record_to_ledger(n: u128) -> CommandBook {
 #[track_caller]
 fn coded<R: fmt::Debug>(failure: &Failure<R>) -> &CodedError {
     match failure {
-        Failure::Kernel(KernelError::Router(error))
-        | Failure::Downstream {
-            error: StepError::Kernel(KernelError::Router(error)),
-            ..
-        } => error,
+        Failure::Kernel(KernelError::Router(error)) => error,
+        Failure::Downstream(downstream) => match &downstream.error {
+            StepError::Kernel(KernelError::Router(error)) => error,
+            other => panic!("the router's error, not {other:?}"),
+        },
         other => panic!("the router's error, not {other:?}"),
     }
 }
@@ -367,13 +367,7 @@ fn an_unreachable_remote_handler_is_retried_by_position() {
 
     let held = open_then_deposit(&kernel, &store).expect_err("the policy's step is unreachable");
     assert!(
-        matches!(
-            &held,
-            Failure::Downstream {
-                error: StepError::Kernel(KernelError::HandlerUnavailable { .. }),
-                ..
-            }
-        ),
+        matches!(&held, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::HandlerUnavailable { .. }))),
         "{held:?}"
     );
     assert_eq!(held.recovery(), Recovery::Retry);
@@ -585,13 +579,7 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
         let held =
             open_then_deposit(&kernel, &store).expect_err("the policy's step is unreachable");
         assert!(
-            matches!(
-                &held,
-                Failure::Downstream {
-                    error: StepError::Kernel(KernelError::HandlerUnavailable { .. }),
-                    ..
-                }
-            ),
+            matches!(&held, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::HandlerUnavailable { .. }))),
             "{held:?}"
         );
         assert_eq!(calls.load(SeqCst), 4, "{policy_bug:?}");
@@ -958,13 +946,7 @@ fn under_stay_a_policys_unparseable_input_moves_past_and_its_own_bug_stays() {
             .on_policy_bug(OnPolicyBug::Stay);
         let failed = open_then_deposit(&kernel, &store).expect_err("the policy's step fails");
         assert!(
-            matches!(
-                failed,
-                Failure::Downstream {
-                    error: StepError::PolicyFailed(_),
-                    ..
-                }
-            ),
+            matches!(&failed, Failure::Downstream(downstream) if matches!(downstream.error, StepError::PolicyFailed(_))),
             "{failed:?}"
         );
         let lines = log.lines();
@@ -1085,8 +1067,12 @@ fn open() -> CommandBook {
 /// fact's step, down the chain, never dead-lettered; its code and cause.
 #[track_caller]
 fn source_failed(failure: Failure<Infallible>) -> String {
+    let failure = match failure {
+        Failure::Downstream(downstream) => *downstream,
+        other => panic!("the refusal fact's step failed down the chain: {other:?}"),
+    };
     match failure {
-        Failure::Downstream {
+        crate::Downstream {
             error: StepError::Kernel(KernelError::Router(coded)),
             dead_letters,
             ..

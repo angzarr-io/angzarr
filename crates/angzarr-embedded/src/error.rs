@@ -36,18 +36,10 @@ pub enum Failure<R> {
     /// answer. Nothing was staged, appended or applied. Internal to the
     /// chain: the public verbs answer it as [`Answer::Refused`](super::Answer::Refused).
     Rejected(R),
-    /// A step further down the chain failed: a policy's command rejected by
-    /// its target, a malformed policy book, a gap, a chain too deep, a store
-    /// that failed a step's write. `path` runs from the first policy step to
-    /// the one that failed. Every step before it stays committed, the
-    /// originating command's included; the failed step wrote nothing but,
-    /// where it was refused, its position past it. `dead_letters` are the
-    /// letters the chain's steps wrote ([`Failure::dead_letters`]).
-    Downstream {
-        path: Vec<Step>,
-        error: StepError,
-        dead_letters: Vec<DeadLetter>,
-    },
+    /// A step further down the chain failed ([`Downstream`]). Boxed, so a
+    /// host's `Result<_, Failure<_>>` stays under clippy's
+    /// `result_large_err` bound (128 bytes).
+    Downstream(Box<Downstream>),
     /// The book was malformed, or the kernel or the store failed at the
     /// originating stream, its write included (a conflict). Nothing was
     /// committed, but for a SIMPLE call's named projector that failed
@@ -65,6 +57,20 @@ pub enum Failure<R> {
         failures: Vec<(String, Report)>,
         dead_letters: Vec<DeadLetter>,
     },
+}
+
+/// A step further down the chain that failed: a policy's command rejected
+/// by its target, a malformed policy book, a gap, a chain too deep, a store
+/// that failed a step's write. `path` runs from the first policy step to
+/// the one that failed. Every step before it stays committed, the
+/// originating command's included; the failed step wrote nothing but,
+/// where it was refused, its position past it. `dead_letters` are the
+/// letters the chain's steps wrote ([`Failure::dead_letters`]).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Downstream {
+    pub path: Vec<Step>,
+    pub error: StepError,
+    pub dead_letters: Vec<DeadLetter>,
 }
 
 /// One step of a command chain: a policy's command delivered to `stream`,
@@ -95,7 +101,9 @@ pub enum StepError {
     PolicyFailed(Report),
 }
 
-/// A fault outside any aggregate's rules.
+/// A fault outside any aggregate's rules. Each `stream` is boxed, so a
+/// host's `Result<_, KernelError>`, and a [`Failure`] carrying one, stays
+/// under clippy's `result_large_err` bound (128 bytes).
 #[derive(Clone, PartialEq, Debug)]
 pub enum KernelError {
     /// The book was refused at step 1, before anything else ran.
@@ -113,7 +121,7 @@ pub enum KernelError {
     /// re-reads and resends (C-1011). A fact at the cap is answered so,
     /// never dead-lettered (decision 14.120).
     RetryCapExhausted {
-        stream: Cover,
+        stream: Box<Cover>,
         attempts: u32,
         cap: u32,
     },
@@ -125,7 +133,7 @@ pub enum KernelError {
     /// (decision 14.56), its `component` the stream's aggregate, with
     /// `registered` and `reported`.
     RulesVersionMismatch {
-        stream: Cover,
+        stream: Box<Cover>,
         registered: String,
         reported: String,
     },
@@ -136,7 +144,7 @@ pub enum KernelError {
     /// `ANGZARR_REASON_STATE_TYPE_MISMATCH`, its `component` the stream's
     /// aggregate.
     StateTypeMismatch {
-        stream: Cover,
+        stream: Box<Cover>,
         registered: String,
         state_type: String,
     },
@@ -144,32 +152,32 @@ pub enum KernelError {
     /// after the upcaster: refused naming its type URL (angzarr's
     /// INVALID_ARGUMENT). Found at step 5, after deduplication.
     UnknownType {
-        stream: Cover,
+        stream: Box<Cover>,
         type_url: String,
     },
     /// A command's or fact's payload that decodes as a type the aggregate
     /// reads, but is not a valid value of it (a required field absent, an
     /// undefined enum value): the sender's to fix, as `UnknownType` is.
     InvalidPayload {
-        stream: Cover,
+        stream: Box<Cover>,
         type_url: String,
         reason: Report,
     },
     /// A command's or fact's upcast rule failed.
     Upcast {
-        stream: Cover,
+        stream: Box<Cover>,
         error: UpcastError,
     },
     /// A book or a log for `stream` was given to an `expected` aggregate's
     /// code.
     WrongAggregate {
-        stream: Cover,
+        stream: Box<Cover>,
         expected: &'static str,
     },
     /// A dispatch from before a resumed stream's snapshot: those events are
     /// not held.
     BeforeSnapshot {
-        stream: Cover,
+        stream: Box<Cover>,
         first: u64,
     },
     /// A stored stream of `aggregate` was replayed, resumed or dispatched, or
@@ -186,7 +194,7 @@ pub enum KernelError {
     /// strict), or bytes that do not decode as it. `reason` names what
     /// could not be read (the type URL). A bug or a missing upcaster.
     Unreadable {
-        stream: Cover,
+        stream: Box<Cover>,
         sequence: u64,
         reason: Report,
     },
@@ -194,7 +202,7 @@ pub enum KernelError {
     /// waits on event `missing`, which no source has, past the retry cap:
     /// its delivery is dead-lettered and the stream held, never skipped.
     PredecessorMissing {
-        stream: Cover,
+        stream: Box<Cover>,
         sequence: u64,
         missing: u64,
     },
@@ -229,7 +237,7 @@ pub enum KernelError {
     /// run it again, as [`Kernel::resume`](super::Kernel::resume) does for
     /// a policy's step.
     HandlerUnavailable {
-        stream: Cover,
+        stream: Box<Cover>,
         cause: String,
     },
     /// A SIMPLE call ([`Kernel::handle_sync`](super::Kernel::handle_sync))
@@ -254,7 +262,7 @@ pub enum KernelError {
     /// a DUPLICATE that waits on the projectors again (decision 14.105).
     /// angzarr's UNAVAILABLE, `ANGZARR_REASON_SYNC_PROJECTION_FAILED`.
     SyncProjectionFailed {
-        stream: Cover,
+        stream: Box<Cover>,
         projector: String,
         cause: Report,
     },
@@ -378,9 +386,8 @@ impl<R> Failure<R> {
     /// caller waits for is answered, never dead-lettered here.
     pub fn dead_letters(&self) -> &[DeadLetter] {
         match self {
-            Failure::Downstream { dead_letters, .. } | Failure::Projection { dead_letters, .. } => {
-                dead_letters
-            }
+            Failure::Downstream(downstream) => &downstream.dead_letters,
+            Failure::Projection { dead_letters, .. } => dead_letters,
             Failure::Rejected(_) | Failure::Kernel(_) => &[],
         }
     }
@@ -388,7 +395,7 @@ impl<R> Failure<R> {
     pub fn recovery(&self) -> Recovery {
         match self {
             Failure::Rejected(_) => Recovery::Business,
-            Failure::Downstream { error, .. } => error.recovery(),
+            Failure::Downstream(downstream) => downstream.error.recovery(),
             Failure::Kernel(error) => error.recovery(),
             Failure::Projection { .. } => Recovery::Retry,
         }
@@ -570,7 +577,7 @@ impl<R: Diagnostic> Diagnostic for Failure<R> {
     fn code(&self) -> &str {
         match self {
             Failure::Rejected(rejection) => rejection.code(),
-            Failure::Downstream { .. } => code!("downstream"),
+            Failure::Downstream(_) => code!("downstream"),
             Failure::Kernel(error) => error.code(),
             Failure::Projection { .. } => code!("projection-failed"),
         }
@@ -579,9 +586,10 @@ impl<R: Diagnostic> Diagnostic for Failure<R> {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             Failure::Rejected(rejection) => rejection.args(),
-            Failure::Downstream { path, error, .. } => {
-                vec![("depth", path.len().into()), ("error", Arg::nested(error))]
-            }
+            Failure::Downstream(downstream) => vec![
+                ("depth", downstream.path.len().into()),
+                ("error", Arg::nested(&downstream.error)),
+            ],
             Failure::Kernel(error) => error.args(),
             Failure::Projection { failures, .. } => {
                 let mut args = vec![("failures", failures.len().into())];
@@ -883,7 +891,7 @@ pub(crate) fn store_args(error: &StoreError) -> Vec<(&'static str, Arg)> {
 /// `StoreError::Unreadable` is the store's: bytes it cannot return).
 pub(crate) fn unreadable(stream: &Cover, sequence: u64, reason: Report) -> KernelError {
     KernelError::Unreadable {
-        stream: stream.clone(),
+        stream: Box::new(stream.clone()),
         sequence,
         reason,
     }

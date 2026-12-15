@@ -747,13 +747,7 @@ fn a_store_failure_settling_stands_over_the_catch_ups() {
     let kernel = Kernel::new(&ours).on_retryable(no_retries());
     let resumed = kernel.resume(&store, &at(20)).ready();
     assert!(
-        matches!(
-            &resumed,
-            Err(Failure::Downstream {
-                error: crate::StepError::Kernel(KernelError::Store(_)),
-                ..
-            })
-        ),
+        matches!(&resumed, Err(Failure::Downstream(downstream)) if matches!(downstream.error, crate::StepError::Kernel(KernelError::Store(_)))),
         "the step's: {:?}",
         resumed.err()
     );

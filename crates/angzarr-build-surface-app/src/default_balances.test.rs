@@ -71,7 +71,7 @@ fn a_projectors_bug_is_dead_lettered() {
     port.fail.store(true, Ordering::SeqCst);
     let store = Mem::new();
     let failed = accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 5 }), root());
-    let failure = *failed.expect_err("the projector failed");
+    let failure = failed.expect_err("the projector failed");
     let letters = failure.dead_letters();
     assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(letters[0].letter.source_component, "projector-balances");

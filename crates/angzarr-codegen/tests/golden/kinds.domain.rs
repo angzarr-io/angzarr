@@ -1806,35 +1806,35 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Mislabeled {
 /// What Post refuses with: one of its refuses types.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PostRefuses {
-    PostRefused(PostRefused),
-    Unreasoned(Unreasoned),
-    Listed(Listed),
-    Elsewhere(Elsewhere),
-    Mislabeled(Mislabeled),
+    PostRefused(::std::boxed::Box<PostRefused>),
+    Unreasoned(::std::boxed::Box<Unreasoned>),
+    Listed(::std::boxed::Box<Listed>),
+    Elsewhere(::std::boxed::Box<Elsewhere>),
+    Mislabeled(::std::boxed::Box<Mislabeled>),
 }
 impl From<PostRefused> for PostRefuses {
     fn from(refusal: PostRefused) -> Self {
-        PostRefuses::PostRefused(refusal)
+        PostRefuses::PostRefused(::std::boxed::Box::new(refusal))
     }
 }
 impl From<Unreasoned> for PostRefuses {
     fn from(refusal: Unreasoned) -> Self {
-        PostRefuses::Unreasoned(refusal)
+        PostRefuses::Unreasoned(::std::boxed::Box::new(refusal))
     }
 }
 impl From<Listed> for PostRefuses {
     fn from(refusal: Listed) -> Self {
-        PostRefuses::Listed(refusal)
+        PostRefuses::Listed(::std::boxed::Box::new(refusal))
     }
 }
 impl From<Elsewhere> for PostRefuses {
     fn from(refusal: Elsewhere) -> Self {
-        PostRefuses::Elsewhere(refusal)
+        PostRefuses::Elsewhere(::std::boxed::Box::new(refusal))
     }
 }
 impl From<Mislabeled> for PostRefuses {
     fn from(refusal: Mislabeled) -> Self {
-        PostRefuses::Mislabeled(refusal)
+        PostRefuses::Mislabeled(::std::boxed::Box::new(refusal))
     }
 }
 /// The chosen refusal, packed as the kernel answers it.
@@ -1842,19 +1842,19 @@ impl ::core::convert::From<PostRefuses> for ::angzarr_embedded::markup::TypedRef
     fn from(choice: PostRefuses) -> Self {
         match choice {
             PostRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
             }
             PostRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
             }
             PostRefuses::Listed(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
             }
             PostRefuses::Elsewhere(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
             }
             PostRefuses::Mislabeled(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
             }
         }
     }
@@ -1885,38 +1885,38 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for PostRefuses {
     fn code(&self) -> &str {
         match self {
             PostRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)
             }
             PostRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)
             }
             PostRefuses::Listed(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)
             }
             PostRefuses::Elsewhere(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)
             }
             PostRefuses::Mislabeled(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)
             }
         }
     }
     fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
         match self {
             PostRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
             PostRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
             PostRefuses::Listed(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
             PostRefuses::Elsewhere(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
             PostRefuses::Mislabeled(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
         }
     }
@@ -1924,17 +1924,17 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for PostRefuses {
 /// What RunAudit refuses with: one of its refuses types.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunAuditRefuses {
-    PostRefused(PostRefused),
-    Unreasoned(Unreasoned),
+    PostRefused(::std::boxed::Box<PostRefused>),
+    Unreasoned(::std::boxed::Box<Unreasoned>),
 }
 impl From<PostRefused> for RunAuditRefuses {
     fn from(refusal: PostRefused) -> Self {
-        RunAuditRefuses::PostRefused(refusal)
+        RunAuditRefuses::PostRefused(::std::boxed::Box::new(refusal))
     }
 }
 impl From<Unreasoned> for RunAuditRefuses {
     fn from(refusal: Unreasoned) -> Self {
-        RunAuditRefuses::Unreasoned(refusal)
+        RunAuditRefuses::Unreasoned(::std::boxed::Box::new(refusal))
     }
 }
 /// The chosen refusal, packed as the kernel answers it.
@@ -1943,10 +1943,10 @@ for ::angzarr_embedded::markup::TypedRefusal {
     fn from(choice: RunAuditRefuses) -> Self {
         match choice {
             RunAuditRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
             }
             RunAuditRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
             }
         }
     }
@@ -1974,20 +1974,20 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for RunAuditRefuses {
     fn code(&self) -> &str {
         match self {
             RunAuditRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)
             }
             RunAuditRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)
             }
         }
     }
     fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
         match self {
             RunAuditRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
             RunAuditRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal)
+                ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal)
             }
         }
     }

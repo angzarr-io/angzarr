@@ -156,21 +156,18 @@ impl<'k> Kernel<'k> {
         port: &mut StorePort<'_, S>,
         relayed: Result<(), Failed>,
     ) -> Result<(), KernelError> {
-        let unreached = match self.settled(run, port, relayed).await {
-            Err(Failure::Downstream {
-                error: StepError::Kernel(error @ KernelError::Store(_)),
-                ..
-            }) => return Err(error),
-            Err(Failure::Downstream {
-                error:
-                    StepError::Kernel(
-                        error @ KernelError::Upcast {
-                            error: crate::UpcastError::Unavailable { .. },
-                            ..
-                        },
-                    ),
-                ..
-            }) => Some(error),
+        let failed = match self.settled(run, port, relayed).await {
+            Err(Failure::Downstream(downstream)) => Some(downstream.error),
+            _ => None,
+        };
+        let unreached = match failed {
+            Some(StepError::Kernel(error @ KernelError::Store(_))) => return Err(error),
+            Some(StepError::Kernel(
+                error @ KernelError::Upcast {
+                    error: crate::UpcastError::Unavailable { .. },
+                    ..
+                },
+            )) => Some(error),
             _ => None,
         };
         port.write_letters(None).await.map_err(KernelError::Store)?;
@@ -195,7 +192,7 @@ impl<'k> Kernel<'k> {
             .await
             .map(book)
             .map_err(|error| KernelError::Upcast {
-                stream: source.clone(),
+                stream: Box::new(source.clone()),
                 error,
             })
     }
@@ -323,7 +320,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), StoreError> {
         let letters = CallLetters::new(self.dead_letters, Some(now));
         let error = KernelError::PredecessorMissing {
-            stream: stream.clone(),
+            stream: Box::new(stream.clone()),
             sequence,
             missing,
         };

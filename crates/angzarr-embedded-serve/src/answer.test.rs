@@ -34,7 +34,7 @@ fn a_store_unavailable_is_the_spec_key_unavailable() {
 #[test]
 fn a_spec_keyed_kernel_failure_keeps_its_key_args_and_status() {
     let error = KernelError::RetryCapExhausted {
-        stream: Cover::default(),
+        stream: Box::new(Cover::default()),
         attempts: 10,
         cap: 10,
     };
@@ -53,10 +53,10 @@ fn a_spec_keyed_kernel_failure_keeps_its_key_args_and_status() {
 #[test]
 fn any_other_kernel_failure_is_its_own_code_under_its_recovery() {
     let error = KernelError::PredecessorMissing {
-        stream: Cover {
+        stream: Box::new(Cover {
             aggregate: "player".to_string(),
             ..Default::default()
-        },
+        }),
         sequence: 3,
         missing: 2,
     };

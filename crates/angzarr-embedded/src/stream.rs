@@ -442,7 +442,7 @@ impl<D: Aggregate> Stream<D> {
             .upcast_lent(D::NAME, std::borrow::Cow::Borrowed(pages))
             .await
             .map_err(|error| KernelError::Upcast {
-                stream: cover.clone(),
+                stream: Box::new(cover.clone()),
                 error,
             })
     }

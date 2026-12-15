@@ -68,10 +68,6 @@
 //! stores, each awaited; dropping the App tells the bus and the children
 //! to stop and drops the stores.
 
-// The kernel's own Failure, as Kernel::handle_any returns it, is what
-// every call of the App answers.
-#![allow(clippy::result_large_err)]
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
@@ -1158,7 +1154,7 @@ impl<R: Stores> App<R> {
             .upcast_pages(&cover.aggregate, pages)
             .await
             .map_err(|error| KernelError::Upcast {
-                stream: cover.clone(),
+                stream: Box::new(cover.clone()),
                 error,
             })
     }

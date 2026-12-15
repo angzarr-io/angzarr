@@ -71,13 +71,7 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
         .ready()
         .expect_err("the policy's error fails the call");
     assert!(
-        matches!(
-            &failure,
-            Failure::Downstream {
-                error: StepError::PolicyFailed(_),
-                ..
-            }
-        ),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::PolicyFailed(_))),
         "{failure:?}"
     );
     let at_trigger = (
@@ -394,7 +388,7 @@ fn a_fact_given_up_at_the_race_cap_is_answered_and_never_kept() {
     assert!(
         matches!(
             &failure,
-            Failure::Kernel(crate::KernelError::RetryCapExhausted { stream, .. }) if *stream == account
+            Failure::Kernel(crate::KernelError::RetryCapExhausted { stream, .. }) if **stream == account
         ),
         "{failure:?}"
     );

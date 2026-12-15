@@ -656,6 +656,10 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
 /// What a command naming several `refuses` types refuses with: one of
 /// them, each `From` its type, its diagnostic the chosen one's, and
 /// `Into<TypedRefusal>`, the chosen one packed, as the kernel answers it.
+/// Each variant boxes its refusal (owner's ruling, 2026-12-14), so the
+/// choice, and a `Failed` of it, is the same small size however large a
+/// refusal message grows, and a handler's `Result` stays under clippy's
+/// `result_large_err` bound.
 fn refusal_choice(input: &crate::model::Input) -> TokenStream {
     let name = format_ident!("{}", refusal_choice_name(&input.message));
     let types: Vec<syn::Ident> = input.refuses.iter().map(|r| ident(r.name())).collect();
@@ -666,12 +670,12 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
     quote! {
         #[doc = #doc]
         #[derive(Clone, Debug, PartialEq)]
-        pub enum #name { #(#types(#types)),* }
+        pub enum #name { #(#types(::std::boxed::Box<#types>)),* }
 
         #(
             impl From<#types> for #name {
                 fn from(refusal: #types) -> Self {
-                    #name::#types(refusal)
+                    #name::#types(::std::boxed::Box::new(refusal))
                 }
             }
         )*
@@ -680,7 +684,7 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
         impl ::core::convert::From<#name> for ::angzarr_embedded::markup::TypedRefusal {
             fn from(choice: #name) -> Self {
                 match choice {
-                    #(#name::#types(refusal) => ::angzarr_embedded::markup::TypedRefusal::of(&refusal),)*
+                    #(#name::#types(refusal) => ::angzarr_embedded::markup::TypedRefusal::of(&*refusal),)*
                 }
             }
         }
@@ -708,13 +712,13 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
         impl ::angzarr_embedded::coded_diagnostic::Diagnostic for #name {
             fn code(&self) -> &str {
                 match self {
-                    #(#name::#types(refusal) => ::angzarr_embedded::coded_diagnostic::Diagnostic::code(refusal),)*
+                    #(#name::#types(refusal) => ::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal),)*
                 }
             }
 
             fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
                 match self {
-                    #(#name::#types(refusal) => ::angzarr_embedded::coded_diagnostic::Diagnostic::args(refusal),)*
+                    #(#name::#types(refusal) => ::angzarr_embedded::coded_diagnostic::Diagnostic::args(&**refusal),)*
                 }
             }
         }

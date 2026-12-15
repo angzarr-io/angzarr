@@ -42,9 +42,11 @@ use super::PageContext;
 ///
 /// **Its handlers should not fail for business reasons**: as a policy's,
 /// an `Err` is a bug, and the book it was handed is dead-lettered
-/// (rejected_events); one it marks retryable
-/// ([`Bug::retryable`](angzarr_router::error::Bug::retryable)) is reacted
-/// to again with capped backoff first ([`OnRetryable`](super::OnRetryable)).
+/// (rejected_events; a refusal callback's request, rejected_refusal); one
+/// it marks retryable
+/// ([`Bug::retryable`](angzarr_router::error::Bug::retryable)), from either
+/// handler, is run again with capped backoff first
+/// ([`OnRetryable`](super::OnRetryable)).
 pub trait ProcessManager: State + Sync {
     /// The aggregate its instances' streams are of: its descriptor's
     /// aggregate.
@@ -76,8 +78,10 @@ pub trait ProcessManager: State + Sync {
     /// refused command's (decision 14.145). By default it answers nothing
     /// but a bug ([`no_refusal_handler`], `ANGZARR_REASON_NO_REFUSAL_HANDLER`);
     /// either way a failure dead-letters the request whole, as
-    /// rejected_refusal (decision 14.151), a retryable bug under its status;
-    /// the kernel does not run a refusal callback again.
+    /// rejected_refusal (decision 14.151). A bug it marks retryable is run
+    /// again with capped backoff first ([`OnRetryable`](super::OnRetryable)),
+    /// as `on_event`'s is, and at the cap dead-lettered under its status
+    /// with its retries.
     fn on_refused(&self, refused: &Refused) -> Result<Reaction, Bug> {
         Err(no_refusal_handler(refused))
     }

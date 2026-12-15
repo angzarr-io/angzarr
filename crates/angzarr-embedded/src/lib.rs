@@ -100,11 +100,6 @@
 //! interface). A reaction's trigger edge, which no event records, is the
 //! reaction's own causation, for tracing.
 
-// A failure names the path to the step that failed and carries reports, so
-// it is large; failures are the cold path, and unboxed variants keep them
-// matchable by pattern. Revisit (box `Downstream`) if profiling says so.
-#![allow(clippy::result_large_err)]
-
 mod aggregate;
 mod book;
 mod bus;
@@ -218,8 +213,8 @@ pub use dead_letter::{dead_letter_line, DeadLetterLog, MemoryDeadLetters, DEAD_L
 pub use diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 pub use digest::Folded;
 pub use error::{
-    class, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, Step, StepError,
-    UpcastError, UpcasterUndescribed,
+    class, Class, Downstream, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
+    StepError, UpcastError, UpcasterUndescribed,
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::{
@@ -406,60 +401,60 @@ fn kernel_samples() -> Vec<KernelError> {
     use coded_diagnostic::Report;
     vec![
         KernelError::RetryCapExhausted {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             attempts: 3,
             cap: 3,
         },
         KernelError::RulesVersionMismatch {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             registered: "1.4.2+build.7".to_string(),
             reported: "1.5.0+build.9".to_string(),
         },
         KernelError::StateTypeMismatch {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             registered: "toy.account.v1.Account".to_string(),
             state_type: "toy.account.v1.Ledger".to_string(),
         },
         KernelError::UnknownType {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             type_url: "/toy.v9.Bonus".to_string(),
         },
         KernelError::InvalidPayload {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             type_url: "/toy.v1.Deposit".to_string(),
             reason: sample_report(),
         },
         KernelError::Upcast {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             error: UpcastError::Rule {
                 source: "toy.v0.Credited".to_string(),
                 error: sample_report(),
             },
         },
         KernelError::WrongAggregate {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             expected: "ledger",
         },
         KernelError::BeforeSnapshot {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             first: 10,
         },
         KernelError::UnregisteredAggregate {
             aggregate: sample_aggregate(),
         },
         KernelError::Unreadable {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             sequence: 0,
             reason: Report::of(&PayloadError::UnknownType {
                 type_url: "/toy.v9.Bonus".to_string(),
             }),
         },
         KernelError::HandlerUnavailable {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             cause: "not-running".to_string(),
         },
         KernelError::PredecessorMissing {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             sequence: 9,
             missing: 4,
         },
@@ -472,7 +467,7 @@ fn kernel_samples() -> Vec<KernelError> {
             projector: "balances".to_string(),
         },
         KernelError::SyncProjectionFailed {
-            stream: sample_stream(),
+            stream: Box::new(sample_stream()),
             projector: "balances".to_string(),
             cause: Report::of(&DeadlinePassed {
                 deadline: std::time::Duration::from_secs(30),
@@ -655,7 +650,7 @@ fn upcast_samples() -> Vec<UpcastError> {
     vec![
         UpcastError::Unavailable {
             cause: coded_diagnostic::Report::of(&KernelError::HandlerUnavailable {
-                stream: sample_stream(),
+                stream: Box::new(sample_stream()),
                 cause: "not-running".to_string(),
             }),
         },
@@ -678,13 +673,13 @@ fn upcast_samples() -> Vec<UpcastError> {
 /// Each [`Failure`] variant with a code of its own.
 fn failure_samples() -> Vec<Failure<WireError>> {
     vec![
-        Failure::Downstream {
+        Failure::Downstream(Box::new(Downstream {
             path: Vec::new(),
             error: StepError::Kernel(KernelError::UnregisteredAggregate {
                 aggregate: sample_aggregate(),
             }),
             dead_letters: Vec::new(),
-        },
+        })),
         Failure::Projection {
             committed: Vec::new(),
             failures: vec![("balances".to_string(), sample_report())],

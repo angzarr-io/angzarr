@@ -303,7 +303,7 @@ fn an_unknown_event_type_fails_replay_naming_it() {
     else {
         panic!("never skipped: {error:?}");
     };
-    assert_eq!((stream, sequence), (cover("account", 1), 0));
+    assert_eq!((*stream, sequence), (cover("account", 1), 0));
     assert!(format!("{reason:?}").contains("toy.account.v9.Bonus"));
 }
 
@@ -479,7 +479,7 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     .unwrap();
     assert!(matches!(
         failure,
-        Failure::Kernel(KernelError::Upcast { ref stream, .. }) if *stream == cover("account", 1)
+        Failure::Kernel(KernelError::Upcast { ref stream, .. }) if **stream == cover("account", 1)
     ));
     assert_eq!(failure.recovery(), crate::Recovery::Bug);
 

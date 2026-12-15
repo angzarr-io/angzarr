@@ -542,8 +542,9 @@ pub trait Policy: Send + Sync + 'static {
     /// checks, the request it was handed is dead-lettered whole, as
     /// rejected_refusal: the trigger's book, the refused command as sent and
     /// its refusal (decision 14.151), so a redrive re-runs this callback. A
-    /// bug it marks retryable keeps its status in the letter; the kernel
-    /// does not run a refusal callback again.
+    /// bug it marks retryable is run again with capped backoff first
+    /// ([`OnRetryable`](super::OnRetryable)), as `on_event`'s is, and at
+    /// the cap dead-lettered under its status with its retries.
     fn on_refused(&self, refused: &Refused) -> Result<Vec<cpb::Output>, Bug> {
         Err(no_refusal_handler(refused))
     }

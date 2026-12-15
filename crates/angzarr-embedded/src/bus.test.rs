@@ -2137,6 +2137,42 @@ async fn a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_a
     assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
 }
 
+/// A served policy's refusal callback failing as a retryable bug is run
+/// again under the kernel's retry policy, as its React is
+/// (command-handling.md §3): its answer lands, the refused command's entry
+/// is replaced and relayed, and nothing is dead-lettered. Guards the
+/// callback's retryable bug dead-lettered at once on the bus.
+#[tokio::test]
+async fn a_relayed_refusal_its_callback_fails_on_retryably_is_answered_once_it_recovers() {
+    use crate::handle::retries_tests::{refusals_answered, FlakyAnswering, Waits};
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .on_retryable(crate::OnRetryable {
+            max_retries: 2,
+            ..no_retries()
+        })
+        .wait_with(&waits);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let flaky = crate::toys::bus_policy(FlakyAnswering {
+        fail_first: 2,
+        calls: Arc::clone(&calls),
+    });
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), flaky))
+        .unwrap();
+    let asked = drain(&mut bus).await;
+    assert!(failures(&asked).is_empty(), "{:?}", failures(&asked));
+    assert_eq!(calls.load(Ordering::SeqCst), 3, "called again twice");
+    assert_eq!(waits.waited().len(), 2, "after a backoff each");
+    assert_eq!(refusals_answered(&store), 1, "the refusal answered");
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "relayed and cleared: {pending:?}");
+    assert!(stored_letters(&store).is_empty(), "nothing dead-lettered");
+}
+
 /// The ledger answering ABORTED: "re-read and re-decide", never a
 /// refusal (a refusal carries no status, decision 14.124).
 fn aborted() -> angzarr_router::error::HandlerError {
@@ -2643,6 +2679,14 @@ struct Onboarding {
     record_as_fact: bool,
     /// Its React's failure, in place of its answer.
     fails: Option<CodedError>,
+    /// The cents of each `Record` it sends: above the ledger's limit, the
+    /// ledger refuses it.
+    cents: i64,
+    /// Its refusal callback's failure, for its first calls (how many), in
+    /// place of its answer, which is nothing.
+    refusal_fails: Option<(CodedError, usize)>,
+    /// How many times its refusal callback was called.
+    refusals: Arc<AtomicUsize>,
 }
 
 const ONBOARDING: &str = "onboarding";
@@ -2677,7 +2721,7 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
             });
             let record = crate::toys::ledger::Record {
                 source_sequence: at.sequence,
-                cents: 0,
+                cents: self.cents,
             };
             let body = match self.record_as_fact {
                 true => cpb::output::Body::Fact(crate::pack(&record)),
@@ -2696,7 +2740,14 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
         &self,
         _: &crate::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
     ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
-        Ok(Default::default())
+        let calls = self.refusals.fetch_add(1, Ordering::SeqCst);
+        match &self.refusal_fails {
+            Some((error, times)) if calls < *times => Err(error.clone()),
+            _ => Ok(crate::angzarr_router::cpb::ProcessManagerResponse {
+                rules_version: "1.0.0".to_string(),
+                ..Default::default()
+            }),
+        }
     }
 }
 
@@ -2772,6 +2823,41 @@ async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_i
     let resumed = kernel.resume(&store, &at(60)).await.ok().unwrap();
     assert!(resumed.steps().is_empty(), "resume owes it nothing");
     assert_eq!(ledger_records(&store), [0]);
+}
+
+/// A served process manager's refusal callback failing as a retryable bug
+/// is its handler failing (process-managers.md §6, command-handling.md
+/// §3): run again under the kernel's retry policy until it answers, the
+/// refused command's entry cleared, nothing dead-lettered. Guards the
+/// callback's retryable bug dead-lettered at once on the bus.
+#[tokio::test]
+async fn a_served_process_managers_refusal_callback_failing_retryably_is_run_again() {
+    use crate::handle::retries_tests::Waits;
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 5);
+    let waits = Waits::default();
+    let kernel = Kernel::new(&registry)
+        .on_retryable(crate::OnRetryable {
+            max_retries: 2,
+            ..no_retries()
+        })
+        .wait_with(&waits);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let down = CodedError::retryable_bug(RetryableStatus::Unavailable, "onboarding-down", []);
+    let pm = Onboarding {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        refusal_fails: Some((down, 2)),
+        ..Onboarding::default()
+    };
+    bus.subscribe(onboarding(&pm)).unwrap();
+    let asked = drain(&mut bus).await;
+    assert!(failures(&asked).is_empty(), "{:?}", failures(&asked));
+    assert_eq!(pm.refusals.load(Ordering::SeqCst), 3, "called again twice");
+    assert_eq!(waits.waited().len(), 2, "after a backoff each");
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "the refused entry cleared: {pending:?}");
+    assert!(stored_letters(&store).is_empty(), "nothing dead-lettered");
 }
 
 /// A served process manager's fact its destination refuses as the fact
@@ -3281,13 +3367,7 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
 fn store_failed(
     stepped: &Result<crate::Recorded, crate::Failure<std::convert::Infallible>>,
 ) -> bool {
-    matches!(
-        stepped,
-        Err(crate::Failure::Downstream {
-            error: crate::StepError::Kernel(crate::KernelError::Store(_)),
-            ..
-        })
-    )
+    matches!(stepped, Err(crate::Failure::Downstream(downstream)) if matches!(downstream.error, crate::StepError::Kernel(crate::KernelError::Store(_))))
 }
 
 /// Of a served policy's outputs, a store failure is the step's answer

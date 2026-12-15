@@ -62,3 +62,7 @@ pub fn register_swapped(
         .described_projector(described(names::TALLY)?, hand_written::Tally)?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "lib.test.rs"]
+mod tests;

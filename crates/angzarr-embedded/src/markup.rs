@@ -1494,7 +1494,8 @@ where
 /// A ReactToRefusal callback's answer as [`Policy::on_refused`] returns it
 /// (decision 14.140): its outputs, each in the arm its type declares with
 /// the root of its stream, possibly none; or its error as a [`Bug`]
-/// ([`IntoBug`]), or a root it could not derive as a bug of its report,
+/// ([`IntoBug`]), retried first when it is retryable, or a root it could
+/// not derive as a bug of its report,
 /// whose code and args are the dead letter's `cause`. The kernel addresses
 /// each to the aggregate its type's declaration names and checks it
 /// against the policy's `sends`.
@@ -1520,8 +1521,8 @@ pub fn managed_answer<E: super::Payload, M, X: IntoBug>(
 /// A process manager's refusal callback's answer as
 /// [`ProcessManager::on_refused`](super::ProcessManager::on_refused)
 /// returns it: its events and outputs, possibly none (the owner's ruling
-/// Q3); or its error as a [`Bug`] ([`IntoBug`]), or a root it could not
-/// derive as a bug of its report.
+/// Q3); or its error as a [`Bug`] ([`IntoBug`]), retried first when it is
+/// retryable, or a root it could not derive as a bug of its report.
 pub fn managed_refusal_answer<E: super::Payload, M, X: IntoBug>(
     answer: Result<Managed<E, M>, X>,
 ) -> Result<Reaction, Bug> {

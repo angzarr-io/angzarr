@@ -207,7 +207,7 @@ fn a_cover_of_another_aggregate_is_refused_as_the_wrong_aggregate() {
     assert_eq!(
         refused,
         Some(KernelError::WrongAggregate {
-            stream: cover("ledger", 1),
+            stream: Box::new(cover("ledger", 1)),
             expected: "account",
         })
     );
@@ -542,7 +542,7 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
     assert_eq!(
         failure,
         Failure::Kernel(KernelError::RetryCapExhausted {
-            stream: cover("account", 1),
+            stream: Box::new(cover("account", 1)),
             attempts: 3,
             cap: 3,
         })

@@ -270,7 +270,7 @@ fn a_retried_steps_dead_letter_holds_its_command_failure_and_retry_count() {
 #[test]
 fn a_letter_at_the_race_cap_counts_the_runs_after_the_first() {
     let error = KernelError::RetryCapExhausted {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         attempts: 3,
         cap: 3,
     };
@@ -361,7 +361,7 @@ fn letter_for(cause: Cause) -> AngzarrDeadLetter {
 #[test]
 fn a_kernel_error_with_no_spec_key_keeps_its_own_code() {
     let error = KernelError::PredecessorMissing {
-        stream: cover("account", 1),
+        stream: Box::new(cover("account", 1)),
         sequence: 3,
         missing: 2,
     };
@@ -388,7 +388,7 @@ fn a_spec_keyed_errors_letter_carries_its_key_and_args() {
     for (error, why) in [
         (
             KernelError::HandlerUnavailable {
-                stream: cover("account", 1),
+                stream: Box::new(cover("account", 1)),
                 cause: "not-running".to_string(),
             },
             reason(
@@ -412,7 +412,7 @@ fn a_spec_keyed_errors_letter_carries_its_key_and_args() {
         ),
         (
             KernelError::Upcast {
-                stream: cover("account", 1),
+                stream: Box::new(cover("account", 1)),
                 error: crate::UpcastError::Unavailable {
                     cause: Report::new("x-sidecar-down"),
                 },
