@@ -41,6 +41,10 @@ move = cannot move the entry { $from } to { $to }: { $ext_err_txt }
 read = cannot read { $path }: { $ext_err_txt }
 remove = cannot remove the spent entry { $path }: { $ext_err_txt }
 
+## A sweep that failed, after what it removed.
+
+sweep = the sweep removed { $tmp } files from tmp/ and { $consumers } liveness locks of consumers gone, then failed: { $cause }
+
 ## A stored entry that could not be read, set aside and kept.
 
 bad-name = { $file } is not named as a queued entry

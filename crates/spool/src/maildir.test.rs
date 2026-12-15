@@ -971,8 +971,11 @@ fn a_sweep_with_the_queue_lock_held_is_busy_and_removes_nothing() {
     let held = hold(&*fs, &Path::new(DIR).join("lock"));
     assert_eq!(
         queue.sweep(),
-        Err(QueueError::Busy {
-            lock: format!("{DIR}/lock"),
+        Err(SweepError {
+            swept: Swept::default(),
+            cause: Box::new(QueueError::Busy {
+                lock: format!("{DIR}/lock"),
+            }),
         })
     );
     assert_eq!(names(&*fs, TMP), ["7.writing"]);
@@ -1003,7 +1006,8 @@ fn a_sweep_keeps_its_own_consumers_liveness_lock() {
 }
 
 /// WHY: a sweep that cannot list or remove fails, naming the path, and is
-/// never reported as done.
+/// never reported as done; what it removed before the failure is gone, so
+/// the failure carries it (here nothing: the first call failed).
 #[test]
 fn a_sweep_that_cannot_list_or_remove_fails() {
     let (faulty, queue) = faulty();
@@ -1011,24 +1015,70 @@ fn a_sweep_that_cannot_list_or_remove_fails() {
     faulty.fail(Op::Remove, &format!("{DIR}/{TMP}"));
     assert_eq!(
         queue.sweep(),
-        Err(QueueError::Remove {
-            path: format!("{DIR}/{TMP}/7.dead"),
-            ext_err_txt: "injected".to_string(),
+        Err(SweepError {
+            swept: Swept::default(),
+            cause: Box::new(QueueError::Remove {
+                path: format!("{DIR}/{TMP}/7.dead"),
+                ext_err_txt: "injected".to_string(),
+            }),
         })
     );
     faulty.heal();
+    queue.sweep().expect("swept");
     plant(&*faulty, "consumers", "gone", b"");
     faulty.fail(Op::Remove, &format!("{DIR}/consumers"));
     assert_eq!(
         queue.sweep(),
-        Err(QueueError::Remove {
-            path: format!("{DIR}/consumers/gone"),
-            ext_err_txt: "injected".to_string(),
+        Err(SweepError {
+            swept: Swept::default(),
+            cause: Box::new(QueueError::Remove {
+                path: format!("{DIR}/consumers/gone"),
+                ext_err_txt: "injected".to_string(),
+            }),
         })
     );
     faulty.heal();
     faulty.fail(Op::List, &format!("{DIR}/consumers"));
     assert!(
-        matches!(queue.sweep(), Err(QueueError::List { path, .. }) if path == format!("{DIR}/consumers"))
+        matches!(queue.sweep().map_err(|e| *e.cause), Err(QueueError::List { path, .. }) if path == format!("{DIR}/consumers"))
     );
+}
+
+/// WHY: a sweep that fails partway has already removed what it removed: a
+/// host told only of the failure could not tell what was cleaned. The
+/// failure carries every name removed before it, in `tmp/` and in
+/// `consumers/`, and those files are gone; what it did not reach is kept.
+#[test]
+fn a_sweep_that_fails_partway_reports_what_it_removed() {
+    let (faulty, queue) = faulty();
+    plant(&*faulty, TMP, "7.dead", b"");
+    plant(&*faulty, TMP, "8.dead", b"");
+    faulty.fail(Op::Remove, &format!("{DIR}/{TMP}/8.dead"));
+    let failed = queue.sweep().expect_err("8.dead cannot be removed");
+    assert_eq!(
+        failed.swept,
+        Swept {
+            tmp: vec!["7.dead".to_string()],
+            consumers: Vec::new(),
+        }
+    );
+    assert_eq!(names(&*faulty, TMP), ["8.dead"]);
+    faulty.heal();
+    plant(&*faulty, "consumers", "gone", b"");
+    plant(&*faulty, "consumers", "lost", b"");
+    faulty.fail(Op::Remove, &format!("{DIR}/consumers/lost"));
+    assert_eq!(
+        queue.sweep(),
+        Err(SweepError {
+            swept: Swept {
+                tmp: vec!["8.dead".to_string()],
+                consumers: vec!["gone".to_string()],
+            },
+            cause: Box::new(QueueError::Remove {
+                path: format!("{DIR}/consumers/lost"),
+                ext_err_txt: "injected".to_string(),
+            }),
+        })
+    );
+    assert_eq!(names(&*faulty, "consumers"), ["lost"]);
 }

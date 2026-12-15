@@ -43,7 +43,8 @@
 //! - **A sweep** ([`Maildir::sweep`], when the host calls it) takes the
 //!   lock and removes every file in `tmp/` (a put writes there only under
 //!   the lock, so each is a put that died) and each liveness lock file no
-//!   consumer holds.
+//!   consumer holds. A sweep that fails partway reports what it removed
+//!   before the failure ([`SweepError`]).
 //!
 //! A consumer is a `Maildir` value: it takes its liveness lock at its first
 //! claim and removes it when dropped. A consumer that dies (or is dropped)
@@ -69,7 +70,7 @@ use crate::envelope::{self, v1, Unread};
 use crate::name::{self, Name};
 use crate::{
     order, Clock, Codec, Delivery, Guarantee, Json, MaybeSend, Next, Queue, QueueError, Settle,
-    Settled, Undecoded, Unreadable,
+    Settled, SweepError, Undecoded, Unreadable,
 };
 
 /// A file of the queue's: its owner's alone.
@@ -208,11 +209,25 @@ impl<M, C: Codec<M>> Maildir<M, C> {
     /// holds it; a living consumer holds its liveness lock, so its file is
     /// kept, and one taking it re-takes it at a new file (rust-support's
     /// `file-lock` re-checks the path). A dead consumer's claims stay in
-    /// `cur/`, leftovers to the next claim. A failure ends the sweep, what
-    /// it removed before it unreported.
-    pub fn sweep(&self) -> Result<Swept, QueueError> {
-        let _lock = self.lock()?;
+    /// `cur/`, leftovers to the next claim. A failure ends the sweep, and
+    /// carries what it removed before it ([`SweepError::swept`]).
+    pub fn sweep(&self) -> Result<Swept, SweepError> {
         let mut swept = Swept::default();
+        let outcome = self.sweep_into(&mut swept);
+        swept.tmp.sort();
+        swept.consumers.sort();
+        match outcome {
+            Ok(()) => Ok(swept),
+            Err(cause) => Err(SweepError {
+                swept,
+                cause: Box::new(cause),
+            }),
+        }
+    }
+
+    /// [`Maildir::sweep`]'s removals, each recorded in `swept` as it is made.
+    fn sweep_into(&self, swept: &mut Swept) -> Result<(), QueueError> {
+        let _lock = self.lock()?;
         for name in self.list(TMP)? {
             self.remove(TMP, &name)?;
             swept.tmp.push(name);
@@ -222,9 +237,7 @@ impl<M, C: Codec<M>> Maildir<M, C> {
                 swept.consumers.push(consumer);
             }
         }
-        swept.tmp.sort();
-        swept.consumers.sort();
-        Ok(swept)
+        Ok(())
     }
 
     /// `name` in `sub`, removed.
