@@ -431,3 +431,63 @@ fn a_call_dropped_in_flight_with_its_runtime_loses_no_connection_and_no_half_wri
     }
     later.block_on(store.close()).unwrap();
 }
+
+/// `call`, counting on `waits` each time it waited (was pending): a
+/// round trip to a connection's thread, or a wait for a connection.
+async fn counted<F: Future>(call: F, waits: &mut usize) -> F::Output {
+    let mut call = std::pin::pin!(call);
+    std::future::poll_fn(|cx| {
+        let polled = call.as_mut().poll(cx);
+        if polled.is_pending() {
+            *waits += 1;
+        }
+        polled
+    })
+    .await
+}
+
+/// The medians of `runs` calls of `call`: how long each took, and how
+/// often each waited.
+async fn median_of<F: Future>(runs: usize, mut call: impl FnMut(usize) -> F) -> (Duration, usize) {
+    let mut took = Vec::with_capacity(runs);
+    let mut waited = Vec::with_capacity(runs);
+    for run in 0..runs {
+        let mut waits = 0;
+        let at = std::time::Instant::now();
+        counted(call(run), &mut waits).await;
+        took.push(at.elapsed());
+        waited.push(waits);
+    }
+    took.sort();
+    waited.sort_unstable();
+    (took[runs / 2], waited[runs / 2])
+}
+
+/// Why: what a call costs end to end on a store on a file, a head, an
+/// append and a read of a range, to compare a change to the way
+/// connections go back against the build before it: the median time, and
+/// the median count of waits (round trips to a connection's thread), the
+/// count being the machine-independent half. It asserts nothing (timing
+/// is the machine's, not the code's): run by hand, `--ignored --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement, run by hand"]
+async fn the_cost_of_a_call_on_a_file() {
+    const RUNS: usize = 2000;
+    let path = database();
+    let store = open(&path).await.unwrap();
+    for n in 0..RUNS as u64 {
+        append(&store, stream(1), n, &[page(n, 1)]).await.unwrap();
+    }
+    let head = median_of(RUNS, |_| store.head(stream(1))).await;
+    let appended = median_of(RUNS, |n| {
+        let n = n as u64;
+        let store = &store;
+        async move { append(store, stream(2), n, &[page(n, 1)]).await.unwrap() }
+    })
+    .await;
+    let read = median_of(RUNS, |_| store.read(stream(1), 0, Some(10))).await;
+    println!(
+        "medians over {RUNS} (time, waits): head {head:?}, append {appended:?}, read {read:?}"
+    );
+    store.close().await.unwrap();
+}

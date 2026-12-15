@@ -39,7 +39,14 @@ use crate::returns::{Returns, Taken};
 /// and [`crate::open`]'s pools roll back as each connection comes back.
 /// Its way back is driven by the store's callers, never by a task of the
 /// caller's runtime: a caller whose runtime ends with its call, or with
-/// the call still running, loses the store no connection.
+/// the call still running, loses the store no connection. A call answers
+/// without waiting for that way back to end; the next call to need the
+/// connection, or [`close`](SqliteConnections::close), finishes it. So
+/// between calls a connection may still be held on its way back: close the
+/// pools through [`close`](SqliteConnections::close), not each pool's own,
+/// and share them by cloning these, never by putting a second
+/// `SqliteConnections` over the same pools, whose callers would not finish
+/// this one's returns.
 ///
 /// [`CommitNotify`]: angzarr_ports::CommitNotify
 /// [`Watch`]: angzarr_ports::Watch

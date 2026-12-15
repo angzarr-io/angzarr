@@ -420,13 +420,17 @@ async fn held(
 /// releases the connection to the next caller. A future dropped inside
 /// `begin_with` itself, after its `BEGIN` ran and before the `Transaction`
 /// exists (it awaits a check that the `BEGIN` took), leaves a transaction
-/// nobody owns; `after_release` here rolls back whatever is open, so that
-/// one ends too before anyone takes the connection again (the store rolls
-/// back what a connection still holds as it takes it, too, for a host's
-/// pool without this). At depth 0 the driver answers the rollback without
-/// touching SQLite. A rollback that fails has the pool close the
-/// connection (`close_hard`), and closing a connection ends its
-/// transaction; the pool does not replace it (see [`held`]).
+/// nobody owns: the store queues a `ROLLBACK` behind it as it lets the
+/// connection go ([`crate::returns`]), and the ping, behind that, answers
+/// only once it has run. `after_release` here rolls back, and waits for,
+/// whatever is open as the connection comes back, so a rollback that fails
+/// has the pool close the connection (`close_hard`), and closing a
+/// connection ends its transaction; the pool does not replace it (see
+/// [`held`]). A connection that comes back outside any transaction, every
+/// call that ran to its end, goes back on the ping alone: the rollback
+/// would be a round trip to its thread that ends nothing. The store also
+/// rolls back what a connection still holds as it takes it, for a host's
+/// pool without this.
 fn pool(max: u32, wait: Duration) -> SqlitePoolOptions {
     SqlitePoolOptions::new()
         .max_connections(max)
@@ -437,7 +441,9 @@ fn pool(max: u32, wait: Duration) -> SqlitePoolOptions {
         .test_before_acquire(false)
         .after_release(|conn, _| {
             Box::pin(async move {
-                <Sqlite as Database>::TransactionManager::rollback(conn).await?;
+                if <Sqlite as Database>::TransactionManager::get_transaction_depth(conn) > 0 {
+                    <Sqlite as Database>::TransactionManager::rollback(conn).await?;
+                }
                 Ok(true)
             })
         })

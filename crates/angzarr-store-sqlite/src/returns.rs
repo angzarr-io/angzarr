@@ -11,18 +11,28 @@
 //! would refuse every later call (`connection-lost`).
 //!
 //! So every connection a store takes is a [`Taken`], which, dropped, takes
-//! the connection out of its `PoolConnection` and queues its way back in
-//! [`Returns`] (sqlx's `PoolConnection::return_to_pool`, which spawns
-//! nothing: the after-release rollback, a ping, and the release, still to
-//! run). The queue belongs to the connections, shared by every store over
-//! them, and any of their callers drives it: a call ending waits for the
-//! returns of the connections let go of while it ran
-//! ([`Returns::back`]), a call waiting for a connection drives every
-//! return while it waits ([`Returns::acquire`]), and a close drives them
-//! all ([`Returns::settle`]). A caller drives a return by polling it where
-//! it lies, so a runtime that ends takes no return with it, only its turn
-//! at driving; the next caller, on any runtime, drives it on. Nothing here
+//! the connection out of its `PoolConnection` and starts its way back
+//! (sqlx's `PoolConnection::return_to_pool`, which spawns nothing: the
+//! after-release check, a ping, and the release) on the spot, polled once
+//! there, so the connection's thread answers the ping while the caller goes
+//! on. What is not done at once is queued in [`Returns`], which belongs to
+//! the connections, shared by every store over them. No call waits for a
+//! return as it ends: a call taking a connection first puts back every
+//! connection whose way back can finish without waiting, and waits only
+//! when its pool has no connection free, driving every return while it
+//! waits ([`Returns::acquire`]); a close drives them all
+//! ([`Returns::settle`]). A caller drives a return by polling it where it
+//! lies, so a runtime that ends takes no return with it, only its turn at
+//! driving; the next caller, on any runtime, drives it on. Nothing here
 //! starts a task, a thread or a runtime.
+//!
+//! Between calls, then, a connection may still be on its way back, holding
+//! its place in the pool until the store's next call or close puts it
+//! back: a host closes the pools through
+//! [`SqliteConnections::close`](crate::SqliteConnections::close), and
+//! shares them between stores by cloning one [`SqliteConnections`](crate::SqliteConnections),
+//! never by making two over the same pools, whose callers would not drive
+//! each other's returns.
 //!
 //! A connection let go of with a statement still running on its thread
 //! (the call's future dropped mid-statement) is sound once that statement
@@ -32,7 +42,7 @@
 //! return waits for the statement, never for the caller.
 
 use std::future::Future;
-use std::ops::{Deref, DerefMut, Range};
+use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
@@ -48,20 +58,13 @@ type Return = Pin<Box<dyn Future<Output = ()> + Send>>;
 /// callers to wake when one of them can go on.
 #[derive(Default)]
 pub(crate) struct Returns {
-    queue: Mutex<Queue>,
+    pending: Mutex<Vec<Return>>,
     waiting: Arc<Waiting>,
 }
 
-/// The returns not yet done, each numbered in the order it was queued.
-#[derive(Default)]
-struct Queue {
-    next: u64,
-    pending: Vec<(u64, Return)>,
-}
-
-/// The callers driving the returns: every one is woken when any return can
-/// go on, or a new one is queued, so a return goes on as long as one of
-/// them does.
+/// The callers waiting on the returns: every one is woken when any return
+/// can go on, or a new one is queued, so a return goes on as long as one
+/// of them waits.
 #[derive(Default)]
 struct Waiting(Mutex<Vec<Waker>>);
 
@@ -94,56 +97,53 @@ impl Wake for Waiting {
 }
 
 impl Returns {
-    fn queue(&self) -> MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    fn pending(&self) -> MutexGuard<'_, Vec<Return>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `back` queued, and the callers driving the returns woken to drive it.
+    /// `back` polled once, now, by no caller in particular: it goes as
+    /// far as it can without waiting (a ping sent to the connection's
+    /// thread), and wakes the callers waiting on the returns when it can go
+    /// on. Not done, it is queued and they are woken to drive it.
     fn push(&self, back: impl Future<Output = ()> + Send + 'static) {
-        {
-            let mut queue = self.queue();
-            let at = queue.next;
-            queue.next += 1;
-            queue.pending.push((at, Box::pin(back)));
+        let mut back: Return = Box::pin(back);
+        if self.step(&mut back).is_ready() {
+            return;
         }
+        self.pending().push(back);
         self.waiting.wake_all();
     }
 
-    /// Where the next return queued falls: the returns of what a call lets
-    /// go of are those from its mark before it to the mark after.
-    pub(crate) fn mark(&self) -> u64 {
-        self.queue().next
+    /// `back` polled once, the callers waiting woken when it can go on.
+    fn step(&self, back: &mut Return) -> Poll<()> {
+        let any = Waker::from(Arc::clone(&self.waiting));
+        back.as_mut().poll(&mut Context::from_waker(&any))
     }
 
     /// Every return queued polled once, the done ones dropped from the
-    /// queue; ready once none numbered in `within` is left. The caller is
-    /// woken when any return can go on, or another is queued.
-    fn poll_within(&self, cx: &mut Context<'_>, within: &Range<u64>) -> Poll<()> {
-        self.waiting.add(cx.waker());
-        let any = Waker::from(Arc::clone(&self.waiting));
-        let mut any = Context::from_waker(&any);
-        let mut queue = self.queue();
-        queue
-            .pending
-            .retain_mut(|(_, back)| back.as_mut().poll(&mut any).is_pending());
-        if queue.pending.iter().any(|(at, _)| within.contains(at)) {
-            Poll::Pending
-        } else {
-            Poll::Ready(())
-        }
+    /// queue, waiting on none: whether none is left.
+    fn drive(&self) -> bool {
+        let mut pending = self.pending();
+        pending.retain_mut(|back| self.step(back).is_pending());
+        pending.is_empty()
     }
 
-    /// Wait, driving every return, until those numbered in `within` are
-    /// back in their pools.
-    pub(crate) async fn back(&self, within: Range<u64>) {
-        std::future::poll_fn(|cx| self.poll_within(cx, &within)).await;
+    /// Every return driven; ready once none is left. The caller is woken
+    /// when any return can go on, or another is queued.
+    fn poll_all(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.waiting.add(cx.waker());
+        if self.drive() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     }
 
     /// Wait, driving every return, until every connection of `pool` is
     /// back in it: none on its way back, none held by a call.
     pub(crate) async fn settle(&self, pool: &SqlitePool) {
         loop {
-            self.back(0..u64::MAX).await;
+            std::future::poll_fn(|cx| self.poll_all(cx)).await;
             if pool.num_idle() >= pool.size() as usize {
                 return;
             }
@@ -151,17 +151,23 @@ impl Returns {
         }
     }
 
-    /// A connection of `pool`, as `SqlitePool::acquire` gives one, every
-    /// return driven while it waits: a connection let go of by a caller
-    /// gone since may be the one it waits for.
+    /// A connection of `pool`, as `SqlitePool::acquire` gives one. Every
+    /// connection whose way back can finish without waiting is put back
+    /// first; if none of `pool`'s is free, every return is driven while it
+    /// waits: a connection let go of by a caller gone since may be the
+    /// one it waits for. A caller is added to the waiting before the
+    /// returns are driven again, so a return that can go on between the
+    /// two is driven by the second, or wakes it.
     pub(crate) async fn acquire(self: &Arc<Self>, pool: &SqlitePool) -> Result<Taken, sqlx::Error> {
         let mut acquiring = std::pin::pin!(pool.acquire());
         let conn = std::future::poll_fn(|cx| {
+            self.drive();
             if let Poll::Ready(done) = acquiring.as_mut().poll(cx) {
                 return Poll::Ready(done);
             }
-            let _ = self.poll_within(cx, &(0..0));
-            Poll::Pending
+            self.waiting.add(cx.waker());
+            self.drive();
+            acquiring.as_mut().poll(cx)
         })
         .await?;
         Ok(Taken {
@@ -172,8 +178,8 @@ impl Returns {
 }
 
 /// A connection a call took from one of the store's pools: let go of, its
-/// way back is queued in its [`Returns`], not spawned on the caller's
-/// runtime.
+/// way back is started on the spot and, unless done at once, queued in its
+/// [`Returns`], never spawned on the caller's runtime.
 pub(crate) struct Taken {
     /// `None` once closed.
     conn: Option<PoolConnection<Sqlite>>,
@@ -213,7 +219,7 @@ impl DerefMut for Taken {
 impl Drop for Taken {
     /// Whatever transaction the connection still holds ended at once, and
     /// the connection taken out of its `PoolConnection` and its way back
-    /// queued.
+    /// started ([`Returns`]).
     ///
     /// The `ROLLBACK` is queued on the connection's own thread now, not
     /// left to its way back, which waits for a caller to drive it: a
