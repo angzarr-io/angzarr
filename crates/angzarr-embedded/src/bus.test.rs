@@ -1119,6 +1119,39 @@ async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
     );
 }
 
+/// A served policy's malformed answer (here a command for an aggregate
+/// the kernel cannot route, C-0736) is refused whole before its outbox
+/// write (policies.md §2: "Any failed check refuses the whole answer
+/// INTERNAL: nothing is sent, and the book is dead-lettered"), so its
+/// position follows the bug setting as an inline step's does
+/// (bus-interface.md §6): under `OnPolicyBug::Stay` it stays at the
+/// trigger, the letter kept in the store and no entry owed. Guards the
+/// malformed output written to the outbox with the position past its
+/// trigger, moved past whatever the setting.
+#[tokio::test]
+async fn under_stay_a_served_policys_malformed_answer_holds_its_position() {
+    let store = MemoryStore::new();
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, crate::Upcaster::new("u", "account")).unwrap();
+    opened(&store, &registry, 1, 13);
+    let kernel = kernel(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    bus.subscribe(bookkeeping()).unwrap();
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    assert_eq!(
+        position(&store, "bookkeeping", &cover("account", 1)),
+        0,
+        "held at the trigger"
+    );
+    assert_eq!(
+        stored_letters(&store),
+        ["ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE"],
+        "the trigger dead-lettered, kept in the store"
+    );
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "nothing owed: {pending:?}");
+}
+
 /// A store failure keeping a served policy step's dead letters is the
 /// step's answer over the step's own failure (owner's ruling "store wins
 /// everywhere", 2026-12-12): here the policy's bug, under
