@@ -234,7 +234,7 @@ pub(crate) fn past_its_trigger(w: &Coordinator, policy: &str) {
     assert!(w.position(policy, &cover) > at, "past the trigger at {at}");
 }
 
-#[then(regex = r#"^the policy "(\w+)"'s position on order "[\w-]+" follows its bug setting$"#)]
+#[then(regex = r#"^the policy "(\w+)"'s position on order "[\w-]+" follows its failure setting$"#)]
 fn order_position_follows(w: &mut Coordinator, policy: String) {
     past_its_trigger(w, &policy);
 }
@@ -364,7 +364,7 @@ fn answers_miscaused(
     crate::tests::policy::locked(script).cause = Some(named);
 }
 
-#[then(regex = r#"^nothing is sent to "([\w-]+)" "[^"]+"$"#)]
+#[then(regex = r#"^nothing is sent to "([\w-]+)"(?: "[^"]+")?$"#)]
 fn nothing_sent_to(w: &mut Coordinator, aggregate: String) {
     let delivered = w.business(&aggregate).delivered();
     assert!(delivered.is_empty(), "{delivered:?}");

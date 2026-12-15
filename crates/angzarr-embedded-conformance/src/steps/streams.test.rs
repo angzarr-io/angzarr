@@ -322,16 +322,6 @@ fn nothing_elsewhere(w: &mut Coordinator) {
     }
 }
 
-#[then("the policy step follows its on_policy_bug setting")]
-fn follows_on_policy_bug(w: &mut Coordinator) {
-    // The default setting moves the policy's position past the trigger,
-    // the dead letter its record (`OnPolicyBug::MovePast`).
-    let def = w.policies.last().expect("a policy");
-    let (name, input) = (def.name.clone(), def.inputs[0].clone());
-    let cover = w.cover(&input, "p-1");
-    assert_eq!(w.position(&name, &cover), w.pages(&cover).len() as u64);
-}
-
 #[then(regex = r#"^"([\w-]+)" handles two (\w+) commands$"#)]
 fn handles_two(w: &mut Coordinator, aggregate: String, command: String) {
     let handled = deliveries(w, &aggregate, &command);

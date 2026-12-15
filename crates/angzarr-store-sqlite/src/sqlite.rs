@@ -1452,18 +1452,23 @@ impl Editions for SqliteStore {
     }
 }
 
-/// `(id, origin, message, edition)` rows as outbox entries.
+/// `(id, origin, message, edition, trigger)` rows as outbox entries.
 fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> {
     let mut entries = Vec::new();
     for row in rows {
         let id: Vec<u8> = row.try_get(0).map_err(unavailable)?;
         let message: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+        let trigger: Vec<u8> = row.try_get(4).map_err(unavailable)?;
         entries.push(OutboxEntry {
             id: rows::stream_root(&id)?,
             origin: row.try_get(1).map_err(unavailable)?,
             message: angzarr_ports::angzarr_proto::Any::decode(prost::bytes::Bytes::from(message))
                 .map_err(|e| StoreError::Unavailable(undecodable(e)))?,
             edition: row.try_get(3).map_err(unavailable)?,
+            trigger: angzarr_ports::angzarr_proto::v1::EventRef::decode(prost::bytes::Bytes::from(
+                trigger,
+            ))
+            .map_err(|e| StoreError::Unavailable(undecodable(e)))?,
         });
     }
     Ok(entries)

@@ -81,7 +81,7 @@ use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
 use angzarr_proto::Any;
 use angzarr_router::cpb;
-use angzarr_router::error::HandlerError;
+use angzarr_router::error::{HandlerError, PayloadKind};
 use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
@@ -1255,39 +1255,45 @@ fn context_of(cctx: &CommandContext) -> Context {
     }
 }
 
-/// The input `any` as a `T`, or the router's ANGZARR_REASON_ANY_DECODE_FAILED for a
-/// payload that is not one: malformed input, a bug (INTERNAL), never a
-/// refusal (decision 14.37). Bytes that do not decode carry prost's text
-/// as `ext_err_txt`; a payload of another type, or not a valid `T`, its
-/// type alone.
-fn input<T: DomainMessage>(any: &Any) -> Result<T, HandlerError> {
-    input_coded(any).map_err(HandlerError::Coded)
+/// The input `any`, a `kind`, as a `T`, or the router's
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE for a payload that is not one:
+/// malformed input, never a refusal (decision 14.160). Bytes that do not
+/// decode carry prost's text as `ext_err_txt`; a payload of another type,
+/// or not a valid `T`, its type and the reason it is not one.
+fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<T, HandlerError> {
+    input_coded(kind, any).map_err(HandlerError::Coded)
 }
 
 /// [`input`], its failure as the router's [`CodedError`], which a fact's
 /// [`Bug`] keeps (`.bug()`): the code survives to the boundary.
-fn input_coded<T: DomainMessage>(any: &Any) -> Result<T, angzarr_router::error::CodedError> {
+fn input_coded<T: DomainMessage>(
+    kind: PayloadKind,
+    any: &Any,
+) -> Result<T, angzarr_router::error::CodedError> {
     match decode_message::<T>(any) {
         Ok(Some(value)) => Ok(value),
-        Ok(None) => Err(unreadable(any, None)),
-        Err(error) => Err(unreadable(any, Some(error))),
+        Ok(None) => Err(unreadable(kind, any, None)),
+        Err(error) => Err(unreadable(kind, any, Some(error))),
     }
 }
 
-/// `any`, which did not read as what it was handed as (`error`, or `None`
-/// for another type), as the router's ANGZARR_REASON_ANY_DECODE_FAILED:
-/// bytes that do not decode carry prost's text as `ext_err_txt`.
-fn unreadable(any: &Any, error: Option<PayloadError>) -> angzarr_router::error::CodedError {
-    use angzarr_proto::v1::reason_args;
-    use angzarr_router::error::{AngzarrReason, CodedError};
-    let message_type = super::payload::type_name(&any.type_url).to_string();
-    match error {
-        Some(PayloadError::Decode { error, .. }) => CodedError::undecodable(&message_type, &error),
-        _ => super::route::spec_coded(
-            AngzarrReason::AnyDecodeFailed,
-            [(reason_args::MESSAGE_TYPE.to_string(), message_type)],
-        ),
-    }
+/// `any`, a `kind`, which did not read as what it was handed as (`error`,
+/// or `None` for another type), as the router's
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE: bytes that do not decode carry
+/// prost's text as `ext_err_txt`, a payload not valid as its type the
+/// reason, and one of another type nothing.
+fn unreadable(
+    kind: PayloadKind,
+    any: &Any,
+    error: Option<PayloadError>,
+) -> angzarr_router::error::CodedError {
+    let message_type = super::payload::type_name(&any.type_url);
+    let ext_err_txt = match error {
+        Some(PayloadError::Decode { error, .. }) => error.to_string(),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    };
+    angzarr_router::error::CodedError::undecodable(kind, &any.type_url, message_type, &ext_err_txt)
 }
 
 /// `emit`, the markup's typed decision, as angzarr-router's `Emit`
@@ -1334,7 +1340,7 @@ fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
 /// Runs a command handler as ONE decision, for angzarr-router's
 /// `AggregateDispatch::on_command` (a [`Routed`] aggregate's table): decodes
 /// `any` as the command `C` (a payload that is not one is the router's
-/// ANGZARR_REASON_ANY_DECODE_FAILED, INTERNAL), calls `handler` with the
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE, DATA_LOSS), calls `handler` with the
 /// instance, the command and the [`Context`] made of `cctx`, and answers
 /// its decision as the router's `Emit`, which the router runs to its end:
 /// each step's events applied, in order, before the next step runs on the
@@ -1357,7 +1363,7 @@ where
     E: Fails<A>,
 {
     let ctx = context_of(cctx);
-    let command = input::<C>(any)?;
+    let command = input::<C>(PayloadKind::Command, any)?;
     decide(state, command, &ctx, handler)
 }
 
@@ -1417,7 +1423,7 @@ impl<O> Resolved<O> {
 /// it), as [`run_command`] runs a handler: handed the window of `cctx`
 /// (`CommandContext::window`, read by the kernel), its answer the one it
 /// resolved. An event of the window that is not one of `A`'s is the
-/// router's ANGZARR_REASON_ANY_DECODE_FAILED, a bug.
+/// router's ANGZARR_REASON_PAYLOAD_UNDECODABLE, kind `event`.
 pub fn windowed<A, C, O, E>(
     cctx: &CommandContext,
     handler: impl FnOnce(&A, C, WindowOf<A>, &Context) -> Result<Resolved<O>, E>,
@@ -1431,7 +1437,10 @@ where
         .filter(|page| !angzarr_ports::tombstone::is(page));
     let events = pages
         .filter_map(angzarr_router::page_event)
-        .map(|any| A::Event::from_any(any).map_err(|error| unreadable(any, Some(error))))
+        .map(|any| {
+            A::Event::from_any(any)
+                .map_err(|error| unreadable(PayloadKind::Event, any, Some(error)))
+        })
         .collect::<Result<Vec<_>, _>>()
         .map_err(HandlerError::Coded)?;
     let window = Window::of(events);
@@ -1461,7 +1470,7 @@ where
 /// `AggregateDispatch::on_fact`: decodes `any` as the fact `F` and calls
 /// `handler`, whose answer is the router's `Result<FactEmit<A>, Bug>`. A
 /// payload that is not an `F` is a bug that keeps the router's code,
-/// ANGZARR_REASON_ANY_DECODE_FAILED (INTERNAL). A fact is never refused:
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE (DATA_LOSS). A fact is never refused:
 /// the handler's one failure is a [`Bug`], and what it classifies
 /// ([`Bug::coded`], [`Bug::retryable`]) reaches the boundary with its code
 /// and status.
@@ -1492,7 +1501,7 @@ where
     F: DomainMessage,
 {
     let ctx = context_of(cctx);
-    let fact = input_coded::<F>(any).bug()?;
+    let fact = input_coded::<F>(PayloadKind::Fact, any).bug()?;
     handler(state, fact, &ctx)
 }
 

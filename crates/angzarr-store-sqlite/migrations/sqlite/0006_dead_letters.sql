@@ -1,8 +1,9 @@
 -- Dead letters, durable (owner ruling 2026-10-31, Q5): what a step gave up
 -- on, written in the same transaction as the position it moved past.
 -- Keyed by the stream a letter is about (`domain`, `edition`, `root`), its
--- place there and the component that could not take it, so a letter
--- written again under its key replaces the one kept. Ordered per stream
+-- place there and the component that could not take it. A letter
+-- written again under its key leaves the one kept unchanged (keep-first,
+-- decision 14.162). Ordered per stream
 -- only: by place, then component; nothing orders one stream's letters
 -- against another's.
 --

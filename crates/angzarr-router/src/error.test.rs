@@ -57,9 +57,13 @@ fn every_constructor() -> Vec<(&'static str, CodedError)> {
         ),
         (
             "undecodable",
-            CodedError::undecodable("io.angzarr.v1.EventBook", &decode_error()),
+            CodedError::undecodable(
+                PayloadKind::Fact,
+                "/io.angzarr.v1.EventBook",
+                "io.angzarr.v1.EventBook",
+                &decode_error().to_string(),
+            ),
         ),
-        ("persisted_corrupt", CodedError::persisted_corrupt("/a.Evt")),
         (
             "fold_failed",
             CodedError::fold_failed(
@@ -304,21 +308,45 @@ fn a_refusal_where_nothing_may_refuse_is_a_bug_caused_by_its_key() {
     );
 }
 
+// Decision 14.160: a payload that does not decode is one key, DATA_LOSS for
+// every kind (the bytes are not what their type says, so no resend mends
+// them), naming where it sat, its type URL, the type it was decoded as,
+// and prost's own text as ext_err_txt.
 #[test]
-fn undecodable_bytes_name_the_message_type() {
-    let err = CodedError::undecodable("io.angzarr.v1.EventBook", &decode_error());
-    // The router's own malformed-input error: a bug (owner ruling,
-    // 2026-10-29). prost's own text rides as ext_err_txt.
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.code, AngzarrReason::AnyDecodeFailed.as_str_name());
+fn undecodable_bytes_name_the_kind_type_and_decoders_text() {
+    let err = CodedError::undecodable(
+        PayloadKind::Fact,
+        "/io.angzarr.v1.EventBook",
+        "io.angzarr.v1.EventBook",
+        &decode_error().to_string(),
+    );
+    assert_eq!(err.grpc, GrpcCode::DataLoss);
+    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
     assert_eq!(
         err.extras,
         [
+            arg("kind", "fact"),
+            arg("type_url", "/io.angzarr.v1.EventBook"),
             arg("message_type", "io.angzarr.v1.EventBook"),
             arg("ext_err_txt", &decode_error().to_string()),
         ]
         .into()
     );
+}
+
+// The `kind` arg names where the payload sat, never the key (decision
+// 14.160): each kind its own spelling.
+#[test]
+fn each_payload_kind_has_its_arg_value() {
+    let kinds = [
+        (PayloadKind::Event, "event"),
+        (PayloadKind::Snapshot, "snapshot"),
+        (PayloadKind::Command, "command"),
+        (PayloadKind::Fact, "fact"),
+    ];
+    for (kind, value) in kinds {
+        assert_eq!(kind.as_str(), value);
+    }
 }
 
 // Decision 14.37: the fold's own failure is its `cause`, flattened; the
@@ -344,13 +372,12 @@ fn a_fold_failures_own_failure_is_its_cause_not_text() {
 /// The keys reasons.proto says are "Raised by the router" (decision
 /// 14.104): core's AngzarrReason holds the component host's and the
 /// coordinator's too.
-const ROUTER_KEYS: [AngzarrReason; 12] = [
+const ROUTER_KEYS: [AngzarrReason; 11] = [
     AngzarrReason::UnhandledHandlerError,
     AngzarrReason::HandlerPanicked,
     AngzarrReason::FoldFailed,
     AngzarrReason::FoldFailedEmitted,
-    AngzarrReason::PersistedEventCorrupt,
-    AngzarrReason::AnyDecodeFailed,
+    AngzarrReason::PayloadUndecodable,
     AngzarrReason::UnknownCommandType,
     AngzarrReason::NoFactHandler,
     AngzarrReason::NoRefusalHandler,
@@ -388,10 +415,12 @@ fn answered(reason: AngzarrReason) -> CodedError {
             "/a.State",
             None,
         ),
-        AngzarrReason::PersistedEventCorrupt => CodedError::persisted_corrupt("/a.Evt"),
-        AngzarrReason::AnyDecodeFailed => {
-            CodedError::undecodable("io.angzarr.v1.EventBook", &decode_error())
-        }
+        AngzarrReason::PayloadUndecodable => CodedError::undecodable(
+            PayloadKind::Fact,
+            "/io.angzarr.v1.EventBook",
+            "io.angzarr.v1.EventBook",
+            &decode_error().to_string(),
+        ),
         AngzarrReason::UnknownCommandType | AngzarrReason::NoFactHandler => {
             CodedError::unknown_type(reason, "/a.Sent")
         }
@@ -504,17 +533,6 @@ fn every_router_reason_is_a_prefixed_screaming_snake_key_listed_once() {
 
 // --- the mapping table ------------------------------------------------------------
 
-#[test]
-fn persisted_corrupt_is_data_loss() {
-    let err = CodedError::persisted_corrupt("type.googleapis.com/test.Evt");
-    assert_eq!(err.grpc, GrpcCode::DataLoss);
-    assert_eq!(err.code, AngzarrReason::PersistedEventCorrupt.as_str_name());
-    assert_eq!(
-        err.extras.get(reason_args::TYPE_URL).map(String::as_str),
-        Some("type.googleapis.com/test.Evt")
-    );
-}
-
 // Owner ruling 2026-10-19: a fold failing on an accepted event is a
 // handler bug, named by the event and the state it folded into; decision
 // 14.37 gives it its own key.
@@ -578,15 +596,16 @@ fn the_routers_own_malformed_input_is_a_bug() {
         AngzarrReason::UnknownCommandType,
         "/a.B",
     ));
-    crate::test_support::assert_bug(&CodedError::undecodable(
-        "io.angzarr.v1.EventBook",
-        &decode_error(),
-    ));
 }
 
 #[test]
 fn coded_handler_error_passes_through_unchanged() {
-    let original = CodedError::persisted_corrupt("type.googleapis.com/test.Evt");
+    let original = CodedError::undecodable(
+        PayloadKind::Fact,
+        "/io.angzarr.v1.EventBook",
+        "io.angzarr.v1.EventBook",
+        &decode_error().to_string(),
+    );
     let mapped = map_handler_error(HandlerError::Coded(original.clone()));
     assert_eq!(mapped, original);
 }
@@ -750,7 +769,12 @@ fn from_error_makes_a_bug_of_any_error_and_a_refusal_needs_that_deliberate_call(
     let plain = Bug::from_error(decode_error());
     assert!(matches!(HandlerError::from(plain), HandlerError::Other(t) if !t.is_empty()));
     // A router key that is already a bug keeps its code and status.
-    let undecodable = CodedError::undecodable("orders.v1.ItemDelivered", &decode_error());
+    let undecodable = CodedError::undecodable(
+        PayloadKind::Fact,
+        "/io.angzarr.v1.EventBook",
+        "io.angzarr.v1.EventBook",
+        &decode_error().to_string(),
+    );
     assert_eq!(
         HandlerError::from(Bug::from_error(undecodable.clone())).into_coded(),
         undecodable

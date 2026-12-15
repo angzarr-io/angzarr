@@ -587,3 +587,31 @@ fn a_refusal_letters_line_names_the_refused_command_and_its_triggers_stream() {
         "{line}"
     );
 }
+
+/// An outbox entry that does not decode has no cover of its own (decision
+/// 14.160): its line names its origin, the trigger it was written past, so
+/// an operator finds the event whose output was lost.
+#[test]
+fn an_undecodable_entrys_line_names_its_origin() {
+    let letter = AngzarrDeadLetter {
+        payload: Some(angzarr_dead_letter::Payload::Undecodable(
+            crate::v1::UndecodablePayload {
+                payload: None,
+                origin: Some(crate::v1::EventRef {
+                    stream: Some(cover("ledger", 1)),
+                    sequence: Some(crate::v1::Sequence::at(4)),
+                }),
+                component: "bookkeeping".to_string(),
+            },
+        )),
+        why: Some(reason("ANGZARR_REASON_PAYLOAD_UNDECODABLE", &[])),
+        source_component: "bookkeeping".to_string(),
+        ..AngzarrDeadLetter::default()
+    };
+    let line = dead_letter_line(&letter);
+    assert!(line.contains("sequence=4"), "{line}");
+    assert!(
+        line.contains("stream=ledger/0a000000-0000-0000-0000-000000000001"),
+        "{line}"
+    );
+}

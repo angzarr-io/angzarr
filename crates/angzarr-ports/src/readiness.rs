@@ -8,6 +8,9 @@
 //! letter it failed on as the receiver, unreplayed) and UNDELIVERED (a
 //! letter for a command or fact it sent, unreplayed). An empty set is
 //! caught up, and no condition hides another. An aggregate reports none.
+//! A condition belongs to the handler's [`Mode`] (decision 14.161): one
+//! served by a subscription can be BEHIND; one run inline never is, and a
+//! stream it holds at a failure is DEGRADED.
 //!
 //! The counts are derived from the letters a [`DeadLetterStore`] keeps
 //! ([`DeadLetterStore::letter_counts`]), never from a counter beside them
@@ -21,10 +24,16 @@
 //! - `rejected_command` and `rejected_fact` whose page's provenance is
 //!   `produced`: the sender's, `Produced.component`, whatever the letter's
 //!   `source_component`; with any other provenance (a client's command, an
-//!   external fact), no component's.
+//!   external fact), no component's;
+//! - `undecodable`, an outbox entry whose bytes do not decode (decision
+//!   14.160): the sender's, its producer `undecodable.component`, whatever
+//!   the letter's `source_component`.
+//!
+//! A letter whose sender names no component counts against none.
 //!
 //! Where BEHIND and the held streams come from is the runtime's (the bus's
-//! `CaughtUp`); [`LetterCount::readiness`] puts the parts together.
+//! `CaughtUp` for a served handler); [`LetterCount::readiness`] puts the
+//! parts together.
 //!
 //! [`DeadLetterStore`]: crate::DeadLetterStore
 //! [`DeadLetterStore::letter_counts`]: crate::DeadLetterStore::letter_counts
@@ -33,6 +42,10 @@
 use std::collections::BTreeMap;
 
 use angzarr_proto::v1::angzarr_dead_letter::Payload;
+
+use crate::error::StoreError;
+use crate::store::{DeadLetterAt, DeadLetterKey, DeadLetterStore, PositionStore};
+use crate::stream::{PositionKey, StreamRef};
 use angzarr_proto::v1::{
     command_page, fact_page, AngzarrDeadLetter, ComponentKind, ComponentReadiness, Cover,
     ReadinessCondition,
@@ -62,15 +75,16 @@ impl CountsAgainst for AngzarrDeadLetter {
                 return Some(Against::Receiver(&self.source_component));
             }
             Payload::RejectedCommand(book) => match book.page.as_ref()?.provenance.as_ref()? {
-                command_page::Provenance::Produced(produced) => produced,
+                command_page::Provenance::Produced(produced) => &produced.component,
                 command_page::Provenance::Client(_) => return None,
             },
             Payload::RejectedFact(book) => match book.page.as_ref()?.provenance.as_ref()? {
-                fact_page::Provenance::Produced(produced) => produced,
+                fact_page::Provenance::Produced(produced) => &produced.component,
                 fact_page::Provenance::External(_) => return None,
             },
+            Payload::Undecodable(entry) => &entry.component,
         };
-        Some(Against::Sender(&sender.component))
+        (!sender.is_empty()).then_some(Against::Sender(sender))
     }
 }
 
@@ -84,31 +98,57 @@ pub struct LetterCount {
     pub undelivered_outputs: u64,
 }
 
+/// The mode an event handler runs in, which decides the conditions it can
+/// have (decision 14.161; `bus-interface.md` §8).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Served by a subscription, with a catch-up pass and positions a bus
+    /// holds: `behind` while its pass is unfinished. A held stream is
+    /// BEHIND, the stream named.
+    Served {
+        /// Its catch-up pass not finished.
+        behind: bool,
+    },
+    /// Run inline, in its trigger's chain, with no subscription: never
+    /// BEHIND. A stream it holds at a failure is its error, DEGRADED, the
+    /// stream named.
+    Inline,
+}
+
 impl LetterCount {
-    /// The readiness of `component`, of `kind`, with these letters,
-    /// `behind` or not, holding `held`: the conditions that hold, each
-    /// once, in [`ReadinessCondition`]'s order, the counts and the held
-    /// streams whatever the conditions. A held stream is BEHIND. An
+    /// The readiness of `component`, of `kind`, with these letters, run
+    /// in `mode`, holding `held`: the conditions that hold, each once, in
+    /// [`ReadinessCondition`]'s order, the counts and the held streams
+    /// whatever the conditions. A held stream is BEHIND when served and
+    /// DEGRADED when inline, and never adds to `unreplayed_letters`. An
     /// aggregate's (or a kind no runtime reports on: `UNSPECIFIED`) is
     /// empty, its counts zero, whatever it was given.
     pub fn readiness(
         self,
         component: &str,
         kind: ComponentKind,
-        behind: bool,
+        mode: Mode,
         held: Vec<Cover>,
     ) -> ComponentReadiness {
         let handler = matches!(
             kind,
             ComponentKind::Projector | ComponentKind::Policy | ComponentKind::ProcessManager
         );
-        let (count, behind, held) = match handler {
-            true => (self, behind || !held.is_empty(), held),
-            false => (LetterCount::default(), false, Vec::new()),
+        let (count, held) = match handler {
+            true => (self, held),
+            false => (LetterCount::default(), Vec::new()),
+        };
+        let holds = !held.is_empty();
+        let (behind, failed) = match mode {
+            Mode::Served { behind } => (handler && (behind || holds), false),
+            Mode::Inline => (false, holds),
         };
         let conditions = [
             (behind, ReadinessCondition::Behind),
-            (count.unreplayed_letters > 0, ReadinessCondition::Degraded),
+            (
+                count.unreplayed_letters > 0 || failed,
+                ReadinessCondition::Degraded,
+            ),
             (
                 count.undelivered_outputs > 0,
                 ReadinessCondition::Undelivered,
@@ -124,6 +164,8 @@ impl LetterCount {
             unreplayed_letters: count.unreplayed_letters,
             undelivered_outputs: count.undelivered_outputs,
             held_streams: held,
+            suspended_streams: Vec::new(),
+            suspended_aggregates: Vec::new(),
         }
     }
 }
@@ -164,6 +206,46 @@ impl LetterCounts {
     pub fn of(&self, component: &str) -> LetterCount {
         self.0.get(component).copied().unwrap_or_default()
     }
+}
+
+/// The streams `component`, run inline, holds at a failure, of those of
+/// `aggregates` (decision 14.161): each where a letter it failed on as the
+/// receiver, about an event, sits at the very sequence its position stays
+/// on, the trigger it dead-lettered and did not move past. In the order
+/// the store names the streams, each once. A letter it moved past holds
+/// nothing, nor does a stream with no letter of its.
+pub async fn held_at_failure<'a, S>(
+    store: &S,
+    component: &str,
+    aggregates: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<Cover>, StoreError>
+where
+    S: DeadLetterStore + PositionStore,
+{
+    let mut held = Vec::new();
+    for aggregate in aggregates {
+        for stream in store.dead_lettered(aggregate).await? {
+            let at = StreamRef::try_from(&stream)?;
+            let key = PositionKey {
+                handler: component,
+                stream: at,
+            };
+            let position = store.position(key).await?;
+            let stays = DeadLetterKey {
+                stream: at,
+                at: DeadLetterAt::Sequence(position),
+                component,
+            };
+            let letter = store.dead_letter(stays).await?;
+            let failed = letter.is_some_and(|kept| {
+                kept.letter.counts_against() == Some(Against::Receiver(component))
+            });
+            if failed {
+                held.push(stream);
+            }
+        }
+    }
+    Ok(held)
 }
 
 #[cfg(test)]

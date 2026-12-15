@@ -319,7 +319,9 @@ fn an_order_unpacks_as_it_was_packed() {
         ],
     );
     for order in &orders {
-        let unpacked = super::Order::unpacked(&order.packed()).expect("an order");
+        let unpacked = super::Order::unpacked(&order.packed())
+            .expect("its bytes decode")
+            .expect("an order");
         assert_eq!(unpacked.input, order.input);
         assert_eq!(unpacked.trigger(), order.trigger());
         assert_eq!(unpacked.component, "bookkeeping");

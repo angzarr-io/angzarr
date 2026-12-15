@@ -387,15 +387,18 @@ fn a_facts_classified_bug_carries_its_cause_and_a_retryable_one_its_status() {
 #[test]
 fn a_facts_undecodable_payload_keeps_its_router_key_through_from_error() {
     let err = fact_failing(|| {
-        crate::decode_message::<pb::Cover>(&[0xff, 0xff, 0xff])
-            .map(|_| ())
-            .bug()
-            .expect_err("undecodable")
+        crate::decode_message::<pb::Cover>(
+            crate::error::PayloadKind::Fact,
+            &crate::test_support::corrupt_cover_any(),
+        )
+        .map(|_| ())
+        .bug()
+        .expect_err("undecodable")
     })
     .record(&seen())
     .expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::AnyDecodeFailed.as_str_name());
-    assert_eq!(err.grpc, GrpcCode::Internal);
+    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
+    assert_eq!(err.grpc, GrpcCode::DataLoss);
 }
 
 // C-0964: a command's typed refusal is the business's OK answer, in the

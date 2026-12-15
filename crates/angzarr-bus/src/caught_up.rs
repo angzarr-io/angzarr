@@ -39,7 +39,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_ports::{CommitSignal, CommitWait, LetterCount};
+use angzarr_ports::{CommitSignal, CommitWait, LetterCount, Mode};
 use angzarr_proto::v1::{ComponentKind, ComponentReadiness, Cover};
 
 /// Where one subscription stands: its pass finished or not, and its held
@@ -111,7 +111,7 @@ impl CaughtUp {
             Some(standing) => (standing.caught, standing.held.clone()),
             None => (false, Vec::new()),
         };
-        letters.readiness(name, kind, !caught, held)
+        letters.readiness(name, kind, Mode::Served { behind: !caught }, held)
     }
 
     /// A wait armed now, resolved at the next change of any subscription's

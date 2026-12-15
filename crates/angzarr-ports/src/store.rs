@@ -23,7 +23,7 @@ use std::sync::Arc;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
     event_page, meta_event, AngzarrDeadLetter, Cover, EditionEnded, EditionSummary, EventBook,
-    EventMeta, EventPage, MetaEvent, Sequence, Snapshot,
+    EventMeta, EventPage, EventRef, MetaEvent, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 use prost_types::Timestamp;
@@ -75,8 +75,10 @@ pub struct Write<'a> {
     pub cleared: &'a [Uuid],
     /// The step's dead letters, each the owner's (its `source_component`):
     /// what it gave up on, kept with the position it moved past (owner
-    /// ruling Q5, 2026-10-31: in the same atomic write). Each replaces the
-    /// letter of its key already kept ([`DeadLetter::key`]). A letter about
+    /// ruling Q5, 2026-10-31: in the same atomic write). One under a key
+    /// already kept leaves the kept letter unchanged and adds nothing
+    /// (keep-first, decision 14.162; [`DeadLetter::key`]): a deleted letter
+    /// frees its key. A letter about
     /// a malformed stream refuses the write ([`StoreError::MalformedStream`]).
     /// A store that keeps no dead letters (no [`DeadLetterStore`]) lands the
     /// rest of the write and drops them: the writer has them already.
@@ -689,6 +691,11 @@ pub struct OutboxEntry {
     /// The edition whose processing wrote it (`None`: main's): an edition's
     /// entries are its rows, kept apart from main's (decision 14.107).
     pub edition: Option<String>,
+    /// The event the writer's step ran on and moved past in the write that
+    /// kept the entry, as the writer names it: where a letter about the
+    /// entry is placed when its `message` does not decode (decision 14.160),
+    /// since the message's own ids are then unreadable.
+    pub trigger: EventRef,
 }
 
 /// Opt-in: the transactional outbox (5.6, OB-1, 14.31), the relay's side.

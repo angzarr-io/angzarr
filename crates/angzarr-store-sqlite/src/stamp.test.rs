@@ -158,7 +158,7 @@ async fn a_legacy_store_with_pending_outbox_or_dead_letters_is_refused_untouched
         let mut conn = raw(&db).await;
         sqlx::query(
             "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, \
-             sequence, place) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0)",
+             sequence, place, trigger) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0, x'')",
         )
         .bind(vec![3u8; 16])
         .bind(ROOT.to_vec())
@@ -188,7 +188,7 @@ async fn a_current_store_with_pending_outbox_entries_is_stamped_current() {
         let mut conn = raw(&db).await;
         sqlx::query(
             "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, \
-             sequence, place) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0)",
+             sequence, place, trigger) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0, x'')",
         )
         .bind(vec![3u8; 16])
         .bind(ROOT.to_vec())

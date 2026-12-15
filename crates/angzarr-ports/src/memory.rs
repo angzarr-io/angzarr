@@ -887,7 +887,12 @@ impl EventStore for MemoryStore {
             }
         }
         if !letters.is_empty() {
-            Arc::make_mut(&mut data.dead_letters).extend(letters);
+            // Keep-first (decision 14.162): a letter under a key already
+            // kept leaves the kept one unchanged.
+            let kept = Arc::make_mut(&mut data.dead_letters);
+            for (place, letter) in letters {
+                kept.entry(place).or_insert(letter);
+            }
         }
         let cleared =
             |kept: &OutboxEntry| kept.origin == write.owner && write.cleared.contains(&kept.id);

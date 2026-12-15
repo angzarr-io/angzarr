@@ -316,8 +316,9 @@ enum Bug {
     LettersFallThrough,
     /// A letter is read by its stream and place, whatever its component.
     LetterKeyIgnoresComponent,
-    /// A letter written again keeps the first.
-    LetterKeepsFirst,
+    /// A letter written again replaces the one kept, where keep-first
+    /// (decision 14.162) leaves it.
+    LetterReplaces,
     /// A removal answers how many keys it was given.
     RemovalCountsKeys,
     /// A removal removes nothing, and says it did.
@@ -532,14 +533,10 @@ impl Broken {
             Bug::MalformedLetterDropped => letters.retain(|l| l.key().is_ok()),
             _ => {}
         }
-        if self.is(Bug::LetterKeepsFirst) {
-            let mut fresh = Vec::new();
-            for letter in letters {
-                if self.inner.dead_letter(letter.key()?).await?.is_none() {
-                    fresh.push(letter);
-                }
-            }
-            letters = fresh;
+        if self.is(Bug::LetterReplaces) {
+            // The kept letter removed first, so the write puts the new one.
+            let keys = (letters.iter().map(DeadLetter::key)).collect::<Result<Vec<_>, _>>()?;
+            self.inner.remove_dead_letters(&keys).await?;
         }
         Ok(letters)
     }
@@ -3111,14 +3108,14 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_dead_letter_alone_is_a_write,
         dead_letters_are_read_per_stream_in_key_order,
         a_dead_letter_is_read_by_its_key,
-        a_dead_letter_written_again_replaces_the_one_kept,
+        a_dead_letter_written_again_leaves_the_one_kept,
         dead_letters_are_removed_by_key,
         a_drain_takes_one_streams_dead_letters,
         dead_lettered_lists_an_aggregates_streams_holding_letters,
         a_dead_letter_on_a_malformed_stream_refuses_its_write,
         a_write_holding_another_components_letter_is_refused,
         letter_counts_tally_every_kept_letter_by_receiver_and_sender,
-        a_letter_removed_drained_or_replaced_counts_as_kept,
+        a_letter_removed_drained_or_raised_again_counts_as_kept,
         dead_letters_written_drained_and_removed_change_the_change_token,
     );
 }
@@ -4008,11 +4005,11 @@ fn a_dead_letter_is_read_by_its_key_catches_a_key_without_its_component() {
 }
 
 #[test]
-fn a_dead_letter_written_again_catches_the_first_kept() {
+fn a_dead_letter_written_again_catches_a_replacing_store() {
     catches!(
-        a_dead_letter_written_again_replaces_the_one_kept,
+        a_dead_letter_written_again_leaves_the_one_kept,
         broken,
-        LetterKeepsFirst
+        LetterReplaces
     );
 }
 
@@ -4048,7 +4045,7 @@ fn letter_counts_catch_a_misattributed_missed_or_removed_letter() {
         CountsMainOnly,
     );
     catches!(
-        a_letter_removed_drained_or_replaced_counts_as_kept,
+        a_letter_removed_drained_or_raised_again_counts_as_kept,
         broken,
         CountsRemoved,
     );

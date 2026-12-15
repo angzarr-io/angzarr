@@ -530,6 +530,7 @@ async fn the_outbox_passes_through() {
         origin: "relay".to_string(),
         message: angzarr_proto::Any::default(),
         edition: None,
+        trigger: Default::default(),
     };
     let positions = [Mark {
         stream: stream(),
@@ -555,6 +556,7 @@ async fn owed_entry(store: &FaultyStore<MemoryStore>, id: u8) -> angzarr_ports::
         origin: "relay".to_string(),
         message: angzarr_proto::Any::default(),
         edition: None,
+        trigger: Default::default(),
     };
     let write = Write {
         outbox: std::slice::from_ref(&entry),

@@ -496,8 +496,7 @@ fn a_failing_handler_dead_letters_the_book() {
 /// dead-lettered. A process manager's React that cannot parse its input
 /// (its trigger, or its instance's history as it rebuilds its state),
 /// answered under the router's keys for it
-/// (ANGZARR_REASON_ANY_DECODE_FAILED; ANGZARR_REASON_PERSISTED_EVENT_CORRUPT)
-/// or as its own decode failure's cause, fails the same on every run:
+/// (ANGZARR_REASON_PAYLOAD_UNDECODABLE) or as its own decode failure's cause, fails the same on every run:
 /// under [`crate::OnPolicyBug::Stay`] too its book is dead-lettered once
 /// and its position moves past the trigger, so a resume finds nothing
 /// owed. Told by its key, never its status: its own bug under any other
@@ -522,11 +521,12 @@ fn under_stay_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
     };
     for (error, unparseable) in [
         (
-            CodedError::undecodable("toy.account.v1.Opened", &decode),
-            true,
-        ),
-        (
-            CodedError::persisted_corrupt("/toy.ledger.v1.Recorded"),
+            CodedError::undecodable(
+                crate::angzarr_router::error::PayloadKind::Event,
+                "/toy.account.v1.Opened",
+                "toy.account.v1.Opened",
+                &decode.to_string(),
+            ),
             true,
         ),
         (fold("angzarr-embedded-payload-decode"), true),
@@ -817,6 +817,94 @@ fn an_output_left_in_the_outbox_is_sent_on_resume() {
     assert!(owed.is_empty(), "its entry is cleared");
     kernel.resume(&store, &at(3)).ready().unwrap();
     assert_eq!(pages(store.inner(), &ledger).len(), 1, "never sent twice");
+}
+
+/// Decision 14.160: an outbox entry whose bytes do not decode has no
+/// typed book to relay, and no retry makes it decode. A resume
+/// dead-letters it at once, as `undecodable` (its bytes as held, its
+/// origin the trigger it was written past, its producer), under
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE with kind `command`, retry_count 0,
+/// on its origin's stream, and clears it in the write that keeps the
+/// letter: nothing is sent, and a second resume finds nothing owed.
+#[test]
+fn an_owed_entry_that_does_not_decode_is_dead_lettered_and_cleared() {
+    use crate::v1::angzarr_dead_letter::{Payload as Letter, Why};
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    use angzarr_ports::{OutboxEntry, Write};
+    let (registry, _handed) = registered(OPENED, Answers::default());
+    let (store, log) = (
+        FaultyStore::new(MemoryStore::new()),
+        MemoryDeadLetters::new(),
+    );
+    store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let _answered = kernel
+        .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
+        .ready();
+    let owed = crate::Outbox::pending(store.inner(), usize::MAX)
+        .ready()
+        .unwrap();
+    let [entry] = owed.as_slice() else {
+        panic!("one entry owed: {owed:?}");
+    };
+    let corrupt = OutboxEntry {
+        message: crate::Any {
+            value: vec![0xff, 0xff, 0xff].into(),
+            ..entry.message.clone()
+        },
+        ..entry.clone()
+    };
+    let swap = Write {
+        cleared: std::slice::from_ref(&entry.id),
+        outbox: std::slice::from_ref(&corrupt),
+        ..Write::by(NAME)
+    };
+    crate::EventStore::write(store.inner(), swap)
+        .ready()
+        .unwrap();
+    let letters = log.letters().len();
+    kernel.resume(&store, &at(2)).ready().unwrap();
+    let ledger = Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    };
+    assert!(pages(store.inner(), &ledger).is_empty(), "nothing is sent");
+    let owed = crate::Outbox::pending(store.inner(), usize::MAX)
+        .ready()
+        .unwrap();
+    assert!(owed.is_empty(), "the entry is cleared: {owed:?}");
+    let origin = entry.trigger.stream.clone().expect("the entry's trigger");
+    assert_eq!(origin, cover("account", 1), "written past its trigger");
+    let kept = crate::DeadLetterStore::dead_letters(store.inner(), sref(&origin))
+        .ready()
+        .unwrap();
+    let [kept] = kept.as_slice() else {
+        panic!("one letter kept on the origin's stream: {kept:?}");
+    };
+    let letter = &kept.letter;
+    let Some(Letter::Undecodable(undecodable)) = &letter.payload else {
+        panic!("the undecodable arm: {letter:?}");
+    };
+    assert_eq!(undecodable.payload.as_ref(), Some(&corrupt.message));
+    assert_eq!(undecodable.origin.as_ref(), Some(&entry.trigger));
+    assert_eq!(undecodable.component, NAME);
+    assert_eq!(letter.source_component, NAME);
+    assert_eq!(letter.retry_count, 0);
+    let Some(Why::Reason(reason)) = &letter.why else {
+        panic!("a reason: {letter:?}");
+    };
+    assert_eq!(
+        reason.code,
+        crate::v1::AngzarrReason::PayloadUndecodable.as_str_name()
+    );
+    let kind = (reason.flat_args().into_iter()).find(|(name, _)| name == "kind");
+    assert_eq!(kind, Some(("kind".to_string(), "command".to_string())));
+    assert_eq!(log.letters().len(), letters + 1, "alerted once");
+    kernel.resume(&store, &at(3)).ready().unwrap();
+    assert_eq!(log.letters().len(), letters + 1, "never retried");
 }
 
 /// A process manager's step owed by position (its write never landed: a

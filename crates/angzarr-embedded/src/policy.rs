@@ -562,6 +562,21 @@ pub struct Order {
     pub(crate) component: String,
 }
 
+/// The produced provenance `input`'s page carries: `None` for a client's
+/// command, an external fact, or a book with no page.
+fn produced_by(input: &Input) -> Option<Produced> {
+    match input {
+        Input::Command(book) => match book.page.as_ref()?.provenance.as_ref()? {
+            command_page::Provenance::Produced(produced) => Some(produced.clone()),
+            command_page::Provenance::Client(_) => None,
+        },
+        Input::Fact(book) => match book.page.as_ref()?.provenance.as_ref()? {
+            fact_page::Provenance::Produced(produced) => Some(produced.clone()),
+            fact_page::Provenance::External(_) => None,
+        },
+    }
+}
+
 impl Order {
     /// The target's stream.
     pub fn cover(&self) -> &Cover {
@@ -592,33 +607,32 @@ impl Order {
     }
 
     /// The order an outbox entry carries (`packed`), its trigger and
-    /// component its produced provenance's. `None` for a message that is
-    /// neither book, or a book without produced provenance.
-    pub(crate) fn unpacked(packed: &Any) -> Option<Order> {
+    /// component its produced provenance's. `Ok(None)` for a message that
+    /// is neither book, or a book without produced provenance; for a book
+    /// whose bytes do not decode, the router's
+    /// ANGZARR_REASON_PAYLOAD_UNDECODABLE, its kind the book's (`command`
+    /// or `fact`; decision 14.160).
+    pub(crate) fn unpacked(packed: &Any) -> Result<Option<Order>, CodedError> {
+        use angzarr_router::error::PayloadKind;
         use prost::{Message as _, Name as _};
         let name = type_name(&packed.type_url);
+        let undecodable = |kind, error: prost::DecodeError| {
+            CodedError::undecodable(kind, &packed.type_url, name, &error.to_string())
+        };
         let input = if name == CommandBook::full_name() {
-            Input::Command(CommandBook::decode(packed.value.clone()).ok()?)
+            let book = CommandBook::decode(packed.value.clone());
+            Input::Command(book.map_err(|e| undecodable(PayloadKind::Command, e))?)
         } else if name == ReferenceBook::full_name() {
-            Input::Fact(ReferenceBook::decode(packed.value.clone()).ok()?)
+            let book = ReferenceBook::decode(packed.value.clone());
+            Input::Fact(book.map_err(|e| undecodable(PayloadKind::Fact, e))?)
         } else {
-            return None;
+            return Ok(None);
         };
-        let produced = match &input {
-            Input::Command(book) => match book.page.as_ref()?.provenance.as_ref()? {
-                command_page::Provenance::Produced(produced) => produced.clone(),
-                command_page::Provenance::Client(_) => return None,
-            },
-            Input::Fact(book) => match book.page.as_ref()?.provenance.as_ref()? {
-                fact_page::Provenance::Produced(produced) => produced.clone(),
-                fact_page::Provenance::External(_) => return None,
-            },
-        };
-        Some(Order {
+        Ok(produced_by(&input).map(|produced| Order {
             input,
             trigger: produced.causation.unwrap_or_default(),
             component: produced.component,
-        })
+        }))
     }
 
     /// Its id, the receiver's deduplication key: the derived one stamped.

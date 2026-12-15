@@ -9,7 +9,8 @@
 --
 -- An entry still pending from before this has no stream on record: it is
 -- kept under no stream, its old `seq` carried once as its sequence, so the
--- entries already pending keep their order.
+-- entries already pending keep their order, and names no trigger (an empty
+-- EventRef).
 CREATE TABLE outbox_per_stream (
     id BLOB PRIMARY KEY NOT NULL,
     domain TEXT NOT NULL,
@@ -21,12 +22,16 @@ CREATE TABLE outbox_per_stream (
     -- The message, a google.protobuf.Any as written.
     message BLOB NOT NULL,
     -- The edition whose processing wrote it; NULL for main's.
-    edition TEXT
+    edition TEXT,
+    -- The event its writer's step ran on, an io.angzarr.v1.EventRef as
+    -- written: where a letter about an entry whose message does not decode
+    -- is placed (decision 14.160).
+    trigger BLOB NOT NULL
 ) WITHOUT ROWID;
 
 INSERT INTO outbox_per_stream
-    (id, domain, stream_edition, root, sequence, place, origin, message, edition)
-SELECT id, '', '', x'', seq, 0, origin, message, edition FROM outbox;
+    (id, domain, stream_edition, root, sequence, place, origin, message, edition, trigger)
+SELECT id, '', '', x'', seq, 0, origin, message, edition, x'' FROM outbox;
 
 DROP TABLE outbox;
 

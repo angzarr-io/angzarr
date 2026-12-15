@@ -8,8 +8,9 @@
 //! whole, as `rejected_refusal`: the trigger's book, the refused command
 //! as sent and its refusal; decision 14.151), and a policy's fact its
 //! destination's own bug keeps from being recorded, parked at the retry
-//! cap (decision 14.147). Any other fact is not: its sender is answered,
-//! and retries (decision 14.120). angzarr-embedded is in
+//! cap (decision 14.147), and an outbox entry whose bytes do not decode
+//! (`undecodable`, at its origin; decision 14.160). Any other fact is not:
+//! its sender is answered, and retries (decision 14.120). angzarr-embedded is in
 //! process, so there is no queue and no relay. Every letter goes three
 //! ways:
 //!
@@ -22,7 +23,8 @@
 //!   [`DeadLetterStore`](super::DeadLetterStore); one that does not drops
 //!   them. A letter is keyed by the stream it is about and its place there
 //!   (its events' first sequence, its command's id, or else its step's
-//!   trigger) and its component, so a step given up on again replaces it;
+//!   trigger) and its component, so a step given up on again leaves the
+//!   letter kept first unchanged (keep-first, decision 14.162);
 //! - **back to the caller**, in the call's answer
 //!   ([`Handled::dead_letters`](super::Handled::dead_letters),
 //!   [`Failure::dead_letters`](super::Failure::dead_letters)): every letter
@@ -168,6 +170,14 @@ pub fn dead_letter_line(letter: &AngzarrDeadLetter) -> String {
                 fields.push(("command_id".to_string(), id.to_string()));
             }
             if let Some(cover) = request.trigger.as_ref().and_then(|t| t.cover.as_ref()) {
+                fields.push(("stream".to_string(), cover_text(cover)));
+            }
+        }
+        // An outbox entry that does not decode (decision 14.160): its
+        // origin, the trigger it was written past.
+        Some(Payload::Undecodable(entry)) => {
+            if let Some((cover, sequence)) = origin(entry) {
+                fields.push(("sequence".to_string(), sequence.to_string()));
                 fields.push(("stream".to_string(), cover_text(cover)));
             }
         }
@@ -525,7 +535,8 @@ impl DeadLetterLog for CallLetters<'_> {
 /// `letter`, keyed as the store keeps it: about the stream and place its
 /// payload names (events: their stream and first sequence; a command: its
 /// stream and id; a refusal callback's request: its trigger's stream and
-/// the refused command's id), or else `trigger`'s, the event its step ran on (a
+/// the refused command's id; an outbox entry that does not decode: its
+/// origin's stream and sequence), or else `trigger`'s, the event its step ran on (a
 /// policy's command the kernel booked malformed has neither stream nor
 /// id). `None` for one about nothing it can name, which only the log
 /// keeps.
@@ -562,6 +573,11 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                     .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                     .map(DeadLetterAt::Command),
             ),
+        // An outbox entry that does not decode, at its origin (decision
+        // 14.160): it has no cover of its own.
+        Some(Payload::Undecodable(entry)) => {
+            origin(entry).map(|(cover, sequence)| (cover.clone(), DeadLetterAt::Sequence(sequence)))
+        }
         None => None,
     };
     let (stream, at) = named
@@ -570,6 +586,14 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
             trigger.map(|(cover, sequence)| (cover.clone(), DeadLetterAt::Sequence(sequence)))
         })?;
     Some(DeadLetter { stream, at, letter })
+}
+
+/// The origin an undecodable outbox entry's letter names: the stream and
+/// sequence of the trigger it was written past.
+fn origin(entry: &angzarr_proto::v1::UndecodablePayload) -> Option<(&Cover, u64)> {
+    let origin = entry.origin.as_ref()?;
+    let sequence = origin.sequence.unwrap_or_default().sequence;
+    origin.stream.as_ref().map(|stream| (stream, sequence))
 }
 
 /// A failing refusal callback's payload: the request it was handed, whole

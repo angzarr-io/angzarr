@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use angzarr_proto::Any;
 
-use crate::error::{AngzarrReason, CodedError, FoldAt};
+use crate::error::{AngzarrReason, CodedError, FoldAt, PayloadKind};
 use crate::pb;
 use crate::PageContext;
 
@@ -59,7 +59,7 @@ pub struct RebuildInfo {
 /// events were accepted by the same apply logic, so the failure is a handler
 /// bug (INTERNAL; [`fold_error`]), and so is a page whose applier or batched
 /// fold panics, its cause ANGZARR_REASON_HANDLER_PANICKED (decision 14.37). A starting
-/// state the codec cannot decode is ANGZARR_REASON_PERSISTED_EVENT_CORRUPT; one whose decode
+/// state the codec cannot decode is ANGZARR_REASON_PAYLOAD_UNDECODABLE (kind `snapshot`); one whose decode
 /// panics is ANGZARR_REASON_FOLD_FAILED with cause ANGZARR_REASON_HANDLER_PANICKED, naming the delivered
 /// snapshot's sequence and its state's type URL. Event types with no
 /// registered applier are skipped: not every event folds into state.
@@ -291,6 +291,16 @@ impl<S> Rebuilder<S> {
         self
     }
 
+    /// The type a delivered starting state is decoded as: the declared
+    /// state message, or, undeclared, the type its Any names.
+    fn decoded_as<'a>(&'a self, start: &'a Any) -> &'a str {
+        let declared = match self.state_type_url.is_empty() {
+            true => &start.type_url,
+            false => &self.state_type_url,
+        };
+        crate::type_name_from_url(declared)
+    }
+
     /// The declared state type URL ("" when undeclared).
     pub fn state_type_url(&self) -> &str {
         &self.state_type_url
@@ -366,7 +376,14 @@ impl<S> Rebuilder<S> {
                 }));
                 state = match decoded {
                     Ok(Ok(decoded)) => decoded,
-                    Ok(Err(_)) => return Err(CodedError::persisted_corrupt(&start.type_url)),
+                    Ok(Err(error)) => {
+                        return Err(CodedError::undecodable(
+                            PayloadKind::Snapshot,
+                            &start.type_url,
+                            self.decoded_as(start),
+                            &error.to_string(),
+                        ))
+                    }
                     // A panic is a defect in the codec, not corrupt data:
                     // the fold fails, naming the snapshot (decision 14.37).
                     Err(_) => {

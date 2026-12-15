@@ -398,8 +398,7 @@ impl std::future::Future for Sleep {
 /// what a fixed build could get past: a fact its destination cannot parse
 /// (refused as malformed, or of a type no handler takes), and a handler's
 /// input it cannot parse (its trigger, or a process manager's history,
-/// answered ANGZARR_REASON_ANY_DECODE_FAILED or
-/// ANGZARR_REASON_PERSISTED_EVENT_CORRUPT, or with either or a payload's
+/// answered ANGZARR_REASON_PAYLOAD_UNDECODABLE, or with it or a payload's
 /// decode failure as its cause), fail the same on every run, so they are
 /// dead-lettered and done whatever this says, the position past the
 /// trigger and an outbox entry cleared (owner's ruling, 2026-12-14: bad

@@ -46,7 +46,9 @@ impl Run<'_> {
     /// a step's own, whatever failed before it (owner's ruling,
     /// 2026-12-12). An entry whose trigger is no longer read is left; one
     /// whose trigger does not upcast is left too, its failure answered, as
-    /// a step's on that trigger is ([`Run::settle_managers`]).
+    /// a step's on that trigger is ([`Run::settle_managers`]). One whose
+    /// bytes do not decode is dead-lettered and cleared, never relayed
+    /// ([`Run::undecodable`]).
     pub(super) async fn relay_owed<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -74,8 +76,16 @@ impl Run<'_> {
         let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
         let mut failed = None;
         for entry in port.owed(owner.name()).await.map_err(store)? {
-            let Some(order) = Order::unpacked(&entry.message) else {
-                continue;
+            let order = match Order::unpacked(&entry.message) {
+                Ok(Some(order)) => order,
+                Ok(None) => continue,
+                Err(undecodable) => {
+                    let cleared = self.undecodable(port, owner, &entry, undecodable).await;
+                    if let Err(e) = cleared {
+                        failed = Some(keep_failure(failed, store(e)));
+                    }
+                    continue;
+                }
             };
             let source = order.trigger().stream.clone().unwrap_or_default();
             let at = order.trigger().sequence.unwrap_or_default().sequence;
@@ -102,6 +112,36 @@ impl Run<'_> {
             }
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// `owner`'s outbox `entry`, whose bytes do not decode (`undecodable`,
+    /// the router's ANGZARR_REASON_PAYLOAD_UNDECODABLE): never relayed and
+    /// never retried (decision 14.160). It is dead-lettered as
+    /// `undecodable` (its message as held, its trigger as its origin,
+    /// `owner` its producer), alerted, and cleared in the write that keeps
+    /// the letter, placed on its origin's stream. `owner`'s position is
+    /// untouched: it moved past the trigger when the entry was written.
+    async fn undecodable<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        owner: OutboxOwner<'_>,
+        entry: &OutboxEntry,
+        undecodable: angzarr_router::error::CodedError,
+    ) -> Result<(), StoreError> {
+        let payload = Payload::Undecodable(angzarr_proto::v1::UndecodablePayload {
+            payload: Some(entry.message.clone()),
+            origin: Some(entry.trigger.clone()),
+            component: owner.name().to_string(),
+        });
+        let error = KernelError::Router(undecodable);
+        dead_letter::write(
+            self.letters,
+            payload,
+            owner.component(),
+            Cause::Kernel(&error),
+        );
+        let at = placed_at(&entry.trigger);
+        port.clear_entry(owner.name(), &entry.id, at).await
     }
 
     /// Run `source`'s process managers on its events, each from its own
@@ -695,6 +735,7 @@ pub(super) fn entry(origin: &str, order: &Order) -> OutboxEntry {
         origin: origin.to_string(),
         message: order.packed(),
         edition: order.cover().edition.clone(),
+        trigger: order.trigger().clone(),
     }
 }
 

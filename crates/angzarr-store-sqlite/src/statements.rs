@@ -499,6 +499,7 @@ pub(crate) fn put_outbox(
             Outbox::Root,
             Outbox::Sequence,
             Outbox::Place,
+            Outbox::Trigger,
         ])
         .values([
             entry.id.as_bytes().to_vec().into(),
@@ -510,13 +511,14 @@ pub(crate) fn put_outbox(
             root.into(),
             sequence_column(sequence).into(),
             i64::try_from(place).unwrap_or(i64::MAX).into(),
+            entry.trigger.encode_to_vec().into(),
         ])
         .map_err(unavailable)?
         .on_conflict(OnConflict::column(Outbox::Id).do_nothing().to_owned())
         .to_owned())
 }
 
-/// Rows `(id, origin, message, edition)`: up to `count` pending entries,
+/// Rows `(id, origin, message, edition, trigger)`: up to `count` pending entries,
 /// each stream's in its order (its sequence, then the place in the
 /// write), so a limit takes each stream's oldest first. The order across
 /// streams is the index's, which promises nothing.
@@ -529,7 +531,13 @@ pub(crate) fn pending(count: usize) -> SelectStatement {
         Outbox::Place,
     ];
     Query::select()
-        .columns([Outbox::Id, Outbox::Origin, Outbox::Message, Outbox::Edition])
+        .columns([
+            Outbox::Id,
+            Outbox::Origin,
+            Outbox::Message,
+            Outbox::Edition,
+            Outbox::Trigger,
+        ])
         .from(Outbox::Table)
         .order_by_columns(ascending(order))
         .limit(limit(count))
@@ -665,7 +673,8 @@ fn letter_of(key: DeadLetterKey<'_>) -> Condition {
         .add(Expr::col(DeadLetters::Component).eq(key.component))
 }
 
-/// Keep `letter`, replacing the one kept under its key.
+/// Keep `letter`, unless a letter is kept under its key already: keep-first
+/// (decision 14.162), the kept letter unchanged.
 pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, StoreError> {
     let key = letter.key()?;
     let (aggregate, edition, root) = stream_key(key.stream);
@@ -700,7 +709,7 @@ pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, St
                 DeadLetters::At,
                 DeadLetters::Component,
             ])
-            .update_column(DeadLetters::Letter)
+            .do_nothing()
             .to_owned(),
         )
         .to_owned())

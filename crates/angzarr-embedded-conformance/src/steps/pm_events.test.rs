@@ -555,7 +555,7 @@ fn nothing_appended_or_sent(w: &mut Coordinator, aggregate: String, root: String
     }
 }
 
-#[then(regex = r#"^"(\w+)"'s position on order "([\w-]+)" follows its bug setting$"#)]
+#[then(regex = r#"^"(\w+)"'s position on order "([\w-]+)" follows its failure setting$"#)]
 fn position_follows_bug(w: &mut Coordinator, name: String, order: String) {
     // The kernel's default: past a bug, dead-lettered.
     let source = w.cover("order", &order);

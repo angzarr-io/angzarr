@@ -83,6 +83,9 @@ fn published(w: &mut Coordinator, aggregate: String) {
     let cover = match &letter.payload {
         Some(Payload::RejectedEvents(book)) => book.cover.clone(),
         Some(Payload::RejectedCommand(book)) => book.cover.clone(),
+        // An outbox entry that does not decode: its origin's stream
+        // (decision 14.160).
+        Some(Payload::Undecodable(entry)) => entry.origin.clone().and_then(|o| o.stream),
         _ => None,
     };
     assert_eq!(cover.map(|c| c.aggregate), Some(aggregate));

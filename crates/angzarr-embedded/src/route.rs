@@ -135,10 +135,9 @@ impl Diagnostic for Rejected {
 }
 
 /// Whether an event handler's failure `error` is its input that does not
-/// parse: under the router's key for a payload that does not decode
-/// (ANGZARR_REASON_ANY_DECODE_FAILED) or a stored event or snapshot that
-/// does not (ANGZARR_REASON_PERSISTED_EVENT_CORRUPT), or with one of them,
-/// or a payload's own decode failure ([`PayloadError::DECODE`]), as its
+/// parse: under the one key for a payload that does not decode, whatever
+/// its kind (ANGZARR_REASON_PAYLOAD_UNDECODABLE, decision 14.160), or with
+/// it, or a payload's own decode failure ([`PayloadError::DECODE`]), as its
 /// `cause` (a typed handler's trigger, read as its generated adapter reads
 /// it, and its instance's history, as its state's fold reads it). Told by
 /// key alone, never by status: a handler's own error under any other key
@@ -149,8 +148,7 @@ impl Diagnostic for Rejected {
 pub(crate) fn is_unparseable(error: &CodedError) -> bool {
     use angzarr_proto::v1::{reason_args, AngzarrReason};
     let unparsed = [
-        AngzarrReason::AnyDecodeFailed.as_str_name(),
-        AngzarrReason::PersistedEventCorrupt.as_str_name(),
+        AngzarrReason::PayloadUndecodable.as_str_name(),
         PayloadError::DECODE,
     ];
     let cause = error.extras.get(reason_args::CAUSE).map(String::as_str);

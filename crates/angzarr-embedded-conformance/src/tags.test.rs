@@ -147,13 +147,26 @@ const SHAPE_AT_START: Tag = Tag {
 /// C-0670's fold rows, counter_dispatch.feature's C-0698), and this tier's
 /// business code is scripted, with no typed state to fold. Two would not
 /// pass against the router as written: C-0293 asks
-/// ANGZARR_REASON_PERSISTED_EVENT_CORRUPT for an event whose bytes do not
-/// decode, where the handler-contract tier (C-0698) and the router answer
-/// ANGZARR_REASON_FOLD_FAILED; and C-0294's missing required field has no
+/// ANGZARR_REASON_PAYLOAD_UNDECODABLE, kind `event`, for an event whose
+/// bytes do not decode, where the handler-contract tier (C-0698) and the
+/// router answer ANGZARR_REASON_FOLD_FAILED; and C-0294's missing required field has no
 /// proto3 meaning.
 const UNBOUND_FOLD: Tag = Tag {
     name: "unbound_router_fold",
     why: "the fold is business code's (angzarr-router's Rebuilder), and no runner runs these: the router's runs the handler-contract tier only, and this tier's scripted business code folds no typed state",
+};
+
+/// An inline handler's position held at a failure that wrote no letter
+/// (a retryable failure not retried, a chain too deep, a store failure)
+/// leaves nothing persisted that tells it from work owed after a crash or
+/// a chain in flight: the store holds the position and no letter. The
+/// kernel names a stream held at a failure only by the letter at its
+/// position (`angzarr_ports::held_at_failure`, decision 14.161). Naming
+/// the unlettered hold needs state the decision does not settle: held in
+/// the host's memory, or persisted beside the position.
+const UNBOUND_UNLETTERED_HOLD: Tag = Tag {
+    name: "unbound_unlettered_hold",
+    why: "an inline position held at a failure that wrote no letter has no persisted signal",
 };
 
 const UNBOUND: Tag = Tag {
@@ -238,6 +251,47 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
     why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
+/// The failure setting every event handler has, `on_handler_failure`
+/// (decision 14.163): SKIP, PARK (the default) and HALT, a park bound, a
+/// sender moved past an output its destination fails, and a component's
+/// own INVALID_ARGUMENT or ABORTED remapped to its bug. The kernel's
+/// setting is still `OnPolicyBug` (MovePast, Stay); the failure setting
+/// is built in its own unit of work.
+const UNBOUND_FAILURE_SETTING: Tag = Tag {
+    name: "unbound_failure_setting",
+    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is its own unit of work: the kernel's setting is still OnPolicyBug (MovePast, Stay)",
+};
+
+/// The DLQ admin every runtime that keeps dead letters serves (decisions
+/// 14.132 and 14.162): letter ids, replay and its recorded outcome, a
+/// store-wide listing, the admin's denial. Built in its own unit of work.
+const UNBOUND_DLQ_ADMIN: Tag = Tag {
+    name: "unbound_dlq_admin",
+    why: "the DLQ admin's replay, store-wide listing and denial (decisions 14.132 and 14.162) are their own unit of work",
+};
+
+/// ResumeHalt (decision 14.163): an operator's resume of a halted handler,
+/// built with the DLQ admin in its own unit of work.
+const UNBOUND_RESUME_HALT: Tag = Tag {
+    name: "unbound_resume_halt",
+    why: "ResumeHalt (decision 14.163) is built with the DLQ admin, in its own unit of work; no handler halts yet",
+};
+
+/// An operator's suspension of a handler at one root or a whole aggregate
+/// (decision 14.163), and SUSPENDED: built in its own unit of work.
+const UNBOUND_SUSPENSION: Tag = Tag {
+    name: "unbound_suspension",
+    why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
+};
+
+/// The readiness admin service, ReadinessAdminService (decision 14.162,
+/// A1): built in its own unit of work. Readiness itself is read through
+/// the host, `App::readiness` (readiness.feature).
+const UNBOUND_READINESS_ADMIN: Tag = Tag {
+    name: "unbound_readiness_admin_service",
+    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
@@ -265,6 +319,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // catch_up.feature
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
+    ("C-1012", UNBOUND_FAILURE_SETTING),
     ("C-0460", UNBOUND),
     // dead_letter_queue.feature
     ("C-0996", IN_PROCESS_CHAIN),
@@ -273,6 +328,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0447", NO_CLAIM_CHECK),
     ("C-0732", IN_PROCESS_CHAIN),
     ("C-0733", IN_PROCESS_CHAIN),
+    ("C-1141#1", UNBOUND_FAILURE_SETTING),
+    ("C-1141#2", UNBOUND_FAILURE_SETTING),
+    ("C-1141#3", UNBOUND_FAILURE_SETTING),
+    ("C-1141#4", UNBOUND),
+    ("C-1141#5", UNBOUND),
     // dlq_admin.feature
     ("C-0802", NO_DLQ_ADMIN),
     ("C-1029", NO_DLQ_ADMIN),
@@ -280,6 +340,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1030", NO_DLQ_ADMIN),
     ("C-1031", NO_DLQ_ADMIN),
     ("C-1032", NO_DLQ_ADMIN),
+    ("C-1142", UNBOUND_DLQ_ADMIN),
+    ("C-1153", UNBOUND_DLQ_ADMIN),
+    ("C-1154#1", UNBOUND_DLQ_ADMIN),
+    ("C-1154#2", UNBOUND_DLQ_ADMIN),
+    ("C-1154#3", UNBOUND_DLQ_ADMIN),
+    ("C-1154#4", UNBOUND_DLQ_ADMIN),
+    ("C-1155", UNBOUND_DLQ_ADMIN),
     // edition_forks.feature
     ("C-1051", SLICE_7D_FACT_STALL),
     ("C-1110", UNBOUND_PM_TRANSIENT),
@@ -291,12 +358,56 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     // fact_flow.feature
+    // handler_failure.feature
+    ("C-1157", UNBOUND_FAILURE_SETTING),
+    ("C-1158", UNBOUND_FAILURE_SETTING),
+    ("C-1159", UNBOUND_FAILURE_SETTING),
+    ("C-1160#1", UNBOUND_FAILURE_SETTING),
+    ("C-1160#2", UNBOUND_FAILURE_SETTING),
+    ("C-1161", UNBOUND_FAILURE_SETTING),
+    ("C-1162#1", UNBOUND_FAILURE_SETTING),
+    ("C-1162#2", UNBOUND_FAILURE_SETTING),
+    ("C-1162#3", UNBOUND_FAILURE_SETTING),
+    ("C-1163", UNBOUND_FAILURE_SETTING),
+    ("C-1164", UNBOUND_FAILURE_SETTING),
+    ("C-1165#1", UNBOUND_FAILURE_SETTING),
+    ("C-1165#2", UNBOUND_FAILURE_SETTING),
+    ("C-1165#3", UNBOUND_FAILURE_SETTING),
+    ("C-1166#1", UNBOUND_FAILURE_SETTING),
+    ("C-1166#2", UNBOUND_FAILURE_SETTING),
+    ("C-1166#3", UNBOUND_FAILURE_SETTING),
+    ("C-1166#4", UNBOUND_FAILURE_SETTING),
+    ("C-1167", UNBOUND_FAILURE_SETTING),
+    ("C-1168", UNBOUND_FAILURE_SETTING),
+    ("C-1169#1", UNBOUND_FAILURE_SETTING),
+    ("C-1169#2", UNBOUND_FAILURE_SETTING),
+    ("C-1170#1", UNBOUND_FAILURE_SETTING),
+    ("C-1170#2", UNBOUND_FAILURE_SETTING),
+    // handler_suspension.feature
+    ("C-1173", UNBOUND_RESUME_HALT),
+    ("C-1174", UNBOUND_RESUME_HALT),
+    ("C-1175", UNBOUND_RESUME_HALT),
+    ("C-1176", UNBOUND_SUSPENSION),
+    ("C-1177", UNBOUND_SUSPENSION),
+    ("C-1178#1", UNBOUND_SUSPENSION),
+    ("C-1178#2", UNBOUND_SUSPENSION),
+    ("C-1178#3", UNBOUND_SUSPENSION),
+    ("C-1179", UNBOUND_SUSPENSION),
+    ("C-1180#1", UNBOUND_SUSPENSION),
+    ("C-1180#2", UNBOUND_SUSPENSION),
+    ("C-1181", UNBOUND_SUSPENSION),
+    ("C-1182", UNBOUND_SUSPENSION),
+    ("C-1183#1", UNBOUND_SUSPENSION),
+    ("C-1183#2", UNBOUND_SUSPENSION),
     // policy_addressing.feature
     // policy_facts.feature
     ("C-0977", SLICE_7D_FACT_STALL),
     ("C-1097", NO_DLQ_ADMIN),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),
+    ("C-1145#1", UNBOUND),
+    ("C-1145#2", UNBOUND_FAILURE_SETTING),
+    ("C-1145#3", UNBOUND_FAILURE_SETTING),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
     // process_manager_delivery.feature
@@ -311,6 +422,17 @@ const TAGGED: &[(&str, Tag)] = &[
     // letter from the store is bound (C-1131).
     ("C-1130", NO_DLQ_ADMIN),
     ("C-1132", NO_DLQ_ADMIN),
+    ("C-1147", UNBOUND_UNLETTERED_HOLD),
+    ("C-1171#1", UNBOUND_FAILURE_SETTING),
+    ("C-1171#2", UNBOUND_FAILURE_SETTING),
+    ("C-1172", UNBOUND_FAILURE_SETTING),
+    ("C-1184", UNBOUND_SUSPENSION),
+    // readiness_admin.feature
+    ("C-1149", UNBOUND_READINESS_ADMIN),
+    ("C-1150", UNBOUND_READINESS_ADMIN),
+    ("C-1151", UNBOUND_READINESS_ADMIN),
+    ("C-1152#1", UNBOUND_READINESS_ADMIN),
+    ("C-1152#2", UNBOUND_READINESS_ADMIN),
     // root_fields.feature
     ("C-1104", UNBOUND_ROOT_FIELD),
     ("C-1107", IN_PROCESS_CHAIN),

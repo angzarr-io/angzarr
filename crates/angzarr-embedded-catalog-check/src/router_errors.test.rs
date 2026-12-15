@@ -188,7 +188,13 @@ fn unknown_fact() -> CodedError {
 fn undecodable() -> CodedError {
     raised(
         "decode_message",
-        router::decode_message::<pb::EventBook>(&[0xff, 0xff, 0xff]),
+        router::decode_message::<pb::EventBook>(
+            router::error::PayloadKind::Event,
+            &Any {
+                value: vec![0xff, 0xff, 0xff].into(),
+                ..any("io.angzarr.v1.EventBook")
+            },
+        ),
     )
 }
 
@@ -214,7 +220,13 @@ fn panicking_codec() -> CodedError {
 
 fn failing_applier() -> CodedError {
     let rebuilder = stateless().apply(TAKEN, |_, _| {
-        Err(CodedError::persisted_corrupt("/toy.v1.Inner").into())
+        Err(CodedError::undecodable(
+            router::error::PayloadKind::Event,
+            "/toy.v1.Inner",
+            "toy.v1.Inner",
+            "bad bytes",
+        )
+        .into())
     });
     raised("rebuild", rebuilder.rebuild(Some(&taken([0]))))
 }
