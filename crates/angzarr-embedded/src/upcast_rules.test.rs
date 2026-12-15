@@ -580,3 +580,46 @@ fn an_answer_of_a_type_its_rules_do_not_produce_is_the_rules_bug() {
         assert_eq!(ready(catalog.upcast_input("order", &old)), Err(bug));
     }
 }
+
+/// Decision 14.155: no rule may take a current type. An in-process
+/// upcaster is checked when it is registered; the business process
+/// described again after it ([`crate::Description::replace`]) is checked
+/// against its rules too. A descriptor making a type a rule takes current
+/// is refused under the key registering that upcaster against it would be,
+/// and the descriptor it was registered by is kept: listed, every page of
+/// that type would be sent to the upcaster and its answer refused
+/// (`UpcastError::AnswerType`), failing each read long after start-up.
+#[test]
+fn the_component_described_again_is_refused_where_an_in_process_rule_takes_a_now_current_type() {
+    let mut registry = Registry::new();
+    let business =
+        (registry.described_handler("order", Business, order(&["toy.account.v1.Deposited"])))
+            .unwrap();
+    let credited =
+        crate::Upcaster::new("order-upcaster", "order")
+            .rule::<crate::toys::account::v0::Credited, crate::toys::account::Deposited>(|c| {
+                Ok(crate::toys::account::Deposited {
+                    cents: c.euros * 100,
+                })
+            });
+    registry.upcast_with("order", credited).unwrap();
+    let refused = business.replace(order(&[
+        "toy.account.v1.Deposited",
+        "toy.account.v0.Credited",
+    ]));
+    assert_eq!(
+        refused,
+        Err(Misconfigured::UpcastFromCurrentType {
+            component: "order".to_string(),
+            from_type: "toy.account.v0.Credited".to_string(),
+        })
+    );
+    assert_eq!(
+        registry.check(),
+        Ok(crate::UpcastersChecked::default()),
+        "the descriptor it was registered by is kept, its rules passing"
+    );
+    business
+        .replace(order(&["toy.account.v1.Deposited", "orders.v1.OrderNoted"]))
+        .unwrap();
+}

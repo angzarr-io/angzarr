@@ -7,7 +7,10 @@
 //! - An in-process [`Upcaster`](super::Upcaster) describes itself from the
 //!   rules registered with it ([`Upcaster::descriptor`](super::Upcaster::descriptor)),
 //!   checked when it is registered, refused there for the first problem
-//!   ([`Routes::refusal`]), and held from that moment.
+//!   ([`Routes::refusal`]), and held from that moment. Its component
+//!   described again ([`Description::replace`](super::Description::replace))
+//!   is checked against its rules the same way, and refused for that
+//!   problem, the old descriptor kept.
 //! - A sidecar is described by its coordinator, which hands the kernel its
 //!   answer to `ComponentService.Describe` at start-up and on every
 //!   reconnect ([`UpcasterDescription::replace`]). Until it holds a checked

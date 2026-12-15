@@ -186,11 +186,14 @@ impl Description {
     /// List `descriptor` as the aggregate's in place of the one it was
     /// registered by: its state, its rules version and a process manager's
     /// starting types, all at once. Refused, the old
-    /// one kept, as registering an aggregate refuses a descriptor. Listed,
-    /// its upcaster sidecar's description is checked again against it
-    /// (decision 14.155, C-1118): a sidecar whose chain no longer ends in
-    /// its current types counts as unreachable, its refusal logged and its
-    /// readiness ([`Catalog::upcaster_readiness`]) the refusal.
+    /// one kept, as registering an aggregate refuses a descriptor, and, with
+    /// an in-process upcaster, for the first problem decision 14.155 finds
+    /// in its rules against the new current types, as
+    /// registering that upcaster against it would be. Listed, its upcaster
+    /// sidecar's description is checked again against it (decision 14.155,
+    /// C-1118): a sidecar whose chain no longer ends in its current types
+    /// counts as unreachable, its refusal logged and its readiness
+    /// ([`Catalog::upcaster_readiness`]) the refusal.
     pub fn replace(&self, descriptor: ComponentDescriptor) -> Result<(), Misconfigured> {
         let described = described(&self.aggregate, self.kind, descriptor)?;
         let mut listed = self
@@ -198,8 +201,14 @@ impl Description {
             .described
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = upcast_rules::write(&self.shared.held);
+        if let Some(Held::InProcess(routes)) = held.as_ref() {
+            if let Some(refusal) = routes.refusal(&described.component()) {
+                return Err(refusal);
+            }
+        }
         *listed = described;
-        if let Some(held) = upcast_rules::write(&self.shared.held).as_mut() {
+        if let Some(held) = held.as_mut() {
             held.recheck(&self.aggregate, &listed.component());
         }
         Ok(())
