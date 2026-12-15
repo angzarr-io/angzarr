@@ -45,8 +45,9 @@ pre-commit:
       priority: 7
       run: just lint-deps
     tests:
-      # The tests of the crates the commit changes and of their workspace
-      # dependents, over the STAGED tree (`just test-staged` says how). Red
+      # The tests of the crates the commit changes, not of their dependents
+      # (clippy above type-checks those; the push tests them), over the
+      # STAGED tree (`just test-staged` says how). Red
       # tests are committed on a branch other than the default one, with a
       # warning, and refused on the default branch (`just test-commit`).
       priority: 8

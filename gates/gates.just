@@ -28,6 +28,13 @@
 #                        workspace (space separated, `<package>/<feature>`
 #                        for one package's): the flavour with every optional
 #                        capability on.
+#   test_setup           a command every test run (`_test-setup`) runs first,
+#                        from the checkout's root, given the packages tested
+#                        (or `--workspace`): what the tests need beyond the
+#                        build, fetched once. Silent when there is nothing
+#                        to do; on a failure it prints the cause as its last
+#                        line, and the gate stops before any test is built,
+#                        that cause its FAIL line.
 #
 # and these recipes: `lint` (clippy, through `_run`), which the hooks call,
 # and `test-plain`, which `test` runs once the workspace's tests pass: the
@@ -213,26 +220,32 @@ test-purge: (_require-nextest "test-purge")
     @GATE_FEATURES='{{purge_flavour}}' just --justfile '{{gates_root}}/justfile' _run test-purge workspace tests just --justfile '{{gates_root}}/justfile' _tests --workspace
 
 # Test what the commit changes: lefthook's pre-commit step. Runs the tests of
-# every crate with a staged change and of the workspace crates depending on
-# them (a change can break a dependent's tests); a staged workspace-wide file
-# (`workspace_wide`), or crate source no crate owns, tests the whole
-# workspace. It judges the STAGED tree, built by `_staged-tree`, so unstaged
-# edits cannot pass or fail it.
+# every crate with a staged change, not of the crates depending on them: the
+# commit hook's clippy (`lint`, every target) type-checks each dependent
+# against the change, and the push (`push-check`, `just check`) runs every
+# test of the workspace. `just test-staged dependents`, by hand, runs the
+# dependents' tests too. A staged workspace-wide file (`workspace_wide`), or
+# crate source no crate owns, tests the whole workspace. It judges the STAGED
+# tree, built by `_staged-tree`, so unstaged edits cannot pass or fail it.
 [no-exit-message]
-test-staged: (_require-nextest "test-staged")
+test-staged scope="": (_require-nextest "test-staged")
     #!/usr/bin/env bash
     set -euo pipefail
     root='{{gates_root}}'
+    case "{{scope}}" in
+        "" | dependents) ;;
+        *) echo "FAIL test-staged: scope is '' or dependents, not '{{scope}}'" >&2; exit 2 ;;
+    esac
     read -ra wide <<< "{{workspace_wide}}"
     mapfile -t dirs < <(cargo metadata --format-version 1 --no-deps --offline --manifest-path "$root/Cargo.toml" \
         | jq -r --arg root "$root/" '.packages[] | .manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml")')
     while IFS= read -r -d '' path; do
-        [[ $path == *.rs || $path == */Cargo.toml ]] && exec just --justfile "$root/justfile" _staged-tree _test-affected
+        [[ $path == *.rs || $path == */Cargo.toml ]] && exec just --justfile "$root/justfile" _staged-tree _test-affected "{{scope}}"
         for dir in "${dirs[@]}"; do
-            [[ $path == "$dir"/* ]] && exec just --justfile "$root/justfile" _staged-tree _test-affected
+            [[ $path == "$dir"/* ]] && exec just --justfile "$root/justfile" _staged-tree _test-affected "{{scope}}"
         done
         for pattern in "${wide[@]}"; do
-            [[ $path == $pattern ]] && exec just --justfile "$root/justfile" _staged-tree _test-affected
+            [[ $path == $pattern ]] && exec just --justfile "$root/justfile" _staged-tree _test-affected "{{scope}}"
         done
     done < <(git -C "$root" diff --cached --name-only --no-renames -z HEAD)
     echo "ok   test-staged (nothing to test: no staged change is in a crate or a workspace-wide file)"
@@ -265,14 +278,16 @@ test-commit:
     echo "FAIL tests: red tests cannot be committed here: $where. Commit them on a branch." >&2
     exit "$rc"
 
-# Inside the staged tree: the crates the staged change touches and their
-# dependents (gates/affected.sh), tested.
+# Inside the staged tree: the crates the staged change touches, and with
+# `scope` dependents the crates depending on them (gates/affected.sh), tested.
 [no-exit-message]
-_test-affected:
+_test-affected scope="":
     #!/usr/bin/env bash
     set -euo pipefail
     root='{{gates_root}}'
-    selection=$("$root/gates/affected.sh" "$root" "{{workspace_wide}}")
+    mode=()
+    [ "{{scope}}" != dependents ] || mode=(--dependents)
+    selection=$("$root/gates/affected.sh" ${mode[@]+"${mode[@]}"} "$root" "{{workspace_wide}}")
     read -r kind rest <<< "${selection%%$'\n'*}"
     case $kind in
         workspace)
@@ -282,11 +297,14 @@ _test-affected:
             echo "ok   test-staged (nothing to test: the staged change is in no crate's sources or manifest)" ;;
         *)
             mapfile -t packages < <(tail -n +2 <<< "$selection")
-            exec just --justfile "$root/justfile" _run test-staged "changed: $rest; with dependents: ${packages[*]}" tests \
+            scope="changed: $rest"
+            [ "{{scope}}" != dependents ] || scope+="; with dependents: ${packages[*]}"
+            exec just --justfile "$root/justfile" _run test-staged "$scope" tests \
                 just --justfile "$root/justfile" _tests "${packages[@]}" ;;
     esac
 
-# The test run of `test` and `test-staged`: cargo-nextest over the packages
+# The test run of `test` and `test-staged`: `_test-setup` (103 when it
+# fails, before anything is built), then cargo-nextest over the packages
 # named (or --workspace), each test in its own process, without stopping at
 # the first failure; then the doc tests of those with a library, which nextest
 # cannot run, once the rest pass. The tests are built first by cargo, whose
@@ -338,6 +356,7 @@ _tests +packages:
         done
         return 0
     }
+    just --justfile "$root/justfile" _test-setup "$@"
     cargo test --manifest-path "$root/Cargo.toml" --no-run ${cargo_terse[@]+"${cargo_terse[@]}"} "${selection[@]}" ${features[@]+"${features[@]}"}
     # A test target with `harness = false` (a cucumber runner) cannot be listed by
     # nextest (it has no `--list`): nextest skips it by binary id and `cargo test`
@@ -370,6 +389,27 @@ _tests +packages:
         "$root/gates/jobserver.sh" cargo test --manifest-path "$root/Cargo.toml" --doc ${cargo_terse[@]+"${cargo_terse[@]}"} "${doc[@]}" ${features[@]+"${features[@]}"} || rc=102
     fi
     exit "$rc"
+
+# What the tests of `packages` (or `--workspace`) need beyond the build,
+# before any of them is built: the justfile's `test_setup`, given them. Every
+# test run calls it (`_tests`, and any other runner of the tests). When it
+# fails, its last line is the cause, said as `test setup failed: <cause>`,
+# and it exits 103, which `_extract-tests` makes the gate's FAIL line: never
+# a red test, so no branch lets a commit through it.
+[positional-arguments]
+[no-exit-message]
+_test-setup +packages:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [ -n '{{test_setup}}' ] || exit 0
+    rc=0
+    out=$(cd '{{gates_root}}' && {{test_setup}} "$@" 2>&1) || rc=$?
+    [ -z "$out" ] || printf '%s\n' "$out"
+    if [ "$rc" -ne 0 ]; then
+        cause=$(printf '%s\n' "$out" | grep . | tail -1 || true)
+        printf 'test setup failed: %s\n' "${cause:-{{test_setup}} exited $rc}"
+        exit 103
+    fi
 
 # Fail, never skip, when cargo-nextest is missing: tests that pass by not
 # running tested nothing.
@@ -1238,6 +1278,8 @@ _extract-tests log rc:
         100) echo "tests failed: $(grep -m1 -E '^ *Summary \[' "$1" | sed 's/^.*\] *//')" ;;
         101) echo "the tests did not build ($(grep -cE '^[^ ]+:[0-9]+:[0-9]+: error' "$1" || true) errors)" ;;
         102) echo "doc tests failed: $(grep -m1 -E '^test result: FAILED' "$1" || echo 'see the log')" ;;
+        # The setup's cause is the whole of it: no test was built.
+        103) grep -m1 '^test setup failed: ' "$1" | sed 's/^test setup failed: //'; exit 0 ;;
         *) echo "the test run failed (exit $2)" ;;
     esac
     cat "$1"

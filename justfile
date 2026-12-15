@@ -1,5 +1,5 @@
 # The one justfile of the merged angzarr workspace (core, router, embedded, build,
-# platform). The git-hook gates (fmt, test, test-staged = affected crates + dependents,
+# platform). The git-hook gates (fmt, test, test-staged = the staged crates,
 # test-commit, push-check, mutants-*, lint-deps, secrets-scan-staged) are
 # gates/gates.just, parameterised below for all crates. Core's own recipes
 # (per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
@@ -46,6 +46,11 @@ staged_tree := "target/staged-tree"
 # grpc's `tls`, which no crate turns on (ring is its one crypto provider; it
 # needs a C compiler, no cmake or nasm).
 purge_flavour := "purge angzarr-coordinator-grpc/tls"
+
+# What every test gate runs before it builds a test (gates.just's
+# `_test-setup`): the pinned nats-server angzarr-bus-nats's tests spawn,
+# fetched when they are among those tested and it is not there yet.
+test_setup := "scripts/nats-server.sh --for"
 
 # List the recipes.
 default:
@@ -141,8 +146,9 @@ bench *filter:
 
 # Fetch the pinned nats-server (crates/angzarr-bus-nats/nats-server.pin) into
 # target/nats-server/<version>/, checked against its pinned SHA-256: the NATS
-# adapter's tests spawn it. Repo-local, never a system install; CI runs the same
-# recipe. Once per clone (and after the pin moves), like hooks-install.
+# adapter's tests spawn it. Repo-local, never a system install. Every test gate
+# fetches it itself before testing angzarr-bus-nats (`test_setup`), so this is
+# for a run outside the gates (a bare `cargo test`, the mutation pass).
 nats-server:
     @scripts/nats-server.sh
 
@@ -157,7 +163,8 @@ wasm:
 # Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and every
 # workspace member's place in the mutation pass (a group, a threshold, its
 # sources), and the pre-push gate's shared mutation lock, and the gates'
-# joining of the machine jobserver (gates/jobserver.sh).
+# joining of the machine jobserver (gates/jobserver.sh), and the test gates'
+# fetch of the nats-server before they test angzarr-bus-nats (`test_setup`).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -171,6 +178,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/nats-server-gate.selftest.sh
     @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
@@ -264,6 +272,7 @@ _tests-ignored:
     while IFS=$'\t\r\n' read -r pkg target; do
         excluded+=" | binary_id(=$pkg::$target)"
     done < <(python3 -I "$root/gates/harnessless.py" "$root/Cargo.toml")
+    just _test-setup --workspace
     cargo test --manifest-path "$root/Cargo.toml" --no-run ${cargo_terse[@]+"${cargo_terse[@]}"} --workspace
     exec "$root/gates/jobserver.sh" cargo nextest run --manifest-path "$root/Cargo.toml" --workspace --run-ignored only \
         --no-fail-fast --no-tests=fail "${terse[@]}" -E "not ($excluded)"

@@ -1,6 +1,6 @@
 //! The tests' nats-server: the pinned binary (`nats-server.pin`, fetched
-//! into the workspace's `target/nats-server/<version>/` by `just
-//! nats-server`), spawned for the harness that holds it, on a random port
+//! into the workspace's `target/nats-server/<version>/` by every test gate
+//! before it tests this crate, or by `just nats-server`), spawned for the harness that holds it, on a random port
 //! of 127.0.0.1, its JetStream directory a fresh `TestDir`, and killed when
 //! it drops. The binary is looked for under each directory above the
 //! crate's, so a copy of the tree under `target/` (the hooks' staged tree)

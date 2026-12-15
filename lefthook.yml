@@ -2,7 +2,7 @@
 # (`just hooks-install`, once per clone, and again when a hook is added). The
 # gates are gates/lefthook.yml (the embedded/platform gates: format the staged
 # files, secrets, clippy over the workspace, deps, tests of the staged files'
-# crates and their dependents at commit; the WHOLE workspace's tests per pushed
+# crates alone at commit; the WHOLE workspace's tests per pushed
 # commit at push, run once: by `just check` when it tests that very tree, else
 # by push-check; the whole workspace's tests after a fast-forward of the
 # default branch to local work at post-merge; no hook on a merge commit, which

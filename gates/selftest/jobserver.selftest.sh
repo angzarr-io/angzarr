@@ -116,7 +116,8 @@ for dev in "$fifo" "$absent"; do
 done
 
 # `_tests`, the run behind test, test-purge, test-pkg, test-staged and the
-# hooks: a stub cargo records each call it is given (`metadata` is the real
+# hooks, its setup off (`test_setup`: nats-server-gate.selftest.sh tests it,
+# and a tree without the nats-server would fetch it here): a stub cargo records each call it is given (`metadata` is the real
 # one's: gates/harnessless.py lists the workspace with it), whether it ran under
 # stevie and the MAKEFLAGS it saw; its nextest run exits $NEXTEST_RC.
 real_cargo=$(command -v cargo)
@@ -133,7 +134,7 @@ tests_under() {
     : > "$CARGO_LOG"
     rc=0
     (cd "$top" && env -u MAKEFLAGS PATH="$stubs:$PATH" STEVE_JOBSERVER="$1" NEXTEST_RC="$2" \
-        just --justfile "$top/justfile" _tests --workspace) > "$tmp/tests.out" 2>&1 || rc=$?
+        just --justfile "$top/justfile" --set test_setup '' _tests --workspace) > "$tmp/tests.out" 2>&1 || rc=$?
 }
 call() { grep -E "$1" "$CARGO_LOG" || fail "_tests made no call matching '$1': $(cat "$CARGO_LOG")"; }
 

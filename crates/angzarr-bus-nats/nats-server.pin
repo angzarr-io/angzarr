@@ -1,5 +1,6 @@
 # The nats-server the adapter's tests spawn, fetched into target/ by
-# `just nats-server` (scripts/nats-server.sh); CI installs the same pin.
+# scripts/nats-server.sh: by every test gate that tests the adapter, before it
+# builds a test, and by `just nats-server`.
 # The SHA-256s are the release's SHA256SUMS. Move it on purpose, in a commit
 # of its own.
 version=v2.14.10
