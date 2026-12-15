@@ -279,6 +279,17 @@ pub trait EventStore: MaybeSend + MaybeSync {
     fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
         None
     }
+
+    /// The reads of the dead letters the store keeps, when it keeps them
+    /// ([`DeadLetterStore`]): what a runtime holding the store as a plain
+    /// [`Store`] reads a handler's parked streams through (decision
+    /// 14.163: the letter at a handler's position parks its stream). By
+    /// default none, and nothing is parked: a store that keeps no letter
+    /// holds no stream by one. A store that keeps letters offers them (the
+    /// `dead_letters` contract holds it to).
+    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
+        None
+    }
 }
 
 /// The aggregate of the stream [`EventStore::health`] reads by default. A
@@ -996,6 +1007,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
         (**self).outbox()
+    }
+    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
+        (**self).letter_reads()
     }
 }
 

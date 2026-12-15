@@ -4,8 +4,10 @@
 //! implemented for every backend by a blanket impl here. There is a twin
 //! only where a caller needs one: [`DynReadUntilTime`] (angzarr-reads'
 //! time-travel reads), which `dyn DynReadUntilTime` implements again as
-//! [`ReadUntilTime`], and [`DynOutbox`], what
-//! [`EventStore::outbox`](crate::EventStore::outbox) answers. The cost is
+//! [`ReadUntilTime`], [`DynOutbox`], what
+//! [`EventStore::outbox`](crate::EventStore::outbox) answers, and
+//! [`DynLetterReads`], what
+//! [`EventStore::letter_reads`](crate::EventStore::letter_reads) answers. The cost is
 //! one allocation and one indirect call per operation; a caller generic
 //! over the ports pays nothing.
 
@@ -14,8 +16,11 @@ use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::send::{MaybeSend, MaybeSync};
-use crate::store::{Outbox, OutboxEntry, ReadUntilTime};
+use crate::store::{
+    DeadLetter, DeadLetterKey, DeadLetterStore, Outbox, OutboxEntry, ReadUntilTime,
+};
 use crate::stream::{Slice, StreamRef};
+use angzarr_proto::v1::Cover;
 
 /// A boxed future: `Send` on every target but `wasm32` (angzarr-proto's).
 pub use angzarr_proto::BoxFuture;
@@ -40,6 +45,26 @@ pub trait DynOutbox: MaybeSend + MaybeSync {
     ) -> BoxFuture<'a, Result<u64, StoreError>>;
 }
 
+/// The reads of [`DeadLetterStore`] a runtime holds a handler's streams
+/// by, object-safe: what [`EventStore::letter_reads`](crate::EventStore::letter_reads)
+/// answers. A letter a handler failed on, sitting at the sequence its
+/// position stays on, is what parks that stream (decision 14.163), so a
+/// runtime holding the store as a plain [`Store`](crate::Store) reads its
+/// parked streams here. Named apart from [`DeadLetterStore`]'s reads, so
+/// a store that is both calls either without ambiguity.
+pub trait DynLetterReads: MaybeSend + MaybeSync {
+    /// As [`DeadLetterStore::dead_letter`].
+    fn letter_at<'a>(
+        &'a self,
+        key: DeadLetterKey<'a>,
+    ) -> BoxFuture<'a, Result<Option<DeadLetter>, StoreError>>;
+    /// As [`DeadLetterStore::dead_lettered`].
+    fn lettered_streams<'a>(
+        &'a self,
+        aggregate: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>>;
+}
+
 // ------------------------------------------- every backend boxes itself
 
 impl<T: ReadUntilTime> DynReadUntilTime for T {
@@ -62,6 +87,21 @@ impl<T: Outbox> DynOutbox for T {
         ids: &'a [Uuid],
     ) -> BoxFuture<'a, Result<u64, StoreError>> {
         Box::pin(Outbox::clear(self, owner, ids))
+    }
+}
+
+impl<T: DeadLetterStore> DynLetterReads for T {
+    fn letter_at<'a>(
+        &'a self,
+        key: DeadLetterKey<'a>,
+    ) -> BoxFuture<'a, Result<Option<DeadLetter>, StoreError>> {
+        Box::pin(DeadLetterStore::dead_letter(self, key))
+    }
+    fn lettered_streams<'a>(
+        &'a self,
+        aggregate: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Cover>, StoreError>> {
+        Box::pin(DeadLetterStore::dead_lettered(self, aggregate))
     }
 }
 

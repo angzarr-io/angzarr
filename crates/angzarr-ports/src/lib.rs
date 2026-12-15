@@ -109,13 +109,16 @@ pub mod faulty;
 pub mod memory;
 
 pub use changes::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
-pub use dyn_store::{BoxFuture, DynOutbox, DynReadUntilTime};
+pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime};
 pub use error::{Arg, Cause, Recovery, StoreError};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
-pub use readiness::{held_at_failure, Against, CountsAgainst, LetterCount, LetterCounts, Mode};
+pub use readiness::{
+    held_at_failure, held_by_letters, letter_holds, Against, CountsAgainst, Holds, LetterCount,
+    LetterCounts, Mode,
+};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{

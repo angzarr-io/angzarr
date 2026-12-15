@@ -77,7 +77,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, Served};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
-use angzarr_embedded::angzarr_ports::{held_at_failure, Mode};
+use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, Mode};
 use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
@@ -1392,11 +1392,11 @@ where
         let store = self.stores.store(key).await?;
         let letters = store.letter_counts().await?.of(component);
         Ok(Some(match on_bus {
-            Some((caught_up, kind)) => caught_up.readiness(component, kind, letters),
+            Some((caught_up, kind)) => caught_up.readiness(component, kind, letters, false),
             None => {
                 let aggregates = self.registry().catalog().aggregates();
                 let held = held_at_failure(&store, component, aggregates).await?;
-                letters.readiness(component, kind, Mode::Inline, held)
+                letters.readiness(component, kind, Mode::Inline, Holds::streams(held))
             }
         }))
     }

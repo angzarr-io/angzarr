@@ -490,6 +490,12 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
             .outbox()
             .map(|_| &self.outbox as &dyn crate::DynOutbox)
     }
+
+    /// The letter reads underneath's, where the store underneath keeps
+    /// letters: read as it reads them, never faulted.
+    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
+        self.inner.letter_reads()
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {

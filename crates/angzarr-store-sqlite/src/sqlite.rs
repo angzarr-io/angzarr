@@ -1151,6 +1151,11 @@ impl EventStore for SqliteStore {
         Some(self)
     }
 
+    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
+    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
+        Some(self)
+    }
+
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted, the

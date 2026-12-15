@@ -3555,6 +3555,37 @@ where
     assert_eq!(store.head(s).await.unwrap().next_sequence, 0, "no event");
 }
 
+/// A store that keeps dead letters offers their reads
+/// ([`EventStore::letter_reads`]): a runtime holding the store as a plain
+/// [`Store`] reads there the letter at a handler's position, which parks
+/// that stream (decision 14.163). Offered, they are the store's own: a
+/// letter written with a step is read through them, by key and by
+/// aggregate.
+pub async fn a_store_keeping_dead_letters_offers_their_reads<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let letters = [dead_letter(s, DeadLetterAt::Sequence(3), "summary", 1)];
+    put_dead_letters(&store, &letters).await;
+    let reads = (store.letter_reads()).expect("a store keeping dead letters offers their reads");
+    let key = DeadLetterKey {
+        stream: s,
+        at: DeadLetterAt::Sequence(3),
+        component: "summary",
+    };
+    assert_eq!(reads.letter_at(key).await, Ok(Some(letters[0].clone())));
+    let elsewhere = DeadLetterKey {
+        at: DeadLetterAt::Sequence(4),
+        ..key
+    };
+    assert_eq!(reads.letter_at(elsewhere).await, Ok(None));
+    assert_eq!(
+        reads.lettered_streams("order").await,
+        Ok(vec![s.to_cover()])
+    );
+}
+
 /// Ordering is per stream only (the owner's rule): a stream's letters are
 /// read in key order (its events' by sequence, then its commands' by id;
 /// one place's by component), never another stream's, and an edition
@@ -5375,6 +5406,7 @@ macro_rules! store_contract {
             a_write_holding_another_components_letter_is_refused,
             letter_counts_tally_every_kept_letter_by_receiver_and_sender,
             a_letter_removed_drained_or_raised_again_counts_as_kept,
+            a_store_keeping_dead_letters_offers_their_reads,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {
