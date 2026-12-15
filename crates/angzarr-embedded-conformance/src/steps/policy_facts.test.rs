@@ -168,8 +168,14 @@ fn answers_one(
     regex = r#"^"([\w-]+)"'s coordinator rejects the (\w+) fact INVALID_ARGUMENT as malformed$"#
 )]
 fn rejects_malformed(w: &mut Coordinator, aggregate: String, fact: String) {
+    // The coordinator's own INVALID_ARGUMENT, under a key of its own
+    // (a fact addressed to a stream it does not name): only the runtime
+    // answers INVALID_ARGUMENT, a business handler's is remapped to its
+    // bug (decision 14.163).
     let refusal = Refusal::Error(CodedError {
-        code: "MALFORMED_FACT".to_string(),
+        code: angzarr_embedded::v1::AngzarrReason::NotItsStream
+            .as_str_name()
+            .to_string(),
         extras: BTreeMap::new(),
         grpc: GrpcCode::InvalidArgument,
     });

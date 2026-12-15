@@ -698,10 +698,89 @@ fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
         ComponentKind::Aggregate,
         &crate::toys::reason(
             "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
-            &[("cause", "TOY_LEDGER_MOVED")],
+            &[("cause", "TOY_LEDGER_MOVED"), ("cause.status", "ABORTED")],
         ),
         0,
     );
+}
+
+/// Only the runtime answers INVALID_ARGUMENT (decision 14.163): a
+/// handler's own INVALID_ARGUMENT would blame its caller for a malformed
+/// input, so the runtime remaps it to the handler's bug, INTERNAL
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key the `cause`, its args
+/// `cause.<arg>` and `cause.status` the status it answered. Guards a
+/// sender parked, or a caller told its input was malformed, for a
+/// handler's own fault.
+#[test]
+fn a_handlers_own_invalid_argument_is_its_bug() {
+    let registry = failing_with(CodedError {
+        code: "TOY_LEDGER_PICKY".to_string(),
+        extras: [("seat".to_string(), "3".to_string())].into(),
+        grpc: GrpcCode::InvalidArgument,
+    })
+    .0;
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let failed = Kernel::new(&registry)
+        .log_with(&log)
+        .handle_any(&store, record_to_ledger(3), &at(9))
+        .ready();
+    let Err(Failure::Kernel(KernelError::Router(coded))) = failed else {
+        panic!("the handler's bug: {failed:?}");
+    };
+    assert_eq!(coded.grpc, GrpcCode::Internal, "never INVALID_ARGUMENT");
+    assert_eq!(coded.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    crate::toys::assert_letter(
+        &crate::toys::one_letter(log.letters()),
+        ComponentKind::Aggregate,
+        &crate::toys::reason(
+            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+            &[
+                ("cause", "TOY_LEDGER_PICKY"),
+                ("cause.seat", "3"),
+                ("cause.status", "INVALID_ARGUMENT"),
+            ],
+        ),
+        0,
+    );
+}
+
+/// A handler's own INVALID_ARGUMENT or ABORTED with no key of its own has
+/// the status's name as its `cause` (decision 14.163), so its letter
+/// still names what it answered.
+#[test]
+fn a_handlers_keyless_status_is_its_cause() {
+    for (grpc, name) in [
+        (GrpcCode::InvalidArgument, "INVALID_ARGUMENT"),
+        (GrpcCode::Aborted, "ABORTED"),
+    ] {
+        let remapped = crate::route::from_handler(CodedError {
+            code: String::new(),
+            extras: Default::default(),
+            grpc,
+        });
+        assert_eq!(remapped.grpc, GrpcCode::Internal, "{name}");
+        assert_eq!(remapped.extras.get("cause").map(String::as_str), Some(name));
+        assert_eq!(
+            remapped.extras.get("cause.status").map(String::as_str),
+            Some(name)
+        );
+    }
+}
+
+/// The router's own INVALID_ARGUMENT keys are the runtime's answer, not a
+/// handler's (decision 14.163): a key of `AngzarrReason` passes as
+/// answered, the sender's malformed output for it to follow its setting.
+#[test]
+fn the_routers_own_invalid_argument_is_not_remapped() {
+    let routers = CodedError {
+        code: angzarr_proto::v1::AngzarrReason::NotItsStream
+            .as_str_name()
+            .to_string(),
+        extras: Default::default(),
+        grpc: GrpcCode::InvalidArgument,
+    };
+    assert_eq!(crate::route::from_handler(routers.clone()), routers);
 }
 
 /// A bug of the fatal kind (INTERNAL, UNKNOWN, DATA_LOSS) is dead-lettered

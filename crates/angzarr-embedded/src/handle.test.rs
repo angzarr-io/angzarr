@@ -3279,9 +3279,9 @@ fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
     );
 }
 
-/// A ledger whose coordinator answers every fact INVALID_ARGUMENT, as
-/// malformed, and every command a business status.
-struct RejectsMalformed;
+/// A ledger whose coordinator answers every fact INVALID_ARGUMENT under
+/// its key, and every command a business status.
+struct RejectsMalformed(&'static str);
 
 impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
     fn name(&self) -> &str {
@@ -3295,35 +3295,143 @@ impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
     }
     async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
         Err(CodedError {
-            code: "TOY_MALFORMED".to_string(),
+            code: self.0.to_string(),
             extras: Default::default(),
             grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
         })
     }
 }
 
-/// A policy's fact its destination rejects INVALID_ARGUMENT as malformed
-/// is the policy's bad output, not a failure to retry (C-1068): the step
-/// fails as the policy's bug, its trigger is dead-lettered as
-/// rejected_events with the destination's reason, the fact is sent once
-/// and in no letter, and the position follows the sender's setting
-/// (decision 14.163: INVALID_ARGUMENT is of the caller's class, the
-/// sender's own): past the trigger under SKIP, parked at it under PARK
-/// and HALT.
+/// A policy's fact its destination's runtime rejects INVALID_ARGUMENT as
+/// malformed (`ANGZARR_REASON_NOT_ITS_STREAM`) is the policy's bad
+/// output, not a failure to retry (C-1068): the step fails as the
+/// policy's bug, its trigger is dead-lettered as rejected_events with the
+/// destination's reason, the fact is sent once and in no letter, and the
+/// position follows the sender's setting (decision 14.163: INVALID_ARGUMENT
+/// is of the caller's class, the sender's own): past the trigger under
+/// SKIP, parked at it under PARK and HALT.
 #[test]
 fn a_policys_fact_rejected_as_malformed_is_the_policys_bug() {
+    let malformed = angzarr_proto::v1::AngzarrReason::NotItsStream.as_str_name();
     for on_bug in [
         OnHandlerFailure::Skip,
         OnHandlerFailure::Park,
         OnHandlerFailure::Halt,
     ] {
-        a_fact_rejected_as_malformed_follows_the_setting(on_bug);
+        let (store, letter) = a_fact_rejected(on_bug, malformed);
+        assert!(
+            matches!(
+                &letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
+                    if book.cover == Some(cover("account", 1))
+            ),
+            "the trigger: {letter:?}"
+        );
+        let expected = u64::from(on_bug == OnHandlerFailure::Skip);
+        assert_eq!(
+            position(&store, "unchecked", &cover("account", 1)),
+            expected,
+            "the setting's, {on_bug:?}"
+        );
     }
 }
 
-/// [`a_policys_fact_rejected_as_malformed_is_the_policys_bug`] on a kernel
-/// doing `on_bug`.
-fn a_fact_rejected_as_malformed_follows_the_setting(on_bug: OnHandlerFailure) {
+/// A destination handler's own INVALID_ARGUMENT is remapped to its bug
+/// (decision 14.163: only the runtime answers INVALID_ARGUMENT), so it is
+/// the destination's failure, never the sender's: the sender moves past
+/// its trigger whatever its setting, the letter the command's. Guards a
+/// sender parked because its destination's handler blamed it.
+#[test]
+fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
+    for on_bug in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
+        let mut registry = crate::Registry::new();
+        crate::toys::register::<Account>(
+            &mut registry,
+            crate::Upcaster::new("account-upcaster", "account"),
+        )
+        .unwrap();
+        registry
+            .command_handler(
+                "ledger",
+                PickyLedger,
+                crate::toys::descriptor_of::<Ledger>("v2"),
+            )
+            .unwrap();
+        registry
+            .component_policy(
+                Unchecked::answering(|_| vec![record_at(two_ledgers_root(0))]),
+                "ledger",
+            )
+            .unwrap();
+        let log = MemoryDeadLetters::new();
+        let store = MemoryStore::new();
+        let failure = Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(on_bug)
+            .handle::<Account, _>(
+                &store,
+                command(cover("account", 1), AccountCmd::Open.to_any()),
+                &at(30),
+            )
+            .ready()
+            .expect_err("the command's step fails");
+        assert_eq!(failure.recovery(), Recovery::Bug, "{failure:?}");
+        let letter = crate::toys::one_letter(log.letters());
+        assert!(
+            matches!(
+                &letter.payload,
+                Some(crate::v1::angzarr_dead_letter::Payload::RejectedCommand(_))
+            ),
+            "the command's, {on_bug:?}: {letter:?}"
+        );
+        let why = format!("{:?}", letter.why);
+        assert!(
+            why.contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
+            "{why}"
+        );
+        assert!(
+            why.contains("INVALID_ARGUMENT"),
+            "its status, the cause's: {why}"
+        );
+        assert_eq!(
+            position(&store, "unchecked", &cover("account", 1)),
+            1,
+            "past the trigger, {on_bug:?}"
+        );
+    }
+}
+
+/// A ledger whose handler answers every command INVALID_ARGUMENT under a
+/// key of its own: a handler blaming its caller.
+struct PickyLedger;
+
+impl crate::angzarr_router::router::CommandHandler for PickyLedger {
+    fn name(&self) -> &str {
+        "ledger"
+    }
+    fn command_types(&self) -> Vec<String> {
+        Vec::new()
+    }
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Err(CodedError {
+            code: "TOY_PICKY".to_string(),
+            extras: Default::default(),
+            grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
+        })
+    }
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("the ledger takes no facts here")
+    }
+}
+
+/// A policy's fact to a ledger whose coordinator rejects it
+/// INVALID_ARGUMENT under `code`, on a kernel doing `on_bug`: the step's
+/// failure checked (a bug, one letter naming `code`), then the store and
+/// the letter.
+fn a_fact_rejected(
+    on_bug: OnHandlerFailure,
+    code: &'static str,
+) -> (MemoryStore, crate::v1::AngzarrDeadLetter) {
     let mut registry = crate::Registry::new();
     crate::toys::register::<Account>(
         &mut registry,
@@ -3333,7 +3441,7 @@ fn a_fact_rejected_as_malformed_follows_the_setting(on_bug: OnHandlerFailure) {
     registry
         .command_handler(
             "ledger",
-            RejectsMalformed,
+            RejectsMalformed(code),
             crate::toys::descriptor_of::<Ledger>("v2"),
         )
         .unwrap();
@@ -3355,6 +3463,7 @@ fn a_fact_rejected_as_malformed_follows_the_setting(on_bug: OnHandlerFailure) {
     let store = MemoryStore::new();
     let failure = Kernel::new(&registry)
         .log_with(&log)
+        .on_retryable(crate::toys::no_retries())
         .on_handler_failure(on_bug)
         .handle::<Account, _>(
             &store,
@@ -3365,24 +3474,8 @@ fn a_fact_rejected_as_malformed_follows_the_setting(on_bug: OnHandlerFailure) {
         .expect_err("the fact's step fails");
     assert_eq!(failure.recovery(), Recovery::Bug, "{failure:?}");
     let letter = crate::toys::one_letter(log.letters());
-    assert!(
-        matches!(
-            &letter.payload,
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book))
-                if book.cover == Some(cover("account", 1))
-        ),
-        "the trigger: {letter:?}"
-    );
-    assert!(
-        format!("{letter:?}").contains("TOY_MALFORMED"),
-        "{letter:?}"
-    );
-    let expected = u64::from(on_bug == OnHandlerFailure::Skip);
-    assert_eq!(
-        position(&store, "unchecked", &cover("account", 1)),
-        expected,
-        "the setting's, {on_bug:?}"
-    );
+    assert!(format!("{letter:?}").contains(code), "{letter:?}");
+    (store, letter)
 }
 
 /// A ledger whose business process answers every input with a business

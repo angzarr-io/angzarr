@@ -167,17 +167,33 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
     super::error::class(error.grpc as i32) == super::error::Class::BugFatal
 }
 
-/// A handler's failure as the kernel takes it: ABORTED is the
-/// coordinator's alone (its three keys; the owner's ruling Q1), so a
-/// handler answering it has a bug, INTERNAL
-/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with its own code and args as the
-/// cause, dead-lettered at once and never run again as a race would be.
-/// Every other failure is taken as answered.
+/// A handler's failure as the kernel takes it (decision 14.163): only the
+/// runtime answers INVALID_ARGUMENT and ABORTED. ABORTED is the
+/// coordinator's alone (its three keys; the owner's ruling Q1), and a
+/// destination's INVALID_ARGUMENT blames its sender, so a handler
+/// answering either under a key of its own has a bug: INTERNAL
+/// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key the `cause` (the
+/// status's name when it has none), its args `cause.<arg>` and
+/// `cause.status` the status's name, dead-lettered at once and never run
+/// again as a race would be. An INVALID_ARGUMENT under a key of
+/// `AngzarrReason` is the router's own answer, and it and every other
+/// failure are taken as answered.
 pub(crate) fn from_handler(error: CodedError) -> CodedError {
-    match error.grpc {
-        GrpcCode::Aborted => CodedError::bug(&error.code, error.extras),
-        _ => error,
-    }
+    use angzarr_proto::v1::AngzarrReason;
+    let status = match error.grpc {
+        GrpcCode::Aborted => "ABORTED",
+        GrpcCode::InvalidArgument if AngzarrReason::from_str_name(&error.code).is_none() => {
+            "INVALID_ARGUMENT"
+        }
+        _ => return error,
+    };
+    let cause = match error.code.as_str() {
+        "" => status,
+        code => code,
+    };
+    let mut args = error.extras;
+    args.insert("status".to_string(), status.to_string());
+    CodedError::bug(cause, args)
 }
 
 /// A hand-written handler's typed refusal (decision 14.124): `refusal`,
