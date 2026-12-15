@@ -190,21 +190,6 @@ impl Conn {
         &self.held
     }
 
-    /// `call`, and the connections it let go of back in their pools
-    /// before this returns, driven here (see [`crate::returns`]) rather
-    /// than left to a task of the caller's runtime, which a caller whose
-    /// runtime ends with its call would drop, and the connections with it.
-    /// `call` is a future that owns its connections, so it has let go of
-    /// them when it completes. It waits for those alone, not for another
-    /// call's still on their way back.
-    pub(crate) async fn settling<T>(&self, call: impl std::future::Future<Output = T>) -> T {
-        let returns = &self.held.held().returns;
-        let from = returns.mark();
-        let done = call.await;
-        returns.back(from..returns.mark()).await;
-        done
-    }
-
     /// How many connections [`crate::connect`] opened for these
     /// connections since it made them.
     #[cfg(test)]
@@ -314,32 +299,24 @@ impl SqliteStore {
 
     /// This store's wire stamp.
     pub async fn wire_stamp(&self) -> Result<WireStamp, StoreError> {
-        self.conn
-            .settling(async {
-                crate::stamp::read(&mut *self.connection().await?)
-                    .await?
-                    .ok_or_else(|| StoreError::WireUnknownVersion {
-                        wire: WireVersion::UNSTAMPED,
-                    })
+        crate::stamp::read(&mut *self.connection().await?)
+            .await?
+            .ok_or_else(|| StoreError::WireUnknownVersion {
+                wire: WireVersion::UNSTAMPED,
             })
-            .await
     }
 
     /// Every snapshot removed: snapshots are a cache, so the next load of each
     /// stream replays it whole and its next write stores a fresh one. How many
     /// were removed.
     pub async fn purge_snapshots(&self) -> Result<u64, StoreError> {
-        self.conn
-            .settling(async {
-                let removed = self
-                    .conn
-                    .exec()
-                    .await?
-                    .execute(statements::delete_snapshots())
-                    .await;
-                self.pushed(removed)
-            })
-            .await
+        let removed = self
+            .conn
+            .exec()
+            .await?
+            .execute(statements::delete_snapshots())
+            .await;
+        self.pushed(removed)
     }
 
     /// Re-encode every page and snapshot an older wire package wrote as the
@@ -347,9 +324,7 @@ impl SqliteStore {
     /// the current version. Reading never needs it: an old row is decoded as
     /// its own version; it is for the day a decoder is retired.
     pub async fn rewrite_to_current(&self) -> Result<crate::WireRewritten, StoreError> {
-        self.conn
-            .settling(async { crate::stamp::rewrite(&mut *self.connection().await?).await })
-            .await
+        crate::stamp::rewrite(&mut *self.connection().await?).await
     }
 
     /// Whether the database file is sound: SQLite's `PRAGMA
@@ -369,9 +344,7 @@ impl SqliteStore {
     /// failure to run the check is the store's error
     /// (`angzarr-store-sqlite-unavailable`), not damage found.
     pub async fn integrity_check(&mut self) -> Result<Integrity, StoreError> {
-        self.conn
-            .settling(async { integrity(&mut *self.conn.acquire().await?).await })
-            .await
+        integrity(&mut *self.conn.acquire().await?).await
     }
 
     /// The build's migration set, in version order: what an open applies,
@@ -1186,7 +1159,7 @@ impl EventStore for SqliteStore {
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.conn
-            .settling(self.conn.written(async |ex| {
+            .written(async |ex| {
                 write.foreign_row()?;
                 let next_sequence = ex.land(&write).await?;
                 for mark in write.marks {
@@ -1213,7 +1186,7 @@ impl EventStore for SqliteStore {
                 #[cfg(test)]
                 self.stall.at(stall::Point::Write).await;
                 Ok(Written { next_sequence })
-            }))
+            })
             .await
     }
 
@@ -1226,27 +1199,21 @@ impl EventStore for SqliteStore {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
+        if to.is_none() {
+            return self.conn.exec().await?.read_to_end(stream, from).await;
+        }
         self.conn
-            .settling(async {
-                if to.is_none() {
-                    return self.conn.exec().await?.read_to_end(stream, from).await;
-                }
-                self.conn
-                    .moment(async |moment| {
-                        let slice = moment.read(stream, from, to).await?;
-                        #[cfg(test)]
-                        self.stall.at(stall::Point::Read).await;
-                        Ok(slice)
-                    })
-                    .await
+            .moment(async |moment| {
+                let slice = moment.read(stream, from, to).await?;
+                #[cfg(test)]
+                self.stall.at(stall::Point::Read).await;
+                Ok(slice)
             })
             .await
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        self.conn
-            .settling(async { self.conn.exec().await?.head(stream).await })
-            .await
+        self.conn.exec().await?.head(stream).await
     }
 
     async fn find_command(
@@ -1255,28 +1222,20 @@ impl EventStore for SqliteStore {
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
         self.conn
-            .settling(async {
-                self.conn
-                    .exec()
-                    .await?
-                    .find_command(stream, command_id)
-                    .await
-            })
+            .exec()
+            .await?
+            .find_command(stream, command_id)
             .await
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.conn
-            .settling(async { self.conn.exec().await?.covers(aggregate).await })
-            .await
+        self.conn.exec().await?.covers(aggregate).await
     }
 }
 
 impl SnapshotStore for SqliteStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
-        self.conn
-            .settling(async { self.conn.exec().await?.read_snapshot(stream).await })
-            .await
+        self.conn.exec().await?.read_snapshot(stream).await
     }
 
     async fn write_snapshot(
@@ -1284,29 +1243,23 @@ impl SnapshotStore for SqliteStore {
         stream: StreamRef<'_>,
         snapshot: &Snapshot,
     ) -> Result<(), StoreError> {
-        self.conn
-            .settling(async {
-                let cover = stream.to_cover();
-                let written = self
-                    .conn
-                    .exec()
-                    .await?
-                    .execute(statements::upsert_snapshot::<SqliteDialect>(
-                        &cover, snapshot,
-                    )?)
-                    .await
-                    .map(drop);
-                self.pushed(written)
-            })
+        let cover = stream.to_cover();
+        let written = self
+            .conn
+            .exec()
+            .await?
+            .execute(statements::upsert_snapshot::<SqliteDialect>(
+                &cover, snapshot,
+            )?)
             .await
+            .map(drop);
+        self.pushed(written)
     }
 }
 
 impl PositionStore for SqliteStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        self.conn
-            .settling(async { self.conn.exec().await?.position(key).await })
-            .await
+        self.conn.exec().await?.position(key).await
     }
 }
 
@@ -1319,7 +1272,7 @@ impl angzarr_ports::Purge for SqliteStore {
     /// is caught; a refusal rolls back, deleting nothing.
     async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
         self.conn
-            .settling(self.conn.written(async |ex| {
+            .written(async |ex| {
                 let last = ex.last(stream).await?;
                 let actual = head_after(last.as_ref()).next_sequence;
                 if actual != expected {
@@ -1377,7 +1330,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 #[cfg(test)]
                 self.stall.at(stall::Point::Purge).await;
                 Ok(deleted)
-            }))
+            })
             .await
     }
 }
@@ -1396,32 +1349,22 @@ impl angzarr_ports::Purge for SqliteStore {
 /// transaction, as a write's, so what it answers is what it removed.
 impl DeadLetterStore for SqliteStore {
     async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.conn
-            .settling(async { self.conn.exec().await?.letters_of(stream).await })
-            .await
+        self.conn.exec().await?.letters_of(stream).await
     }
 
     async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                let found = ex
-                    .dead_letters(key.stream, statements::dead_letter(key))
-                    .await?;
-                Ok(found.into_iter().next())
-            })
-            .await
+        let mut ex = self.conn.exec().await?;
+        let found = ex
+            .dead_letters(key.stream, statements::dead_letter(key))
+            .await?;
+        Ok(found.into_iter().next())
     }
 
     async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn
-            .settling(async {
-                self.conn
-                    .exec()
-                    .await?
-                    .covers_by(statements::dead_lettered(aggregate), aggregate)
-                    .await
-            })
+            .exec()
+            .await?
+            .covers_by(statements::dead_lettered(aggregate), aggregate)
             .await
     }
 
@@ -1430,43 +1373,35 @@ impl DeadLetterStore for SqliteStore {
         stream: StreamRef<'_>,
     ) -> Result<Vec<DeadLetter>, StoreError> {
         self.conn
-            .settling(self.conn.written(async |ex| {
+            .written(async |ex| {
                 let drained = ex.letters_of(stream).await?;
                 ex.delete_letters(stream).await?;
                 Ok(drained)
-            }))
+            })
             .await
     }
 
     async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                let removed = ex.remove_letters(keys).await?;
-                drop(ex);
-                self.pushed(Ok(removed))
-            })
-            .await
+        let mut ex = self.conn.exec().await?;
+        let removed = ex.remove_letters(keys).await?;
+        drop(ex);
+        self.pushed(Ok(removed))
     }
 
     /// One statement: every letter read, decoded and counted. A letter
     /// that does not decode is [`StoreError::DeadLetterUnreadable`], its
     /// stream named.
     async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
-        self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                let mut counts = LetterCounts::default();
-                for row in ex.rows(statements::export_dead_letters()).await? {
-                    let (_, cover) = stored_stream(&row)?;
-                    let kind: i64 = row.try_get(3).map_err(unavailable)?;
-                    let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-                    let letter: Vec<u8> = row.try_get(6).map_err(unavailable)?;
-                    counts.count(&rows::dead_letter(&cover, kind, &at, &letter)?.letter);
-                }
-                Ok(counts)
-            })
-            .await
+        let mut ex = self.conn.exec().await?;
+        let mut counts = LetterCounts::default();
+        for row in ex.rows(statements::export_dead_letters()).await? {
+            let (_, cover) = stored_stream(&row)?;
+            let kind: i64 = row.try_get(3).map_err(unavailable)?;
+            let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
+            let letter: Vec<u8> = row.try_get(6).map_err(unavailable)?;
+            counts.count(&rows::dead_letter(&cover, kind, &at, &letter)?.letter);
+        }
+        Ok(counts)
     }
 }
 
@@ -1474,53 +1409,45 @@ impl Editions for SqliteStore {
     /// One read: every edition stream's first row, its fork, grouped by
     /// edition (`events_of_editions` holds just those rows).
     async fn list_editions(&self) -> Result<Vec<EditionSummary>, StoreError> {
-        self.conn
-            .settling(async {
-                let rows = self
-                    .conn
-                    .exec()
-                    .await?
-                    .rows(statements::list_editions())
-                    .await?;
-                let mut editions: Vec<EditionSummary> = Vec::new();
-                for row in rows {
-                    let name: String = row.try_get(0).map_err(unavailable)?;
-                    let aggregate: String = row.try_get(1).map_err(unavailable)?;
-                    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-                    let fork: i64 = row.try_get(3).map_err(unavailable)?;
-                    let fork = EventRef {
-                        stream: Some(rows::cover::<SqliteDialect>(
-                            &aggregate,
-                            name.clone(),
-                            &root,
-                        )?),
-                        sequence: Some(Sequence::at(fork.unsigned_abs())),
-                    };
-                    match editions.last_mut() {
-                        Some(last) if last.name == name => last.forks.push(fork),
-                        _ => editions.push(EditionSummary {
-                            name,
-                            forks: vec![fork],
-                        }),
-                    }
-                }
-                Ok(editions)
-            })
-            .await
+        let rows = self
+            .conn
+            .exec()
+            .await?
+            .rows(statements::list_editions())
+            .await?;
+        let mut editions: Vec<EditionSummary> = Vec::new();
+        for row in rows {
+            let name: String = row.try_get(0).map_err(unavailable)?;
+            let aggregate: String = row.try_get(1).map_err(unavailable)?;
+            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+            let fork: i64 = row.try_get(3).map_err(unavailable)?;
+            let fork = EventRef {
+                stream: Some(rows::cover::<SqliteDialect>(
+                    &aggregate,
+                    name.clone(),
+                    &root,
+                )?),
+                sequence: Some(Sequence::at(fork.unsigned_abs())),
+            };
+            match editions.last_mut() {
+                Some(last) if last.name == name => last.forks.push(fork),
+                _ => editions.push(EditionSummary {
+                    name,
+                    forks: vec![fork],
+                }),
+            }
+        }
+        Ok(editions)
     }
 
     /// One `BEGIN IMMEDIATE` transaction, as a write's: every stream of the
     /// edition ends together, or none does. Main is never touched.
     async fn end_edition(&self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
+        if name.is_empty() {
+            return Err(StoreError::EditionNameRequired);
+        }
         self.conn
-            .settling(async {
-                if name.is_empty() {
-                    return Err(StoreError::EditionNameRequired);
-                }
-                self.conn
-                    .written(async |ex| ex.end_edition(name, meta).await)
-                    .await
-            })
+            .written(async |ex| ex.end_edition(name, meta).await)
             .await
     }
 }
@@ -1544,28 +1471,20 @@ fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> 
 
 impl Outbox for SqliteStore {
     async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        self.conn
-            .settling(async {
-                let rows = self
-                    .conn
-                    .exec()
-                    .await?
-                    .rows(statements::pending(limit))
-                    .await?;
-                outbox_entries(rows)
-            })
-            .await
+        let rows = self
+            .conn
+            .exec()
+            .await?
+            .rows(statements::pending(limit))
+            .await?;
+        outbox_entries(rows)
     }
 
     async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                let cleared = ex.clear_owned(owner, ids).await?;
-                drop(ex);
-                self.pushed(Ok(cleared))
-            })
-            .await
+        let mut ex = self.conn.exec().await?;
+        let cleared = ex.clear_owned(owner, ids).await?;
+        drop(ex);
+        self.pushed(Ok(cleared))
     }
 }
 
@@ -1675,12 +1594,8 @@ impl Changes for SqliteStore {
     /// The feed kept in the database, in the transactions of the commits it
     /// tells of: it survives a reopen and is the same to every process.
     async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        self.conn
-            .settling(async {
-                let (identity, head) = self.conn.exec().await?.feed().await?;
-                Ok(ChangeCursor::at(identity, head))
-            })
-            .await
+        let (identity, head) = self.conn.exec().await?.feed().await?;
+        Ok(ChangeCursor::at(identity, head))
     }
 
     async fn changed_since(
@@ -1688,55 +1603,49 @@ impl Changes for SqliteStore {
         since: &ChangeCursor,
         limit: usize,
     ) -> Result<Changed, StoreError> {
-        self.conn
-            .settling(async {
-                let mut ex = self.conn.exec().await?;
-                let (identity, head) = ex.feed().await?;
-                let floor = head.saturating_sub(statements::CHANGES_KEPT as u64);
-                let at = match since.parts() {
-                    Some((same, position))
-                        if same == identity && (floor..=head).contains(&position) =>
-                    {
-                        position
-                    }
-                    _ => {
-                        return Ok(Changed::Overflow {
-                            next: ChangeCursor::at(identity, head),
-                        })
-                    }
-                };
-                let taken = ex.rows(statements::changes_after(at, limit.max(1))).await?;
-                let mut next = at;
-                let mut changes: Vec<StreamChange> = Vec::new();
-                for row in taken {
-                    let seq: i64 = row.try_get(0).map_err(unavailable)?;
-                    let aggregate: String = row.try_get(1).map_err(unavailable)?;
-                    let edition: String = row.try_get(2).map_err(unavailable)?;
-                    let root: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-                    let purged: i64 = row.try_get(4).map_err(unavailable)?;
-                    next = seq as u64;
-                    let stream = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
-                    match changes.iter_mut().find(|change| change.stream == stream) {
-                        Some(seen) => seen.purged |= purged != 0,
-                        None => changes.push(StreamChange {
-                            stream,
-                            head: 0,
-                            purged: purged != 0,
-                        }),
-                    }
-                }
-                for change in &mut changes {
-                    change.head = ex
-                        .head(StreamRef::try_from(&change.stream)?)
-                        .await?
-                        .next_sequence;
-                }
-                Ok(Changed::Streams {
-                    changes,
-                    next: ChangeCursor::at(identity, next),
+        let mut ex = self.conn.exec().await?;
+        let (identity, head) = ex.feed().await?;
+        let floor = head.saturating_sub(statements::CHANGES_KEPT as u64);
+        let at = match since.parts() {
+            Some((same, position)) if same == identity && (floor..=head).contains(&position) => {
+                position
+            }
+            _ => {
+                return Ok(Changed::Overflow {
+                    next: ChangeCursor::at(identity, head),
                 })
-            })
-            .await
+            }
+        };
+        let taken = ex.rows(statements::changes_after(at, limit.max(1))).await?;
+        let mut next = at;
+        let mut changes: Vec<StreamChange> = Vec::new();
+        for row in taken {
+            let seq: i64 = row.try_get(0).map_err(unavailable)?;
+            let aggregate: String = row.try_get(1).map_err(unavailable)?;
+            let edition: String = row.try_get(2).map_err(unavailable)?;
+            let root: Vec<u8> = row.try_get(3).map_err(unavailable)?;
+            let purged: i64 = row.try_get(4).map_err(unavailable)?;
+            next = seq as u64;
+            let stream = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
+            match changes.iter_mut().find(|change| change.stream == stream) {
+                Some(seen) => seen.purged |= purged != 0,
+                None => changes.push(StreamChange {
+                    stream,
+                    head: 0,
+                    purged: purged != 0,
+                }),
+            }
+        }
+        for change in &mut changes {
+            change.head = ex
+                .head(StreamRef::try_from(&change.stream)?)
+                .await?
+                .next_sequence;
+        }
+        Ok(Changed::Streams {
+            changes,
+            next: ChangeCursor::at(identity, next),
+        })
     }
 }
 
@@ -1755,20 +1664,16 @@ impl Watch for SqliteStore {
     /// write lock, and runs on a store opened by
     /// [`to_read`](crate::connect::to_read).
     async fn change_token(&self) -> Result<ChangeToken, StoreError> {
-        self.conn
-            .settling(async {
-                let mut watch = Exec {
-                    conn: self.conn.watching().await?,
-                    sent: &self.conn.sent,
-                };
-                let rows = watch.rows(statements::change_token()).await?;
-                let row = rows.first().ok_or_else(no_data_version)?;
-                let version: i64 = row.try_get(0).map_err(unavailable)?;
-                let changes: i64 = row.try_get(1).map_err(unavailable)?;
-                // Their bits as they are: a token is only compared for equality.
-                Ok(ChangeToken::new([version as u64, changes as u64]))
-            })
-            .await
+        let mut watch = Exec {
+            conn: self.conn.watching().await?,
+            sent: &self.conn.sent,
+        };
+        let rows = watch.rows(statements::change_token()).await?;
+        let row = rows.first().ok_or_else(no_data_version)?;
+        let version: i64 = row.try_get(0).map_err(unavailable)?;
+        let changes: i64 = row.try_get(1).map_err(unavailable)?;
+        // Their bits as they are: a token is only compared for equality.
+        Ok(ChangeToken::new([version as u64, changes as u64]))
     }
 }
 
@@ -1781,7 +1686,7 @@ impl ReadUntilTime for SqliteStore {
         until: &Timestamp,
     ) -> Result<Slice, StoreError> {
         self.conn
-            .settling(self.conn.moment(async |moment| {
+            .moment(async |moment| {
                 let pages = moment
                     .pages(stream, statements::until(stream, until))
                     .await?;
@@ -1791,7 +1696,7 @@ impl ReadUntilTime for SqliteStore {
                     last_recorded_at: head.last_recorded_at,
                     pages,
                 })
-            }))
+            })
             .await
     }
 }
@@ -1807,7 +1712,7 @@ impl ReadByCorrelation for SqliteStore {
         correlation_id: Uuid,
     ) -> Result<Vec<EventBook>, StoreError> {
         self.conn
-            .settling(self.conn.moment(async |moment| {
+            .moment(async |moment| {
                 let candidates = moment
                     .rows(statements::correlated_streams(correlation_id, aggregate))
                     .await?;
@@ -1835,7 +1740,7 @@ impl ReadByCorrelation for SqliteStore {
                     });
                 }
                 Ok(books)
-            }))
+            })
             .await
     }
 }
@@ -1844,48 +1749,40 @@ impl ListStreams for SqliteStore {
     /// One aggregate's: its covers. Every aggregate's: one statement over every
     /// stream.
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
-        self.conn
-            .settling(async {
-                let mut exec = self.conn.exec().await?;
-                if let Some(aggregate) = aggregate {
-                    return exec.covers(aggregate).await;
-                }
-                let rows = exec.rows(statements::all_streams()).await?;
-                let mut covers = Vec::new();
-                for row in rows {
-                    let aggregate: String = row.try_get(0).map_err(unavailable)?;
-                    let edition: String = row.try_get(1).map_err(unavailable)?;
-                    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-                    covers.push(rows::cover::<SqliteDialect>(&aggregate, edition, &root)?);
-                }
-                Ok(covers)
-            })
-            .await
+        let mut exec = self.conn.exec().await?;
+        if let Some(aggregate) = aggregate {
+            return exec.covers(aggregate).await;
+        }
+        let rows = exec.rows(statements::all_streams()).await?;
+        let mut covers = Vec::new();
+        for row in rows {
+            let aggregate: String = row.try_get(0).map_err(unavailable)?;
+            let edition: String = row.try_get(1).map_err(unavailable)?;
+            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+            covers.push(rows::cover::<SqliteDialect>(&aggregate, edition, &root)?);
+        }
+        Ok(covers)
     }
 }
 
 impl Processed for SqliteStore {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.conn
-            .settling(async {
-                let rows = self
-                    .conn
-                    .exec()
-                    .await?
-                    .rows(statements::handler_positions(handler))
-                    .await?;
-                let mut positions = Vec::new();
-                for row in rows {
-                    let aggregate: String = row.try_get(0).map_err(unavailable)?;
-                    let edition: String = row.try_get(1).map_err(unavailable)?;
-                    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-                    let next: i64 = row.try_get(3).map_err(unavailable)?;
-                    let cover = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
-                    positions.push((cover, next.unsigned_abs()));
-                }
-                Ok(positions)
-            })
-            .await
+        let rows = self
+            .conn
+            .exec()
+            .await?
+            .rows(statements::handler_positions(handler))
+            .await?;
+        let mut positions = Vec::new();
+        for row in rows {
+            let aggregate: String = row.try_get(0).map_err(unavailable)?;
+            let edition: String = row.try_get(1).map_err(unavailable)?;
+            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+            let next: i64 = row.try_get(3).map_err(unavailable)?;
+            let cover = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
+            positions.push((cover, next.unsigned_abs()));
+        }
+        Ok(positions)
     }
 }
 
@@ -1967,10 +1864,10 @@ impl Import for SqliteStore {
     async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
         let plan = angzarr_ports::import::plan(rows)?;
         self.conn
-            .settling(self.conn.written(async |ex| {
+            .written(async |ex| {
                 ex.land_import(&plan).await?;
                 Ok(plan.imported)
-            }))
+            })
             .await
     }
 }
@@ -1988,7 +1885,7 @@ impl Export for SqliteStore {
     /// snapshots and letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
         self.conn
-            .settling(self.conn.moment(async |moment| {
+            .moment(async |moment| {
                 let mut gathered = Gathered::default();
                 let pages = moment.rows(statements::export_pages()).await?;
                 gathered.add(pages, |stream, row| {
@@ -2035,7 +1932,7 @@ impl Export for SqliteStore {
                 let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
                 rows.extend(outbox.into_iter().map(ExportRow::Outbox));
                 Ok(rows)
-            }))
+            })
             .await
     }
 }

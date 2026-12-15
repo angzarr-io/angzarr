@@ -455,9 +455,7 @@ impl Migrations for SqliteStore {
     }
 
     async fn applied(&self) -> Result<Vec<AppliedMigration>, StoreError> {
-        self.conn()
-            .settling(async { ledger(&mut *self.connection().await?).await })
-            .await
+        ledger(&mut *self.connection().await?).await
     }
 
     /// Forward, as [`migrate_to`](SqliteStore::migrate_to) moves it.
@@ -518,21 +516,17 @@ impl SqliteStore {
         direction: Direction,
         target: u64,
     ) -> Result<Vec<AppliedMigration>, StoreError> {
-        self.conn()
-            .settling(async {
-                let found = self.applied().await?;
-                if direction
-                    .plan(&self.migrations(), &found, target)?
-                    .is_empty()
-                {
-                    return Ok(Vec::new());
-                }
-                let mut conn = self.connection().await?;
-                let backing = backing(self.conn().connections());
-                direction
-                    .apply(&mut conn, backing, self.migrator(), target)
-                    .await
-            })
+        let found = self.applied().await?;
+        if direction
+            .plan(&self.migrations(), &found, target)?
+            .is_empty()
+        {
+            return Ok(Vec::new());
+        }
+        let mut conn = self.connection().await?;
+        let backing = backing(self.conn().connections());
+        direction
+            .apply(&mut conn, backing, self.migrator(), target)
             .await
     }
 }
@@ -543,9 +537,7 @@ impl Backup for SqliteStore {
     type Target = PathBuf;
 
     async fn backup(&self, target: &PathBuf) -> Result<(), StoreError> {
-        self.conn()
-            .settling(async { vacuum_into(&mut *self.connection().await?, target).await })
-            .await
+        vacuum_into(&mut *self.connection().await?, target).await
     }
 }
 

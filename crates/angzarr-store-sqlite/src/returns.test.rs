@@ -71,6 +71,13 @@ fn poll_once<F: Future>(future: Pin<&mut F>, wakes: &Arc<Wakes>) -> Poll<F::Outp
     future.poll(&mut Context::from_waker(&waker))
 }
 
+/// Every return `returns` holds, driven by a caller counted on `wakes`
+/// until none is left.
+fn poll_all(returns: &Returns, wakes: &Arc<Wakes>) -> Poll<()> {
+    let waker = Waker::from(Arc::clone(wakes));
+    returns.poll_all(&mut Context::from_waker(&waker))
+}
+
 /// Why: a caller driving a return can be gone before the return is done
 /// (its runtime ended with it). The return must stay queued for the next
 /// caller to drive, not go with the first: a return dropped is a
@@ -82,14 +89,13 @@ fn a_return_outlives_the_caller_that_drove_it_and_the_next_finishes_it() {
     let done = Arc::new(AtomicUsize::new(0));
     returns.push(gate.back(&done));
     {
-        let first = pin!(returns.back(0..1));
+        let first = pin!(std::future::poll_fn(|cx| returns.poll_all(cx)));
         assert!(poll_once(first, &Arc::default()).is_pending());
     }
     gate.open();
-    let next = Arc::new(Wakes::default());
-    assert!(poll_once(pin!(returns.back(0..1)), &next).is_ready());
+    assert!(poll_all(&returns, &Arc::default()).is_ready());
     assert_eq!(done.load(Ordering::SeqCst), 1, "driven to its end once");
-    assert_eq!(returns.queue().pending.len(), 0, "nothing left queued");
+    assert_eq!(returns.pending().len(), 0, "nothing left queued");
 }
 
 /// Why: a caller waits for a return while the connection's thread works;
@@ -102,35 +108,63 @@ fn a_caller_waiting_on_a_return_sleeps_until_the_return_can_go_on() {
     let done = Arc::new(AtomicUsize::new(0));
     returns.push(gate.back(&done));
     let wakes = Arc::new(Wakes::default());
-    let mut waiting = pin!(returns.back(0..1));
-    assert!(poll_once(waiting.as_mut(), &wakes).is_pending());
+    assert!(poll_all(&returns, &wakes).is_pending());
     assert_eq!(wakes.count(), 0, "asleep while the return cannot go on");
     gate.open();
     assert_eq!(wakes.count(), 1, "woken once it can");
-    assert!(poll_once(waiting.as_mut(), &wakes).is_ready());
+    assert!(poll_all(&returns, &wakes).is_ready());
 }
 
-/// Why: a call waits only for the connections it let go of. Another's,
-/// still waiting on a long statement of a caller that gave up, would
-/// otherwise hold up every call ending after it.
+/// Why: a connection's way back is a round trip to its thread (a ping).
+/// Started as the connection is let go of, the thread answers while the
+/// caller goes on, and the next taker finds it answered; left for the
+/// next taker to start, every taker of a pool of one would wait out the
+/// whole round trip. The return is polled once as it is queued, before
+/// any caller drives it.
 #[test]
-fn a_call_waits_for_its_own_returns_only() {
+fn a_return_is_started_as_it_is_queued() {
     let returns = Returns::default();
-    let stuck = Gate::default();
+    let polled = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&polled);
+    returns.push(std::future::poll_fn(move |_| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Poll::<()>::Pending
+    }));
+    assert_eq!(polled.load(Ordering::SeqCst), 1, "started on the spot");
+    assert_eq!(returns.pending().len(), 1, "queued, not done");
+}
+
+/// Why: a return done in its first poll has nothing left for a caller to
+/// drive; queued, it would wake every caller waiting for nothing.
+#[test]
+fn a_return_done_at_once_is_not_queued() {
+    let returns = Returns::default();
+    let wakes = Arc::new(Wakes::default());
+    assert!(poll_all(&returns, &wakes).is_ready());
+    returns.push(async {});
+    assert_eq!(returns.pending().len(), 0);
+    assert_eq!(wakes.count(), 0, "no caller woken for it");
+}
+
+/// Why: a caller taking a connection puts back first every connection
+/// whose way back can finish, so a pool's connections are not left held
+/// on their way back while it has callers; and it waits on none of them
+/// to do it: the one that cannot go on stays queued, and the caller is
+/// not added to the waiting.
+#[test]
+fn driving_finishes_what_can_go_on_and_waits_on_nothing() {
+    let returns = Returns::default();
+    let (open, shut) = (Gate::default(), Gate::default());
     let done = Arc::new(AtomicUsize::new(0));
-    returns.push(stuck.back(&done));
-    let from = returns.mark();
-    let own = Gate::default();
-    returns.push(own.back(&done));
-    own.open();
-    let to = returns.mark();
-    assert!(poll_once(pin!(returns.back(from..to)), &Arc::default()).is_ready());
-    assert_eq!(
-        done.load(Ordering::SeqCst),
-        1,
-        "its own done, the other not"
-    );
-    assert_eq!(returns.queue().pending.len(), 1, "the other still queued");
+    returns.push(open.back(&done));
+    returns.push(shut.back(&done));
+    open.open();
+    assert!(!returns.drive(), "one still on its way");
+    assert_eq!(done.load(Ordering::SeqCst), 1, "the one that could, back");
+    assert_eq!(returns.pending().len(), 1);
+    shut.open();
+    assert!(returns.drive());
+    assert_eq!(done.load(Ordering::SeqCst), 2);
 }
 
 /// Why: a caller waiting for a connection may be waiting for one let go
@@ -140,9 +174,52 @@ fn a_call_waits_for_its_own_returns_only() {
 fn a_return_queued_wakes_the_callers_driving_returns() {
     let returns = Returns::default();
     let wakes = Arc::new(Wakes::default());
-    let waker = Waker::from(Arc::clone(&wakes));
-    let _ = returns.poll_within(&mut Context::from_waker(&waker), &(0..0));
+    assert!(poll_all(&returns, &wakes).is_ready());
     assert_eq!(wakes.count(), 0);
-    returns.push(async {});
+    let gate = Gate::default();
+    returns.push(gate.back(&Arc::default()));
     assert_eq!(wakes.count(), 1, "woken to drive it");
+    gate.open();
+}
+
+/// Why: a call that ran to its end answers at once. Waiting, as it ends,
+/// for the connections it let go of to be back in their pools (a rollback
+/// and a ping on each connection's thread) cost every call two round trips
+/// to that thread, several times a read's own cost; the way back is the
+/// next taker's to finish, or the close's. A return that cannot go on,
+/// queued while the call ran, holds the call up not at all.
+#[tokio::test]
+async fn a_call_answers_without_waiting_for_any_connection_on_its_way_back() {
+    use angzarr_ports::contract::{append, main_stream, page};
+    use angzarr_ports::EventStore;
+
+    use crate::sqlite::stall::{Point, Then};
+
+    let path = crate::test_database::database();
+    let store = Arc::new(crate::test_database::open(&path).await.unwrap());
+    let stream = main_stream("tasks", 1);
+    append(&*store, stream, 0, &[page(0, 1), page(1, 1)])
+        .await
+        .unwrap();
+    let held = store.stall.arm(Point::Read, Then::Continue);
+    let reader = Arc::clone(&store);
+    let read = tokio::spawn(async move { reader.read(stream, 0, Some(2)).await });
+    held.reached.notified().await;
+    let stuck = Gate::default();
+    let done = Arc::new(AtomicUsize::new(0));
+    store
+        .conn()
+        .connections()
+        .held()
+        .returns
+        .push(stuck.back(&done));
+    held.release.notify_one();
+    let answered = tokio::time::timeout(std::time::Duration::from_secs(10), read).await;
+    stuck.open();
+    let slice = answered
+        .expect("the call answered while a return could not go on")
+        .unwrap()
+        .unwrap();
+    assert_eq!(slice.pages.len(), 2);
+    store.conn().connections().close().await;
 }
