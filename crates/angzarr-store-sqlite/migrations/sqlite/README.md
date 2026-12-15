@@ -19,15 +19,44 @@ None of these has a down, so no undo past any of them goes through
 (`angzarr-ports-store-migration-irreversible`). A migration given a down is
 `<version>_<name>.up.sql` with its `<version>_<name>.down.sql`.
 
-An applied migration is edited only under the pre-release rule: sqlx records
-its checksum, and a store refuses a database whose applied migrations differ
-from its own (`angzarr-ports-store-migration-changed`, naming the lowest such
-version and its name), one a migration failed in (`-migration-failed`), and
-one a newer build migrated (`-newer-than-build`). No build migrates a store
-across a migration rewritten in place (0008 and 0010 were, after 82f01b8; 0005,
-for an outbox entry's trigger, and 0006, for keep-first, after 185972c): it
-is exported with the build that wrote it and imported into a fresh store
-(angzarr-store-transfer), as the refusal's message says.
+A migration that has shipped is never edited, even before a release: a
+change to the schema is a new migration after the last one. sqlx records
+each applied migration's checksum, and a store refuses a database whose
+applied migrations differ from its own (`angzarr-ports-store-migration-changed`,
+naming the lowest such version and its name), one a migration failed in
+(`-migration-failed`), and one a newer build migrated (`-newer-than-build`).
+No build migrates a store across a migration rewritten in place (0008 and
+0010 were, after 82f01b8): it is exported with the build that wrote it and
+imported into a fresh store (angzarr-store-transfer), as the refusal's
+message says.
+
+| Migration | What it does |
+|---|---|
+| 0001 | The event and snapshot tables. |
+| 0002 | A commit position. |
+| 0003 | Handlers' positions, the outbox and the backfills. |
+| 0004 | No commit position. |
+| 0005 | The outbox keyed by the stream its write appended to. |
+| 0006 | Durable dead letters. |
+| 0007 | The change feed. |
+| 0008 | Edition streams' indexes and a fork's parent. |
+| 0009 | The wire stamp. |
+| 0010 | Contiguous sequences, the database's own guarantee. |
+| 0011 | An import's bulk-load mark. |
+| 0012 | An outbox entry's trigger. |
+
+A letter written again under a key already kept leaves the kept letter
+unchanged (keep-first, decision 14.162; `put_dead_letter` in
+`src/statements.rs`). 0006's comment says such a letter replaces the kept
+one; the table it makes holds either, and the store keeps the first.
+
+Migration 0012 adds the outbox's `trigger` column, the io.angzarr.v1.EventRef
+its writer's step ran on, where a letter about an entry whose message does
+not decode is placed (decision 14.160). An entry pending from before it has
+none on record, `x''`, the empty EventRef: it relays as any entry does (a
+relay reads its trigger from the message), and one whose message does not
+decode is lettered with no origin, so the letter names no stream to be kept
+on and only the dead-letter log has it.
 
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row

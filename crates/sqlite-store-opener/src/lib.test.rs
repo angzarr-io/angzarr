@@ -1076,10 +1076,10 @@ fn written_by_82f01b8(home: &Home, path: &Path) {
     );
 }
 
-/// Migrations 0008 and 0010 were rewritten in place after 82f01b8 (the
-/// pre-release rule), so a store 82f01b8 wrote is one no open of this
-/// build reads or migrates: the way across is to export it with the build
-/// that wrote it and import the file into a fresh store with this one
+/// Migrations 0008 and 0010 were rewritten in place after 82f01b8, so a
+/// store 82f01b8 wrote is one no open of this build reads or migrates:
+/// the way across is to export it with the build that wrote it and
+/// import the file into a fresh store with this one
 /// (angzarr-store-transfer). Every open, to write or to read, through the
 /// opener or `connect` with migrations refused, must say that under a
 /// stable code naming the lowest migration that differs, never with sqlx's

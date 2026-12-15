@@ -907,6 +907,54 @@ fn an_owed_entry_that_does_not_decode_is_dead_lettered_and_cleared() {
     assert_eq!(log.letters().len(), letters + 1, "never retried");
 }
 
+/// Decision 14.160 for an entry owed from before the store kept a
+/// trigger (SQLite's migration 0012 reads it as the empty EventRef): its
+/// letter has no origin to be placed on, yet a resume must still letter it
+/// (alerted, its bytes and producer in the letter) and clear it, never
+/// relay or retry it. A store that answered an empty trigger with an error
+/// or left the entry owed would retry bytes that never decode, for ever.
+#[test]
+fn an_owed_entry_with_no_trigger_on_record_that_does_not_decode_is_lettered_and_cleared() {
+    use crate::v1::angzarr_dead_letter::Payload as Letter;
+    use angzarr_ports::{OutboxEntry, Write};
+    let (registry, _handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries());
+    let corrupt = OutboxEntry {
+        id: angzarr_ports::Uuid::from_bytes([7; 16]),
+        origin: NAME.to_string(),
+        message: crate::Any {
+            type_url: format!("/{}", <crate::v1::CommandBook as prost::Name>::full_name()),
+            value: vec![0xff, 0xff, 0xff].into(),
+        },
+        edition: None,
+        trigger: Default::default(),
+    };
+    let owed = Write {
+        outbox: std::slice::from_ref(&corrupt),
+        ..Write::by(NAME)
+    };
+    crate::EventStore::write(&store, owed).ready().unwrap();
+    kernel.resume(&store, &at(1)).ready().unwrap();
+    let owed = crate::Outbox::pending(&store, usize::MAX).ready().unwrap();
+    assert!(owed.is_empty(), "the entry is cleared: {owed:?}");
+    let letters = log.letters();
+    let [letter] = letters.as_slice() else {
+        panic!("one letter, alerted: {letters:?}");
+    };
+    let Some(Letter::Undecodable(undecodable)) = &letter.payload else {
+        panic!("the undecodable arm: {letter:?}");
+    };
+    assert_eq!(undecodable.payload.as_ref(), Some(&corrupt.message));
+    assert_eq!(undecodable.origin, Some(Default::default()), "no origin");
+    assert_eq!(undecodable.component, NAME);
+    assert_eq!(letter.source_component, NAME);
+    kernel.resume(&store, &at(2)).ready().unwrap();
+    assert_eq!(log.letters().len(), 1, "never retried");
+}
+
 /// A process manager's step owed by position (its write never landed: a
 /// crash before it) is run by a resume, as a policy's is: the account's
 /// stream is resumed for the process manager alone.

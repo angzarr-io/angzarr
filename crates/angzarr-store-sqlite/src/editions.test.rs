@@ -377,8 +377,8 @@ async fn a_database_before_the_edition_tables_opens_migrated_and_keeps_its_editi
     let message = entry_in(1, "a", 1, "x").message.encode_to_vec();
     for (n, edition, stream_edition) in [(1, Some("x"), "x"), (2, Some("x"), ""), (3, None, "x")] {
         sqlx::query(
-            "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, message, edition, \
-             trigger) VALUES (?, 'tasks', ?, ?, 0, 0, 'a', ?, ?, x'')",
+            "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, message, edition) \
+             VALUES (?, 'tasks', ?, ?, 0, 0, 'a', ?, ?)",
         )
         .bind(command(n).as_bytes().to_vec())
         .bind(stream_edition)
