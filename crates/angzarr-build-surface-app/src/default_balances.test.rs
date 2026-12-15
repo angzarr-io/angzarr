@@ -232,8 +232,12 @@ fn served_retrying(port: &BalancePort, store: &Mem) -> (angzarr_bus::Served, Vec
     let registry = registry();
     accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
     let waits = Waits::default();
+    // SKIP, so a dead-lettered trigger is passed and the drain reaches the
+    // head; under PARK (the default) the parked stream waits for its
+    // letter's operator.
     let kernel = Kernel::new(&registry)
         .on_retryable(two_retries())
+        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
         .wait_with(&waits);
     let clock = || at(50);
     let every = Duration::from_secs(3600);

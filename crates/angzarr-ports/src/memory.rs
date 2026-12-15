@@ -827,6 +827,11 @@ impl EventStore for MemoryStore {
         Some(self)
     }
 
+    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
+    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
+        Some(self)
+    }
+
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         write.foreign_row()?;
         let mut state = self.lock();

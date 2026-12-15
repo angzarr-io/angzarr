@@ -27,7 +27,8 @@
 //!   they are relayed when the policy is next served, and the policy is
 //!   not run again for that event. Its failure is the kernel's
 //!   (dead-lettered, the position past it under
-//!   [`OnPolicyBug::MovePast`](super::OnPolicyBug), or held).
+//!   its position as its failure setting says,
+//!   [`OnHandlerFailure`](super::OnHandlerFailure), or held).
 //! - **A process manager's item is its step** (`Kernel::manage_served`),
 //!   served as a policy's is: the kernel's inline step, its events, its
 //!   position past the event and its outputs written to the outbox in one
@@ -539,6 +540,15 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 Err(error) => Answer::Held(Report::of(&KernelError::Store(error))),
             };
         }
+        // A stream parked, or a handler halted, by its failure setting is
+        // handed nothing (decision 14.163): held, asked again on the
+        // bus's backoff, until an operator clears the letter.
+        let stopped = (self.kernel).stopped(self.store, name, item.stream, item.recorded);
+        match stopped.await {
+            Ok(false) => {}
+            Ok(true) => return Answer::Held(Report::of(&Stopped::of(name, item.stream))),
+            Err(error) => return Answer::Held(Report::of(&KernelError::Store(error))),
+        }
         let now = (self.clock)();
         let at = (item.stream, item.recorded);
         let reacted = match &policy.served {
@@ -569,6 +579,43 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             Ok(at) if at > item.sequence => Answer::Passed(failure),
             _ => Answer::Held(failure),
         }
+    }
+}
+
+/// What a bus answers for an item it does not hand its handler: the
+/// handler's stream parked, or the handler halted, by its failure setting
+/// (decision 14.163).
+#[derive(Debug)]
+pub(crate) struct Stopped {
+    handler: String,
+    stream: String,
+}
+
+impl Stopped {
+    pub(crate) fn of(handler: &str, stream: &Cover) -> Stopped {
+        Stopped {
+            handler: handler.to_string(),
+            stream: crate::error::cover_text(stream),
+        }
+    }
+}
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for Stopped {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("handler-stopped")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![
+            ("handler", self.handler.as_str().into()),
+            ("stream", self.stream.as_str().into()),
+        ]
     }
 }
 

@@ -410,8 +410,8 @@ fn a_non_starting_event_with_no_instance_is_skipped() {
 
 /// An answer that fails a check is the process manager's bug: nothing is
 /// appended or sent, the handed book is dead-lettered as rejected_events
-/// under the check's reason, and the position moves past it (the bug
-/// setting's default): an event not of its own (C-1092), a cause naming
+/// under the check's reason, and the position parks at it (the failure
+/// setting's default, PARK; decision 14.163): an event not of its own (C-1092), a cause naming
 /// no page of the book (C-1079), and another rules version (C-0559).
 #[test]
 fn an_answer_failing_a_check_dead_letters_the_book() {
@@ -467,7 +467,8 @@ fn an_answer_failing_a_check_dead_letters_the_book() {
             "{reason}: {:?}",
             letter.why
         );
-        assert_eq!(position(&store, NAME, &cover("account", 1)), 1, "{reason}");
+        let parked = position(&store, NAME, &cover("account", 1));
+        assert_eq!(parked, 0, "{reason}: parked at the trigger, the default");
     }
 }
 
@@ -497,12 +498,13 @@ fn a_failing_handler_dead_letters_the_book() {
 /// (its trigger, or its instance's history as it rebuilds its state),
 /// answered under the router's keys for it
 /// (ANGZARR_REASON_PAYLOAD_UNDECODABLE) or as its own decode failure's cause, fails the same on every run:
-/// under [`crate::OnPolicyBug::Stay`] too its book is dead-lettered once
-/// and its position moves past the trigger, so a resume finds nothing
-/// owed. Told by its key, never its status: its own bug under any other
-/// key is still held under Stay and run again.
+/// under [`crate::OnHandlerFailure::Park`] too its book is dead-lettered once
+/// and its position moves past the trigger, parking nothing. Told by its
+/// key, never its status: its own bug under any other key parks the
+/// stream at the trigger (decision 14.163), and a resume hands the parked
+/// trigger nothing again.
 #[test]
-fn under_stay_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_stays() {
+fn under_park_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_parks() {
     let decode = <Cover as prost::Message>::decode(&[0xff_u8][..]).expect_err("not a Cover");
     let fold = |cause: &str| {
         let cause = crate::v1::Diagnostic {
@@ -543,7 +545,7 @@ fn under_stay_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
-            .on_policy_bug(crate::OnPolicyBug::Stay);
+            .on_handler_failure(crate::OnHandlerFailure::Park);
         let failed = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -555,16 +557,19 @@ fn under_stay_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
         let moved = position(&store, NAME, &cover("account", 1));
         assert_eq!(moved, u64::from(unparseable), "{error}");
         let resumed = kernel.resume(&store, &at(2)).ready();
-        assert_eq!(resumed.is_ok(), unparseable, "{error}: {:?}", resumed.err());
-        let letters = if unparseable { 1 } else { 2 };
-        assert_eq!(log.letters().len(), letters, "{error}");
+        assert!(resumed.is_ok(), "{error}: {:?}", resumed.err());
+        assert_eq!(
+            log.letters().len(),
+            1,
+            "{error}: a parked trigger is never run again"
+        );
     }
 }
 
 /// A store failure keeping a process manager step's dead letters is the
 /// step's answer over the step's own failure (owner's ruling "store wins
 /// everywhere", 2026-12-12): here its handler's bug, under
-/// [`crate::OnPolicyBug::Stay`], is dead-lettered with its position held,
+/// [`crate::OnHandlerFailure::Park`], is dead-lettered with its position held,
 /// and the letter's write fails. Guards the lost letter hidden behind the
 /// failure it records: the call answering the handler's bug as if its
 /// letter were kept. The letter is still the call's answer, and the
@@ -582,7 +587,7 @@ fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
     store.fail([Fault::Sound, Fault::Unavailable]);
     let kernel = Kernel::new(&registry)
         .on_retryable(no_retries())
-        .on_policy_bug(crate::OnPolicyBug::Stay);
+        .on_handler_failure(crate::OnHandlerFailure::Park);
     let failure = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready()
@@ -1581,14 +1586,14 @@ mod failing_destinations {
         assert_eq!(pages(&store, &ledger_cover()), [], "nothing recorded");
     }
 
-    /// Under `OnPolicyBug::Stay` the process manager's bad fact is still
-    /// done (owner's ruling, 2026-12-14: bad parsing never retries, it is
-    /// always dead-lettered): its trigger dead-lettered as the default
-    /// does it, rejected_events under the destination's reason, and its
-    /// outbox entry cleared, so a resume sends nothing. Guards the
-    /// unparseable fact left owed and sent again by every resume for ever.
+    /// Under `OnHandlerFailure::Park` the process manager's bad fact is still
+    /// done: relayed after the step that wrote it moved the position, its
+    /// trigger is dead-lettered, rejected_events under the destination's
+    /// reason, and its outbox entry cleared, so a resume sends nothing.
+    /// Guards the bad fact left owed and sent again by every resume for
+    /// ever.
     #[test]
-    fn under_stay_a_sent_fact_refused_as_bad_output_is_still_cleared() {
+    fn under_park_a_sent_fact_refused_as_bad_output_is_still_cleared() {
         let answers = Answers {
             record_as_fact: true,
             ..Answers::default()
@@ -1598,7 +1603,7 @@ mod failing_destinations {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
-            .on_policy_bug(crate::OnPolicyBug::Stay);
+            .on_handler_failure(crate::OnHandlerFailure::Park);
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();

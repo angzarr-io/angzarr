@@ -365,11 +365,11 @@ fn garbled(store: &MemoryStore, instance: &Cover) {
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
 /// dead-lettered. A process manager whose instance's history does not
 /// decode cannot rebuild its state on any run: under
-/// [`crate::OnPolicyBug::Stay`] too the trigger it was handed is
+/// [`crate::OnHandlerFailure::Park`] too the trigger it was handed is
 /// dead-lettered once and its position moves past it, so a resume finds
 /// nothing owed.
 #[test]
-fn under_stay_a_history_that_does_not_decode_moves_the_process_manager_past() {
+fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
     let registry = registered(Tracking::default);
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     run(&store, &registry, &log, AccountCmd::Open, 1);
@@ -382,7 +382,7 @@ fn under_stay_a_history_that_does_not_decode_moves_the_process_manager_past() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(no_retries())
-        .on_policy_bug(crate::OnPolicyBug::Stay);
+        .on_handler_failure(crate::OnHandlerFailure::Park);
     let failed = kernel.handle::<Account, _>(&store, book, &at(2)).ready();
     assert!(
         matches!(failed, Err(crate::Failure::Downstream { .. })),

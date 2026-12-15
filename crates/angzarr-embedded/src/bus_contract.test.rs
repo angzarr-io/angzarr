@@ -171,9 +171,13 @@ impl Embedded {
     fn new() -> Embedded {
         let registry: &'static Registry = Box::leak(Box::new(crate::toys::registry()));
         let letters: &'static MemoryDeadLetters = Box::leak(Box::new(MemoryDeadLetters::new()));
+        // SKIP: the bus contract's policy bug either moves past or is
+        // handed again; a parked stream, handed nothing, is neither
+        // (decision 14.163), so the harness runs its policies under SKIP.
         let kernel = Kernel::new(registry)
             .log_with(letters)
-            .on_retryable(no_retries());
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Skip);
         Embedded {
             store: FaultyStore::new(MemoryStore::new()),
             kernel,

@@ -557,10 +557,20 @@ fn nothing_appended_or_sent(w: &mut Coordinator, aggregate: String, root: String
 
 #[then(regex = r#"^"(\w+)"'s position on order "([\w-]+)" follows its failure setting$"#)]
 fn position_follows_bug(w: &mut Coordinator, name: String, order: String) {
-    // The kernel's default: past a bug, dead-lettered.
+    // Past the trigger under SKIP; at it under PARK (the default) and
+    // HALT, the stream parked (decision 14.163).
     let source = w.cover("order", &order);
     let head = w.pages(&source).len() as u64;
-    assert_eq!(w.position(&name, &source), head);
+    let expected = match w.failure_setting {
+        angzarr_embedded::OnHandlerFailure::Skip => head,
+        _ => head - 1,
+    };
+    assert_eq!(
+        w.position(&name, &source),
+        expected,
+        "{:?}",
+        w.failure_setting
+    );
 }
 
 #[then(

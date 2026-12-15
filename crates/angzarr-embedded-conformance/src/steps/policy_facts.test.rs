@@ -168,8 +168,14 @@ fn answers_one(
     regex = r#"^"([\w-]+)"'s coordinator rejects the (\w+) fact INVALID_ARGUMENT as malformed$"#
 )]
 fn rejects_malformed(w: &mut Coordinator, aggregate: String, fact: String) {
+    // The coordinator's own INVALID_ARGUMENT, under a key of its own
+    // (a fact addressed to a stream it does not name): only the runtime
+    // answers INVALID_ARGUMENT, a business handler's is remapped to its
+    // bug (decision 14.163).
     let refusal = Refusal::Error(CodedError {
-        code: "MALFORMED_FACT".to_string(),
+        code: angzarr_embedded::v1::AngzarrReason::NotItsStream
+            .as_str_name()
+            .to_string(),
         extras: BTreeMap::new(),
         grpc: GrpcCode::InvalidArgument,
     });
@@ -227,16 +233,23 @@ pub(crate) fn dead_lettered_trigger(w: &Coordinator) -> (angzarr_embedded::v1::C
     (book.cover.expect("its stream"), at)
 }
 
-/// The default setting, `OnPolicyBug::MovePast`: past the trigger, its
-/// dead letter its record.
-pub(crate) fn past_its_trigger(w: &Coordinator, policy: &str) {
+/// Where `policy`'s failure setting leaves its position at the trigger it
+/// dead-lettered (decision 14.163): past it under SKIP, its dead letter
+/// its record; at it under PARK (the default) and HALT, the stream parked.
+pub(crate) fn follows_the_setting(w: &Coordinator, policy: &str) {
     let (cover, at) = dead_lettered_trigger(w);
-    assert!(w.position(policy, &cover) > at, "past the trigger at {at}");
+    let position = w.position(policy, &cover);
+    match w.failure_setting {
+        angzarr_embedded::OnHandlerFailure::Skip => {
+            assert!(position > at, "past the trigger at {at}: {position}");
+        }
+        setting => assert_eq!(position, at, "parked at the trigger, {setting:?}"),
+    }
 }
 
 #[then(regex = r#"^the policy "(\w+)"'s position on order "[\w-]+" follows its failure setting$"#)]
 fn order_position_follows(w: &mut Coordinator, policy: String) {
-    past_its_trigger(w, &policy);
+    follows_the_setting(w, &policy);
 }
 
 #[then(

@@ -440,7 +440,7 @@ fn a_retryable_bug_fails_the_step_inline_at_the_cap() {
     assert!(!held(&store), "nothing sent");
 }
 
-/// Why: a plain `Bug` keeps its meaning, a defect, under `OnPolicyBug`:
+/// Why: a plain `Bug` keeps its meaning, a defect, under `OnHandlerFailure`:
 /// with retrying on it is still reacted once, never waited on, and its
 /// trigger dead-lettered.
 #[test]
@@ -474,8 +474,12 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
     )
     .unwrap();
     let waits = Waits::default();
+    // SKIP, so a dead-lettered trigger is passed and the drain reaches the
+    // head; under PARK (the default) the parked stream waits for its
+    // letter's operator.
     let kernel = Kernel::new(&registry)
         .on_retryable(two_retries())
+        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
         .wait_with(&waits);
     let clock = || at(50);
     let every = Duration::from_secs(3600);

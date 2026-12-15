@@ -333,8 +333,8 @@ At the cap the kernel gives up, `KernelError::RetryCapExhausted` (args
 nothing is persisted: a caller waiting is answered ABORTED
 `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`, a transient race it re-reads and
 resends, and its input is not dead-lettered (the caller holds it); a
-policy's command is dead-lettered, and its position moves as
-`on_policy_bug` says; a policy's fact is never dead-lettered (decision
+policy's command is dead-lettered, and its position moves past its
+trigger, the failure its destination's (decision 14.163); a policy's fact is never dead-lettered (decision
 14.120): the step fails and the policy's position holds its trigger, so
 the fact is sent again.
 
@@ -695,13 +695,12 @@ a refusal reaching a fact is INTERNAL
 handler's bug, a retryable failure at its retries, a race at its cap,
 ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and retries; a policy's
 fact that fails holds the policy's position at its trigger, whatever
-`on_policy_bug` says, so it is sent again. Two exceptions: a policy's
+its failure setting, so it is sent again. Two exceptions: a policy's
 fact its destination refuses as the policy's bad output (INVALID_ARGUMENT
 as malformed, or `ANGZARR_REASON_NO_FACT_HANDLER`, no type it takes) is
 the policy's bug, its trigger dead-lettered as rejected_events with the
-destination's reason and its position moved past it (its outbox entry
-cleared) whatever `on_policy_bug` says, since it cannot be parsed and
-fails the same on every run (owner's ruling, 2026-12-14), the fact itself
+destination's reason and its position following its failure setting
+(decision 14.163; a relayed entry's outbox entry cleared), the fact itself
 in no letter (C-1068, C-1076); and a policy's fact refused
 because its stream's edition ended (`ANGZARR_REASON_EDITION_ENDED`) is
 skipped and the policy moves on.
@@ -852,14 +851,14 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   dead-lettered: whatever else fails it, its position holds the trigger
   and the call fails, so `resume` sends it again (decision 14.120); a fact
   its destination refuses as the policy's bad output is the policy's bug,
-  its trigger dead-lettered and its position moved past it whatever
-  `on_policy_bug` says, and a fact refused because its edition ended is skipped. Any other bug (a malformed
+  its trigger dead-lettered and its position following its failure
+  setting, and a fact refused because its edition ended is skipped. Any other bug (a malformed
   reaction) writes nothing more: the
   position stays where the last committed step put it, and `resume` runs
   the step again. A store failure at a step's target that a retry may
   mend is run again under `OnRetryable`, and a policy's command still
   failing at the cap is dead-lettered with its retries, its position
-  doing what `on_policy_bug` says (policies.md §4). With retrying off,
+  moving past it, the failure its destination's (decision 14.163). With retrying off,
   for a policy's fact, for a store failure no retry mends, and for one in
   the policy's own reads and writes (its position, its source, its mark),
   the position stays and `resume` runs the step again.
@@ -917,22 +916,31 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   refuses as the policy's bad output (an empty payload, no type it takes:
   the policy's bug, its trigger dead-lettered, C-1076) and one refused
   because its stream's edition ended, which is skipped.
-- <a id="a-policys-bug-and-its-position"></a>**A policy's bug and its
-  position** are a setting: `Kernel::on_policy_bug(OnPolicyBug)`, one for
-  every policy. A policy step that hits a bug (the policy's own error,
-  `StepError::PolicyFailed`, or a handler's bug in the step, a
-  dead-lettered `KernelError::Router`) is dead-lettered either way; under
-  `OnPolicyBug::MovePast` (the default) the policy's position moves past
-  the trigger, the dead letter being the record to replay, and under
-  `OnPolicyBug::Stay` it stays at the trigger, so `resume` runs the step
-  again and dead-letters it again while the bug stands. It never holds a
-  fact its destination cannot parse (refused as malformed, or of a type
-  no handler takes): that fails the same on every run, so it is
-  dead-lettered and done either way, a policy's position past it and a
-  relayed fact's outbox entry cleared. The host reads it
-  from `angzarr.yaml`'s `policy.on_bug: move_past | stay`
-  (`move_past` when left out); the host has no other configuration
-  source.
+- <a id="a-policys-bug-and-its-position"></a>**An event handler's failure
+  and its position** are a setting (decision 14.163):
+  `Kernel::on_handler_failure(OnHandlerFailure)` and
+  `Kernel::park_bound(NonZeroU32)`, one for every policy and process
+  manager. A step that fails as the handler's own (its error,
+  `StepError::PolicyFailed`; an answer the checks refuse; its refusal
+  callback's failure; an output its destination refuses as the sender's,
+  a caller-class status, `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
+  `ANGZARR_REASON_NO_FACT_HANDLER` or `ANGZARR_REASON_NOT_ITS_STREAM`) is
+  dead-lettered under every setting. Under `OnHandlerFailure::Skip` its
+  position moves past the trigger, the letter the record to replay. Under
+  `OnHandlerFailure::Park` (the default) the position stays at the trigger
+  and the letter there parks the stream: nothing hands the handler that
+  stream again while the letter stands, and its other streams run on.
+  Past the park bound (100 by default) of parked streams the handler
+  halts: it is handed no stream. Under `OnHandlerFailure::Halt` its first
+  failure halts it. A park and a halt are read from the letters
+  (`EventStore::letter_reads`), never kept beside them; under SKIP none
+  is read. A failure that is not the handler's moves it past whatever the
+  setting: an input it cannot parse (it fails the same on every run), and
+  an output its destination fails as its own bug, at its retries or its
+  race cap, the letter the command's for the destination's operators. The
+  host reads it from `angzarr.yaml`'s `handlers.on_handler_failure: skip
+  | park | halt` and `handlers.park_bound` (`park` and 100 when left out);
+  the host has no other configuration source.
 - **Re-runs always deduplicate** (see [below](#re-runs)).
 - **Propagating one aggregate into another** (hatpick's list into its draw
   systems) is a policy whose target records the change in its own events.
@@ -1422,7 +1430,7 @@ ABORTED too, never a handler's own, which is its bug) is run
 again by the kernel, from its load and deduplication, after a backoff, up
 to a cap; then it is given up. Only work with no caller left is
 dead-lettered (owner ruling, 2026-10-31): a policy's command, with its
-retry count, its position doing what `OnPolicyBug` says. A policy's fact
+retry count, its position past its trigger (decision 14.163). A policy's fact
 holds its position instead and is sent again (decision 14.120). An input
 its caller waits for is handed back (as last answered; at a race cap,
 ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and is not dead-lettered:
@@ -1818,8 +1826,8 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   carry its derived id and its produced provenance as causation; **a refused
   reaction keeps the command's commit and is Translated, or dead-lettered**;
   **a policy's error is dead-lettered as `PolicyFailed`, by its code and
-  args, and its position moves past the trigger, or under
-  `OnPolicyBug::Stay` stays at it**; a chain deeper than its limit is
+  args, and its position moves past the trigger under
+  `OnHandlerFailure::Skip`, or under PARK parks the stream at it**; a chain deeper than its limit is
   refused; an input to an edition never forked is refused before business
   code and writes nothing; a policy's target is in its source's edition;
   each step loads what the steps before it committed; **every policy on a
@@ -1834,8 +1842,7 @@ runs it in full); angzarr-embedded tests the kernel over it, not the store.
   on a CommandHandler it knows only by angzarr-router's trait and a
   hand-written table: **a typed refusal is the command's answer, with its
   object; a failure under any status is no refusal: a bug, dead-lettered,
-  and as a policy's step its position moves past the trigger, or under
-  `OnPolicyBug::Stay` stays at it**; retries under the backoff and jitter,
+  and as a policy's step its position follows its failure setting**; retries under the backoff and jitter,
   handed back to a waiting caller.
 - **process_manager.test.rs**, **projectors.test.rs**: a process manager's
   admission and correlations, and the policy chains through it; projectors'

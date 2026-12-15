@@ -33,10 +33,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use angzarr_embedded::{OnPolicyBug, OnRetryable, SnapshotPolicy};
+use angzarr_embedded::{OnHandlerFailure, OnRetryable, SnapshotPolicy};
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, ComponentScaffold,
-    Expose, HostConfig, OnBug, PolicyConfig, RetryConfig, SnapshotsConfig, StoreConfig,
+    Expose, HandlersConfig, HostConfig, OnFailure, RetryConfig, SnapshotsConfig, StoreConfig,
     Supervision, CURRENT, FILE_NAME, FIXTURES, KEY, KIND,
 };
 use coded_diagnostic::Report;
@@ -88,11 +88,12 @@ pub fn snapshot_policy(snapshots: &SnapshotsConfig) -> SnapshotPolicy {
     )
 }
 
-/// `policy.on_bug` as the kernel's [`OnPolicyBug`].
-pub fn on_policy_bug(on_bug: OnBug) -> OnPolicyBug {
-    match on_bug {
-        OnBug::MovePast => OnPolicyBug::MovePast,
-        OnBug::Stay => OnPolicyBug::Stay,
+/// `handlers.on_handler_failure` as the kernel's [`OnHandlerFailure`].
+pub fn on_handler_failure(mode: OnFailure) -> OnHandlerFailure {
+    match mode {
+        OnFailure::Skip => OnHandlerFailure::Skip,
+        OnFailure::Park => OnHandlerFailure::Park,
+        OnFailure::Halt => OnHandlerFailure::Halt,
     }
 }
 

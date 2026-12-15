@@ -8,8 +8,10 @@
 //! head the step loaded. Then every policy of its aggregate runs on every
 //! event of that stream from its own position on, in stream order
 //! (angzarr-project's policies.md §1): those events, and any it still owes
-//! before them (a step held by a store failure or [`OnPolicyBug::Stay`]),
-//! so a position never moves past an event its policy has not settled.
+//! before them (a step held by a store failure), so a position never
+//! moves past an event its policy has not settled. A policy parked on a
+//! stream, or halted, by its failure setting ([`OnHandlerFailure`]) is
+//! handed nothing there until the letter holding it is cleared.
 //! One call per trigger event, each output a step of its own in its
 //! target, then the policy's position on the source in the policy's own
 //! write (a write is one component's: owner-scoped); whose events
@@ -27,14 +29,17 @@
 //!   ([`StepError::PolicyFailed`], a defect, dead-lettered by its code and
 //!   args) and a handler's bug in the step (a [`KernelError::Router`]
 //!   dead-lettered by its code and args), and the kernel's refusal of its
-//!   answer (a malformed or undeclared output), move the position past the
-//!   trigger, unless the kernel keeps it there ([`OnPolicyBug::Stay`]); a
-//!   handler that cannot parse its input (its trigger, or a process
-//!   manager's history) moves it past whatever that says. A
+//!   answer (a malformed or undeclared output), and an output its
+//!   destination rejects as the policy's own, follow the failure setting
+//!   ([`OnHandlerFailure`]: SKIP moves the position past the trigger, PARK
+//!   holds that stream, HALT the whole policy); a handler that cannot
+//!   parse its input (its trigger, or a process manager's history) moves
+//!   it past whatever that says, and so does a destination's failure of a
+//!   command or fact the policy sent (decision 14.163). A
 //!   store failure at a step's target that a retry may mend is run again
 //!   under [`OnRetryable`], and a policy's command still failing at the cap
-//!   is dead-lettered with its retries, its position doing what a bug's
-//!   does (policies.md §4). With retrying off, for a policy's fact, for a
+//!   is dead-lettered with its retries, its policy's position past the
+//!   trigger (policies.md §4). With retrying off, for a policy's fact, for a
 //!   store failure no retry mends, and for one in the policy's own reads
 //!   and writes (its position, its source, its mark), the position holds,
 //!   so [`Kernel::resume`] runs the step again, deduplicated by its derived
@@ -48,10 +53,11 @@
 //!   its caller's: answered, its line logged, never kept. A client's fact
 //!   is never dead-lettered (decision 14.120): its sender is answered and
 //!   retries. A policy's fact that fails holds the policy's position,
-//!   whatever [`OnPolicyBug`] says, so it is sent again; but one its
-//!   destination cannot parse (refused as malformed, or of a type no
+//!   whatever its failure setting says, so it is sent again; but one its
+//!   destination rejects as the policy's own (malformed, or of a type no
 //!   handler takes) is the policy's bug, its trigger dead-lettered and the
-//!   position moved past it, whatever [`OnPolicyBug`] says; one refused
+//!   position following the setting, and one its destination cannot
+//!   decode is dead-lettered so and moved past whatever it says; one refused
 //!   because its edition ended is skipped, and one its destination's own
 //!   bug keeps from being recorded is retried to the cap, then parked as
 //!   rejected_fact at the destination, and the position moves on
@@ -145,7 +151,7 @@ pub use angzarr_coordinator_base::rules::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP}
 pub struct Kernel<'k> {
     registry: &'k Registry,
     dead_letters: &'k dyn DeadLetterLog,
-    policy_bug: OnPolicyBug,
+    failure: FailureSetting,
     retry: OnRetryable,
     wait: &'k dyn Wait,
     sync_deadline: Option<std::time::Duration>,
@@ -391,29 +397,66 @@ impl std::future::Future for Sleep {
     }
 }
 
-/// What a policy step that hits a bug does with the policy's position on
-/// its source, once the step is dead-lettered: the policy's own error
-/// ([`StepError::PolicyFailed`]) and a handler's bug in the step (a
-/// [`KernelError::Router`] the kernel dead-letters) alike. It holds only
-/// what a fixed build could get past: a fact its destination cannot parse
-/// (refused as malformed, or of a type no handler takes), and a handler's
-/// input it cannot parse (its trigger, or a process manager's history,
-/// answered ANGZARR_REASON_PAYLOAD_UNDECODABLE, or with it or a payload's
-/// decode failure as its cause), fail the same on every run, so they are
-/// dead-lettered and done whatever this says, the position past the
-/// trigger and an outbox entry cleared (owner's ruling, 2026-12-14: bad
-/// parsing never retries).
+/// What an event handler (a policy, a process manager, a projector) does
+/// once its OWN failure is dead-lettered and alerted (decision 14.163,
+/// `on_handler_failure`): its fatal bug, its retryable failure at the retry
+/// cap, its malformed output (an answer the kernel's checks refuse, an
+/// output its destination rejects as the sender's own) and its refusal
+/// callback's failure. The retry policy ([`OnRetryable`]) applies first: a
+/// retryable failure reaches the setting only at the cap. Two failures
+/// never reach it, whatever it says: an input that does not decode (bad
+/// parsing never retries, [`route::is_unparseable`]), dead-lettered and
+/// moved past; and a destination's failure of a command or fact the
+/// handler sent (its own bug, the retry cap, the race re-run cap), which
+/// moves the sender past while it reports UNDELIVERED.
+///
+/// A held stream is held by its letter: the letter the handler failed on,
+/// at the sequence its position stays on, parks it, so a restart finds it
+/// parked still, and the parked event is not handed again on its own.
+/// Deleting the letter releases it. A store that keeps no dead letters
+/// (`EventStore::letter_reads` offers none) parks nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum OnPolicyBug {
-    /// Move the position past the trigger: the dead letter, kept in the
-    /// same write, is the record to replay, and [`Kernel::resume`] does not
-    /// run the step again.
+pub enum OnHandlerFailure {
+    /// Move the position past the failed event: the stream goes on, the
+    /// letter the record to replay.
+    Skip,
+    /// Hold that stream at the failed event: its later events wait behind
+    /// it, in order, while every other stream of the handler flows. Past
+    /// the park bound ([`Kernel::park_bound`]) the handler halts instead.
     #[default]
-    MovePast,
-    /// Keep the position at the trigger, so [`Kernel::resume`] runs the
-    /// step again (and dead-letters it again while the bug stands, the
-    /// letter kept once, under its key).
-    Stay,
+    Park,
+    /// Hold the stream at the failed event and stop the whole handler: no
+    /// stream of it is handed anything until every letter holding it is
+    /// cleared.
+    Halt,
+}
+
+/// How many streams of one handler may be parked at once by default
+/// (decision 14.163): a failure that would park one more halts it.
+pub const DEFAULT_PARK_BOUND: NonZeroU32 = match NonZeroU32::new(100) {
+    Some(bound) => bound,
+    None => unreachable!(),
+};
+
+/// An event handler's failure setting, as a kernel holds it for every
+/// handler it runs: the mode and the park bound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FailureSetting {
+    pub(crate) mode: OnHandlerFailure,
+    pub(crate) park_bound: NonZeroU32,
+}
+
+impl FailureSetting {
+    /// Whether a handler with `parked` streams held by its letters is
+    /// halted: under HALT, at its first; under PARK, past its bound; under
+    /// SKIP, never (a stream parked under another setting stays parked).
+    pub(crate) fn halted(self, parked: usize) -> bool {
+        match self.mode {
+            OnHandlerFailure::Skip => false,
+            OnHandlerFailure::Park => parked > self.park_bound.get() as usize,
+            OnHandlerFailure::Halt => parked > 0,
+        }
+    }
 }
 
 /// What a command's handling answers (decision 14.124): accepted, with
@@ -584,7 +627,10 @@ impl<'k> Kernel<'k> {
         Kernel {
             registry,
             dead_letters: &Unlogged,
-            policy_bug: OnPolicyBug::default(),
+            failure: FailureSetting {
+                mode: OnHandlerFailure::default(),
+                park_bound: DEFAULT_PARK_BOUND,
+            },
             retry: OnRetryable::default(),
             wait: default_wait(THREADS),
             sync_deadline: default_sync_deadline(THREADS),
@@ -708,17 +754,56 @@ impl<'k> Kernel<'k> {
         self.sync_deadline
     }
 
-    /// Does `policy_bug` with a policy's position when one of its steps
-    /// hits a bug ([`OnPolicyBug::MovePast`] unless told otherwise).
-    pub fn on_policy_bug(mut self, policy_bug: OnPolicyBug) -> Kernel<'k> {
-        self.policy_bug = policy_bug;
+    /// Does `mode` once an event handler's own failure is dead-lettered
+    /// ([`OnHandlerFailure::Park`] unless told otherwise; decision 14.163).
+    pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> Kernel<'k> {
+        self.failure.mode = mode;
         self
     }
 
-    /// What this kernel does with a policy's position when one of its
-    /// steps hits a bug.
-    pub fn policy_bug(&self) -> OnPolicyBug {
-        self.policy_bug
+    /// What this kernel does once an event handler's own failure is
+    /// dead-lettered.
+    pub fn handler_failure(&self) -> OnHandlerFailure {
+        self.failure.mode
+    }
+
+    /// Parks at most `bound` streams of one handler: a failure that would
+    /// park one more halts the handler instead ([`DEFAULT_PARK_BOUND`]
+    /// unless told otherwise). At least one: a bound of 0 would halt on
+    /// every failure, which is [`OnHandlerFailure::Halt`]'s to say.
+    pub fn park_bound(mut self, bound: NonZeroU32) -> Kernel<'k> {
+        self.failure.park_bound = bound;
+        self
+    }
+
+    /// How many streams of one handler this kernel parks at most.
+    pub fn parks_at_most(&self) -> NonZeroU32 {
+        self.failure.park_bound
+    }
+
+    /// Whether event handler `handler`, its position at `position` on
+    /// `stream`, is handed nothing there (decision 14.163): its stream
+    /// parked, or the handler halted, under this kernel's failure
+    /// setting. What a bus serving it asks before each step.
+    pub(crate) async fn stopped<S: Store>(
+        &self,
+        store: &S,
+        handler: &str,
+        stream: &Cover,
+        position: u64,
+    ) -> Result<bool, StoreError> {
+        let letters = CallLetters::new(self.dead_letters, None);
+        let mut port = StorePort::new(store, &letters, self.publishing());
+        let at = (handler, stream, position);
+        stopped_by(self.failure, self.registry, &mut port, at).await
+    }
+
+    /// Whether an event handler with `parked` streams held by its letters
+    /// is halted under this kernel's failure setting (decision 14.163):
+    /// under HALT at its first, under PARK past the park bound, under SKIP
+    /// never. What a host reports as HALTED.
+    pub fn halts_with(&self, parked: usize) -> bool {
+        self.failure.halted(parked)
     }
 
     pub fn registry(&self) -> &'k Registry {
@@ -1928,7 +2013,7 @@ struct Run<'k> {
     sampled: &'k Sampled,
     /// The call's dead letters, the log's lines among them.
     letters: &'k CallLetters<'k>,
-    policy_bug: OnPolicyBug,
+    failure: FailureSetting,
     /// The streams to settle, and the path to each: each settled from
     /// each of its policies' positions on.
     queue: VecDeque<(Cover, Vec<Step>)>,
@@ -2077,13 +2162,19 @@ impl<'e> OutboxOwner<'e> {
 /// landed, settled by its dead letter, nor refused with a typed refusal
 /// ([`Run::unlanded`]).
 pub(super) enum Unlanded {
-    /// The sender's bad fact, refused by its destination as malformed or
-    /// of no type it takes ([`bad_output`]): its trigger dead-lettered, the
-    /// step done whatever [`OnPolicyBug`] says, since it cannot be parsed
-    /// and so fails the same on every run.
+    /// The sender's own failure: an output its destination rejects as the
+    /// sender's ([`senders_own`]: malformed, of no type a handler takes,
+    /// not on its stream), its trigger dead-lettered from the sender. It
+    /// follows the sender's failure setting ([`OnHandlerFailure`]).
     SendersBug(StepError),
-    /// Done: the destination's bug, dead-lettered, or a failure given up at
-    /// its cap.
+    /// The sender's fact its destination cannot decode, its trigger
+    /// dead-lettered from the sender: done, and moved past whatever the
+    /// setting says, since bad parsing fails the same on every run
+    /// (decision 14.163).
+    Unparsed(StepError),
+    /// Done: the destination's failure (its bug, dead-lettered, or a
+    /// failure given up at its cap), which moves the sender past whatever
+    /// its setting says (decision 14.163).
     Done(StepError),
     /// To send again: a fact not recorded (decision 14.120), or a failure
     /// the kernel would run again.
@@ -2095,7 +2186,9 @@ impl Unlanded {
     /// bad fact and the destination's bug alike), and its failure.
     pub(super) fn entry(self) -> (bool, Option<StepError>) {
         match self {
-            Unlanded::SendersBug(error) | Unlanded::Done(error) => (true, Some(error)),
+            Unlanded::SendersBug(error) | Unlanded::Unparsed(error) | Unlanded::Done(error) => {
+                (true, Some(error))
+            }
             Unlanded::Held(error) => (false, Some(error)),
         }
     }
@@ -2108,12 +2201,14 @@ impl Unlanded {
 enum Moves {
     /// Not at all: a failure the kernel would run again.
     Held,
-    /// As [`OnPolicyBug`] says: a bug, dead-lettered.
-    AsBug,
-    /// Past, whatever [`OnPolicyBug`] says: what cannot be parsed (a fact
-    /// its destination cannot parse, or a handler's own input), dead-lettered,
-    /// which fails the same on every run.
-    Always,
+    /// As the failure setting says ([`OnHandlerFailure`]): the handler's
+    /// own failure, dead-lettered.
+    BySetting,
+    /// Past, whatever the setting says: what cannot be parsed (a fact its
+    /// destination cannot decode, or a handler's own input), which fails
+    /// the same on every run, and a destination's failure, which is not
+    /// the sender's (decision 14.163).
+    Past,
 }
 
 /// What a step came to.
@@ -2133,7 +2228,7 @@ impl<'k> Run<'k> {
             registry: kernel.registry,
             sampled,
             letters,
-            policy_bug: kernel.policy_bug,
+            failure: kernel.failure,
             queue: VecDeque::new(),
             recorded: Recorded::default(),
             retry: kernel.retry,
@@ -2288,7 +2383,7 @@ impl<'k> Run<'k> {
         caller == Caller::Kernel
             && command.arm() == Arm::Fact
             && failure_class(failure) == Some(Class::BugFatal)
-            && !is_bad_output(failure)
+            && !is_senders_failure(failure)
     }
 
     /// Park `fact`, given up on at the retry cap for its destination's own
@@ -2387,6 +2482,13 @@ impl<'k> Run<'k> {
         for policy in &policies {
             positions.push(port.position(policy.name(), source).await.map_err(store)?);
         }
+        // A policy parked on this stream, or halted, is handed nothing:
+        // its stream waits behind the letter holding it (decision 14.163).
+        let mut stopped = Vec::with_capacity(policies.len());
+        for (k, policy) in policies.iter().enumerate() {
+            let stops = self.stopped(port, policy.name(), source, positions[k]);
+            stopped.push(stops.await.map_err(store)?);
+        }
         let owed = positions.iter().copied().min().unwrap_or_default();
         let slice = port.read_from(source, owed).await.map_err(store)?;
         // An edition's run starts at its fork: below it is its parent's
@@ -2406,7 +2508,7 @@ impl<'k> Run<'k> {
             }
             let parts = self.parts(source, page, path).await?;
             for (k, policy) in policies.iter().enumerate() {
-                if !owed_by(page, &positions[k..=k], fork) {
+                if stopped[k] || !owed_by(page, &positions[k..=k], fork) {
                     continue;
                 }
                 let trigger = (positions[k], parts.as_slice());
@@ -2416,6 +2518,30 @@ impl<'k> Run<'k> {
             }
         }
         Ok(())
+    }
+
+    /// Whether event handler `handler`, at `position` on `stream`, is handed
+    /// nothing there (decision 14.163): its stream parked, a letter it
+    /// failed on sitting at its position ([`StorePort::parked`]); or the
+    /// handler halted, as many streams held by its letters as its failure
+    /// setting halts at ([`FailureSetting::halted`]). Under SKIP nothing
+    /// stops it: a stream parked under another setting is handed its
+    /// trigger again, which fails under its kept letter's key and moves
+    /// past.
+    pub(super) async fn stopped<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        handler: &str,
+        stream: &Cover,
+        position: u64,
+    ) -> Result<bool, StoreError> {
+        stopped_by(
+            self.failure,
+            self.registry,
+            port,
+            (handler, stream, position),
+        )
+        .await
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now: the
@@ -2474,10 +2600,10 @@ impl<'k> Run<'k> {
     /// policy's answer ([`check_outputs`]: a malformed or undeclared
     /// output), the policy's own error ([`StepError::PolicyFailed`]) and a
     /// handler's bug in one of its steps are the policy's bugs,
-    /// dead-lettered by their code and args, and the position moves past
-    /// the event (or stays, under [`OnPolicyBug::Stay`]; a fact its
-    /// destination cannot parse moves it past whatever that says); a fact its destination dead-lettered is its
-    /// step done; a command refused with a typed refusal goes to the
+    /// dead-lettered by their code and args, and the position follows the
+    /// failure setting ([`Run::past_bug`]; a fact its destination cannot
+    /// decode, and a destination's failure, move it past whatever that
+    /// says); a fact its destination dead-lettered is its step done; a command refused with a typed refusal goes to the
     /// policy's ReactToRefusal ([`Run::refusal_step`]); one the framework
     /// refuses is dead-lettered, never translated, and a destination's own
     /// ABORTED is its bug ([`route::from_handler`]). Every output is dispatched,
@@ -2544,7 +2670,7 @@ impl<'k> Run<'k> {
         // position past the trigger.
         let mut failed: Option<Failed> = None;
         let mut first = None;
-        let mut moves = Moves::Always;
+        let mut moves = Moves::Past;
         for (index, order) in orders.iter().enumerate() {
             let mut path = path.to_vec();
             path.push(Step {
@@ -2581,13 +2707,14 @@ impl<'k> Run<'k> {
     /// as a step of its own, at `path`, `positions` written after it, each
     /// output dispatched on its own (policies.md §5). Its failure, and how
     /// far that failure moves the position past the trigger ([`Moves`]):
-    /// the policy's bad fact, which cannot be parsed, past it whatever
-    /// [`OnPolicyBug`] says; a bug dead-lettered or a failure given up at
-    /// its cap ([`Run::unlanded`]), and a malformed output (a refusal
-    /// callback's: React's are checked whole, [`Run::orders`]), past it
-    /// unless the kernel keeps it there ([`OnPolicyBug::Stay`]); a failure
-    /// the kernel would run again (a fact not recorded among them: decision
-    /// 14.120) holds it.
+    /// a fact its destination cannot decode, and the destination's own
+    /// failure (its bug dead-lettered, or a failure given up at its cap,
+    /// [`Run::unlanded`]), past it whatever the failure setting says; an
+    /// output its destination rejects as the policy's own, and a malformed
+    /// output (a refusal callback's: React's are checked whole,
+    /// [`Run::orders`]), as the setting says ([`Run::past_bug`]); a
+    /// failure the kernel would run again (a fact not recorded among them:
+    /// decision 14.120) holds it.
     async fn output<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -2602,7 +2729,7 @@ impl<'k> Run<'k> {
                 self.past_bug(port, positions)
                     .await
                     .map_err(|e| (e, Moves::Held))?;
-                return Err((error, Moves::AsBug));
+                return Err((error, Moves::BySetting));
             }
         };
         let sender = (Component::policy(policy.name()), event);
@@ -2616,8 +2743,8 @@ impl<'k> Run<'k> {
                     .await;
             }
             Ok(Some(Unlanded::Held(error))) => return Err((error, Moves::Held)),
-            Ok(Some(Unlanded::SendersBug(error))) => (error, Moves::Always),
-            Ok(Some(Unlanded::Done(error))) => (error, Moves::AsBug),
+            Ok(Some(Unlanded::SendersBug(error))) => (error, Moves::BySetting),
+            Ok(Some(Unlanded::Unparsed(error) | Unlanded::Done(error))) => (error, Moves::Past),
         };
         self.moved(port, positions, moves)
             .await
@@ -2700,8 +2827,8 @@ impl<'k> Run<'k> {
         };
         let retried = self.policy_retried(&error);
         let moves = match route::is_unparseable(&error) {
-            true => Moves::Always,
-            false => Moves::AsBug,
+            true => Moves::Past,
+            false => Moves::BySetting,
         };
         let failure = route::report(&error);
         let error = KernelError::Router(error);
@@ -2772,8 +2899,9 @@ impl<'k> Run<'k> {
         let Failure::Kernel(error @ KernelError::Router(coded)) = failure else {
             return false;
         };
-        let refused =
-            !route::is_handler_fault(coded) && class(coded.grpc as i32) == Class::BusinessFatal;
+        let refused = !route::is_handler_fault(coded)
+            && class(coded.grpc as i32) == Class::BusinessFatal
+            && !senders_own(error);
         if refused && self.letters.count() == raised {
             dead_letter::write_command(self.letters, self.registry.catalog(), delivered, error);
         }
@@ -2787,8 +2915,8 @@ impl<'k> Run<'k> {
     }
 
     /// Write `positions` as far as a failed output `moves` them: past the
-    /// trigger (a fact its destination cannot parse), as a bug's
-    /// ([`Run::past_bug`]), or not at all.
+    /// trigger (what cannot be parsed, a destination's failure), as the
+    /// failure setting says ([`Run::past_bug`]), or not at all.
     async fn moved<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -2796,28 +2924,69 @@ impl<'k> Run<'k> {
         moves: Moves,
     ) -> Result<(), StepError> {
         match moves {
-            Moves::Always => port
+            Moves::Past => port
                 .write_positions(positions)
                 .await
                 .map_err(|e| StepError::Kernel(KernelError::Store(e))),
-            Moves::AsBug => self.past_bug(port, positions).await,
+            Moves::BySetting => self.past_bug(port, positions).await,
             Moves::Held => Ok(()),
         }
     }
 
-    /// Write `positions` past a policy step's bug, already dead-lettered,
-    /// unless the kernel keeps them at the trigger ([`OnPolicyBug::Stay`]).
+    /// Write `positions` as the failure setting says once an event
+    /// handler's own failure is dead-lettered: past the trigger under
+    /// [`OnHandlerFailure::Skip`]; held at it under
+    /// [`OnHandlerFailure::Park`] and [`OnHandlerFailure::Halt`], the
+    /// letters raised placed at the trigger and the position moved up to
+    /// it (past framework pages before it), so the letter sits where the
+    /// position stays and parks the stream ([`parked`]). Under PARK a
+    /// failure that parks a stream past the park bound halts the handler,
+    /// and is alerted ([`log::halted`]); under HALT every failure that
+    /// holds is.
     async fn past_bug<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         positions: &[Advance<'_>],
     ) -> Result<(), StepError> {
-        match self.policy_bug {
-            OnPolicyBug::MovePast => port
-                .write_positions(positions)
+        let store = |e| StepError::Kernel(KernelError::Store(e));
+        if self.failure.mode == OnHandlerFailure::Skip {
+            return port.write_positions(positions).await.map_err(store);
+        }
+        for advance in positions {
+            let trigger = advance.next.saturating_sub(1);
+            self.alert_halt(port, advance.handler, advance.stream).await;
+            port.write_letters(Some((advance.stream, trigger)))
                 .await
-                .map_err(|e| StepError::Kernel(KernelError::Store(e))),
-            OnPolicyBug::Stay => Ok(()),
+                .map_err(store)?;
+            if trigger > advance.held {
+                let up = Advance {
+                    next: trigger,
+                    ..*advance
+                };
+                port.write_positions(&[up]).await.map_err(store)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Alert that `handler` halts at the failure about to hold `stream`
+    /// (decision 14.163): under HALT, always; under PARK, when its parked
+    /// streams other than `stream` already fill its park bound. Read
+    /// before the failure's letter is kept; a store that cannot say is no
+    /// alert.
+    async fn alert_halt<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        handler: &str,
+        stream: &Cover,
+    ) {
+        let sources = self.registry.sources_of(handler);
+        let Ok(held) = port.held_streams(handler, &sources).await else {
+            return;
+        };
+        let others = held.iter().filter(|held| *held != stream).count();
+        if self.failure.halted(others + 1) {
+            log::halted(handler, self.failure.park_bound.get(), others + 1);
         }
     }
 
@@ -2870,15 +3039,15 @@ impl<'k> Run<'k> {
         failure: Failure<Rejected>,
         raised: usize,
     ) -> Result<Unlanded, Rejected> {
+        // An output its destination rejects as the sender's own, or cannot
+        // decode, is the sender's failure, its trigger dead-lettered.
+        let failure = match self.senders_bug(sender, trigger, failure) {
+            Ok(owned) => return Ok(owned),
+            Err(failure) => failure,
+        };
         Ok(match failure {
-            // A fact not parked is sent again (decision 14.120), unless
-            // its destination refuses it as the sender's bad output.
-            failure if delivered.arm() == Arm::Fact => {
-                match self.bad_fact(sender, trigger, failure) {
-                    Ok(error) => Unlanded::SendersBug(error),
-                    Err(failure) => Unlanded::Held(step_error(failure)),
-                }
-            }
+            // A fact not parked is sent again (decision 14.120).
+            failure if delivered.arm() == Arm::Fact => Unlanded::Held(step_error(failure)),
             Failure::Rejected(rejected) => return Err(rejected),
             Failure::Kernel(KernelError::Router(error)) if route::is_handler_fault(&error) => {
                 let error = KernelError::Router(error);
@@ -2899,28 +3068,35 @@ impl<'k> Run<'k> {
         })
     }
 
-    /// An event handler's fact's `failure`, when its destination refuses it
-    /// as the handler's bad output ([`bad_output`]): `event`, its trigger,
-    /// dead-lettered as rejected_events with the destination's reason, from
-    /// `sender`, and the sender's bug, whatever status its destination
-    /// answered (command-handling.md §3; C-1068, C-1076). Any other
+    /// An event handler's output's `failure`, when its destination rejects
+    /// it as the sender's own or cannot decode it ([`senders_failure`]):
+    /// `event`, its trigger, dead-lettered as rejected_events with the
+    /// destination's reason, from `sender`, and the sender's bug, whatever
+    /// status its destination answered (command-handling.md §3; C-1068,
+    /// C-1076, C-1145, C-1167): [`Unlanded::Unparsed`] for bytes its
+    /// destination cannot decode, else [`Unlanded::SendersBug`]. Any other
     /// failure, given back.
-    fn bad_fact(
+    fn senders_bug(
         &self,
         sender: Component<'_>,
         event: &EventBook,
         failure: Failure<Rejected>,
-    ) -> Result<StepError, Failure<Rejected>> {
-        let error = bad_output(failure)?;
+    ) -> Result<Unlanded, Failure<Rejected>> {
+        let error = senders_failure(failure)?;
         dead_letter::write(
             self.letters,
             Payload::RejectedEvents(event.clone()),
             sender,
             Cause::Kernel(&error),
         );
-        Ok(match &error {
+        let unparsed = unparsed_output(&error);
+        let failed = match &error {
             KernelError::Router(coded) => StepError::PolicyFailed(route::report(coded)),
             _ => StepError::Kernel(error),
+        };
+        Ok(match unparsed {
+            true => Unlanded::Unparsed(failed),
+            false => Unlanded::SendersBug(failed),
         })
     }
 
@@ -2933,9 +3109,9 @@ impl<'k> Run<'k> {
     /// ReactToRefusal's failure, a policy with no callback's
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER` and an answer failing its checks
     /// included, is the policy's bug: the request it was handed
-    /// dead-lettered (rejected_refusal), and only `positions` written (unless the kernel says to stay:
-    /// [`OnPolicyBug::Stay`]). A failure comes with whether it moves the
-    /// position past the trigger, as [`Run::output`]'s.
+    /// dead-lettered (rejected_refusal), and `positions` written as the
+    /// failure setting says ([`Run::past_bug`]). A failure comes with
+    /// whether it moves the position past the trigger, as [`Run::output`]'s.
     async fn refusal_step<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -2953,7 +3129,7 @@ impl<'k> Run<'k> {
                 self.past_bug(port, positions)
                     .await
                     .map_err(|e| (e, Moves::Held))?;
-                return Err((failed, Moves::AsBug));
+                return Err((failed, Moves::BySetting));
             }
         };
         let delivered = self.deliver(port, (policy, event), orders, positions, path);
@@ -3208,35 +3384,75 @@ impl<'k> Run<'k> {
     }
 }
 
-/// `failure` as the error refusing a policy's fact as the policy's bad
-/// output: malformed (INVALID_ARGUMENT from its destination, or
-/// [`Recovery::Invalid`] from the kernel), or of a type the destination's
-/// router takes in no fact handler (`ANGZARR_REASON_NO_FACT_HANDLER`,
-/// C-0978). Any other failure, given back.
-fn bad_output(failure: Failure<Rejected>) -> Result<KernelError, Failure<Rejected>> {
+/// `failure` as the error its destination rejected an event handler's
+/// output with as the sender's own ([`senders_own`]) or as a payload it
+/// cannot decode ([`unparsed_output`]). Any other failure, given back.
+fn senders_failure(failure: Failure<Rejected>) -> Result<KernelError, Failure<Rejected>> {
     match failure {
-        Failure::Kernel(error) if is_bad_output_error(&error) => Ok(error),
+        Failure::Kernel(error) if senders_own(&error) || unparsed_output(&error) => Ok(error),
         failure => Err(failure),
     }
 }
 
-/// Whether `failure` refuses a policy's fact as the policy's bad output
-/// ([`bad_output`]).
-fn is_bad_output(failure: &Failure<Rejected>) -> bool {
-    matches!(failure, Failure::Kernel(error) if is_bad_output_error(error))
+/// Whether `failure` rejects an output as the sender's ([`senders_failure`]).
+fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
+    matches!(failure, Failure::Kernel(error) if senders_own(error) || unparsed_output(error))
 }
 
-/// Whether `error` refuses a fact as malformed or of a type no fact
-/// handler takes.
-fn is_bad_output_error(error: &KernelError) -> bool {
-    let no_handler = angzarr_proto::v1::AngzarrReason::NoFactHandler.as_str_name();
+/// Whether `handler`, at `position` on `stream`, is handed nothing there
+/// under `failure` ([`Run::stopped`]): never under SKIP; its stream parked
+/// by a letter at its position; or the handler halted by the streams its
+/// letters hold.
+async fn stopped_by<S: Store>(
+    failure: FailureSetting,
+    registry: &Registry,
+    port: &mut StorePort<'_, S>,
+    (handler, stream, position): (&str, &Cover, u64),
+) -> Result<bool, StoreError> {
+    if failure.mode == OnHandlerFailure::Skip {
+        return Ok(false);
+    }
+    if port.parked(handler, stream, position).await? {
+        return Ok(true);
+    }
+    let held = port
+        .held_streams(handler, &registry.sources_of(handler))
+        .await?;
+    Ok(failure.halted(held.len()))
+}
+
+/// Whether `error`, a destination's answer to an event handler's output,
+/// rejects it as the sender's own failure (decision 14.163;
+/// command-handling.md §3): malformed (INVALID_ARGUMENT from its
+/// destination, `ANGZARR_REASON_NOT_ITS_STREAM` among them, or
+/// [`Recovery::Invalid`] from the kernel), or of a type its destination
+/// takes in no handler (`ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`,
+/// `ANGZARR_REASON_NO_FACT_HANDLER`). The framework's own refusals under a
+/// caller-class status (an edition not forked, no process manager
+/// instance) are not: their letter is the command's, and the step is done.
+fn senders_own(error: &KernelError) -> bool {
+    use angzarr_proto::v1::AngzarrReason;
+    let keys = [
+        AngzarrReason::NoFactHandler.as_str_name(),
+        AngzarrReason::UnknownCommandType.as_str_name(),
+        AngzarrReason::NotItsStream.as_str_name(),
+    ];
     match error {
         KernelError::Router(coded) => {
-            coded.code == no_handler
+            keys.contains(&coded.code.as_str())
                 || coded.grpc == angzarr_router::error::GrpcCode::InvalidArgument
         }
         error => error.recovery() == Recovery::Invalid,
     }
+}
+
+/// Whether `error` is a destination that cannot decode the output's
+/// payload (`ANGZARR_REASON_PAYLOAD_UNDECODABLE`): the sender's bad bytes,
+/// which fail the same on every send, so never retried and never held
+/// (decisions 14.160 and 14.163).
+fn unparsed_output(error: &KernelError) -> bool {
+    let undecodable = angzarr_proto::v1::AngzarrReason::PayloadUndecodable.as_str_name();
+    matches!(error, KernelError::Router(coded) if coded.code == undecodable)
 }
 
 /// Whether `failure` is a refusal that skips a fact

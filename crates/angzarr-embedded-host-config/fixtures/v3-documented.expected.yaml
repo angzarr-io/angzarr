@@ -1,7 +1,8 @@
-# fixtures/v3-documented.yaml at version 5: the steps add no key, so
+# fixtures/v3-documented.yaml at version 6: `policy.on_bug` is `handlers.on_handler_failure`,
+# and the other steps add no key, so the park bound,
 # the scaffold, the snapshots, the environment's inheritance and the
 # start's polling and backoff are their defaults.
-schema_version: 5
+schema_version: 6
 
 component:
   - name: table
@@ -54,9 +55,8 @@ store:
   path: angzarr.db            # SQLite; `in_memory: true` for none on disk
   in_memory: false
 
-policy:
-  on_bug: move_past           # a policy step's bug, dead-lettered, moves its
-                              # position past the trigger; stay keeps it
+handlers:
+  on_handler_failure: skip
 
 retry:
   max_retries: 3              # a retryable failure is retried this often

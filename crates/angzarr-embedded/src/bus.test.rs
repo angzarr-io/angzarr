@@ -1047,13 +1047,13 @@ async fn a_refusal_fact_replaces_its_command_in_the_outbox() {
 }
 
 /// A policy whose step fails is reported, named by its subscription,
-/// stream and sequence; under `OnPolicyBug::Stay` its position stays.
+/// stream and sequence; under `OnHandlerFailure::Park` its position stays.
 #[tokio::test]
 async fn a_policys_failed_step_is_reported() {
     let store = MemoryStore::new();
     let registry = registry();
     opened(&store, &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
     let mut bus = bus_on(&store, &kernel, &Never);
     let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
@@ -1068,7 +1068,7 @@ async fn a_policys_failed_step_is_reported() {
     assert_eq!(position(&store, "unlucky", &cover("account", 1)), 1, "held");
 }
 
-/// A served policy's own bug, its position held (`OnPolicyBug::Stay`), has
+/// A served policy's own bug, its position held (`OnHandlerFailure::Park`), has
 /// no caller left: its dead letter is kept in the store, placed at its
 /// trigger, as an inline step's is.
 #[tokio::test]
@@ -1076,7 +1076,7 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
     let store = MemoryStore::new();
     let registry = registry();
     opened(&store, &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
     let mut bus = bus_on(&store, &kernel, &Never);
     let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
@@ -1092,7 +1092,7 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
 
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
 /// dead-lettered. A served policy whose trigger does not decode fails the
-/// same on every run: under `OnPolicyBug::Stay` too its dead letter is
+/// same on every run: under `OnHandlerFailure::Park` too its dead letter is
 /// kept in the store, the decode failure its cause, and its position moves
 /// past the trigger, where a policy's own bug holds it
 /// ([`a_policys_failed_step_is_reported`]).
@@ -1101,7 +1101,7 @@ async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
     let store = MemoryStore::new();
     let registry = registry();
     opened(&store, &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
     let mut bus = bus_on(&store, &kernel, &Never);
     let undecodable = crate::toys::bus_policy(crate::toys::Undecodable);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), undecodable))
@@ -1119,22 +1119,50 @@ async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
     );
 }
 
+/// A served policy's stream parked by its failure (decision 14.163) is
+/// handed nothing while its letter stands: the bus holds the trigger and
+/// asks again, but never runs the policy on it again, so the letter is
+/// raised once. Guards PARK on the bus taken as a retry: the handler run
+/// again, and its failure raised again, at every redelivery.
+#[tokio::test]
+async fn under_park_a_served_policys_parked_stream_is_not_run_again() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 13);
+    let log = crate::MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(crate::OnHandlerFailure::Park);
+    let mut bus = bus_on(&store, &kernel, &Soon);
+    let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
+        .unwrap();
+    let served = serve_until(&mut bus, |served| served.failures().len() >= 3).await;
+    assert!(served.failures().len() >= 3, "held and asked again");
+    assert_eq!(log.lines().len(), 1, "raised once: {:?}", log.lines());
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 1)),
+        1,
+        "parked at the trigger"
+    );
+}
+
 /// A served policy's malformed answer (here a command for an aggregate
 /// the kernel cannot route, C-0736) is refused whole before its outbox
 /// write (policies.md §2: "Any failed check refuses the whole answer
 /// INTERNAL: nothing is sent, and the book is dead-lettered"), so its
 /// position follows the bug setting as an inline step's does
-/// (bus-interface.md §6): under `OnPolicyBug::Stay` it stays at the
+/// (bus-interface.md §6): under `OnHandlerFailure::Park` it stays at the
 /// trigger, the letter kept in the store and no entry owed. Guards the
 /// malformed output written to the outbox with the position past its
 /// trigger, moved past whatever the setting.
 #[tokio::test]
-async fn under_stay_a_served_policys_malformed_answer_holds_its_position() {
+async fn under_park_a_served_policys_malformed_answer_parks_its_stream() {
     let store = MemoryStore::new();
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, crate::Upcaster::new("u", "account")).unwrap();
     opened(&store, &registry, 1, 13);
-    let kernel = kernel(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(bookkeeping()).unwrap();
     serve_until(&mut bus, |served| !served.failures().is_empty()).await;
@@ -1155,7 +1183,7 @@ async fn under_stay_a_served_policys_malformed_answer_holds_its_position() {
 /// A store failure keeping a served policy step's dead letters is the
 /// step's answer over the step's own failure (owner's ruling "store wins
 /// everywhere", 2026-12-12): here the policy's bug, under
-/// [`crate::OnPolicyBug::Stay`], is dead-lettered with its position held,
+/// [`crate::OnHandlerFailure::Park`], is dead-lettered with its position held,
 /// and the letter's write fails. Guards the lost letter hidden behind the
 /// failure it records: the bus reporting the policy's bug as if its letter
 /// were kept. The position holds.
@@ -1165,7 +1193,7 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
     let store = FaultyStore::new(MemoryStore::new());
     let registry = registry();
     opened(store.inner(), &registry, 1, 13);
-    let kernel = Kernel::new(&registry).on_policy_bug(crate::OnPolicyBug::Stay);
+    let kernel = Kernel::new(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
     let served = crate::toys::bus_policy(crate::toys::Unlucky);
     let account = cover("account", 1);
     let opening = account_page(store.inner(), 0);
@@ -1177,14 +1205,19 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
     store.fail([Fault::Unavailable]);
     let at = (&account, 1);
     let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    // The letter parks the stream, so it is kept in the step itself, the
+    // step's store failure its answer, the letter it could not keep named.
+    let Err(crate::Failure::Downstream(downstream)) = &stepped else {
+        panic!("the step's: {:?}", stepped.err());
+    };
     assert!(
         matches!(
-            &stepped,
-            Err(crate::Failure::Kernel(crate::KernelError::Store(_)))
+            downstream.error,
+            crate::StepError::Kernel(crate::KernelError::Store(_))
         ),
-        "the store's: {:?}",
-        stepped.err()
+        "the store's: {downstream:?}"
     );
+    assert_eq!(downstream.dead_letters.len(), 1, "the letter not kept");
     assert!(stored_letters(store.inner()).is_empty(), "not kept");
     assert_eq!(position(store.inner(), "unlucky", &account), 1, "held");
 }
@@ -2650,12 +2683,12 @@ impl angzarr_router::router::PolicyComponent for BadFact {
 
 /// [`BadFact`] served on a bus over account 1, opened (two events), on a
 /// kernel doing `on_bug`: the store after, and its pending entries.
-async fn served_bad_fact(on_bug: crate::OnPolicyBug) -> (MemoryStore, usize) {
+async fn served_bad_fact(on_bug: crate::OnHandlerFailure) -> (MemoryStore, usize) {
     let store = MemoryStore::new();
     let registry = registry();
     opened(&store, &registry, 1, 0);
     {
-        let kernel = kernel(&registry).on_policy_bug(on_bug);
+        let kernel = kernel(&registry).on_handler_failure(on_bug);
         let mut bus = bus_on(&store, &kernel, &Never);
         let bad = crate::toys::bus_component(BadFact, "account");
         bus.subscribe(angzarr_bus::Subscription::policy(n(1), bad))
@@ -2670,11 +2703,11 @@ async fn served_bad_fact(on_bug: crate::OnPolicyBug) -> (MemoryStore, usize) {
 /// policy's fact its destination takes in no handler is the policy's bad
 /// output, never a fact to send again (C-1068, C-1076). Its trigger is
 /// dead-lettered in the store with the destination's reason, nothing
-/// records the fact, and under `OnPolicyBug::MovePast` its outbox entry is
+/// records the fact, and under `OnHandlerFailure::Skip` its outbox entry is
 /// cleared, done.
 #[tokio::test]
 async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
-    let (store, pending) = served_bad_fact(crate::OnPolicyBug::MovePast).await;
+    let (store, pending) = served_bad_fact(crate::OnHandlerFailure::Skip).await;
     assert_eq!(pending, 0, "done, not sent again");
     assert_eq!(
         stored_letters(&store),
@@ -2684,14 +2717,14 @@ async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
-/// Under `OnPolicyBug::Stay` the same bad fact is still done (owner's
-/// ruling, 2026-12-14: bad parsing never retries, it is always
-/// dead-lettered): each trigger dead-lettered as the default does it and
-/// each entry cleared. Guards the unparseable fact left pending and sent
-/// again each time the policy is served.
+/// Under `OnHandlerFailure::Park` the same bad fact is still done: a
+/// relayed entry was written with the position past its trigger, so its
+/// trigger is dead-lettered and the entry cleared, never sent again.
+/// Guards the bad fact left pending and sent again each time the policy is
+/// served.
 #[tokio::test]
-async fn under_stay_a_relayed_bad_fact_is_still_cleared() {
-    let (store, pending) = served_bad_fact(crate::OnPolicyBug::Stay).await;
+async fn under_park_a_relayed_bad_fact_is_still_cleared() {
+    let (store, pending) = served_bad_fact(crate::OnHandlerFailure::Park).await;
     assert_eq!(pending, 0, "done, not sent again");
     assert_eq!(
         stored_letters(&store),
@@ -2899,12 +2932,12 @@ async fn a_served_process_managers_refusal_callback_failing_retryably_is_run_aga
 /// §6, command-handling.md §3; C-1068): its trigger dead-lettered in the
 /// store with the destination's reason, nothing recorded, and its outbox
 /// entry done, so serving it again sends nothing, whatever
-/// `OnPolicyBug` says (owner's ruling, 2026-12-14: bad parsing never
+/// `OnHandlerFailure` says (owner's ruling, 2026-12-14: bad parsing never
 /// retries, it is always dead-lettered). Guards the failure mode of the
 /// bad fact left owed, sent again each time it is served.
 #[tokio::test]
 async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared() {
-    for on_bug in [crate::OnPolicyBug::MovePast, crate::OnPolicyBug::Stay] {
+    for on_bug in [crate::OnHandlerFailure::Skip, crate::OnHandlerFailure::Park] {
         served_process_managers_bad_fact(on_bug).await;
     }
 }
@@ -2912,7 +2945,7 @@ async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_clea
 /// Owner's ruling, 2026-12-14: bad parsing never retries, it is always
 /// dead-lettered. A served process manager's React that cannot parse its
 /// trigger (ANGZARR_REASON_PAYLOAD_UNDECODABLE) fails the same on every run:
-/// under `OnPolicyBug::Stay` too its letter is kept in the store and its
+/// under `OnHandlerFailure::Park` too its letter is kept in the store and its
 /// position moves past the trigger; its own bug under another key is held
 /// there.
 #[tokio::test]
@@ -2935,7 +2968,7 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
         opened(&store, &registry, 1, 0);
         let kernel = Kernel::new(&registry)
             .on_retryable(no_retries())
-            .on_policy_bug(crate::OnPolicyBug::Stay);
+            .on_handler_failure(crate::OnHandlerFailure::Park);
         let pm = Onboarding {
             fails: Some(error.clone()),
             ..Onboarding::default()
@@ -2958,11 +2991,11 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
 
 /// [`a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared`]
 /// on a kernel doing `on_bug`.
-async fn served_process_managers_bad_fact(on_bug: crate::OnPolicyBug) {
+async fn served_process_managers_bad_fact(on_bug: crate::OnHandlerFailure) {
     let store = MemoryStore::new();
     let registry = registry();
     opened(&store, &registry, 1, 5);
-    let kernel = Kernel::new(&registry).on_policy_bug(on_bug);
+    let kernel = Kernel::new(&registry).on_handler_failure(on_bug);
     let pm = Onboarding {
         record_as_fact: true,
         ..Onboarding::default()

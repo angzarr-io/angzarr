@@ -63,9 +63,12 @@
 //!     aggregate:
 //!       table:
 //!         every: 10             # an aggregate's own, in place of `every`
-//! policy:
-//!   on_bug: move_past           # a policy step's bug, dead-lettered, moves its
-//!                               # position past the trigger; stay keeps it
+//! handlers:
+//!   on_handler_failure: park    # an event handler's own failure, dead-lettered:
+//!                               # skip moves past it, park holds its stream,
+//!                               # halt stops the handler
+//!   park_bound: 100             # streams one handler may park (at least 1);
+//!                               # one more halts it
 //! retry:
 //!   max_retries: 3              # a retryable failure is retried this often
 //!                               # (0: never), then dead-lettered; waiting
@@ -91,7 +94,8 @@
 //! - **Strict.** Every mapping refuses a key it does not know, a missing
 //!   required key (a component's `name`, `language` or `kind`) is refused,
 //!   and so is a value outside a closed set (`kind`, `expose`,
-//!   `policy.on_bug`) or of the wrong type: each as an
+//!   `handlers.on_handler_failure`) or of the wrong type (a
+//!   `handlers.park_bound` of 0 among them): each as an
 //!   [`angzarr_yaml::versioned::LoadError`] whose problem names the key
 //!   path where it goes wrong (`component[1].kind`, `retry.retries`).
 //! - **`language`** is a closed set too, but of the languages the running
@@ -124,7 +128,7 @@ pub const KIND: &str = "angzarr-host-config";
 pub const KEY: &str = angzarr_yaml::versioned::DEFAULT_KEY;
 
 /// The version this build reads and writes.
-pub const CURRENT: u32 = 5;
+pub const CURRENT: u32 = 6;
 
 /// The config's loader: kind [`KIND`], stamped under [`KEY`], at version
 /// [`CURRENT`], with a step from every older version it still reads:
@@ -153,6 +157,10 @@ pub const CURRENT: u32 = 5;
 ///   default. A file still naming an aggregate `domain` (a component's
 ///   `kind: domain`, or `store.snapshots.domain`) is refused, never
 ///   translated ([`no_domain`]).
+/// - **5 to 6**: the `policy` mapping's `on_bug` becomes the `handlers`
+///   mapping's `on_handler_failure`, every event handler's failure
+///   setting (decision 14.163): `move_past` is `skip`, `stay` is `park`;
+///   `handlers` gains `park_bound`, left at its default ([`handlers`]).
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
         .step(0, same_shape)
@@ -160,6 +168,7 @@ pub fn loader() -> Loader {
         .step(2, same_shape)
         .step(3, same_shape)
         .step(4, no_domain)
+        .step(5, handlers)
         .build()
         .expect("the host config's migration chain is whole")
 }
@@ -192,6 +201,33 @@ fn no_domain(doc: &mut angzarr_yaml::Value) -> Result<(), angzarr_yaml::versione
     let snapshots = doc.get("store").and_then(|s| s.get("snapshots"));
     if snapshots.and_then(|s| s.get("domain")).is_some() {
         return Err(retired("store.snapshots.domain".to_string()));
+    }
+    Ok(())
+}
+
+/// The 5-to-6 step: `policy.on_bug` as `handlers.on_handler_failure`,
+/// `move_past` as `skip` and `stay` as `park` (decision 14.163: the
+/// policy's bug setting is every event handler's failure setting). A file
+/// with no `policy` mapping is left as it is.
+fn handlers(doc: &mut angzarr_yaml::Value) -> Result<(), angzarr_yaml::versioned::MigrationError> {
+    use angzarr_yaml::versioned::rename_key;
+    if doc.get("policy").is_none() {
+        return Ok(());
+    }
+    rename_key(doc, "policy", "handlers")?;
+    let Some(handlers) = doc.get_mut("handlers") else {
+        return Ok(());
+    };
+    rename_key(handlers, "on_bug", "on_handler_failure")?;
+    if let Some(angzarr_yaml::Value::Scalar(mode)) = handlers.get_mut("on_handler_failure") {
+        let renamed = match mode.as_str() {
+            "move_past" => Some("skip"),
+            "stay" => Some("park"),
+            _ => None,
+        };
+        if let Some(renamed) = renamed {
+            *mode = renamed.to_string();
+        }
     }
     Ok(())
 }
@@ -248,11 +284,21 @@ pub const FIXTURES: &[Fixture<'static>] = &[
     Fixture {
         name: "fixtures/v5-documented.yaml",
         input: include_str!("../fixtures/v5-documented.yaml"),
-        expected: None,
+        expected: Some(include_str!("../fixtures/v5-documented.expected.yaml")),
     },
     Fixture {
         name: "fixtures/v5-minimal.yaml",
         input: include_str!("../fixtures/v5-minimal.yaml"),
+        expected: Some(include_str!("../fixtures/v5-minimal.expected.yaml")),
+    },
+    Fixture {
+        name: "fixtures/v6-documented.yaml",
+        input: include_str!("../fixtures/v6-documented.yaml"),
+        expected: None,
+    },
+    Fixture {
+        name: "fixtures/v6-minimal.yaml",
+        input: include_str!("../fixtures/v6-minimal.yaml"),
         expected: None,
     },
 ];
@@ -271,9 +317,10 @@ pub struct HostConfig {
     /// The store the host opens.
     #[serde(default)]
     pub store: StoreConfig,
-    /// What the kernel does when a policy's step hits a bug.
+    /// What the kernel does once an event handler's own failure is
+    /// dead-lettered.
     #[serde(default)]
-    pub policy: PolicyConfig,
+    pub handlers: HandlersConfig,
     /// How the kernel retries a step's retryable failure.
     #[serde(default)]
     pub retry: RetryConfig,
@@ -347,28 +394,44 @@ impl Default for RetryConfig {
     }
 }
 
-/// The `policy` mapping: how the kernel treats a policy whose step hits a
-/// bug. Every key has a default, so the mapping may be left out.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+/// The `handlers` mapping: every event handler's failure setting
+/// (decision 14.163). Every key has a default, so the mapping may be left
+/// out.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
-pub struct PolicyConfig {
-    /// What a policy step that hits a bug (the policy's own error, or a
-    /// handler's bug in the step) does with the policy's position once the
-    /// step is dead-lettered: `move_past` the trigger (the default: the
-    /// dead letter is the record to replay) or `stay` at it, so a resume
-    /// runs the step again. The kernel's `OnPolicyBug`.
-    pub on_bug: OnBug,
+pub struct HandlersConfig {
+    /// What an event handler (a projector, a policy, a process manager)
+    /// does once its own failure is dead-lettered: `skip` it, `park` its
+    /// stream (the default) or `halt` the handler. The kernel's
+    /// `OnHandlerFailure`.
+    pub on_handler_failure: OnFailure,
+    /// How many streams one handler may park: a failure that would park
+    /// one more halts it. 100 by default; at least 1 (0 is refused when
+    /// the config is loaded). The kernel's `park_bound`.
+    pub park_bound: NonZeroU32,
 }
 
-/// The `policy` mapping's `on_bug`: `move_past` or `stay`.
+impl Default for HandlersConfig {
+    fn default() -> Self {
+        HandlersConfig {
+            on_handler_failure: OnFailure::default(),
+            park_bound: NonZeroU32::new(100).expect("100 is not 0"),
+        }
+    }
+}
+
+/// The `handlers` mapping's `on_handler_failure`: `skip`, `park` or `halt`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum OnBug {
-    /// Past the trigger: the dead letter is the record to replay.
+pub enum OnFailure {
+    /// Past the failed event: the dead letter is the record to replay.
+    Skip,
+    /// That stream held at the failed event, the handler's other streams
+    /// flowing, until the letter is cleared.
     #[default]
-    MovePast,
-    /// At the trigger: a resume runs the step again.
-    Stay,
+    Park,
+    /// The whole handler stopped until every letter holding it is cleared.
+    Halt,
 }
 
 /// The `store` mapping: the application's SQLite store, and its storage

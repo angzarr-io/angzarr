@@ -148,7 +148,9 @@ impl Run<'_> {
     /// position on, in stream order: as a policy's, a framework meta-event
     /// is never a trigger, an edition's run starts at its fork (below it is
     /// its parent's timeline, handled there; decision 14.107), and a step
-    /// that fails holds the position at its trigger.
+    /// that fails moves or holds the position as a policy's does; one
+    /// parked on the stream, or halted, is handed nothing (decision
+    /// 14.163).
     pub(super) async fn settle_managers<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -159,6 +161,12 @@ impl Run<'_> {
         let store = |e| (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
         for manager in registry.process_managers(&source.aggregate) {
             let mut held = port.position(&manager.name, source).await.map_err(store)?;
+            // Parked on this stream, or halted: handed nothing (decision
+            // 14.163).
+            let stopped = self.stopped(port, &manager.name, source, held);
+            if stopped.await.map_err(store)? {
+                continue;
+            }
             let slice = port.read_from(source, held).await.map_err(store)?;
             // The stream's own fork is the highest read (a stream forked
             // from an edition reads its ancestors' below it). The position
@@ -486,9 +494,10 @@ impl Run<'_> {
     /// and what came of it ([`Run::sent`]): whether its entry is done
     /// (landed, settled by its dead letter, a handler's bug dead-lettered,
     /// a failure given up at its cap, a typed refusal its owner's refusal
-    /// callback answered, or a fact its destination refuses as bad output,
-    /// its trigger dead-lettered as `owner`'s bug whatever [`OnPolicyBug`]
-    /// says, since it cannot be parsed: process-managers.md §6), and its
+    /// callback answered, or an output its destination rejects as the
+    /// owner's own, its trigger dead-lettered as `owner`'s bug: the
+    /// position already past it in the outbox write, whatever the failure
+    /// setting says, process-managers.md §6), and its
     /// failure. A fact not recorded and a failure the kernel would run
     /// again leave the entry pending; so does a policy's refused command, whose entry
     /// its refusal callback's answer replaces ([`Run::translated`]). What

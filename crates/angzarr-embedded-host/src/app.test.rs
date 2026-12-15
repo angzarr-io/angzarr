@@ -319,23 +319,29 @@ async fn the_store_is_the_configured_sqlite_file() {
     drop(app);
 }
 
-/// The kernel the app hands out does with a policy's bug what the
-/// config's `policy.on_bug` says; the default when it is left out.
+/// The kernel the app hands out does with an event handler's failure what
+/// the config's `handlers` mapping says (decision 14.163), its defaults
+/// (PARK, a bound of 100) when it is left out: a host's config is where
+/// an operator chooses the setting.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_kernel_follows_the_configs_policy_setting() {
-    use angzarr_embedded::OnPolicyBug;
+async fn the_kernel_follows_the_configs_failure_setting() {
+    use angzarr_embedded::OnHandlerFailure;
     let dir = TestDir::new("angzarr-host-app");
     let path = written(&dir, "store:\n  in_memory: true\n");
     let app = run(&path, SOCKETS, crate::counted::current(), nothing)
         .await
         .unwrap();
-    assert_eq!(app.kernel().policy_bug(), OnPolicyBug::MovePast);
+    assert_eq!(app.kernel().handler_failure(), OnHandlerFailure::Park);
+    assert_eq!(app.kernel().parks_at_most().get(), 100);
     drop(app);
-    let path = written(&dir, "store:\n  in_memory: true\npolicy:\n  on_bug: stay\n");
+    let body =
+        "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: halt\n  park_bound: 3\n";
+    let path = written(&dir, body);
     let app = run(&path, SOCKETS, crate::counted::current(), nothing)
         .await
         .unwrap();
-    assert_eq!(app.kernel().policy_bug(), OnPolicyBug::Stay);
+    assert_eq!(app.kernel().handler_failure(), OnHandlerFailure::Halt);
+    assert_eq!(app.kernel().parks_at_most().get(), 3);
     drop(app);
 }
 
@@ -440,7 +446,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         ),
         "{refused:?}"
     );
-    for text in ["[[aggregate]\n", "schema_version: 6\n"] {
+    for text in ["[[aggregate]\n", "schema_version: 7\n"] {
         std::fs::write(&path, text).unwrap();
         assert!(
             matches!(
@@ -457,19 +463,20 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
 /// A config in hand runs as the same config read from its file does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_config_in_hand_runs_as_its_file_does() {
-    use angzarr_embedded::OnPolicyBug;
+    use angzarr_embedded::OnHandlerFailure;
     let dir = TestDir::new("angzarr-host-app");
-    let path = written(&dir, "store:\n  in_memory: true\npolicy:\n  on_bug: stay\n");
+    let body = "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: skip\n";
+    let path = written(&dir, body);
     let text = std::fs::read_to_string(&path).unwrap();
     let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
     let from_file = run(&path, SOCKETS, crate::counted::current(), nothing)
         .await
         .unwrap();
     let in_hand = run_config(&config, nothing).await.unwrap();
-    assert_eq!(in_hand.kernel().policy_bug(), OnPolicyBug::Stay);
+    assert_eq!(in_hand.kernel().handler_failure(), OnHandlerFailure::Skip);
     assert_eq!(
-        in_hand.kernel().policy_bug(),
-        from_file.kernel().policy_bug()
+        in_hand.kernel().handler_failure(),
+        from_file.kernel().handler_failure()
     );
     assert_eq!(in_hand.kernel().retryable(), from_file.kernel().retryable());
 }
@@ -2040,7 +2047,7 @@ mod parts {
     }
 
     /// Why: a handler run inline that holds a stream at a failure (its
-    /// position kept at the trigger it dead-lettered, `OnPolicyBug::Stay`)
+    /// position kept at the trigger it dead-lettered, PARK)
     /// reports it as its error (decision 14.161): DEGRADED once, the
     /// stream among its held streams, never BEHIND, its letter count the
     /// letter alone.
@@ -2052,7 +2059,7 @@ mod parts {
         registry.dispatch_policy(buggy()).unwrap();
         let app = App::builder(OneStore::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
-            .on_policy_bug(angzarr_embedded::OnPolicyBug::Stay)
+            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
             .start()
             .await
             .expect("the app starts");
@@ -2066,6 +2073,45 @@ mod parts {
         assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
         assert_eq!(held.held_streams, [cover("left", 1)]);
         assert_eq!(held.unreplayed_letters, 1, "the letter alone");
+    }
+
+    /// Why: a handler its failure setting halts reports HALTED (decision
+    /// 14.163), beside the DEGRADED its held stream reports inline: under
+    /// HALT its first failure halts it, and a host watching readiness must
+    /// see that the handler handles no stream, not just the one held. Its
+    /// halt follows its letters: PARK within its bound is not HALTED.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_inline_policy_its_setting_halts_reports_halted() {
+        use angzarr_embedded::v1::ReadinessCondition;
+        use angzarr_embedded::OnHandlerFailure;
+        for (setting, expected) in [
+            (
+                OnHandlerFailure::Halt,
+                vec![ReadinessCondition::Degraded, ReadinessCondition::Halted],
+            ),
+            (OnHandlerFailure::Park, vec![ReadinessCondition::Degraded]),
+        ] {
+            let mut registry = Registry::new();
+            meeting(&mut registry, "left");
+            registry.dispatch_policy(buggy()).unwrap();
+            let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+                .spawn_on(crate::counted::current())
+                .on_handler_failure(setting)
+                .start()
+                .await
+                .expect("the app starts");
+            let failure = app.handle(meet("left", 1), &sampled(1)).await;
+            let _ = failure.expect_err("the policy's bug");
+            let ready = app
+                .readiness("left-right")
+                .await
+                .unwrap()
+                .expect("a policy");
+            let mut found = conditions(&ready);
+            found.sort_by_key(|c| *c as i32);
+            assert_eq!(found, expected, "{setting:?}");
+            assert_eq!(ready.held_streams, [cover("left", 1)], "{setting:?}");
+        }
     }
 
     /// Counts the books it is handed.

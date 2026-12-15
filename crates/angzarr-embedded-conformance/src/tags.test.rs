@@ -251,15 +251,22 @@ const UNBOUND_ROOT_FIELD: Tag = Tag {
     why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
 };
 
-/// The failure setting every event handler has, `on_handler_failure`
-/// (decision 14.163): SKIP, PARK (the default) and HALT, a park bound, a
-/// sender moved past an output its destination fails, and a component's
-/// own INVALID_ARGUMENT or ABORTED remapped to its bug. The kernel's
-/// setting is still `OnPolicyBug` (MovePast, Stay); the failure setting
-/// is built in its own unit of work.
+/// The failure setting a policy and a process manager follow
+/// (`Kernel::on_handler_failure`, decision 14.163) is built and unit
+/// tested in angzarr-embedded (handle.test.rs, handler_failures.test.rs,
+/// process_manager.test.rs); these scenarios' steps (a handler given its
+/// setting, its park and its halt as outcomes) are not bound yet.
 const UNBOUND_FAILURE_SETTING: Tag = Tag {
     name: "unbound_failure_setting",
-    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is its own unit of work: the kernel's setting is still OnPolicyBug (MovePast, Stay)",
+    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for a policy and a process manager and unit tested in angzarr-embedded; this scenario's steps are not bound yet",
+};
+
+/// A projector's failure setting (decision 14.163): a projector, inline
+/// or served, still moves past a failure it dead-letters; its park and
+/// halt are their own unit of work.
+const UNBOUND_PROJECTOR_FAILURE_SETTING: Tag = Tag {
+    name: "unbound_projector_failure_setting",
+    why: "a projector's PARK and HALT (decision 14.163) are not built: a projector, inline or served, moves past the failure it dead-letters",
 };
 
 /// The DLQ admin every runtime that keeps dead letters serves (decisions
@@ -319,7 +326,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // catch_up.feature
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
-    ("C-1012", UNBOUND_FAILURE_SETTING),
     ("C-0460", UNBOUND),
     // dead_letter_queue.feature
     ("C-0996", IN_PROCESS_CHAIN),
@@ -360,15 +366,15 @@ const TAGGED: &[(&str, Tag)] = &[
     // fact_flow.feature
     // handler_failure.feature
     ("C-1157", UNBOUND_FAILURE_SETTING),
-    ("C-1158", UNBOUND_FAILURE_SETTING),
-    ("C-1159", UNBOUND_FAILURE_SETTING),
-    ("C-1160#1", UNBOUND_FAILURE_SETTING),
-    ("C-1160#2", UNBOUND_FAILURE_SETTING),
+    ("C-1158", UNBOUND_PROJECTOR_FAILURE_SETTING),
+    ("C-1159", UNBOUND_DLQ_ADMIN),
+    ("C-1160#1", UNBOUND_DLQ_ADMIN),
+    ("C-1160#2", UNBOUND_DLQ_ADMIN),
     ("C-1161", UNBOUND_FAILURE_SETTING),
-    ("C-1162#1", UNBOUND_FAILURE_SETTING),
-    ("C-1162#2", UNBOUND_FAILURE_SETTING),
-    ("C-1162#3", UNBOUND_FAILURE_SETTING),
-    ("C-1163", UNBOUND_FAILURE_SETTING),
+    ("C-1162#1", UNBOUND_DLQ_ADMIN),
+    ("C-1162#2", UNBOUND_DLQ_ADMIN),
+    ("C-1162#3", UNBOUND_DLQ_ADMIN),
+    ("C-1163", UNBOUND_PROJECTOR_FAILURE_SETTING),
     ("C-1164", UNBOUND_FAILURE_SETTING),
     ("C-1165#1", UNBOUND_FAILURE_SETTING),
     ("C-1165#2", UNBOUND_FAILURE_SETTING),
@@ -381,8 +387,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1168", UNBOUND_FAILURE_SETTING),
     ("C-1169#1", UNBOUND_FAILURE_SETTING),
     ("C-1169#2", UNBOUND_FAILURE_SETTING),
-    ("C-1170#1", UNBOUND_FAILURE_SETTING),
-    ("C-1170#2", UNBOUND_FAILURE_SETTING),
+    ("C-1170#1", UNBOUND_PROJECTOR_FAILURE_SETTING),
+    ("C-1170#2", UNBOUND_PROJECTOR_FAILURE_SETTING),
     // handler_suspension.feature
     ("C-1173", UNBOUND_RESUME_HALT),
     ("C-1174", UNBOUND_RESUME_HALT),
@@ -423,9 +429,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1130", NO_DLQ_ADMIN),
     ("C-1132", NO_DLQ_ADMIN),
     ("C-1147", UNBOUND_UNLETTERED_HOLD),
-    ("C-1171#1", UNBOUND_FAILURE_SETTING),
-    ("C-1171#2", UNBOUND_FAILURE_SETTING),
-    ("C-1172", UNBOUND_FAILURE_SETTING),
+    ("C-1171#1", UNBOUND_PROJECTOR_FAILURE_SETTING),
+    ("C-1171#2", UNBOUND_PROJECTOR_FAILURE_SETTING),
+    ("C-1172", UNBOUND_PROJECTOR_FAILURE_SETTING),
     ("C-1184", UNBOUND_SUSPENSION),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),

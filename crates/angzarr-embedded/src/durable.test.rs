@@ -23,8 +23,8 @@ use crate::toys::prelude::*;
 use crate::v1::angzarr_dead_letter::Payload;
 use crate::v1::{CommandBook, Cover};
 use crate::{
-    DeadLetterAt, DeadLetterStore, Failure, Kernel, MemoryDeadLetters, OnPolicyBug, Payload as _,
-    StepError,
+    DeadLetterAt, DeadLetterStore, Failure, Kernel, MemoryDeadLetters, OnHandlerFailure,
+    Payload as _, StepError,
 };
 use angzarr_router::error::CodedError;
 
@@ -60,7 +60,9 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip);
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
@@ -120,7 +122,9 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_handler_failure(OnHandlerFailure::Skip);
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
@@ -155,18 +159,19 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     assert_eq!(kept(&store, &letters[0].stream), letters);
 }
 
-/// Under [`OnPolicyBug::Stay`], the position stays, so the letter is kept
-/// in a write of its own; a resume runs the step again and keeps the
-/// letter again under its key: one letter, and the resume answers it.
+/// Under [`OnHandlerFailure::Park`], the position stays, so the letter is kept
+/// in a write of its own, and the letter parks the stream (decision
+/// 14.163): a resume hands the parked trigger nothing again, so the
+/// letter stays the one kept and is not raised again.
 #[test]
-fn under_stay_a_policys_bug_is_kept_alone_and_once_across_resumes() {
+fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .on_policy_bug(OnPolicyBug::Stay);
+        .on_handler_failure(OnHandlerFailure::Park);
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
@@ -185,17 +190,14 @@ fn under_stay_a_policys_bug_is_kept_alone_and_once_across_resumes() {
     assert!(carrying[0].positions.is_empty(), "no position moves");
     assert!(carrying[0].wrote.is_none(), "no events");
 
-    let resumed = kernel
-        .resume(&store, &at(31))
-        .ready()
-        .err()
-        .expect("the step runs again, and fails again");
-    assert_eq!(
-        places(resumed.dead_letters()),
-        places(failure.dead_letters())
+    let resumed = kernel.resume(&store, &at(31)).ready();
+    assert!(
+        resumed.is_ok(),
+        "the parked trigger is not run: {:?}",
+        resumed.err()
     );
     assert_eq!(kept(&store, &account).len(), 1, "kept once, under its key");
-    assert_eq!(log.lines().len(), 2, "logged each time");
+    assert_eq!(log.lines().len(), 1, "raised once");
 }
 
 /// A fact is never dead-lettered (decision 14.120): one whose handler fails

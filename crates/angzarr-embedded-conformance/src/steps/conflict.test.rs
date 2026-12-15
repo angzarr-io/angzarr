@@ -183,3 +183,24 @@ fn refused_carrying(w: &mut Coordinator, refusal: String) {
         other => panic!("refused, not {other:?}"),
     }
 }
+
+/// A command its destination fails to the race cap is the destination's
+/// failure, never the sender's (decision 14.163): the policy moves past
+/// its trigger whatever its setting, and its letter, the command's,
+/// counts against it as the sender, UNDELIVERED (decision 14.159).
+#[then(
+    regex = r#"^the policy "(\w+)"'s position passes the (\w+) event, and it reports undelivered$"#
+)]
+fn sender_past_and_undelivered(w: &mut Coordinator, name: String, _event: String) {
+    let def = w.policies.last().expect("a policy");
+    let cover = w.cover(&def.inputs[0].clone(), "p-1");
+    let head = w.pages(&cover).len() as u64;
+    assert_eq!(w.position(&name, &cover), head, "past its trigger");
+    crate::tests::readiness::read(w, &name);
+    let read = crate::tests::readiness::the_read(w);
+    assert!(
+        read.conditions()
+            .any(|c| c == angzarr_embedded::v1::ReadinessCondition::Undelivered),
+        "undelivered: {read:?}"
+    );
+}

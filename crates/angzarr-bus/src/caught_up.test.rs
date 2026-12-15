@@ -98,7 +98,7 @@ fn stream(n: u8) -> Cover {
 }
 
 fn conditions(caught: &CaughtUp, name: &str, letters: LetterCount) -> Vec<ReadinessCondition> {
-    let readiness = caught.readiness(name, ComponentKind::Projector, letters);
+    let readiness = caught.readiness(name, ComponentKind::Projector, letters, false);
     readiness.conditions().collect()
 }
 
@@ -113,7 +113,7 @@ fn a_held_stream_is_behind_named_until_released() {
     caught.hold("projector", &stream(1));
     assert!(!caught.is("projector"), "a held stream is behind");
     let none = LetterCount::default();
-    let readiness = caught.readiness("projector", ComponentKind::Projector, none);
+    let readiness = caught.readiness("projector", ComponentKind::Projector, none, false);
     assert_eq!(readiness.held_streams, [stream(1)], "named, once");
     assert_eq!(
         conditions(&caught, "projector", none),
@@ -173,4 +173,20 @@ fn a_clear_lets_go_of_the_held_streams() {
     caught.hold("projector", &stream(1));
     caught.clear(["projector"]);
     assert_eq!(caught.held("projector"), []);
+}
+
+/// Why: a halted subscription is told from one holding a parked stream by
+/// HALTED alone (decision 14.163): its runtime says it is halted, and the
+/// readiness reports it beside BEHIND.
+#[test]
+fn a_halted_subscription_reports_halted_beside_behind() {
+    let caught = CaughtUp::new();
+    caught.mark("projector");
+    caught.hold("projector", &stream(1));
+    let none = LetterCount::default();
+    let halted = caught.readiness("projector", ComponentKind::Projector, none, true);
+    use ReadinessCondition::{Behind, Halted};
+    assert_eq!(halted.conditions().collect::<Vec<_>>(), [Behind, Halted]);
+    let parked = caught.readiness("projector", ComponentKind::Projector, none, false);
+    assert_eq!(parked.conditions().collect::<Vec<_>>(), [Behind]);
 }

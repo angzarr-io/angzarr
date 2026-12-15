@@ -64,19 +64,19 @@ fn refused_at(body: &str) -> (String, String) {
 }
 
 /// The file is `angzarr.yaml`, of kind `angzarr-host-config`, stamped
-/// `schema_version`, at version 5 (owner rulings, 2026-10-31: one reader,
+/// `schema_version`, at version 6 (owner rulings, 2026-10-31: one reader,
 /// `schema_version` an unsigned integer; 2026-11-01: supervision's health
 /// keys, then its reset window; then a component's scaffold and the
-/// store's snapshots), reading every older version: 3, 2, 1, and 0, a file
-/// with no stamp.
+/// store's snapshots; then the handlers' failure setting, decision
+/// 14.163), reading every older version down to 0, a file with no stamp.
 #[test]
-fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_5() {
+fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_6() {
     assert_eq!(FILE_NAME, "angzarr.yaml");
     let loader = loader();
     assert_eq!(loader.kind(), "angzarr-host-config");
     assert_eq!(loader.key(), "schema_version");
-    assert_eq!((loader.oldest(), loader.current()), (0, 5));
-    assert_eq!(CURRENT, 5);
+    assert_eq!((loader.oldest(), loader.current()), (0, 6));
+    assert_eq!(CURRENT, 6);
     assert_eq!(loader.legacy_key(), None);
 }
 
@@ -101,13 +101,13 @@ fn the_fixtures_load() {
             loader().version_of(&doc).unwrap()
         })
         .collect();
-    assert_eq!(versions, [0, 1, 2, 3, 4, 5].into());
+    assert_eq!(versions, [0, 1, 2, 3, 4, 5, 6].into());
 }
 
 /// A current file loads, every key read as its comment says.
 #[test]
 fn a_current_file_loads() {
-    let documented = fixture("fixtures/v5-documented.yaml");
+    let documented = fixture("fixtures/v6-documented.yaml");
     let config = HostConfig::from_yaml(documented.input, documented.name).unwrap();
     let mut table = aggregate("table", "rust");
     table.expose = Expose::Loopback;
@@ -156,8 +156,9 @@ fn a_current_file_loads() {
                 },
                 ..StoreConfig::default()
             },
-            policy: PolicyConfig {
-                on_bug: OnBug::MovePast
+            handlers: HandlersConfig {
+                on_handler_failure: OnFailure::Park,
+                park_bound: NonZeroU32::new(100).unwrap(),
             },
             retry: RetryConfig::default(),
         }
@@ -167,17 +168,17 @@ fn a_current_file_loads() {
 /// The least a file holds is its stamp: every mapping has its defaults.
 #[test]
 fn a_file_of_only_its_stamp_is_every_default() {
-    let minimal = fixture("fixtures/v5-minimal.yaml");
+    let minimal = fixture("fixtures/v6-minimal.yaml");
     assert_eq!(
         HostConfig::from_yaml(minimal.input, minimal.name),
         Ok(HostConfig::default())
     );
-    assert_eq!(stamped(""), "schema_version: 5\n");
+    assert_eq!(stamped(""), "schema_version: 6\n");
     assert_eq!(read(""), Ok(HostConfig::default()));
 }
 
-/// The defaults: those of the kernel's retry, a policy bug moving past its
-/// trigger, `angzarr.db` on disk, and the host's supervision times.
+/// The defaults: those of the kernel's retry, an event handler's failure
+/// parking its stream with a park bound of 100, `angzarr.db` on disk, and the host's supervision times.
 #[test]
 fn the_defaults_are_the_kernels_and_the_hosts() {
     assert_eq!(
@@ -191,7 +192,13 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             jitter: 0.2,
         }
     );
-    assert_eq!(PolicyConfig::default().on_bug, OnBug::MovePast);
+    assert_eq!(
+        HandlersConfig::default(),
+        HandlersConfig {
+            on_handler_failure: OnFailure::Park,
+            park_bound: NonZeroU32::new(100).unwrap(),
+        }
+    );
     assert_eq!(
         StoreConfig::default(),
         StoreConfig {
@@ -255,12 +262,12 @@ fn a_supervision_value_that_would_spin_is_refused_at_its_key() {
 /// reader's code.
 #[test]
 fn a_newer_file_is_refused_with_the_readers_code() {
-    let problem = refused("schema_version: 6\ncomponent: []\n");
+    let problem = refused("schema_version: 7\ncomponent: []\n");
     assert_eq!(
         problem,
         LoadProblem::TooNew {
-            found: 6,
-            current: 5
+            found: 7,
+            current: 6
         }
     );
     assert_eq!(problem.code(), "angzarr-yaml-too-new");
@@ -334,8 +341,8 @@ fn an_unknown_key_is_refused_with_its_key_path() {
         "the old [[aggregate]] tables are refused, not read as none"
     );
     assert_eq!(
-        refused_at("policy:\n  on_bugs: stay\n"),
-        (unknown, "policy.on_bugs".to_string())
+        refused_at("handlers:\n  on_failure: park\n"),
+        (unknown, "handlers.on_failure".to_string())
     );
 }
 
@@ -451,25 +458,60 @@ fn exposures_widen_from_none_to_loopback_to_ip() {
     assert!(Expose::Loopback < Expose::Ip);
 }
 
-/// `policy.on_bug` is `move_past` (the default, when the key or the
-/// mapping is left out) or `stay`; anything else is refused at its key.
+/// `handlers.on_handler_failure` is `skip`, `park` (the default, when the
+/// key or the mapping is left out) or `halt`, every event handler's
+/// failure setting (decision 14.163); anything else is refused at its key.
 #[test]
-fn the_policy_mapping_sets_what_a_policy_bug_does_with_the_position() {
-    let on_bug = |body: &str| read(body).map(|c| c.policy.on_bug);
-    assert_eq!(on_bug("policy:\n  on_bug: stay\n"), Ok(OnBug::Stay));
-    assert_eq!(
-        on_bug("policy:\n  on_bug: move_past\n"),
-        Ok(OnBug::MovePast)
-    );
-    assert_eq!(on_bug("policy: {}\n"), Ok(OnBug::MovePast));
-    assert_eq!(on_bug(""), Ok(OnBug::MovePast));
-    for bad in ["sometimes", "MovePast"] {
+fn the_handlers_mapping_sets_what_a_handlers_failure_does() {
+    let mode = |body: &str| read(body).map(|c| c.handlers.on_handler_failure);
+    for (text, want) in [
+        ("skip", OnFailure::Skip),
+        ("park", OnFailure::Park),
+        ("halt", OnFailure::Halt),
+    ] {
+        let body = format!("handlers:\n  on_handler_failure: {text}\n");
+        assert_eq!(mode(&body), Ok(want), "{text}");
+    }
+    assert_eq!(mode("handlers: {}\n"), Ok(OnFailure::Park));
+    assert_eq!(mode(""), Ok(OnFailure::Park));
+    for bad in ["sometimes", "Park", "move_past"] {
         assert_eq!(
-            refused_at(&format!("policy:\n  on_bug: {bad}\n")).1,
-            "policy.on_bug".to_string(),
+            refused_at(&format!("handlers:\n  on_handler_failure: {bad}\n")).1,
+            "handlers.on_handler_failure".to_string(),
             "{bad}"
         );
     }
+}
+
+/// A park bound of 0 would halt a handler at every failure, which is
+/// HALT's to say (decision 14.163, C-1164): it is refused when the config
+/// is loaded, at its key, so no handler starts under it. One is the least.
+#[test]
+fn a_park_bound_of_zero_is_refused_at_its_key() {
+    let bound = |body: &str| read(body).map(|c| c.handlers.park_bound.get());
+    assert_eq!(bound("handlers:\n  park_bound: 1\n"), Ok(1));
+    assert_eq!(bound(""), Ok(100));
+    assert_eq!(
+        refused_at("handlers:\n  park_bound: 0\n").1,
+        "handlers.park_bound".to_string()
+    );
+}
+
+/// A version-5 file's `policy.on_bug` loads as version 6's
+/// `handlers.on_handler_failure`: the policy's bug setting became every
+/// event handler's failure setting (decision 14.163), `move_past` as
+/// `skip` and `stay` as `park`, so a file written before keeps its
+/// meaning rather than being refused for a key it could not have known.
+#[test]
+fn a_version_5_files_policy_bug_setting_loads_as_the_failure_setting() {
+    let v5 = |on_bug: &str| {
+        let text = format!("schema_version: 5\npolicy:\n  on_bug: {on_bug}\n");
+        HostConfig::from_yaml(&text, FILE_NAME).map(|c| c.handlers.on_handler_failure)
+    };
+    assert_eq!(v5("move_past"), Ok(OnFailure::Skip));
+    assert_eq!(v5("stay"), Ok(OnFailure::Park));
+    let none = HostConfig::from_yaml("schema_version: 5\n", FILE_NAME);
+    assert_eq!(none.map(|c| c.handlers), Ok(HandlersConfig::default()));
 }
 
 /// `retry` sets the cap, the backoff and the jitter, each with the
@@ -539,8 +581,8 @@ fn a_version_1_file_loads_with_the_health_keys_defaulted() {
         }
     );
     assert_eq!(
-        (old.components, old.store, old.policy, old.retry),
-        (new.components, new.store, new.policy, new.retry)
+        (old.components, old.store, old.handlers, old.retry),
+        (new.components, new.store, new.handlers, new.retry)
     );
 }
 
@@ -561,8 +603,8 @@ fn a_version_2_file_loads_with_the_reset_window_defaulted() {
         }
     );
     assert_eq!(
-        (old.components, old.store, old.policy, old.retry),
-        (new.components, new.store, new.policy, new.retry)
+        (old.components, old.store, old.handlers, old.retry),
+        (new.components, new.store, new.handlers, new.retry)
     );
     assert_eq!(
         HostConfig::from_yaml("schema_version: 2\n", "v2.yaml")
@@ -651,8 +693,8 @@ fn a_version_3_file_loads_with_the_scaffold_and_the_snapshots_defaulted() {
     components[0].scaffold = ComponentScaffold::default();
     assert_eq!(old.components, components);
     assert_eq!(
-        (old.supervision, old.policy, old.retry, old.store.path),
-        (new.supervision, new.policy, new.retry, new.store.path)
+        (old.supervision, old.handlers, old.retry, old.store.path),
+        (new.supervision, new.handlers, new.retry, new.store.path)
     );
 }
 
@@ -679,8 +721,8 @@ fn a_version_4_file_loads_with_its_children_inheriting_the_hosts_environment() {
         }
     );
     assert_eq!(
-        (old.policy, old.retry, old.store),
-        (new.policy, new.retry, new.store)
+        (old.handlers, old.retry, old.store),
+        (new.handlers, new.retry, new.store)
     );
 }
 

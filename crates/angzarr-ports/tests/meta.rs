@@ -297,6 +297,9 @@ enum Bug {
     OutboxUnwatched,
     /// It keeps an outbox and offers none ([`EventStore::outbox`]).
     OutboxHidden,
+    /// It keeps dead letters and offers no reads of them, so a runtime
+    /// holding it as a plain store parks nothing (decision 14.163).
+    LetterReadsHidden,
     // ---- dead letters
     /// A refused write still lands its dead letters.
     ConflictLandsLetters,
@@ -1084,6 +1087,13 @@ impl EventStore for Broken {
     fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
         let offered: &dyn angzarr_ports::DynOutbox = self;
         (!self.is(Bug::OutboxHidden)).then_some(offered)
+    }
+
+    /// Its own letters' reads, as a store keeping letters offers them,
+    /// unless the bug hides them.
+    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
+        let offered: &dyn angzarr_ports::DynLetterReads = self;
+        (!self.is(Bug::LetterReadsHidden)).then_some(offered)
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
@@ -2943,6 +2953,18 @@ fn the_outbox_check_promises_no_order_across_streams() {
 #[test]
 fn the_outbox_offer_check_catches_a_store_that_offers_none() {
     catches!(a_store_keeping_an_outbox_offers_it, broken, OutboxHidden);
+}
+
+/// Why: a store keeping letters that offers no reads of them leaves a
+/// runtime holding it as a plain store unable to see a parked stream, so
+/// every parked event would be handed again (decision 14.163).
+#[test]
+fn the_letter_reads_check_catches_a_store_that_offers_none() {
+    catches!(
+        a_store_keeping_dead_letters_offers_their_reads,
+        broken,
+        LetterReadsHidden
+    );
 }
 
 #[test]

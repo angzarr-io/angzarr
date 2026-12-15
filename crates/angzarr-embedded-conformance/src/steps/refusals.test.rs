@@ -851,5 +851,5 @@ fn fact_not_sent_again(w: &mut Coordinator) {
 
 #[then(regex = r#"^"(\w+)"'s position follows its failure setting$"#)]
 fn position_follows(w: &mut Coordinator, name: String) {
-    crate::tests::policy_facts::past_its_trigger(w, &name);
+    crate::tests::policy_facts::follows_the_setting(w, &name);
 }

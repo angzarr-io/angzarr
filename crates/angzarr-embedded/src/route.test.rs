@@ -265,7 +265,7 @@ fn a_spec_key_is_coded_under_its_declared_status() {
 /// cause: the router's keys for it and the kernel's own payload decode
 /// failure (decision 14.160: one key, whatever the kind). Any other key, whatever its status, and any other cause, are
 /// not: a handler's own bug stays its bug, run again under
-/// `OnPolicyBug::Stay`.
+/// `OnHandlerFailure::Park`.
 #[test]
 fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
     use angzarr_proto::v1::AngzarrReason;
