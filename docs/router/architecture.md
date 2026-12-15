@@ -140,7 +140,8 @@ coordinator.
   the Rust a push changes, and `just mutants-staged` (cargo-mutants) over
   the staged diff. No git hook runs mutation.
 - `just push-check` (pre-push): every test, in each pushed commit's tree
-  checked out alone. Red tests pushed to a branch pass with a warning;
+  checked out alone, or, when the push's `just check` tests that very tree
+  (one ref, its tree HEAD's, the working tree clean), left to it. Red tests pushed to a branch pass with a warning;
   pushed to the default branch they are refused.
 - `just archlint`: the layering as checked rules (`archlint.toml`: the
   router below the harness, its components independent of each other and

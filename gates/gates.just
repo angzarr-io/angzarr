@@ -4,10 +4,9 @@
 #
 # Red tests are allowed on a branch and kept out of the default branch: a
 # commit off it may carry failing tests (`test-commit`), a push to a branch
-# other than it may carry them (`push-check`), and the
-# pre-merge-commit, pre-push and post-merge hooks (`test-commit`,
-# `push-check`, `merge-check`) keep them from reaching it. Every other gate
-# refuses on every branch.
+# other than it may carry them (`push-check`), and the pre-push and
+# post-merge hooks (`push-check`, `merge-check`) keep them from reaching the
+# remote's default branch. Every other gate refuses on every branch.
 #
 # The repository's justfile imports this file:
 #
@@ -238,8 +237,7 @@ test-staged: (_require-nextest "test-staged")
     done < <(git -C "$root" diff --cached --name-only --no-renames -z HEAD)
     echo "ok   test-staged (nothing to test: no staged change is in a crate or a workspace-wide file)"
 
-# The tests of a commit: lefthook's pre-commit `tests` step, and its
-# pre-merge-commit one. `test-staged`, under the red-on-branches rule: red
+# The tests of a commit: lefthook's pre-commit `tests` step. `test-staged`, under the red-on-branches rule: red
 # tests (a failing test, nextest's 100, or a failing doc test, `_tests`' 102)
 # are committed on any branch but the default one (`_red-allowed`), with a
 # warning that the branch cannot merge until they pass, and refused on the
@@ -267,61 +265,26 @@ test-commit:
     echo "FAIL tests: red tests cannot be committed here: $where. Commit them on a branch." >&2
     exit "$rc"
 
-# Inside the staged tree: map the staged paths to crates through cargo
-# metadata, close over workspace dependents, and test them.
+# Inside the staged tree: the crates the staged change touches and their
+# dependents (gates/affected.sh, the selection `lint-staged` shares), tested.
 [no-exit-message]
 _test-affected:
     #!/usr/bin/env bash
     set -euo pipefail
     root='{{gates_root}}'
-    read -ra wide <<< "{{workspace_wide}}"
-    meta=$(cargo metadata --format-version 1 --no-deps --offline --manifest-path "$root/Cargo.toml")
-    declare -A dir_of=() selected=()
-    while IFS=$'\t' read -r name dir; do dir_of[$name]=$dir; done < <(jq -r --arg root "$root/" \
-        '.packages[] | "\(.name)\t\(.manifest_path | ltrimstr($root) | rtrimstr("/Cargo.toml"))"' <<< "$meta")
-    whole=
-    while IFS= read -r -d '' path; do
-        for pattern in "${wide[@]}"; do [[ $path == $pattern ]] && whole="$path"; done
-        owner= owner_dir=
-        for name in "${!dir_of[@]}"; do
-            dir=${dir_of[$name]}
-            if [[ $path == "$dir"/* && ${#dir} -gt ${#owner_dir} ]]; then owner=$name owner_dir=$dir; fi
-        done
-        if [ -n "$owner" ]; then
-            selected[$owner]=1
-        elif [[ $path == *.rs || $path == */Cargo.toml ]]; then
-            # Rust source no current crate owns: a crate moved or removed.
-            whole="$path"
-        fi
-    done < <(git diff --cached --name-only --no-renames -z HEAD)
-    if [ -n "$whole" ]; then
-        exec just --justfile "$root/justfile" _run test-staged "workspace: $whole is staged" tests \
-            just --justfile "$root/justfile" _tests --workspace
-    fi
-    if [ "${#selected[@]}" -eq 0 ]; then
-        echo "ok   test-staged (nothing to test: the staged change is in no crate's sources or manifest)"
-        exit 0
-    fi
-    changed=$(printf '%s ' "${!selected[@]}")
-    # Dependents, transitively: every workspace crate depending (normal, dev or
-    # build) on a selected one is selected too, until nothing changes.
-    mapfile -t edges < <(jq -r '[.packages[].name] as $ws | .packages[] as $p
-        | $p.dependencies[] | select(.path != null and (.name as $n | any($ws[]; . == $n)))
-        | "\(.name)\t\($p.name)"' <<< "$meta")
-    grew=1
-    while [ -n "$grew" ]; do
-        grew=
-        for edge in "${edges[@]}"; do
-            IFS=$'\t' read -r dep dependent <<< "$edge"
-            if [ -n "${selected[$dep]:-}" ] && [ -z "${selected[$dependent]:-}" ]; then
-                selected[$dependent]=1
-                grew=1
-            fi
-        done
-    done
-    mapfile -t packages < <(printf '%s\n' "${!selected[@]}" | sort)
-    exec just --justfile "$root/justfile" _run test-staged "changed: ${changed% }; with dependents: ${packages[*]}" tests \
-        just --justfile "$root/justfile" _tests "${packages[@]}"
+    selection=$("$root/gates/affected.sh" "$root" "{{workspace_wide}}")
+    read -r kind rest <<< "${selection%%$'\n'*}"
+    case $kind in
+        workspace)
+            exec just --justfile "$root/justfile" _run test-staged "workspace: $rest is staged" tests \
+                just --justfile "$root/justfile" _tests --workspace ;;
+        none)
+            echo "ok   test-staged (nothing to test: the staged change is in no crate's sources or manifest)" ;;
+        *)
+            mapfile -t packages < <(tail -n +2 <<< "$selection")
+            exec just --justfile "$root/justfile" _run test-staged "changed: $rest; with dependents: ${packages[*]}" tests \
+                just --justfile "$root/justfile" _tests "${packages[@]}" ;;
+    esac
 
 # The test run of `test` and `test-staged`: cargo-nextest over the packages
 # named (or --workspace), each test in its own process, without stopping at
@@ -1043,7 +1006,8 @@ _scratch-tree source +recipe:
 # default one, and never reach it. `test-commit` allows them off it;
 # `push-check` (pre-push) refuses a push to it, and `merge-check`
 # (post-merge) reports a fast-forward of it, whose tests fail.
-# A merge commit into it is `test-commit`'s (pre-merge-commit).
+# A merge commit into it is tested when it is pushed (`push-check`, and
+# `just check` after it): a landing merge is always followed by that push.
 
 # The default branch: <remote>/HEAD when the remote has one (`git remote
 # set-head origin --auto` records it), else the first local branch of
@@ -1107,6 +1071,11 @@ _red-allowed:
 # branches, red ones included, and deletions go through. When the remote's
 # default branch is unknown, every pushed branch is held to it. `lefthook`
 # is what lefthook.yml passes to stop lefthook skipping it, and is ignored.
+# When `just check`, the pre-push step after this one (gates/pre-push.sh),
+# tests that very tree (gates/push-covered.sh: one ref pushed, its tree
+# HEAD's, the working tree clean), the run here would be the same tests
+# twice: it says so and leaves them to check, whose failing `test` refuses
+# the push, red tests on the default branch included.
 [positional-arguments]
 [no-exit-message]
 push-check remote *lefthook:
@@ -1115,12 +1084,20 @@ push-check remote *lefthook:
     root='{{gates_root}}'
     remote=$1
     default=$(just --justfile "$root/justfile" _default-branch "$remote") || default=
+    mapfile -t refs
+    covered=$(printf '%s\n' ${refs[@]+"${refs[@]}"} | "$root/gates/push-covered.sh" "$root") || covered=
     tested=0
-    while read -r local_ref local_sha remote_ref _; do
+    for line in ${refs[@]+"${refs[@]}"}; do
+        read -r local_ref local_sha remote_ref _ <<< "$line"
         [ -n "${local_sha:-}" ] || continue
         [ "${local_sha//0/}" = "" ] && continue  # a deletion
         if [ -n "$default" ] && [ "$remote_ref" != "refs/heads/$default" ]; then continue; fi
         target=${remote_ref#refs/heads/}
+        if [ -n "$covered" ]; then
+            echo "ok   push-check ($(git -C "$root" rev-parse --short "$local_sha") to $remote/$target: tests left to just check: $covered)"
+            tested=1
+            continue
+        fi
         just --justfile "$root/justfile" _require-nextest push-check
         rc=0
         just --justfile "$root/justfile" _commit-tree "$local_sha" _test-workspace push-check \
@@ -1148,8 +1125,9 @@ _test-workspace gate scope:
 # merge fast-forwarded the default branch to local work (commits no
 # remote-tracking branch holds: a pull brings commits its pusher's
 # `push-check` tested), the whole workspace's tests run on the new HEAD, and
-# on a failure the way back is named. A merge commit was `test-commit`'s
-# (pre-merge-commit), and a squash merge commits through pre-commit.
+# on a failure the way back is named. A merge commit is left to the push
+# that follows it (`push-check`, `just check`), and a squash merge commits
+# through pre-commit.
 [positional-arguments]
 [no-exit-message]
 merge-check squash="0":
@@ -1164,7 +1142,7 @@ merge-check squash="0":
     orig=$(git rev-parse --verify --quiet ORIG_HEAD) || exit 0
     head=$(git rev-parse HEAD)
     [ "$orig" != "$head" ] || exit 0
-    # A merge commit on top of ORIG_HEAD: pre-merge-commit tested it.
+    # A merge commit on top of ORIG_HEAD: its push tests it.
     [ "$(git rev-parse --verify --quiet HEAD^2 || true)" != "" ] && [ "$(git rev-parse HEAD^1)" = "$orig" ] && exit 0
     if [ -n "$(git for-each-ref --contains HEAD refs/remotes)" ]; then
         echo "ok   merge-check (fast-forward to commits a remote holds)"

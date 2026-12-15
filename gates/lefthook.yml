@@ -38,9 +38,11 @@ pre-commit:
       priority: 5
       run: just secrets-scan-staged
     clippy:
-      # The repository's own `lint`.
+      # The repository's own `lint`, over the crates the commit's tests
+      # judge (`just lint-staged`: the staged change's crates and their
+      # dependents). The push's `just check` lints the whole workspace.
       priority: 6
-      run: just lint
+      run: just lint-staged
     deps:
       priority: 7
       run: just lint-deps
@@ -55,16 +57,12 @@ pre-commit:
     # judged (`just mutants-staged`, `just mutants-push`), at the end of an
     # unattended run, and in the scheduled CI full pass (`just mutants-all`).
 
-# Red tests never reach the default branch. A merge commit into it is tested
-# as a commit is (pre-merge-commit); a push to it is refused unless the whole
-# workspace's tests pass on the pushed commit (pre-push); a fast-forward of it,
-# which runs no hook that can refuse it, is tested just after (post-merge),
-# and named with the way back when its tests fail.
-pre-merge-commit:
-  commands:
-    tests:
-      run: just test-commit
-
+# Red tests never reach the remote's default branch. A push to it is refused
+# unless the whole workspace's tests pass on the pushed commit (pre-push),
+# which is what judges a merge commit into it: a landing merge is always
+# followed by that push, so no hook tests the merge commit itself. A
+# fast-forward of it, which runs no hook that can refuse it, is tested just
+# after (post-merge), and named with the way back when its tests fail.
 pre-push:
   commands:
     tests:
@@ -73,7 +71,9 @@ pre-push:
       # between HEAD and the remote, which says nothing of the refs pushed
       # (`git push origin feature:main` from main changes none); a `{files}`
       # in `run` is what turns that off, so `files` names one that is always
-      # there, and push-check ignores it.
+      # there, and push-check ignores it. When the repository's `just check`
+      # (gates/pre-push.sh, after this) tests the very tree pushed, push-check
+      # says so and leaves the tests to it (gates/push-covered.sh).
       priority: 2
       use_stdin: true
       files: echo justfile

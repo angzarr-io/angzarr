@@ -101,9 +101,12 @@ loop; purging is the cargo feature `purge` (off by default). A history-destroyin
 
 - Hooks are lefthook's (`just hooks-install`, once per clone). Pre-commit: the
   local pins (cascade, repin, check), fmt of the staged files, secrets (gitleaks; a fake secret in a test ends its line with
-  `gitleaks:allow`), clippy, deps, and tests of the staged files' crates and
-  their dependents. Pre-push checks the pins, runs the pushed commit's tests, then
-  `just check`; no hook runs mutation.
+  `gitleaks:allow`), deps, and clippy (`just lint-staged`) and tests of the
+  staged files' crates and their dependents. Pre-push checks the pins, runs the
+  pushed commit's tests (left to `check` when it tests that very tree: one ref,
+  its tree HEAD's, a clean working tree), then `just check`. Post-merge tests a
+  fast-forward of the default branch to local work. No hook runs on a merge
+  commit (the push after it tests it), and no hook runs mutation.
 - **A failing gate is a finding: fix the cause. Never `--no-verify`, never weaken
   a gate, never raise a threshold.**
 - Red tests may be committed only on a branch other than `main`, with a warning;

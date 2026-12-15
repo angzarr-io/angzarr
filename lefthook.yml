@@ -1,9 +1,12 @@
 # Git hooks for the merged angzarr workspace, managed by lefthook
 # (`just hooks-install`, once per clone, and again when a hook is added). The
 # gates are gates/lefthook.yml (the embedded/platform gates: format the staged
-# files, secrets, clippy over the workspace, deps, tests of the staged files'
-# crates and their dependents at commit; the WHOLE workspace's tests per pushed
-# commit at push). Added here: the local pins and archlint.
+# files, secrets, deps, and clippy and tests of the staged files' crates and
+# their dependents at commit; the WHOLE workspace's tests per pushed commit at
+# push, run once: by `just check` when it tests that very tree, else by
+# push-check; the whole workspace's tests after a fast-forward of the default
+# branch to local work at post-merge; no hook on a merge commit, which the push
+# that follows it tests). Added here: the local pins and archlint.
 #
 # Local pins (`just local-pins`, which says so and passes where cargo-local-pins
 # is not installed): rust-support, which the developer's home config lists, is
@@ -37,8 +40,9 @@ pre-commit:
       run: just archlint
 
 # Added here: first, the refusal of a patched lock or a pin its remote lacks;
-# after the pushed commit's tests (gates/lefthook.yml's `tests`, priority 2),
-# `just check` (gates/pre-push.sh). No hook runs mutation: the weekly CI pass
+# after the pushed commit's tests (gates/lefthook.yml's `tests`, priority 2,
+# which leaves them to this when it tests the same tree), `just check`
+# (gates/pre-push.sh), which lints and tests the whole workspace. No hook runs mutation: the weekly CI pass
 # (`just mutants-all`, .github/workflows/mutation.yml) holds every crate to its
 # threshold. `files` with `{files}` in `run` keeps lefthook from skipping a
 # command for a push that changes no file; the recipes ignore it.

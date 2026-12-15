@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The pre-push gate beyond the pushed commit's tests (gates/lefthook.yml's
-# `tests`): `just check` over the working tree. No hook runs mutation; the
+# `tests`): `just check` over the working tree. When the pushed commit's tree
+# is the clean working tree's, `push-check` leaves its tests to this
+# (gates/push-covered.sh), and check's `test` is their one run. No hook runs mutation; the
 # weekly CI pass (`just mutants-all`, .github/workflows/mutation.yml) holds
 # every crate to its kill-rate threshold, and `mutants-push` and
 # `mutants-staged` judge a change by hand.

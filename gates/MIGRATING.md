@@ -32,10 +32,10 @@ lefthook install          # or: just hooks-install
 
 The gates allow a commit with failing tests on any branch but the default
 one (warned `RED  tests: ... cannot merge into <default> until they pass`),
-refuse it on the default branch, and keep red tests out of it with three
-hooks: pre-merge-commit (a merge commit is tested as a commit is), pre-push
-(a push to the remote's default branch runs the whole workspace's tests on
-the pushed commit) and post-merge (a fast-forward of the default branch to
+refuse it on the default branch, and keep red tests out of it with two
+hooks: pre-push (a push to the remote's default branch runs the whole
+workspace's tests on the pushed commit, a merge commit included) and
+post-merge (a fast-forward of the default branch to
 local work, which no hook can refuse, is tested just after and the way back
 named). With a remote, record its default branch (`git remote set-head
 origin --auto`): without origin/HEAD the default branch is the first of
