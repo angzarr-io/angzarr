@@ -44,8 +44,11 @@ fn status(error: &StoreError) -> Code {
         | StoreError::MigrationUnknown { .. }
         | StoreError::MigrationIrreversible { .. }
         | StoreError::ImportDuplicateRow { .. }
-        | StoreError::ImportSnapshotPastHead { .. } => Code::InvalidArgument,
-        StoreError::UnknownEdition { .. } | StoreError::EditionNotFound { .. } => Code::NotFound,
+        | StoreError::ImportSnapshotPastHead { .. }
+        | StoreError::ImportUnkeptRow { .. } => Code::InvalidArgument,
+        StoreError::UnknownEdition { .. }
+        | StoreError::EditionNotFound { .. }
+        | StoreError::SuspensionNotFound { .. } => Code::NotFound,
         StoreError::EditionAlreadyForked { .. } => Code::AlreadyExists,
         StoreError::Unreadable { .. }
         | StoreError::DeadLetterUnreadable { .. }

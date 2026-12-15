@@ -308,3 +308,51 @@ fn a_snapshot_at_or_past_its_streams_head_is_refused() {
         })
     );
 }
+
+/// WHY: a suspension is the runtime's operational state, carried by an
+/// import (decision 14.165): it is planned in its order, counted, and is
+/// no stream, so a file of suspensions alone lands no stream.
+#[test]
+fn suspensions_are_planned_in_their_order_and_counted_apart_from_streams() {
+    let named = Suspension::of_stream("tasks", uuid(2)).for_component("summary");
+    let every = Suspension::of_aggregate("tasks");
+    let planned = plan(&[
+        ImportRow::Suspension(named.clone()),
+        ImportRow::Suspension(every.clone()),
+    ])
+    .unwrap();
+    assert_eq!(planned.suspensions, [every, named]);
+    assert_eq!(
+        planned.imported,
+        Imported {
+            suspensions: 2,
+            ..Imported::default()
+        }
+    );
+    assert!(!planned.is_empty(), "a file of suspensions lands them");
+}
+
+/// WHY: an import is one file into an empty store: a suspension given
+/// twice is a bad file, refused as any duplicate row is, naming its scope
+/// and its component.
+#[test]
+fn a_suspension_given_twice_is_a_duplicate_row() {
+    let named = Suspension::of_stream("tasks", uuid(2)).for_component("summary");
+    let scope = Cover {
+        aggregate: "tasks".to_string(),
+        root: Some(uuid(2).into()),
+        edition: None,
+    };
+    assert_eq!(
+        plan(&[
+            ImportRow::Suspension(named.clone()),
+            ImportRow::Suspension(Suspension::of_aggregate("tasks")),
+            ImportRow::Suspension(named),
+        ]),
+        Err(StoreError::import_duplicate_row(
+            scope,
+            "suspension",
+            "summary"
+        ))
+    );
+}

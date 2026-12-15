@@ -1,7 +1,7 @@
 //! Schema version 3: the JSON an export of generation `20261210` holds
 //! (angzarr `39fea79` on, spec `cd71fc5` and `b2bc49a`), frozen, and the
-//! step that brings version 2 to it. The current version: what an import
-//! lands, through the build's descriptors, and what an upgrade writes.
+//! step that brings version 2 to it. Version 4 ([`super::v4`]) spells its
+//! records with these types.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

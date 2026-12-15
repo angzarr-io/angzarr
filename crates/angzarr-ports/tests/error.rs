@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use angzarr_ports::angzarr_proto::v1::{self, Cover};
-use angzarr_ports::{Arg, Cause, Recovery, StoreError};
+use angzarr_ports::{Arg, Cause, Recovery, StoreError, Suspension, Uuid};
 use coded_diagnostic::code;
 
 fn stream() -> Cover {
@@ -82,8 +82,29 @@ fn every() -> Vec<(StoreError, &'static str, Recovery)> {
         edition_errors(),
         migration_errors(),
         purge_errors(),
+        runtime_errors(),
     ]
     .concat()
+}
+
+/// The runtime store's refusals: a lift of a suspension not in place is
+/// the caller's to fix (NOT_FOUND), and so is an import of state a store
+/// cannot keep.
+fn runtime_errors() -> Vec<(StoreError, &'static str, Recovery)> {
+    vec![
+        (
+            Suspension::of_aggregate("order").not_found(),
+            code!("store-suspension-not-found"),
+            Recovery::Invalid,
+        ),
+        (
+            StoreError::ImportUnkeptRow {
+                kind: "suspension".to_string(),
+            },
+            code!("store-import-unkept-row"),
+            Recovery::Invalid,
+        ),
+    ]
 }
 
 /// The errors of a stream's reads and writes, and the store's own.
@@ -358,6 +379,39 @@ fn args_carry_the_data_by_name() {
         }
         .args(),
         vec![("target", Arg::Str("/p/state.db.backup".to_string()))]
+    );
+}
+
+/// The spec's NOT_FOUND `ANGZARR_REASON_SUSPENSION_NOT_FOUND` names the
+/// suspension by `component`, `aggregate` and `root`, each empty where the
+/// suspension names none: a runtime forwards these args as the reason's.
+#[test]
+fn a_suspension_not_found_names_its_component_aggregate_and_root() {
+    let root = Uuid::from_bytes([7; 16]);
+    let named = Suspension::of_stream("order", root).for_component("summary");
+    assert_eq!(
+        named.not_found().args(),
+        vec![
+            ("component", Arg::Str("summary".to_string())),
+            ("aggregate", Arg::Str("order".to_string())),
+            ("root", Arg::Str(root.to_string())),
+        ]
+    );
+    assert_eq!(
+        Suspension::of_aggregate("order").not_found().args(),
+        vec![
+            ("component", Arg::Str(String::new())),
+            ("aggregate", Arg::Str("order".to_string())),
+            ("root", Arg::Str(String::new())),
+        ],
+        "every handler, the whole aggregate"
+    );
+    assert_eq!(
+        StoreError::ImportUnkeptRow {
+            kind: "suspension".to_string()
+        }
+        .args(),
+        vec![("kind", Arg::Str("suspension".to_string()))]
     );
 }
 

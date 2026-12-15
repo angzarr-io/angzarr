@@ -13,8 +13,9 @@ use angzarr_ports::angzarr_proto::v1::{
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, Import, ImportRow, Imported,
-    Mark, Migration, Migrations, SnapshotStore, StoreError, StreamRef, Uuid, Write,
+    AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Import, ImportRow,
+    Imported, Mark, Migration, Migrations, SnapshotStore, StoreError, StreamRef, Suspension, Uuid,
+    Write,
 };
 use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{
@@ -153,6 +154,7 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
             snapshots: 1,
             positions: 1,
             dead_letters: 1,
+            suspensions: 0,
         }
     );
     assert_eq!(report.left_out, []);
@@ -196,7 +198,7 @@ async fn a_version_1_file_imports_stepped_with_what_has_no_counterpart_left_out(
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (1, SCHEMA_VERSION, &[1, 2][..])
+        (1, SCHEMA_VERSION, &[1, 2, 3][..])
     );
     assert_eq!(
         report.left_out,
@@ -234,7 +236,10 @@ async fn a_file_whose_header_names_no_version_imports_as_version_1() {
     header.remove("generation");
     header.remove("formatVersion");
     let report = check(file(&lines).as_slice(), &pool()).unwrap();
-    assert_eq!((report.from, report.applied.as_slice()), (1, &[1, 2][..]));
+    assert_eq!(
+        (report.from, report.applied.as_slice()),
+        (1, &[1, 2, 3][..])
+    );
 }
 
 /// WHY: read as version 1, a file that is no version 1 file is the
@@ -257,13 +262,13 @@ async fn a_current_file_whose_header_names_no_version_is_refused_by_the_version_
 /// is parsed, never as a record this build cannot read.
 #[tokio::test]
 async fn a_newer_file_is_refused_naming_both_versions_before_any_record() {
-    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":4}}\n{\"garbage\":1}\n";
+    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":5}}\n{\"garbage\":1}\n";
     assert_eq!(
         check(&newer[..], &pool()),
         Err(ImportError::Migrate {
             line: 1,
             cause: MigrateError::TooNew {
-                found: 4,
+                found: 5,
                 current: SCHEMA_VERSION
             }
         })
@@ -347,7 +352,7 @@ async fn an_upgraded_file_is_current_and_reimports_with_no_step() {
     let upgraded = upgrade(old.as_slice(), &pool(), &mut out).unwrap();
     assert_eq!(
         (upgraded.from, upgraded.applied.as_slice()),
-        (1, &[1, 2][..])
+        (1, &[1, 2, 3][..])
     );
     assert_eq!(old, before, "the input is read, never written");
     let header = &lines(&out)[0]["header"];
@@ -368,7 +373,7 @@ async fn an_upgraded_file_is_current_and_reimports_with_no_step() {
 /// names angzarr-ports' type; it is read as the spec's, so a purged
 /// stream exported then still crosses.
 #[tokio::test]
-async fn a_tombstone_of_the_ports_type_in_a_current_file_is_read_as_the_specs() {
+async fn a_tombstone_of_the_ports_type_in_a_version_3_file_is_read_as_the_specs() {
     let target = MemoryStore::new();
     target
         .import(&[ImportRow::Page {
@@ -382,6 +387,7 @@ async fn a_tombstone_of_the_ports_type_in_a_current_file_is_read_as_the_specs() 
         whole[1]["page"]["page"]["event"]["@type"],
         json!("/io.angzarr.v1.StreamClosed")
     );
+    whole[0]["header"]["schema_version"] = json!(3);
     whole[1]["page"]["page"]["event"]["@type"] = json!("/angzarr.ports.v1.StreamClosed");
     let loaded = check(file(&whole).as_slice(), &pool()).unwrap();
     let ImportRow::Page { page, .. } = &loaded.rows[0] else {
@@ -498,4 +504,161 @@ fn a_file_that_cannot_be_read_carries_the_io_errors_text() {
     };
     assert_eq!(text("kind").as_deref(), Some("Other"));
     assert_eq!(text("ext_err_txt").as_deref(), Some(UNREADABLE));
+}
+
+/// A store keeping suspensions beside `MemoryStore`'s rows, as a store
+/// keeping the runtime's operational state exports and imports them:
+/// after the streams' rows, in their order.
+#[derive(Default)]
+struct Suspended {
+    inner: MemoryStore,
+    suspensions: std::sync::Mutex<Vec<Suspension>>,
+}
+
+impl Export for Suspended {
+    fn backend(&self) -> &str {
+        "suspended"
+    }
+
+    async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
+        let mut rows = self.inner.export().await?;
+        let mut held = self.suspensions.lock().unwrap().clone();
+        held.sort();
+        rows.extend(held.into_iter().map(ExportRow::Suspension));
+        Ok(rows)
+    }
+}
+
+impl Import for Suspended {
+    async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
+        let (held, rest): (Vec<ImportRow>, Vec<ImportRow>) =
+            (rows.iter().cloned()).partition(|row| matches!(row, ImportRow::Suspension(_)));
+        let mut imported = self.inner.import(&rest).await?;
+        for row in held {
+            if let ImportRow::Suspension(suspension) = row {
+                self.suspensions.lock().unwrap().push(suspension);
+                imported.suspensions += 1;
+            }
+        }
+        Ok(imported)
+    }
+}
+
+impl Migrations for Suspended {
+    fn migrations(&self) -> Vec<Migration> {
+        Vec::new()
+    }
+    async fn applied(&self) -> Result<Vec<AppliedMigration>, StoreError> {
+        Ok(Vec::new())
+    }
+    async fn run_to(&self, _target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
+        Ok(Vec::new())
+    }
+    async fn undo_to(&self, _target: u64) -> Result<Vec<AppliedMigration>, StoreError> {
+        Ok(Vec::new())
+    }
+}
+
+/// `source()`'s rows, and a suspension of one root for one handler and
+/// one of a whole aggregate for every handler.
+async fn suspended_source() -> Suspended {
+    let store = Suspended {
+        inner: source().await,
+        ..Suspended::default()
+    };
+    store.suspensions.lock().unwrap().extend([
+        Suspension::of_stream("tasks", uuid(1)).for_component("projector"),
+        Suspension::of_aggregate("payments"),
+    ]);
+    store
+}
+
+/// WHY: decision 14.165: an export carries the suspensions and an import
+/// restores them, so a store moved keeps what suspended its handlers; the
+/// file says each by its aggregate, its root (a UUID in proto3 JSON) and
+/// its component, either absent where the suspension names none, and the
+/// store exports back to the same bytes.
+#[tokio::test]
+async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes() {
+    let original = exported(&suspended_source().await).await;
+    let records = lines(&original);
+    let kinds: Vec<&str> = (records.iter())
+        .map(|r| r.as_object().unwrap().keys().next().unwrap().as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "header",
+            "page",
+            "page",
+            "page",
+            "snapshot",
+            "position",
+            "deadLetter",
+            "suspension",
+            "suspension",
+            "end"
+        ],
+        "after the streams, before the end"
+    );
+    assert_eq!(
+        records[7],
+        json!({"suspension": {"aggregate": "payments"}}),
+        "every root, every handler: neither named; in their order"
+    );
+    let named = &records[8]["suspension"];
+    assert_eq!(named["aggregate"], json!("tasks"));
+    assert_eq!(named["component"], json!("projector"));
+    assert_eq!(named["root"], records[1]["page"]["cover"]["root"]);
+    assert_eq!(
+        records[9]["end"]["records"],
+        json!("8"),
+        "counted as records"
+    );
+    let target = Suspended::default();
+    let report = import(&target, &pool(), original.as_slice()).await.unwrap();
+    assert_eq!(report.imported.suspensions, 2);
+    assert_eq!(report.imported.streams, 1, "a suspension is no stream");
+    assert_eq!(
+        *target.suspensions.lock().unwrap(),
+        [
+            Suspension::of_aggregate("payments"),
+            Suspension::of_stream("tasks", uuid(1)).for_component("projector"),
+        ]
+    );
+    assert_eq!(exported(&target).await, original);
+}
+
+/// WHY: a store keeping no runtime state must not take a file holding a
+/// suspension and drop it: the import is refused, by the store's key, and
+/// nothing of the file lands.
+#[tokio::test]
+async fn a_suspension_into_a_store_keeping_none_is_refused_and_lands_nothing() {
+    let original = exported(&suspended_source().await).await;
+    let target = MemoryStore::new();
+    assert_eq!(
+        import(&target, &pool(), original.as_slice()).await,
+        Err(ImportError::Store(StoreError::ImportUnkeptRow {
+            kind: "suspension".to_string()
+        }))
+    );
+    assert!(empty(&target).await);
+}
+
+/// WHY: a version 3 file holds no suspension and steps to the current
+/// version unchanged, so a store exported before suspensions were carried
+/// still crosses whole.
+#[tokio::test]
+async fn a_version_3_file_imports_through_its_one_step() {
+    let mut whole = lines(&exported(&source().await).await);
+    whole[0]["header"]["schema_version"] = json!(3);
+    let target = MemoryStore::new();
+    let report = import(&target, &pool(), file(&whole).as_slice())
+        .await
+        .unwrap();
+    assert_eq!(
+        (report.from, report.to, report.applied.as_slice()),
+        (3, SCHEMA_VERSION, &[3][..])
+    );
+    assert_eq!(report.imported.pages, 3);
 }

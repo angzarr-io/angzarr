@@ -496,6 +496,12 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
     fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
         self.inner.letter_reads()
     }
+
+    /// The runtime state underneath's, where the store underneath keeps
+    /// it: used as it is, never faulted.
+    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
+        self.inner.runtime_store()
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {

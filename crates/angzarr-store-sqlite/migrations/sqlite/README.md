@@ -46,6 +46,7 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0010 | Contiguous sequences, the database's own guarantee. |
 | 0011 | An import's bulk-load mark. |
 | 0012 | An outbox entry's trigger. |
+| 0013 | The runtime's operational state (`runtime_state`): suspensions. |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in
@@ -85,6 +86,15 @@ read walks an edition stream back through its ancestors in SQL. A purge appends 
 tombstone at the head before deleting the events below it, so a stream is
 dense from 0 or from its latest tombstone. It touches no row, so the
 backfills and the wire stamp do not know of it.
+
+Migration 0013 adds `runtime_state`, the runtime's durable operational
+state (decisions 14.163 and 14.165; angzarr-ports' `RuntimeStore`), kept
+beside the positions and the dead letters and never as events. A row is
+one record of the kind its `kind` names; the one kind is a suspension
+(`'suspension'`): its aggregate (`domain`), its root (sixteen bytes, or
+`x''` for every root) and its component (`''` for every event handler).
+An export carries its rows after the streams' and an import restores
+them; an import refuses a store holding any.
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
 purges left it, which 0010's trigger refuses: one starting at its tombstone,

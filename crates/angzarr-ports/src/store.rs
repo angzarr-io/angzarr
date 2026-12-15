@@ -30,6 +30,7 @@ use prost_types::Timestamp;
 
 use crate::error::StoreError;
 use crate::readiness::LetterCounts;
+use crate::runtime_store::Suspension;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
 
@@ -288,6 +289,16 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// holds no stream by one. A store that keeps letters offers them (the
     /// `dead_letters` contract holds it to).
     fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
+        None
+    }
+
+    /// The runtime's operational state the store keeps, when it keeps it
+    /// ([`RuntimeStore`](crate::RuntimeStore)): what a runtime holding the
+    /// store as a plain [`Store`] keeps its suspensions in (decisions
+    /// 14.163 and 14.165). By default none: a store that keeps none
+    /// suspends nothing. A store that keeps it offers it (the
+    /// `runtime_store_contract!` suite holds it to).
+    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
         None
     }
 }
@@ -869,6 +880,10 @@ pub enum ExportRow {
         component: String,
         stored: Vec<u8>,
     },
+    /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
+    /// runtime's operational state, which an export carries (decision
+    /// 14.165).
+    Suspension(Suspension),
     /// A pending outbox entry ([`Outbox`]). Its stream is not given: an
     /// exporter refuses a store with one (store-export-import plan, D5
     /// (a)), so it is listed only so that nothing a store keeps is left
@@ -888,7 +903,9 @@ pub enum ExportRow {
 /// stream holding any row: events, a snapshot, a position above 0 or a
 /// dead letter. Within a stream: its own pages by sequence, then its
 /// snapshot, then the positions on it by handler, then the dead letters
-/// about it in key order ([`DeadLetterKey`]). Then the pending outbox
+/// about it in key order ([`DeadLetterKey`]). Then the suspensions in
+/// place, in their order ([`Suspension`]), from a store that keeps them
+/// ([`RuntimeStore`](crate::RuntimeStore)). Then the pending outbox
 /// entries, as [`Outbox::pending`] gives them. The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
 /// orders nothing (there is no order across streams: decision 14.35).
@@ -924,6 +941,11 @@ pub enum ImportRow {
     },
     /// A dead letter, under its own key ([`DeadLetter::key`]).
     DeadLetter(DeadLetter),
+    /// A suspension, put in place as it was: landed only by a store that
+    /// keeps the runtime's operational state
+    /// ([`RuntimeStore`](crate::RuntimeStore)), refused
+    /// [`StoreError::ImportUnkeptRow`] by any other.
+    Suspension(Suspension),
 }
 
 /// What an import landed: how many streams held any row, and how many rows
@@ -935,6 +957,7 @@ pub struct Imported {
     pub snapshots: u64,
     pub positions: u64,
     pub dead_letters: u64,
+    pub suspensions: u64,
 }
 
 /// Opt-in: an exported store's rows landed into an EMPTY store, at once:
@@ -943,7 +966,7 @@ pub struct Imported {
 /// move), never a repair path.
 ///
 /// - **Empty target only.** A store holding any event, snapshot, position,
-///   dead letter or outbox entry is refused
+///   dead letter, suspension or outbox entry is refused
 ///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
 ///   still empty. Watchers see one commit, and the change feed one touch
@@ -957,8 +980,12 @@ pub struct Imported {
 ///   imported, ended last), whatever order its rows come in; parent
 ///   editions land before the streams forked from them. A second row of
 ///   one snapshot, position or dead letter is a bad file, refused
-///   [`StoreError::ImportDuplicateRow`]; a snapshot at or past its
-///   stream's head, [`StoreError::ImportSnapshotPastHead`].
+///   [`StoreError::ImportDuplicateRow`], as is a second of one
+///   suspension; a snapshot at or past its stream's head,
+///   [`StoreError::ImportSnapshotPastHead`].
+/// - **Nothing lost.** A suspension into a store that keeps no runtime
+///   state ([`EventStore::runtime_store`] none) is refused
+///   [`StoreError::ImportUnkeptRow`].
 pub trait Import: MaybeSend + MaybeSync {
     fn import(
         &self,
@@ -1010,6 +1037,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
         (**self).letter_reads()
+    }
+    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
+        (**self).runtime_store()
     }
 }
 

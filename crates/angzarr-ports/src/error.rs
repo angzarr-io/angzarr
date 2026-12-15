@@ -20,6 +20,7 @@
 
 use std::fmt;
 
+use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::code;
 
@@ -187,6 +188,17 @@ pub enum StoreError {
     /// it refuses. Nothing was removed; the build has no code that
     /// removes history. A build with the feature purges.
     PurgeNotEnabled,
+    /// A lift of a suspension that is not in place
+    /// ([`RuntimeStore::resume_suspension`](crate::RuntimeStore::resume_suspension)):
+    /// none of its aggregate, root and component (or every handler) is
+    /// kept (NOT_FOUND `ANGZARR_REASON_SUSPENSION_NOT_FOUND`). Nothing was
+    /// changed.
+    SuspensionNotFound {
+        suspension: Box<crate::runtime_store::Suspension>,
+    },
+    /// An import holding a `kind` row (a `suspension`) into a store that
+    /// keeps no such state: it would be lost. Nothing was written.
+    ImportUnkeptRow { kind: String },
 }
 
 impl From<crate::stream::StreamRef<'_>> for Cover {
@@ -327,7 +339,9 @@ impl StoreError {
             | StoreError::WireNewerThanBuild { .. }
             | StoreError::WireUnknownVersion { .. }
             | StoreError::WireLegacyTransient { .. }
-            | StoreError::PurgeNotEnabled => None,
+            | StoreError::PurgeNotEnabled
+            | StoreError::SuspensionNotFound { .. }
+            | StoreError::ImportUnkeptRow { .. } => None,
             StoreError::WireUnrecognised { stream, .. } => Some(stream),
         }
     }
@@ -449,6 +463,8 @@ impl StoreError {
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
             StoreError::WireLegacyTransient { .. } => code!("store-wire-legacy-transient"),
             StoreError::PurgeNotEnabled => code!("store-purge-not-enabled"),
+            StoreError::SuspensionNotFound { .. } => code!("store-suspension-not-found"),
+            StoreError::ImportUnkeptRow { .. } => code!("store-import-unkept-row"),
         }
     }
 
@@ -522,9 +538,10 @@ impl StoreError {
             | StoreError::MigrationIrreversible { .. } => self.migration_args(),
             StoreError::BackupExists { target } => vec![("target", Arg::Str(target.clone()))],
             StoreError::ImportTargetNotEmpty | StoreError::PurgeNotEnabled => Vec::new(),
-            StoreError::ImportDuplicateRow { .. } | StoreError::ImportSnapshotPastHead { .. } => {
-                self.import_args()
-            }
+            StoreError::ImportDuplicateRow { .. }
+            | StoreError::ImportSnapshotPastHead { .. }
+            | StoreError::ImportUnkeptRow { .. } => self.import_args(),
+            StoreError::SuspensionNotFound { .. } => self.runtime_args(),
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
                 ("build", Arg::Uint(u64::from(*build))),
@@ -572,6 +589,29 @@ impl StoreError {
         }
     }
 
+    /// The args of the runtime store's refusals: a suspension named by
+    /// its component, aggregate and root, each empty where it names none.
+    fn runtime_args(&self) -> Vec<(&'static str, Arg)> {
+        match self {
+            StoreError::SuspensionNotFound { suspension } => vec![
+                (
+                    "component",
+                    Arg::Str(suspension.component.clone().unwrap_or_default()),
+                ),
+                ("aggregate", Arg::Str(suspension.aggregate.clone())),
+                (
+                    "root",
+                    Arg::Str(
+                        (suspension.root.as_ref())
+                            .map(ToString::to_string)
+                            .unwrap_or_default(),
+                    ),
+                ),
+            ],
+            _ => Vec::new(),
+        }
+    }
+
     /// The args of an import's refusals of a bad file.
     fn import_args(&self) -> Vec<(&'static str, Arg)> {
         match self {
@@ -593,6 +633,7 @@ impl StoreError {
                 ("sequence", Arg::Uint(*sequence)),
                 ("head", Arg::Uint(*head)),
             ],
+            StoreError::ImportUnkeptRow { kind } => vec![("kind", Arg::Str(kind.clone()))],
             _ => Vec::new(),
         }
     }
@@ -615,7 +656,9 @@ impl StoreError {
             | StoreError::EditionAlreadyForked { .. }
             | StoreError::EditionEnded { .. }
             | StoreError::ImportDuplicateRow { .. }
-            | StoreError::ImportSnapshotPastHead { .. } => Recovery::Invalid,
+            | StoreError::ImportSnapshotPastHead { .. }
+            | StoreError::ImportUnkeptRow { .. }
+            | StoreError::SuspensionNotFound { .. } => Recovery::Invalid,
             StoreError::NewerThanBuild { .. }
             | StoreError::BackupExists { .. }
             | StoreError::ImportTargetNotEmpty
@@ -752,5 +795,11 @@ pub(crate) fn samples() -> Vec<StoreError> {
             dead_letters: 1,
         },
         StoreError::PurgeNotEnabled,
+        crate::runtime_store::Suspension::of_stream("order", Uuid::from_bytes([7; 16]))
+            .for_component("order-summary")
+            .not_found(),
+        StoreError::ImportUnkeptRow {
+            kind: "suspension".to_string(),
+        },
     ]
 }

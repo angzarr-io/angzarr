@@ -69,6 +69,18 @@ pub(crate) enum DeadLetters {
     Letter,
 }
 
+/// The runtime's operational state (migration 0013): a row per record,
+/// its kind first. A suspension's row: `''` for every handler, `x''` for
+/// every root.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum RuntimeState {
+    Table,
+    Kind,
+    Domain,
+    Root,
+    Component,
+}
+
 /// The change feed (migration 0007): a row per stream written or purged.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum Changes {

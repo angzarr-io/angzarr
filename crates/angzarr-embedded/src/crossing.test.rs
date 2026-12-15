@@ -26,7 +26,10 @@ async fn a_store_exported_at_82f01b8_imports_and_folds_as_it_did_there() {
     let pool = descriptor_pool(&[APP]).unwrap();
     let store = MemoryStore::new();
     let report = import(&store, &pool, EXPORT).await.unwrap();
-    assert_eq!((report.from, report.applied.as_slice()), (1, &[1, 2][..]));
+    assert_eq!(
+        (report.from, report.applied.as_slice()),
+        (1, &[1, 2, 3][..])
+    );
     assert_eq!(
         report.imported,
         Imported {
@@ -35,6 +38,7 @@ async fn a_store_exported_at_82f01b8_imports_and_folds_as_it_did_there() {
             snapshots: 1,
             positions: 2,
             dead_letters: 3,
+            suspensions: 0,
         }
     );
     let left_out = |line, why| LeftOut { line, why };

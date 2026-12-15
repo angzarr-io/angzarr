@@ -33,6 +33,7 @@
 //! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
+//! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`EventStore::runtime_store`] | opt-in |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and counted per component for its readiness ([`LetterCounts`]) | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |
@@ -46,11 +47,12 @@
 //!   `wasm32`, where a browser backend's futures need not be. **A native
 //!   backend whose futures are not `Send` is not supported.**
 //! - **dyn.** [`dyn_store`] boxes a port only where a caller holds it as a
-//!   trait object: [`DynReadUntilTime`] and [`DynOutbox`].
+//!   trait object: [`DynReadUntilTime`], [`DynOutbox`], [`DynLetterReads`]
+//!   and [`DynRuntimeStore`].
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator holds
 //!   through one (the base ports, [`ListStreams`], [`Processed`],
 //!   [`ReadByCorrelation`], [`ReadUntilTime`], [`Watch`], [`EditionKnown`],
-//!   [`CommitNotify`], [`DeadLetterStore`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`]
+//!   [`CommitNotify`], [`DeadLetterStore`], [`RuntimeStore`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`]
 //!   again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
 //!
@@ -91,6 +93,7 @@ mod error;
 pub mod import;
 mod notify;
 mod readiness;
+mod runtime_store;
 mod send;
 mod store;
 mod stream;
@@ -109,7 +112,7 @@ pub mod faulty;
 pub mod memory;
 
 pub use changes::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
-pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime};
+pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
 pub use error::{Arg, Cause, Recovery, StoreError};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
@@ -119,6 +122,7 @@ pub use readiness::{
     held_at_failure, held_by_letters, letter_holds, Against, CountsAgainst, Holds, LetterCount,
     LetterCounts, Mode,
 };
+pub use runtime_store::{RuntimeStore, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{

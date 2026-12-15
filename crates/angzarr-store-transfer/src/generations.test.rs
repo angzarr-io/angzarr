@@ -20,14 +20,14 @@ fn v1_file(lines: &[Value]) -> v1::Export {
 }
 
 /// `file`, carried to the current version.
-fn current(file: v1::Export) -> Migrated<v3::Export> {
+fn current(file: v1::Export) -> Migrated<v4::Export> {
     registry()
         .migrate_from(file, 1)
         .expect("version 1 migrates")
 }
 
 /// The current records as JSON.
-fn json_of(export: &v3::Export) -> Vec<Value> {
+fn json_of(export: &v4::Export) -> Vec<Value> {
     (export.records.iter())
         .map(|r| serde_json::to_value(&r.record).unwrap())
         .collect()
@@ -52,7 +52,7 @@ fn the_registry_runs_from_one_to_the_current_version_in_contiguous_steps() {
     let registry = registry();
     assert_eq!(registry.oldest(), 1);
     assert_eq!(registry.current(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(SCHEMA_VERSION, 4);
 }
 
 /// WHY: the files written before `schema_version` say their version by
@@ -102,10 +102,10 @@ fn a_schema_version_is_an_integer_and_a_newer_one_is_refused() {
         );
     }
     assert_eq!(
-        registry().readable(4),
+        registry().readable(5),
         Err(MigrateError::TooNew {
-            found: 4,
-            current: 3
+            found: 5,
+            current: 4
         })
     );
 }
@@ -121,7 +121,7 @@ fn a_page_and_snapshot_at_zero_get_a_present_sequence() {
         json!({"snapshot": {"cover": v1_cover(), "snapshot": {"state": {"@type": "/app.S"}}}}),
     ]);
     let migrated = current(file);
-    assert_eq!(migrated.applied, [1, 2]);
+    assert_eq!(migrated.applied, [1, 2, 3]);
     let records = json_of(&migrated.object);
     assert_eq!(records[0]["page"]["page"]["sequence"], json!({}));
     assert_eq!(
@@ -343,5 +343,58 @@ fn a_left_out_record_is_a_code_and_its_line() {
     assert_eq!(
         left.to_string(),
         "angzarr-store-transfer-left-out-edition-removal line=9"
+    );
+}
+
+/// `lines`, records of version 3, each at line 2 on.
+fn v3_file(lines: &[Value]) -> v3::Export {
+    v3::Export {
+        records: (2u64..)
+            .zip(lines)
+            .map(|(line, record)| Lined {
+                line,
+                record: serde_json::from_value(record.clone()).expect("a version 3 record"),
+            })
+            .collect(),
+        left_out: Vec::new(),
+    }
+}
+
+/// WHY: version 4 adds the suspension record (decision 14.165) and
+/// changes nothing else: a version 3 file steps to it record for record,
+/// each at its own line, byte for byte as JSON.
+#[test]
+fn version_3_steps_to_4_unchanged() {
+    let cover = json!({"aggregate": "tasks", "root": uuid(1)});
+    let given = [
+        json!({"page": {"cover": cover, "page": {"event": {"@type": "/app.E"}, "sequence": {}}}}),
+        json!({"position": {"cover": cover, "handler": "h", "next": "1"}}),
+        json!({"end": {"records": "2", "streams": [{"cover": cover, "pages": "1",
+            "head": "1", "positions": "1", "deadLetters": "0"}]}}),
+    ];
+    let migrated = registry()
+        .migrate_from(v3_file(&given), 3)
+        .expect("version 3 migrates");
+    assert_eq!(migrated.applied, [3]);
+    assert_eq!(json_of(&migrated.object), given);
+    let lines: Vec<u64> = (migrated.object.records.iter()).map(|r| r.line).collect();
+    assert_eq!(lines, [2, 3, 4]);
+}
+
+/// WHY: version 3 never wrote a suspension: one in a file that says it is
+/// version 3 is refused as a key that version did not write, never taken
+/// as a version 4 record on a guess.
+#[test]
+fn a_suspension_in_a_version_3_file_is_refused() {
+    let record = json!({"suspension": {"aggregate": "tasks"}});
+    assert!(serde_json::from_value::<v3::Record>(record.clone()).is_err());
+    let read: v4::Record = serde_json::from_value(record).expect("a version 4 record");
+    assert_eq!(
+        read,
+        v4::Record::Suspension(v4::SuspensionRecord {
+            aggregate: "tasks".to_string(),
+            root: None,
+            component: None,
+        })
     );
 }

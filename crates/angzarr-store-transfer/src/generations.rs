@@ -1,7 +1,7 @@
 //! The file's versions and the steps between them (the project's rule,
 //! "Persisted formats carry their own version"). A file says its version
 //! once, in its header ([`version_of`]); each version this build reads
-//! keeps the code that parsed it, frozen ([`v1`], [`v2`], [`v3`]), and a
+//! keeps the code that parsed it, frozen ([`v1`], [`v2`], [`v3`], [`v4`]), and a
 //! tidemark [`Registry`] steps a file from its version to the next, in
 //! memory, up to [`SCHEMA_VERSION`](crate::SCHEMA_VERSION) ([`registry`]).
 //! Reading never writes: storing an older file at the current version is
@@ -19,6 +19,7 @@
 //! | 1 | `"generation": "20261019"` | angzarr `82f01b8` and before (spec `153e6aa`) |
 //! | 2 | `"generation": "20261209"` | angzarr `7741044` (spec `d80461b`) |
 //! | 3 | `"generation": "20261210"`, then `"schema_version": 3` | angzarr `39fea79` on (spec `cd71fc5`) |
+//! | 4 | `"schema_version": 4` | angzarr with the runtime store on (spec `3193e2c`): a `suspension` record (decision 14.165) |
 //!
 //! A version 3 file written before the spec held the tombstone (angzarr
 //! `39fea79` to `d6b1439`) names angzarr-ports' `StreamClosed`; it is read
@@ -35,6 +36,7 @@ pub use crate::record::{At, Count};
 pub mod v1;
 pub mod v2;
 pub mod v3;
+pub mod v4;
 
 /// The header's key for the file's version.
 pub const VERSION_KEY: &str = "schema_version";
@@ -105,10 +107,11 @@ impl Diagnostic for LeftOut {
 /// The steps from [`OLDEST`] to the current version, checked: a version
 /// added without its step fails here, when it is built
 /// (`generations.test.rs` builds it).
-pub fn registry() -> Registry<v3::Export> {
-    Registry::<v3::Export>::builder(OLDEST, crate::SCHEMA_VERSION)
+pub fn registry() -> Registry<v4::Export> {
+    Registry::<v4::Export>::builder(OLDEST, crate::SCHEMA_VERSION)
         .forward::<v1::Export, v2::Export>(1)
         .forward::<v2::Export, v3::Export>(2)
+        .forward::<v3::Export, v4::Export>(3)
         .build()
         .expect("the steps run from the oldest version to the current one by one")
 }

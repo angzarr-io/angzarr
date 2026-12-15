@@ -59,6 +59,7 @@
 //! | `import` | [`Import`] | a store |
 //! | `import_dead_letters` | [`Import`], [`DeadLetterStore`] | a store |
 //! | `import_watch` | [`Import`], [`Watch`] | a store |
+//! | `import_keeps_no_runtime_state` | [`Import`], a store keeping no [`RuntimeStore`](crate::RuntimeStore) | a store |
 //! | `export_import` | [`Import`], [`Export`], [`DeadLetterStore`] | a store |
 //! | `migrations` | [`Migrations`] | an opened store |
 //! | `backup` | [`Migrations`], [`Backup`] | a [`BackupFixture`] |
@@ -129,6 +130,7 @@ use crate::error::StoreError;
 use crate::migrate::{latest, AppliedMigration, Backup, Migration, MigrationStatus, Migrations};
 use crate::notify::CommitNotify;
 use crate::readiness::{LetterCount, LetterCounts};
+use crate::runtime_store::Suspension;
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
@@ -141,6 +143,9 @@ use crate::tombstone;
 
 #[path = "changes_contract.rs"]
 pub mod changes;
+
+#[path = "runtime_store_contract.rs"]
+pub mod runtime_store;
 
 // ------------------------------------------------------------- the fixtures
 
@@ -4512,6 +4517,7 @@ enum Exported {
     Snapshot(Cover, Snapshot),
     Position(Cover, String, u64),
     DeadLetter(Box<DeadLetter>),
+    Suspension(Suspension),
     Outbox(OutboxEntry),
 }
 
@@ -4558,6 +4564,7 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 );
                 Exported::DeadLetter(Box::new(DeadLetter { stream, at, letter }))
             }
+            ExportRow::Suspension(suspension) => Exported::Suspension(suspension),
             ExportRow::Outbox(entry) => Exported::Outbox(entry),
         })
         .collect()
@@ -4853,6 +4860,33 @@ where
     let s = main_stream("refused", 1);
     put_dead_letters(&store, &[dead_letter(s, DeadLetterAt::Sequence(0), "c", 1)]).await;
     refused_over(&store, "a dead letter").await;
+}
+
+/// Decision 14.165: a suspension is operational state an import must not
+/// lose. A store that keeps none (its [`EventStore::runtime_store`] none)
+/// refuses an import holding one, and lands nothing of it. A store that
+/// keeps it runs `runtime_store_contract!`'s `import` arm instead.
+pub async fn an_import_holding_a_suspension_into_a_store_keeping_none_is_refused<S>(store: S)
+where
+    S: Store + Import,
+{
+    assert!(
+        store.runtime_store().is_none(),
+        "this section is a store's that keeps no runtime state"
+    );
+    let s = main_stream("order", 1);
+    let mut rows = page_rows(s, &[page(0, 1)]);
+    rows.push(ImportRow::Suspension(
+        Suspension::of_stream("order", s.root).for_component("summary"),
+    ));
+    assert_eq!(
+        store.import(&rows).await,
+        Err(StoreError::ImportUnkeptRow {
+            kind: "suspension".to_string()
+        }),
+        "a suspension it cannot keep is refused"
+    );
+    assert_eq!(pages_read(&store, s).await, [], "nothing of it landed");
 }
 
 /// I1f: an import is one file into an empty store: a second snapshot of
@@ -5463,6 +5497,11 @@ macro_rules! store_contract {
     (import_dead_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             an_imported_dead_letter_reads_back_by_key,
+        );
+    };
+    (import_keeps_no_runtime_state, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            an_import_holding_a_suspension_into_a_store_keeping_none_is_refused,
         );
     };
     (import_watch, $(#[$t:meta])+, $f:expr) => {

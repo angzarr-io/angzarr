@@ -38,8 +38,8 @@ use angzarr_ports::{
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
     EventStore, Export, ExportRow, Head, Import, ImportRow, Imported, LetterCounts, ListStreams,
     Mark, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore,
-    ReadUnit, ReadUntilTime, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Uuid,
-    Watch, WireStamp, Write, Written,
+    ReadUnit, ReadUntilTime, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange,
+    StreamRef, Suspension, Uuid, Watch, WireStamp, Write, Written,
 };
 use prost::Message;
 use prost_types::Timestamp;
@@ -1156,6 +1156,12 @@ impl EventStore for SqliteStore {
         Some(self)
     }
 
+    /// It keeps the runtime's operational state ([`RuntimeStore`]), and
+    /// offers it.
+    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
+        Some(self)
+    }
+
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted, the
@@ -1407,6 +1413,60 @@ impl DeadLetterStore for SqliteStore {
             counts.count(&rows::dead_letter(&cover, kind, &at, &letter)?.letter);
         }
         Ok(counts)
+    }
+}
+
+/// `rows` of `runtime_state`, `(domain, root, component)` each, as
+/// suspensions.
+fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspension>, StoreError> {
+    (rows.into_iter())
+        .map(|row| {
+            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
+            rows::suspension(
+                row.try_get(0).map_err(unavailable)?,
+                &root,
+                row.try_get(2).map_err(unavailable)?,
+            )
+        })
+        .collect()
+}
+
+/// The runtime's operational state in table `runtime_state` (migration
+/// 0013), each call one statement on its own: a suspension put or lifted
+/// is pushed to the store's followers as any commit is.
+impl RuntimeStore for SqliteStore {
+    async fn suspend(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        let mut ex = self.conn.exec().await?;
+        let put = ex.execute(statements::put_suspension(suspension)?).await;
+        drop(ex);
+        self.pushed(put.map(|_| ()))
+    }
+
+    /// One delete of exactly its row: none deleted is
+    /// [`StoreError::SuspensionNotFound`].
+    async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        let mut ex = self.conn.exec().await?;
+        let lifted = ex.execute(statements::lift_suspension(suspension)).await;
+        drop(ex);
+        match self.pushed(lifted)? {
+            0 => Err(suspension.not_found()),
+            _ => Ok(()),
+        }
+    }
+
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspension>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        suspensions(ex.rows(statements::suspensions_of(component)).await?)
+    }
+
+    async fn is_suspended(
+        &self,
+        component: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<bool, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        let found = ex.rows(statements::suspended(component, stream)).await?;
+        Ok(!found.is_empty())
     }
 }
 
@@ -1836,7 +1896,8 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     /// Land a checked import plan into this transaction: refused
     /// [`StoreError::ImportTargetNotEmpty`] if the store holds a row; its
     /// streams' pages under migration 0011's bulk-load mark, each stream
-    /// touched once; then its snapshots, positions and dead letters.
+    /// touched once; then its snapshots, positions, dead letters and
+    /// suspensions.
     async fn land_import(&mut self, plan: &ImportPlan) -> Result<(), StoreError> {
         if !self.rows(statements::holds_any_row()).await?.is_empty() {
             return Err(StoreError::ImportTargetNotEmpty);
@@ -1862,6 +1923,10 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         }
         for letter in &plan.dead_letters {
             self.put_dead_letter(letter).await?;
+        }
+        for suspension in &plan.suspensions {
+            self.execute(statements::put_suspension(suspension)?)
+                .await?;
         }
         Ok(())
     }
@@ -1891,7 +1956,8 @@ impl Export for SqliteStore {
     /// (under WAL its moment is its first read's, and it waits on no
     /// writer), so on a store opened by
     /// [`to_read`](crate::connect::to_read) too; gathered by
-    /// stream in the key's order, then the pending outbox. Pages,
+    /// stream in the key's order, then the suspensions in their order,
+    /// then the pending outbox. Pages,
     /// snapshots and letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
         self.conn
@@ -1937,9 +2003,11 @@ impl Export for SqliteStore {
                         stored: row.try_get(6).map_err(unavailable)?,
                     })
                 })?;
+                let held = moment.rows(statements::export_suspensions()).await?;
                 let pending = moment.rows(statements::pending(usize::MAX)).await?;
                 let outbox = outbox_entries(pending)?;
                 let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
+                rows.extend(suspensions(held)?.into_iter().map(ExportRow::Suspension));
                 rows.extend(outbox.into_iter().map(ExportRow::Outbox));
                 Ok(rows)
             })
@@ -1970,3 +2038,7 @@ mod concurrency_tests;
 #[cfg(test)]
 #[path = "held.test.rs"]
 mod held_tests;
+
+#[cfg(test)]
+#[path = "runtime_state.test.rs"]
+mod runtime_state_tests;

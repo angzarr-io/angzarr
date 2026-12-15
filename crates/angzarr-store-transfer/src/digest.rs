@@ -19,7 +19,7 @@ use serde_json::Value;
 use tidemark::{Registry, Version};
 
 use crate::error::ImportError;
-use crate::generations::{self, v1, v2, v3, Count, Lined};
+use crate::generations::{self, v1, v2, v3, v4, Count, Lined};
 use crate::import::Decoder;
 use crate::SCHEMA_VERSION;
 
@@ -75,10 +75,13 @@ impl From<Digest<v2::Cover>> for Digest<v3::Cover> {
 }
 
 /// The digest's steps, as the export's ([`generations::registry`]).
-fn registry() -> Registry<Digest<v3::Cover>> {
-    Registry::<Digest<v3::Cover>>::builder(generations::OLDEST, SCHEMA_VERSION)
+/// Version 4 spells a cover as version 3 does (the same type), so its
+/// step changes nothing.
+fn registry() -> Registry<Digest<v4::Cover>> {
+    Registry::<Digest<v4::Cover>>::builder(generations::OLDEST, SCHEMA_VERSION)
         .forward::<Digest<v1::Cover>, Digest<v2::Cover>>(1)
         .forward::<Digest<v2::Cover>, Digest<v3::Cover>>(2)
+        .forward::<Digest<v3::Cover>, Digest<v4::Cover>>(3)
         .build()
         .expect("the steps run from the oldest version to the current one by one")
 }
@@ -150,7 +153,7 @@ pub fn compare_digests<R1: BufRead, R2: BufRead>(
 /// head and state.
 type Streams = BTreeMap<Vec<u8>, (Cover, u64, Option<angzarr_ports::angzarr_proto::Any>)>;
 
-fn streams(decoder: &Decoder<'_>, digest: Digest<v3::Cover>) -> Result<Streams, ImportError> {
+fn streams(decoder: &Decoder<'_>, digest: Digest<v4::Cover>) -> Result<Streams, ImportError> {
     let mut streams = BTreeMap::new();
     for Lined { line, record } in digest.lines {
         let cover: Cover = decoder.cover(&record.cover, line)?;
@@ -165,7 +168,7 @@ fn streams(decoder: &Decoder<'_>, digest: Digest<v3::Cover>) -> Result<Streams, 
 
 /// A digest read and stepped to the current version: at its header's
 /// version, or at `version` without a header.
-fn read<R: BufRead>(input: R, version: Version) -> Result<Digest<v3::Cover>, ImportError> {
+fn read<R: BufRead>(input: R, version: Version) -> Result<Digest<v4::Cover>, ImportError> {
     let mut lines = Vec::new();
     for (number, line) in (1u64..).zip(input.lines()) {
         let line = line.map_err(|e| ImportError::Read {
@@ -197,7 +200,7 @@ fn read<R: BufRead>(input: R, version: Version) -> Result<Digest<v3::Cover>, Imp
     let migrated = match version {
         1 => registry.migrate_from(parsed::<v1::Cover>(&lines)?, 1),
         2 => registry.migrate_from(parsed::<v2::Cover>(&lines)?, 2),
-        _ => registry.migrate_from(parsed::<v3::Cover>(&lines)?, version),
+        _ => registry.migrate_from(parsed::<v4::Cover>(&lines)?, version),
     };
     Ok(migrated
         .map_err(|cause| ImportError::Migrate { line: 0, cause })?

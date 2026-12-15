@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 
 use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot, Uuid};
-use angzarr_ports::{DeadLetter, DeadLetterAt, ExportRow, Import, ImportRow, Imported, Migrations};
+use angzarr_ports::{
+    DeadLetter, DeadLetterAt, ExportRow, Import, ImportRow, Imported, Migrations, Suspension,
+};
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
 use serde::de::DeserializeOwned;
@@ -20,7 +22,7 @@ use tidemark::{Migrated, Version};
 
 use crate::error::ImportError;
 use crate::export::{check_ledger, write_file};
-use crate::generations::{self, v1, v2, v3, At, Count, LeftOut, Lined};
+use crate::generations::{self, v1, v2, v3, v4, At, Count, LeftOut, Lined};
 use crate::{ExportError, FORMAT};
 
 /// A file read and checked, landing nothing: its version and the steps
@@ -176,6 +178,7 @@ fn export_row(row: &ImportRow) -> ExportRow {
             component: letter.letter.source_component.clone(),
             stored: letter.letter.encode_to_vec(),
         },
+        ImportRow::Suspension(suspension) => ExportRow::Suspension(suspension.clone()),
     }
 }
 
@@ -238,7 +241,7 @@ fn read<R: BufRead>(input: R) -> Result<(Header, Vec<(u64, Value)>), ImportError
 fn stepped(
     header: &Map<String, Value>,
     lines: &[(u64, Value)],
-) -> Result<Migrated<v3::Export>, ImportError> {
+) -> Result<Migrated<v4::Export>, ImportError> {
     let at_header = |cause| ImportError::Migrate { line: 1, cause };
     let version = generations::version_of(header).map_err(at_header)?;
     let registry = generations::registry();
@@ -257,14 +260,21 @@ fn stepped(
             },
             2,
         ),
-        _ => {
-            let mut current = v3::Export {
+        3 => {
+            let mut third = v3::Export {
                 records: parsed(lines)?,
                 ..v3::Export::default()
             };
-            v3::tombstones_named_by_the_spec(&mut current);
-            registry.migrate_from(current, version)
+            v3::tombstones_named_by_the_spec(&mut third);
+            registry.migrate_from(third, 3)
         }
+        _ => registry.migrate_from(
+            v4::Export {
+                records: parsed(lines)?,
+                ..v4::Export::default()
+            },
+            version,
+        ),
     };
     migrated.map_err(|cause| ImportError::Migrate { line: 0, cause })
 }
@@ -302,11 +312,12 @@ struct Tally {
 /// between the header and it, and each stream's ([`ImportError::Truncated`]
 /// when the end is missing, not last, or counts other records;
 /// [`ImportError::CountsDiffer`] when a stream's counts differ). A stream
-/// the end counts nothing of (its records all left out) is no stream.
-fn held_to_end(records: &[Lined<v3::Record>]) -> Result<(), ImportError> {
+/// the end counts nothing of (its records all left out) is no stream, and
+/// a suspension is no stream's: the end counts it among the records alone.
+fn held_to_end(records: &[Lined<v4::Record>]) -> Result<(), ImportError> {
     let body = records.len().saturating_sub(1) as u64;
     let Some(Lined {
-        record: v3::Record::End(end),
+        record: v4::Record::End(end),
         ..
     }) = records.last()
     else {
@@ -347,9 +358,9 @@ fn held_to_end(records: &[Lined<v3::Record>]) -> Result<(), ImportError> {
 
 /// `record` counted under its stream; an `end` before the last line is
 /// a file cut and joined.
-fn tally(record: &v3::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(), ImportError> {
-    let (cover, add): (&v3::Cover, &dyn Fn(&mut Tally)) = match record {
-        v3::Record::Page(p) => {
+fn tally(record: &v4::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(), ImportError> {
+    let (cover, add): (&v4::Cover, &dyn Fn(&mut Tally)) = match record {
+        v4::Record::Page(p) => {
             let sequence = (p.page.sequence.as_ref())
                 .and_then(|s| s.sequence)
                 .map_or(0, |Count(n)| n);
@@ -358,15 +369,16 @@ fn tally(record: &v3::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(
                 t.head = sequence + 1;
             })
         }
-        v3::Record::Snapshot(s) => {
+        v4::Record::Snapshot(s) => {
             let sequence = (s.snapshot.sequence.as_ref())
                 .and_then(|s| s.sequence)
                 .map_or(0, |Count(n)| n);
             (&s.cover, &move |t: &mut Tally| t.snapshot = Some(sequence))
         }
-        v3::Record::Position(p) => (&p.cover, &|t: &mut Tally| t.positions += 1),
-        v3::Record::DeadLetter(d) => (&d.cover, &|t: &mut Tally| t.dead_letters += 1),
-        v3::Record::End(end) => {
+        v4::Record::Position(p) => (&p.cover, &|t: &mut Tally| t.positions += 1),
+        v4::Record::DeadLetter(d) => (&d.cover, &|t: &mut Tally| t.dead_letters += 1),
+        v4::Record::Suspension(_) => return Ok(()),
+        v4::Record::End(end) => {
             return Err(ImportError::Truncated {
                 expected: end.records.0,
                 found: 0,
@@ -378,7 +390,7 @@ fn tally(record: &v3::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(
 }
 
 /// A cover as a refusal names it, and as streams are told apart: its JSON.
-fn cover_key(cover: &v3::Cover) -> String {
+fn cover_key(cover: &v4::Cover) -> String {
     serde_json::to_string(cover).unwrap_or_default()
 }
 
@@ -414,7 +426,7 @@ impl<'p> Decoder<'p> {
     }
 
     /// A cover of the current version, as the build's.
-    pub(crate) fn cover(&self, cover: &v3::Cover, line: u64) -> Result<Cover, ImportError> {
+    pub(crate) fn cover(&self, cover: &v4::Cover, line: u64) -> Result<Cover, ImportError> {
         self.message(&self.cover, cover, line)
     }
 
@@ -429,41 +441,50 @@ impl<'p> Decoder<'p> {
     }
 
     /// `lined`'s row; none for the end.
-    fn row(&self, lined: &Lined<v3::Record>) -> Result<Option<ImportRow>, ImportError> {
+    fn row(&self, lined: &Lined<v4::Record>) -> Result<Option<ImportRow>, ImportError> {
         let line = lined.line;
         Ok(Some(match &lined.record {
-            v3::Record::Page(p) => ImportRow::Page {
+            v4::Record::Page(p) => ImportRow::Page {
                 stream: self.message(&self.cover, &p.cover, line)?,
                 page: self.message(&self.page, &p.page, line)?,
             },
-            v3::Record::Snapshot(s) => ImportRow::Snapshot {
+            v4::Record::Snapshot(s) => ImportRow::Snapshot {
                 stream: self.message(&self.cover, &s.cover, line)?,
                 snapshot: self.message(&self.snapshot, &s.snapshot, line)?,
             },
-            v3::Record::Position(p) => ImportRow::Position {
+            v4::Record::Position(p) => ImportRow::Position {
                 stream: self.message(&self.cover, &p.cover, line)?,
                 handler: p.handler.clone(),
                 next: p.next.0,
             },
-            v3::Record::DeadLetter(d) => ImportRow::DeadLetter(DeadLetter {
+            v4::Record::DeadLetter(d) => ImportRow::DeadLetter(DeadLetter {
                 stream: self.message(&self.cover, &d.cover, line)?,
                 at: match &d.at {
                     At::Sequence(Count(n)) => DeadLetterAt::Sequence(*n),
-                    At::CommandId(id) => {
-                        let id: Uuid = self.message(&self.uuid, id, line)?;
-                        DeadLetterAt::Command((&id).try_into().map_err(|_| {
-                            ImportError::Undecodable {
-                                line,
-                                message: Uuid::full_name(),
-                                ext_err_txt: "not 16 bytes".to_string(),
-                            }
-                        })?)
-                    }
+                    At::CommandId(id) => DeadLetterAt::Command(self.uuid(id, line)?),
                 },
                 letter: self.message(&self.letter, &d.letter, line)?,
             }),
-            v3::Record::End(_) => return Ok(None),
+            v4::Record::Suspension(s) => ImportRow::Suspension(Suspension {
+                aggregate: s.aggregate.clone(),
+                root: match &s.root {
+                    Some(root) => Some(self.uuid(root, line)?),
+                    None => None,
+                },
+                component: s.component.clone(),
+            }),
+            v4::Record::End(_) => return Ok(None),
         }))
+    }
+
+    /// A `UUID` in proto3 JSON, as the build's 16 bytes.
+    fn uuid(&self, json: &Value, line: u64) -> Result<angzarr_ports::Uuid, ImportError> {
+        let id: Uuid = self.message(&self.uuid, json, line)?;
+        (&id).try_into().map_err(|_| ImportError::Undecodable {
+            line,
+            message: Uuid::full_name(),
+            ext_err_txt: "not 16 bytes".to_string(),
+        })
     }
 
     /// `json`, a message of `descriptor` in proto3 JSON, as the build's

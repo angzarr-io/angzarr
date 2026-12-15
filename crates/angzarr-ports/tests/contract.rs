@@ -396,6 +396,17 @@ mod import_watch {
     angzarr_ports::store_contract!(import_watch, #[tokio::test], MemoryStore::new());
 }
 
+/// MemoryStore keeps no runtime state (the owner: no memory version of
+/// it now), so it refuses to import a suspension rather than lose it.
+mod import_keeps_no_runtime_state {
+    use super::*;
+    angzarr_ports::store_contract!(
+        import_keeps_no_runtime_state,
+        #[tokio::test],
+        MemoryStore::new()
+    );
+}
+
 mod export_import {
     use super::*;
     angzarr_ports::store_contract!(export_import, #[tokio::test], MemoryStore::new());

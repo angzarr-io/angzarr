@@ -12,7 +12,7 @@ use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMe
 use crate::error::{ExportError, RowAt};
 use crate::record::{
     At, Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, Header, PageRecord,
-    PositionRecord, Record, SnapshotRecord, StreamCount,
+    PositionRecord, Record, SnapshotRecord, StreamCount, SuspensionRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -174,6 +174,19 @@ fn row_at(row: &ExportRow) -> RowAt {
             stream, handler, ..
         } => ("position", stream, handler.clone()),
         ExportRow::DeadLetter { stream, at, .. } => ("dead-letter", stream, at_text(at)),
+        ExportRow::Suspension(suspension) => {
+            return RowAt {
+                kind: "suspension",
+                stream: format!(
+                    "{}:{}",
+                    suspension.aggregate,
+                    (suspension.root.as_ref())
+                        .map(ToString::to_string)
+                        .unwrap_or_default()
+                ),
+                place: suspension.component.clone().unwrap_or_default(),
+            }
+        }
         ExportRow::Outbox(entry) => {
             return RowAt {
                 kind: "outbox",
@@ -257,6 +270,17 @@ impl<'p> Writer<'p> {
                     }
                 },
                 letter: self.stored::<AngzarrDeadLetter>(&self.letter, stored, &at)?,
+            }),
+            ExportRow::Suspension(suspension) => Record::Suspension(SuspensionRecord {
+                aggregate: suspension.aggregate.clone(),
+                root: match suspension.root {
+                    Some(root) => {
+                        let root: Uuid = root.into();
+                        Some(self.json(&self.uuid, &root.encode_to_vec(), &at)?)
+                    }
+                    None => None,
+                },
+                component: suspension.component.clone(),
             }),
             ExportRow::Outbox(_) => {
                 unreachable!("an export with a pending outbox is refused first")
@@ -414,7 +438,8 @@ fn sorted(value: serde_json::Value) -> serde_json::Value {
 }
 
 /// Each stream's counts, built as its rows go by: rows come one stream at
-/// a time, so a stream's counts are the last ones while its rows last.
+/// a time, so a stream's counts are the last ones while its rows last. A
+/// suspension is no stream's: it is counted in the end's `records` alone.
 #[derive(Default)]
 struct Counts {
     streams: Vec<StreamCount>,
@@ -428,7 +453,7 @@ impl Counts {
             | ExportRow::Snapshot { stream, .. }
             | ExportRow::Position { stream, .. }
             | ExportRow::DeadLetter { stream, .. } => stream,
-            ExportRow::Outbox(_) => return Ok(()),
+            ExportRow::Suspension(_) | ExportRow::Outbox(_) => return Ok(()),
         };
         if self.last.as_ref() != Some(stream) {
             self.streams.push(StreamCount {
@@ -454,7 +479,7 @@ impl Counts {
             }
             ExportRow::Position { .. } => count.positions.0 += 1,
             ExportRow::DeadLetter { .. } => count.dead_letters.0 += 1,
-            ExportRow::Outbox(_) => {}
+            ExportRow::Suspension(_) | ExportRow::Outbox(_) => {}
         }
         Ok(())
     }

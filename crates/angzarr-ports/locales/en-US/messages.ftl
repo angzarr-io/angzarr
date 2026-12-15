@@ -40,3 +40,5 @@ store-import-target-not-empty = nothing was imported: an import lands only into 
 store-import-duplicate-row = nothing was imported: it holds a second { $kind } of stream { $stream } { $place }, so the file is not one store's
 store-import-snapshot-past-head = nothing was imported: its snapshot of stream { $stream } is at { $sequence }, at or past the stream's head { $head }
 store-purge-not-enabled = nothing was purged: purge is not enabled in this build, which keeps all history; build with the `purge` feature to purge
+store-suspension-not-found = nothing was resumed: no suspension of aggregate { $aggregate }, root { $root }, component { $component } is in place (an empty root is the whole aggregate, an empty component every handler)
+store-import-unkept-row = nothing was imported: it holds a { $kind } row, which this store does not keep, so it would be lost

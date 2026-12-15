@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 
 use crate::error::StoreError;
+use crate::runtime_store::Suspension;
 use crate::store::{is_ended, is_fork, parent_of, DeadLetter, DeadLetterAt, ImportRow, Imported};
 use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
@@ -22,13 +23,14 @@ pub struct PlannedStream {
 /// What an import lands, checked: each stream's pages, every parent
 /// edition's stream before the streams forked from it; each stream's
 /// snapshot; each handler's position above 0 on a stream; each dead
-/// letter; and their counts.
+/// letter; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
     pub snapshots: Vec<(Cover, Snapshot)>,
     pub positions: Vec<(Cover, String, u64)>,
     pub dead_letters: Vec<DeadLetter>,
+    pub suspensions: Vec<Suspension>,
     pub imported: Imported,
 }
 
@@ -57,7 +59,7 @@ impl ImportPlan {
 ///   is refused [`StoreError::EditionNotFound`];
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position on it, a dead
-///   letter's key one letter: a second is a bad file
+///   letter's key one letter, a suspension one row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]).
 pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
@@ -66,6 +68,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         snapshots,
         mut positions,
         letters,
+        suspensions,
     } = Gathered::of(rows)?;
     for (k, run) in &mut pages {
         run.sort_by_key(EventPage::plain_sequence);
@@ -91,6 +94,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         snapshots: snapshots.len() as u64,
         positions: positions.len() as u64,
         dead_letters: letters.len() as u64,
+        suspensions: suspensions.len() as u64,
     };
     Ok(ImportPlan {
         streams: (order.into_iter())
@@ -106,6 +110,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
             .map(|((k, handler), next)| (cover(&k), handler, next))
             .collect(),
         dead_letters: letters.into_values().collect(),
+        suspensions: suspensions.into_iter().collect(),
         imported,
     })
 }
@@ -119,6 +124,7 @@ struct Gathered {
     snapshots: BTreeMap<Key, Snapshot>,
     positions: BTreeMap<(Key, String), u64>,
     letters: BTreeMap<LetterPlace, DeadLetter>,
+    suspensions: BTreeSet<Suspension>,
 }
 
 impl Gathered {
@@ -130,6 +136,7 @@ impl Gathered {
             snapshots: BTreeMap::new(),
             positions: BTreeMap::new(),
             letters: BTreeMap::new(),
+            suspensions: BTreeSet::new(),
         };
         for row in rows {
             gathered.add(row)?;
@@ -184,6 +191,17 @@ impl Gathered {
                         "dead-letter",
                         &format!("{at}:{}", k.component),
                     );
+                }
+            }
+            ImportRow::Suspension(suspension) => {
+                if !self.suspensions.insert(suspension.clone()) {
+                    let scope = Cover {
+                        aggregate: suspension.aggregate.clone(),
+                        root: suspension.root.map(Into::into),
+                        edition: None,
+                    };
+                    let component = suspension.component.as_deref().unwrap_or_default();
+                    return twice(&scope, "suspension", component);
                 }
             }
         }

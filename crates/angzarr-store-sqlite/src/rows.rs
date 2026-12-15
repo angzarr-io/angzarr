@@ -2,7 +2,7 @@
 
 use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
-use angzarr_ports::{DeadLetter, DeadLetterAt, StoreError};
+use angzarr_ports::{DeadLetter, DeadLetterAt, StoreError, Suspension};
 use prost::Message;
 
 use crate::error::{bad_root, undecodable, undecodable_text, SqlError};
@@ -135,4 +135,22 @@ pub(crate) fn letter_place(
             .cause(),
         )),
     }
+}
+
+/// A suspension's stored row: its aggregate, its root's bytes (none for
+/// every root, else sixteen) and its component (`''` for every handler).
+/// A root of another length is [`bad_root`].
+pub(crate) fn suspension(
+    aggregate: String,
+    root: &[u8],
+    component: String,
+) -> Result<Suspension, StoreError> {
+    Ok(Suspension {
+        aggregate,
+        root: match root {
+            [] => None,
+            root => Some(stream_root(root)?),
+        },
+        component: Some(component).filter(|c| !c.is_empty()),
+    })
 }

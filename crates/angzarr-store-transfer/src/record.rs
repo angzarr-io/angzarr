@@ -20,6 +20,8 @@ pub enum Record {
     Position(PositionRecord),
     /// A dead letter about a stream.
     DeadLetter(DeadLetterRecord),
+    /// A suspension in place: the runtime's operational state.
+    Suspension(SuspensionRecord),
     /// The last line: the counts, as the store reported them while
     /// exporting.
     End(End),
@@ -74,6 +76,19 @@ pub struct DeadLetterRecord {
     pub cover: Value,
     pub at: At,
     pub letter: Value,
+}
+
+/// A suspension: its aggregate, its root (a `UUID` in proto3 JSON) unless
+/// it holds every stream of the aggregate, and its component unless it
+/// holds every event handler.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionRecord {
+    pub aggregate: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
 }
 
 /// Where on its stream a dead letter is: `{"sequence": "N"}` or

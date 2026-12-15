@@ -17,17 +17,24 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 3, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 4, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
 //! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter}}` | dead letter |
+//! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "component": "..."}}`, `root` absent for the whole aggregate, `component` for every event handler | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
 //! - **The rows are in the store's [`Export`](angzarr_ports::Export) order**: one stream at a
 //!   time, in `StreamRef`'s order (main before its editions), each its
 //!   pages by sequence, its snapshot, its positions by handler, its dead
-//!   letters in key order. The order across streams orders nothing.
+//!   letters in key order; then the suspensions, in their order. The order
+//!   across streams orders nothing.
+//! - **A suspension is the runtime's operational state** (decision
+//!   14.165), never an event: carried so a store moved keeps what
+//!   suspended its handlers. It is no stream's, so the `end` counts it
+//!   among its `records` alone. An import of one into a store that keeps
+//!   no runtime state is refused, never dropped.
 //! - **`schema_version`** is the file's one version, [`SCHEMA_VERSION`]
 //!   for a file this build writes: an integer that grows with every change
 //!   of the records' JSON, each change a step in [`generations`]. A file
@@ -105,10 +112,11 @@ pub use prost_reflect::DescriptorPool;
 pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes, and every older
-/// one it reads is stepped to: a header's `schema_version`. Version 3: the
-/// 2026-12-10 spec draft's messages, whose events are identified by a
-/// `Sequence` and whose streams name their aggregate (`Cover.aggregate`).
-pub const SCHEMA_VERSION: tidemark::Version = 3;
+/// one it reads is stepped to: a header's `schema_version`. Version 4:
+/// version 3's records (the 2026-12-10 spec draft's messages, whose events
+/// are identified by a `Sequence` and whose streams name their aggregate,
+/// `Cover.aggregate`) and the runtime's suspensions.
+pub const SCHEMA_VERSION: tidemark::Version = 4;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

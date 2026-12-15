@@ -37,6 +37,7 @@ fn table() -> Vec<Row> {
     rows.extend(migration_rows());
     rows.extend(import_rows());
     rows.extend(purge_rows());
+    rows.extend(runtime_rows());
     rows
 }
 
@@ -172,6 +173,23 @@ fn purge_rows() -> Vec<Row> {
     )]
 }
 
+/// The runtime's operational state: resuming a suspension that is not in
+/// place names what is not there, NOT_FOUND.
+fn runtime_rows() -> Vec<Row> {
+    vec![row(
+        angzarr_ports::Suspension::of_aggregate("account")
+            .for_component("projector-account-ledger")
+            .not_found(),
+        "angzarr-ports-store-suspension-not-found",
+        Code::NotFound,
+        [
+            ("component", "projector-account-ledger"),
+            ("aggregate", "account"),
+            ("root", ""),
+        ],
+    )]
+}
+
 /// An import's refusals.
 fn import_rows() -> Vec<Row> {
     let stream = format!("account/{ROOT}");
@@ -197,6 +215,14 @@ fn import_rows() -> Vec<Row> {
             "angzarr-ports-store-import-snapshot-past-head",
             Code::InvalidArgument,
             [("stream", &stream), ("sequence", "2"), ("head", "2")],
+        ),
+        row(
+            StoreError::ImportUnkeptRow {
+                kind: "suspension".to_string(),
+            },
+            "angzarr-ports-store-import-unkept-row",
+            Code::InvalidArgument,
+            [("kind", "suspension")],
         ),
     ]
 }

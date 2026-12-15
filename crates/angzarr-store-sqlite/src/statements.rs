@@ -16,8 +16,8 @@ use angzarr_ports::angzarr_proto::v1::{
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    DeadLetter, DeadLetterKey, Mark, OutboxEntry, PositionKey, StoreError, StreamRef, Uuid,
-    WireVersion,
+    DeadLetter, DeadLetterKey, Mark, OutboxEntry, PositionKey, StoreError, StreamRef, Suspension,
+    Uuid, WireVersion,
 };
 use prost::Message;
 #[cfg(feature = "purge")]
@@ -34,7 +34,8 @@ use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
     Backfills, BulkLoad, Chain, Changes, DeadLetters, Events, Feed, Keyed, Outbox, Positions,
-    PragmaDataVersion, PragmaIntegrityCheck, Snapshots, SqliteMaster, SqlxMigrations, WireStamp,
+    PragmaDataVersion, PragmaIntegrityCheck, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations,
+    WireStamp,
 };
 use crate::Dialect;
 
@@ -596,8 +597,8 @@ pub(crate) fn export_dead_letters() -> SelectStatement {
 }
 
 /// One row if the store holds anything an import refuses to land over: an
-/// event, a snapshot, a position above 0, a pending outbox entry or a dead
-/// letter.
+/// event, a snapshot, a position above 0, a pending outbox entry, a dead
+/// letter or any runtime state.
 pub(crate) fn holds_any_row() -> SelectStatement {
     let one = || Query::select().expr(literal(1)).to_owned();
     let positions = one()
@@ -612,7 +613,8 @@ pub(crate) fn holds_any_row() -> SelectStatement {
                 .add(Expr::exists(one().from(Snapshots::Table).to_owned()))
                 .add(Expr::exists(positions))
                 .add(Expr::exists(one().from(Outbox::Table).to_owned()))
-                .add(Expr::exists(one().from(DeadLetters::Table).to_owned())),
+                .add(Expr::exists(one().from(DeadLetters::Table).to_owned()))
+                .add(Expr::exists(one().from(RuntimeState::Table).to_owned())),
         )
         .to_owned()
 }
@@ -763,6 +765,115 @@ pub(crate) fn delete_dead_letters(stream: StreamRef<'_>) -> DeleteStatement {
     Query::delete()
         .from_table(DeadLetters::Table)
         .cond_where(keyed::<DeadLetters>(stream_key(stream)))
+        .to_owned()
+}
+
+/// A suspension's kind, as `runtime_state` keeps it.
+const SUSPENSION: &str = "suspension";
+
+/// The columns of a `runtime_state` row, its key whole.
+const RUNTIME_STATE: [RuntimeState; 4] = [
+    RuntimeState::Kind,
+    RuntimeState::Domain,
+    RuntimeState::Root,
+    RuntimeState::Component,
+];
+
+/// `suspension`'s row: its aggregate, its root's bytes (`x''` for every
+/// root), its component (`''` for every handler).
+fn suspension_row(suspension: &Suspension) -> (String, Vec<u8>, String) {
+    (
+        suspension.aggregate.clone(),
+        (suspension.root.as_ref())
+            .map(|root| root.as_bytes().to_vec())
+            .unwrap_or_default(),
+        suspension.component.clone().unwrap_or_default(),
+    )
+}
+
+/// Whether a `runtime_state` row is a suspension.
+fn suspensions() -> Condition {
+    Cond::all().add(Expr::col(RuntimeState::Kind).eq(SUSPENSION))
+}
+
+/// Whether a `runtime_state` row is `suspension`'s.
+fn suspension_of(suspension: &Suspension) -> Condition {
+    let (aggregate, root, component) = suspension_row(suspension);
+    suspensions()
+        .add(Expr::col(RuntimeState::Domain).eq(aggregate))
+        .add(Expr::col(RuntimeState::Root).eq(root))
+        .add(Expr::col(RuntimeState::Component).eq(component))
+}
+
+/// Keep `suspension`, unless it is kept already: the row kept unchanged.
+pub(crate) fn put_suspension(suspension: &Suspension) -> Result<InsertStatement, StoreError> {
+    let (aggregate, root, component) = suspension_row(suspension);
+    Ok(Query::insert()
+        .into_table(RuntimeState::Table)
+        .columns(RUNTIME_STATE)
+        .values([
+            SUSPENSION.into(),
+            aggregate.into(),
+            root.into(),
+            component.into(),
+        ])
+        .map_err(unavailable)?
+        .on_conflict(OnConflict::columns(RUNTIME_STATE).do_nothing().to_owned())
+        .to_owned())
+}
+
+/// Delete exactly `suspension`'s row: one row changed when it was kept,
+/// none when it was not.
+pub(crate) fn lift_suspension(suspension: &Suspension) -> DeleteStatement {
+    Query::delete()
+        .from_table(RuntimeState::Table)
+        .cond_where(suspension_of(suspension))
+        .to_owned()
+}
+
+/// Rows `(domain, root, component)` of the suspensions under `condition`,
+/// in their order.
+fn suspension_rows(condition: Condition) -> SelectStatement {
+    let columns = [
+        RuntimeState::Domain,
+        RuntimeState::Root,
+        RuntimeState::Component,
+    ];
+    Query::select()
+        .columns(columns)
+        .from(RuntimeState::Table)
+        .cond_where(condition)
+        .order_by_columns(ascending(columns))
+        .to_owned()
+}
+
+/// Rows `(domain, root, component)`: `component`'s suspensions and every
+/// handler's, in their order.
+pub(crate) fn suspensions_of(component: &str) -> SelectStatement {
+    suspension_rows(suspensions().add(Expr::col(RuntimeState::Component).is_in([component, ""])))
+}
+
+/// Rows `(domain, root, component)`: every suspension, in their order. An
+/// export's.
+pub(crate) fn export_suspensions() -> SelectStatement {
+    suspension_rows(suspensions())
+}
+
+/// One row if a suspension holds `component` on `stream`: its component's
+/// or every handler's, of its aggregate, at its root or every root, in
+/// whatever edition the stream is.
+pub(crate) fn suspended(component: &str, stream: StreamRef<'_>) -> SelectStatement {
+    let root = stream.root.as_bytes().to_vec();
+    Query::select()
+        .expr(literal(1))
+        .from(RuntimeState::Table)
+        .cond_where(
+            suspensions()
+                .add(Expr::col(RuntimeState::Component).is_in([component, ""]))
+                .add(Expr::col(RuntimeState::Domain).eq(stream.aggregate))
+                .add(Expr::col(RuntimeState::Root).is_in([root, Vec::new()])),
+        )
+        .limit(1)
         .to_owned()
 }
 

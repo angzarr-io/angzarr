@@ -1,5 +1,7 @@
-//! A real backend in memory: every port and every opt-in capability, held
-//! to the conformance suite (ruling 13). Not a test toy: tests, games and
+//! A real backend in memory: every port and every opt-in capability but
+//! the runtime's operational state ([`crate::RuntimeStore`], which it
+//! neither keeps nor offers, and refuses to import), held to the
+//! conformance suite (ruling 13). Not a test toy: tests, games and
 //! anything else that needs no durability use it as their store. It keeps
 //! nothing past the process.
 //!
@@ -1415,9 +1417,15 @@ impl Outbox for MemoryStore {
 
 impl Import for MemoryStore {
     /// The rows judged whole ([`crate::import::plan`]), then landed under
-    /// the store's lock at once: one commit.
+    /// the store's lock at once: one commit. It keeps no runtime state, so
+    /// a suspension is refused ([`StoreError::ImportUnkeptRow`]).
     async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
         let plan = crate::import::plan(rows)?;
+        if !plan.suspensions.is_empty() {
+            return Err(StoreError::ImportUnkeptRow {
+                kind: "suspension".to_string(),
+            });
+        }
         let mut state = self.lock();
         if state.holds_any_row() {
             return Err(StoreError::ImportTargetNotEmpty);
