@@ -23,7 +23,8 @@
 //!   [`DeadLetterStore`](super::DeadLetterStore); one that does not drops
 //!   them. A letter is keyed by the stream it is about and its place there
 //!   (its events' first sequence, its command's id, or else its step's
-//!   trigger) and its component, so a step given up on again replaces it;
+//!   trigger) and its component, so a step given up on again leaves the
+//!   letter kept first unchanged (keep-first, decision 14.162);
 //! - **back to the caller**, in the call's answer
 //!   ([`Handled::dead_letters`](super::Handled::dead_letters),
 //!   [`Failure::dead_letters`](super::Failure::dead_letters)): every letter

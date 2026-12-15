@@ -320,7 +320,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1141#3", UNBOUND_FAILURE_SETTING),
     ("C-1141#4", UNBOUND),
     ("C-1141#5", UNBOUND),
-    ("C-1156", UNBOUND),
     // dlq_admin.feature
     ("C-0802", NO_DLQ_ADMIN),
     ("C-1029", NO_DLQ_ADMIN),
@@ -410,7 +409,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // letter from the store is bound (C-1131).
     ("C-1130", NO_DLQ_ADMIN),
     ("C-1132", NO_DLQ_ADMIN),
-    ("C-1139", UNBOUND),
     ("C-1146", UNBOUND),
     ("C-1147", UNBOUND),
     ("C-1148", UNBOUND),

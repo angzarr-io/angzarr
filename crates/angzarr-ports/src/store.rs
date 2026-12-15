@@ -75,8 +75,10 @@ pub struct Write<'a> {
     pub cleared: &'a [Uuid],
     /// The step's dead letters, each the owner's (its `source_component`):
     /// what it gave up on, kept with the position it moved past (owner
-    /// ruling Q5, 2026-10-31: in the same atomic write). Each replaces the
-    /// letter of its key already kept ([`DeadLetter::key`]). A letter about
+    /// ruling Q5, 2026-10-31: in the same atomic write). One under a key
+    /// already kept leaves the kept letter unchanged and adds nothing
+    /// (keep-first, decision 14.162; [`DeadLetter::key`]): a deleted letter
+    /// frees its key. A letter about
     /// a malformed stream refuses the write ([`StoreError::MalformedStream`]).
     /// A store that keeps no dead letters (no [`DeadLetterStore`]) lands the
     /// rest of the write and drops them: the writer has them already.

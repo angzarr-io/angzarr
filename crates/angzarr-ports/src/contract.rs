@@ -3432,12 +3432,12 @@ async fn summary_letters<S: DeadLetterStore>(store: &S) -> u64 {
     counts.of("summary").unreplayed_letters
 }
 
-/// Why: a letter stops counting once it is gone (deleted, drained or
-/// replaced), so a handler whose letters are all removed reports no
-/// DEGRADED: a count that kept a removed letter would leave it degraded
-/// for good, and one that counted a replaced letter twice would never
+/// Why: a letter stops counting once it is gone (deleted or drained), so
+/// a handler whose letters are all removed reports no DEGRADED: a count
+/// that kept a removed letter would leave it degraded for good, and one
+/// that counted a letter raised again under its key twice would never
 /// clear.
-pub async fn a_letter_removed_drained_or_replaced_counts_as_kept<S>(store: S)
+pub async fn a_letter_removed_drained_or_raised_again_counts_as_kept<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
@@ -3456,7 +3456,7 @@ where
     assert_eq!(
         summary_letters(&store).await,
         3,
-        "a letter written again replaces the one kept"
+        "a letter raised again under its key is not counted again"
     );
     let removed = store.remove_dead_letters(&[kept[0].key().unwrap()]).await;
     assert_eq!(removed, Ok(1));
@@ -3636,10 +3636,12 @@ where
     }
 }
 
-/// A letter written again under its key replaces the one kept: a step
-/// given up on again (a policy whose position stays) keeps one letter,
-/// the latest.
-pub async fn a_dead_letter_written_again_replaces_the_one_kept<S>(store: S)
+/// Keep-first (decision 14.162, A4): a letter raised again under a key
+/// already kept leaves the kept letter unchanged (its payload, why,
+/// retry_count and occurred_at) and adds no entry, so a re-raise with no
+/// replay behind it (a trigger held and run again) changes nothing. A
+/// removed letter frees its key: the next one under it is kept.
+pub async fn a_dead_letter_written_again_leaves_the_one_kept<S>(store: S)
 where
     S: Store + DeadLetterStore,
 {
@@ -3648,7 +3650,15 @@ where
     let again = dead_letter(s, DeadLetterAt::Sequence(3), "wallet", 2);
     put_dead_letters(&store, std::slice::from_ref(&first)).await;
     put_dead_letters(&store, std::slice::from_ref(&again)).await;
-    assert_eq!(store.dead_letters(s).await, Ok(vec![again]));
+    assert_eq!(store.dead_letters(s).await, Ok(vec![first.clone()]));
+    let removed = store.remove_dead_letters(&[first.key().unwrap()]).await;
+    assert_eq!(removed, Ok(1));
+    put_dead_letters(&store, std::slice::from_ref(&again)).await;
+    assert_eq!(
+        store.dead_letters(s).await,
+        Ok(vec![again]),
+        "its key freed"
+    );
 }
 
 /// Removing by key answers how many it removed; a key with none is no
@@ -5357,14 +5367,14 @@ macro_rules! store_contract {
             a_dead_letter_alone_is_a_write,
             dead_letters_are_read_per_stream_in_key_order,
             a_dead_letter_is_read_by_its_key,
-            a_dead_letter_written_again_replaces_the_one_kept,
+            a_dead_letter_written_again_leaves_the_one_kept,
             dead_letters_are_removed_by_key,
             a_drain_takes_one_streams_dead_letters,
             dead_lettered_lists_an_aggregates_streams_holding_letters,
             a_dead_letter_on_a_malformed_stream_refuses_its_write,
             a_write_holding_another_components_letter_is_refused,
             letter_counts_tally_every_kept_letter_by_receiver_and_sender,
-            a_letter_removed_drained_or_replaced_counts_as_kept,
+            a_letter_removed_drained_or_raised_again_counts_as_kept,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {

@@ -24,7 +24,7 @@ use std::time::Duration;
 use cucumber::{given, then, when};
 
 use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
-use angzarr_embedded::angzarr_ports::{EventStore, OutboxEntry, Write};
+use angzarr_embedded::angzarr_ports::{DeadLetter, EventStore, OutboxEntry, Write};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
@@ -132,6 +132,8 @@ pub(crate) struct Readied {
     /// The outbox entry a served policy owes, put in the store when the
     /// outbox is relayed.
     pub(crate) owed: Option<OutboxEntry>,
+    /// The letter kept first, before its key was raised again.
+    first_kept: Option<DeadLetter>,
 }
 
 impl Readied {
@@ -239,7 +241,7 @@ fn projector_fails(w: &mut Coordinator, name: &str, order: &str, failure: CodedE
 }
 
 #[given(
-    regex = r#"^"(\w+)" failed (?:during its catch-up )?on an event of order "([\w-]+)", which was dead-lettered( and passed)?$"#
+    regex = r#"^"(\w+)" failed (?:during its catch-up )?on an event of order "([\w-]+)", which was dead-lettered( and passed)?(?: and its stream parked)?$"#
 )]
 async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, passed: String) {
     let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
@@ -249,7 +251,7 @@ async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, pa
     }
     locked(&named_policy(w, &name)).fails = Some(bug);
     let cover = w.cover("order", &order);
-    if passed.is_empty() {
+    if passed.is_empty() && w.readied.on_bus(&name) {
         // Kept at the trigger: the policy is the bus's, its held stream
         // named.
         w.write(&cover, &[EVENT]);
@@ -257,6 +259,7 @@ async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, pa
         w.readied.held.push(cover);
         return;
     }
+    w.speak_of(&order);
     w.begin();
     w.record(&cover, EVENT, None).await;
 }
@@ -288,14 +291,73 @@ fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
 }
 
 /// Served on the App's bus, so the stream its trigger holds is the bus's
-/// to name.
+/// to name. PARK is the kernel's `OnPolicyBug::Stay`: the stream held at
+/// the dead-lettered trigger (decision 14.163 names the failure setting).
 #[given(
-    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" whose bug setting stays at a failed trigger$"#
+    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is served, whose failure setting is PARK$"#
 )]
 fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
     w.readied.stay = true;
     w.readied.bus_policies.push(name);
+}
+
+// ------------------------------------------------- keep-first (decision 14.162)
+
+/// Run inline under the kernel's `OnPolicyBug::Stay`, its stand-in for
+/// PARK: its position held at a dead-lettered trigger, which a resume
+/// hands it again.
+#[given(regex = r#"^a policy "(\w+)" whose failure setting is PARK$"#)]
+fn parking_policy(w: &mut Coordinator, name: String) {
+    w.policy(&name, "order", "inventory");
+    w.policy_bug = OnPolicyBug::Stay;
+}
+
+/// The letters `name` keeps about order `order`, as the store keeps them.
+fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLetter> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let kept = w
+        .store
+        .dead_letters(StreamRef::try_from(order).expect("a stream"));
+    let kept = runtime.block_on(kept).expect("the letters");
+    kept.into_iter()
+        .filter(|letter| letter.letter.source_component == name)
+        .collect()
+}
+
+/// The held trigger handed again, as a resume hands it: it fails again,
+/// under the key of the letter kept first.
+#[when(regex = r#"^that event is delivered to "(\w+)" again and fails again$"#)]
+async fn delivered_again(w: &mut Coordinator, name: String) {
+    let order = w.order();
+    let first = kept_for(w, &name, &order);
+    assert_eq!(first.len(), 1, "one letter kept first: {first:?}");
+    w.readied.first_kept = first.into_iter().next();
+    let raised = w.log.letters().len();
+    let _resumed = w.resume().await;
+    assert!(w.log.letters().len() > raised, "it failed again");
+}
+
+#[then(regex = r#"^exactly one dead letter is kept for "(\w+)" at that event$"#)]
+fn one_kept(w: &mut Coordinator, name: String) {
+    let kept = kept_for(w, &name, &w.order());
+    assert_eq!(kept.len(), 1, "{kept:?}");
+}
+
+#[then("it is the letter first kept: its why, its retry count and its time unchanged")]
+fn first_kept(w: &mut Coordinator) {
+    let first = w.readied.first_kept.clone().expect("the letter kept first");
+    let name = first.letter.source_component.clone();
+    let kept = kept_for(w, &name, &w.order());
+    assert_eq!(kept, [first], "the letter kept first, whole");
+    let raised = w.log.letters();
+    let again = raised.last().expect("the letter raised again");
+    assert_ne!(
+        again.occurred_at, kept[0].letter.occurred_at,
+        "raised again at a later time, which the store did not keep"
+    );
 }
 
 // ------------------------------------------- an outbox entry that does not decode

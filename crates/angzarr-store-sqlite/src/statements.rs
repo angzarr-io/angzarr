@@ -673,7 +673,8 @@ fn letter_of(key: DeadLetterKey<'_>) -> Condition {
         .add(Expr::col(DeadLetters::Component).eq(key.component))
 }
 
-/// Keep `letter`, replacing the one kept under its key.
+/// Keep `letter`, unless a letter is kept under its key already: keep-first
+/// (decision 14.162), the kept letter unchanged.
 pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, StoreError> {
     let key = letter.key()?;
     let (aggregate, edition, root) = stream_key(key.stream);
@@ -708,7 +709,7 @@ pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, St
                 DeadLetters::At,
                 DeadLetters::Component,
             ])
-            .update_column(DeadLetters::Letter)
+            .do_nothing()
             .to_owned(),
         )
         .to_owned())
