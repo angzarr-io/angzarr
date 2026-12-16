@@ -2,11 +2,10 @@
 //! an aggregate handling a command on a stream, the ids it carried, the events
 //! it recorded, and a trigger dead-lettered for a policy's bug.
 
-use cucumber::then;
-
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, EventPage};
 
+use crate::tests::bind::{done, then, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered};
 use crate::tests::outcomes::reason_of;
 use crate::tests::policy::bare;
@@ -50,7 +49,99 @@ fn correlation(delivered: &Delivered) -> Option<angzarr_embedded::v1::Uuid> {
     }
 }
 
-#[then(regex = r#"^"([\w-]+)" "([^"]+)" handles (\w+)(?: with correlation_id "([^"]+)")?$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    then(
+        r#"^"([\w-]+)" "([^"]+)" handles (\w+)(?: with correlation_id "([^"]+)")?$"#,
+        |w, c| {
+            aggregate_handles(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^the (\w+) command carries correlation_id "([^"]+)"$"#,
+        |w, c| {
+            command_carries(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the events (?:it records|"(\w+)" records) carry correlation_id "([^"]+)"$"#,
+        |w, c| {
+            events_carry(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the (\w+) events carry correlation_id "([^"]+)"$"#,
+        |w, c| {
+            input_events_carry(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^nothing is appended to stream "([\w-]+)" root "([^"]+)"$"#,
+        |w, c| {
+            nothing_appended(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the (?:\w+ command|policy's answer) (?:is refused|fails) INTERNAL with reason (\w+)((?:,.*)?)$"#,
+        |w, c| {
+            policy_bug(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^(?:it|the \w+ trigger) is dead-lettered(?: with (?:reason (\w+)|(that reason)))?(?: as rejected_events)?(?: with (that reason|the destination's reason))?(?:, retry_count 0)?,? and an alert is raised$",
+        |w, c| {
+            trigger_dead_lettered(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^(?:nothing is delivered|nothing is sent|neither command is delivered)(?: and nothing is appended to stream .*)?$",
+        |w, _| {
+            nothing_delivered(w);
+            done()
+        },
+    ),
+    then(
+        r#"^(nothing is (?:delivered|sent), )?no root is filled in(?: for it)?, and nothing is appended to any "([\w-]+)" stream$"#,
+        |w, c| {
+            no_root_filled(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^nothing is (?:delivered|sent) to any other aggregate$",
+        |w, _| {
+            nothing_elsewhere(w);
+            done()
+        },
+    ),
+    then(r#"^"([\w-]+)" handles two (\w+) commands$"#, |w, c| {
+        handles_two(w, c.arg(0), c.arg(1));
+        done()
+    }),
+    then(
+        r#"^one names the (\w+) event of (\w+) "([\w-]+)" as its causation and the other the (\w+) event of (\w+) "([\w-]+)"$"#,
+        |w, c| {
+            caused_one_each(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+];
+
 fn aggregate_handles(
     w: &mut Coordinator,
     aggregate: String,
@@ -64,7 +155,6 @@ fn aggregate_handles(
     }
 }
 
-#[then(regex = r#"^the (\w+) command carries correlation_id "([^"]+)"$"#)]
 fn command_carries(w: &mut Coordinator, command: String, correlated: String) {
     let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
     let all: Vec<_> = aggregates
@@ -93,7 +183,6 @@ fn assert_correlated(pages: &[EventPage], correlated: &str) {
     }
 }
 
-#[then(regex = r#"^the events (?:it records|"(\w+)" records) carry correlation_id "([^"]+)"$"#)]
 fn events_carry(w: &mut Coordinator, component: String, correlated: String) {
     let aggregate = match component.is_empty() {
         true => w.policies.last().expect("a policy").output.clone(),
@@ -102,7 +191,6 @@ fn events_carry(w: &mut Coordinator, component: String, correlated: String) {
     assert_correlated(&persisted_in(w, &aggregate), &correlated);
 }
 
-#[then(regex = r#"^the (\w+) events carry correlation_id "([^"]+)"$"#)]
 fn input_events_carry(w: &mut Coordinator, input: String, correlated: String) {
     let event = recorded(&input).to_string();
     let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
@@ -116,7 +204,6 @@ fn input_events_carry(w: &mut Coordinator, input: String, correlated: String) {
     assert_correlated(&pages, &correlated);
 }
 
-#[then(regex = r#"^nothing is appended to stream "([\w-]+)" root "([^"]+)"$"#)]
 fn nothing_appended(w: &mut Coordinator, aggregate: String, name: String) {
     let cover = w.cover(&aggregate, &name);
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
@@ -161,9 +248,6 @@ fn names(value: &str, wanted: &str) -> bool {
     value == wanted || value.rsplit(['.', '/']).next() == Some(wanted)
 }
 
-#[then(
-    regex = r#"^the (?:\w+ command|policy's answer) (?:is refused|fails) INTERNAL with reason (\w+)((?:,.*)?)$"#
-)]
 fn policy_bug(w: &mut Coordinator, reason: String, naming: String) {
     let letters = letters_of(w, &reason);
     assert_eq!(
@@ -214,9 +298,6 @@ fn policy_bug(w: &mut Coordinator, reason: String, naming: String) {
     }
 }
 
-#[then(
-    regex = r"^(?:it|the \w+ trigger) is dead-lettered(?: with (?:reason (\w+)|(that reason)))?(?: as rejected_events)?(?: with (that reason|the destination's reason))?(?:, retry_count 0)?,? and an alert is raised$"
-)]
 fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, after: String) {
     // "That reason", "the destination's": the one the chain failed with.
     let reason = match (that + &after).is_empty() {
@@ -242,9 +323,6 @@ fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, afte
 /// No aggregate but the source was delivered anything, and the source none
 /// of the outputs a same-aggregate policy addresses to it, nor recorded one;
 /// or, after a client's refused subscription, nothing was sent to it.
-#[then(
-    regex = r"^(?:nothing is delivered|nothing is sent|neither command is delivered)(?: and nothing is appended to stream .*)?$"
-)]
 fn nothing_delivered(w: &mut Coordinator) {
     if w.subscribed.is_some() {
         return crate::tests::subscriptions::refused_delivered_nothing(w);
@@ -289,9 +367,6 @@ fn nothing_delivered(w: &mut Coordinator) {
     }
 }
 
-#[then(
-    regex = r#"^(nothing is (?:delivered|sent), )?no root is filled in(?: for it)?, and nothing is appended to any "([\w-]+)" stream$"#
-)]
 fn no_root_filled(w: &mut Coordinator, delivered: String, aggregate: String) {
     if !delivered.is_empty() {
         nothing_delivered(w);
@@ -300,7 +375,6 @@ fn no_root_filled(w: &mut Coordinator, delivered: String, aggregate: String) {
     assert!(persisted_in(w, &aggregate).is_empty());
 }
 
-#[then(regex = r"^nothing is (?:delivered|sent) to any other aggregate$")]
 fn nothing_elsewhere(w: &mut Coordinator) {
     let source = w.policies.last().expect("a policy").inputs[0].clone();
     let output = w.policies.last().expect("a policy").output.clone();
@@ -322,7 +396,6 @@ fn nothing_elsewhere(w: &mut Coordinator) {
     }
 }
 
-#[then(regex = r#"^"([\w-]+)" handles two (\w+) commands$"#)]
 fn handles_two(w: &mut Coordinator, aggregate: String, command: String) {
     let handled = deliveries(w, &aggregate, &command);
     assert_eq!(handled.len(), 2, "{handled:?}");
@@ -331,9 +404,6 @@ fn handles_two(w: &mut Coordinator, aggregate: String, command: String) {
 /// Each output names its own trigger (C-0994): of the two commands the
 /// policy's destination handled, one was caused by the first stream's
 /// event, the other by the second's, whichever source it came from.
-#[then(
-    regex = r#"^one names the (\w+) event of (\w+) "([\w-]+)" as its causation and the other the (\w+) event of (\w+) "([\w-]+)"$"#
-)]
 fn caused_one_each(
     w: &mut Coordinator,
     first: String,

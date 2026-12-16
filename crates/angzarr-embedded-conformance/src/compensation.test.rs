@@ -15,7 +15,8 @@ use angzarr_embedded::markup::{
     UndoTargetsCommand,
 };
 use angzarr_embedded::WireError;
-use cucumber::{given, then, when};
+
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 
 /// The fixture's package.
 const PACKAGE: &str = "test.compensation";
@@ -320,10 +321,140 @@ fn facts(listed: &str) -> Vec<Sent> {
     listed.split(" then ").map(fixture).collect()
 }
 
-#[given("the shipment process manager's steps, registered at startup")]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Shipment>] = &[
+    given(
+        r"^the shipment process manager's steps, registered at startup$",
+        |w, _| {
+            registered(w);
+            done()
+        },
+    ),
+    given(
+        r#"^"reserve stock" is registered with an undo that sends "([^"]+)"$"#,
+        |w, c| {
+            undo_sends(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^the shipment has (?:completed no step and )?sent (?:ReserveStock|ChargePayment)$",
+        |w, _| {
+            sent(w);
+            done()
+        },
+    ),
+    given(
+        r#"^the shipment has completed "([^"]+)"(?: and "([^"]+)")?$"#,
+        |w, c| {
+            completed(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^the shipment has completed "([^"]+)" and sent ChargePayment$"#,
+        |w, c| {
+            completed_and_sent(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^the shipment has completed "([^"]+)", sent ChargePayment, and rolled back$"#,
+        |w, c| {
+            rolled_back(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r"^the inventory's StockReserved event is handed to the shipment$",
+        |w, _| {
+            stock_reserved(w);
+            done()
+        },
+    ),
+    when(
+        r"^the payment aggregate's PaymentCharged event is handed to the shipment$",
+        |w, _| {
+            payment_charged(w);
+            done()
+        },
+    ),
+    when(
+        r"^the shipping aggregate's AddressUndeliverable event is handed to the shipment$",
+        |w, _| {
+            undeliverable(w);
+            done()
+        },
+    ),
+    when(
+        r"^the payment aggregate refuses ChargePayment with PaymentDeclined$",
+        |w, _| {
+            declined(w);
+            done()
+        },
+    ),
+    when(
+        r"^the inventory refuses ReserveStock with OutOfStock$",
+        |w, _| {
+            out_of_stock(w);
+            done()
+        },
+    ),
+    when(r"^the shipment process manager starts$", |w, _| {
+        starts(w);
+        done()
+    }),
+    then(r"^it records (\w+) alone, and sends nothing$", |w, c| {
+        records_alone(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^its answer records ShipmentFailed "([^"]+)"$"#,
+        |w, c| {
+            react_records_failed(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^its answer sends the facts (.+), in one write with ShipmentFailed$",
+        |w, c| {
+            react_sends(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the shipment's ReactToRefusal answer records ShipmentFailed "([^"]+)"( alone, and sends nothing)?$"#,
+        |w, c| {
+            translate_records_failed(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^it sends the fact (\w+) alone$", |w, c| {
+        sends_alone(w, c.arg(0));
+        done()
+    }),
+    then(
+        r"^it records (\w+) and sends the fact (\w+) at once$",
+        |w, c| {
+            records_and_undoes(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^registration succeeds$", |w, _| {
+        registration_succeeds(w);
+        done()
+    }),
+    then(
+        r#"^registration is refused with reason ([A-Z_]+), naming the step "([^"]+)" and its undo's target, the command "([^"]+)"$"#,
+        |w, c| {
+            registration_refused(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+];
+
 fn registered(_: &mut Shipment) {}
 
-#[given(regex = r#"^"reserve stock" is registered with an undo that sends "([^"]+)"$"#)]
 fn undo_sends(w: &mut Shipment, target: String) {
     w.restocks = match target.as_str() {
         "test.compensation.RestockItems" => true,
@@ -334,12 +465,8 @@ fn undo_sends(w: &mut Shipment, target: String) {
 
 /// A command sent and not yet answered completes no step: the state has
 /// nothing of it.
-#[given(
-    regex = r"^the shipment has (?:completed no step and )?sent (?:ReserveStock|ChargePayment)$"
-)]
 fn sent(_: &mut Shipment) {}
 
-#[given(regex = r#"^the shipment has completed "([^"]+)"(?: and "([^"]+)")?$"#)]
 fn completed(w: &mut Shipment, first: String, second: String) {
     w.complete(&first);
     if !second.is_empty() {
@@ -347,52 +474,43 @@ fn completed(w: &mut Shipment, first: String, second: String) {
     }
 }
 
-#[given(regex = r#"^the shipment has completed "([^"]+)" and sent ChargePayment$"#)]
 fn completed_and_sent(w: &mut Shipment, done: String) {
     w.complete(&done);
 }
 
-#[given(regex = r#"^the shipment has completed "([^"]+)", sent ChargePayment, and rolled back$"#)]
 fn rolled_back(w: &mut Shipment, done: String) {
     w.complete(&done);
     w.state.failed = true;
 }
 
-#[when("the inventory's StockReserved event is handed to the shipment")]
 fn stock_reserved(w: &mut Shipment) {
     w.react(Handed::StockReserved(StockReserved {
         reservation_id: "r1".to_string(),
     }));
 }
 
-#[when("the payment aggregate's PaymentCharged event is handed to the shipment")]
 fn payment_charged(w: &mut Shipment) {
     w.react(Handed::PaymentCharged(PaymentCharged {
         charge_id: "c1".to_string(),
     }));
 }
 
-#[when("the shipping aggregate's AddressUndeliverable event is handed to the shipment")]
 fn undeliverable(w: &mut Shipment) {
     w.react(Handed::AddressUndeliverable(AddressUndeliverable {}));
 }
 
-#[when("the payment aggregate refuses ChargePayment with PaymentDeclined")]
 fn declined(w: &mut Shipment) {
     w.react_to_refusal(Refusal::PaymentDeclined(PaymentDeclined {}));
 }
 
-#[when("the inventory refuses ReserveStock with OutOfStock")]
 fn out_of_stock(w: &mut Shipment) {
     w.react_to_refusal(Refusal::OutOfStock(OutOfStock {}));
 }
 
-#[when("the shipment process manager starts")]
 fn starts(w: &mut Shipment) {
     let _ = w.registration();
 }
 
-#[then(regex = r"^it records (\w+) alone, and sends nothing$")]
 fn records_alone(w: &mut Shipment, event: String) {
     let answer = w.answer(Call::React);
     let recorded: Vec<String> = answer.events.iter().map(Event::to_string).collect();
@@ -400,7 +518,6 @@ fn records_alone(w: &mut Shipment, event: String) {
     assert!(answer.outputs.is_empty(), "{:?}", answer.outputs);
 }
 
-#[then(regex = r#"^its answer records ShipmentFailed "([^"]+)"$"#)]
 fn react_records_failed(w: &mut Shipment, reason: String) {
     assert_eq!(
         w.answer(Call::React).events,
@@ -408,7 +525,6 @@ fn react_records_failed(w: &mut Shipment, reason: String) {
     );
 }
 
-#[then(regex = r"^its answer sends the facts (.+), in one write with ShipmentFailed$")]
 fn react_sends(w: &mut Shipment, listed: String) {
     let answer = w.answer(Call::React);
     assert!(
@@ -418,9 +534,6 @@ fn react_sends(w: &mut Shipment, listed: String) {
     assert_eq!(answer.outputs, facts(&listed));
 }
 
-#[then(
-    regex = r#"^the shipment's ReactToRefusal answer records ShipmentFailed "([^"]+)"( alone, and sends nothing)?$"#
-)]
 fn translate_records_failed(w: &mut Shipment, reason: String, alone: String) {
     let answer = w.answer(Call::ReactToRefusal);
     assert_eq!(answer.events, [Event::ShipmentFailed(reason)]);
@@ -429,12 +542,10 @@ fn translate_records_failed(w: &mut Shipment, reason: String, alone: String) {
     }
 }
 
-#[then(regex = r"^it sends the fact (\w+) alone$")]
 fn sends_alone(w: &mut Shipment, fact: String) {
     assert_eq!(w.any_answer().outputs, [fixture(&fact)]);
 }
 
-#[then(regex = r"^it records (\w+) and sends the fact (\w+) at once$")]
 fn records_and_undoes(w: &mut Shipment, event: String, fact: String) {
     let answer = w.answer(Call::React);
     let recorded: Vec<String> = answer.events.iter().map(Event::to_string).collect();
@@ -442,16 +553,12 @@ fn records_and_undoes(w: &mut Shipment, event: String, fact: String) {
     assert_eq!(answer.outputs, [fixture(&fact)]);
 }
 
-#[then("registration succeeds")]
 fn registration_succeeds(w: &mut Shipment) {
     if let Err(refused) = w.registration() {
         panic!("registration refused: {refused}");
     }
 }
 
-#[then(
-    regex = r#"^registration is refused with reason ([A-Z_]+), naming the step "([^"]+)" and its undo's target, the command "([^"]+)"$"#
-)]
 fn registration_refused(w: &mut Shipment, key: String, name: String, command: String) {
     use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic as _};
     let Err(refused) = w.registration() else {

@@ -14,8 +14,8 @@ use angzarr_embedded::v1::{Cover, EventBook};
 #[cfg(feature = "purge")]
 use angzarr_embedded::Purge as _;
 use angzarr_embedded::{CatchUp, EventStore as _, StreamRef, Write};
-use cucumber::{given, then, when};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
 use crate::tests::world::Coordinator;
 
@@ -102,9 +102,199 @@ fn futures_ready<T>(
     angzarr_embedded::testing::block_on_ready(future).expect("the in-memory store")
 }
 
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#,
+        |w, c| {
+            projector_processed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#,
+        |w, c| {
+            policy_processed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    when(r#"^"(\w+)" catches up$"#, |w, c| {
+        Box::pin(async move { catches_up(w, c.arg(0)).await })
+    }),
+    then(
+        r#"^"(\w+)" is handed the tombstone of order "([\w-]+)" at sequence (\d+)(, and answers nothing)?$"#,
+        |w, c| {
+            handed_tombstone(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed nothing of order "([\w-]+)"$"#,
+        |w, c| {
+            handed_nothing(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^(?:the|after its affirmative answer the) record of "(\w+)" (?:still )?holds order "([\w-]+)" at (?:next_)?sequence (\d+)$"#,
+        |w, c| {
+            still_holds(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the coordinator builds the Projection with cover order "([\w-]+)", projector "(\w+)" and next_sequence (\d+)$"#,
+        |w, c| {
+            builds_projection(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" is destroyed: its last event is a tombstone at sequence (\d+)$"#,
+        |w, c| {
+            destroyed(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r#"^order "([\w-]+)" is still listed$"#, |w, c| {
+        still_listed(w, c.arg(0));
+        done()
+    }),
+    when(r#"^an event is appended to order "([\w-]+)"$"#, |w, c| {
+        appended(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^order "([\w-]+)" holds an event at sequence (\d+) after the tombstone$"#,
+        |w, c| {
+            holds_after(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" holds one tombstone, at sequence (\d+)$"#,
+        |w, c| {
+            one_tombstone(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" holds tombstones at sequences (\d+) and (\d+)$"#,
+        |w, c| {
+            two_tombstones(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" is forked into edition "([\w-]+)" with one event of its own$"#,
+        |w, c| {
+            forked(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(r#"^edition "([\w-]+)" is ended$"#, |w, c| {
+        Box::pin(async move { edition_is_ended(w, c.arg(0)).await })
+    }),
+    then(
+        r#"^(?:the purge succeeds, and )?the edition "([\w-]+)" of order "([\w-]+)" ends with a tombstone(?: at sequence (\d+))?$"#,
+        |w, c| {
+            edition_ends(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" in main still holds events at sequences 0 to (\d+)$"#,
+        |w, c| {
+            main_still_holds(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s React is not called for order "([\w-]+)"$"#,
+        |w, c| {
+            react_not_called(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of (?:aggregate "([\w-]+)"|aggregates "([\w-]+)" and "([\w-]+)")$"#,
+        |w, c| {
+            projector_of(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" holds events at sequences 0 to (\d+)$"#,
+        |w, c| {
+            order_holds(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" and payment "([\w-]+)" each record events$"#,
+        |w, c| {
+            each_record(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" has processed order "([\w-]+)" to next_sequence (\d+)$"#,
+        |w, c| {
+            has_processed(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" (answers UNAVAILABLE|answers INTERNAL|does not answer before its deadline) for its next run$"#,
+        |w, c| {
+            fails_next_run(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^the coordinator delivers (?:the run of sequences (\d+) to (\d+) )?to "(\w+)"(?: and it answers a projection)?$"#,
+        |w, c| Box::pin(async move { delivers_run(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^the run of sequences (\d+) to (\d+) is delivered to "(\w+)" again$"#,
+        |w, c| Box::pin(async move { delivered_again(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r"^each Project call holds pages of one stream only, in sequence order$",
+        |w, _| {
+            one_stream_each(w);
+            done()
+        },
+    ),
+    then(
+        r"^no order is promised between the order stream's runs and the payment stream's runs$",
+        |w, _| Box::pin(no_order_promised(w)),
+    ),
+];
+
+/// This module's steps that only a build with `purge` runs, bound.
+#[cfg(feature = "purge")]
+pub(crate) const PURGE_STEPS: &[Binding<Coordinator>] = &[
+    when(r#"^order "([\w-]+)" is purged$"#, |w, c| {
+        purged(w, c.arg(0));
+        done()
+    }),
+    given(
+        r#"^order "([\w-]+)" is purged(?: while "\w+" is not running)?$"#,
+        |w, c| {
+            purged_given(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^the edition "([\w-]+)" of order "([\w-]+)" is purged$"#,
+        |w, c| {
+            edition_purged(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+];
+
 fn projector_processed(
     w: &mut Coordinator,
     name: String,
@@ -122,9 +312,6 @@ fn projector_processed(
     processed_to(w, &name, &order, n);
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" that has processed order "([\w-]+)" to sequence (\d+)$"#
-)]
 fn policy_processed(
     w: &mut Coordinator,
     name: String,
@@ -138,7 +325,6 @@ fn policy_processed(
 }
 
 #[cfg(feature = "purge")]
-#[when(regex = r#"^order "([\w-]+)" is purged$"#)]
 fn purged(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
     let stream = StreamRef::try_from(&cover).unwrap();
@@ -147,12 +333,10 @@ fn purged(w: &mut Coordinator, order: String) {
 }
 
 #[cfg(feature = "purge")]
-#[given(regex = r#"^order "([\w-]+)" is purged(?: while "\w+" is not running)?$"#)]
 fn purged_given(w: &mut Coordinator, order: String) {
     purged(w, order);
 }
 
-#[when(regex = r#"^"(\w+)" catches up$"#)]
 pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
     match w.projectors.get(&name).cloned() {
         Some(projected) => catch_up(w, &name, &projected).await,
@@ -198,9 +382,6 @@ fn handed(w: &Coordinator, name: &str, cover: &Cover) -> Vec<EventBook> {
         .collect()
 }
 
-#[then(
-    regex = r#"^"(\w+)" is handed the tombstone of order "([\w-]+)" at sequence (\d+)(, and answers nothing)?$"#
-)]
 fn handed_tombstone(w: &mut Coordinator, name: String, order: String, n: u64, nothing: String) {
     let cover = w.cover("order", &order);
     let books = handed(w, &name, &cover);
@@ -223,15 +404,11 @@ fn handed_tombstone(w: &mut Coordinator, name: String, order: String, n: u64, no
     }
 }
 
-#[then(regex = r#"^"(\w+)" is handed nothing of order "([\w-]+)"$"#)]
 fn handed_nothing(w: &mut Coordinator, name: String, order: String) {
     let cover = w.cover("order", &order);
     assert_eq!(handed(w, &name, &cover), []);
 }
 
-#[then(
-    regex = r#"^(?:the|after its affirmative answer the) record of "(\w+)" (?:still )?holds order "([\w-]+)" at (?:next_)?sequence (\d+)$"#
-)]
 fn still_holds(w: &mut Coordinator, name: String, order: String, n: u64) {
     let cover = w.cover("order", &order);
     let record = futures_ready(w.store.processed(&name));
@@ -249,9 +426,6 @@ fn still_holds(w: &mut Coordinator, name: String, order: String, n: u64) {
 /// committed): the run handed was the cover's, its last page is the one
 /// before next_sequence, and the named projector's record holds the cover
 /// there.
-#[then(
-    regex = r#"^the coordinator builds the Projection with cover order "([\w-]+)", projector "(\w+)" and next_sequence (\d+)$"#
-)]
 fn builds_projection(w: &mut Coordinator, order: String, name: String, n: u64) {
     let cover = w.cover("order", &order);
     let books = w.projectors[&name].books.lock().unwrap().clone();
@@ -275,9 +449,6 @@ fn tombstones(pages: &[angzarr_embedded::v1::EventPage]) -> Vec<u64> {
         .collect()
 }
 
-#[then(
-    regex = r#"^order "([\w-]+)" is destroyed: its last event is a tombstone at sequence (\d+)$"#
-)]
 fn destroyed(w: &mut Coordinator, order: String, n: u64) {
     let cover = w.cover("order", &order);
     let pages = stored(w, &cover);
@@ -289,19 +460,16 @@ fn destroyed(w: &mut Coordinator, order: String, n: u64) {
     assert_eq!(last.plain_sequence(), n);
 }
 
-#[then(regex = r#"^order "([\w-]+)" is still listed$"#)]
 fn still_listed(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
     assert!(futures_ready(w.store.list_streams(None)).contains(&cover));
 }
 
-#[when(regex = r#"^an event is appended to order "([\w-]+)"$"#)]
 fn appended(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
     w.write(&cover, &["Happened"]);
 }
 
-#[then(regex = r#"^order "([\w-]+)" holds an event at sequence (\d+) after the tombstone$"#)]
 fn holds_after(w: &mut Coordinator, order: String, n: u64) {
     let cover = w.cover("order", &order);
     let pages = stored(w, &cover);
@@ -310,13 +478,11 @@ fn holds_after(w: &mut Coordinator, order: String, n: u64) {
     assert!(!angzarr_embedded::angzarr_ports::tombstone::is(last));
 }
 
-#[then(regex = r#"^order "([\w-]+)" holds one tombstone, at sequence (\d+)$"#)]
 fn one_tombstone(w: &mut Coordinator, order: String, n: u64) {
     let cover = w.cover("order", &order);
     assert_eq!(tombstones(&stored(w, &cover)), [n]);
 }
 
-#[then(regex = r#"^order "([\w-]+)" holds tombstones at sequences (\d+) and (\d+)$"#)]
 fn two_tombstones(w: &mut Coordinator, order: String, a: u64, b: u64) {
     let cover = w.cover("order", &order);
     assert_eq!(tombstones(&stored(w, &cover)), [a, b]);
@@ -330,9 +496,6 @@ fn in_edition(w: &Coordinator, order: &str, edition: &str) -> Cover {
     }
 }
 
-#[given(
-    regex = r#"^order "([\w-]+)" is forked into edition "([\w-]+)" with one event of its own$"#
-)]
 fn forked(w: &mut Coordinator, order: String, edition: String) {
     let cover = in_edition(w, &order, &edition);
     let head = futures_ready(w.store.head(StreamRef::try_from(&cover).unwrap())).next_sequence;
@@ -356,7 +519,6 @@ fn forked(w: &mut Coordinator, order: String, edition: String) {
 }
 
 #[cfg(feature = "purge")]
-#[when(regex = r#"^the edition "([\w-]+)" of order "([\w-]+)" is purged$"#)]
 fn edition_purged(w: &mut Coordinator, edition: String, order: String) {
     let cover = in_edition(w, &order, &edition);
     let stream = StreamRef::try_from(&cover).unwrap();
@@ -366,7 +528,6 @@ fn edition_purged(w: &mut Coordinator, edition: String, order: String) {
 
 /// Edition `edition` ended through the kernel's EndEdition (decision
 /// 14.129), as an application ends one.
-#[given(regex = r#"^edition "([\w-]+)" is ended$"#)]
 async fn edition_is_ended(w: &mut Coordinator, edition: String) {
     let store = w.store.clone();
     w.end_edition(store, &edition).await;
@@ -376,9 +537,6 @@ async fn edition_is_ended(w: &mut Coordinator, edition: String) {
 
 /// The purge succeeded: the When step's purge panics on a refusal. An
 /// ended stream's end stays, before its tombstone (decision 14.144).
-#[then(
-    regex = r#"^(?:the purge succeeds, and )?the edition "([\w-]+)" of order "([\w-]+)" ends with a tombstone(?: at sequence (\d+))?$"#
-)]
 fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: String) {
     let cover = in_edition(w, &order, &edition);
     let pages = stored(w, &cover);
@@ -396,7 +554,6 @@ fn edition_ends(w: &mut Coordinator, edition: String, order: String, n: String) 
     );
 }
 
-#[then(regex = r#"^order "([\w-]+)" in main still holds events at sequences 0 to (\d+)$"#)]
 fn main_still_holds(w: &mut Coordinator, order: String, last: u64) {
     let cover = w.cover("order", &order);
     let sequences: Vec<u64> = stored(w, &cover)
@@ -406,7 +563,6 @@ fn main_still_holds(w: &mut Coordinator, order: String, last: u64) {
     assert_eq!(sequences, (0..=last).collect::<Vec<_>>());
 }
 
-#[then(regex = r#"^"(\w+)"'s React is not called for order "([\w-]+)"$"#)]
 fn react_not_called(w: &mut Coordinator, name: String, order: String) {
     let cover = w.cover("order", &order);
     let def = w
@@ -421,9 +577,6 @@ fn react_not_called(w: &mut Coordinator, name: String, order: String) {
     );
 }
 
-#[given(
-    regex = r#"^a projector "(\w+)" of (?:aggregate "([\w-]+)"|aggregates "([\w-]+)" and "([\w-]+)")$"#
-)]
 fn projector_of(w: &mut Coordinator, name: String, one: String, first: String, second: String) {
     let aggregates = match one.is_empty() {
         true => vec![first, second],
@@ -438,20 +591,17 @@ fn projector_of(w: &mut Coordinator, name: String, one: String, first: String, s
     );
 }
 
-#[given(regex = r#"^order "([\w-]+)" holds events at sequences 0 to (\d+)$"#)]
 fn order_holds(w: &mut Coordinator, order: String, last: usize) {
     let cover = w.cover("order", &order);
     w.write(&cover, &vec!["Happened"; last + 1]);
 }
 
-#[given(regex = r#"^order "([\w-]+)" and payment "([\w-]+)" each record events$"#)]
 fn each_record(w: &mut Coordinator, order: String, payment: String) {
     for cover in [w.cover("order", &order), w.cover("payment", &payment)] {
         w.write(&cover, &["Happened", "Happened"]);
     }
 }
 
-#[given(regex = r#"^"(\w+)" has processed order "([\w-]+)" to next_sequence (\d+)$"#)]
 fn has_processed(w: &mut Coordinator, name: String, order: String, n: u64) {
     let cover = w.cover("order", &order);
     let stream = StreamRef::try_from(&cover).unwrap();
@@ -459,9 +609,6 @@ fn has_processed(w: &mut Coordinator, name: String, order: String, n: u64) {
     futures_ready(marked);
 }
 
-#[given(
-    regex = r#"^"(\w+)" (answers UNAVAILABLE|answers INTERNAL|does not answer before its deadline) for its next run$"#
-)]
 fn fails_next_run(w: &mut Coordinator, name: String, failure: String) {
     // A deadline missed reaches the kernel as the port's DEADLINE_EXCEEDED.
     let error = match failure.as_str() {
@@ -475,9 +622,6 @@ fn fails_next_run(w: &mut Coordinator, name: String, failure: String) {
     *projected.fails.lock().unwrap() = Some(error);
 }
 
-#[when(
-    regex = r#"^the coordinator delivers (?:the run of sequences (\d+) to (\d+) )?to "(\w+)"(?: and it answers a projection)?$"#
-)]
 async fn delivers_run(w: &mut Coordinator, first: String, last: String, name: String) {
     catches_up(w, name.clone()).await;
     if let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) {
@@ -492,7 +636,6 @@ fn last_run(w: &Coordinator, name: &str) -> Vec<u64> {
     book.pages.iter().map(|p| p.plain_sequence()).collect()
 }
 
-#[then(regex = r#"^the run of sequences (\d+) to (\d+) is delivered to "(\w+)" again$"#)]
 async fn delivered_again(w: &mut Coordinator, first: u64, last: u64, name: String) {
     catches_up(w, name.clone()).await;
     let run: Vec<u64> = (first..=last).collect();
@@ -510,7 +653,6 @@ async fn delivered_again(w: &mut Coordinator, first: u64, last: u64, name: Strin
     assert_eq!(runs, 2, "{books:?}");
 }
 
-#[then("each Project call holds pages of one stream only, in sequence order")]
 fn one_stream_each(w: &mut Coordinator) {
     let books: Vec<EventBook> = w
         .projectors
@@ -547,7 +689,6 @@ fn runs_by_stream(projected: &Projected) -> Vec<(String, Vec<u64>)> {
 /// other way round, so it is handed the streams in the other order; each
 /// stream's run is the same either way, so what a stream's run holds does
 /// not depend on the other stream's being handed before or after it.
-#[then("no order is promised between the order stream's runs and the payment stream's runs")]
 async fn no_order_promised(w: &mut Coordinator) {
     let (name, projected) = (w.projectors.iter())
         .find(|(_, p)| p.aggregates.len() == 2)

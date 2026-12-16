@@ -23,8 +23,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
 use angzarr_embedded::angzarr_ports::{DeadLetter, EventStore, OutboxEntry, Write};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
@@ -43,6 +41,7 @@ use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
 use prost::{Message as _, Name as _};
 use tokio::sync::Notify;
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::{internal, locked, Arm, Reaction, Root};
 use crate::tests::world::Coordinator;
 
@@ -267,15 +266,263 @@ pub(crate) fn projector_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w 
     w.readied.projectors.iter().find(|p| p.name == name)
 }
 
-#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is caught up$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is caught up$"#,
+        |w, c| {
+            caught_up_projector(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose catch-up has not finished$"#,
+        |w, c| {
+            catching_up_projector(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose retry policy has no cap$"#,
+        |w, c| {
+            uncapped_projector(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" that reports degraded with (\d+) unreplayed letter$"#,
+        |w, c| {
+            degraded_projector(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" failed (?:during its catch-up )?on an event of order "([\w-]+)", which was dead-lettered( and passed)?(?: and its stream parked)?$"#,
+        |w, c| Box::pin(async move { failed_on_an_event(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    given(
+        r#"^"(\w+)" keeps failing with a retryable status on an event of order "([\w-]+)"$"#,
+        |w, c| {
+            keeps_failing(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is caught up$"#,
+        |w, c| {
+            policy(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is served, whose failure setting is PARK$"#,
+        |w, c| {
+            staying_policy(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is (served|run inline), whose failure setting is (PARK|HALT)$"#,
+        |w, c| {
+            projector_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" failed on an event of order "([\w-]+)", which was dead-lettered and halted it$"#,
+        |w, c| Box::pin(async move { failed_and_halted(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(
+        r#"^"(\w+)" reports behind, degraded and halted, with (\d+) unreplayed letter and order "([\w-]+)" among its held streams$"#,
+        |w, c| {
+            reports_halted_served(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" reports behind and degraded and not halted, with order "([\w-]+)" among its held streams$"#,
+        |w, c| {
+            reports_parked(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline, whose retryable failures are not retried$"#,
+        |w, c| {
+            inline_unretried(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" failed with a retryable status on an event of order "([\w-]+)", and its position stayed$"#,
+        |w, c| Box::pin(async move { failed_retryable(w, c.arg(0), c.arg(1)).await }),
+    ),
+    given(r#"^"(\w+)"'s business code no longer fails$"#, |w, c| {
+        no_longer_fails(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^"(\w+)" projects the event of order "([\w-]+)"$"#,
+        |w, c| {
+            projects_the_event(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^no dead letter was written for it, and "(\w+)" reports no condition$"#,
+        |w, c| {
+            no_letter_no_condition(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline$"#,
+        |w, c| {
+            inline_projector(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a command to order "([\w-]+)" was handled, and "(\w+)" projected the events it wrote$"#,
+        |w, c| Box::pin(async move { handled_and_projected(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(
+        r#"^"(\w+)" reports no condition, with 0 unreplayed letters and no held streams$"#,
+        |w, c| {
+            reports_nothing(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is run inline, whose failure setting is PARK$"#,
+        |w, c| {
+            inline_parking_policy(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" whose failure setting is PARK$"#,
+        |w, c| {
+            parking_policy(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^that event is delivered to "(\w+)" again and fails again$"#,
+        |w, c| Box::pin(async move { delivered_again(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^exactly one dead letter is kept for "(\w+)" at that event$"#,
+        |w, c| {
+            one_kept(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^it is the letter first kept: its why, its retry count and its time unchanged$",
+        |w, _| {
+            first_kept(w);
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose outbox holds a command it produced for the \w+ event at sequence (\d+) of order "([\w-]+)"$"#,
+        |w, c| {
+            owing_policy(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(r"^the outbox entry's bytes do not decode$", |w, _| {
+        entry_undecodable(w);
+        done()
+    }),
+    when(r"^the outbox is relayed$", |w, _| {
+        outbox_relayed(w);
+        done()
+    }),
+    given(
+        r#"^an outbox entry "(\w+)" produced did not decode, and was dead-lettered and cleared$"#,
+        |w, c| {
+            entry_dead_lettered(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" that reports undelivered for (\d+) outbox entry that did not decode$"#,
+        |w, c| {
+            undelivered_policy(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the dead letter carries the entry's bytes as undecodable, its origin order "([\w-]+)" at sequence (\d+) and its component "(\w+)"$"#,
+        |w, c| {
+            carries_undecodable(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r"^the outbox no longer holds the entry$", |w, _| {
+        outbox_cleared(w);
+        done()
+    }),
+    given(
+        r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)" that is caught up$"#,
+        |w, c| {
+            caught_up_manager(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^the refusal callback of "(\w+)" failed on a refused command, which was dead-lettered$"#,
+        |w, c| Box::pin(async move { callback_failed(w, c.arg(0)).await }),
+    ),
+    given(
+        r#"^a command "(\w+)" sent to inventory "([\w-]+)" was dead-lettered for the destination's bug$"#,
+        |w, c| Box::pin(async move { command_dead_lettered(w, c.arg(0), c.arg(1)).await }),
+    ),
+    when(
+        r#"^the readiness of (?:the )?"([\w-]+)"(?: aggregate)? is asked$"#,
+        |w, c| {
+            asked(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^(?:"(\w+)"|it) reports (\w+(?: and \w+)?)(?: condition)?(?: and no other condition)?, with (\d+) unreplayed letters?(?: and (\d+) undelivered outputs?)?(?: and order "([\w-]+)" among its held streams)?$"#,
+        |w, c| {
+            reports(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" reports no condition, with (\d+) undelivered outputs?$"#,
+        |w, c| {
+            reports_none_undelivered(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" reports behind and no other condition, with order "([\w-]+)" among its held streams$"#,
+        |w, c| {
+            reports_held(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^its health is still serving$", |w, _| {
+        still_serving(w);
+        done()
+    }),
+    when(r"^the letter is deleted$", |w, _| {
+        letter_deleted(w);
+        done()
+    }),
+];
+
 fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
     projector(w, &name, &source);
     w.readied.current = true;
 }
 
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose catch-up has not finished$"#
-)]
 fn catching_up_projector(w: &mut Coordinator, name: String, source: String) {
     let blocked = w.cover(&source, "0192a6b0-0000-7000-8000-0000000000ff");
     w.write(&blocked, &[EVENT]);
@@ -283,9 +530,6 @@ fn catching_up_projector(w: &mut Coordinator, name: String, source: String) {
     gate.held.lock().unwrap().push(blocked);
 }
 
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose retry policy has no cap$"#
-)]
 fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
     projector(w, &name, &source);
     // The bus's cap is the kernel's retries; none is no cap.
@@ -297,7 +541,6 @@ fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
     };
 }
 
-#[given(regex = r#"^a projector "(\w+)" that reports degraded with (\d+) unreplayed letter$"#)]
 fn degraded_projector(w: &mut Coordinator, name: String, letters: u64) {
     caught_up_projector(w, name.clone(), "order".to_string());
     skipping(w, &name);
@@ -342,9 +585,6 @@ fn projector_fails(w: &mut Coordinator, name: &str, order: &str, failure: CodedE
     w.readied.letters += 1;
 }
 
-#[given(
-    regex = r#"^"(\w+)" failed (?:during its catch-up )?on an event of order "([\w-]+)", which was dead-lettered( and passed)?(?: and its stream parked)?$"#
-)]
 async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, passed: String) {
     let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     if projector_named(w, &name).is_some() {
@@ -376,9 +616,6 @@ fn named_policy(w: &Coordinator, name: &str) -> Arc<Mutex<crate::tests::policy::
     Arc::clone(&def.unwrap_or_else(|| panic!("a policy {name}")).script)
 }
 
-#[given(
-    regex = r#"^"(\w+)" keeps failing with a retryable status on an event of order "([\w-]+)"$"#
-)]
 fn keeps_failing(w: &mut Coordinator, name: String, order: String) {
     let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
     unavailable.grpc = GrpcCode::Unavailable;
@@ -389,9 +626,6 @@ fn keeps_failing(w: &mut Coordinator, name: String, order: String) {
     w.readied.held.push(cover);
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is caught up$"#
-)]
 fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
 }
@@ -399,9 +633,6 @@ fn policy(w: &mut Coordinator, name: String, from: String, to: String) {
 /// Served on the App's bus, so the stream its trigger holds is the bus's
 /// to name. PARK, `OnHandlerFailure::Park`: the stream held at the dead-lettered
 /// trigger (decision 14.163).
-#[given(
-    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is served, whose failure setting is PARK$"#
-)]
 fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
     w.readied.stay = true;
@@ -411,9 +642,6 @@ fn staying_policy(w: &mut Coordinator, name: String, from: String, to: String) {
 // ------------------------------------------- a halt (decisions 14.163, 14.165)
 
 /// Served on the App's bus, or run inline, under its own setting.
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is (served|run inline), whose failure setting is (PARK|HALT)$"#
-)]
 fn projector_with_setting(
     w: &mut Coordinator,
     name: String,
@@ -439,9 +667,6 @@ fn projector_with_setting(
 /// Served, it fails on the bus at its retry cap; inline, the command that
 /// recorded the event ran it. Either way its letter halts it, the stream
 /// held at it.
-#[given(
-    regex = r#"^"(\w+)" failed on an event of order "([\w-]+)", which was dead-lettered and halted it$"#
-)]
 async fn failed_and_halted(w: &mut Coordinator, name: String, order: String) {
     let bug = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     let cover = w.cover("order", &order);
@@ -457,9 +682,6 @@ async fn failed_and_halted(w: &mut Coordinator, name: String, order: String) {
     w.record(&cover, EVENT, None).await;
 }
 
-#[then(
-    regex = r#"^"(\w+)" reports behind, degraded and halted, with (\d+) unreplayed letter and order "([\w-]+)" among its held streams$"#
-)]
 fn reports_halted_served(w: &mut Coordinator, name: String, letters: u64, order: String) {
     let read = the_read(w);
     assert_eq!(read.component, name);
@@ -476,9 +698,6 @@ fn reports_halted_served(w: &mut Coordinator, name: String, letters: u64, order:
     );
 }
 
-#[then(
-    regex = r#"^"(\w+)" reports behind and degraded and not halted, with order "([\w-]+)" among its held streams$"#
-)]
 fn reports_parked(w: &mut Coordinator, name: String, order: String) {
     let read = the_read(w);
     assert_eq!(read.component, name);
@@ -492,9 +711,6 @@ fn reports_parked(w: &mut Coordinator, name: String, order: String) {
 
 // ------------------------------------------- an unlettered hold (decision 14.165)
 
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline, whose retryable failures are not retried$"#
-)]
 fn inline_unretried(w: &mut Coordinator, name: String, source: String) {
     run_inline(w, &name, &source);
     w.retry = OnRetryable {
@@ -505,9 +721,6 @@ fn inline_unretried(w: &mut Coordinator, name: String, source: String) {
 
 /// Its failure wrote no letter: the stream is held in the runtime's
 /// memory, the App's own once it starts and runs what is owed.
-#[given(
-    regex = r#"^"(\w+)" failed with a retryable status on an event of order "([\w-]+)", and its position stayed$"#
-)]
 async fn failed_retryable(w: &mut Coordinator, name: String, order: String) {
     let mut unavailable = internal("ANGZARR_REASON_HANDLER_UNAVAILABLE");
     unavailable.grpc = GrpcCode::Unavailable;
@@ -525,13 +738,11 @@ async fn failed_retryable(w: &mut Coordinator, name: String, order: String) {
     w.readied.held.push(cover);
 }
 
-#[given(regex = r#"^"(\w+)"'s business code no longer fails$"#)]
 fn no_longer_fails(w: &mut Coordinator, name: String) {
     let inline = inline_named(w, &name).expect("the projector");
     inline.failing.lock().unwrap().clear();
 }
 
-#[then(regex = r#"^"(\w+)" projects the event of order "([\w-]+)"$"#)]
 fn projects_the_event(w: &mut Coordinator, name: String, order: String) {
     let cover = w.cover("order", &order);
     let inline = inline_named(w, &name).expect("the projector");
@@ -542,7 +753,6 @@ fn projects_the_event(w: &mut Coordinator, name: String, order: String) {
     );
 }
 
-#[then(regex = r#"^no dead letter was written for it, and "(\w+)" reports no condition$"#)]
 fn no_letter_no_condition(w: &mut Coordinator, name: String) {
     assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
     w.readied.held.clear();
@@ -555,7 +765,6 @@ fn no_letter_no_condition(w: &mut Coordinator, name: String) {
 
 /// Registered in the kernel's registry: run inline, in its trigger's
 /// chain, with no subscription and no catch-up pass.
-#[given(regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is run inline$"#)]
 fn inline_projector(w: &mut Coordinator, name: String, source: String) {
     run_inline(w, &name, &source);
 }
@@ -577,9 +786,6 @@ pub(crate) fn inline_named<'w>(w: &'w Coordinator, name: &str) -> Option<&'w Pro
 
 /// A command whose events the inline projector was handed in its chain:
 /// the call answered, the projection with it.
-#[given(
-    regex = r#"^a command to order "([\w-]+)" was handled, and "(\w+)" projected the events it wrote$"#
-)]
 async fn handled_and_projected(w: &mut Coordinator, order: String, _name: String) {
     let cover = w.cover("order", &order);
     w.begin();
@@ -588,7 +794,6 @@ async fn handled_and_projected(w: &mut Coordinator, order: String, _name: String
     assert!(answer.is_ok(), "handled and projected: {answer:?}");
 }
 
-#[then(regex = r#"^"(\w+)" reports no condition, with 0 unreplayed letters and no held streams$"#)]
 fn reports_nothing(w: &mut Coordinator, name: String) {
     let read = the_read(w);
     assert_eq!(read.component, name);
@@ -599,9 +804,6 @@ fn reports_nothing(w: &mut Coordinator, name: String) {
 
 /// Run inline under PARK, `OnHandlerFailure::Park`: its position kept at the trigger it dead-lettered, the stream
 /// held at its failure.
-#[given(
-    regex = r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is run inline, whose failure setting is PARK$"#
-)]
 fn inline_parking_policy(w: &mut Coordinator, name: String, from: String, to: String) {
     w.policy(&name, &from, &to);
     w.failure_setting = OnHandlerFailure::Park;
@@ -612,7 +814,6 @@ fn inline_parking_policy(w: &mut Coordinator, name: String, from: String, to: St
 
 /// Run inline under PARK, `OnHandlerFailure::Park`: its position held at a dead-lettered trigger, which a resume
 /// hands it again.
-#[given(regex = r#"^a policy "(\w+)" whose failure setting is PARK$"#)]
 fn parking_policy(w: &mut Coordinator, name: String) {
     w.policy(&name, "order", "inventory");
     w.failure_setting = OnHandlerFailure::Park;
@@ -637,7 +838,6 @@ fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLetter> {
 /// hands a parked trigger again itself (decision 14.163), so the
 /// redelivery is a resume by a kernel that does not read the park (SKIP),
 /// its letter placed at the same trigger.
-#[when(regex = r#"^that event is delivered to "(\w+)" again and fails again$"#)]
 async fn delivered_again(w: &mut Coordinator, name: String) {
     let order = w.order();
     let first = kept_for(w, &name, &order);
@@ -650,13 +850,11 @@ async fn delivered_again(w: &mut Coordinator, name: String) {
     assert!(w.log.letters().len() > raised, "it failed again");
 }
 
-#[then(regex = r#"^exactly one dead letter is kept for "(\w+)" at that event$"#)]
 fn one_kept(w: &mut Coordinator, name: String) {
     let kept = kept_for(w, &name, &w.order());
     assert_eq!(kept.len(), 1, "{kept:?}");
 }
 
-#[then("it is the letter first kept: its why, its retry count and its time unchanged")]
 fn first_kept(w: &mut Coordinator) {
     let first = w.readied.first_kept.clone().expect("the letter kept first");
     let name = first.letter.source_component.clone();
@@ -714,9 +912,6 @@ fn undecodable(w: &mut Coordinator) {
     entry.message.value = vec![0xff, 0xff, 0xff].into();
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose outbox holds a command it produced for the \w+ event at sequence (\d+) of order "([\w-]+)"$"#
-)]
 fn owing_policy(
     w: &mut Coordinator,
     name: String,
@@ -730,7 +925,6 @@ fn owing_policy(
     owes(w, &name, &to, trigger, sequence);
 }
 
-#[given("the outbox entry's bytes do not decode")]
 fn entry_undecodable(w: &mut Coordinator) {
     undecodable(w);
 }
@@ -738,7 +932,6 @@ fn entry_undecodable(w: &mut Coordinator) {
 /// The owed entry put in the store, as its policy's step wrote it, then
 /// the App started: opening the policy's subscription relays what it
 /// owes. Read once the entry's letter counts.
-#[when("the outbox is relayed")]
 fn outbox_relayed(w: &mut Coordinator) {
     let entry = w.readied.owed.clone().expect("an owed entry");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -756,9 +949,6 @@ fn outbox_relayed(w: &mut Coordinator) {
     read(w, &entry.origin);
 }
 
-#[given(
-    regex = r#"^an outbox entry "(\w+)" produced did not decode, and was dead-lettered and cleared$"#
-)]
 fn entry_dead_lettered(w: &mut Coordinator, name: String) {
     let trigger = w.cover("order", "0192a6b0-0000-7000-8000-0000000000b1");
     owes(w, &name, "inventory", trigger, 0);
@@ -766,9 +956,6 @@ fn entry_dead_lettered(w: &mut Coordinator, name: String) {
     outbox_relayed(w);
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" that reports undelivered for (\d+) outbox entry that did not decode$"#
-)]
 fn undelivered_policy(w: &mut Coordinator, name: String, entries: u64) {
     w.policy(&name, "order", "inventory");
     entry_dead_lettered(w, name);
@@ -777,9 +964,6 @@ fn undelivered_policy(w: &mut Coordinator, name: String, entries: u64) {
     assert_eq!(read.undelivered_outputs, entries, "{read:?}");
 }
 
-#[then(
-    regex = r#"^the dead letter carries the entry's bytes as undecodable, its origin order "([\w-]+)" at sequence (\d+) and its component "(\w+)"$"#
-)]
 fn carries_undecodable(w: &mut Coordinator, order: String, sequence: u64, component: String) {
     use angzarr_embedded::v1::angzarr_dead_letter::Payload;
     let letters = w.log.letters();
@@ -797,7 +981,6 @@ fn carries_undecodable(w: &mut Coordinator, order: String, sequence: u64, compon
     assert_eq!(entry.component, component);
 }
 
-#[then("the outbox no longer holds the entry")]
 fn outbox_cleared(w: &mut Coordinator) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
@@ -807,16 +990,10 @@ fn outbox_cleared(w: &mut Coordinator) {
     assert!(pending.is_empty(), "{pending:?}");
 }
 
-#[given(
-    regex = r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)" that is caught up$"#
-)]
 fn caught_up_manager(w: &mut Coordinator, name: String, first: String, second: String) {
     crate::tests::pm_events::handling_aggregates(w, name, first, second);
 }
 
-#[given(
-    regex = r#"^the refusal callback of "(\w+)" failed on a refused command, which was dead-lettered$"#
-)]
 async fn callback_failed(w: &mut Coordinator, name: String) {
     let sent = crate::tests::pm_events::command_for("inventory", "ReserveStock", "inventory-1");
     crate::tests::pm_events::answers(w, &name, "Happened", Vec::new(), vec![sent]);
@@ -837,9 +1014,6 @@ async fn callback_failed(w: &mut Coordinator, name: String) {
     .await;
 }
 
-#[given(
-    regex = r#"^a command "(\w+)" sent to inventory "([\w-]+)" was dead-lettered for the destination's bug$"#
-)]
 async fn command_dead_lettered(w: &mut Coordinator, name: String, inventory: String) {
     let script = w.policy(&name, "order", "inventory");
     locked(&script).reactions.push(Reaction {
@@ -874,7 +1048,6 @@ fn subscriptions(w: &Coordinator) -> Vec<BusSubscription> {
     projectors.chain(policies).collect()
 }
 
-#[when(regex = r#"^the readiness of (?:the )?"([\w-]+)"(?: aggregate)? is asked$"#)]
 fn asked(w: &mut Coordinator, name: String) {
     read(w, &name);
 }
@@ -949,9 +1122,6 @@ fn named_conditions(said: &str) -> Vec<ReadinessCondition> {
         .collect()
 }
 
-#[then(
-    regex = r#"^(?:"(\w+)"|it) reports (\w+(?: and \w+)?)(?: condition)?(?: and no other condition)?, with (\d+) unreplayed letters?(?: and (\d+) undelivered outputs?)?(?: and order "([\w-]+)" among its held streams)?$"#
-)]
 fn reports(
     w: &mut Coordinator,
     name: String,
@@ -977,7 +1147,6 @@ fn reports(
     }
 }
 
-#[then(regex = r#"^"(\w+)" reports no condition, with (\d+) undelivered outputs?$"#)]
 fn reports_none_undelivered(w: &mut Coordinator, name: String, outputs: u64) {
     let read = the_read(w);
     assert_eq!(read.component, name);
@@ -985,9 +1154,6 @@ fn reports_none_undelivered(w: &mut Coordinator, name: String, outputs: u64) {
     assert_eq!(read.undelivered_outputs, outputs, "{read:?}");
 }
 
-#[then(
-    regex = r#"^"(\w+)" reports behind and no other condition, with order "([\w-]+)" among its held streams$"#
-)]
 fn reports_held(w: &mut Coordinator, name: String, order: String) {
     let read = the_read(w);
     assert_eq!(read.component, name);
@@ -995,7 +1161,6 @@ fn reports_held(w: &mut Coordinator, name: String, order: String) {
     assert_eq!(read.held_streams, [w.cover("order", &order)], "{read:?}");
 }
 
-#[then("its health is still serving")]
 fn still_serving(w: &mut Coordinator) {
     let (_, serving) = w.readied.read.as_ref().expect("a readiness read");
     assert!(serving, "the bus served on after the read, to its shutdown");
@@ -1020,7 +1185,6 @@ fn lettered(w: &Coordinator) -> Option<(String, Vec<Cover>)> {
 /// Deleted through the DLQ admin (`Kernel::delete_dead_letter`), as an
 /// operator's call deletes one; a handler_failure scenario's handler's
 /// letter on order-1 likewise.
-#[when("the letter is deleted")]
 fn letter_deleted(w: &mut Coordinator) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

@@ -22,8 +22,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cucumber::{given, then, when};
-
 use angzarr_coordinator::{
     Allowlist, Arrival, Credential, Gate, NoCommands, Principal, Reach, ReadOp, Served,
     Unauthenticated,
@@ -44,6 +42,7 @@ use tonic::{Request, Status};
 
 use angzarr_embedded_serve::{edge, reads};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::edition_admin::Allowed;
 use crate::tests::editions::in_edition;
 use crate::tests::queries::{app_of, served_to_all};
@@ -288,9 +287,361 @@ impl Subscribed {
     }
 }
 
-#[given(
-    regex = r#"^a client subscribed to aggregate "([\w-]+)" and received order "([\w-]+)"'s pages (\d+) to (\d+)$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<World>] = &[
+    given(
+        r#"^a client subscribed to aggregate "([\w-]+)" and received order "([\w-]+)"'s pages (\d+) to (\d+)$"#,
+        |w, c| {
+            subscribed_and_received(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^the client stopped reading while order "([\w-]+)" committed more events than the server holds unsent for one subscriber$"#,
+        |w, c| {
+            stopped_reading(w, c.arg(0));
+            done()
+        },
+    ),
+    when(r"^the server drops the subscription$", |w, _| {
+        server_drops(w);
+        done()
+    }),
+    then(
+        r"^the subscription ends RESOURCE_EXHAUSTED with reason (\w+)$",
+        |w, c| {
+            ends_exhausted(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^no committed event is lost: a new subscription from the client's cursors receives every page after sequence (\d+)$",
+        |w, c| {
+            resumes_losing_nothing(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^no other subscriber and no writer waited for the slow one$",
+        |w, _| {
+            nobody_waited(w);
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" is forked (?:from edition "([\w-]+)" )?into edition "([\w-]+)" at sequence (\d+), with (?:one event|events) of its own at (\d+)(?: and (\d+))?$"#,
+        |w, c| {
+            forked_with_own(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    when(
+        r#"^a client subscribes to aggregate "(\w+)" (?:with no cursors(?: and no edition)?|in edition "([\w-]+)" only, with no cursors)$"#,
+        |w, c| {
+            client_subscribes(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" is then forked into edition "([\w-]+)" at sequence (\d+), and gains one event of its own in "[\w-]+" at (\d+)$"#,
+        |w, c| {
+            then_forked(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^the client receives order "([\w-]+)"'s main pages (\d+) to (\d+), under covers naming the main timeline$"#,
+        |w, c| {
+            receives_main(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^it receives order "([\w-]+)"'s pages (\d+) and (\d+) of edition "([\w-]+)", under covers naming "[\w-]+"(?:, once each, after they commit)?$"#,
+        |w, c| {
+            receives_editions(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r"^it receives no main page twice under an edition's cover$",
+        |w, _| {
+            no_main_page_twice(w);
+            done()
+        },
+    ),
+    then(
+        r#"^the client receives order "[\w-]+"'s main pages 0 to (\d+), edition "([\w-]+)"'s pages (\d+ and \d+), then edition "([\w-]+)"'s fork event at (\d+) and its own page (\d+), in that order$"#,
+        |w, c| {
+            receives_through_ancestors(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    then(
+        r#"^every book's cover names edition "([\w-]+)"$"#,
+        |w, c| {
+            every_cover_names(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^it receives no page of edition "([\w-]+)" at or after sequence (\d+)$"#,
+        |w, c| {
+            receives_no_later_page_of(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^payment "([\w-]+)" has events on the main timeline$"#,
+        |w, c| {
+            payment_has_events(w, c.arg(0));
+            done()
+        },
+    ),
+    given(r"^the caller is not allowed to list streams$", |w, _| {
+        not_allowed_to_list(w);
+        done()
+    }),
+    when(r"^the caller calls ListStreams$", |w, _| {
+        calls_list_streams(w);
+        done()
+    }),
+    then(r"^the call is refused (\w+)$", |w, c| {
+        call_refused(w, c.arg(0));
+        done()
+    }),
+    then(r"^no Cover is answered$", |w, _| {
+        no_cover_answered(w);
+        done()
+    }),
+    when(
+        r#"^(?:a|the) client subscribes to order "([\w-]+)"(?: in edition "([\w-]+)")? from_sequence (\d+)$"#,
+        |w, c| {
+            subscribes_to_stream(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" then commits events at sequences (\d+) and (\d+)$"#,
+        |w, c| {
+            then_commits_two(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" then commits (?:an|the) event at sequence (\d+)$"#,
+        |w, c| {
+            then_commits_one(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" committed events at sequences (\d+) and (\d+) while it was down$"#,
+        |w, c| {
+            committed_while_down(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" committed the event at sequence (\d+) before the client subscribed$"#,
+        |w, c| {
+            committed_before_subscribing(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the client receives the pages at sequences (\d+) to (\d+), then (\d+) and (\d+), in sequence order$",
+        |w, c| {
+            receives_caught_up_then_live(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^every book it receives has the cover of order "([\w-]+)"$"#,
+        |w, c| {
+            every_book_has_cover(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r"^no page is received twice$", |w, _| {
+        no_page_twice(w);
+        done()
+    }),
+    then(
+        r"^the client receives the pages at sequences (\d+) and (\d+) first$",
+        |w, c| {
+            receives_first(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^it receives no page (below|at or below) sequence (\d+)$",
+        |w, c| {
+            receives_none_below(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^a client subscribed to order "([\w-]+)" from_sequence (\d+) and received the pages at sequences (\d+) to (\d+)$"#,
+        |w, c| {
+            subscribed_to_stream_and_received(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(r"^the subscription dropped$", |w, _| {
+        subscription_dropped(w);
+        done()
+    }),
+    then(
+        r"^the client receives the pages at sequences (\d+), (\d+) and (\d+), in sequence order$",
+        |w, c| {
+            receives_three(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a client queried the events of order "([\w-]+)" and received sequences (\d+) to (\d+)$"#,
+        |w, c| {
+            queried_and_received(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the client receives the page at sequence (\d+)$",
+        |w, c| {
+            receives_the_page(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^it then receives live pages from sequence (\d+) on, with no gap$",
+        |w, c| {
+            then_live(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" is forked into edition "([\w-]+)"(?: at sequence (\d+))?$"#,
+        |w, c| {
+            order_forked(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" in edition "([\w-]+)" has its own event at sequence (\d+)$"#,
+        |w, c| {
+            edition_own_event(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the client receives main's pages at sequences (\d+) to (\d+), the fork event at (\d+), then the edition's own event at (\d+)$",
+        |w, c| {
+            receives_edition_timeline(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^the client receives (order "[\w-]+"'s pages? \d.*)$"#,
+        |w, c| {
+            receives_streams(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r"^each stream's pages arrive in sequence order$", |w, _| {
+        each_in_sequence_order(w);
+        done()
+    }),
+    then(r#"^no page of (\w+) "([\w-]+)" is received$"#, |w, c| {
+        no_page_of(w, c.arg(0), c.arg(1));
+        done()
+    }),
+    when(
+        r#"^a client subscribes to aggregate "(\w+)" with the seen cursor order "([\w-]+)" next_sequence (\d+)$"#,
+        |w, c| {
+            subscribes_with_seen(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^it receives no page of order "([\w-]+)" below sequence (\d+)$"#,
+        |w, c| {
+            none_of_order_below(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the client receives order "([\w-]+)"'s pages as edition "([\w-]+)" reads them: main's pages (\d+) to (\d+), then the fork event at (\d+), then the edition's own$"#,
+        |w, c| {
+            receives_as_edition_reads(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a process manager "(\w+)" has an instance stream at root "([^"]+)"$"#,
+        |w, c| {
+            instance_stream(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^a client calls ListStreams(?: for aggregate "(\w+)")?$"#,
+        |w, c| {
+            client_lists(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^it receives exactly one Cover for each of: (.+)$",
+        |w, c| {
+            exactly_one_cover_each(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^each Cover names its aggregate, its edition \(unset for main\) and its root$",
+        |w, _| {
+            each_cover_named(w);
+            done()
+        },
+    ),
+    then(r#"^it receives no Cover of aggregate "(\w+)"$"#, |w, c| {
+        no_cover_of(w, c.arg(0));
+        done()
+    }),
+    when(r"^a client subscribes with (.+)$", |w, c| {
+        subscribes_with(w, c.arg(0));
+        done()
+    }),
+    when(
+        r#"^a client subscribes to (?:order "([\w-]+)"|aggregate "(\w+)") in edition "([\w-]+)"$"#,
+        |w, c| {
+            subscribes_in_unforked(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r"^the subscription is refused (\w+)$", |w, c| {
+        subscription_refused(w, c.arg(0));
+        done()
+    }),
+];
+
 fn subscribed_and_received(w: &mut World, aggregate: String, order: String, first: u64, last: u64) {
     let cover = w.cover(&aggregate, &order);
     assert_eq!(w.pages(&cover).len() as u64, last + 1, "the background's");
@@ -322,9 +673,6 @@ fn subscribed_and_received(w: &mut World, aggregate: String, order: String, firs
 /// subscription the scheduler starves reads every commit made meanwhile in
 /// one book, which its buffer holds, so the commits go on until it is let
 /// go, for at most `PATIENCE`.
-#[given(
-    regex = r#"^the client stopped reading while order "([\w-]+)" committed more events than the server holds unsent for one subscriber$"#
-)]
 fn stopped_reading(w: &mut World, order: String) {
     let cover = w.cover("order", &order);
     let start = std::time::Instant::now();
@@ -340,7 +688,6 @@ fn stopped_reading(w: &mut World, order: String) {
     }
 }
 
-#[when("the server drops the subscription")]
 fn server_drops(w: &mut World) {
     let subscribed = w.subscribed.as_mut().expect("subscribed");
     subscribed.runtime.block_on(async {
@@ -370,7 +717,6 @@ fn server_drops(w: &mut World) {
     subscribed.ended = ended;
 }
 
-#[then(regex = r"^the subscription ends RESOURCE_EXHAUSTED with reason (\w+)$")]
 fn ends_exhausted(w: &mut World, reason: String) {
     let subscribed = w.subscribed.as_ref().expect("subscribed");
     let status = subscribed.ended.as_ref().expect("ended with a status");
@@ -378,9 +724,6 @@ fn ends_exhausted(w: &mut World, reason: String) {
     assert_eq!(error_info(status).map(|info| info.reason), Some(reason));
 }
 
-#[then(
-    regex = r"^no committed event is lost: a new subscription from the client's cursors receives every page after sequence (\d+)$"
-)]
 fn resumes_losing_nothing(w: &mut World, after: u64) {
     let cover = w.order();
     let head = w.pages(&cover).len() as u64;
@@ -402,7 +745,6 @@ fn resumes_losing_nothing(w: &mut World, after: u64) {
 
 /// The writer's commits all landed while the slow subscriber read
 /// nothing, and the other subscriber was sent every page.
-#[then("no other subscriber and no writer waited for the slow one")]
 fn nobody_waited(w: &mut World) {
     let cover = w.order();
     let head = w.pages(&cover).len() as u64;
@@ -437,9 +779,6 @@ fn fork_with_own(
     w.write(&cover, &vec!["OrderNoteAdded"; count]);
 }
 
-#[given(
-    regex = r#"^order "([\w-]+)" is forked (?:from edition "([\w-]+)" )?into edition "([\w-]+)" at sequence (\d+), with (?:one event|events) of its own at (\d+)(?: and (\d+))?$"#
-)]
 fn forked_with_own(
     w: &mut World,
     order: String,
@@ -455,9 +794,6 @@ fn forked_with_own(
     fork_with_own(w, &order, parent, &edition, at, count);
 }
 
-#[when(
-    regex = r#"^a client subscribes to aggregate "(\w+)" (?:with no cursors(?: and no edition)?|in edition "([\w-]+)" only, with no cursors)$"#
-)]
 fn client_subscribes(w: &mut World, aggregate: String, edition: String) {
     let one = (!edition.is_empty()).then_some(OneEdition {
         name: Some(edition),
@@ -470,9 +806,6 @@ fn client_subscribes(w: &mut World, aggregate: String, edition: String) {
 
 /// The fork and its event commit after the subscription opened: what
 /// carries them to the client is the live half.
-#[when(
-    regex = r#"^order "([\w-]+)" is then forked into edition "([\w-]+)" at sequence (\d+), and gains one event of its own in "[\w-]+" at (\d+)$"#
-)]
 fn then_forked(w: &mut World, order: String, edition: String, at: u64, own: u64) {
     assert_eq!(own, at + 1, "its own event follows its fork");
     fork_with_own(w, &order, None, &edition, at, 1);
@@ -509,9 +842,6 @@ fn sequences(pages: &[EventPage]) -> Vec<u64> {
     pages.iter().map(EventPage::plain_sequence).collect()
 }
 
-#[then(
-    regex = r#"^the client receives order "([\w-]+)"'s main pages (\d+) to (\d+), under covers naming the main timeline$"#
-)]
 fn receives_main(w: &mut World, order: String, first: u64, last: u64) {
     let cover = w.cover("order", &order);
     let count = usize::try_from(last - first + 1).expect("small");
@@ -520,9 +850,6 @@ fn receives_main(w: &mut World, order: String, first: u64, last: u64) {
     assert_eq!(got, w.pages(&cover)[first as usize..=last as usize]);
 }
 
-#[then(
-    regex = r#"^it receives order "([\w-]+)"'s pages (\d+) and (\d+) of edition "([\w-]+)", under covers naming "[\w-]+"(?:, once each, after they commit)?$"#
-)]
 fn receives_editions(w: &mut World, order: String, first: u64, second: u64, edition: String) {
     let cover = in_edition(&w.cover("order", &order), Some(&edition));
     let got = sent(w, &cover, 2);
@@ -534,7 +861,6 @@ fn receives_editions(w: &mut World, order: String, first: u64, second: u64, edit
     );
 }
 
-#[then("it receives no main page twice under an edition's cover")]
 fn no_main_page_twice(w: &mut World) {
     let subscribed = w.subscribed.as_ref().expect("subscribed");
     let mut seen = std::collections::BTreeSet::new();
@@ -569,9 +895,6 @@ fn no_main_page_twice(w: &mut World) {
 }
 
 /// The stream is the one the background spoke of.
-#[then(
-    regex = r#"^the client receives order "[\w-]+"'s main pages 0 to (\d+), edition "([\w-]+)"'s pages (\d+ and \d+), then edition "([\w-]+)"'s fork event at (\d+) and its own page (\d+), in that order$"#
-)]
 fn receives_through_ancestors(
     w: &mut World,
     last_main: u64,
@@ -606,7 +929,6 @@ fn receives_through_ancestors(
     );
 }
 
-#[then(regex = r#"^every book's cover names edition "([\w-]+)"$"#)]
 fn every_cover_names(w: &mut World, edition: String) {
     let subscribed = w.subscribed.as_ref().expect("subscribed");
     assert!(!subscribed.delivered.is_empty());
@@ -616,7 +938,6 @@ fn every_cover_names(w: &mut World, edition: String) {
     }
 }
 
-#[then(regex = r#"^it receives no page of edition "([\w-]+)" at or after sequence (\d+)$"#)]
 fn receives_no_later_page_of(w: &mut World, edition: String, from: u64) {
     let cover = in_edition(&w.order(), Some(&edition));
     let later: Vec<EventPage> = w.pages(&cover).split_off(from as usize);
@@ -639,13 +960,11 @@ pub(crate) struct Listing {
     answered: Option<Result<Vec<Cover>, Status>>,
 }
 
-#[given(regex = r#"^payment "([\w-]+)" has events on the main timeline$"#)]
 fn payment_has_events(w: &mut World, payment: String) {
     let cover = w.cover("payment", &payment);
     w.write(&cover, &["PaymentNoted", "PaymentNoted"]);
 }
 
-#[given("the caller is not allowed to list streams")]
 fn not_allowed_to_list(w: &mut World) {
     w.listing = Some(Listing {
         allowlist: Allowlist::none(),
@@ -653,7 +972,6 @@ fn not_allowed_to_list(w: &mut World) {
     });
 }
 
-#[when("the caller calls ListStreams")]
 fn calls_list_streams(w: &mut World) {
     list_streams(w, None);
 }
@@ -689,7 +1007,6 @@ fn list_streams(w: &mut World, aggregate: Option<String>) {
     }));
 }
 
-#[then(regex = r"^the call is refused (\w+)$")]
 fn call_refused(w: &mut World, grpc: String) {
     let listing = w.listing.as_ref().expect("a caller");
     let status = match listing.answered.as_ref().expect("answered") {
@@ -706,7 +1023,6 @@ fn call_refused(w: &mut World, grpc: String) {
 
 /// The store holds streams the caller would otherwise be listed: the
 /// refusal is no empty list standing for "none".
-#[then("no Cover is answered")]
 fn no_cover_answered(w: &mut World) {
     assert!(!w.pages(&w.cover("payment", "pay-1")).is_empty());
     let listing = w.listing.as_ref().expect("a caller");
@@ -777,9 +1093,6 @@ fn open(w: &mut World, request: SubscribeRequest) {
     subscribed.client = Some(subscribed.subscribe(presenting(request, b"client")));
 }
 
-#[when(
-    regex = r#"^(?:a|the) client subscribes to order "([\w-]+)"(?: in edition "([\w-]+)")? from_sequence (\d+)$"#
-)]
 fn subscribes_to_stream(w: &mut World, order: String, edition: String, from: u64) {
     let edition = (!edition.is_empty()).then_some(edition.as_str());
     let cover = in_edition(&w.cover("order", &order), edition);
@@ -793,29 +1106,21 @@ fn commit_at(w: &mut World, cover: &Cover, first: u64, count: usize) {
     w.write(cover, &vec!["OrderNoteAdded"; count]);
 }
 
-#[when(regex = r#"^order "([\w-]+)" then commits events at sequences (\d+) and (\d+)$"#)]
 fn then_commits_two(w: &mut World, order: String, first: u64, second: u64) {
     assert_eq!(second, first + 1, "consecutive");
     let cover = w.cover("order", &order);
     commit_at(w, &cover, first, 2);
 }
 
-#[when(regex = r#"^order "([\w-]+)" then commits (?:an|the) event at sequence (\d+)$"#)]
 fn then_commits_one(w: &mut World, order: String, at: u64) {
     let cover = w.cover("order", &order);
     commit_at(w, &cover, at, 1);
 }
 
-#[given(
-    regex = r#"^order "([\w-]+)" committed events at sequences (\d+) and (\d+) while it was down$"#
-)]
 fn committed_while_down(w: &mut World, order: String, first: u64, second: u64) {
     then_commits_two(w, order, first, second);
 }
 
-#[given(
-    regex = r#"^order "([\w-]+)" committed the event at sequence (\d+) before the client subscribed$"#
-)]
 fn committed_before_subscribing(w: &mut World, order: String, at: u64) {
     then_commits_one(w, order, at);
 }
@@ -827,16 +1132,12 @@ fn sequences_sent(w: &mut World, count: usize) -> Vec<u64> {
     sequences(&sent(w, &cover, count))
 }
 
-#[then(
-    regex = r"^the client receives the pages at sequences (\d+) to (\d+), then (\d+) and (\d+), in sequence order$"
-)]
 fn receives_caught_up_then_live(w: &mut World, first: u64, last: u64, a: u64, b: u64) {
     let mut expected: Vec<u64> = (first..=last).collect();
     expected.extend([a, b]);
     assert_eq!(sequences_sent(w, expected.len()), expected);
 }
 
-#[then(regex = r#"^every book it receives has the cover of order "([\w-]+)"$"#)]
 fn every_book_has_cover(w: &mut World, order: String) {
     let cover = w.cover("order", &order);
     let subscribed = w.subscribed.as_ref().expect("subscribed");
@@ -857,20 +1158,17 @@ fn sent_pages(w: &World) -> Vec<(Cover, u64)> {
         .collect()
 }
 
-#[then("no page is received twice")]
 fn no_page_twice(w: &mut World) {
     let pages = sent_pages(w);
     let distinct: BTreeSet<String> = pages.iter().map(|page| format!("{page:?}")).collect();
     assert_eq!(distinct.len(), pages.len(), "{pages:?}");
 }
 
-#[then(regex = r"^the client receives the pages at sequences (\d+) and (\d+) first$")]
 fn receives_first(w: &mut World, first: u64, second: u64) {
     let got = sequences_sent(w, 2);
     assert_eq!(got[..2], [first, second]);
 }
 
-#[then(regex = r"^it receives no page (below|at or below) sequence (\d+)$")]
 fn receives_none_below(w: &mut World, how: String, bound: u64) {
     let lowest = match how.as_str() {
         "below" => bound,
@@ -881,9 +1179,6 @@ fn receives_none_below(w: &mut World, how: String, bound: u64) {
     }
 }
 
-#[given(
-    regex = r#"^a client subscribed to order "([\w-]+)" from_sequence (\d+) and received the pages at sequences (\d+) to (\d+)$"#
-)]
 fn subscribed_to_stream_and_received(
     w: &mut World,
     order: String,
@@ -896,22 +1191,15 @@ fn subscribed_to_stream_and_received(
     assert_eq!(sequences_sent(w, count), (first..=last).collect::<Vec<_>>());
 }
 
-#[given("the subscription dropped")]
 fn subscription_dropped(w: &mut World) {
     let subscribed = w.subscribed.as_mut().expect("subscribed");
     subscribed.client = None;
 }
 
-#[then(
-    regex = r"^the client receives the pages at sequences (\d+), (\d+) and (\d+), in sequence order$"
-)]
 fn receives_three(w: &mut World, a: u64, b: u64, c: u64) {
     assert_eq!(sequences_sent(w, 3), [a, b, c]);
 }
 
-#[given(
-    regex = r#"^a client queried the events of order "([\w-]+)" and received sequences (\d+) to (\d+)$"#
-)]
 fn queried_and_received(w: &mut World, order: String, first: u64, last: u64) {
     let cover = w.cover("order", &order);
     let got = crate::tests::queries::query_pages(w, cover);
@@ -919,21 +1207,18 @@ fn queried_and_received(w: &mut World, order: String, first: u64, last: u64) {
     assert_eq!(got, (first..=last).collect::<Vec<_>>());
 }
 
-#[then(regex = r"^the client receives the page at sequence (\d+)$")]
 fn receives_the_page(w: &mut World, at: u64) {
     assert_eq!(sequences_sent(w, 1), [at]);
 }
 
 /// Two events committed after the caught-up page, `from` the first: each
 /// sent live after it, none missing.
-#[then(regex = r"^it then receives live pages from sequence (\d+) on, with no gap$")]
 fn then_live(w: &mut World, from: u64) {
     let cover = w.order();
     commit_at(w, &cover, from, 2);
     assert_eq!(sequences_sent(w, 3), [from - 1, from, from + 1]);
 }
 
-#[given(regex = r#"^order "([\w-]+)" is forked into edition "([\w-]+)"(?: at sequence (\d+))?$"#)]
 fn order_forked(w: &mut World, order: String, edition: String, at: String) {
     let main = w.cover("order", &order);
     let cover = in_edition(&main, Some(&edition));
@@ -941,7 +1226,6 @@ fn order_forked(w: &mut World, order: String, edition: String, at: String) {
     w.fork_from(&cover, None, at).expect("forked");
 }
 
-#[given(regex = r#"^order "([\w-]+)" in edition "([\w-]+)" has its own event at sequence (\d+)$"#)]
 fn edition_own_event(w: &mut World, order: String, edition: String, at: u64) {
     let cover = in_edition(&w.cover("order", &order), Some(&edition));
     commit_at(w, &cover, at, 1);
@@ -949,9 +1233,6 @@ fn edition_own_event(w: &mut World, order: String, edition: String, at: u64) {
 
 /// The edition's timeline as the store reads it: main's pages before the
 /// fork, the fork event, then its own.
-#[then(
-    regex = r"^the client receives main's pages at sequences (\d+) to (\d+), the fork event at (\d+), then the edition's own event at (\d+)$"
-)]
 fn receives_edition_timeline(w: &mut World, first: u64, last: u64, fork: u64, own: u64) {
     let cover = w.order();
     let got = sent(w, &cover, usize::try_from(own + 1).expect("small"));
@@ -988,7 +1269,6 @@ fn streams_listed(text: &str) -> Vec<(String, Vec<u64>)> {
         .collect()
 }
 
-#[then(regex = r#"^the client receives (order "[\w-]+"'s pages? \d.*)$"#)]
 fn receives_streams(w: &mut World, listed: String) {
     for (order, expected) in streams_listed(&listed) {
         let cover = w.cover("order", &order);
@@ -997,7 +1277,6 @@ fn receives_streams(w: &mut World, listed: String) {
     }
 }
 
-#[then("each stream's pages arrive in sequence order")]
 fn each_in_sequence_order(w: &mut World) {
     let mut last: BTreeMap<String, u64> = BTreeMap::new();
     for (cover, at) in sent_pages(w) {
@@ -1007,7 +1286,6 @@ fn each_in_sequence_order(w: &mut World) {
     }
 }
 
-#[then(regex = r#"^no page of (\w+) "([\w-]+)" is received$"#)]
 fn no_page_of(w: &mut World, aggregate: String, root: String) {
     let other = w.cover(&aggregate, &root);
     for (cover, at) in sent_pages(w) {
@@ -1016,15 +1294,11 @@ fn no_page_of(w: &mut World, aggregate: String, root: String) {
     }
 }
 
-#[when(
-    regex = r#"^a client subscribes to aggregate "(\w+)" with the seen cursor order "([\w-]+)" next_sequence (\d+)$"#
-)]
 fn subscribes_with_seen(w: &mut World, aggregate: String, order: String, next: u64) {
     let seen = cursor(w.cover("order", &order), next);
     open(w, aggregate_seen(&aggregate, vec![seen]));
 }
 
-#[then(regex = r#"^it receives no page of order "([\w-]+)" below sequence (\d+)$"#)]
 fn none_of_order_below(w: &mut World, order: String, bound: u64) {
     let of = w.cover("order", &order);
     for (cover, at) in sent_pages(w) {
@@ -1032,9 +1306,6 @@ fn none_of_order_below(w: &mut World, order: String, bound: u64) {
     }
 }
 
-#[then(
-    regex = r#"^the client receives order "([\w-]+)"'s pages as edition "([\w-]+)" reads them: main's pages (\d+) to (\d+), then the fork event at (\d+), then the edition's own$"#
-)]
 fn receives_as_edition_reads(
     w: &mut World,
     order: String,
@@ -1059,7 +1330,6 @@ fn receives_as_edition_reads(
 
 // ------------------------------------------------- ListStreams, answered
 
-#[given(regex = r#"^a process manager "(\w+)" has an instance stream at root "([^"]+)"$"#)]
 fn instance_stream(w: &mut World, manager: String, root: String) {
     let cover = w.cover(&manager.to_lowercase(), &root);
     let started = EventPage {
@@ -1073,7 +1343,6 @@ fn instance_stream(w: &mut World, manager: String, root: String) {
     w.append_pages(&cover, &[started]);
 }
 
-#[when(regex = r#"^a client calls ListStreams(?: for aggregate "(\w+)")?$"#)]
 fn client_lists(w: &mut World, aggregate: String) {
     let aggregate = (!aggregate.is_empty()).then_some(aggregate);
     w.listing = Some(Listing {
@@ -1118,7 +1387,6 @@ fn listed_covers(w: &World) -> Vec<Cover> {
     }
 }
 
-#[then(regex = r"^it receives exactly one Cover for each of: (.+)$")]
 fn exactly_one_cover_each(w: &mut World, listed: String) {
     let key = |covers: Vec<Cover>| {
         let mut keys: Vec<String> = covers.iter().map(|c| format!("{c:?}")).collect();
@@ -1128,7 +1396,6 @@ fn exactly_one_cover_each(w: &mut World, listed: String) {
     assert_eq!(key(listed_covers(w)), key(covers_listed(w, &listed)));
 }
 
-#[then("each Cover names its aggregate, its edition (unset for main) and its root")]
 fn each_cover_named(w: &mut World) {
     for cover in listed_covers(w) {
         assert!(!cover.aggregate.is_empty(), "{cover:?}");
@@ -1141,7 +1408,6 @@ fn each_cover_named(w: &mut World) {
     }
 }
 
-#[then(regex = r#"^it receives no Cover of aggregate "(\w+)"$"#)]
 fn no_cover_of(w: &mut World, aggregate: String) {
     assert!(listed_covers(w).iter().all(|c| c.aggregate != aggregate));
 }
@@ -1186,15 +1452,11 @@ fn try_open(w: &mut World, request: SubscribeRequest) {
     }
 }
 
-#[when(regex = r"^a client subscribes with (.+)$")]
 fn subscribes_with(w: &mut World, request: String) {
     let request = malformed(w, &w.resolve(&request));
     try_open(w, request);
 }
 
-#[when(
-    regex = r#"^a client subscribes to (?:order "([\w-]+)"|aggregate "(\w+)") in edition "([\w-]+)"$"#
-)]
 fn subscribes_in_unforked(w: &mut World, order: String, aggregate: String, edition: String) {
     let request = match aggregate.is_empty() {
         true => stream_from(in_edition(&w.cover("order", &order), Some(&edition)), 0),
@@ -1211,7 +1473,6 @@ fn subscribes_in_unforked(w: &mut World, order: String, aggregate: String, editi
     try_open(w, request);
 }
 
-#[then(regex = r"^the subscription is refused (\w+)$")]
 fn subscription_refused(w: &mut World, grpc: String) {
     let subscribed = w.subscribed.as_ref().expect("subscribed");
     let status = subscribed.refused.as_ref().expect("refused");

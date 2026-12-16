@@ -9,11 +9,10 @@
 //! deduplicates and waits again are the kernel's answers, as the caller
 //! is given them.
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::{type_name, Answer};
 
 use crate::tests::answer::Answered;
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Refusal, Rule};
 use crate::tests::policies::quoted;
 use crate::tests::policy::bare;
@@ -32,9 +31,201 @@ fn order_unknown(order: Option<&str>) -> Refusal {
     refusal
 }
 
-#[given(
-    regex = r#"^an "order" aggregate that accepts CreateOrder, and whose CancelOrder names the refusal OrderUnknown, refused for an unknown order$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an "order" aggregate that accepts CreateOrder, and whose CancelOrder names the refusal OrderUnknown, refused for an unknown order$"#,
+        |w, _| {
+            order_aggregate(w);
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" subscribed to "([\w-]+)"( only)?$"#,
+        |w, c| {
+            projector_subscribed(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" translating (\w+) into a (\w+) command for "([\w-]+)"$"#,
+        |w, c| {
+            policy_translating(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^the CancelOrder handler refuses an unknown order with an OrderUnknown refusal(?: with order "([\w-]+)")?$"#,
+        |w, c| {
+            handler_refuses(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^the "order" aggregate declares the fact (\w+)$"#,
+        |w, c| {
+            declares_the_fact(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^the CancelOrder handler refuses with an? (\w+) refusal, which CancelOrder does not list$",
+        |w, c| {
+            refuses_undeclared(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r"^an? (\w+) (command|fact) is sent through (?:Handle|Record)$",
+        |w, c| Box::pin(async move { sent_through(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(
+        r"^the answer is accepted, holding the (\w+) event(?: with delivery (\w+))?(?: and no projections)?$",
+        |w, c| {
+            accepted_holding(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^the call does not fail$", |w, _| {
+        does_not_fail(w);
+        done()
+    }),
+    then(
+        r"^the answer is refused, carrying the (\w+) refusal$",
+        |w, c| {
+            refused_carrying(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the answer is refused, carrying the (\w+) refusal with order "([\w-]+)"$"#,
+        |w, c| {
+            refused_with_order(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the call fails (\w+) with reason (\w+), arg command_type naming (\w+) and arg refusal_type naming (\w+)$",
+        |w, c| {
+            call_fails_naming(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    when(
+        r#"^a CancelOrder command for (?:an unknown order|order "([\w-]+)") is sent through Handle$"#,
+        |w, c| Box::pin(async move { cancel_through_handle(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^a CancelOrder command for an unknown order is sent through HandleSync naming the projector "(\w+)"$"#,
+        |w, c| Box::pin(async move { cancel_through_handle_sync(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^an? (\w+) fact is sent through RecordSync naming the projector "(\w+)"$"#,
+        |w, c| Box::pin(async move { fact_through_record_sync(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(
+        r"^no projection is answered and no events are persisted$",
+        |w, _| {
+            no_projection_nothing_persisted(w);
+            done()
+        },
+    ),
+    then(
+        r#"^its projections hold exactly one Projection, projector "(\w+)", covering it$"#,
+        |w, c| {
+            one_projection_covering(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^a (\w+) command(?: with command_id "([^"]+)")? is sent through HandleSync naming (no projectors|the projectors? .+)$"#,
+        |w, c| Box::pin(async move { command_naming(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^its projections hold exactly one Projection for "(\w+)" and one for "(\w+)"$"#,
+        |w, c| {
+            one_projection_each(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the (\w+) projector projects the (\w+) event once$",
+        |w, c| {
+            projects_once(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the call fails (\w+) with reason (\w+) and no args$",
+        |w, c| {
+            fails_with_no_args(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the call fails (\w+) with reason (\w+), arg aggregate "([\w-]+)" and arg projector "([\w-]+)"$"#,
+        |w, c| {
+            fails_naming_projector(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^the projector "(\w+)" fails (\w+) with reason (\w+), its cause (\w+)$"#,
+        |w, c| {
+            projector_fails_with(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^the call fails (\w+) with reason (\w+), arg stream naming the order stream, arg projector "(\w+)" and arg cause (\w+)$"#,
+        |w, c| {
+            fails_naming_stream(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(r"^the failure carries no text$", |w, _| {
+        failure_carries_no_text(w);
+        done()
+    }),
+    then(r"^the (\w+) event stays persisted$", |w, c| {
+        stays_persisted(w, c.arg(0));
+        done()
+    }),
+    given(
+        r#"^a (\w+) command with command_id "([^"]+)" was sent through HandleSync naming the projector "(\w+)", committed, and failed (\w+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                sent_committed_and_failed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await
+            })
+        },
+    ),
+    given(
+        r#"^the projector "(\w+)" now projects successfully$"#,
+        |w, c| {
+            now_projects(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^the caller resends the command with the same command_id through HandleSync naming the projector "(\w+)"$"#,
+        |w, c| Box::pin(async move { resends_through_handle_sync(w, c.arg(0)).await }),
+    ),
+    then(
+        r"^the answer is accepted, holding the same (\w+) event with delivery (\w+)$",
+        |w, c| {
+            accepted_holding_the_same(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^its projections hold the "(\w+)" Projection covering the (\w+) event$"#,
+        |w, c| {
+            projection_covering(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+];
+
 fn order_aggregate(w: &mut Coordinator) {
     w.business("order").rule(Rule {
         input: "CancelOrder".to_string(),
@@ -43,7 +234,6 @@ fn order_aggregate(w: &mut Coordinator) {
     });
 }
 
-#[given(regex = r#"^a projector "(\w+)" subscribed to "([\w-]+)"( only)?$"#)]
 fn projector_subscribed(w: &mut Coordinator, name: String, aggregate: String, _only: String) {
     w.aggregate(&aggregate);
     w.projectors.insert(
@@ -55,7 +245,6 @@ fn projector_subscribed(w: &mut Coordinator, name: String, aggregate: String, _o
     );
 }
 
-#[given(regex = r#"^a policy "(\w+)" translating (\w+) into a (\w+) command for "([\w-]+)"$"#)]
 fn policy_translating(w: &mut Coordinator, name: String, on: String, command: String, to: String) {
     let header = crate::tests::policies::Header {
         name,
@@ -66,9 +255,6 @@ fn policy_translating(w: &mut Coordinator, name: String, on: String, command: St
     crate::tests::policies::reacts(w, &header, reaction);
 }
 
-#[given(
-    regex = r#"^the CancelOrder handler refuses an unknown order with an OrderUnknown refusal(?: with order "([\w-]+)")?$"#
-)]
 fn handler_refuses(w: &mut Coordinator, order: String) {
     let order = (!order.is_empty()).then_some(order.as_str());
     w.business("order").replace_rule(Rule {
@@ -78,16 +264,12 @@ fn handler_refuses(w: &mut Coordinator, order: String) {
     });
 }
 
-#[given(regex = r#"^the "order" aggregate declares the fact (\w+)$"#)]
 fn declares_the_fact(w: &mut Coordinator, name: String) {
     w.business("order").declare_fact(&name);
 }
 
 /// A typed refusal the command's descriptor does not list: business code
 /// answers it all the same (decision 14.124).
-#[given(
-    regex = r"^the CancelOrder handler refuses with an? (\w+) refusal, which CancelOrder does not list$"
-)]
 fn refuses_undeclared(w: &mut Coordinator, refusal: String) {
     let business = w.business("order");
     business.replace_rule(Rule {
@@ -98,7 +280,6 @@ fn refuses_undeclared(w: &mut Coordinator, refusal: String) {
     business.undeclared(&refusal);
 }
 
-#[when(regex = r"^an? (\w+) (command|fact) is sent through (?:Handle|Record)$")]
 async fn sent_through(w: &mut Coordinator, name: String, kind: String) {
     w.begin();
     let cover = w.order();
@@ -117,9 +298,6 @@ async fn sent_through(w: &mut Coordinator, name: String, kind: String) {
 /// The answer holds the decision's events on the input's stream (the
 /// chain's reactions are on others); in process no projection is
 /// answered with Handle or Record (a `Handled`, never a `HandledSync`).
-#[then(
-    regex = r"^the answer is accepted, holding the (\w+) event(?: with delivery (\w+))?(?: and no projections)?$"
-)]
 fn accepted_holding(w: &mut Coordinator, event: String, delivery: String) {
     let (_, result) = w.handled.last().expect("an input was handled");
     let Ok(Answer::Accepted(handled)) = result else {
@@ -144,12 +322,10 @@ fn accepted_holding(w: &mut Coordinator, event: String, delivery: String) {
     assert_eq!(events, [event]);
 }
 
-#[then("the call does not fail")]
 fn does_not_fail(w: &mut Coordinator) {
     assert_eq!(w.answer().status(), None, "{:?}", w.answer());
 }
 
-#[then(regex = r"^the answer is refused, carrying the (\w+) refusal$")]
 fn refused_carrying(w: &mut Coordinator, refusal: String) {
     let Answered::Refused(object) = w.answer() else {
         panic!("refused, not {:?}", w.answer());
@@ -157,7 +333,6 @@ fn refused_carrying(w: &mut Coordinator, refusal: String) {
     assert_eq!(bare(&object), refusal);
 }
 
-#[then(regex = r#"^the answer is refused, carrying the (\w+) refusal with order "([\w-]+)"$"#)]
 fn refused_with_order(w: &mut Coordinator, refusal: String, order: String) {
     let Answered::Refused(object) = w.answer() else {
         panic!("refused, not {:?}", w.answer());
@@ -172,9 +347,6 @@ fn refused_with_order(w: &mut Coordinator, refusal: String, order: String) {
     );
 }
 
-#[then(
-    regex = r"^the call fails (\w+) with reason (\w+), arg command_type naming (\w+) and arg refusal_type naming (\w+)$"
-)]
 fn call_fails_naming(
     w: &mut Coordinator,
     status: String,
@@ -198,9 +370,6 @@ fn call_fails_naming(
     assert_eq!(named("refusal_type"), Some(refusal));
 }
 
-#[when(
-    regex = r#"^a CancelOrder command for (?:an unknown order|order "([\w-]+)") is sent through Handle$"#
-)]
 async fn cancel_through_handle(w: &mut Coordinator, order: String) {
     w.begin();
     let name = if order.is_empty() { "unknown" } else { &order };
@@ -209,9 +378,6 @@ async fn cancel_through_handle(w: &mut Coordinator, order: String) {
     w.handle(book).await;
 }
 
-#[when(
-    regex = r#"^a CancelOrder command for an unknown order is sent through HandleSync naming the projector "(\w+)"$"#
-)]
 async fn cancel_through_handle_sync(w: &mut Coordinator, projector: String) {
     w.begin();
     let cover = w.cover("order", "unknown");
@@ -219,7 +385,6 @@ async fn cancel_through_handle_sync(w: &mut Coordinator, projector: String) {
     w.handle_sync(book, &[projector]).await;
 }
 
-#[when(regex = r#"^an? (\w+) fact is sent through RecordSync naming the projector "(\w+)"$"#)]
 async fn fact_through_record_sync(w: &mut Coordinator, name: String, projector: String) {
     w.begin();
     let cover = w.order();
@@ -227,7 +392,6 @@ async fn fact_through_record_sync(w: &mut Coordinator, name: String, projector: 
     w.handle_sync(book, &[projector]).await;
 }
 
-#[then("no projection is answered and no events are persisted")]
 fn no_projection_nothing_persisted(w: &mut Coordinator) {
     assert!(w.projections.is_empty(), "{:?}", w.projections);
     crate::tests::outcomes::assert_nothing_persisted(w);
@@ -235,7 +399,6 @@ fn no_projection_nothing_persisted(w: &mut Coordinator) {
 
 /// One projection of `projector`, of the input's stream, its position
 /// past the input's event: it projected what the call recorded.
-#[then(regex = r#"^its projections hold exactly one Projection, projector "(\w+)", covering it$"#)]
 fn one_projection_covering(w: &mut Coordinator, projector: String) {
     let [projection] = w.projections.as_slice() else {
         panic!("one projection: {:?}", w.projections);
@@ -266,9 +429,6 @@ async fn command_through_handle_sync(
     w.handle_sync(book, projectors).await;
 }
 
-#[when(
-    regex = r#"^a (\w+) command(?: with command_id "([^"]+)")? is sent through HandleSync naming (no projectors|the projectors? .+)$"#
-)]
 async fn command_naming(w: &mut Coordinator, name: String, id: String, named: String) {
     w.begin();
     let id = (!id.is_empty()).then_some(id.as_str());
@@ -284,7 +444,6 @@ fn answered_projectors(w: &Coordinator) -> Vec<String> {
     names
 }
 
-#[then(regex = r#"^its projections hold exactly one Projection for "(\w+)" and one for "(\w+)"$"#)]
 fn one_projection_each(w: &mut Coordinator, first: String, second: String) {
     let mut expected = vec![first, second];
     expected.sort();
@@ -303,7 +462,6 @@ fn event_names(pages: &[angzarr_embedded::v1::EventPage]) -> Vec<String> {
         .collect()
 }
 
-#[then(regex = r"^the (\w+) projector projects the (\w+) event once$")]
 fn projects_once(w: &mut Coordinator, projector: String, event: String) {
     let books = w.projectors[&projector].books.lock().unwrap().clone();
     let pages: Vec<_> = books.into_iter().flat_map(|book| book.pages).collect();
@@ -327,7 +485,6 @@ fn failed_with(w: &Coordinator, status: &str, reason: &str) -> Answered {
     answer
 }
 
-#[then(regex = r"^the call fails (\w+) with reason (\w+) and no args$")]
 fn fails_with_no_args(w: &mut Coordinator, status: String, reason: String) {
     let Answered::Failed { args, .. } = failed_with(w, &status, &reason) else {
         unreachable!("failed");
@@ -335,9 +492,6 @@ fn fails_with_no_args(w: &mut Coordinator, status: String, reason: String) {
     assert!(args.is_empty(), "{args:?}");
 }
 
-#[then(
-    regex = r#"^the call fails (\w+) with reason (\w+), arg aggregate "([\w-]+)" and arg projector "([\w-]+)"$"#
-)]
 fn fails_naming_projector(
     w: &mut Coordinator,
     status: String,
@@ -358,7 +512,6 @@ fn projector_fails(w: &mut Coordinator, projector: &str, status: &str, reason: &
     *w.projectors[projector].fails.lock().unwrap() = Some(error);
 }
 
-#[given(regex = r#"^the projector "(\w+)" fails (\w+) with reason (\w+), its cause (\w+)$"#)]
 fn projector_fails_with(
     w: &mut Coordinator,
     projector: String,
@@ -369,9 +522,6 @@ fn projector_fails_with(
     projector_fails(w, &projector, &status, &reason, &cause);
 }
 
-#[then(
-    regex = r#"^the call fails (\w+) with reason (\w+), arg stream naming the order stream, arg projector "(\w+)" and arg cause (\w+)$"#
-)]
 fn fails_naming_stream(
     w: &mut Coordinator,
     status: String,
@@ -390,7 +540,6 @@ fn fails_naming_stream(
 
 /// No text: the failure is its key and args, each arg a key or a name,
 /// never a sentence.
-#[then("the failure carries no text")]
 fn failure_carries_no_text(w: &mut Coordinator) {
     let Answered::Failed { args, .. } = w.answer() else {
         panic!("failed, not {:?}", w.answer());
@@ -400,15 +549,11 @@ fn failure_carries_no_text(w: &mut Coordinator) {
     }
 }
 
-#[then(regex = r"^the (\w+) event stays persisted$")]
 fn stays_persisted(w: &mut Coordinator, event: String) {
     let persisted = w.persisted(&w.order());
     assert_eq!(event_names(&persisted), [event]);
 }
 
-#[given(
-    regex = r#"^a (\w+) command with command_id "([^"]+)" was sent through HandleSync naming the projector "(\w+)", committed, and failed (\w+)$"#
-)]
 async fn sent_committed_and_failed(
     w: &mut Coordinator,
     name: String,
@@ -434,21 +579,16 @@ async fn sent_committed_and_failed(
     assert!(!w.pages(&order).is_empty(), "committed");
 }
 
-#[given(regex = r#"^the projector "(\w+)" now projects successfully$"#)]
 fn now_projects(w: &mut Coordinator, projector: String) {
     *w.projectors[&projector].fails.lock().unwrap() = None;
 }
 
-#[when(
-    regex = r#"^the caller resends the command with the same command_id through HandleSync naming the projector "(\w+)"$"#
-)]
 async fn resends_through_handle_sync(w: &mut Coordinator, projector: String) {
     w.begin();
     let book = w.last_command();
     w.handle_sync(book, &[projector]).await;
 }
 
-#[then(regex = r"^the answer is accepted, holding the same (\w+) event with delivery (\w+)$")]
 fn accepted_holding_the_same(w: &mut Coordinator, event: String, delivery: String) {
     let (_, result) = w.handled.last().expect("an input was handled");
     let Ok(Answer::Accepted(handled)) = result else {
@@ -465,7 +605,6 @@ fn accepted_holding_the_same(w: &mut Coordinator, event: String, delivery: Strin
     assert_eq!(answered, w.pages(&order), "the stream's own, re-read");
 }
 
-#[then(regex = r#"^its projections hold the "(\w+)" Projection covering the (\w+) event$"#)]
 fn projection_covering(w: &mut Coordinator, projector: String, event: String) {
     let [projection] = w.projections.as_slice() else {
         panic!("one projection: {:?}", w.projections);

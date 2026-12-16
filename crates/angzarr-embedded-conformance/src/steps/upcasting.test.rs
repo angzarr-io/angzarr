@@ -8,8 +8,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse,
 };
@@ -25,6 +23,7 @@ use angzarr_embedded::{
     log, Answer, Any, Input, Registry, UpcastError, UpcastPort, UpcasterReadiness,
 };
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Rule};
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{bare, internal, locked, Root};
@@ -363,15 +362,357 @@ fn handed(delivered: &Delivered) -> (String, Vec<u8>, bool) {
     (bare(&p), p.value.to_vec(), delivered.is_fact())
 }
 
-#[given(regex = r#"^an "(\w+)" aggregate whose upcaster sidecar upcasts (\w+) to (\w+)$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an "(\w+)" aggregate whose upcaster sidecar upcasts (\w+) to (\w+)$"#,
+        |w, c| {
+            aggregate_upcasting(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" upcaster sidecar upcasts (\w+) to (\w+)(, a command of "\w+" that business code does not handle)?$"#,
+        |w, c| {
+            sidecar_upcasts(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" upcaster sidecar is configured but unreachable$"#,
+        |w, c| {
+            sidecar_down(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" has a stored (\w+) event at sequence 0$"#,
+        |w, c| {
+            stored_old_event(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" also has (?:a )?stored (\w+) events? at sequences? (\d+)(?: and (\d+))?(?:, which no rule (?:upcasts|takes))?$"#,
+        |w, c| {
+            also_stored(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^the sidecar answers the pages of order "([\w-]+)" keyed by sequence, in the order (\d+), (\d+), (\d+)$"#,
+        |w, c| {
+            keyed_in_order(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^the "order" upcaster sidecar answers the pages of order "([\w-]+)" (?:with (no entry for|an entry for|two entries for)|(split into parts 0 and 2 of)) sequence (\d+)$"#,
+        |w, c| {
+            keyed_badly(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends (the fact )?(\w+) "(\w+)" to order "([\w-]+)"(?: and waits for the answer)?$"#,
+        |w, c| {
+            Box::pin(async move { client_sends(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
+        },
+    ),
+    then(
+        r"^business code receives an? (\w+) event at sequence (\d+)$",
+        |w, c| {
+            receives_event(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)"'s stored event at sequence (\d+) is still an? (\w+)$"#,
+        |w, c| {
+            still_stored_as(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^business code is handed an? (\w+)( fact)?(?: for "(\w+)")?$"#,
+        |w, c| {
+            handed_as(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r"^business code is never handed an? (\w+)$", |w, c| {
+        never_handed(w, c.arg(0));
+        done()
+    }),
+    then(r"^the (?:command|fact) is accepted$", |w, _| {
+        accepted(w);
+        done()
+    }),
+    then(
+        r#"^the client is refused (\w+) with reason (\w+), which is also its status message$"#,
+        |w, c| {
+            refused_with(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the refusal's error info carries (\w+) "([^"]+)"$"#,
+        |w, c| {
+            error_info(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r#"^nothing is recorded on order "([\w-]+)"$"#, |w, c| {
+        nothing_recorded_on(w, c.arg(0));
+        done()
+    }),
+    then(
+        r"^business code receives an OrderPlaced event at sequence 0, then OrderNoted events at sequences 1 and 2$",
+        |w, _| {
+            receives_in_sequence(w);
+            done()
+        },
+    ),
+    then(
+        r"^each event keeps the sequence and EventMeta it was stored with$",
+        |w, _| {
+            keeps_meta(w);
+            done()
+        },
+    ),
+    then(
+        r"^the sidecar is asked to upcast the command's payload as a lone payload, with no page and no sequence$",
+        |w, _| {
+            asked_lone_payload(w);
+            done()
+        },
+    ),
+    then(r"^it answers one payload keyed no_sequence$", |w, _| {
+        answers_no_sequence(w);
+        done()
+    }),
+    then(
+        r#"^the "(\w+)" coordinator reports NOT_SERVING$"#,
+        |w, c| {
+            reports_not_serving(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" upcaster sidecar splits (\w+) into (\w+) and (\w+)$"#,
+        |w, c| {
+            sidecar_splits(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" that answers success for (\w+) and fails for (\w+)$"#,
+        |w, c| {
+            projector_failing_on(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^the coordinator delivers the stream of order "([\w-]+)" to (?:a projector|"(\w+)")$"#,
+        |w, c| Box::pin(async move { delivers_stream(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(
+        r"^the projector receives (\w+) as part 0 of sequence (\d+), carrying a part count of (\d+), then (\w+) as part 1 of sequence (\d+)$",
+        |w, c| {
+            receives_parts(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(
+        r"^both parts are in the same book, consecutive and in part order$",
+        |w, _| {
+            parts_in_one_book(w);
+            done()
+        },
+    ),
+    then(
+        r"^each part keeps the EventMeta of the stored event$",
+        |w, _| {
+            parts_keep_meta(w);
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" that sends one (\w+) to "([\w-]+)" "([^"]+)" for each of (\w+) and (\w+)$"#,
+        |w, c| {
+            sends_one_for_each(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    when(
+        r#"^the policy reacts to the stream of order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { policy_reacts_to_stream(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^"([\w-]+)" "([^"]+)" handles two (\w+) commands with different command ids$"#,
+        |w, c| {
+            handles_two_distinct(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^one names part 0 of sequence (\d+) of order "([\w-]+)" as its causation and the other part 1$"#,
+        |w, c| {
+            causes_name_parts(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^both parts are delivered again$", |w, _| {
+        Box::pin(parts_delivered_again(w))
+    }),
+    given(r#"^the "(\w+)" aggregate is registered$"#, |w, c| {
+        aggregate_registered(w, c.arg(0));
+        done()
+    }),
+    given(
+        r#"^a coordinator that has not yet connected to the "(\w+)" upcaster sidecar$"#,
+        |w, c| {
+            not_yet_connected(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^the coordinator holds the "(\w+)" upcaster sidecar's rules$"#,
+        |w, c| Box::pin(async move { holds_rules(w, c.arg(0)).await }),
+    ),
+    given(
+        r#"^the "(\w+)" upcaster sidecar restarts on a build that also upcasts (\w+) to (\w+)$"#,
+        |w, c| {
+            sidecar_restarts(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" upcaster sidecar's description (.+)$"#,
+        |w, c| {
+            faulty_description(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" business binary restarts on a build whose aggregate no longer has (\w+)$"#,
+        |w, c| {
+            business_restarts(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" upcaster sidecar answers the (\w+) of order "[\w-]+" with (?:an? |the )(\w+)(?:, which its rules do not produce from it| unchanged)$"#,
+        |w, c| {
+            answers_otherwise(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" holds only events of types no rule takes$"#,
+        |w, c| {
+            holds_untaken(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^the coordinator connects to the "(\w+)" upcaster sidecar$"#,
+        |w, c| Box::pin(async move { connects(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^the coordinator's connection to the "(\w+)" upcaster sidecar comes back up$"#,
+        |w, c| Box::pin(async move { sidecar_back_up(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^the coordinator's connection to the "(\w+)" business binary comes back up$"#,
+        |w, c| Box::pin(async move { business_back_up(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^the "(\w+)" coordinator reports itself (not )?ready$"#,
+        |w, c| {
+            reports_ready(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the coordinator asks the sidecar to describe (the rules it upcasts by|its rules again)$",
+        |w, c| {
+            asked_to_describe(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the coordinator holds the sidecar's rules for the "(\w+)" aggregate$"#,
+        |w, c| {
+            holds_rules_for(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^the coordinator holds rules for (\w+) and (\w+)$",
+        |w, c| {
+            holds_rules_for_both(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the sidecar is asked to upcast nothing before that answer$",
+        |w, _| {
+            nothing_asked_undescribed(w);
+            done()
+        },
+    ),
+    then(
+        r"^the sidecar's description is refused, for reason (\w+)$",
+        |w, c| {
+            description_refused(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the coordinator logs an error naming the sidecar and the "(\w+)" aggregate$"#,
+        |w, c| {
+            logs_refusal(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^no command for the "(\w+)" aggregate reaches business code$"#,
+        |w, c| Box::pin(async move { no_command_reaches(w, c.arg(0)).await }),
+    ),
+    then(
+        r"^the sidecar is asked to upcast the page at sequence (\d+) only$",
+        |w, c| {
+            asked_only(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^business code receives an (\w+) event at sequence (\d+), then the (\w+) event at sequence (\d+)$",
+        |w, c| {
+            receives_then(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(r#"^the "(\w+)" upcaster sidecar is not called$"#, |w, c| {
+        not_called(w, c.arg(0));
+        done()
+    }),
+];
+
 fn aggregate_upcasting(w: &mut Coordinator, aggregate: String, old: String, current: String) {
     w.aggregate(&aggregate);
     w.sidecar(&aggregate).rules.insert(old, current);
 }
 
-#[given(
-    regex = r#"^the "(\w+)" upcaster sidecar upcasts (\w+) to (\w+)(, a command of "\w+" that business code does not handle)?$"#
-)]
 fn sidecar_upcasts(
     w: &mut Coordinator,
     name: String,
@@ -393,21 +734,16 @@ fn sidecar_upcasts(
     }
 }
 
-#[given(regex = r#"^the "(\w+)" upcaster sidecar is configured but unreachable$"#)]
 fn sidecar_down(w: &mut Coordinator, aggregate: String) {
     w.sidecar(&aggregate).down = true;
 }
 
-#[given(regex = r#"^order "([\w-]+)" has a stored (\w+) event at sequence 0$"#)]
 fn stored_old_event(w: &mut Coordinator, order: String, event: String) {
     w.speak_of(&order);
     let cover = w.order();
     w.write(&cover, &[&event]);
 }
 
-#[given(
-    regex = r#"^order "([\w-]+)" also has (?:a )?stored (\w+) events? at sequences? (\d+)(?: and (\d+))?(?:, which no rule (?:upcasts|takes))?$"#
-)]
 fn also_stored(w: &mut Coordinator, order: String, event: String, first: u64, second: String) {
     let cover = w.cover("order", &order);
     let count = if second.is_empty() { 1 } else { 2 };
@@ -415,16 +751,10 @@ fn also_stored(w: &mut Coordinator, order: String, event: String, first: u64, se
     w.write(&cover, &vec![event.as_str(); count]);
 }
 
-#[given(
-    regex = r#"^the sidecar answers the pages of order "([\w-]+)" keyed by sequence, in the order (\d+), (\d+), (\d+)$"#
-)]
 fn keyed_in_order(w: &mut Coordinator, _order: String, a: u64, b: u64, c: u64) {
     w.sidecar("order").keying = Keying::InOrder(vec![a, b, c]);
 }
 
-#[given(
-    regex = r#"^the "order" upcaster sidecar answers the pages of order "([\w-]+)" (?:with (no entry for|an entry for|two entries for)|(split into parts 0 and 2 of)) sequence (\d+)$"#
-)]
 fn keyed_badly(w: &mut Coordinator, _order: String, how: String, split: String, sequence: u64) {
     w.sidecar("order").keying = match how.as_str() {
         _ if !split.is_empty() => Keying::Gapped(sequence),
@@ -457,9 +787,6 @@ fn input_of(w: &mut Coordinator, fact: bool, name: &str, content: &str) -> Input
     }
 }
 
-#[when(
-    regex = r#"^a client sends (the fact )?(\w+) "(\w+)" to order "([\w-]+)"(?: and waits for the answer)?$"#
-)]
 async fn client_sends(
     w: &mut Coordinator,
     fact: String,
@@ -483,7 +810,6 @@ async fn client_sends(
     w.handle(book).await;
 }
 
-#[then(regex = r"^business code receives an? (\w+) event at sequence (\d+)$")]
 fn receives_event(w: &mut Coordinator, event: String, sequence: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let pages = delivered
@@ -500,7 +826,6 @@ fn receives_event(w: &mut Coordinator, event: String, sequence: u64) {
     );
 }
 
-#[then(regex = r#"^order "([\w-]+)"'s stored event at sequence (\d+) is still an? (\w+)$"#)]
 fn still_stored_as(w: &mut Coordinator, order: String, sequence: usize, event: String) {
     let cover = w.cover("order", &order);
     let pages = w.pages(&cover);
@@ -510,7 +835,6 @@ fn still_stored_as(w: &mut Coordinator, order: String, sequence: usize, event: S
     );
 }
 
-#[then(regex = r#"^business code is handed an? (\w+)( fact)?(?: for "(\w+)")?$"#)]
 fn handed_as(w: &mut Coordinator, name: String, fact: String, content: String) {
     if w.handled.is_empty() {
         if let Some((got, bytes)) = crate::tests::pm_events::last_trigger(w) {
@@ -574,14 +898,12 @@ fn page_names(pages: &[EventPage]) -> Vec<String> {
 /// No business code of the scenario, any aggregate's, process manager's,
 /// policy's or projector's, was handed the type, as an input or in a
 /// history: something was handed, and none of it is the type.
-#[then(regex = r"^business code is never handed an? (\w+)$")]
 fn never_handed(w: &mut Coordinator, name: String) {
     let handed = every_handed_name(w);
     assert!(!handed.is_empty(), "business code was handed something");
     assert!(!handed.contains(&name), "handed {handed:?}");
 }
 
-#[then(regex = r"^the (?:command|fact) is accepted$")]
 fn accepted(w: &mut Coordinator) {
     let (_, result) = w.handled.last().expect("an input was handled");
     assert!(
@@ -591,9 +913,6 @@ fn accepted(w: &mut Coordinator) {
     );
 }
 
-#[then(
-    regex = r#"^the client is refused (\w+) with reason (\w+), which is also its status message$"#
-)]
 fn refused_with(w: &mut Coordinator, status_name: String, reason: String) {
     let answer = w.answer();
     assert_eq!(
@@ -604,7 +923,6 @@ fn refused_with(w: &mut Coordinator, status_name: String, reason: String) {
     assert_eq!(answer.reason(), Some(reason.as_str()));
 }
 
-#[then(regex = r#"^the refusal's error info carries (\w+) "([^"]+)"$"#)]
 fn error_info(w: &mut Coordinator, name: String, value: String) {
     assert_eq!(
         w.answer().arg(&name),
@@ -614,15 +932,11 @@ fn error_info(w: &mut Coordinator, name: String, value: String) {
     );
 }
 
-#[then(regex = r#"^nothing is recorded on order "([\w-]+)"$"#)]
 fn nothing_recorded_on(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
 }
 
-#[then(
-    regex = r"^business code receives an OrderPlaced event at sequence 0, then OrderNoted events at sequences 1 and 2$"
-)]
 fn receives_in_sequence(w: &mut Coordinator) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let pages = delivered
@@ -646,7 +960,6 @@ fn receives_in_sequence(w: &mut Coordinator) {
     );
 }
 
-#[then("each event keeps the sequence and EventMeta it was stored with")]
 fn keeps_meta(w: &mut Coordinator) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let pages = delivered
@@ -660,9 +973,6 @@ fn keeps_meta(w: &mut Coordinator) {
     }
 }
 
-#[then(
-    "the sidecar is asked to upcast the command's payload as a lone payload, with no page and no sequence"
-)]
 fn asked_lone_payload(w: &mut Coordinator) {
     let requests = w.sidecar("order").requests.clone();
     assert!(
@@ -673,7 +983,6 @@ fn asked_lone_payload(w: &mut Coordinator) {
     );
 }
 
-#[then("it answers one payload keyed no_sequence")]
 fn answers_no_sequence(w: &mut Coordinator) {
     let sidecar = w.sidecar("order");
     let lone = sidecar
@@ -694,14 +1003,12 @@ fn answers_no_sequence(w: &mut Coordinator) {
 /// sidecar configured but unreachable never described its rules, so it is
 /// not ready, and the coordinator is not serving what needs it. As "the
 /// coordinator reports itself not ready" reads it.
-#[then(regex = r#"^the "(\w+)" coordinator reports NOT_SERVING$"#)]
 fn reports_not_serving(w: &mut Coordinator, aggregate: String) {
     let now = readiness(w, &aggregate);
     assert!(now.is_some(), "{aggregate} has an upcaster");
     assert_ne!(now, Some(UpcasterReadiness::Ready));
 }
 
-#[given(regex = r#"^the "(\w+)" upcaster sidecar splits (\w+) into (\w+) and (\w+)$"#)]
 fn sidecar_splits(
     w: &mut Coordinator,
     aggregate: String,
@@ -726,7 +1033,6 @@ fn projector_named(w: &mut Coordinator, name: &str) -> String {
     name.to_string()
 }
 
-#[given(regex = r#"^a projector "(\w+)" that answers success for (\w+) and fails for (\w+)$"#)]
 fn projector_failing_on(w: &mut Coordinator, name: String, _succeeds: String, fails: String) {
     projector_named(w, &name);
     if let Some(projected) = w.projectors.get_mut(&name) {
@@ -734,9 +1040,6 @@ fn projector_failing_on(w: &mut Coordinator, name: String, _succeeds: String, fa
     }
 }
 
-#[when(
-    regex = r#"^the coordinator delivers the stream of order "([\w-]+)" to (?:a projector|"(\w+)")$"#
-)]
 async fn delivers_stream(w: &mut Coordinator, order: String, name: String) {
     w.speak_of(&order);
     let name = match name.is_empty() {
@@ -764,9 +1067,6 @@ fn handed_parts(w: &Coordinator) -> Vec<(String, Sequence)> {
         .collect()
 }
 
-#[then(
-    regex = r"^the projector receives (\w+) as part 0 of sequence (\d+), carrying a part count of (\d+), then (\w+) as part 1 of sequence (\d+)$"
-)]
 fn receives_parts(
     w: &mut Coordinator,
     first: String,
@@ -787,7 +1087,6 @@ fn receives_parts(
     );
 }
 
-#[then("both parts are in the same book, consecutive and in part order")]
 fn parts_in_one_book(w: &mut Coordinator) {
     let books = handed_books(w);
     assert_eq!(books.len(), 1, "one book: {books:?}");
@@ -795,7 +1094,6 @@ fn parts_in_one_book(w: &mut Coordinator) {
     assert_eq!(subs, [0, 1]);
 }
 
-#[then("each part keeps the EventMeta of the stored event")]
 fn parts_keep_meta(w: &mut Coordinator) {
     let stored = w.pages(&w.order());
     let book = handed_books(w).remove(0);
@@ -808,9 +1106,6 @@ fn parts_keep_meta(w: &mut Coordinator) {
     }
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" that sends one (\w+) to "([\w-]+)" "([^"]+)" for each of (\w+) and (\w+)$"#
-)]
 fn sends_one_for_each(
     w: &mut Coordinator,
     name: String,
@@ -831,7 +1126,6 @@ fn sends_one_for_each(
     }
 }
 
-#[when(regex = r#"^the policy reacts to the stream of order "([\w-]+)"$"#)]
 async fn policy_reacts_to_stream(w: &mut Coordinator, order: String) {
     w.speak_of(&order);
     w.begin();
@@ -855,16 +1149,12 @@ fn produced_handled(
         .collect()
 }
 
-#[then(regex = r#"^"([\w-]+)" "([^"]+)" handles two (\w+) commands with different command ids$"#)]
 fn handles_two_distinct(w: &mut Coordinator, aggregate: String, root: String, command: String) {
     let pages = produced_handled(w, &aggregate, &root, &command);
     assert_eq!(pages.len(), 2, "{pages:?}");
     assert_ne!(pages[0].command_id, pages[1].command_id);
 }
 
-#[then(
-    regex = r#"^one names part 0 of sequence (\d+) of order "([\w-]+)" as its causation and the other part 1$"#
-)]
 fn causes_name_parts(w: &mut Coordinator, sequence: u64, order: String) {
     let cover = w.cover("order", &order);
     let mut causes: Vec<(u64, u32)> = Vec::new();
@@ -890,7 +1180,6 @@ fn causes_name_parts(w: &mut Coordinator, sequence: u64, order: String) {
     assert_eq!(causes, [(sequence, 0), (sequence, 1)]);
 }
 
-#[then("both parts are delivered again")]
 async fn parts_delivered_again(w: &mut Coordinator) {
     let name = w.projectors.keys().next().cloned().expect("a projector");
     catches_up(w, name).await;
@@ -955,32 +1244,25 @@ async fn connect(w: &mut Coordinator, aggregate: &str) {
     drop(registry);
 }
 
-#[given(regex = r#"^the "(\w+)" aggregate is registered$"#)]
 fn aggregate_registered(w: &mut Coordinator, aggregate: String) {
     w.aggregate(&aggregate);
 }
 
-#[given(regex = r#"^a coordinator that has not yet connected to the "(\w+)" upcaster sidecar$"#)]
 fn not_yet_connected(w: &mut Coordinator, aggregate: String) {
     w.sidecar(&aggregate).disconnected = true;
 }
 
-#[given(regex = r#"^the coordinator holds the "(\w+)" upcaster sidecar's rules$"#)]
 async fn holds_rules(w: &mut Coordinator, aggregate: String) {
     connect(w, &aggregate).await;
     assert_eq!(readiness(w, &aggregate), Some(UpcasterReadiness::Ready));
 }
 
-#[given(
-    regex = r#"^the "(\w+)" upcaster sidecar restarts on a build that also upcasts (\w+) to (\w+)$"#
-)]
 fn sidecar_restarts(w: &mut Coordinator, aggregate: String, old: String, current: String) {
     let mut sidecar = w.sidecar(&aggregate);
     sidecar.rules.insert(old, current);
     sidecar.disconnected = true;
 }
 
-#[given(regex = r#"^the "(\w+)" upcaster sidecar's description (.+)$"#)]
 fn faulty_description(w: &mut Coordinator, aggregate: String, fault: String) {
     let fault = Fault::worded(&w.resolve(&fault));
     let mut sidecar = w.sidecar(&aggregate);
@@ -988,35 +1270,26 @@ fn faulty_description(w: &mut Coordinator, aggregate: String, fault: String) {
     sidecar.disconnected = true;
 }
 
-#[given(
-    regex = r#"^the "(\w+)" business binary restarts on a build whose aggregate no longer has (\w+)$"#
-)]
 fn business_restarts(w: &mut Coordinator, aggregate: String, event: String) {
     w.restarting.entry(aggregate).or_default().insert(event);
 }
 
-#[given(
-    regex = r#"^the "(\w+)" upcaster sidecar answers the (\w+) of order "[\w-]+" with (?:an? |the )(\w+)(?:, which its rules do not produce from it| unchanged)$"#
-)]
 fn answers_otherwise(w: &mut Coordinator, aggregate: String, old: String, answered: String) {
     w.sidecar(&aggregate).answers.insert(old, answered);
 }
 
-#[given(regex = r#"^order "([\w-]+)" holds only events of types no rule takes$"#)]
 fn holds_untaken(w: &mut Coordinator, order: String) {
     w.speak_of(&order);
     let cover = w.order();
     w.write(&cover, &["OrderNoted", "OrderNoted"]);
 }
 
-#[when(regex = r#"^the coordinator connects to the "(\w+)" upcaster sidecar$"#)]
 async fn connects(w: &mut Coordinator, aggregate: String) {
     connect(w, &aggregate).await;
 }
 
 /// The connection back up: a reader that needs the sidecar arrives before
 /// its description is answered (and waits), then it is described.
-#[when(regex = r#"^the coordinator's connection to the "(\w+)" upcaster sidecar comes back up$"#)]
 async fn sidecar_back_up(w: &mut Coordinator, aggregate: String) {
     let early = read_through(w, &aggregate, &["OrderPlacedV1", "OrderNotedV1"]);
     assert!(
@@ -1029,7 +1302,6 @@ async fn sidecar_back_up(w: &mut Coordinator, aggregate: String) {
 /// The business process described again on the new build, while the
 /// sidecar's description is held: its registration replaced, and the
 /// sidecar's rules checked against it.
-#[when(regex = r#"^the coordinator's connection to the "(\w+)" business binary comes back up$"#)]
 async fn business_back_up(w: &mut Coordinator, aggregate: String) {
     let mut registry = Registry::new();
     let registered = w.register_aggregates(&mut registry);
@@ -1059,7 +1331,6 @@ async fn business_back_up(w: &mut Coordinator, aggregate: String) {
     w.kept_readiness = registry.catalog().upcaster_readiness(&aggregate);
 }
 
-#[then(regex = r#"^the "(\w+)" coordinator reports itself (not )?ready$"#)]
 fn reports_ready(w: &mut Coordinator, aggregate: String, not: String) {
     let now = w
         .kept_readiness
@@ -1071,9 +1342,6 @@ fn reports_ready(w: &mut Coordinator, aggregate: String, not: String) {
     }
 }
 
-#[then(
-    regex = r"^the coordinator asks the sidecar to describe (the rules it upcasts by|its rules again)$"
-)]
 fn asked_to_describe(w: &mut Coordinator, again: String) {
     let times = match again.as_str() {
         "its rules again" => 2,
@@ -1087,7 +1355,6 @@ fn asked_to_describe(w: &mut Coordinator, again: String) {
     );
 }
 
-#[then(regex = r#"^the coordinator holds the sidecar's rules for the "(\w+)" aggregate$"#)]
 fn holds_rules_for(w: &mut Coordinator, aggregate: String) {
     let rules = w.sidecar(&aggregate).rules.clone();
     for (old, current) in rules {
@@ -1095,7 +1362,6 @@ fn holds_rules_for(w: &mut Coordinator, aggregate: String) {
     }
 }
 
-#[then(regex = r"^the coordinator holds rules for (\w+) and (\w+)$")]
 fn holds_rules_for_both(w: &mut Coordinator, first: String, second: String) {
     let rules = w.sidecar("order").rules.clone();
     let read = read_through(w, "order", &[&first, &second]);
@@ -1105,7 +1371,6 @@ fn holds_rules_for_both(w: &mut Coordinator, first: String, second: String) {
     );
 }
 
-#[then("the sidecar is asked to upcast nothing before that answer")]
 fn nothing_asked_undescribed(w: &mut Coordinator) {
     let sidecar = w.sidecar("order");
     assert!(
@@ -1115,7 +1380,6 @@ fn nothing_asked_undescribed(w: &mut Coordinator) {
     );
 }
 
-#[then(regex = r"^the sidecar's description is refused, for reason (\w+)$")]
 fn description_refused(w: &mut Coordinator, reason: String) {
     let now = w.kept_readiness.clone().or_else(|| readiness(w, "order"));
     let Some(UpcasterReadiness::Refused(refusal)) = now else {
@@ -1124,7 +1388,6 @@ fn description_refused(w: &mut Coordinator, reason: String) {
     assert_eq!(refusal.code(), reason);
 }
 
-#[then(regex = r#"^the coordinator logs an error naming the sidecar and the "(\w+)" aggregate$"#)]
 fn logs_refusal(w: &mut Coordinator, aggregate: String) {
     let refused = w.logged.of(log::UPCASTER);
     assert!(
@@ -1136,7 +1399,6 @@ fn logs_refusal(w: &mut Coordinator, aggregate: String) {
     );
 }
 
-#[then(regex = r#"^no command for the "(\w+)" aggregate reaches business code$"#)]
 async fn no_command_reaches(w: &mut Coordinator, aggregate: String) {
     let cover = w.order();
     w.begin();
@@ -1147,7 +1409,6 @@ async fn no_command_reaches(w: &mut Coordinator, aggregate: String) {
     assert!(w.business(&aggregate).delivered().is_empty());
 }
 
-#[then(regex = r"^the sidecar is asked to upcast the page at sequence (\d+) only$")]
 fn asked_only(w: &mut Coordinator, sequence: u64) {
     let requests = w.sidecar("order").requests.clone();
     let asked: Vec<u64> = (requests.iter())
@@ -1161,9 +1422,6 @@ fn asked_only(w: &mut Coordinator, sequence: u64) {
     assert!(asked.iter().all(|at| *at == sequence), "{asked:?}");
 }
 
-#[then(
-    regex = r"^business code receives an (\w+) event at sequence (\d+), then the (\w+) event at sequence (\d+)$"
-)]
 fn receives_then(w: &mut Coordinator, first: String, at: u64, second: String, then: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let pages = delivered
@@ -1179,7 +1437,6 @@ fn receives_then(w: &mut Coordinator, first: String, at: u64, second: String, th
     assert_eq!(got, [(at, first), (then, second)]);
 }
 
-#[then(regex = r#"^the "(\w+)" upcaster sidecar is not called$"#)]
 fn not_called(w: &mut Coordinator, aggregate: String) {
     let requests = w.sidecar(&aggregate).requests.clone();
     assert!(requests.is_empty(), "{requests:?}");

@@ -2,10 +2,9 @@
 //! a source event with, and the source events recorded for them to react
 //! to.
 
-use cucumber::{given, when};
-
 use angzarr_embedded::v1::Cover;
 
+use crate::tests::bind::{done, given, when, Binding, Captures as _};
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::world::Coordinator;
 
@@ -80,32 +79,166 @@ pub(crate) fn reacts(w: &mut Coordinator, header: &Header, reaction: Reaction) {
     locked(&script).reactions.push(reaction);
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+")(?:, whose descriptor names output aggregate "[\w-]+")?$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+")(?:, whose descriptor names output aggregate "[\w-]+")?$"#,
+        |w, c| {
+            policy(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (\w+) to ("[\w-]+" "[^"]+") on (\w+)$"#,
+        |w, c| {
+            sends_to_root(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (\w+) with no root on (\w+)$"#,
+        |w, c| {
+            sends_with_no_root(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that builds (?:a )?(\w+)(?: command)? from (\w+)(?:, setting its root to the trigger's correlation)?(?:, whose sends lists \w+ and the "([\w-]+)" fact (\w+))?$"#,
+        |w, c| {
+            builds(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose sends lists (\w+) only$"#,
+        |w, c| {
+            sends_only(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^its business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+")(?: and an? (\w+) command for "([\w-]+)")?$"#,
+        |w, c| {
+            its_business_code_answers(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers every (\w+) event with an? (\w+) command for another order, a new one each time$"#,
+        |w, c| {
+            answers_another_stream(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r"^the policy handles (\w+) by emitting an? (\w+) (command|fact)$",
+        |w, c| {
+            handles_by_emitting(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (?:the fact (\w+)|(\w+) as an? (command|fact)) to ("[\w-]+" "[^"]+") on (\w+)$"#,
+        |w, c| {
+            sends_arm_to_root(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with (an? \w+ (?:command|fact) and then an? \w+ (?:command|fact)) for ("[\w-]+" "[^"]+")$"#,
+        |w, c| {
+            answers_in_order(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^no component of "([\w-]+)" is registered with the policy's coordinator, and it knows no coordinator for "[\w-]+"$"#,
+        |w, c| {
+            unregistered(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^an? (\w+) event (?:with correlation "([^"]+)" )?is recorded for order "([\w-]+)"(?: on the main timeline| in edition "([\w-]+)"| at sequence (\d+))?$"#,
+        |w, c| {
+            Box::pin(async move {
+                recorded_for_order(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)).await
+            })
+        },
+    ),
+    when(
+        r#"^an AddItem command for "order" "([\w-]+)" is handled$"#,
+        |w, c| Box::pin(async move { add_item_handled(w, c.arg(0)).await }),
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with one (command|fact) Output (\w+) for root "([^"]+)"$"#,
+        |w, c| {
+            answers_one_output(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^its business code answers an (\w+) event with two command Outputs, (\w+) for root "([^"]+)" and (\w+) for root "([^"]+)"$"#,
+        |w, c| {
+            answers_two_outputs(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose reaction to an? (\w+) event is an? (\w+) command for this "order" stream$"#,
+        |w, c| {
+            reaction_for_this_stream(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy ("\w+" translating \w+ from "[\w-]+" and \w+ from "[\w-]+" into \w+ for "[\w-]+")$"#,
+        |w, c| {
+            from_two_sources(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^an? (\w+) event is recorded for (\w+) "([\w-]+)" and an? (\w+) event for (\w+) "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                recorded_on_two_sources(
+                    w,
+                    c.arg(0),
+                    c.arg(1),
+                    c.arg(2),
+                    c.arg(3),
+                    c.arg(4),
+                    c.arg(5),
+                )
+                .await
+            })
+        },
+    ),
+];
+
 fn policy(w: &mut Coordinator, header: Header) {
     w.policy(&header.name, &header.input, &header.output);
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (\w+) to ("[\w-]+" "[^"]+") on (\w+)$"#
-)]
 fn sends_to_root(w: &mut Coordinator, header: Header, command: String, to: Address, on: String) {
     let reaction = reaction(&on, &to.aggregate, &command, Root::Named(to.root));
     reacts(w, &header, reaction);
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (\w+) with no root on (\w+)$"#
-)]
 fn sends_with_no_root(w: &mut Coordinator, header: Header, command: String, on: String) {
     let reaction = reaction(&on, &header.output, &command, Root::Unnamed);
     reacts(w, &header, reaction);
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that builds (?:a )?(\w+)(?: command)? from (\w+)(?:, setting its root to the trigger's correlation)?(?:, whose sends lists \w+ and the "([\w-]+)" fact (\w+))?$"#
-)]
 fn builds(
     w: &mut Coordinator,
     header: Header,
@@ -134,9 +267,6 @@ pub(crate) fn also_sends(w: &mut Coordinator, name: &str, aggregate: &str, fact:
         .push((aggregate.to_string(), fact.to_string()));
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose sends lists (\w+) only$"#
-)]
 fn sends_only(w: &mut Coordinator, header: Header, sent: String) {
     let script = w.policy(&header.name, &header.input, &header.output);
     locked(&script).sends = Some(vec![sent]);
@@ -152,9 +282,6 @@ pub(crate) fn last_policy(w: &Coordinator) -> Header {
     }
 }
 
-#[given(
-    regex = r#"^its business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+")(?: and an? (\w+) command for "([\w-]+)")?$"#
-)]
 fn its_business_code_answers(
     w: &mut Coordinator,
     on: String,
@@ -175,9 +302,6 @@ fn its_business_code_answers(
     }
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers every (\w+) event with an? (\w+) command for another order, a new one each time$"#
-)]
 fn answers_another_stream(w: &mut Coordinator, header: Header, on: String, command: String) {
     let reaction = reaction(&on, &header.output, &command, Root::Another);
     reacts(w, &header, reaction);
@@ -190,7 +314,6 @@ fn answers_another_stream(w: &mut Coordinator, header: Header, on: String, comma
 /// the chain is seen to run on past it.
 const CHAIN_HORIZON: u32 = 12;
 
-#[given(regex = r"^the policy handles (\w+) by emitting an? (\w+) (command|fact)$")]
 fn handles_by_emitting(w: &mut Coordinator, on: String, command: String, arm: String) {
     let header = last_policy(w);
     let mut reaction = reaction(
@@ -211,9 +334,6 @@ pub(crate) fn arm_of(text: &str) -> Arm {
     }
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") that sends (?:the fact (\w+)|(\w+) as an? (command|fact)) to ("[\w-]+" "[^"]+") on (\w+)$"#
-)]
 fn sends_arm_to_root(
     w: &mut Coordinator,
     header: Header,
@@ -254,9 +374,6 @@ impl std::str::FromStr for Outputs {
     }
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with (an? \w+ (?:command|fact) and then an? \w+ (?:command|fact)) for ("[\w-]+" "[^"]+")$"#
-)]
 fn answers_in_order(
     w: &mut Coordinator,
     header: Header,
@@ -271,16 +388,10 @@ fn answers_in_order(
     }
 }
 
-#[given(
-    regex = r#"^no component of "([\w-]+)" is registered with the policy's coordinator, and it knows no coordinator for "[\w-]+"$"#
-)]
 fn unregistered(w: &mut Coordinator, aggregate: String) {
     w.absent.insert(aggregate);
 }
 
-#[when(
-    regex = r#"^an? (\w+) event (?:with correlation "([^"]+)" )?is recorded for order "([\w-]+)"(?: on the main timeline| in edition "([\w-]+)"| at sequence (\d+))?$"#
-)]
 async fn recorded_for_order(
     w: &mut Coordinator,
     event: String,
@@ -306,7 +417,6 @@ async fn recorded_for_order(
     w.record(&cover, &event, correlation.as_deref()).await;
 }
 
-#[when(regex = r#"^an AddItem command for "order" "([\w-]+)" is handled$"#)]
 async fn add_item_handled(w: &mut Coordinator, order: String) {
     w.begin();
     let cover = w.cover("order", &order);
@@ -334,9 +444,6 @@ pub(crate) fn payment_received(w: &mut Coordinator) -> angzarr_embedded::v1::Com
     w.command(&cover, "RecordPaymentReceived")
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose business code answers an (\w+) event with one (command|fact) Output (\w+) for root "([^"]+)"$"#
-)]
 fn answers_one_output(
     w: &mut Coordinator,
     header: Header,
@@ -358,9 +465,6 @@ fn owned_elsewhere(w: &mut Coordinator, aggregate: &str) {
     w.remotes.entry(aggregate.to_string()).or_default();
 }
 
-#[given(
-    regex = r#"^its business code answers an (\w+) event with two command Outputs, (\w+) for root "([^"]+)" and (\w+) for root "([^"]+)"$"#
-)]
 fn answers_two_outputs(
     w: &mut Coordinator,
     on: String,
@@ -377,9 +481,6 @@ fn answers_two_outputs(
     owned_elsewhere(w, &header.output);
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose reaction to an? (\w+) event is an? (\w+) command for this "order" stream$"#
-)]
 fn reaction_for_this_stream(w: &mut Coordinator, header: Header, on: String, command: String) {
     let order = w.order().root.expect("a root").to_string();
     let reaction = reaction(&on, &header.output, &command, Root::Named(order));
@@ -423,9 +524,6 @@ impl std::str::FromStr for TwoSources {
     }
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating \w+ from "[\w-]+" and \w+ from "[\w-]+" into \w+ for "[\w-]+")$"#
-)]
 fn from_two_sources(w: &mut Coordinator, policy: TwoSources) {
     let inputs = policy
         .sources
@@ -440,9 +538,6 @@ fn from_two_sources(w: &mut Coordinator, policy: TwoSources) {
     }
 }
 
-#[when(
-    regex = r#"^an? (\w+) event is recorded for (\w+) "([\w-]+)" and an? (\w+) event for (\w+) "([\w-]+)"$"#
-)]
 async fn recorded_on_two_sources(
     w: &mut Coordinator,
     first: String,

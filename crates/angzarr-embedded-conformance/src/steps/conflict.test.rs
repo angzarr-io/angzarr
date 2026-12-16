@@ -3,11 +3,10 @@
 //! events' (the types each commutes with), the window cap, the window
 //! business code is handed, and a policy's command, decided at the head.
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::v1::{command_page, ConflictMode, EventRef, Produced, Sequence};
 
 use crate::tests::answer::Answered;
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Delivered, Race};
 use crate::tests::deliveries::head;
 use crate::tests::policy::{bare, locked};
@@ -23,37 +22,145 @@ fn mode(name: &str) -> ConflictMode {
     }
 }
 
-#[given(
-    regex = r"^(\w+)'s \(command\) declaration names (?:no conflict mode|conflict mode (\w+))$"
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r"^(\w+)'s \(command\) declaration names (?:no conflict mode|conflict mode (\w+))$",
+        |w, c| {
+            names_conflict(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r"^(\w+)'s \(command\) declaration names the refusal (\w+) in its refuses$",
+        |w, c| {
+            names_refusal(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r"^the (\w+) event's options declare it commutes with (\w+)(?: only)?$",
+        |w, c| {
+            commutes(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(r"^the coordinator's window cap is (\d+)$", |w, c| {
+        window_cap(w, c.arg(0));
+        done()
+    }),
+    given(
+        r#"^another write to the "order" stream lands an? (\w+) event at sequence \d+ after the command is loaded and before it is written$"#,
+        |w, c| {
+            another_event_lands(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^business code refuses it with an? (\w+) refusal$",
+        |w, c| {
+            refuses_it(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^a policy's (\w+) command, with produced provenance and so no Handling$",
+        |w, c| {
+            produced_command(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r"^the policy's coordinator sends the command through Handle$",
+        |w, _| Box::pin(policy_sends(w)),
+    ),
+    then(
+        r"^business code is invoked once, with the state at the head at sequence (\d+)$",
+        |w, c| {
+            once_at_head(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^business code is invoked once, with an empty window$",
+        |w, _| {
+            once_empty_window(w);
+            done()
+        },
+    ),
+    then(r"^business code is invoked once, at the head$", |w, _| {
+        once_at_the_head(w);
+        done()
+    }),
+    then(
+        r"^it is handed the window of the (\w+) event at sequence (\d+) and the (\w+) event at sequence (\d+)$",
+        |w, c| {
+            handed_window(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r"^business code is invoked twice, the second time at the head at sequence (\d+)$",
+        |w, c| {
+            twice_at_head(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^the second time it is handed the window of the events at sequences (\d+) and (\d+), with the state at the head at sequence (\d+)$",
+        |w, c| {
+            second_window(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r"^its events are persisted from sequence (\d+)$", |w, c| {
+        persisted_from(w, c.arg(0));
+        done()
+    }),
+    then(
+        r"^(?:the answer is a status, not a refused answer|the client is answered with an error status)$",
+        |w, _| {
+            a_status(w);
+            done()
+        },
+    ),
+    then(
+        r"^the answer is OK and refused, carrying the (\w+) refusal$",
+        |w, c| {
+            refused_carrying(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the policy "(\w+)"'s position passes the (\w+) event, and it reports undelivered$"#,
+        |w, c| {
+            sender_past_and_undelivered(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+];
+
 fn names_conflict(w: &mut Coordinator, command: String, conflict: String) {
     w.business("order").conflict(&command, mode(&conflict));
 }
 
-#[given(regex = r"^(\w+)'s \(command\) declaration names the refusal (\w+) in its refuses$")]
 fn names_refusal(w: &mut Coordinator, command: String, refusal: String) {
     w.business("order").declare_refusal(&command, &refusal);
 }
 
-#[given(regex = r"^the (\w+) event's options declare it commutes with (\w+)(?: only)?$")]
 fn commutes(w: &mut Coordinator, event: String, other: String) {
     w.business("order").commutes(&event, &[other.as_str()]);
 }
 
-#[given(regex = r"^the coordinator's window cap is (\d+)$")]
 fn window_cap(w: &mut Coordinator, cap: u64) {
     w.window_cap = Some(cap);
 }
 
-#[given(
-    regex = r#"^another write to the "order" stream lands an? (\w+) event at sequence \d+ after the command is loaded and before it is written$"#
-)]
 fn another_event_lands(w: &mut Coordinator, event: String) {
     w.business("order")
         .nth(1, |a| a.race = Some(Race::SameStreamEvent(event)));
 }
 
-#[given(regex = r"^business code refuses it with an? (\w+) refusal$")]
 fn refuses_it(w: &mut Coordinator, refusal: String) {
     w.business("order")
         .every(|a| a.refuse = Some(rejection(&package("order"), &refusal)));
@@ -62,7 +169,6 @@ fn refuses_it(w: &mut Coordinator, refusal: String) {
 /// A command a policy produced for the order stream: produced provenance
 /// (its cause a payment event), so no Handling and no expected sequence
 /// (decision 14.122).
-#[given(regex = r"^a policy's (\w+) command, with produced provenance and so no Handling$")]
 fn produced_command(w: &mut Coordinator, name: String) {
     let cover = w.order();
     let mut book = w.command(&cover, &name);
@@ -81,7 +187,6 @@ fn produced_command(w: &mut Coordinator, name: String) {
 
 /// The policy's coordinator is this kernel: its trigger, recorded on the
 /// policy's source, runs the step that sends the command through Handle.
-#[when("the policy's coordinator sends the command through Handle")]
 async fn policy_sends(w: &mut Coordinator) {
     let def = w.policies.last().expect("a policy");
     let on = locked(&def.script).reactions[0].on.clone();
@@ -108,14 +213,12 @@ fn window(delivered: &Delivered) -> Vec<(String, u64)> {
         .collect()
 }
 
-#[then(regex = r"^business code is invoked once, with the state at the head at sequence (\d+)$")]
 fn once_at_head(w: &mut Coordinator, at: u64) {
     let seen = seen(w);
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(head(&seen[0]), at);
 }
 
-#[then("business code is invoked once, with an empty window")]
 fn once_empty_window(w: &mut Coordinator) {
     let seen = seen(w);
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -124,7 +227,6 @@ fn once_empty_window(w: &mut Coordinator) {
 
 /// The head is the stream's: the history business code is handed ends
 /// there.
-#[then("business code is invoked once, at the head")]
 fn once_at_the_head(w: &mut Coordinator) {
     let seen = seen(w);
     assert_eq!(seen.len(), 1, "{seen:?}");
@@ -132,9 +234,6 @@ fn once_at_the_head(w: &mut Coordinator) {
     assert_eq!(head(&seen[0]), w.pages(&cover).len() as u64);
 }
 
-#[then(
-    regex = r"^it is handed the window of the (\w+) event at sequence (\d+) and the (\w+) event at sequence (\d+)$"
-)]
 fn handed_window(w: &mut Coordinator, first: String, a: u64, second: String, b: u64) {
     let seen = seen(w);
     assert_eq!(
@@ -143,16 +242,12 @@ fn handed_window(w: &mut Coordinator, first: String, a: u64, second: String, b: 
     );
 }
 
-#[then(regex = r"^business code is invoked twice, the second time at the head at sequence (\d+)$")]
 fn twice_at_head(w: &mut Coordinator, at: u64) {
     let seen = seen(w);
     assert_eq!(seen.len(), 2, "{seen:?}");
     assert_eq!(head(&seen[1]), at);
 }
 
-#[then(
-    regex = r"^the second time it is handed the window of the events at sequences (\d+) and (\d+), with the state at the head at sequence (\d+)$"
-)]
 fn second_window(w: &mut Coordinator, a: u64, b: u64, at: u64) {
     let seen = seen(w);
     assert_eq!(seen.len(), 2, "{seen:?}");
@@ -161,7 +256,6 @@ fn second_window(w: &mut Coordinator, a: u64, b: u64, at: u64) {
     assert_eq!(head(&seen[1]), at);
 }
 
-#[then(regex = r"^its events are persisted from sequence (\d+)$")]
 fn persisted_from(w: &mut Coordinator, from: u64) {
     let cover = w.order();
     let persisted = w.persisted(&cover);
@@ -169,14 +263,10 @@ fn persisted_from(w: &mut Coordinator, from: u64) {
     assert_eq!(first.plain_sequence(), from, "{persisted:?}");
 }
 
-#[then(
-    regex = r"^(?:the answer is a status, not a refused answer|the client is answered with an error status)$"
-)]
 fn a_status(w: &mut Coordinator) {
     assert!(w.answer().status().is_some(), "{:?}", w.answer());
 }
 
-#[then(regex = r"^the answer is OK and refused, carrying the (\w+) refusal$")]
 fn refused_carrying(w: &mut Coordinator, refusal: String) {
     match w.answer() {
         Answered::Refused(object) => assert_eq!(bare(&object), refusal),
@@ -188,9 +278,6 @@ fn refused_carrying(w: &mut Coordinator, refusal: String) {
 /// failure, never the sender's (decision 14.163): the policy moves past
 /// its trigger whatever its setting, and its letter, the command's,
 /// counts against it as the sender, UNDELIVERED (decision 14.159).
-#[then(
-    regex = r#"^the policy "(\w+)"'s position passes the (\w+) event, and it reports undelivered$"#
-)]
 fn sender_past_and_undelivered(w: &mut Coordinator, name: String, _event: String) {
     let def = w.policies.last().expect("a policy");
     let cover = w.cover(&def.inputs[0].clone(), "p-1");

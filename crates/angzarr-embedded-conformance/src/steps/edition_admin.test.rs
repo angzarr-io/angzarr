@@ -5,8 +5,6 @@
 
 use std::sync::Arc;
 
-use cucumber::{given, then, when};
-
 use angzarr_coordinator::{
     Allowlist, Arrival, Credential, Gate, NoReads, Principal, Unauthenticated,
 };
@@ -21,6 +19,7 @@ use angzarr_proto_transport_distributed::v1::edition_admin_service_server::Editi
 use angzarr_proto_transport_distributed::v1::EndEditionRequest;
 use tonic::{Request, Status};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator as World;
 
 /// A gate giving every caller one allowlist.
@@ -89,7 +88,22 @@ pub(crate) struct AdminCall {
     answered: Option<Result<(), Status>>,
 }
 
-#[given("the caller is not allowed to end editions")]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<World>] = &[
+    given(r"^the caller is not allowed to end editions$", |w, _| {
+        not_allowed_to_end(w);
+        done()
+    }),
+    when(r#"^the caller's EndEdition ends "([\w-]+)"$"#, |w, c| {
+        callers_end_edition(w, c.arg(0));
+        done()
+    }),
+    then(r"^the request is refused PERMISSION_DENIED$", |w, _| {
+        refused_permission_denied(w);
+        done()
+    }),
+];
+
 fn not_allowed_to_end(w: &mut World) {
     w.admin = Some(AdminCall {
         allowlist: Allowlist::none(),
@@ -97,7 +111,6 @@ fn not_allowed_to_end(w: &mut World) {
     });
 }
 
-#[when(regex = r#"^the caller's EndEdition ends "([\w-]+)"$"#)]
 fn callers_end_edition(w: &mut World, edition: String) {
     w.begin();
     let sampled = w.next_sample();
@@ -111,7 +124,6 @@ fn callers_end_edition(w: &mut World, edition: String) {
 
 /// Refused, with the edge's key for a call the caller is not allowed, and
 /// no stream of any edition ended.
-#[then("the request is refused PERMISSION_DENIED")]
 fn refused_permission_denied(w: &mut World) {
     let call = w.admin.as_ref().expect("a caller");
     let status = match call.answered.as_ref().expect("answered") {

@@ -7,8 +7,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{
     command_page, event_page, ComponentKind, Cover, EventBook, EventMeta, EventPage, Sequence,
@@ -16,6 +14,7 @@ use angzarr_embedded::v1::{
 
 use angzarr_embedded::Any;
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
 use crate::tests::manager::{Answering, ManagerDef, ManagerScript};
 use crate::tests::outcomes::reason_of;
@@ -57,7 +56,401 @@ fn first_word(name: &str) -> &str {
     &name[..end]
 }
 
-#[given(regex = r#"^a process manager "(\w+)" owning aggregate "([\w-]+)", handling (.+)$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a process manager "(\w+)" owning aggregate "([\w-]+)", handling (.+)$"#,
+        |w, c| {
+            handling(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(r"^its starting_types lists (\w+)$", |w, c| {
+        starting_lists(w, c.arg(0));
+        done()
+    }),
+    given(r#"^"(\w+)" also handles (\w+) of "([\w-]+)"$"#, |w, c| {
+        also_handles(w, c.arg(0), c.arg(1), c.arg(2));
+        done()
+    }),
+    given(
+        r#"^"(\w+)" has an instance for correlation "([^"]+)" in state "([^"]+)"$"#,
+        |w, c| {
+            has_instance(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" is in state "([^"]+)" and "(\w+)" in state "([^"]+)" for correlation "([^"]+)"$"#,
+        |w, c| {
+            both_in_state(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" answers (\w+) with an? (\w+) event and an? (\w+) command for "([\w-]+)" "([\w-]+)"$"#,
+        |w, c| {
+            answers_event_and_command(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" answers (\w+) with an? (\w+) command for "([\w-]+)"$"#,
+        |w, c| {
+            answers_command(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" answers (\w+) with an? (\w+) event whose cause is (unset|sequence (\d+))$"#,
+        |w, c| {
+            answers_cause(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(r#"^"(\w+)" answers (\w+) with an? (\w+) event$"#, |w, c| {
+        answers_event(w, c.arg(0), c.arg(1), c.arg(2));
+        done()
+    }),
+    given(
+        r#"^"(\w+)" answers (\w+) with an? (\w+) event and an? (\w+) event, each caused by the (\w+) event$"#,
+        |w, c| {
+            answers_two_events(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(r#"^"(\w+)"'s sends lists (\w+) only$"#, |w, c| {
+        sends_only(w, c.arg(0), c.arg(1));
+        done()
+    }),
+    given(r#"^"(\w+)"'s handler fails INTERNAL$"#, |w, c| {
+        handler_fails(w, c.arg(0));
+        done()
+    }),
+    when(
+        r#"^(order|payment) "([\w-]+)" records (\w+)(?: at sequence (\d+))?(?: under correlation "([^"]+)")?(?:, handed to "\w+" in a book holding only that event)?$"#,
+        |w, c| {
+            Box::pin(async move {
+                source_records(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)).await
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed that (\w+) event with (?:its state "([^"]+)"|an empty state)$"#,
+        |w, c| {
+            handed_with_state(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed it with its state "([^"]+)" and "(\w+)" with its state "([^"]+)"$"#,
+        |w, c| {
+            both_handed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^its answer's events are appended to stream "([\w-]+)" root "([^"]+)"$"#,
+        |w, c| {
+            appended(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^each answer's events are appended to that process manager's own stream$",
+        |w, _| {
+            each_appended(w);
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is not handed the (\w+) event again$"#,
+        |w, c| {
+            not_handed_again(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the coordinator logs it at debug with reason (\w+)$",
+        |w, c| {
+            logs_at_debug(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^its count of skipped events for "(\w+)" and (\w+) goes up by one$"#,
+        |w, c| {
+            skipped_counted(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^nothing is appended to stream "([\w-]+)" and nothing is (?:dead-lettered|sent)$"#,
+        |w, c| {
+            nothing_appended_anywhere(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r#"^"(\w+)"'s position moves past the event$"#, |w, c| {
+        position_past(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^the (\w+) command's provenance is produced, naming the (\w+) event of (\w+) "([\w-]+)" at sequence (\d+) and the component "(\w+)"$"#,
+        |w, c| {
+            command_provenance(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    then(
+        r#"^it carries no Handling and the correlation "([^"]+)"$"#,
+        |w, c| {
+            no_handling(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s answer (?:fails|is refused) INTERNAL with reason (\w+), (.+)$"#,
+        |w, c| {
+            answer_fails(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^nothing is appended to stream "([\w-]+)" root "([^"]+)" and nothing is sent$"#,
+        |w, c| {
+            nothing_appended_or_sent(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s position on order "([\w-]+)" follows its failure setting$"#,
+        |w, c| {
+            position_follows_bug(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the (\w+) event is dead-lettered (?:with that reason )?as rejected_events(?: with that reason)?(?:, its reason the handler failure's key, its source_component_kind (\w+))?,? and an alert is raised$",
+        |w, c| {
+            book_lettered(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the (\w+) event of stream "([\w-]+)" root "([^"]+)"$"#,
+        |w, c| {
+            Box::pin(
+                async move { projector_handed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await },
+            )
+        },
+    ),
+    given(
+        r"^the PM records an? (\w+) event on an? (\w+) event$",
+        |w, c| {
+            pm_records_on(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^the (\w+) event's cover has edition "([\w-]+)"$"#,
+        |w, c| {
+            event_in_edition(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(r"^the (\w+) event is handed to the PM$", |w, c| {
+        Box::pin(async move { handed_to_pm(w, c.arg(0)).await })
+    }),
+    given(
+        r"^the coordinator records (\w+) and the (\w+) output in one write, then crashes before sending it$",
+        |w, c| Box::pin(async move { crashes_before_sending(w, c.arg(0), c.arg(1)).await }),
+    ),
+    when(r"^the coordinator restarts$", |w, _| Box::pin(restarts(w))),
+    then(
+        r#"^the (\w+) command is sent to "([\w-]+)" "([\w-]+)" once$"#,
+        |w, c| {
+            sent_once(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r#"^stream "([\w-]+)" holds (\w+) once$"#, |w, c| {
+        stream_holds_once(w, c.arg(0), c.arg(1));
+        done()
+    }),
+    given(
+        r#"^a process manager "(\w+)" handling "([\w-]+)" events that sends (\w+) to "([\w-]+)" on (\w+)$"#,
+        |w, c| {
+            handling_that_sends(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a process manager "(\w+)" handling "([\w-]+)" events that sends (\w+) to "([\w-]+)" and the fact (\w+) to "([\w-]+)"$"#,
+        |w, c| {
+            handling_that_sends_and_fact(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" answers a refusal of (\w+) with an? (\w+) event and an? (\w+) fact for "([\w-]+)" "([\w-]+)"$"#,
+        |w, c| {
+            answers_refusal(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    given(
+        r#"^the "([\w-]+)" aggregate refuses (\w+) with (\w+)$"#,
+        |w, c| {
+            aggregate_refuses_with(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^"([\w-]+)" records (\w+) under correlation "([^"]+)"$"#,
+        |w, c| Box::pin(async move { records_under(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^stream "([\w-]+)" root "([^"]+)" holds (\w+), written in one write with the (\w+) output$"#,
+        |w, c| {
+            holds_with_output(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" "([^"]+)" records (\w+), its provenance produced by "(\w+)"$"#,
+        |w, c| {
+            records_produced_by(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r"^(\w+)'s cause is the (\w+) event that caused the refused (\w+)$",
+        |w, c| {
+            cause_of_refused(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the process manager step is dead-lettered as rejected_refusal, its source_component "(\w+)", a process manager, and an alert is raised$"#,
+        |w, c| {
+            manager_refusal_lettered(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the letter holds the book of the (\w+) event, the (\w+) command as it was sent, that (\w+) and the instance's stream "([\w-]+)" root "([^"]+)"$"#,
+        |w, c| {
+            manager_letter_holds(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)"$"#,
+        |w, c| {
+            handling_aggregates(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^payment "([\w-]+)" holds events at sequences 0 and 1$"#,
+        |w, c| {
+            payment_holds(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^the coordinator starts "(\w+)" with no position recorded$"#,
+        |w, c| Box::pin(async move { starts_with_no_position(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^"(\w+)" is handed every event of order "([\w-]+)" and of payment "([\w-]+)", each stream in sequence order$"#,
+        |w, c| {
+            handed_every_event(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r"^no order across the two streams is promised$", |w, _| {
+        no_cross_stream_order(w);
+        done()
+    }),
+    given(
+        r#"^a "(\w+)" process manager whose starting event is (\w+) of "([\w-]+)"$"#,
+        |w, c| {
+            starting_event(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" holds an? (\w+) for a correlation with no instance$"#,
+        |w, c| Box::pin(async move { holds_old_type(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(r"^the coordinator starts an instance$", |w, _| {
+        starts_an_instance(w);
+        done()
+    }),
+    given(
+        r#"^"(\w+)" has handled the (\w+) event at sequence (\d+) of order "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move { has_handled(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
+        },
+    ),
+    when(r"^the bus delivers that (\w+) event again$", |w, c| {
+        Box::pin(async move { bus_delivers_again(w, c.arg(0)).await })
+    }),
+    then(r"^no output is sent again$", |w, _| {
+        no_output_again(w);
+        done()
+    }),
+    when(
+        r#"^"([\w-]+)" "([\w-]+)" records (\w+) in edition "([\w-]+)" under correlation "([^"]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                records_in_edition_under(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)).await
+            })
+        },
+    ),
+    then(
+        r#"^the process manager handles it in edition "([\w-]+)"$"#,
+        |w, c| {
+            handles_in_edition(w, c.arg(0));
+            done()
+        },
+    ),
+];
+
 fn handling(w: &mut Coordinator, name: String, aggregate: String, rest: String) {
     let (rest, instance) = match rest.split_once(", with an instance for correlation ") {
         Some((rest, correlation)) => (rest.to_string(), Some(correlation.trim_matches('"'))),
@@ -112,7 +505,6 @@ pub(crate) fn answer_reporting(
     script(w, name).reported = Some(version.to_string());
 }
 
-#[given(regex = r"^its starting_types lists (\w+)$")]
 fn starting_lists(w: &mut Coordinator, event: String) {
     let def = w.managers.last_mut().expect("a process manager");
     let source = (def.inputs.iter())
@@ -122,7 +514,6 @@ fn starting_lists(w: &mut Coordinator, event: String) {
     def.starting = vec![(source, event)];
 }
 
-#[given(regex = r#"^"(\w+)" also handles (\w+) of "([\w-]+)"$"#)]
 fn also_handles(w: &mut Coordinator, name: String, event: String, aggregate: String) {
     let def = (w.managers.iter_mut())
         .find(|def| def.name == name)
@@ -148,14 +539,10 @@ fn in_state(w: &mut Coordinator, name: &str, correlation: &str, state: &str) {
     w.append_pages(&cover, &[page]);
 }
 
-#[given(regex = r#"^"(\w+)" has an instance for correlation "([^"]+)" in state "([^"]+)"$"#)]
 fn has_instance(w: &mut Coordinator, name: String, correlation: String, state: String) {
     in_state(w, &name, &correlation, &state);
 }
 
-#[given(
-    regex = r#"^"(\w+)" is in state "([^"]+)" and "(\w+)" in state "([^"]+)" for correlation "([^"]+)"$"#
-)]
 fn both_in_state(
     w: &mut Coordinator,
     first: String,
@@ -197,9 +584,6 @@ pub(crate) fn command_for(aggregate: &str, command: &str, root: &str) -> Reactio
     }
 }
 
-#[given(
-    regex = r#"^"(\w+)" answers (\w+) with an? (\w+) event and an? (\w+) command for "([\w-]+)" "([\w-]+)"$"#
-)]
 fn answers_event_and_command(
     w: &mut Coordinator,
     name: String,
@@ -213,7 +597,6 @@ fn answers_event_and_command(
     answers(w, &name, &on, vec![event], vec![output]);
 }
 
-#[given(regex = r#"^"(\w+)" answers (\w+) with an? (\w+) command for "([\w-]+)"$"#)]
 fn answers_command(
     w: &mut Coordinator,
     name: String,
@@ -225,9 +608,6 @@ fn answers_command(
     answers(w, &name, &on, Vec::new(), vec![output]);
 }
 
-#[given(
-    regex = r#"^"(\w+)" answers (\w+) with an? (\w+) event whose cause is (unset|sequence (\d+))$"#
-)]
 fn answers_cause(
     w: &mut Coordinator,
     name: String,
@@ -240,14 +620,10 @@ fn answers_cause(
     script(w, &name).cause = Some(at.parse().ok().map(Sequence::at));
 }
 
-#[given(regex = r#"^"(\w+)" answers (\w+) with an? (\w+) event$"#)]
 fn answers_event(w: &mut Coordinator, name: String, on: String, event: String) {
     answers(w, &name, &on, vec![event], Vec::new());
 }
 
-#[given(
-    regex = r#"^"(\w+)" answers (\w+) with an? (\w+) event and an? (\w+) event, each caused by the (\w+) event$"#
-)]
 fn answers_two_events(
     w: &mut Coordinator,
     name: String,
@@ -259,13 +635,11 @@ fn answers_two_events(
     answers(w, &name, &on, vec![first, second], Vec::new());
 }
 
-#[given(regex = r#"^"(\w+)"'s sends lists (\w+) only$"#)]
 fn sends_only(w: &mut Coordinator, name: String, command: String) {
     let aggregate = w.aggregate_of(&name);
     script(w, &name).sends = Some(vec![(aggregate, command)]);
 }
 
-#[given(regex = r#"^"(\w+)"'s handler fails INTERNAL$"#)]
 fn handler_fails(w: &mut Coordinator, name: String) {
     script(w, &name).fails = Some(crate::tests::policy::internal("CONFORMANCE_PM_BROKEN"));
 }
@@ -290,9 +664,6 @@ async fn records(
     w.record(&cover, event, correlation).await;
 }
 
-#[when(
-    regex = r#"^(order|payment) "([\w-]+)" records (\w+)(?: at sequence (\d+))?(?: under correlation "([^"]+)")?(?:, handed to "\w+" in a book holding only that event)?$"#
-)]
 async fn source_records(
     w: &mut Coordinator,
     aggregate: String,
@@ -322,9 +693,6 @@ fn names(pages: &[EventPage]) -> Vec<String> {
         .collect()
 }
 
-#[then(
-    regex = r#"^"(\w+)" is handed that (\w+) event with (?:its state "([^"]+)"|an empty state)$"#
-)]
 fn handed_with_state(w: &mut Coordinator, name: String, event: String, state: String) {
     let request = last_handed(w, &name);
     assert_eq!(names(&request.events.unwrap_or_default().pages), [event]);
@@ -335,9 +703,6 @@ fn handed_with_state(w: &mut Coordinator, name: String, event: String, state: St
     }
 }
 
-#[then(
-    regex = r#"^"(\w+)" is handed it with its state "([^"]+)" and "(\w+)" with its state "([^"]+)"$"#
-)]
 fn both_handed(
     w: &mut Coordinator,
     first: String,
@@ -359,7 +724,6 @@ fn answered_count(w: &Coordinator, name: &str) -> usize {
     script(w, name).handed.len()
 }
 
-#[then(regex = r#"^its answer's events are appended to stream "([\w-]+)" root "([^"]+)"$"#)]
 fn appended(w: &mut Coordinator, aggregate: String, correlation: String) {
     let cover = w.cover(&aggregate, &correlation);
     let own = package(&aggregate);
@@ -371,7 +735,6 @@ fn appended(w: &mut Coordinator, aggregate: String, correlation: String) {
     }
 }
 
-#[then("each answer's events are appended to that process manager's own stream")]
 fn each_appended(w: &mut Coordinator) {
     for def in &w.managers {
         let request = last_handed(w, &def.name);
@@ -393,7 +756,6 @@ fn each_appended(w: &mut Coordinator) {
     }
 }
 
-#[then(regex = r#"^"(\w+)" is not handed the (\w+) event again$"#)]
 fn not_handed_again(w: &mut Coordinator, name: String, _event: String) {
     assert_eq!(script(w, &name).handed.len(), 1, "handed once");
 }
@@ -405,7 +767,6 @@ pub(crate) fn manager_handed_nothing(w: &Coordinator, name: &str) -> Option<bool
     Some(locked(&def.script).handed.is_empty())
 }
 
-#[then(regex = r"^the coordinator logs it at debug with reason (\w+)$")]
 fn logs_at_debug(w: &mut Coordinator, reason: String) {
     let events = w.logged.of(angzarr_embedded::log::PROCESS_MANAGER);
     assert_eq!(events.len(), 1, "{events:?}");
@@ -415,7 +776,6 @@ fn logs_at_debug(w: &mut Coordinator, reason: String) {
     );
 }
 
-#[then(regex = r#"^its count of skipped events for "(\w+)" and (\w+) goes up by one$"#)]
 fn skipped_counted(w: &mut Coordinator, name: String, event: String) {
     let source = (manager(w, &name).inputs.iter())
         .find(|(_, handled)| *handled == event)
@@ -425,9 +785,6 @@ fn skipped_counted(w: &mut Coordinator, name: String, event: String) {
     assert_eq!(w.metrics.skipped(&name, &full), 1);
 }
 
-#[then(
-    regex = r#"^nothing is appended to stream "([\w-]+)" and nothing is (?:dead-lettered|sent)$"#
-)]
 fn nothing_appended_anywhere(w: &mut Coordinator, aggregate: String) {
     let appended: Vec<Cover> = (w.store_covers(&aggregate).into_iter())
         .filter(|cover| !w.persisted(cover).is_empty())
@@ -441,16 +798,12 @@ fn nothing_appended_anywhere(w: &mut Coordinator, aggregate: String) {
     }
 }
 
-#[then(regex = r#"^"(\w+)"'s position moves past the event$"#)]
 fn position_past(w: &mut Coordinator, name: String) {
     let source = w.order();
     let head = w.pages(&source).len() as u64;
     assert_eq!(w.position(&name, &source), head);
 }
 
-#[then(
-    regex = r#"^the (\w+) command's provenance is produced, naming the (\w+) event of (\w+) "([\w-]+)" at sequence (\d+) and the component "(\w+)"$"#
-)]
 fn command_provenance(
     w: &mut Coordinator,
     command: String,
@@ -501,7 +854,6 @@ fn sent_produced(w: &mut Coordinator, name: &str) -> angzarr_embedded::v1::Produ
     }
 }
 
-#[then(regex = r#"^it carries no Handling and the correlation "([^"]+)"$"#)]
 fn no_handling(w: &mut Coordinator, correlation: String) {
     let commands: Vec<String> = (w.managers.iter())
         .flat_map(|def| locked(&def.script).reactions.clone())
@@ -526,7 +878,6 @@ fn letters_of(w: &Coordinator, name: &str) -> Vec<angzarr_embedded::v1::AngzarrD
         .collect()
 }
 
-#[then(regex = r#"^"(\w+)"'s answer (?:fails|is refused) INTERNAL with reason (\w+), (.+)$"#)]
 fn answer_fails(w: &mut Coordinator, name: String, reason: String, args: String) {
     let letters = letters_of(w, &name);
     assert_eq!(letters.len(), 1, "{letters:?}");
@@ -543,7 +894,6 @@ fn answer_fails(w: &mut Coordinator, name: String, reason: String, args: String)
     }
 }
 
-#[then(regex = r#"^nothing is appended to stream "([\w-]+)" root "([^"]+)" and nothing is sent$"#)]
 fn nothing_appended_or_sent(w: &mut Coordinator, aggregate: String, root: String) {
     let cover = w.cover(&aggregate, &root);
     assert!(w.persisted(&cover).is_empty());
@@ -555,7 +905,6 @@ fn nothing_appended_or_sent(w: &mut Coordinator, aggregate: String, root: String
     }
 }
 
-#[then(regex = r#"^"(\w+)"'s position on order "([\w-]+)" follows its failure setting$"#)]
 fn position_follows_bug(w: &mut Coordinator, name: String, order: String) {
     // Past the trigger under SKIP; at it under PARK (the default) and
     // HALT, the stream parked (decision 14.163).
@@ -573,9 +922,6 @@ fn position_follows_bug(w: &mut Coordinator, name: String, order: String) {
     );
 }
 
-#[then(
-    regex = r"^the (\w+) event is dead-lettered (?:with that reason )?as rejected_events(?: with that reason)?(?:, its reason the handler failure's key, its source_component_kind (\w+))?,? and an alert is raised$"
-)]
 fn book_lettered(w: &mut Coordinator, event: String, kind: String) {
     let letters: Vec<_> = (w.log.letters().into_iter())
         .filter(|letter| {
@@ -597,7 +943,6 @@ fn book_lettered(w: &mut Coordinator, event: String, kind: String) {
 /// it is handed any aggregate's: by its catch-up over its sources, which is
 /// how an embedded projector is run beside a call (a HandleSync names the
 /// call's own aggregate's projectors only).
-#[then(regex = r#"^"(\w+)" is handed the (\w+) event of stream "([\w-]+)" root "([^"]+)"$"#)]
 async fn projector_handed(
     w: &mut Coordinator,
     projector: String,
@@ -624,20 +969,17 @@ fn the_pm(w: &Coordinator) -> String {
     w.managers.last().expect("a process manager").name.clone()
 }
 
-#[given(regex = r"^the PM records an? (\w+) event on an? (\w+) event$")]
 fn pm_records_on(w: &mut Coordinator, event: String, on: String) {
     let name = the_pm(w);
     answers(w, &name, &on, vec![event], Vec::new());
 }
 
-#[given(regex = r#"^the (\w+) event's cover has edition "([\w-]+)"$"#)]
 fn event_in_edition(w: &mut Coordinator, _event: String, edition: String) {
     let main = w.cover("order", "order-1");
     w.fork(&crate::tests::editions::in_edition(&main, Some(&edition)));
     w.edition = Some(edition);
 }
 
-#[when(regex = r"^the (\w+) event is handed to the PM$")]
 async fn handed_to_pm(w: &mut Coordinator, event: String) {
     let main = w.cover("order", "order-1");
     let cover = crate::tests::editions::in_edition(&main, w.edition.clone().as_deref());
@@ -661,9 +1003,6 @@ fn managed_output(w: &Coordinator, command: &str) -> Reaction {
 /// destination's first delivery fails UNAVAILABLE with retries off, so the
 /// write (events, position and outbox entry) has landed and the output is
 /// still owed, as a crash leaves it.
-#[given(
-    regex = r"^the coordinator records (\w+) and the (\w+) output in one write, then crashes before sending it$"
-)]
 async fn crashes_before_sending(w: &mut Coordinator, _event: String, command: String) {
     let output = managed_output(w, &command);
     let down = angzarr_embedded::angzarr_router::error::CodedError::retryable_bug(
@@ -694,13 +1033,11 @@ fn root_name(output: &Reaction) -> String {
     }
 }
 
-#[when("the coordinator restarts")]
 async fn restarts(w: &mut Coordinator) {
     w.begin();
     w.resume().await.expect("the restart resumes");
 }
 
-#[then(regex = r#"^the (\w+) command is sent to "([\w-]+)" "([\w-]+)" once$"#)]
 fn sent_once(w: &mut Coordinator, _command: String, aggregate: String, root: String) {
     let target = w.cover(&aggregate, &root);
     assert_eq!(
@@ -710,7 +1047,6 @@ fn sent_once(w: &mut Coordinator, _command: String, aggregate: String, root: Str
     );
 }
 
-#[then(regex = r#"^stream "([\w-]+)" holds (\w+) once$"#)]
 fn stream_holds_once(w: &mut Coordinator, aggregate: String, event: String) {
     let held = (w.store_covers(&aggregate).iter())
         .flat_map(|cover| w.pages(cover))
@@ -733,9 +1069,6 @@ fn sending(
     answers(w, name, on, Vec::new(), vec![output]);
 }
 
-#[given(
-    regex = r#"^a process manager "(\w+)" handling "([\w-]+)" events that sends (\w+) to "([\w-]+)" on (\w+)$"#
-)]
 fn handling_that_sends(
     w: &mut Coordinator,
     name: String,
@@ -749,9 +1082,6 @@ fn handling_that_sends(
 
 /// As [`handling_that_sends`], on OrderPlaced, its sends also listing
 /// `fact` of `fact_target` (what its refusal callback answers).
-#[given(
-    regex = r#"^a process manager "(\w+)" handling "([\w-]+)" events that sends (\w+) to "([\w-]+)" and the fact (\w+) to "([\w-]+)"$"#
-)]
 fn handling_that_sends_and_fact(
     w: &mut Coordinator,
     name: String,
@@ -766,9 +1096,6 @@ fn handling_that_sends_and_fact(
     script(w, &name).sends = Some(vec![(target, command), (fact_target, fact)]);
 }
 
-#[given(
-    regex = r#"^"(\w+)" answers a refusal of (\w+) with an? (\w+) event and an? (\w+) fact for "([\w-]+)" "([\w-]+)"$"#
-)]
 fn answers_refusal(
     w: &mut Coordinator,
     name: String,
@@ -793,7 +1120,6 @@ fn answers_refusal(
     });
 }
 
-#[given(regex = r#"^the "([\w-]+)" aggregate refuses (\w+) with (\w+)$"#)]
 pub(crate) fn aggregate_refuses_with(
     w: &mut Coordinator,
     aggregate: String,
@@ -808,7 +1134,6 @@ pub(crate) fn aggregate_refuses_with(
     });
 }
 
-#[when(regex = r#"^"([\w-]+)" records (\w+) under correlation "([^"]+)"$"#)]
 async fn records_under(w: &mut Coordinator, aggregate: String, event: String, correlation: String) {
     w.begin();
     let cover = w.cover(&aggregate, &format!("{aggregate}-1"));
@@ -831,9 +1156,6 @@ fn instance_events(
         .collect()
 }
 
-#[then(
-    regex = r#"^stream "([\w-]+)" root "([^"]+)" holds (\w+), written in one write with the (\w+) output$"#
-)]
 fn holds_with_output(
     w: &mut Coordinator,
     aggregate: String,
@@ -852,7 +1174,6 @@ fn holds_with_output(
     assert_eq!(sent.len(), 1, "{output} sent once");
 }
 
-#[then(regex = r#"^"([\w-]+)" "([^"]+)" records (\w+), its provenance produced by "(\w+)"$"#)]
 fn records_produced_by(
     w: &mut Coordinator,
     aggregate: String,
@@ -868,7 +1189,6 @@ fn records_produced_by(
     assert_eq!(produced.component, component);
 }
 
-#[then(regex = r"^(\w+)'s cause is the (\w+) event that caused the refused (\w+)$")]
 fn cause_of_refused(w: &mut Coordinator, event: String, trigger: String, _command: String) {
     let def = w.managers.last().expect("a process manager");
     let aggregate = def.aggregate.clone();
@@ -894,9 +1214,6 @@ fn cause_of_refused(w: &mut Coordinator, event: String, trigger: String, _comman
     assert_eq!(named, Some(trigger));
 }
 
-#[then(
-    regex = r#"^the process manager step is dead-lettered as rejected_refusal, its source_component "(\w+)", a process manager, and an alert is raised$"#
-)]
 fn manager_refusal_lettered(w: &mut Coordinator, name: String) {
     let (letter, _) = crate::tests::refusals::refusal_letter(w);
     assert_eq!(letter.source_component, name, "{letter:?}");
@@ -907,9 +1224,6 @@ fn manager_refusal_lettered(w: &mut Coordinator, name: String) {
     assert!(!w.alerts().is_empty(), "alerted");
 }
 
-#[then(
-    regex = r#"^the letter holds the book of the (\w+) event, the (\w+) command as it was sent, that (\w+) and the instance's stream "([\w-]+)" root "([^"]+)"$"#
-)]
 fn manager_letter_holds(
     w: &mut Coordinator,
     event: String,
@@ -940,9 +1254,6 @@ fn manager_letter_holds(
     assert_eq!(handed, [request], "the refused command as handed");
 }
 
-#[given(
-    regex = r#"^a process manager "(\w+)" handling events of aggregates "([\w-]+)" and "([\w-]+)"$"#
-)]
 pub(crate) fn handling_aggregates(
     w: &mut Coordinator,
     name: String,
@@ -960,13 +1271,11 @@ pub(crate) fn handling_aggregates(
     );
 }
 
-#[given(regex = r#"^payment "([\w-]+)" holds events at sequences 0 and 1$"#)]
 fn payment_holds(w: &mut Coordinator, payment: String) {
     let cover = w.cover("payment", &payment);
     w.write(&cover, &["Happened", "Happened"]);
 }
 
-#[when(regex = r#"^the coordinator starts "(\w+)" with no position recorded$"#)]
 async fn starts_with_no_position(w: &mut Coordinator, name: String) {
     manager(w, &name);
     let resumed = w.resume().await;
@@ -983,9 +1292,6 @@ fn handed_of(w: &Coordinator, name: &str, cover: &Cover) -> Vec<Vec<u64>> {
         .collect()
 }
 
-#[then(
-    regex = r#"^"(\w+)" is handed every event of order "([\w-]+)" and of payment "([\w-]+)", each stream in sequence order$"#
-)]
 fn handed_every_event(w: &mut Coordinator, name: String, order: String, payment: String) {
     for (cover, count) in [
         (w.cover("order", &order), 5),
@@ -999,7 +1305,6 @@ fn handed_every_event(w: &mut Coordinator, name: String, order: String, payment:
 /// No order across streams is promised: no book the process manager is
 /// handed holds events of two streams, so nothing it is handed orders one
 /// stream's events against another's.
-#[then("no order across the two streams is promised")]
 fn no_cross_stream_order(w: &mut Coordinator) {
     let name = w.managers.last().expect("a process manager").name.clone();
     let handed = script(w, &name).handed.clone();
@@ -1039,7 +1344,6 @@ pub(crate) fn handed_names(w: &Coordinator) -> Vec<String> {
         .collect()
 }
 
-#[given(regex = r#"^a "(\w+)" process manager whose starting event is (\w+) of "([\w-]+)"$"#)]
 fn starting_event(w: &mut Coordinator, name: String, event: String, source: String) {
     let aggregate = name.to_lowercase();
     define(w, &name, &aggregate, &[(&source, &event)]);
@@ -1050,7 +1354,6 @@ fn starting_event(w: &mut Coordinator, name: String, event: String, source: Stri
 /// stream's root as correlation, which no instance holds) is delivered as
 /// the coordinator delivers any stored event a handler has not processed:
 /// on its resume.
-#[when(regex = r#"^order "([\w-]+)" holds an? (\w+) for a correlation with no instance$"#)]
 async fn holds_old_type(w: &mut Coordinator, order: String, event: String) {
     let cover = w.cover("order", &order);
     let stored: Vec<String> = (w.pages(&cover).iter())
@@ -1064,7 +1367,6 @@ async fn holds_old_type(w: &mut Coordinator, order: String, event: String) {
 
 /// An instance started: the process manager's answer to the trigger is its
 /// instance's first event, at the trigger's correlation.
-#[then("the coordinator starts an instance")]
 fn starts_an_instance(w: &mut Coordinator) {
     let def = w.managers.last().expect("a process manager");
     let (name, aggregate) = (def.name.clone(), def.aggregate.clone());
@@ -1092,7 +1394,6 @@ const REDELIVERED: &str = "0192a6b0-0000-7000-8000-00000000001e";
 /// `name` handled `event` at `at` of order `order`: its own event and a
 /// command it sends, written; what it was handed then is forgotten, so
 /// what follows speaks only of what it is handed after.
-#[given(regex = r#"^"(\w+)" has handled the (\w+) event at sequence (\d+) of order "([\w-]+)"$"#)]
 async fn has_handled(w: &mut Coordinator, name: String, event: String, at: u64, order: String) {
     let reserve = command_for("inventory", "ReserveStock", "inventory-1");
     answers(
@@ -1122,7 +1423,6 @@ fn sent_reserves(w: &mut Coordinator) -> usize {
 /// The last event recorded is delivered again by a bus serving the
 /// process manager (the owner's ruling: the bus serves process managers as
 /// it serves policies), the registry no longer holding it.
-#[when(regex = r"^the bus delivers that (\w+) event again$")]
 async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
     use crate::tests::catch_up::{served_until_settled, Again, EVERY};
     use angzarr_embedded::angzarr_bus::{
@@ -1164,14 +1464,10 @@ async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
     assert_eq!(again.settled().len(), 1, "the bus settled the delivery");
 }
 
-#[then("no output is sent again")]
 fn no_output_again(w: &mut Coordinator) {
     assert_eq!(sent_reserves(w), 1, "sent once");
 }
 
-#[when(
-    regex = r#"^"([\w-]+)" "([\w-]+)" records (\w+) in edition "([\w-]+)" under correlation "([^"]+)"$"#
-)]
 async fn records_in_edition_under(
     w: &mut Coordinator,
     aggregate: String,
@@ -1188,7 +1484,6 @@ async fn records_in_edition_under(
 /// The process manager is handed the trigger in its edition, with its
 /// instance's history read in that edition: the fork ForkStream wrote, over
 /// main's events below it.
-#[then(regex = r#"^the process manager handles it in edition "([\w-]+)"$"#)]
 fn handles_in_edition(w: &mut Coordinator, edition: String) {
     let name = the_pm(w);
     let handed = script(w, &name).handed.clone();

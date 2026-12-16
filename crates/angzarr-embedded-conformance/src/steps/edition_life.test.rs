@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use angzarr_embedded::angzarr_ports::{is_ended, Outbox as _, Processed as _};
 use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::{Cover, EventPage};
-use cucumber::{given, then, when};
 use prost::Message as _;
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::editions::in_edition;
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::Root;
@@ -104,7 +104,45 @@ fn players_table(w: &Coordinator) -> Vec<Cover> {
     vec![w.cover("player", "p-1"), w.cover("table", "t-1")]
 }
 
-#[given(regex = r#"^a projector "(\w+)" following "([\w-]+)" events$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a projector "(\w+)" following "([\w-]+)" events$"#,
+        |w, c| {
+            following(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the EditionEnded of "([\w-]+)" "([\w-]+)" in edition "([\w-]+)", in the page's meta_event arm$"#,
+        |w, c| {
+            Box::pin(async move { handed_ended(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
+        },
+    ),
+    then(r"^no aggregate is handed it$", |w, _| {
+        no_aggregate_handed(w);
+        done()
+    }),
+    given(
+        r#"^a snapshot of main's (.+) for "player" "p-1" and "table" "t-1"$"#,
+        |w, c| Box::pin(async move { snapshot(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^ForkStream forks "([\w-]+)" "([\w-]+)" and "([\w-]+)" "([\w-]+)" into edition "([\w-]+)"$"#,
+        |w, c| {
+            forks_both(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    when(
+        r#"^"player" "p-1" records PlayerReady in edition "([\w-]+)", and "table" "t-1" handles its SeatPlayer there$"#,
+        |w, c| Box::pin(async move { lives_in_edition(w, c.arg(0)).await }),
+    ),
+    then(r"^main's (.+) are byte-for-byte unchanged$", |w, c| {
+        Box::pin(async move { main_unchanged(w, c.arg(0)).await })
+    }),
+];
+
 fn following(w: &mut Coordinator, name: String, aggregate: String) {
     w.aggregate(&aggregate);
     let projected = Projected {
@@ -114,9 +152,6 @@ fn following(w: &mut Coordinator, name: String, aggregate: String) {
     w.projectors.insert(name, projected);
 }
 
-#[then(
-    regex = r#"^"(\w+)" is handed the EditionEnded of "([\w-]+)" "([\w-]+)" in edition "([\w-]+)", in the page's meta_event arm$"#
-)]
 async fn handed_ended(
     w: &mut Coordinator,
     name: String,
@@ -135,7 +170,6 @@ async fn handed_ended(
     assert_eq!(ended.len(), 1, "{books:?}");
 }
 
-#[then("no aggregate is handed it")]
 fn no_aggregate_handed(w: &mut Coordinator) {
     for (aggregate, pages) in super::editions::handed_pages(w) {
         assert!(!pages.iter().any(is_ended), "{aggregate}: {pages:?}");
@@ -167,7 +201,6 @@ async fn main_lived(w: &mut Coordinator) {
     w.record(&player, "PlayerReady", None).await;
 }
 
-#[given(regex = r#"^a snapshot of main's (.+) for "player" "p-1" and "table" "t-1"$"#)]
 async fn snapshot(w: &mut Coordinator, part: String) {
     assert!(PARTS.contains(&part.as_str()), "a part of main: {part}");
     main_lived(w).await;
@@ -180,9 +213,6 @@ async fn snapshot(w: &mut Coordinator, part: String) {
     w.main_parts = Some(parts);
 }
 
-#[when(
-    regex = r#"^ForkStream forks "([\w-]+)" "([\w-]+)" and "([\w-]+)" "([\w-]+)" into edition "([\w-]+)"$"#
-)]
 fn forks_both(
     w: &mut Coordinator,
     d1: String,
@@ -198,9 +228,6 @@ fn forks_both(
     }
 }
 
-#[when(
-    regex = r#"^"player" "p-1" records PlayerReady in edition "([\w-]+)", and "table" "t-1" handles its SeatPlayer there$"#
-)]
 async fn lives_in_edition(w: &mut Coordinator, edition: String) {
     let player = in_edition(&w.cover("player", "p-1"), Some(&edition));
     w.record(&player, "PlayerReady", None).await;
@@ -213,7 +240,6 @@ async fn lives_in_edition(w: &mut Coordinator, edition: String) {
     assert!(seated, "the table handled its SeatPlayer in the edition");
 }
 
-#[then(regex = r"^main's (.+) are byte-for-byte unchanged$")]
 async fn main_unchanged(w: &mut Coordinator, part: String) {
     let before = w.main_parts.clone().expect("a snapshot of main");
     let covers = players_table(w);

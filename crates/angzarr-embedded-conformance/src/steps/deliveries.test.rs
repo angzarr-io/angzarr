@@ -2,10 +2,9 @@
 //! 14.98): how often, the history and its head, the snapshot, and the
 //! input's expected sequence as sent.
 
-use cucumber::then;
-
 use angzarr_embedded::v1::command_page;
 
+use crate::tests::bind::{done, then, Binding, Captures as _};
 use crate::tests::business::Delivered;
 use crate::tests::world::Coordinator;
 
@@ -47,9 +46,67 @@ fn count(text: &str) -> usize {
     }
 }
 
-#[then(
-    regex = r"^(?:business code is not invoked|the command is not delivered to business code|the refusal is the coordinator's: business code is not invoked)$"
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    then(
+        r"^(?:business code is not invoked|the command is not delivered to business code|the refusal is the coordinator's: business code is not invoked)$",
+        |w, _| {
+            not_invoked(w);
+            done()
+        },
+    ),
+    then(r"^business code is invoked$", |w, _| {
+        invoked(w);
+        done()
+    }),
+    then(
+        r"^(?:business code|the ingest handler|the handler) is invoked (once|twice|\d+ times)$",
+        |w, c| {
+            invoked_times(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^business code is invoked twice, the second time against the head at sequence (\d+)$",
+        |w, c| {
+            second_against(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^(?:business code|the ingest handler|the handler) is invoked (\d+) times, each time against a newer head$",
+        |w, c| {
+            newer_heads(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^business code is invoked with the stream's history up to its head at sequence (\d+)$",
+        |w, c| {
+            history_to_head(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^business code receives the command with no expected sequence$",
+        |w, _| {
+            no_expected(w);
+            done()
+        },
+    ),
+    then(
+        r"^business code receives the command with expected sequence (\d+), equal to the history's next_sequence$",
+        |w, c| {
+            expected_at_head(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r"^business code receives no snapshot$", |w, _| {
+        no_snapshot(w);
+        done()
+    }),
+];
+
 fn not_invoked(w: &mut Coordinator) {
     // No aggregate's business code, the order's or another's.
     let names: Vec<String> = w.aggregates.keys().cloned().collect();
@@ -59,30 +116,20 @@ fn not_invoked(w: &mut Coordinator) {
     }
 }
 
-#[then("business code is invoked")]
 fn invoked(w: &mut Coordinator) {
     assert!(!seen(w).is_empty());
 }
 
-#[then(
-    regex = r"^(?:business code|the ingest handler|the handler) is invoked (once|twice|\d+ times)$"
-)]
 fn invoked_times(w: &mut Coordinator, times: String) {
     assert_eq!(seen(w).len(), count(&times));
 }
 
-#[then(
-    regex = r"^business code is invoked twice, the second time against the head at sequence (\d+)$"
-)]
 fn second_against(w: &mut Coordinator, at: u64) {
     let seen = seen(w);
     assert_eq!(seen.len(), 2);
     assert_eq!(head(&seen[1]), at);
 }
 
-#[then(
-    regex = r"^(?:business code|the ingest handler|the handler) is invoked (\d+) times, each time against a newer head$"
-)]
 fn newer_heads(w: &mut Coordinator, times: usize) {
     let heads: Vec<u64> = seen(w).iter().map(head).collect();
     assert_eq!(heads.len(), times);
@@ -92,9 +139,6 @@ fn newer_heads(w: &mut Coordinator, times: usize) {
     );
 }
 
-#[then(
-    regex = r"^business code is invoked with the stream's history up to its head at sequence (\d+)$"
-)]
 fn history_to_head(w: &mut Coordinator, at: u64) {
     let delivered = last(w);
     assert_eq!(head(&delivered), at);
@@ -108,21 +152,16 @@ fn history_to_head(w: &mut Coordinator, at: u64) {
     );
 }
 
-#[then("business code receives the command with no expected sequence")]
 fn no_expected(w: &mut Coordinator) {
     assert_eq!(expected(&last(w)), None, "the coordinator stamps none");
 }
 
-#[then(
-    regex = r"^business code receives the command with expected sequence (\d+), equal to the history's next_sequence$"
-)]
 fn expected_at_head(w: &mut Coordinator, sequence: u64) {
     let delivered = last(w);
     assert_eq!(expected(&delivered), Some(sequence));
     assert_eq!(head(&delivered), sequence);
 }
 
-#[then("business code receives no snapshot")]
 fn no_snapshot(w: &mut Coordinator) {
     assert!(last(w)
         .history()

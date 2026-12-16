@@ -13,8 +13,6 @@
 
 use std::num::NonZeroU32;
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::angzarr_ports::{EventStore, ReplayOutcome};
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
@@ -22,6 +20,7 @@ use angzarr_embedded::v1::{event_page, Cover, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{DeadLetterStore, FailureSetting, OnHandlerFailure, StreamRef};
 use angzarr_embedded_host::angzarr_embedded_host_config::{stamped, HostConfig};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Refusal, Rule};
 use crate::tests::policies::{Address, Header};
 use crate::tests::policy::{bare, locked};
@@ -211,17 +210,336 @@ async fn records(w: &mut Coordinator, order: &str, event: &str) {
 
 // ------------------------------------------------------------------ givens
 
-#[given(
-    regex = r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose failure setting is (SKIP|PARK|HALT)$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" whose failure setting is (SKIP|PARK|HALT)$"#,
+        |w, c| {
+            policy_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" whose failure setting is (SKIP|PARK|HALT) and whose park bound is (\d+)$"#,
+        |w, c| {
+            bounded_policy(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose failure setting is (?:left at its default|(SKIP|PARK|HALT)(?: and whose park bound is (\d+))?)$"#,
+        |w, c| {
+            projector_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)"'s business code fails INTERNAL on the (\w+) event of order "([\w-]+)"$"#,
+        |w, c| {
+            business_fails_on(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(r#"^order "([\w-]+)" records (\w+)$"#, |w, c| {
+        Box::pin(async move { records_one(w, c.arg(0), c.arg(1)).await })
+    }),
+    given(
+        r#"^"(\w+)" has streams order "([\w-]+)" and order "([\w-]+)" parked$"#,
+        |w, c| Box::pin(async move { has_parked(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    given(
+        r#"^"(\w+)" was halted, with (?:the letter of order "([\w-]+)"|the letters of order "([\w-]+)" and order "([\w-]+)") still holding it$"#,
+        |w, c| Box::pin(async move { was_halted(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await }),
+    ),
+    given(
+        r#"^"(\w+)" was halted past its park bound, with only the letter of order "([\w-]+)" still holding it$"#,
+        |w, c| Box::pin(async move { halted_then_one_cleared(w, c.arg(0), c.arg(1)).await }),
+    ),
+    given(
+        r#"^order "([\w-]+)" recorded (\w+) while it was halted$"#,
+        |w, c| Box::pin(async move { recorded_while_halted(w, c.arg(0), c.arg(1)).await }),
+    ),
+    given(
+        r#"^order "([\w-]+)" records an (\w+) event whose payload does not decode, and then (\w+)$"#,
+        |w, c| Box::pin(async move { records_undecodable(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    given(
+        r#"^an "([\w-]+)" aggregate whose (\w+) handler answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+) and arg (\w+) "([^"]+)"$"#,
+        |w, c| {
+            handler_answers_status(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose stream order "([\w-]+)" is parked at its (\w+) event, its letter unreplayed$"#,
+        |w, c| {
+            Box::pin(
+                async move { projector_parked(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await },
+            )
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" recorded (\w+)(?: and then (\w+))? after (\w+)$"#,
+        |w, c| {
+            Box::pin(async move { recorded_after(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
+        },
+    ),
+    given(r#"^"(\w+)"'s business code was fixed$"#, |w, c| {
+        business_fixed(w, c.arg(0));
+        done()
+    }),
+    given(
+        r#"^a policy "(\w+)" whose failure setting is (SKIP|PARK|HALT) and whose park bound is (\d+), its stream order "([\w-]+)" parked by a letter$"#,
+        |w, c| {
+            Box::pin(async move {
+                bounded_policy_parked(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await
+            })
+        },
+    ),
+    given(
+        r#"^"(\w+)" was halted by a failure on order "([\w-]+)" past its park bound, kept as a letter$"#,
+        |w, c| Box::pin(async move { halted_past_bound(w, c.arg(0), c.arg(1)).await }),
+    ),
+    when(
+        r"^the letter is replayed and the replay is recorded (applied|failed)$",
+        |w, c| Box::pin(async move { the_letter(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^the letter for order "([\w-]+)" is replayed and the replay is recorded applied$"#,
+        |w, c| Box::pin(async move { one_letter_replayed(w, c.arg(0)).await }),
+    ),
+    when(
+        r"^both letters are (replayed and each replay is recorded applied|deleted)$",
+        |w, c| Box::pin(async move { both_letters(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^"(\w+)" is handed the events of orders? "([\w-]+)"(?: and "([\w-]+)")?$"#,
+        |w, c| Box::pin(async move { handed_the_events(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(
+        r#"^"(\w+)" is handed the (\w+) event of order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { handed_the_event(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(r"^the runtime restarts(?: and resumes)?$", |w, _| {
+        Box::pin(restarts(w))
+    }),
+    when(
+        r#"^a projector "(\w+)" is configured with failure setting (PARK|SKIP|HALT) and park bound (\d+)$"#,
+        |w, c| {
+            configured(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the (\w+) event of order "([\w-]+)" is dead-lettered as rejected_events(, and an alert is raised)?$"#,
+        |w, c| {
+            dead_lettered(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s position on order "([\w-]+)" stays at the (\w+) event, and the (\w+) event of order "[\w-]+" is not handed to it$"#,
+        |w, c| {
+            stays_at(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" projects the (\w+) event of order "([\w-]+)"$"#,
+        |w, c| {
+            projects(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is halted, and no event of order "([\w-]+)" or order "([\w-]+)" is handed to it$"#,
+        |w, c| {
+            Box::pin(async move { halted_handed_nothing(w, c.arg(0), c.arg(1), c.arg(2)).await })
+        },
+    ),
+    then(
+        r#"^"(\w+)" is halted, and an alert is raised naming the park bound$"#,
+        |w, c| Box::pin(async move { halted_alerted(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^no event of any stream is handed to "(\w+)"$"#,
+        |w, c| Box::pin(async move { nothing_handed(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^"(\w+)" is halted, and the (\w+) event of order "([\w-]+)" is not handed to it$"#,
+        |w, c| Box::pin(async move { halted_not_handed(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^"(\w+)" is not halted, and it is handed the (\w+) event of order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { not_halted_handed(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^the stream order "([\w-]+)" stays parked until its letter is cleared$"#,
+        |w, c| Box::pin(async move { stays_parked(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^"(\w+)" projects (\w+), (\w+) and (\w+) of order "([\w-]+)", in that order$"#,
+        |w, c| {
+            projects_in_order(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s position on order "([\w-]+)" passes the (\w+) event$"#,
+        |w, c| {
+            position_passes(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" stays halted, and the (\w+) event of order "([\w-]+)" is not handed to it$"#,
+        |w, c| Box::pin(async move { stays_halted(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^"(\w+)" runs again, and it is handed the (\w+) event of order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { runs_again(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^the configuration is refused, and "(\w+)" does not start$"#,
+        |w, c| {
+            config_refused(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^exactly one dead letter holds the (\w+) event, its reason (\w+) with arg kind "(\w+)"$"#,
+        |w, c| {
+            one_letter_holds(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the policy "(\w+)"'s position on order "([\w-]+)" passes the (\w+) event, which is not handed to it again$"#,
+        |w, c| {
+            passes_not_again(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" has no parked stream and is not halted$"#,
+        |w, c| Box::pin(async move { none_parked(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^its arg cause is "(\w+)", its arg cause\.(\w+) is "([^"]+)" and its arg cause\.status is "(\w+)"$"#,
+        |w, c| {
+            cause_args(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^an? (policy|projector) "(\w+)" subscribed to "([\w-]+)" whose (?:failure setting is (SKIP|PARK|HALT)|retry policy has (?:a cap of (\d+) attempts|no cap))$"#,
+        |w, c| {
+            subscribed_with(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    when(
+        r#"^an? (\w+) event for "([\w-]+)" whose payload does not decode is delivered to it$"#,
+        |w, c| Box::pin(async move { undecodable_delivered(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(r"^the handler is attempted once$", |w, _| {
+        attempted_once(w);
+        done()
+    }),
+    then(
+        r#"^the handler's position on "([\w-]+)" passes the (\w+) event, and the handler has no parked stream and is not halted$"#,
+        |w, c| Box::pin(async move { handler_passes(w, c.arg(0), c.arg(1)).await }),
+    ),
+    when(
+        r#"^an? (\w+) command for order "([\w-]+)" is sent awaiting the decision$"#,
+        |w, c| Box::pin(async move { sent_awaiting(w, c.arg(0), c.arg(1)).await }),
+    ),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose failure setting is (SKIP|PARK|HALT), whose business code answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+)$"#,
+        |w, c| {
+            projector_answers_status(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    when(
+        r#"^an? (\w+) event for "([\w-]+)" is delivered to the projector$"#,
+        |w, c| Box::pin(async move { delivered_to_projector(w, c.arg(0), c.arg(1)).await }),
+    ),
+    given(
+        r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose failure setting is (SKIP|PARK|HALT), whose business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+")$"#,
+        |w, c| {
+            policy_sending_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" run inline, whose failure setting is (SKIP|PARK|HALT)$"#,
+        |w, c| {
+            inline_policy_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)"'s coordinator rejects the policy's (\w+) command (INVALID_ARGUMENT as malformed|(?:INTERNAL|INVALID_ARGUMENT) with reason (\w+))$"#,
+        |w, c| {
+            coordinator_rejects(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)"'s business process fails every (\w+) command INTERNAL with reason (\w+)$"#,
+        |w, c| {
+            destination_fails(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the failure is dead-lettered with the destination's reason, and an alert is raised$",
+        |w, _| {
+            lettered_with_destinations_reason(w);
+            done()
+        },
+    ),
+    then(
+        r#"^the stream order "([\w-]+)" is parked at the (\w+) event for "(\w+)"$"#,
+        |w, c| Box::pin(async move { parked_at(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r#"^the (\w+) command is dead-lettered as rejected_command with reason (\w+), and an alert is raised$"#,
+        |w, c| {
+            command_lettered(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the policy "(\w+)"'s position on order "([\w-]+)" passes the (\w+) event, and the policy is handed the (\w+) event$"#,
+        |w, c| {
+            passes_and_handed(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" reports undelivered, with (\d+) undelivered output, and is not halted$"#,
+        |w, c| {
+            reports_undelivered(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+];
+
 fn policy_with_setting(w: &mut Coordinator, name: String, from: String, to: String, said: String) {
     w.policy(&name, &from, &to);
     own(w, &name, mode(&said), None);
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" whose failure setting is (SKIP|PARK|HALT) and whose park bound is (\d+)$"#
-)]
 fn bounded_policy(w: &mut Coordinator, name: String, said: String, bound: u32) {
     w.policy(&name, "order", "inventory");
     own(w, &name, mode(&said), Some(bound));
@@ -229,9 +547,6 @@ fn bounded_policy(w: &mut Coordinator, name: String, said: String, bound: u32) {
 
 /// Run inline; the default (PARK, a hundred streams) unless a setting is
 /// said.
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose failure setting is (?:left at its default|(SKIP|PARK|HALT)(?: and whose park bound is (\d+))?)$"#
-)]
 fn projector_with_setting(
     w: &mut Coordinator,
     name: String,
@@ -245,19 +560,14 @@ fn projector_with_setting(
     }
 }
 
-#[given(
-    regex = r#"^"(\w+)"'s business code fails INTERNAL on the (\w+) event of order "([\w-]+)"$"#
-)]
 fn business_fails_on(w: &mut Coordinator, name: String, event: String, order: String) {
     fails_on(w, &name, &event, &order);
 }
 
-#[given(regex = r#"^order "([\w-]+)" records (\w+)$"#)]
 async fn records_one(w: &mut Coordinator, order: String, event: String) {
     records(w, &order, &event).await;
 }
 
-#[given(regex = r#"^"(\w+)" has streams order "([\w-]+)" and order "([\w-]+)" parked$"#)]
 async fn has_parked(w: &mut Coordinator, name: String, first: String, second: String) {
     for order in [first, second] {
         fails_on(w, &name, "OrderPlaced", &order);
@@ -265,9 +575,6 @@ async fn has_parked(w: &mut Coordinator, name: String, first: String, second: St
     }
 }
 
-#[given(
-    regex = r#"^"(\w+)" was halted, with (?:the letter of order "([\w-]+)"|the letters of order "([\w-]+)" and order "([\w-]+)") still holding it$"#
-)]
 async fn was_halted(w: &mut Coordinator, name: String, one: String, first: String, second: String) {
     let orders: Vec<String> = [one, first, second]
         .into_iter()
@@ -282,9 +589,6 @@ async fn was_halted(w: &mut Coordinator, name: String, one: String, first: Strin
 
 /// Two letters past the bound of 1 halted it; the other's letter was then
 /// cleared, the halt held in the runtime's memory.
-#[given(
-    regex = r#"^"(\w+)" was halted past its park bound, with only the letter of order "([\w-]+)" still holding it$"#
-)]
 async fn halted_then_one_cleared(w: &mut Coordinator, name: String, order: String) {
     let other = "order-2";
     for order in [order.as_str(), other] {
@@ -297,7 +601,6 @@ async fn halted_then_one_cleared(w: &mut Coordinator, name: String, order: Strin
     assert!(halted(w, &name).await, "still halted, in memory");
 }
 
-#[given(regex = r#"^order "([\w-]+)" recorded (\w+) while it was halted$"#)]
 async fn recorded_while_halted(w: &mut Coordinator, order: String, event: String) {
     records(w, &order, &event).await;
 }
@@ -306,9 +609,6 @@ async fn recorded_while_halted(w: &mut Coordinator, order: String, event: String
 /// otherwise carry none), written as no command can write it; then the
 /// next recorded by a command, whose chain hands the policy the one before
 /// it first.
-#[given(
-    regex = r#"^order "([\w-]+)" records an (\w+) event whose payload does not decode, and then (\w+)$"#
-)]
 async fn records_undecodable(w: &mut Coordinator, order: String, bad: String, then: String) {
     let cover = w.cover("order", &order);
     let head = w.pages(&cover).len() as u64;
@@ -327,9 +627,6 @@ async fn records_undecodable(w: &mut Coordinator, order: String, bad: String, th
     records(w, &order, &then).await;
 }
 
-#[given(
-    regex = r#"^an "([\w-]+)" aggregate whose (\w+) handler answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+) and arg (\w+) "([^"]+)"$"#
-)]
 fn handler_answers_status(
     w: &mut Coordinator,
     aggregate: String,
@@ -358,9 +655,6 @@ fn handler_answers_status(
 /// Run inline under the default setting (PARK), failing on `event` of
 /// `order`, which it was handed: its stream parked there by one letter,
 /// none of its replays recorded.
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose stream order "([\w-]+)" is parked at its (\w+) event, its letter unreplayed$"#
-)]
 async fn projector_parked(
     w: &mut Coordinator,
     name: String,
@@ -381,7 +675,6 @@ async fn projector_parked(
     );
 }
 
-#[given(regex = r#"^order "([\w-]+)" recorded (\w+)(?: and then (\w+))? after (\w+)$"#)]
 async fn recorded_after(
     w: &mut Coordinator,
     order: String,
@@ -395,14 +688,10 @@ async fn recorded_after(
     }
 }
 
-#[given(regex = r#"^"(\w+)"'s business code was fixed$"#)]
 fn business_fixed(w: &mut Coordinator, name: String) {
     mended(w, &name, None);
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" whose failure setting is (SKIP|PARK|HALT) and whose park bound is (\d+), its stream order "([\w-]+)" parked by a letter$"#
-)]
 async fn bounded_policy_parked(
     w: &mut Coordinator,
     name: String,
@@ -423,9 +712,6 @@ async fn bounded_policy_parked(
     );
 }
 
-#[given(
-    regex = r#"^"(\w+)" was halted by a failure on order "([\w-]+)" past its park bound, kept as a letter$"#
-)]
 async fn halted_past_bound(w: &mut Coordinator, name: String, order: String) {
     fails_on(w, &name, "OrderPlaced", &order);
     records(w, &order, "OrderPlaced").await;
@@ -436,7 +722,6 @@ async fn halted_past_bound(w: &mut Coordinator, name: String, order: String) {
 
 /// The scenario's handler's letter on order-1 replayed through the DLQ
 /// admin (its delete is readiness's step, which deletes through it too).
-#[when(regex = r"^the letter is replayed and the replay is recorded (applied|failed)$")]
 async fn the_letter(w: &mut Coordinator, outcome: String) {
     let name = the_handler(w);
     let cover = w.cover("order", "order-1");
@@ -449,9 +734,6 @@ async fn the_letter(w: &mut Coordinator, outcome: String) {
 
 /// A replay recorded applied: the handler lands it, its business code
 /// fixed for that order.
-#[when(
-    regex = r#"^the letter for order "([\w-]+)" is replayed and the replay is recorded applied$"#
-)]
 async fn one_letter_replayed(w: &mut Coordinator, order: String) {
     let name = the_handler(w);
     mended(w, &name, Some(&order));
@@ -461,7 +743,6 @@ async fn one_letter_replayed(w: &mut Coordinator, order: String) {
 
 /// Every letter of the handler's, each replayed (landing, its business
 /// code fixed) or deleted.
-#[when(regex = r"^both letters are (replayed and each replay is recorded applied|deleted)$")]
 async fn both_letters(w: &mut Coordinator, action: String) {
     let name = the_handler(w);
     let orders = ["order-1", "order-3"];
@@ -476,14 +757,12 @@ async fn both_letters(w: &mut Coordinator, action: String) {
     }
 }
 
-#[when(regex = r#"^"(\w+)" is handed the events of orders? "([\w-]+)"(?: and "([\w-]+)")?$"#)]
 async fn handed_the_events(w: &mut Coordinator, _name: String, _first: String, _second: String) {
     w.begin();
     let _resumed = w.resume().await;
 }
 
 /// The event recorded, unless a Given did: then what is owed is handed.
-#[when(regex = r#"^"(\w+)" is handed the (\w+) event of order "([\w-]+)"$"#)]
 async fn handed_the_event(w: &mut Coordinator, _name: String, event: String, order: String) {
     let cover = w.cover("order", &order);
     let held = (w.pages(&cover).iter())
@@ -496,16 +775,12 @@ async fn handed_the_event(w: &mut Coordinator, _name: String, event: String, ord
     let _resumed = w.resume().await;
 }
 
-#[when(regex = r"^the runtime restarts(?: and resumes)?$")]
 async fn restarts(w: &mut Coordinator) {
     w.memory = std::sync::Arc::default();
     w.begin();
     let _resumed = w.resume().await;
 }
 
-#[when(
-    regex = r#"^a projector "(\w+)" is configured with failure setting (PARK|SKIP|HALT) and park bound (\d+)$"#
-)]
 fn configured(w: &mut Coordinator, name: String, said: String, bound: u32) {
     let body = format!(
         "component:\n  - name: {name}\n    kind: projector\n    language: rust\n    on_handler_failure: {}\n    park_bound: {bound}\n",
@@ -520,9 +795,6 @@ fn configured(w: &mut Coordinator, name: String, said: String, bound: u32) {
 
 // ------------------------------------------------------------------- thens
 
-#[then(
-    regex = r#"^the (\w+) event of order "([\w-]+)" is dead-lettered as rejected_events(, and an alert is raised)?$"#
-)]
 fn dead_lettered(w: &mut Coordinator, event: String, order: String, alert: String) {
     let letters = w.log.letters();
     let holds = letters.iter().any(|letter| match &letter.payload {
@@ -537,9 +809,6 @@ fn dead_lettered(w: &mut Coordinator, event: String, order: String, alert: Strin
     }
 }
 
-#[then(
-    regex = r#"^"(\w+)"'s position on order "([\w-]+)" stays at the (\w+) event, and the (\w+) event of order "[\w-]+" is not handed to it$"#
-)]
 fn stays_at(w: &mut Coordinator, name: String, order: String, at: String, later: String) {
     let cover = w.cover("order", &order);
     let sequence = sequence_of(w, &cover, &at);
@@ -551,7 +820,6 @@ fn stays_at(w: &mut Coordinator, name: String, order: String, at: String, later:
     );
 }
 
-#[then(regex = r#"^"(\w+)" projects the (\w+) event of order "([\w-]+)"$"#)]
 fn projects(w: &mut Coordinator, name: String, event: String, order: String) {
     let cover = w.cover("order", &order);
     let handed = handed(w, &name);
@@ -561,9 +829,6 @@ fn projects(w: &mut Coordinator, name: String, event: String, order: String) {
     );
 }
 
-#[then(
-    regex = r#"^"(\w+)" is halted, and no event of order "([\w-]+)" or order "([\w-]+)" is handed to it$"#
-)]
 async fn halted_handed_nothing(w: &mut Coordinator, name: String, first: String, second: String) {
     assert!(halted(w, &name).await, "{name} halted");
     let handed = handed(w, &name);
@@ -573,7 +838,6 @@ async fn halted_handed_nothing(w: &mut Coordinator, name: String, first: String,
     assert!(!handed.iter().any(|(s, _)| *s == second), "{handed:?}");
 }
 
-#[then(regex = r#"^"(\w+)" is halted, and an alert is raised naming the park bound$"#)]
 async fn halted_alerted(w: &mut Coordinator, name: String) {
     assert!(halted(w, &name).await, "{name} halted");
     let alerts = w.logged.of(angzarr_embedded::log::HANDLER);
@@ -586,7 +850,6 @@ async fn halted_alerted(w: &mut Coordinator, name: String) {
 
 /// Nothing more is handed: an event recorded on a stream it never saw
 /// is not handed to it.
-#[then(regex = r#"^no event of any stream is handed to "(\w+)"$"#)]
 async fn nothing_handed(w: &mut Coordinator, name: String) {
     let before = handed(w, &name);
     records(w, "order-4", "OrderPlaced").await;
@@ -594,9 +857,6 @@ async fn nothing_handed(w: &mut Coordinator, name: String) {
     assert_eq!(handed(w, &name), before, "nothing more handed");
 }
 
-#[then(
-    regex = r#"^"(\w+)" is halted, and the (\w+) event of order "([\w-]+)" is not handed to it$"#
-)]
 async fn halted_not_handed(w: &mut Coordinator, name: String, event: String, order: String) {
     assert!(halted(w, &name).await, "{name} halted");
     let cover = w.cover("order", &order);
@@ -607,7 +867,6 @@ async fn halted_not_handed(w: &mut Coordinator, name: String, event: String, ord
     );
 }
 
-#[then(regex = r#"^"(\w+)" is not halted, and it is handed the (\w+) event of order "([\w-]+)"$"#)]
 async fn not_halted_handed(w: &mut Coordinator, name: String, event: String, order: String) {
     assert!(!halted(w, &name).await, "{name} not halted");
     let cover = w.cover("order", &order);
@@ -620,7 +879,6 @@ async fn not_halted_handed(w: &mut Coordinator, name: String, event: String, ord
 
 /// Still parked: the position at the letter's event, and a resume hands
 /// it nothing there.
-#[then(regex = r#"^the stream order "([\w-]+)" stays parked until its letter is cleared$"#)]
 async fn stays_parked(w: &mut Coordinator, order: String) {
     let name = w.policies.last().expect("a policy").name.clone();
     let cover = w.cover("order", &order);
@@ -634,7 +892,6 @@ async fn stays_parked(w: &mut Coordinator, order: String) {
     );
 }
 
-#[then(regex = r#"^"(\w+)" projects (\w+), (\w+) and (\w+) of order "([\w-]+)", in that order$"#)]
 fn projects_in_order(
     w: &mut Coordinator,
     name: String,
@@ -651,26 +908,20 @@ fn projects_in_order(
     assert_eq!(handed, [a, b, c]);
 }
 
-#[then(regex = r#"^"(\w+)"'s position on order "([\w-]+)" passes the (\w+) event$"#)]
 fn position_passes(w: &mut Coordinator, name: String, order: String, event: String) {
     let cover = w.cover("order", &order);
     let at = sequence_of(w, &cover, &event);
     assert!(w.position(&name, &cover) > at, "past {event}");
 }
 
-#[then(
-    regex = r#"^"(\w+)" stays halted, and the (\w+) event of order "([\w-]+)" is not handed to it$"#
-)]
 async fn stays_halted(w: &mut Coordinator, name: String, event: String, order: String) {
     halted_not_handed(w, name, event, order).await;
 }
 
-#[then(regex = r#"^"(\w+)" runs again, and it is handed the (\w+) event of order "([\w-]+)"$"#)]
 async fn runs_again(w: &mut Coordinator, name: String, event: String, order: String) {
     not_halted_handed(w, name, event, order).await;
 }
 
-#[then(regex = r#"^the configuration is refused, and "(\w+)" does not start$"#)]
 fn config_refused(w: &mut Coordinator, _name: String) {
     let loaded = w.row.get("configured").cloned().unwrap_or_default();
     assert_eq!(
@@ -681,9 +932,6 @@ fn config_refused(w: &mut Coordinator, _name: String) {
     assert!(loaded.contains("component[0].park_bound"), "{loaded}");
 }
 
-#[then(
-    regex = r#"^exactly one dead letter holds the (\w+) event, its reason (\w+) with arg kind "(\w+)"$"#
-)]
 fn one_letter_holds(w: &mut Coordinator, event: String, reason: String, kind: String) {
     let letters = w.log.letters();
     let holding: Vec<_> = (letters.iter())
@@ -697,9 +945,6 @@ fn one_letter_holds(w: &mut Coordinator, event: String, reason: String, kind: St
     assert!(why.contains(&reason) && why.contains(&kind), "{why}");
 }
 
-#[then(
-    regex = r#"^the policy "(\w+)"'s position on order "([\w-]+)" passes the (\w+) event, which is not handed to it again$"#
-)]
 fn passes_not_again(w: &mut Coordinator, name: String, order: String, event: String) {
     let cover = w.cover("order", &order);
     let at = sequence_of(w, &cover, &event);
@@ -710,7 +955,6 @@ fn passes_not_again(w: &mut Coordinator, name: String, order: String, event: Str
     assert!(again <= 1, "handed once at most");
 }
 
-#[then(regex = r#"^"(\w+)" has no parked stream and is not halted$"#)]
 async fn none_parked(w: &mut Coordinator, name: String) {
     for order in ["order-1"] {
         let cover = w.cover("order", order);
@@ -724,9 +968,6 @@ async fn none_parked(w: &mut Coordinator, name: String) {
     assert!(!halted(w, &name).await, "{name} not halted");
 }
 
-#[then(
-    regex = r#"^its arg cause is "(\w+)", its arg cause\.(\w+) is "([^"]+)" and its arg cause\.status is "(\w+)"$"#
-)]
 fn cause_args(w: &mut Coordinator, cause: String, arg: String, value: String, status: String) {
     let crate::tests::answer::Answered::Failed { args, .. } = w.answer() else {
         panic!("a failure: {:?}", w.answer());
@@ -749,9 +990,6 @@ pub(crate) fn the_handler(w: &Coordinator) -> String {
 /// A policy, or a projector run inline, of `source`: its own failure
 /// setting, or its retry policy (a cap of `n` attempts is `n - 1`
 /// retries; no cap, none: the kernel retries at most its cap).
-#[given(
-    regex = r#"^an? (policy|projector) "(\w+)" subscribed to "([\w-]+)" whose (?:failure setting is (SKIP|PARK|HALT)|retry policy has (?:a cap of (\d+) attempts|no cap))$"#
-)]
 fn subscribed_with(
     w: &mut Coordinator,
     kind: String,
@@ -775,9 +1013,6 @@ fn subscribed_with(
 }
 
 /// Written whole, its bytes not its type's, then handed by a resume.
-#[when(
-    regex = r#"^an? (\w+) event for "([\w-]+)" whose payload does not decode is delivered to it$"#
-)]
 async fn undecodable_delivered(w: &mut Coordinator, event: String, order: String) {
     w.speak_of(&order);
     let cover = w.cover("order", &order);
@@ -797,7 +1032,6 @@ async fn undecodable_delivered(w: &mut Coordinator, event: String, order: String
     let _resumed = w.resume().await;
 }
 
-#[then("the handler is attempted once")]
 fn attempted_once(w: &mut Coordinator) {
     let name = the_handler(w);
     let attempts = match inline_named(w, &name) {
@@ -810,9 +1044,6 @@ fn attempted_once(w: &mut Coordinator) {
     assert_eq!(attempts, 1, "{name} attempted once");
 }
 
-#[then(
-    regex = r#"^the handler's position on "([\w-]+)" passes the (\w+) event, and the handler has no parked stream and is not halted$"#
-)]
 async fn handler_passes(w: &mut Coordinator, order: String, event: String) {
     let name = the_handler(w);
     let cover = w.cover("order", &order);
@@ -823,7 +1054,6 @@ async fn handler_passes(w: &mut Coordinator, order: String, event: String) {
 
 // ------------------------------------------- a component's own runtime status
 
-#[when(regex = r#"^an? (\w+) command for order "([\w-]+)" is sent awaiting the decision$"#)]
 async fn sent_awaiting(w: &mut Coordinator, command: String, order: String) {
     w.speak_of(&order);
     w.begin();
@@ -833,9 +1063,6 @@ async fn sent_awaiting(w: &mut Coordinator, command: String, order: String) {
 }
 
 /// Run inline, failing every book it is handed with its own `status`.
-#[given(
-    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose failure setting is (SKIP|PARK|HALT), whose business code answers (INVALID_ARGUMENT|ABORTED) with its own key (\w+)$"#
-)]
 fn projector_answers_status(
     w: &mut Coordinator,
     name: String,
@@ -857,7 +1084,6 @@ fn projector_answers_status(
     own(w, &name, mode(&said), None);
 }
 
-#[when(regex = r#"^an? (\w+) event for "([\w-]+)" is delivered to the projector$"#)]
 async fn delivered_to_projector(w: &mut Coordinator, event: String, order: String) {
     w.speak_of(&order);
     records(w, &order, &event).await;
@@ -886,9 +1112,6 @@ fn sends(
         });
 }
 
-#[given(
-    regex = r#"^a policy ("\w+" translating from "[\w-]+" to "[\w-]+") whose failure setting is (SKIP|PARK|HALT), whose business code answers an (\w+) event with an? (\w+) command for ("[\w-]+" "[^"]+")$"#
-)]
 fn policy_sending_with_setting(
     w: &mut Coordinator,
     header: Header,
@@ -904,9 +1127,6 @@ fn policy_sending_with_setting(
 
 /// Run inline, as every policy here is; the command it sends for the
 /// trigger is `ReserveStock`, for "inventory" "inv-7".
-#[given(
-    regex = r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" run inline, whose failure setting is (SKIP|PARK|HALT)$"#
-)]
 fn inline_policy_with_setting(
     w: &mut Coordinator,
     name: String,
@@ -921,9 +1141,6 @@ fn inline_policy_with_setting(
 /// The destination's coordinator's own answer, under a key of
 /// `AngzarrReason`: never remapped, as a business handler's own
 /// INVALID_ARGUMENT is (decision 14.163).
-#[given(
-    regex = r#"^"([\w-]+)"'s coordinator rejects the policy's (\w+) command (INVALID_ARGUMENT as malformed|(?:INTERNAL|INVALID_ARGUMENT) with reason (\w+))$"#
-)]
 fn coordinator_rejects(
     w: &mut Coordinator,
     aggregate: String,
@@ -956,9 +1173,6 @@ fn coordinator_rejects(
     });
 }
 
-#[given(
-    regex = r#"^"([\w-]+)"'s business process fails every (\w+) command INTERNAL with reason (\w+)$"#
-)]
 fn destination_fails(w: &mut Coordinator, aggregate: String, command: String, reason: String) {
     w.business(&aggregate).rule(Rule {
         input: command,
@@ -967,7 +1181,6 @@ fn destination_fails(w: &mut Coordinator, aggregate: String, command: String, re
     });
 }
 
-#[then("the failure is dead-lettered with the destination's reason, and an alert is raised")]
 fn lettered_with_destinations_reason(w: &mut Coordinator) {
     let reason = w.row.get("destination_reason").cloned().expect("a reason");
     let letters = w.log.letters();
@@ -978,7 +1191,6 @@ fn lettered_with_destinations_reason(w: &mut Coordinator) {
     assert!(!w.alerts().is_empty(), "an alert");
 }
 
-#[then(regex = r#"^the stream order "([\w-]+)" is parked at the (\w+) event for "(\w+)"$"#)]
 async fn parked_at(w: &mut Coordinator, order: String, event: String, name: String) {
     let cover = w.cover("order", &order);
     let at = sequence_of(w, &cover, &event);
@@ -989,9 +1201,6 @@ async fn parked_at(w: &mut Coordinator, order: String, event: String, name: Stri
     assert!(parked.await.expect("read"), "parked by its letter");
 }
 
-#[then(
-    regex = r#"^the (\w+) command is dead-lettered as rejected_command with reason (\w+), and an alert is raised$"#
-)]
 fn command_lettered(w: &mut Coordinator, command: String, reason: String) {
     let letters = w.log.letters();
     let held = letters.iter().any(|letter| match &letter.payload {
@@ -1007,9 +1216,6 @@ fn command_lettered(w: &mut Coordinator, command: String, reason: String) {
     assert!(!w.alerts().is_empty(), "an alert");
 }
 
-#[then(
-    regex = r#"^the policy "(\w+)"'s position on order "([\w-]+)" passes the (\w+) event, and the policy is handed the (\w+) event$"#
-)]
 fn passes_and_handed(
     w: &mut Coordinator,
     name: String,
@@ -1029,9 +1235,6 @@ fn passes_and_handed(
     );
 }
 
-#[then(
-    regex = r#"^"(\w+)" reports undelivered, with (\d+) undelivered output, and is not halted$"#
-)]
 fn reports_undelivered(w: &mut Coordinator, name: String, outputs: u64) {
     use angzarr_embedded::v1::ReadinessCondition;
     crate::tests::readiness::read(w, &name);

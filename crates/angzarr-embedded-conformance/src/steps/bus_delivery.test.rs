@@ -12,8 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cucumber::{given, when};
-
 use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -22,6 +20,7 @@ use angzarr_embedded::DeadLetterLog;
 use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
 
 use crate::tests::answer::status;
+use crate::tests::bind::{done, given, when, Binding, Captures as _};
 use crate::tests::policy::internal;
 use crate::tests::world::Coordinator;
 
@@ -46,9 +45,21 @@ impl ProjectorHandler for OnBus {
     }
 }
 
-#[given(
-    regex = r#"^a projector "(\w+)" subscribed to "([\w-]+)" whose handler fails (\w+) with reason (\w+), its cause (\w+)$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a projector "(\w+)" subscribed to "([\w-]+)" whose handler fails (\w+) with reason (\w+), its cause (\w+)$"#,
+        |w, c| {
+            projector_failing(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    when(
+        r#"^an OrderCreated event for "([\w-]+)" is delivered to the projector and its retries are exhausted$"#,
+        |w, c| Box::pin(async move { delivered_to_projector(w, c.arg(0)).await }),
+    ),
+];
+
 fn projector_failing(
     w: &mut Coordinator,
     name: String,
@@ -115,9 +126,6 @@ fn served_until_letters(w: &Coordinator, letters: usize) {
     });
 }
 
-#[when(
-    regex = r#"^an OrderCreated event for "([\w-]+)" is delivered to the projector and its retries are exhausted$"#
-)]
 async fn delivered_to_projector(w: &mut Coordinator, order: String) {
     w.begin();
     let cover = w.cover("order", &order);

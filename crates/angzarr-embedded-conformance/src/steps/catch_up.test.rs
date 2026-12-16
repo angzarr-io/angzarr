@@ -14,8 +14,6 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::angzarr_bus::{
     Body, Bus, Credit, Delivery, Feed, Following, Opening, OrderingKey, PullTransport, Pumped,
     Report, Scope, Settle, Subscription,
@@ -24,6 +22,7 @@ use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::{EventBook, EventPage};
 use angzarr_embedded::{Host, StoreError};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::processed::catches_up;
 use crate::tests::world::Coordinator;
 
@@ -43,23 +42,62 @@ async fn caught_up_then_live(w: &mut Coordinator, name: &str, order: &str, event
     catches_up(w, name.to_string()).await;
 }
 
-#[when(
-    regex = r#"^the coordinator starts "(\w+)" while order "([\w-]+)" commits the events at sequences (\d+) and (\d+)$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    when(
+        r#"^the coordinator starts "(\w+)" while order "([\w-]+)" commits the events at sequences (\d+) and (\d+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                starts_while_committing(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await
+            })
+        },
+    ),
+    given(r#"^"(\w+)" has processed nothing$"#, |w, c| {
+        processed_nothing(w, c.arg(0));
+        done()
+    }),
+    when(
+        r"^the coordinator delivers the stored events at sequences 0 to (\d+) and then a live event at sequence (\d+)$",
+        |w, c| Box::pin(async move { stored_then_live(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(
+        r#"^"(\w+)" is handed the events at sequences (\d+) to (\d+) of order "([\w-]+)", each exactly once, in sequence order$"#,
+        |w, c| {
+            handed_once_each(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(r"^it is handed no event below sequence (\d+)$", |w, c| {
+        none_below(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^every delivery "(\w+)" receives is a book of one stream's events, with the same fields filled, whichever path it came by$"#,
+        |w, c| {
+            same_shape(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^the bus delivers the event at sequence (\d+) of order "([\w-]+)" again$"#,
+        |w, c| Box::pin(async move { delivers_again(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(r#"^"(\w+)" is not handed it$"#, |w, c| {
+        not_handed_it(w, c.arg(0));
+        done()
+    }),
+];
+
 async fn starts_while_committing(w: &mut Coordinator, name: String, order: String, a: u64, b: u64) {
     let head = w.pages(&w.cover("order", &order)).len() as u64;
     assert_eq!((a, b), (head, head + 1), "the next two sequences");
     caught_up_then_live(w, &name, &order, 2).await;
 }
 
-#[given(regex = r#"^"(\w+)" has processed nothing$"#)]
 fn processed_nothing(w: &mut Coordinator, name: String) {
     assert!(books(w, &name).is_empty());
 }
 
-#[when(
-    regex = r"^the coordinator delivers the stored events at sequences 0 to (\d+) and then a live event at sequence (\d+)$"
-)]
 async fn stored_then_live(w: &mut Coordinator, last: u64, live: u64) {
     assert_eq!(live, last + 1);
     let name = w.projectors.keys().next().expect("a projector").clone();
@@ -67,9 +105,6 @@ async fn stored_then_live(w: &mut Coordinator, last: u64, live: u64) {
     caught_up_then_live(w, &name, order, 1).await;
 }
 
-#[then(
-    regex = r#"^"(\w+)" is handed the events at sequences (\d+) to (\d+) of order "([\w-]+)", each exactly once, in sequence order$"#
-)]
 fn handed_once_each(w: &mut Coordinator, name: String, first: u64, last: u64, order: String) {
     let cover = w.cover("order", &order);
     let sequences: Vec<u64> = (books(w, &name).iter())
@@ -79,7 +114,6 @@ fn handed_once_each(w: &mut Coordinator, name: String, first: u64, last: u64, or
     assert_eq!(sequences, (first..=last).collect::<Vec<_>>());
 }
 
-#[then(regex = r"^it is handed no event below sequence (\d+)$")]
 fn none_below(w: &mut Coordinator, below: u64) {
     for name in w.projectors.keys().cloned().collect::<Vec<_>>() {
         let low: Vec<u64> = (books(w, &name).iter())
@@ -99,9 +133,6 @@ fn filled(page: &EventPage) -> (bool, bool, bool) {
     )
 }
 
-#[then(
-    regex = r#"^every delivery "(\w+)" receives is a book of one stream's events, with the same fields filled, whichever path it came by$"#
-)]
 fn same_shape(w: &mut Coordinator, name: String) {
     let books = books(w, &name);
     assert!(books.len() >= 2, "a stored run and a live one: {books:?}");
@@ -199,7 +230,6 @@ pub(crate) async fn served_until_settled<B: Bus>(bus: &mut B, again: &Again) {
     assert!(served.is_ok(), "the bus served");
 }
 
-#[when(regex = r#"^the bus delivers the event at sequence (\d+) of order "([\w-]+)" again$"#)]
 async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
     w.begin();
     let stream = w.cover("order", &order);
@@ -232,7 +262,6 @@ async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
     assert_eq!(again.settled().len(), 1, "the bus settled the delivery");
 }
 
-#[then(regex = r#"^"(\w+)" is not handed it$"#)]
 fn not_handed_it(w: &mut Coordinator, name: String) {
     if let Some(nothing) = crate::tests::pm_events::manager_handed_nothing(w, &name) {
         assert!(nothing, "{name} is handed nothing");

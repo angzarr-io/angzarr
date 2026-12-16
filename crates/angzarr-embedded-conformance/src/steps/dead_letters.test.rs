@@ -4,13 +4,12 @@
 //! told to the dead-letter log; "published to angzarr.dlq.{aggregate}" is its
 //! stream's aggregate.
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{AngzarrDeadLetter, ComponentKind};
 use angzarr_embedded::OnRetryable;
 
 use crate::tests::answer::status;
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::outcomes::{named, reason_of};
 use crate::tests::policy::{bare, internal, locked};
 use crate::tests::world::Coordinator;
@@ -22,9 +21,89 @@ fn the_letter(w: &Coordinator) -> AngzarrDeadLetter {
     letters[0].clone()
 }
 
-#[given(
-    regex = r#"^a policy "(\w+)" subscribed to "([\w-]+)" whose handler (?:succeeds|fails (\w+) with reason (\w+), its cause (\w+)(.*))$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a policy "(\w+)" subscribed to "([\w-]+)" whose handler (?:succeeds|fails (\w+) with reason (\w+), its cause (\w+)(.*))$"#,
+        |w, c| {
+            subscribed(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    given(
+        r"^the policy's (?:retry budget|retry cap) is (\d+) attempts?$",
+        |w, c| {
+            retry_budget(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^an OrderCreated event for "([\w-]+)" is delivered to the policy$"#,
+        |w, c| Box::pin(async move { delivered_to_policy(w, c.arg(0)).await }),
+    ),
+    then(
+        r"^the policy handler is attempted (once|\d+ times)$",
+        |w, c| {
+            attempted(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^a dead letter is published to "angzarr\.dlq\.([\w-]+)"$"#,
+        |w, c| {
+            published(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^(?:no dead letter is published|nothing is dead-lettered for the chain's depth)$",
+        |w, _| {
+            none_published(w);
+            done()
+        },
+    ),
+    then(
+        r"^the dead letter carries the (\w+) event as rejected_events$",
+        |w, c| {
+            carries_event(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r"^the dead letter's retry_count is (\d+)$", |w, c| {
+        retry_count(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^the dead letter's source_component is "(\w+)" with source_component_kind (\w+)$"#,
+        |w, c| {
+            source_component(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the dead letter's why is the reason arm, code (\w+)(.*)$",
+        |w, c| {
+            reason_has(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^no field of the dead letter carries the text "([^"]+)"$"#,
+        |w, c| {
+            no_text(w, c.arg(0));
+            done()
+        },
+    ),
+];
+
 fn subscribed(
     w: &mut Coordinator,
     name: String,
@@ -50,7 +129,6 @@ fn subscribed(
     locked(&script).fails = Some(error);
 }
 
-#[given(regex = r"^the policy's (?:retry budget|retry cap) is (\d+) attempts?$")]
 fn retry_budget(w: &mut Coordinator, attempts: u32) {
     w.retry = OnRetryable {
         max_retries: attempts - 1,
@@ -58,14 +136,12 @@ fn retry_budget(w: &mut Coordinator, attempts: u32) {
     };
 }
 
-#[when(regex = r#"^an OrderCreated event for "([\w-]+)" is delivered to the policy$"#)]
 async fn delivered_to_policy(w: &mut Coordinator, order: String) {
     w.begin();
     let cover = w.cover("order", &order);
     w.record(&cover, "OrderCreated", None).await;
 }
 
-#[then(regex = r"^the policy handler is attempted (once|\d+ times)$")]
 fn attempted(w: &mut Coordinator, times: String) {
     let expected: usize = match times.as_str() {
         "once" => 1,
@@ -77,7 +153,6 @@ fn attempted(w: &mut Coordinator, times: String) {
     assert_eq!(sources, expected);
 }
 
-#[then(regex = r#"^a dead letter is published to "angzarr\.dlq\.([\w-]+)"$"#)]
 fn published(w: &mut Coordinator, aggregate: String) {
     let letter = the_letter(w);
     let cover = match &letter.payload {
@@ -92,12 +167,10 @@ fn published(w: &mut Coordinator, aggregate: String) {
     assert!(!w.alerts().is_empty(), "alerted");
 }
 
-#[then(regex = r"^(?:no dead letter is published|nothing is dead-lettered for the chain's depth)$")]
 fn none_published(w: &mut Coordinator) {
     assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
 }
 
-#[then(regex = r"^the dead letter carries the (\w+) event as rejected_events$")]
 fn carries_event(w: &mut Coordinator, event: String) {
     let Some(Payload::RejectedEvents(book)) = the_letter(w).payload else {
         panic!("rejected events");
@@ -110,14 +183,10 @@ fn carries_event(w: &mut Coordinator, event: String) {
     assert_eq!(names, [event]);
 }
 
-#[then(regex = r"^the dead letter's retry_count is (\d+)$")]
 fn retry_count(w: &mut Coordinator, retries: u32) {
     assert_eq!(the_letter(w).retry_count, retries);
 }
 
-#[then(
-    regex = r#"^the dead letter's source_component is "(\w+)" with source_component_kind (\w+)$"#
-)]
 fn source_component(w: &mut Coordinator, component: String, kind: String) {
     let letter = the_letter(w);
     assert_eq!(letter.source_component, component);
@@ -163,12 +232,10 @@ pub(crate) fn has(diagnostic: Option<&angzarr_embedded::v1::Diagnostic>, code: &
     }
 }
 
-#[then(regex = r"^the dead letter's why is the reason arm, code (\w+)(.*)$")]
 fn reason_has(w: &mut Coordinator, code: String, rest: String) {
     has(reason_of(&the_letter(w)), &code, &rest);
 }
 
-#[then(regex = r#"^no field of the dead letter carries the text "([^"]+)"$"#)]
 fn no_text(w: &mut Coordinator, text: String) {
     let letter = format!("{:?}", the_letter(w));
     assert!(!letter.contains(&text), "{letter}");

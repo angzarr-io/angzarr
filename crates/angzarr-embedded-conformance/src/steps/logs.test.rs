@@ -3,8 +3,7 @@
 //! command's acceptance (C-1016) and a fact not recorded (C-0492, C-0786),
 //! read by target and field as an operator's subscriber would.
 
-use cucumber::{given, then};
-
+use crate::tests::bind::{done, given, then, Binding, Captures as _};
 use crate::tests::policies::Address;
 
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode, RetryableStatus};
@@ -40,9 +39,100 @@ fn field(event: &LoggedEvent, name: &str) -> String {
         .to_string()
 }
 
-#[then(
-    "the acceptance is recorded in the coordinator's traces and logs, naming the mode, the expected sequence, the head and the pairs matched"
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    then(
+        r"^the acceptance is recorded in the coordinator's traces and logs, naming the mode, the expected sequence, the head and the pairs matched$",
+        |w, _| {
+            acceptance_logged(w);
+            done()
+        },
+    ),
+    then(
+        r"^nothing of the acceptance is recorded on the event$",
+        |w, _| {
+            acceptance_not_on_event(w);
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" business process cannot be reached$"#,
+        |w, c| {
+            cannot_be_reached(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^the "(\w+)" business process answers every (\w+) INTERNAL$"#,
+        |w, c| {
+            answers_internal(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^no dead letter is written$", |w, _| {
+        no_dead_letter(w);
+        done()
+    }),
+    then(
+        r"^the failure is logged with the stream, the fact's type and its fact_id$",
+        |w, _| {
+            fact_failure_logged(w);
+            done()
+        },
+    ),
+    then(r"^the sender is answered (\w+)$", |w, c| {
+        sender_answered(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^Record answers the (\w+) fact (\w+) with reason (\w+)(?:, stream ("[\w-]+" "[^"]+") and edition "([\w-]+)")?$"#,
+        |w, c| {
+            record_answered(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(
+        r"^the policy's coordinator logs the failure and retries the fact$",
+        |w, _| Box::pin(logs_and_retries(w)),
+    ),
+    then(
+        r"^the policy's coordinator logs it and skips it: it is not retried and not dead-lettered$",
+        |w, _| Box::pin(logs_and_skips(w)),
+    ),
+    given(
+        r#"^"(\w+)"'s business process answers the (\w+) fact UNAVAILABLE until it recovers$"#,
+        |w, c| {
+            unavailable_until_recovered(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the policy sends the (\w+) fact again until it is recorded$",
+        |w, c| Box::pin(async move { sent_until_recorded(w, c.arg(0)).await }),
+    ),
+    then(
+        r"^no dead letter is written for it, and each failure is logged$",
+        |w, _| {
+            unlettered_and_logged(w);
+            done()
+        },
+    ),
+    then(
+        r#"^the policy "(\w+)"'s position on order "[\w-]+" does not pass the (\w+) event until the fact is recorded$"#,
+        |w, c| {
+            passes_once_recorded(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" "([\w-]+)" records the (\w+) fact once$"#,
+        |w, c| {
+            recorded_once(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+];
+
 fn acceptance_logged(w: &mut Coordinator) {
     let accepted = one(w, log::CONFLICT);
     let command = w.last_command();
@@ -67,7 +157,6 @@ fn acceptance_logged(w: &mut Coordinator) {
     assert!(!field(&accepted, log::PAIRS).is_empty(), "{accepted:?}");
 }
 
-#[then("nothing of the acceptance is recorded on the event")]
 fn acceptance_not_on_event(w: &mut Coordinator) {
     let accepted = one(w, log::CONFLICT);
     let pairs = field(&accepted, log::PAIRS);
@@ -78,7 +167,6 @@ fn acceptance_not_on_event(w: &mut Coordinator) {
     }
 }
 
-#[given(regex = r#"^the "(\w+)" business process cannot be reached$"#)]
 fn cannot_be_reached(w: &mut Coordinator, aggregate: String) {
     let unreachable =
         CodedError::retryable_bug(RetryableStatus::Unavailable, "PROCESS_UNREACHABLE", []);
@@ -86,20 +174,17 @@ fn cannot_be_reached(w: &mut Coordinator, aggregate: String) {
         .every(|a| a.refuse = Some(Refusal::Error(unreachable)));
 }
 
-#[given(regex = r#"^the "(\w+)" business process answers every (\w+) INTERNAL$"#)]
 fn answers_internal(w: &mut Coordinator, aggregate: String, _fact: String) {
     let failing = CodedError::bug("PROCESS_FAILED", []);
     w.business(&aggregate)
         .every(|a| a.refuse = Some(Refusal::Error(failing)));
 }
 
-#[then("no dead letter is written")]
 fn no_dead_letter(w: &mut Coordinator) {
     assert!(w.log.letters().is_empty(), "{:?}", w.log.letters());
     assert!(w.alerts().is_empty());
 }
 
-#[then("the failure is logged with the stream, the fact's type and its fact_id")]
 fn fact_failure_logged(w: &mut Coordinator) {
     let Input::Fact(book) = w.last_book() else {
         panic!("a fact was recorded last");
@@ -120,7 +205,6 @@ fn fact_failure_logged(w: &mut Coordinator) {
     );
 }
 
-#[then(regex = r"^the sender is answered (\w+)$")]
 fn sender_answered(w: &mut Coordinator, name: String) {
     assert_eq!(w.answer().status(), Some(status(&name)), "{:?}", w.answer());
 }
@@ -138,9 +222,6 @@ fn facts_logged(w: &Coordinator, name: &str) -> Vec<LoggedEvent> {
 /// A policy's fact its destination's coordinator refused: what Record
 /// answered it is the reason the log seam names, whose declared status is
 /// the one named, on the stream named, if one is.
-#[then(
-    regex = r#"^Record answers the (\w+) fact (\w+) with reason (\w+)(?:, stream ("[\w-]+" "[^"]+") and edition "([\w-]+)")?$"#
-)]
 fn record_answered(
     w: &mut Coordinator,
     fact: String,
@@ -179,7 +260,6 @@ fn record_answered(
 
 /// The policy's fact, logged, and sent again: a catch-up runs the held
 /// step again, and its failure is logged again.
-#[then("the policy's coordinator logs the failure and retries the fact")]
 async fn logs_and_retries(w: &mut Coordinator) {
     let before = w.logged.of(log::FACT).len();
     assert!(before > 0, "the failure is logged");
@@ -192,7 +272,6 @@ async fn logs_and_retries(w: &mut Coordinator) {
 
 /// An ended edition's fact, logged once and skipped (the owner's ruling
 /// Q4): a catch-up owes nothing, and sends nothing again.
-#[then("the policy's coordinator logs it and skips it: it is not retried and not dead-lettered")]
 async fn logs_and_skips(w: &mut Coordinator) {
     let skipped = one(w, log::FACT);
     let _ = w.resume().await;
@@ -202,9 +281,6 @@ async fn logs_and_skips(w: &mut Coordinator) {
     assert!(!letters.contains(&fact_type), "{letters}");
 }
 
-#[given(
-    regex = r#"^"(\w+)"'s business process answers the (\w+) fact UNAVAILABLE until it recovers$"#
-)]
 fn unavailable_until_recovered(w: &mut Coordinator, aggregate: String, _fact: String) {
     let down = CodedError::retryable_bug(RetryableStatus::Unavailable, "PROCESS_DOWN", []);
     w.business(&aggregate)
@@ -242,7 +318,6 @@ pub(crate) fn position_at(w: &Coordinator, policy: &str, event: &str) -> (u64, u
 
 /// While its destination is down the fact holds the policy at its trigger;
 /// once it recovers, a catch-up sends the fact again and it is recorded.
-#[then(regex = r"^the policy sends the (\w+) fact again until it is recorded$")]
 async fn sent_until_recorded(w: &mut Coordinator, fact: String) {
     let def = w.policies.first().expect("the policy");
     let (name, output) = (def.name.clone(), def.output.clone());
@@ -262,7 +337,6 @@ async fn sent_until_recorded(w: &mut Coordinator, fact: String) {
     assert!(resumed.is_ok(), "{:?}", resumed.err());
 }
 
-#[then("no dead letter is written for it, and each failure is logged")]
 fn unlettered_and_logged(w: &mut Coordinator) {
     let logged = w.logged.of(log::FACT);
     assert!(logged.len() >= 2, "each failure: {logged:?}");
@@ -272,15 +346,11 @@ fn unlettered_and_logged(w: &mut Coordinator) {
     assert!(!letters.contains(&fact_type), "{letters}");
 }
 
-#[then(
-    regex = r#"^the policy "(\w+)"'s position on order "[\w-]+" does not pass the (\w+) event until the fact is recorded$"#
-)]
 fn passes_once_recorded(w: &mut Coordinator, policy: String, event: String) {
     let (position, at) = position_at(w, &policy, &event);
     assert!(position > at, "past its trigger once the fact is recorded");
 }
 
-#[then(regex = r#"^"(\w+)" "([\w-]+)" records the (\w+) fact once$"#)]
 fn recorded_once(w: &mut Coordinator, aggregate: String, name: String, fact: String) {
     let cover = w.cover(&aggregate, &name);
     let suffix = format!(".{fact}");

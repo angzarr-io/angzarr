@@ -4,13 +4,12 @@
 //! shows it; C-0988) and each input's causation depth (rule A21: no chain
 //! is capped, a runaway shows in the depth; C-0993, C-1059).
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::type_name;
 use angzarr_embedded::v1::{
     command_cause, event_meta, CommandCause, EventMeta, EventRef, Produced, Uuid,
 };
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::recorded;
 use crate::tests::policy::{bare, depth};
 use crate::tests::world::Coordinator;
@@ -20,9 +19,48 @@ fn bare_name(full: &str) -> &str {
     full.rsplit('.').next().unwrap_or_default()
 }
 
-#[given(
-    regex = r#"^an (\w+) event recorded for order "([\w-]+)" by a command whose provenance names causation depth (\d+)$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an (\w+) event recorded for order "([\w-]+)" by a command whose provenance names causation depth (\d+)$"#,
+        |w, c| {
+            recorded_at_depth(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(r"^the policy reacts to that (\w+) event$", |w, c| {
+        Box::pin(async move { reacts_to_that(w, c.arg(0)).await })
+    }),
+    then(
+        r"^the (\w+) command's provenance names causation depth (\d+)$",
+        |w, c| {
+            command_at_depth(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the coordinator's causation-depth measure records (\d+) for "([\w-]+)"$"#,
+        |w, c| {
+            depth_measured(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the coordinator's refusal count for (\w+) and (\w+) rises by one$",
+        |w, c| {
+            refusal_counted(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the reaction at depth (\d+) is sent like the first$",
+        |w, c| {
+            deep_reaction_sent(w, c.arg(0));
+            done()
+        },
+    ),
+];
+
 fn recorded_at_depth(w: &mut Coordinator, event: String, order: String, depth: u32) {
     let cover = w.cover("order", &order);
     let produced = Produced {
@@ -41,7 +79,6 @@ fn recorded_at_depth(w: &mut Coordinator, event: String, order: String, depth: u
     w.write_recorded(&cover, &event, meta);
 }
 
-#[when(regex = r"^the policy reacts to that (\w+) event$")]
 async fn reacts_to_that(w: &mut Coordinator, _event: String) {
     w.begin();
     w.resume().await.expect("the policy reacts");
@@ -62,19 +99,16 @@ fn recorded_by(w: &Coordinator, command: &str) -> Vec<angzarr_embedded::v1::Even
     pages.filter(of_event).collect()
 }
 
-#[then(regex = r"^the (\w+) command's provenance names causation depth (\d+)$")]
 fn command_at_depth(w: &mut Coordinator, command: String, expected: u32) {
     let depths: Vec<u32> = recorded_by(w, &command).iter().map(depth).collect();
     assert_eq!(depths, [expected], "the {command} command's events");
 }
 
-#[then(regex = r#"^the coordinator's causation-depth measure records (\d+) for "([\w-]+)"$"#)]
 fn depth_measured(w: &mut Coordinator, expected: u32, aggregate: String) {
     let depths = w.metrics.depths(&aggregate);
     assert!(depths.contains(&expected), "{aggregate}: {depths:?}");
 }
 
-#[then(regex = r"^the coordinator's refusal count for (\w+) and (\w+) rises by one$")]
 fn refusal_counted(w: &mut Coordinator, command: String, refusal: String) {
     let counted = (w.metrics.measures().into_iter()).filter(|measure| {
         matches!(measure, angzarr_embedded::angzarr_ports::metrics::Measure::Refused {
@@ -86,7 +120,6 @@ fn refusal_counted(w: &mut Coordinator, command: String, refusal: String) {
 
 /// The chain's step at `depth` ran as its first did: one event of the
 /// same type, recorded by a command at that depth.
-#[then(regex = r"^the reaction at depth (\d+) is sent like the first$")]
 fn deep_reaction_sent(w: &mut Coordinator, deep: u32) {
     let (_, first) = w.handled.first().expect("the chain's command");
     assert!(first.is_ok(), "the chain settled: {first:?}");

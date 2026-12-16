@@ -5,17 +5,86 @@
 //! INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT` (or `_REFUSAL`), and an
 //! answer from another build a version mismatch first.
 
-use cucumber::{given, then, when};
-
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::rejection;
 use crate::tests::world::{package, Coordinator};
 
-#[given(regex = r#"^an? "(\w+)" aggregate registered with rules version "([^"]*)"$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an? "(\w+)" aggregate registered with rules version "([^"]*)"$"#,
+        |w, c| {
+            registered_at(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r"^its (command|fact) (\w+) lists (\w+) in its emits$",
+        |w, c| {
+            lists_in_its_emits(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(r"^the command (\w+) lists nothing in its emits$", |w, c| {
+        lists_nothing(w, c.arg(0));
+        done()
+    }),
+    given(
+        r"^the command (\w+) lists (\w+) in its refuses and (\w+) in its emits$",
+        |w, c| {
+            lists_refuses_and_emits(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^business code answers an? (\w+) command for order "([\w-]+)"(?:,)? sent [\w ]+?(?:,)? with (no events|an? \w+ event(?: and an? \w+ event)*)$"#,
+        |w, c| Box::pin(async move { answers_command(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(
+        r#"^business code answers an? (\w+) fact for order "([\w-]+)", recorded awaiting the decision, with (no events|an? \w+ event(?: and an? \w+ event)*)$"#,
+        |w, c| Box::pin(async move { answers_fact(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(
+        r#"^business code answers an? (\w+) command for order "([\w-]+)", sent awaiting the decision, (refused with an? (\w+) refusal|accepted with (.+?)), reporting rules version "([^"]*)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                answers_from_another_build(
+                    w,
+                    c.arg(0),
+                    c.arg(1),
+                    c.arg(2),
+                    c.arg(3),
+                    c.arg(4),
+                    c.arg(5),
+                )
+                .await
+            })
+        },
+    ),
+    then(
+        r"^the command is accepted and no events are persisted$",
+        |w, _| {
+            accepted_with_none(w);
+            done()
+        },
+    ),
+    then(
+        r"^no events are persisted, and the caller is answered (\w+) with reason (\w+)(.*)$",
+        |w, c| {
+            none_and_answered(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r"^the caller is not answered (\w+) or (\w+)$", |w, c| {
+        not_answered(w, c.arg(0), c.arg(1));
+        done()
+    }),
+];
+
 fn registered_at(w: &mut Coordinator, aggregate: String, version: String) {
     w.registered_at(&aggregate, &version);
 }
 
-#[given(regex = r"^its (command|fact) (\w+) lists (\w+) in its emits$")]
 fn lists_in_its_emits(w: &mut Coordinator, kind: String, input: String, event: String) {
     let business = w.business("order");
     if kind == "fact" {
@@ -24,12 +93,10 @@ fn lists_in_its_emits(w: &mut Coordinator, kind: String, input: String, event: S
     business.declare_emits(&input, &[&event]);
 }
 
-#[given(regex = r"^the command (\w+) lists nothing in its emits$")]
 fn lists_nothing(w: &mut Coordinator, input: String) {
     w.business("order").declare_emits(&input, &[]);
 }
 
-#[given(regex = r"^the command (\w+) lists (\w+) in its refuses and (\w+) in its emits$")]
 fn lists_refuses_and_emits(w: &mut Coordinator, input: String, refusal: String, event: String) {
     let business = w.business("order");
     business.declare_refusal(&input, &refusal);
@@ -59,9 +126,6 @@ fn answering(w: &mut Coordinator, events: Vec<String>) {
 /// Every caller waits for the whole chain: one sent "without waiting" is
 /// handled as one sent awaiting the decision, and a bug is dead-lettered
 /// either way.
-#[when(
-    regex = r#"^business code answers an? (\w+) command for order "([\w-]+)"(?:,)? sent [\w ]+?(?:,)? with (no events|an? \w+ event(?: and an? \w+ event)*)$"#
-)]
 async fn answers_command(w: &mut Coordinator, command: String, order: String, answered: String) {
     answering(w, events_named(&answered));
     w.begin();
@@ -70,9 +134,6 @@ async fn answers_command(w: &mut Coordinator, command: String, order: String, an
     w.handle(book).await;
 }
 
-#[when(
-    regex = r#"^business code answers an? (\w+) fact for order "([\w-]+)", recorded awaiting the decision, with (no events|an? \w+ event(?: and an? \w+ event)*)$"#
-)]
 async fn answers_fact(w: &mut Coordinator, fact: String, order: String, answered: String) {
     answering(w, events_named(&answered));
     w.begin();
@@ -83,9 +144,6 @@ async fn answers_fact(w: &mut Coordinator, fact: String, order: String, answered
 
 /// C-1093: an answer reporting another build, refused with a refusal its
 /// command does not list or accepted with an event its emits does not.
-#[when(
-    regex = r#"^business code answers an? (\w+) command for order "([\w-]+)", sent awaiting the decision, (refused with an? (\w+) refusal|accepted with (.+?)), reporting rules version "([^"]*)"$"#
-)]
 async fn answers_from_another_build(
     w: &mut Coordinator,
     command: String,
@@ -116,22 +174,17 @@ async fn answers_from_another_build(
     w.handle(book).await;
 }
 
-#[then("the command is accepted and no events are persisted")]
 fn accepted_with_none(w: &mut Coordinator) {
     let (_, result) = w.handled.last().expect("an input was handled");
     assert!(result.is_ok(), "accepted, not {result:?}");
     crate::tests::outcomes::assert_nothing_persisted(w);
 }
 
-#[then(
-    regex = r"^no events are persisted, and the caller is answered (\w+) with reason (\w+)(.*)$"
-)]
 fn none_and_answered(w: &mut Coordinator, status_name: String, reason: String, rest: String) {
     crate::tests::outcomes::assert_nothing_persisted(w);
     crate::tests::outcomes::answered_with_reason(w, status_name, reason, rest);
 }
 
-#[then(regex = r"^the caller is not answered (\w+) or (\w+)$")]
 fn not_answered(w: &mut Coordinator, first: String, second: String) {
     let reason = w.answer().reason().map(str::to_string);
     assert!(

@@ -3,13 +3,57 @@
 //! waits for its answer (angzarr-embedded's one mode), so a command "sent
 //! through Handle by a caller waiting for the answer" is any command.
 
-use cucumber::{given, when};
-
+use crate::tests::bind::{done, given, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
 
-#[given(
-    regex = r"^an? (\w+) command with expected sequence (\d+)(?:, sent through \w+ by a caller waiting for the answer)?$"
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r"^an? (\w+) command with expected sequence (\d+)(?:, sent through \w+ by a caller waiting for the answer)?$",
+        |w, c| {
+            command_expecting(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r"^an? (\w+) command (?:with no expected sequence|with no expected sequence and no Handling)(?:, sent through \w+ by a caller waiting for the answer)?$",
+        |w, c| {
+            command_unhandled(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^an AddItem command with command_id "([^"]+)" was applied, its ItemAdded event persisted at sequence (\d+)$"#,
+        |w, c| Box::pin(async move { applied_with_id(w, c.arg(0), c.arg(1)).await }),
+    ),
+    given(
+        r"^a retry of that AddItem command, with the same command_id and expected sequence (\d+)$",
+        |w, c| {
+            retry_of_applied(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^an? (\w+) (fact|command) for the "order" stream(?: with no expected sequence)?, sent through \w+ by a (?:client|caller) waiting for the answer$"#,
+        |w, c| {
+            input_for_order(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r"^the coordinator processes (?:the command|the fact|the input|the reaction|both commands)$",
+        |w, _| Box::pin(processes(w)),
+    ),
+    when(
+        r"^the coordinator processes the same command again$",
+        |w, _| Box::pin(processes_again(w)),
+    ),
+    given(r"^the order aggregate declares command (\w+)$", |w, c| {
+        declares_command(w, c.arg(0));
+        done()
+    }),
+];
+
 fn command_expecting(w: &mut Coordinator, name: String, expected: u64) {
     let cover = w.order();
     let book = w.command(&cover, &name);
@@ -17,18 +61,12 @@ fn command_expecting(w: &mut Coordinator, name: String, expected: u64) {
         .push(Coordinator::handled_as(book, Some(expected)).into());
 }
 
-#[given(
-    regex = r"^an? (\w+) command (?:with no expected sequence|with no expected sequence and no Handling)(?:, sent through \w+ by a caller waiting for the answer)?$"
-)]
 fn command_unhandled(w: &mut Coordinator, name: String) {
     let cover = w.order();
     let book = w.command(&cover, &name);
     w.pending.push(book.into());
 }
 
-#[given(
-    regex = r#"^an AddItem command with command_id "([^"]+)" was applied, its ItemAdded event persisted at sequence (\d+)$"#
-)]
 async fn applied_with_id(w: &mut Coordinator, command_id: String, sequence: u64) {
     let cover = w.order();
     let mut book = w.command(&cover, "AddItem");
@@ -42,17 +80,11 @@ async fn applied_with_id(w: &mut Coordinator, command_id: String, sequence: u64)
         .is_some_and(|p| p.type_url.ends_with(".ItemAdded")));
 }
 
-#[given(
-    regex = r"^a retry of that AddItem command, with the same command_id and expected sequence (\d+)$"
-)]
 fn retry_of_applied(w: &mut Coordinator, expected: u64) {
     let book = Coordinator::handled_as(w.last_command(), Some(expected));
     w.pending.push(book.into());
 }
 
-#[given(
-    regex = r#"^an? (\w+) (fact|command) for the "order" stream(?: with no expected sequence)?, sent through \w+ by a (?:client|caller) waiting for the answer$"#
-)]
 fn input_for_order(w: &mut Coordinator, name: String, kind: String) {
     let cover = w.order();
     let book = match kind.as_str() {
@@ -62,20 +94,15 @@ fn input_for_order(w: &mut Coordinator, name: String, kind: String) {
     w.pending.push(book);
 }
 
-#[when(
-    regex = r"^the coordinator processes (?:the command|the fact|the input|the reaction|both commands)$"
-)]
 async fn processes(w: &mut Coordinator) {
     w.handle_pending().await;
 }
 
-#[when("the coordinator processes the same command again")]
 async fn processes_again(w: &mut Coordinator) {
     let book = w.last_book();
     w.handle(book).await;
 }
 
-#[given(regex = r"^the order aggregate declares command (\w+)$")]
 fn declares_command(w: &mut Coordinator, name: String) {
     w.business("order").sent(&name);
 }

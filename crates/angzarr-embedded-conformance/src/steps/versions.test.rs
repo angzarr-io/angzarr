@@ -2,11 +2,10 @@
 //! answer, stamped on what the answer produced, and the rule by which a
 //! stored snapshot is offered with a delivery.
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 
 use crate::tests::answer::status;
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::{bare, Root};
 use crate::tests::world::Coordinator;
 
@@ -23,15 +22,153 @@ fn events_up_to(w: &mut Coordinator, cover: &angzarr_embedded::v1::Cover, last: 
     w.write(cover, &missing);
 }
 
-#[given(
-    regex = r#"^an "(\w+)" aggregate registered with state type "([^"]+)" and rules version "([^"]*)"$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an "(\w+)" aggregate registered with state type "([^"]+)" and rules version "([^"]*)"$"#,
+        |w, c| {
+            registered_with(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a process manager "(\w+)" registered with rules version "([^"]*)"$"#,
+        |w, c| {
+            process_manager_at(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^the process manager (?:answers|handles) an? (\w+) event with an? (\w+) event, reporting rules version "([^"]*)"$"#,
+        |w, c| {
+            Box::pin(
+                async move { manager_answers_reporting(w, c.arg(0), c.arg(1), c.arg(2)).await },
+            )
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" has a snapshot at sequence (\d+) of state type "([^"]+)" recorded under rules version "([^"]*)"$"#,
+        |w, c| {
+            snapshot_of(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" has events at sequences (\d+) (?:and|to) (\d+)(?: on the main timeline)?$"#,
+        |w, c| {
+            events_at(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^two instances of the "order" business binary, at rules versions "([^"]+)" and "([^"]+)"$"#,
+        |w, c| {
+            two_instances(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^the "order" aggregate has the default snapshot storage policy$"#,
+        |w, _| {
+            default_storage(w);
+            done()
+        },
+    ),
+    when(
+        r#"^the coordinator delivers (?:an|the next) AddItem command for order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { delivers_add_item(w, c.arg(0)).await }),
+    ),
+    when(
+        r#"^the instance at "([^"]+)" decides an AddItem command for order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { instance_decides(w, c.arg(0), c.arg(1)).await }),
+    ),
+    when(
+        r#"^business code answers an AddItem command (?:(?:for order "order-1" )?sent ([\w ]+?) )?with (.+?), reporting rules version "([^"]*)"$"#,
+        |w, c| Box::pin(async move { answers_add_item(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(
+        r#"^business code answers an AddItem command for order "([\w-]+)" with an ItemAdded event at sequence (\d+), reporting rules version "([^"]*)"$"#,
+        |w, c| Box::pin(async move { answers_at(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    when(
+        r#"^business code answers three AddItem commands for order "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { answers_three(w, c.arg(0)).await }),
+    ),
+    then(
+        r#"^the (?:(first|second) )?(\w+) event records rules version "([^"]*)"$"#,
+        |w, c| {
+            event_records_version(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the snapshot records (rules version|state type) "([^"]*)"$"#,
+        |w, c| {
+            snapshot_records(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^business code receives the events at sequences (\d+) (?:and|to) (\d+)$",
+        |w, c| {
+            receives_events(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^the snapshot is (offered|not offered)$", |w, c| {
+        snapshot_offered(w, c.arg(0));
+        done()
+    }),
+    then(r"^the caller is answered with INTERNAL status$", |w, _| {
+        answered_internal(w);
+        done()
+    }),
+    then(
+        r"^the command is dead-lettered and an alert is raised$",
+        |w, _| {
+            dead_lettered(w);
+            done()
+        },
+    ),
+    then(r#"^no (\w+) event is persisted$"#, |w, c| {
+        no_event_of(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^a snapshot of order "([\w-]+)" is stored at sequence (\d+) with rules version "([^"]*)"$"#,
+        |w, c| {
+            snapshot_stored(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^business code receives that snapshot's stored bytes unchanged$",
+        |w, _| {
+            snapshot_bytes(w);
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" has exactly one stored snapshot$"#,
+        |w, c| {
+            one_snapshot(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^it is the state returned with the third answer$",
+        |w, _| {
+            third_answer_state(w);
+            done()
+        },
+    ),
+];
+
 fn registered_with(w: &mut Coordinator, aggregate: String, state_type: String, version: String) {
     w.aggregate(&aggregate).state_type = state_type;
     w.registered_at(&aggregate, &version);
 }
 
-#[given(regex = r#"^a process manager "(\w+)" registered with rules version "([^"]*)"$"#)]
 fn process_manager_at(w: &mut Coordinator, name: String, version: String) {
     let aggregate = name.to_lowercase();
     crate::tests::pm_events::define(w, &name, &aggregate, &[("order", "OrderPlaced")]);
@@ -39,9 +176,6 @@ fn process_manager_at(w: &mut Coordinator, name: String, version: String) {
     def.rules_version = version;
 }
 
-#[when(
-    regex = r#"^the process manager (?:answers|handles) an? (\w+) event with an? (\w+) event, reporting rules version "([^"]*)"$"#
-)]
 async fn manager_answers_reporting(
     w: &mut Coordinator,
     on: String,
@@ -55,9 +189,6 @@ async fn manager_answers_reporting(
     w.record(&cover, &on, Some("order-1")).await;
 }
 
-#[given(
-    regex = r#"^order "([\w-]+)" has a snapshot at sequence (\d+) of state type "([^"]+)" recorded under rules version "([^"]*)"$"#
-)]
 fn snapshot_of(
     w: &mut Coordinator,
     order: String,
@@ -71,9 +202,6 @@ fn snapshot_of(
     w.snapshot(&cover, sequence, &state_type, &version);
 }
 
-#[given(
-    regex = r#"^order "([\w-]+)" has events at sequences (\d+) (?:and|to) (\d+)(?: on the main timeline)?$"#
-)]
 fn events_at(w: &mut Coordinator, order: String, first: u64, last: u64) {
     let cover = order_named(w, &order);
     assert!(
@@ -83,20 +211,13 @@ fn events_at(w: &mut Coordinator, order: String, first: u64, last: u64) {
     events_up_to(w, &cover, last);
 }
 
-#[given(
-    regex = r#"^two instances of the "order" business binary, at rules versions "([^"]+)" and "([^"]+)"$"#
-)]
 fn two_instances(_w: &mut Coordinator, _first: String, _second: String) {
     // One process at a time is the instance: each is registered, as it is
     // described, when it decides (below).
 }
 
-#[given(r#"the "order" aggregate has the default snapshot storage policy"#)]
 fn default_storage(_w: &mut Coordinator) {}
 
-#[when(
-    regex = r#"^the coordinator delivers (?:an|the next) AddItem command for order "([\w-]+)"$"#
-)]
 async fn delivers_add_item(w: &mut Coordinator, order: String) {
     let cover = order_named(w, &order);
     w.begin();
@@ -104,7 +225,6 @@ async fn delivers_add_item(w: &mut Coordinator, order: String) {
     w.handle(book).await;
 }
 
-#[when(regex = r#"^the instance at "([^"]+)" decides an AddItem command for order "([\w-]+)"$"#)]
 async fn instance_decides(w: &mut Coordinator, version: String, order: String) {
     w.registered_at("order", &version);
     delivers_add_item(w, order).await;
@@ -144,9 +264,6 @@ fn answering(w: &mut Coordinator, aggregate: &str, answered: &str, version: &str
 /// one sent without waiting, nothing persisted and the command
 /// dead-lettered with an alert, hold of the call that waits); one "by a
 /// policy" is a policy's reaction to a payment.
-#[when(
-    regex = r#"^business code answers an AddItem command (?:(?:for order "order-1" )?sent ([\w ]+?) )?with (.+?), reporting rules version "([^"]*)"$"#
-)]
 async fn answers_add_item(w: &mut Coordinator, how: String, answered: String, version: String) {
     answering(w, "order", &answered, &version);
     if how != "by a policy" {
@@ -159,9 +276,6 @@ async fn answers_add_item(w: &mut Coordinator, how: String, answered: String, ve
     w.handle(book).await;
 }
 
-#[when(
-    regex = r#"^business code answers an AddItem command for order "([\w-]+)" with an ItemAdded event at sequence (\d+), reporting rules version "([^"]*)"$"#
-)]
 async fn answers_at(w: &mut Coordinator, order: String, sequence: u64, version: String) {
     let cover = order_named(w, &order);
     if sequence > 0 {
@@ -171,7 +285,6 @@ async fn answers_at(w: &mut Coordinator, order: String, sequence: u64, version: 
     delivers_add_item(w, order).await;
 }
 
-#[when(regex = r#"^business code answers three AddItem commands for order "([\w-]+)"$"#)]
 async fn answers_three(w: &mut Coordinator, order: String) {
     for _ in 0..3 {
         delivers_add_item(w, order.clone()).await;
@@ -206,7 +319,6 @@ fn nth_event(w: &Coordinator, name: &str, nth: usize) -> angzarr_embedded::v1::E
         .unwrap_or_else(|| panic!("no {name} event {nth}"))
 }
 
-#[then(regex = r#"^the (?:(first|second) )?(\w+) event records rules version "([^"]*)"$"#)]
 fn event_records_version(w: &mut Coordinator, ordinal: String, name: String, version: String) {
     let nth = match ordinal.as_str() {
         "second" => 2,
@@ -216,7 +328,6 @@ fn event_records_version(w: &mut Coordinator, ordinal: String, name: String, ver
     assert_eq!(meta.rules_version, version);
 }
 
-#[then(regex = r#"^the snapshot records (rules version|state type) "([^"]*)"$"#)]
 fn snapshot_records(w: &mut Coordinator, what: String, value: String) {
     let cover = w.order();
     let snapshot = w.stored_snapshot(&cover).expect("a snapshot stored");
@@ -226,7 +337,6 @@ fn snapshot_records(w: &mut Coordinator, what: String, value: String) {
     }
 }
 
-#[then(regex = r"^business code receives the events at sequences (\d+) (?:and|to) (\d+)$")]
 fn receives_events(w: &mut Coordinator, first: u64, last: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let sequences: Vec<u64> = (delivered.history()).map_or(Vec::new(), |e| {
@@ -235,14 +345,12 @@ fn receives_events(w: &mut Coordinator, first: u64, last: u64) {
     assert_eq!(sequences, (first..=last).collect::<Vec<_>>());
 }
 
-#[then(regex = r"^the snapshot is (offered|not offered)$")]
 fn snapshot_offered(w: &mut Coordinator, offered: String) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let snapshot = delivered.history().and_then(|e| e.snapshot.clone());
     assert_eq!(snapshot.is_some(), offered == "offered", "{snapshot:?}");
 }
 
-#[then("the caller is answered with INTERNAL status")]
 fn answered_internal(w: &mut Coordinator) {
     assert_eq!(
         w.answer().status(),
@@ -254,7 +362,6 @@ fn answered_internal(w: &mut Coordinator) {
 
 /// The AddItem command itself is dead-lettered, as sent, and an alert is
 /// raised.
-#[then("the command is dead-lettered and an alert is raised")]
 fn dead_lettered(w: &mut Coordinator) {
     let letters = w.log.letters();
     let commands: Vec<String> = (letters.iter())
@@ -267,7 +374,6 @@ fn dead_lettered(w: &mut Coordinator) {
     assert!(!w.alerts().is_empty(), "an alert");
 }
 
-#[then(regex = r#"^no (\w+) event is persisted$"#)]
 fn no_event_of(w: &mut Coordinator, name: String) {
     let covers = written(w);
     let suffix = format!(".{name}");
@@ -280,9 +386,6 @@ fn no_event_of(w: &mut Coordinator, name: String) {
         }));
 }
 
-#[then(
-    regex = r#"^a snapshot of order "([\w-]+)" is stored at sequence (\d+) with rules version "([^"]*)"$"#
-)]
 fn snapshot_stored(w: &mut Coordinator, order: String, sequence: u64, version: String) {
     let cover = order_named(w, &order);
     let snapshot = w.stored_snapshot(&cover).expect("a snapshot stored");
@@ -294,7 +397,6 @@ fn snapshot_stored(w: &mut Coordinator, order: String, sequence: u64, version: S
 
 /// The second delivery is offered the state the first answer returned,
 /// byte for byte.
-#[then("business code receives that snapshot's stored bytes unchanged")]
 fn snapshot_bytes(w: &mut Coordinator) {
     let business = w.business("order");
     let delivered = business.delivered().pop().expect("delivered");
@@ -306,7 +408,6 @@ fn snapshot_bytes(w: &mut Coordinator) {
     assert_eq!(offered.state.as_ref(), Some(&returned[0]));
 }
 
-#[then(regex = r#"^order "([\w-]+)" has exactly one stored snapshot$"#)]
 fn one_snapshot(w: &mut Coordinator, order: String) {
     let cover = order_named(w, &order);
     assert!(
@@ -315,7 +416,6 @@ fn one_snapshot(w: &mut Coordinator, order: String) {
     );
 }
 
-#[then("it is the state returned with the third answer")]
 fn third_answer_state(w: &mut Coordinator) {
     let cover = w.order();
     let snapshot = w.stored_snapshot(&cover).expect("a snapshot stored");

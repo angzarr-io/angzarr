@@ -5,23 +5,73 @@
 //! the kernel reads it by number, business-blind.
 
 use angzarr_embedded::v1::{Cover, RootKind, Uuid};
-use cucumber::{given, then, when};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
 
 /// The aggregate the background marks root fields on.
 const AGGREGATE: &str = "inventory";
 
-#[given(
-    regex = r#"^an "(\w+)" aggregate whose command (\w+) marks its string field "\w+" \(root\)$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an "(\w+)" aggregate whose command (\w+) marks its string field "\w+" \(root\)$"#,
+        |w, c| {
+            command_rooted(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^its fact (\w+) marks its io\.angzarr\.v1\.UUID field "\w+" \(root\)$"#,
+        |w, c| {
+            fact_rooted(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends an? (\w+) with (\w+) "([^"]*)" to "([\w-]+)" root (compute_root\("[\w-]+", "[^"]*"\)|"[^"]+") through (Handle|Record|HandleAsync)$"#,
+        |w, c| {
+            Box::pin(async move {
+                client_sends(
+                    w,
+                    c.arg(0),
+                    c.arg(1),
+                    c.arg(2),
+                    c.arg(3),
+                    c.arg(4),
+                    c.arg(5),
+                )
+                .await
+            })
+        },
+    ),
+    then(
+        r#"^the call fails (\w+) with reason (\w+), naming the stream, input_type (\w+) and key "([^"]*)"$"#,
+        |w, c| {
+            fails_naming(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(r"^nothing is appended$", |w, _| {
+        nothing_appended(w);
+        done()
+    }),
+    then(r"^business code is invoked with it$", |w, _| {
+        invoked_with_it(w);
+        done()
+    }),
+    then(r"^the decision is recorded on that stream$", |w, _| {
+        recorded_there(w);
+        done()
+    }),
+];
+
 fn command_rooted(w: &mut Coordinator, aggregate: String, command: String) {
     let business = w.business(&aggregate);
     business.sent(&command);
     business.declare_root(&command, 1, RootKind::NaturalKey);
 }
 
-#[given(regex = r#"^its fact (\w+) marks its io\.angzarr\.v1\.UUID field "\w+" \(root\)$"#)]
 fn fact_rooted(w: &mut Coordinator, fact: String) {
     let business = w.business(AGGREGATE);
     business.declare_fact(&fact);
@@ -55,9 +105,6 @@ fn payload_value(field: &str, value: &str) -> Vec<u8> {
 
 /// Every caller waits: one sent through HandleAsync is handled as one
 /// sent through Handle (that scenario is tagged).
-#[when(
-    regex = r#"^a client sends an? (\w+) with (\w+) "([^"]*)" to "([\w-]+)" root (compute_root\("[\w-]+", "[^"]*"\)|"[^"]+") through (Handle|Record|HandleAsync)$"#
-)]
 async fn client_sends(
     w: &mut Coordinator,
     input: String,
@@ -93,9 +140,6 @@ fn sent_to(w: &Coordinator) -> Cover {
     input.cover().cloned().expect("a cover")
 }
 
-#[then(
-    regex = r#"^the call fails (\w+) with reason (\w+), naming the stream, input_type (\w+) and key "([^"]*)"$"#
-)]
 fn fails_naming(w: &mut Coordinator, status: String, reason: String, input: String, key: String) {
     let answer = w.answer();
     assert_eq!(
@@ -111,19 +155,16 @@ fn fails_naming(w: &mut Coordinator, status: String, reason: String, input: Stri
     assert_eq!(answer.arg("key"), Some(key.as_str()), "{answer:?}");
 }
 
-#[then("nothing is appended")]
 fn nothing_appended(w: &mut Coordinator) {
     let cover = sent_to(w);
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
 }
 
-#[then("business code is invoked with it")]
 fn invoked_with_it(w: &mut Coordinator) {
     let delivered = w.business(AGGREGATE).delivered();
     assert_eq!(delivered.len(), 1, "{delivered:?}");
 }
 
-#[then("the decision is recorded on that stream")]
 fn recorded_there(w: &mut Coordinator) {
     let cover = sent_to(w);
     assert!(!w.persisted(&cover).is_empty(), "nothing on {cover:?}");

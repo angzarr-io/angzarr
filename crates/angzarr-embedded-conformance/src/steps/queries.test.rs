@@ -14,8 +14,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use cucumber::{given, then, when};
-
 use angzarr_coordinator::{Allowlist, BodyKind, NoCommands, Reach, ReadOp};
 use angzarr_coordinator_grpc::{error_info, ServedReads};
 use angzarr_embedded::angzarr_router::error::GrpcCode;
@@ -33,6 +31,7 @@ use tokio::runtime::Runtime;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::{Request, Status};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::edition_admin::Allowed;
 use crate::tests::editions::in_edition;
 use crate::tests::policy::bare;
@@ -150,33 +149,177 @@ fn as_of(point: PointInTime) -> Option<query::Selection> {
 
 // ---------------------------------------------------------------- givens
 
-#[given(
-    regex = r#"^a standalone query server over the "(\w+)" event store with no component behind it$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<World>] = &[
+    given(
+        r#"^a standalone query server over the "(\w+)" event store with no component behind it$"#,
+        |w, c| {
+            standalone_server(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^the answering query server holds no registration for the "(\w+)" aggregate$"#,
+        |w, c| {
+            holds_no_registration(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^a second "order" instance at rules version "[^"]+" behind its own coordinator$"#,
+        |w, _| {
+            second_instance(w);
+            done()
+        },
+    ),
+    given(
+        r#"^an "order" aggregate with events at sequences 0 through (\d+)$"#,
+        |w, c| {
+            order_with_events(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^each event at sequence N was recorded \(EventMeta.recorded_at\) N minutes after "([^"]+)"$"#,
+        |w, c| {
+            recorded_minutes_apart(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^the aggregate has a snapshot at sequence (\d+)$",
+        |w, c| {
+            aggregate_snapshot(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^a client queries the events of order "([\w-]+)"(?: through the "order" coordinator)?$"#,
+        |w, c| {
+            client_queries(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^a client queries order "([\w-]+)" (?:for all its events|as of sequence (\d+))$"#,
+        |w, c| {
+            client_queries_as_of(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^a client's query for the events of order "([\w-]+)" is answered by the coordinator of the instance at "([^"]+)"$"#,
+        |w, c| {
+            answered_by_instance(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^I query the aggregate as of (?:sequence (\d+)|time "([^"]+)")$"#,
+        |w, c| {
+            query_as_of(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^"([\w-]+)" "([\w-]+)" is queried in edition "([\w-]+)"$"#,
+        |w, c| {
+            queried_in_edition(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^a client queries the events of "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#,
+        |w, c| {
+            client_queries_in_edition(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends an AddItem command for order "([\w-]+)" to the query server$"#,
+        |w, c| {
+            sends_to_query_server(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^the result carries an? (\w+) event at sequence (\d+)$",
+        |w, c| {
+            carries_event_at(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the (\w+) event at sequence (\d+) is part 0 and carries no part count$",
+        |w, c| {
+            unsplit(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the result carries order "([\w-]+)"'s events as stored$"#,
+        |w, c| {
+            carries_as_stored(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r"^the result carries no snapshot$", |w, _| {
+        no_snapshot(w);
+        done()
+    }),
+    then(
+        r"^the result carries (?:no snapshot and )?events (\d+) to (\d+)$",
+        |w, c| {
+            carries_events(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the result contains pages at sequences (\d+) through (\d+)$",
+        |w, c| {
+            contains_pages(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^folding the result yields the same state as replaying sequences 0 through (\d+) without a snapshot$",
+        |w, c| {
+            folds_as_replay(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the result is main's (\d+) events of "([\w-]+)" "([\w-]+)"$"#,
+        |w, c| {
+            main_events(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the command is refused UNIMPLEMENTED with reason (\w+) and arg aggregate "(\w+)"$"#,
+        |w, c| {
+            command_refused(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+];
+
 fn standalone_server(w: &mut World, _aggregate: String) {
     w.queried.standalone = true;
 }
 
-#[given(regex = r#"^the answering query server holds no registration for the "(\w+)" aggregate$"#)]
 fn holds_no_registration(w: &mut World, aggregate: String) {
     w.absent.insert(aggregate);
 }
 
 /// Each instance is registered, at its version, when it answers.
-#[given(
-    regex = r#"^a second "order" instance at rules version "[^"]+" behind its own coordinator$"#
-)]
 fn second_instance(_w: &mut World) {}
 
 /// The events are written when the times they were recorded at are given.
-#[given(regex = r#"^an "order" aggregate with events at sequences 0 through (\d+)$"#)]
 fn order_with_events(w: &mut World, last: u64) {
     w.queried.untimed = Some((w.order(), last));
 }
 
-#[given(
-    regex = r#"^each event at sequence N was recorded \(EventMeta.recorded_at\) N minutes after "([^"]+)"$"#
-)]
 fn recorded_minutes_apart(w: &mut World, start: String) {
     let (cover, last) = w.queried.untimed.take().expect("the events");
     let start: Timestamp = start.parse().expect("an RFC 3339 instant");
@@ -196,7 +339,6 @@ fn recorded_minutes_apart(w: &mut World, start: String) {
 
 /// A snapshot the registered aggregate could start from: its state type,
 /// its rules version.
-#[given(regex = r"^the aggregate has a snapshot at sequence (\d+)$")]
 fn aggregate_snapshot(w: &mut World, at: u64) {
     let cover = w.order();
     let order = w.aggregate("order");
@@ -206,17 +348,11 @@ fn aggregate_snapshot(w: &mut World, at: u64) {
 
 // ----------------------------------------------------------------- whens
 
-#[when(
-    regex = r#"^a client queries the events of order "([\w-]+)"(?: through the "order" coordinator)?$"#
-)]
 fn client_queries(w: &mut World, order: String) {
     let cover = w.cover("order", &order);
     query_of(w, cover, None);
 }
 
-#[when(
-    regex = r#"^a client queries order "([\w-]+)" (?:for all its events|as of sequence (\d+))$"#
-)]
 fn client_queries_as_of(w: &mut World, order: String, at: String) {
     let cover = w.cover("order", &order);
     let point = at
@@ -227,15 +363,11 @@ fn client_queries_as_of(w: &mut World, order: String, at: String) {
     query_of(w, cover, point.and_then(as_of));
 }
 
-#[when(
-    regex = r#"^a client's query for the events of order "([\w-]+)" is answered by the coordinator of the instance at "([^"]+)"$"#
-)]
 fn answered_by_instance(w: &mut World, order: String, version: String) {
     w.registered_at("order", &version);
     client_queries(w, order);
 }
 
-#[when(regex = r#"^I query the aggregate as of (?:sequence (\d+)|time "([^"]+)")$"#)]
 fn query_as_of(w: &mut World, at: String, time: String) {
     let point = match at.parse() {
         Ok(at) => PointInTime::AsOfSequence(Sequence::at(at)),
@@ -245,18 +377,15 @@ fn query_as_of(w: &mut World, at: String, time: String) {
     query_of(w, cover, as_of(point));
 }
 
-#[when(regex = r#"^"([\w-]+)" "([\w-]+)" is queried in edition "([\w-]+)"$"#)]
 fn queried_in_edition(w: &mut World, aggregate: String, root: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &root), Some(&edition));
     query_of(w, cover, None);
 }
 
-#[when(regex = r#"^a client queries the events of "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#)]
 fn client_queries_in_edition(w: &mut World, aggregate: String, root: String, edition: String) {
     queried_in_edition(w, aggregate, root, edition);
 }
 
-#[when(regex = r#"^a client sends an AddItem command for order "([\w-]+)" to the query server$"#)]
 fn sends_to_query_server(w: &mut World, order: String) {
     let cover = w.cover("order", &order);
     let type_url = w.type_url("order", "AddItem");
@@ -275,7 +404,6 @@ fn sends_to_query_server(w: &mut World, order: String) {
 
 /// The page at `sequence` is the event `event`, by its bare name, as the
 /// client is handed it: no older shape stands in its place.
-#[then(regex = r"^the result carries an? (\w+) event at sequence (\d+)$")]
 fn carries_event_at(w: &mut World, event: String, sequence: u64) {
     let pages = pages(w);
     let at: Vec<String> = (pages.iter())
@@ -288,7 +416,6 @@ fn carries_event_at(w: &mut World, event: String, sequence: u64) {
 
 /// A stored event no rule takes is answered whole: part 0, with no part
 /// count, which only a split's first part carries.
-#[then(regex = r"^the (\w+) event at sequence (\d+) is part 0 and carries no part count$")]
 fn unsplit(w: &mut World, event: String, sequence: u64) {
     let pages = pages(w);
     let page = (pages.iter())
@@ -299,42 +426,34 @@ fn unsplit(w: &mut World, event: String, sequence: u64) {
     assert_eq!(page.sequence, Some(Sequence::at(sequence)), "{page:?}");
 }
 
-#[then(regex = r#"^the result carries order "([\w-]+)"'s events as stored$"#)]
 fn carries_as_stored(w: &mut World, order: String) {
     let stored = w.pages(&w.cover("order", &order));
     assert_eq!(pages(w), stored);
 }
 
-#[then("the result carries no snapshot")]
 fn no_snapshot(w: &mut World) {
     for book in books(w) {
         assert_eq!(book.snapshot, None, "{book:?}");
     }
 }
 
-#[then(regex = r"^the result carries (?:no snapshot and )?events (\d+) to (\d+)$")]
 fn carries_events(w: &mut World, first: u64, last: u64) {
     no_snapshot(w);
     assert_eq!(sequences(w), (first..=last).collect::<Vec<_>>());
 }
 
-#[then(regex = r"^the result contains pages at sequences (\d+) through (\d+)$")]
 fn contains_pages(w: &mut World, first: u64, last: u64) {
     assert_eq!(sequences(w), (first..=last).collect::<Vec<_>>());
 }
 
 /// With no snapshot the result is the stream's own pages up to the point:
 /// the very events a full replay folds, so its fold is the replay's.
-#[then(
-    regex = r"^folding the result yields the same state as replaying sequences 0 through (\d+) without a snapshot$"
-)]
 fn folds_as_replay(w: &mut World, last: u64) {
     no_snapshot(w);
     let stored = w.pages(&w.order());
     assert_eq!(pages(w), stored[..=last as usize]);
 }
 
-#[then(regex = r#"^the result is main's (\d+) events of "([\w-]+)" "([\w-]+)"$"#)]
 fn main_events(w: &mut World, count: usize, aggregate: String, root: String) {
     let main = w.pages(&w.cover(&aggregate, &root));
     assert_eq!(main.len(), count);
@@ -350,9 +469,6 @@ pub(crate) fn refused_with(w: &World) -> Option<GrpcCode> {
     Some(GrpcCode::from_wire(status.code() as i32).expect("a gRPC code"))
 }
 
-#[then(
-    regex = r#"^the command is refused UNIMPLEMENTED with reason (\w+) and arg aggregate "(\w+)"$"#
-)]
 fn command_refused(w: &mut World, reason: String, aggregate: String) {
     let status = w.queried.refused.as_ref().expect("refused");
     assert_eq!(status.code(), tonic::Code::Unimplemented, "{status:?}");

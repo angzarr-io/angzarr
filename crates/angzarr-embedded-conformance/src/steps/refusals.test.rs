@@ -5,14 +5,13 @@
 //! as React's, their ids derived from the refused command's (decision
 //! 14.145). A failure of any other class never reaches ReactToRefusal.
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{event_page, AngzarrDeadLetter, ComponentKind, Cover, RefusedCommand};
 use angzarr_embedded::{Any, Failure, Input};
 
 use crate::tests::answer::{status, Answered};
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Refusal, Rule};
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{bare, internal, locked, payload, Root, Translation};
@@ -71,16 +70,357 @@ fn named_policy<'w>(w: &'w Coordinator, name: &str) -> &'w crate::tests::world::
         .unwrap_or_else(|| panic!("the policy {name}"))
 }
 
-#[given(
-    regex = r#"^a "wallet" aggregate whose HoldFunds lists the refusal InsufficientFunds, and refuses with it when funds are short$"#
-)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^a "wallet" aggregate whose HoldFunds lists the refusal InsufficientFunds, and refuses with it when funds are short$"#,
+        |w, _| {
+            wallet(w);
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)"'s one refusal callback answers an? (\w+) refusal of (\w+) with the (\w+) fact for the trigger's root$"#,
+        |w, c| {
+            one_callback(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^wallet "([\w-]+)" has too little available to hold (\d+)$"#,
+        |w, c| {
+            too_little(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^wallet "([\w-]+)" has (\d+) available and is asked to hold (\d+)$"#,
+        |w, c| {
+            available_and_asked(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(r#"^wallet "([\w-]+)" answers HoldFunds (.+)$"#, |w, c| {
+        answers_with_status(w, c.arg(0), c.arg(1));
+        done()
+    }),
+    given(
+        r#"^"(\w+)" is written by hand and its router has no refusal callback$"#,
+        |w, c| {
+            no_callback(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)"'s refusal callback fails with INTERNAL$"#,
+        |w, c| {
+            callback_fails(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)"'s ReactToRefusal answers a fact output with no payload for "[\w-]+"$"#,
+        |w, c| {
+            empty_translation(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^a policy "(\w+)" that builds (\w+) from (\w+)$"#,
+        |w, c| {
+            builds_another(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^the "wallet" aggregate's (\w+) lists no refusal$"#,
+        |w, c| {
+            lists_no_refusal(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^wallet "([\w-]+)"'s (\w+) handler fails with its own key (\w+) and arg wallet "([\w-]+)"$"#,
+        |w, c| {
+            handler_fails_own_key(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"buy-in" root "([^"]+)" is forked in edition "([\w-]+)" and wallet "([\w-]+)" is not$"#,
+        |w, c| {
+            buy_in_forked(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^"([\w-]+)" records (BuyInStarted|BuyInCancelled) (?:for \d+ from|for|from) wallet "([\w-]+)"(?: in edition "([\w-]+)")?(?: under correlation "([^"]+)")?$"#,
+        |w, c| {
+            Box::pin(async move {
+                records_buy_in(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)).await
+            })
+        },
+    ),
+    then(
+        r#"^wallet "([\w-]+)" answers HoldFunds refused, carrying (\w+), and records nothing$"#,
+        |w, c| {
+            wallet_refuses(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s ReactToRefusal is called once, with a book holding the (\w+) event, the (\w+) CommandBook as it was sent, and that (\w+)$"#,
+        |w, c| {
+            translate_called_once(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r"^ReactToRefusal answers one output: the (\w+) fact for the trigger's root, its cause the \w+ event$",
+        |w, c| {
+            answers_one_output(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^a (\w+) fact is recorded on "([\w-]+)" (?:root|item) "([^"]+)"$"#,
+        |w, c| {
+            fact_delivered(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^exactly one fact is recorded on "([\w-]+)" for the refusal, and it is the output ReactToRefusal answered$"#,
+        |w, c| {
+            exactly_one_fact(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^the coordinator builds no fact of its own from the refusal$",
+        |w, _| {
+            no_own_fact(w);
+            done()
+        },
+    ),
+    then(
+        r#"^no handler of "([\w-]+)" is chosen by the refused command's type (\w+)$"#,
+        |w, c| {
+            no_handler_by_command(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^the (\w+) fact's fact_id is derived from the refused (\w+) command's id, the component "(\w+)" and its index$"#,
+        |w, c| {
+            id_from_refused(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" answers (\w+) with two outputs to wallet "([\w-]+)": (\w+) for the stake, then (\w+) for the fee$"#,
+        |w, c| {
+            stake_then_fee(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^its sends lists the "([\w-]+)" fact (\w+), and its refusal callback answers a refusal of the fee's \w+ with \w+ of the stake's hold, for wallet "([\w-]+)"$"#,
+        |w, c| {
+            releases_the_stake(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^wallet "([\w-]+)" has enough available to hold the stake and too little left to hold the fee$"#,
+        |w, c| {
+            stake_but_not_fee(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^wallet "([\w-]+)" records the stake's hold and refuses the fee's HoldFunds with InsufficientFunds$"#,
+        |w, c| {
+            stake_held_fee_refused(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^ReactToRefusal answers one output, (\w+) for wallet "([\w-]+)", its cause the \w+ event$"#,
+        |w, c| {
+            answers_release(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^wallet "([\w-]+)" records (\w+), answered APPLIED, not DUPLICATE$"#,
+        |w, c| {
+            release_applied(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^the stake's hold is released$", |w, _| {
+        stake_released(w);
+        done()
+    }),
+    then(
+        r#"^its provenance is produced, naming the (\w+) event and the component "(\w+)"$"#,
+        |w, c| {
+            provenance_names_trigger(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^its edition is the (\w+) event's$", |w, c| {
+        its_edition(w, c.arg(0));
+        done()
+    }),
+    then(r#"^its correlation_id is "([^"]+)"$"#, |w, c| {
+        its_correlation(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^wallet "([\w-]+)"'s stream holds no event with that (?:command_)?id$"#,
+        |w, c| {
+            no_event_with_id(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s ReactToRefusal (is not called|is called with the refusal|is called with the (\w+) refusal)$"#,
+        |w, c| {
+            translate_called(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^HoldFunds is retried with backoff up to its configured cap, then dead-lettered and alerted$",
+        |w, _| {
+            retried_then_dead_lettered(w);
+            done()
+        },
+    ),
+    then(
+        r"^HoldFunds is neither sent again nor dead-lettered$",
+        |w, _| {
+            neither_retried_nor_dead_lettered(w);
+            done()
+        },
+    ),
+    then(
+        r"^HoldFunds is dead-lettered and an alert is raised$",
+        |w, _| {
+            hold_funds_dead_lettered(w);
+            done()
+        },
+    ),
+    then(
+        r#"^nothing is recorded in "([\w-]+)"(?: or "([\w-]+)")?$"#,
+        |w, c| {
+            nothing_recorded(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s ReactToRefusal fails INTERNAL with reason (\w+), naming command_type (\w+)$"#,
+        |w, c| {
+            translate_refused(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the policy step is dead-lettered and (?:alerted at the policy|an alert is raised)$",
+        |w, _| {
+            step_dead_lettered(w);
+            done()
+        },
+    ),
+    then(
+        r#"^the policy step is dead-lettered as rejected_refusal, its source_component "(\w+)", a policy$"#,
+        |w, c| {
+            dead_lettered_as_refusal(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^the letter holds the book of the (\w+) event, the (\w+) command as it was sent and the (\w+) refusal$",
+        |w, c| {
+            letter_holds_request(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^no dead letter holds the (\w+) command as rejected_command or the (\w+) book as rejected_events$",
+        |w, c| {
+            no_command_or_events_letter(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^wallet "([\w-]+)" answers HoldFunds refused, carrying (\w+) with available (\d+) and requested (\d+)$"#,
+        |w, c| {
+            refused_with_object(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s ReactToRefusal receives a refusal that unpacks to (\w+) with available (\d+) and requested (\d+)$"#,
+        |w, c| {
+            receives_refusal(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(r"^the refusal carries no text$", |w, _| {
+        no_text(w);
+        done()
+    }),
+    then(
+        r#"^CloseHold is answered INTERNAL with reason (\w+), cause (\w+) and cause\.wallet "([\w-]+)"$"#,
+        |w, c| {
+            close_hold_answered(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the (\w+) command is dead-lettered (?:and alerted|with that reason and alerted)$",
+        |w, c| {
+            delivery_dead_lettered(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^HoldFunds fails FAILED_PRECONDITION with reason (\w+), stream wallet "([\w-]+)" in edition "([\w-]+)" and edition "[\w-]+"$"#,
+        |w, c| {
+            hold_funds_not_forked(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^recording that fact on "([\w-]+)" fails (\w+) with reason (\w+)$"#,
+        |w, c| {
+            refusal_fact_fails(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the fact is not sent again, and no dead letter holds it$",
+        |w, _| {
+            fact_not_sent_again(w);
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s position follows its failure setting$"#,
+        |w, c| {
+            position_follows(w, c.arg(0));
+            done()
+        },
+    ),
+];
+
 fn wallet(w: &mut Coordinator) {
     w.aggregate("wallet");
 }
 
-#[given(
-    regex = r#"^"(\w+)"'s one refusal callback answers an? (\w+) refusal of (\w+) with the (\w+) fact for the trigger's root$"#
-)]
 fn one_callback(
     w: &mut Coordinator,
     name: String,
@@ -91,12 +431,10 @@ fn one_callback(
     locked(&named_policy(w, &name).script).translation = Some(Translation::Fact(fact));
 }
 
-#[given(regex = r#"^wallet "([\w-]+)" has too little available to hold (\d+)$"#)]
 fn too_little(w: &mut Coordinator, wallet: String, amount: u64) {
     short(w, &wallet, 0, amount);
 }
 
-#[given(regex = r#"^wallet "([\w-]+)" has (\d+) available and is asked to hold (\d+)$"#)]
 fn available_and_asked(w: &mut Coordinator, wallet: String, available: u64, amount: u64) {
     short(w, &wallet, available, amount);
 }
@@ -113,7 +451,6 @@ fn short(w: &mut Coordinator, name: &str, available: u64, requested: u64) {
     });
 }
 
-#[given(regex = r#"^wallet "([\w-]+)" answers HoldFunds (.+)$"#)]
 fn answers_with_status(w: &mut Coordinator, _wallet: String, answer: String) {
     let refusal = match answer.as_str() {
         "refused, carrying InsufficientFunds" => Refusal::Typed(insufficient_funds(0, 500)),
@@ -130,12 +467,10 @@ fn answers_with_status(w: &mut Coordinator, _wallet: String, answer: String) {
     });
 }
 
-#[given(regex = r#"^"(\w+)" is written by hand and its router has no refusal callback$"#)]
 fn no_callback(w: &mut Coordinator, name: String) {
     locked(&named_policy(w, &name).script).translation = None;
 }
 
-#[given(regex = r#"^"(\w+)"'s refusal callback fails with INTERNAL$"#)]
 pub(crate) fn callback_fails(w: &mut Coordinator, name: String) {
     let code = internal("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     if let Some(def) = w.managers.iter().find(|def| def.name == name) {
@@ -145,12 +480,10 @@ pub(crate) fn callback_fails(w: &mut Coordinator, name: String) {
     locked(&named_policy(w, &name).script).translation = Some(Translation::Fails(code));
 }
 
-#[given(regex = r#"^"(\w+)"'s ReactToRefusal answers a fact output with no payload for "[\w-]+"$"#)]
 fn empty_translation(w: &mut Coordinator, name: String) {
     locked(&named_policy(w, &name).script).translation = Some(Translation::Empty);
 }
 
-#[given(regex = r#"^a policy "(\w+)" that builds (\w+) from (\w+)$"#)]
 fn builds_another(w: &mut Coordinator, name: String, command: String, on: String) {
     let def = named_policy(w, &name);
     let header = Header {
@@ -166,14 +499,10 @@ fn builds_another(w: &mut Coordinator, name: String, command: String, on: String
     );
 }
 
-#[given(regex = r#"^the "wallet" aggregate's (\w+) lists no refusal$"#)]
 fn lists_no_refusal(w: &mut Coordinator, _command: String) {
     w.aggregate("wallet");
 }
 
-#[given(
-    regex = r#"^wallet "([\w-]+)"'s (\w+) handler fails with its own key (\w+) and arg wallet "([\w-]+)"$"#
-)]
 fn handler_fails_own_key(
     w: &mut Coordinator,
     _wallet: String,
@@ -188,9 +517,6 @@ fn handler_fails_own_key(
     });
 }
 
-#[given(
-    regex = r#"^"buy-in" root "([^"]+)" is forked in edition "([\w-]+)" and wallet "([\w-]+)" is not$"#
-)]
 fn buy_in_forked(w: &mut Coordinator, correlation: String, edition: String, _wallet: String) {
     let cover = Cover {
         edition: Some(edition),
@@ -199,9 +525,6 @@ fn buy_in_forked(w: &mut Coordinator, correlation: String, edition: String, _wal
     w.fork(&cover);
 }
 
-#[when(
-    regex = r#"^"([\w-]+)" records (BuyInStarted|BuyInCancelled) (?:for \d+ from|for|from) wallet "([\w-]+)"(?: in edition "([\w-]+)")?(?: under correlation "([^"]+)")?$"#
-)]
 async fn records_buy_in(
     w: &mut Coordinator,
     name: String,
@@ -241,9 +564,6 @@ fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     script.refusals[0].clone()
 }
 
-#[then(
-    regex = r#"^wallet "([\w-]+)" answers HoldFunds refused, carrying (\w+), and records nothing$"#
-)]
 fn wallet_refuses(w: &mut Coordinator, wallet: String, refusal: String) {
     assert_eq!(w.business("wallet").delivered().len(), 1);
     let translation = the_translation(w, "BuyInToWallet");
@@ -253,9 +573,6 @@ fn wallet_refuses(w: &mut Coordinator, wallet: String, refusal: String) {
     assert!(w.persisted(&cover).is_empty());
 }
 
-#[then(
-    regex = r#"^"(\w+)"'s ReactToRefusal is called once, with a book holding the (\w+) event, the (\w+) CommandBook as it was sent, and that (\w+)$"#
-)]
 fn translate_called_once(
     w: &mut Coordinator,
     name: String,
@@ -290,9 +607,6 @@ fn translate_called_once(
     assert_eq!(bare(&refused), refusal);
 }
 
-#[then(
-    regex = r"^ReactToRefusal answers one output: the (\w+) fact for the trigger's root, its cause the \w+ event$"
-)]
 fn answers_one_output(w: &mut Coordinator, fact: String) {
     let input = holds_funds(w).inputs[0].clone();
     let delivered = facts(w, &input, &fact);
@@ -300,7 +614,6 @@ fn answers_one_output(w: &mut Coordinator, fact: String) {
     assert!(delivered[0].causation().is_some(), "caused by the trigger");
 }
 
-#[then(regex = r#"^a (\w+) fact is recorded on "([\w-]+)" (?:root|item) "([^"]+)"$"#)]
 fn fact_delivered(w: &mut Coordinator, fact: String, aggregate: String, name: String) {
     let delivered = facts(w, &aggregate, &fact);
     assert_eq!(delivered.len(), 1, "{delivered:?}");
@@ -308,9 +621,6 @@ fn fact_delivered(w: &mut Coordinator, fact: String, aggregate: String, name: St
     assert!(delivered[0].causation().is_some(), "a reaction's");
 }
 
-#[then(
-    regex = r#"^exactly one fact is recorded on "([\w-]+)" for the refusal, and it is the output ReactToRefusal answered$"#
-)]
 fn exactly_one_fact(w: &mut Coordinator, aggregate: String) {
     let delivered = facts(w, &aggregate, "");
     assert_eq!(delivered.len(), 1, "{delivered:?}");
@@ -320,7 +630,6 @@ fn exactly_one_fact(w: &mut Coordinator, aggregate: String) {
     );
 }
 
-#[then("the coordinator builds no fact of its own from the refusal")]
 fn no_own_fact(w: &mut Coordinator) {
     let input = holds_funds(w).inputs[0].clone();
     let delivered = facts(w, &input, "");
@@ -332,7 +641,6 @@ fn no_own_fact(w: &mut Coordinator) {
     );
 }
 
-#[then(regex = r#"^no handler of "([\w-]+)" is chosen by the refused command's type (\w+)$"#)]
 fn no_handler_by_command(w: &mut Coordinator, name: String, command: String) {
     let aggregate = w.aggregate_of(&name);
     for delivered in w.business(&aggregate).delivered() {
@@ -357,9 +665,6 @@ fn the_hold(w: &mut Coordinator) -> Delivered {
         .expect("HoldFunds delivered")
 }
 
-#[then(
-    regex = r#"^the (\w+) fact's fact_id is derived from the refused (\w+) command's id, the component "(\w+)" and its index$"#
-)]
 fn id_from_refused(w: &mut Coordinator, _fact: String, _command: String, component: String) {
     let fact = the_refusal_fact(w).id().expect("its id");
     let hold = the_hold(w).id().expect("the refused command's id");
@@ -367,9 +672,6 @@ fn id_from_refused(w: &mut Coordinator, _fact: String, _command: String, compone
     assert_eq!(Some(fact), derived.ok(), "decision 14.145");
 }
 
-#[given(
-    regex = r#"^"(\w+)" answers (\w+) with two outputs to wallet "([\w-]+)": (\w+) for the stake, then (\w+) for the fee$"#
-)]
 fn stake_then_fee(
     w: &mut Coordinator,
     name: String,
@@ -390,9 +692,6 @@ fn stake_then_fee(
     }
 }
 
-#[given(
-    regex = r#"^its sends lists the "([\w-]+)" fact (\w+), and its refusal callback answers a refusal of the fee's \w+ with \w+ of the stake's hold, for wallet "([\w-]+)"$"#
-)]
 fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wallet: String) {
     let name = holds_funds(w).name.clone();
     crate::tests::policies::also_sends(w, &name, &aggregate, &fact);
@@ -406,9 +705,6 @@ fn releases_the_stake(w: &mut Coordinator, aggregate: String, fact: String, wall
     locked(&named_policy(w, &name).script).translation = Some(Translation::Outputs(vec![release]));
 }
 
-#[given(
-    regex = r#"^wallet "([\w-]+)" has enough available to hold the stake and too little left to hold the fee$"#
-)]
 fn stake_but_not_fee(w: &mut Coordinator, _wallet: String) {
     // The wallet's second delivery, the fee's hold, is refused.
     let wallet = w.business("wallet");
@@ -418,9 +714,6 @@ fn stake_but_not_fee(w: &mut Coordinator, _wallet: String) {
     });
 }
 
-#[then(
-    regex = r#"^wallet "([\w-]+)" records the stake's hold and refuses the fee's HoldFunds with InsufficientFunds$"#
-)]
 fn stake_held_fee_refused(w: &mut Coordinator, wallet: String) {
     let script = locked(&holds_funds(w).script);
     let [refused] = script.refusals.as_slice() else {
@@ -443,9 +736,6 @@ fn stake_held_fee_refused(w: &mut Coordinator, wallet: String) {
     );
 }
 
-#[then(
-    regex = r#"^ReactToRefusal answers one output, (\w+) for wallet "([\w-]+)", its cause the \w+ event$"#
-)]
 fn answers_release(w: &mut Coordinator, fact: String, wallet: String) {
     let delivered = facts(w, "wallet", &fact);
     assert_eq!(delivered.len(), 1, "{delivered:?}");
@@ -455,7 +745,6 @@ fn answers_release(w: &mut Coordinator, fact: String, wallet: String) {
     assert_eq!(source.aggregate, holds_funds(w).inputs[0]);
 }
 
-#[then(regex = r#"^wallet "([\w-]+)" records (\w+), answered APPLIED, not DUPLICATE$"#)]
 fn release_applied(w: &mut Coordinator, wallet: String, fact: String) {
     let cover = w.cover("wallet", &wallet);
     let recorded: Vec<String> = (w.persisted(&cover).iter())
@@ -469,7 +758,6 @@ fn release_applied(w: &mut Coordinator, wallet: String, fact: String) {
     );
 }
 
-#[then("the stake's hold is released")]
 fn stake_released(w: &mut Coordinator) {
     let delivered = facts(w, "wallet", "HoldReleased");
     let release = delivered[0].id().expect("its id");
@@ -479,7 +767,6 @@ fn stake_released(w: &mut Coordinator) {
     assert_ne!(release, stake, "never the stake's id (decision 14.145)");
 }
 
-#[then(regex = r#"^its provenance is produced, naming the (\w+) event and the component "(\w+)"$"#)]
 fn provenance_names_trigger(w: &mut Coordinator, event: String, component: String) {
     let produced = the_refusal_fact(w).produced().expect("produced");
     let causation = produced.causation.expect("a causation");
@@ -495,7 +782,6 @@ fn provenance_names_trigger(w: &mut Coordinator, event: String, component: Strin
     assert_eq!(produced.component, component);
 }
 
-#[then(regex = r"^its edition is the (\w+) event's$")]
 fn its_edition(w: &mut Coordinator, _event: String) {
     let fact = the_refusal_fact(w);
     let trigger = fact
@@ -506,7 +792,6 @@ fn its_edition(w: &mut Coordinator, _event: String) {
     assert_eq!(cover.edition, trigger.edition);
 }
 
-#[then(regex = r#"^its correlation_id is "([^"]+)"$"#)]
 fn its_correlation(w: &mut Coordinator, correlation: String) {
     let Some(Input::Fact(fact)) = the_refusal_fact(w).input() else {
         panic!("a fact");
@@ -515,7 +800,6 @@ fn its_correlation(w: &mut Coordinator, correlation: String) {
     assert_eq!(page.correlation_id, Some(root(&correlation)));
 }
 
-#[then(regex = r#"^wallet "([\w-]+)"'s stream holds no event with that (?:command_)?id$"#)]
 fn no_event_with_id(w: &mut Coordinator, wallet: String) {
     let hold = the_hold(w).id();
     let cover = w.cover("wallet", &wallet);
@@ -528,9 +812,6 @@ fn no_event_with_id(w: &mut Coordinator, wallet: String) {
     }
 }
 
-#[then(
-    regex = r#"^"(\w+)"'s ReactToRefusal (is not called|is called with the refusal|is called with the (\w+) refusal)$"#
-)]
 fn translate_called(w: &mut Coordinator, name: String, called: String, refusal: String) {
     let script = locked(&named_policy(w, &name).script);
     assert_eq!(
@@ -548,9 +829,6 @@ fn holds(w: &mut Coordinator) -> usize {
     w.business("wallet").delivered().len()
 }
 
-#[then(
-    regex = r"^HoldFunds is retried with backoff up to its configured cap, then dead-lettered and alerted$"
-)]
 fn retried_then_dead_lettered(w: &mut Coordinator) {
     assert_eq!(holds(w), w.retry.max_retries as usize + 1);
     assert_eq!(w.waits.waited().len(), w.retry.max_retries as usize);
@@ -571,7 +849,6 @@ fn hold_funds_letters(w: &Coordinator) -> Vec<AngzarrDeadLetter> {
         .collect()
 }
 
-#[then("HoldFunds is neither sent again nor dead-lettered")]
 fn neither_retried_nor_dead_lettered(w: &mut Coordinator) {
     assert_eq!(holds(w), 1);
     assert!(
@@ -581,7 +858,6 @@ fn neither_retried_nor_dead_lettered(w: &mut Coordinator) {
     );
 }
 
-#[then("HoldFunds is dead-lettered and an alert is raised")]
 fn hold_funds_dead_lettered(w: &mut Coordinator) {
     assert_eq!(holds(w), 1);
     assert!(!hold_funds_letters(w).is_empty() && !w.alerts().is_empty());
@@ -601,7 +877,6 @@ fn recorded_in(w: &Coordinator, aggregate: &str) -> Vec<String> {
         .collect()
 }
 
-#[then(regex = r#"^nothing is recorded in "([\w-]+)"(?: or "([\w-]+)")?$"#)]
 fn nothing_recorded(w: &mut Coordinator, first: String, second: String) {
     for aggregate in [first, second].iter().filter(|d| !d.is_empty()) {
         assert!(
@@ -621,9 +896,6 @@ fn step_failure(w: &Coordinator) -> Answered {
     }
 }
 
-#[then(
-    regex = r#"^"(\w+)"'s ReactToRefusal fails INTERNAL with reason (\w+), naming command_type (\w+)$"#
-)]
 fn translate_refused(w: &mut Coordinator, name: String, reason: String, command_type: String) {
     assert_eq!(locked(&named_policy(w, &name).script).refusals.len(), 1);
     let answer = step_failure(w);
@@ -637,9 +909,6 @@ fn translate_refused(w: &mut Coordinator, name: String, reason: String, command_
     );
 }
 
-#[then(
-    regex = r"^the policy step is dead-lettered and (?:alerted at the policy|an alert is raised)$"
-)]
 fn step_dead_lettered(w: &mut Coordinator) {
     let letters = w.log.letters();
     assert!(
@@ -666,9 +935,6 @@ pub(crate) fn refusal_letter(w: &Coordinator) -> (AngzarrDeadLetter, RefusedComm
     found
 }
 
-#[then(
-    regex = r#"^the policy step is dead-lettered as rejected_refusal, its source_component "(\w+)", a policy$"#
-)]
 fn dead_lettered_as_refusal(w: &mut Coordinator, name: String) {
     let (letter, _) = refusal_letter(w);
     assert_eq!(letter.source_component, name, "{letter:?}");
@@ -676,9 +942,6 @@ fn dead_lettered_as_refusal(w: &mut Coordinator, name: String) {
     assert!(!w.alerts().is_empty(), "alerted");
 }
 
-#[then(
-    regex = r"^the letter holds the book of the (\w+) event, the (\w+) command as it was sent and the (\w+) refusal$"
-)]
 fn letter_holds_request(w: &mut Coordinator, event: String, command: String, refusal: String) {
     let (letter, request) = refusal_letter(w);
     let trigger = request.trigger.as_ref().expect("the trigger's book");
@@ -706,9 +969,6 @@ fn letter_holds_request(w: &mut Coordinator, event: String, command: String, ref
     assert_eq!(handed, [request], "the request as handed");
 }
 
-#[then(
-    regex = r"^no dead letter holds the (\w+) command as rejected_command or the (\w+) book as rejected_events$"
-)]
 fn no_command_or_events_letter(w: &mut Coordinator, _command: String, _event: String) {
     let letters = w.log.letters();
     assert!(
@@ -743,9 +1003,6 @@ fn funds(object: &Any) -> (u64, u64) {
     (available, requested)
 }
 
-#[then(
-    regex = r#"^wallet "([\w-]+)" answers HoldFunds refused, carrying (\w+) with available (\d+) and requested (\d+)$"#
-)]
 fn refused_with_object(
     w: &mut Coordinator,
     _wallet: String,
@@ -759,9 +1016,6 @@ fn refused_with_object(
     assert_eq!(funds(&refused), (available, requested));
 }
 
-#[then(
-    regex = r#"^"(\w+)"'s ReactToRefusal receives a refusal that unpacks to (\w+) with available (\d+) and requested (\d+)$"#
-)]
 fn receives_refusal(
     w: &mut Coordinator,
     name: String,
@@ -775,7 +1029,6 @@ fn receives_refusal(
     assert_eq!(funds(&refused), (available, requested));
 }
 
-#[then("the refusal carries no text")]
 fn no_text(w: &mut Coordinator) {
     let translation = the_translation(w, "BuyInToWallet");
     let refused = translation.refusal.expect("a refusal");
@@ -783,9 +1036,6 @@ fn no_text(w: &mut Coordinator) {
     assert!(!refused.type_url.is_empty(), "{refused:?}");
 }
 
-#[then(
-    regex = r#"^CloseHold is answered INTERNAL with reason (\w+), cause (\w+) and cause\.wallet "([\w-]+)"$"#
-)]
 fn close_hold_answered(w: &mut Coordinator, reason: String, cause: String, wallet: String) {
     let answer = step_failure(w);
     assert_eq!(answer.status(), Some(status("INTERNAL")), "{answer:?}");
@@ -794,9 +1044,6 @@ fn close_hold_answered(w: &mut Coordinator, reason: String, cause: String, walle
     assert_eq!(answer.arg("cause.wallet"), Some(wallet.as_str()));
 }
 
-#[then(
-    regex = r"^the (\w+) command is dead-lettered (?:and alerted|with that reason and alerted)$"
-)]
 fn delivery_dead_lettered(w: &mut Coordinator, command: String) {
     let letters = hold_funds_letters(w);
     assert!(
@@ -811,9 +1058,6 @@ fn delivery_dead_lettered(w: &mut Coordinator, command: String) {
     assert!(!w.alerts().is_empty());
 }
 
-#[then(
-    regex = r#"^HoldFunds fails FAILED_PRECONDITION with reason (\w+), stream wallet "([\w-]+)" in edition "([\w-]+)" and edition "[\w-]+"$"#
-)]
 fn hold_funds_not_forked(w: &mut Coordinator, reason: String, wallet: String, edition: String) {
     // The reaction's refusal has no caller: its dead letter records it.
     let answer = crate::tests::editions::reaction_letter(w).expect("the reaction's dead letter");
@@ -828,7 +1072,6 @@ fn hold_funds_not_forked(w: &mut Coordinator, reason: String, wallet: String, ed
     assert_eq!(answer.arg("stream"), Some(stream.as_str()));
 }
 
-#[then(regex = r#"^recording that fact on "([\w-]+)" fails (\w+) with reason (\w+)$"#)]
 fn refusal_fact_fails(w: &mut Coordinator, aggregate: String, status_name: String, reason: String) {
     let answer = step_failure(w);
     assert_eq!(answer.status(), Some(status(&status_name)), "{answer:?}");
@@ -836,7 +1079,6 @@ fn refusal_fact_fails(w: &mut Coordinator, aggregate: String, status_name: Strin
     assert_eq!(facts(w, &aggregate, "").len(), 1, "recorded once");
 }
 
-#[then("the fact is not sent again, and no dead letter holds it")]
 fn fact_not_sent_again(w: &mut Coordinator) {
     let input = holds_funds(w).inputs[0].clone();
     assert_eq!(facts(w, &input, "").len(), 1, "sent once");
@@ -849,7 +1091,6 @@ fn fact_not_sent_again(w: &mut Coordinator) {
     );
 }
 
-#[then(regex = r#"^"(\w+)"'s position follows its failure setting$"#)]
 fn position_follows(w: &mut Coordinator, name: String) {
     crate::tests::policy_facts::follows_the_setting(w, &name);
 }

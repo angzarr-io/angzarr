@@ -10,12 +10,11 @@ use std::future::Future as _;
 use std::pin::pin;
 use std::task::{Context, Waker};
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::v1::DeliveryOutcome;
 use angzarr_embedded::{type_name, Input};
 
 use crate::tests::answer::Answered;
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
 
 /// The events a stream holds before the scenario, at its head: one created,
@@ -28,7 +27,34 @@ fn history(next_sequence: usize) -> Vec<&'static str> {
         .collect()
 }
 
-#[given(regex = r#"^an "(\w+)" aggregate "([\w-]+)" at next_sequence (\d+)$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an "(\w+)" aggregate "([\w-]+)" at next_sequence (\d+)$"#,
+        |w, c| {
+            aggregate_at(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^a caller's (\w+) command for "(\w+)" "([\w-]+)", with its own command_id, whose business code has not yet answered$"#,
+        |w, c| {
+            undecided(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(r"^the caller drops the call$", |w, _| {
+        drops_the_call(w);
+        done()
+    }),
+    then(
+        r"^a resend of it with the same command_id is decided afresh, its (\w+) event persisted at sequence (\d+) with delivery (\w+)$",
+        |w, c| {
+            Box::pin(async move { resend_decided_afresh(w, c.arg(0), c.arg(1), c.arg(2)).await })
+        },
+    ),
+];
+
 fn aggregate_at(w: &mut Coordinator, aggregate: String, name: String, next_sequence: usize) {
     w.aggregate(&aggregate);
     let cover = w.cover(&aggregate, &name);
@@ -36,9 +62,6 @@ fn aggregate_at(w: &mut Coordinator, aggregate: String, name: String, next_seque
     w.speak_of_stream(cover);
 }
 
-#[given(
-    regex = r#"^a caller's (\w+) command for "(\w+)" "([\w-]+)", with its own command_id, whose business code has not yet answered$"#
-)]
 fn undecided(w: &mut Coordinator, command: String, aggregate: String, name: String) {
     let cover = w.cover(&aggregate, &name);
     let book = w.command(&cover, &command);
@@ -48,7 +71,6 @@ fn undecided(w: &mut Coordinator, command: String, aggregate: String, name: Stri
 
 /// The caller's call, its first poll run to where it waits on business
 /// code, then dropped by its caller.
-#[when("the caller drops the call")]
 fn drops_the_call(w: &mut Coordinator) {
     w.begin();
     let input = w.pending.pop().expect("a call to drop");
@@ -80,9 +102,6 @@ fn drops_the_call(w: &mut Coordinator) {
 
 /// The dropped command resent: business code decides it again, and its
 /// event is written, APPLIED.
-#[then(
-    regex = r"^a resend of it with the same command_id is decided afresh, its (\w+) event persisted at sequence (\d+) with delivery (\w+)$"
-)]
 async fn resend_decided_afresh(
     w: &mut Coordinator,
     event: String,

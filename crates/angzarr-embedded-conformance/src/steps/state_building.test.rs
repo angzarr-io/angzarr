@@ -12,8 +12,7 @@
 //! and the binding checks the book handed is the one described before
 //! reading its next_sequence.
 
-use cucumber::{given, then};
-
+use crate::tests::bind::{done, given, then, Binding, Captures as _};
 use crate::tests::world::Coordinator;
 
 /// The EventBook a scenario describes: the sequence of its snapshot, if it
@@ -48,27 +47,55 @@ fn stored(w: &mut Coordinator, snapshot: Option<u64>, last: Option<u64>) {
     });
 }
 
-#[given("an EventBook with no events and no snapshot")]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(r"^an EventBook with no events and no snapshot$", |w, _| {
+        empty_book(w);
+        done()
+    }),
+    given(
+        r"^an EventBook with events up to sequence (\d+)$",
+        |w, c| {
+            events_book(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^an EventBook with snapshot at sequence (\d+) and no events$",
+        |w, c| {
+            snapshot_book(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^an EventBook with snapshot at (\d+) and events up to (\d+)$",
+        |w, c| {
+            snapshot_and_events_book(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(r"^next_sequence should be (\d+)$", |w, c| {
+        next_sequence_is(w, c.arg(0));
+        done()
+    }),
+];
+
 fn empty_book(w: &mut Coordinator) {
     stored(w, None, None);
 }
 
-#[given(regex = r"^an EventBook with events up to sequence (\d+)$")]
 fn events_book(w: &mut Coordinator, last: u64) {
     stored(w, None, Some(last));
 }
 
-#[given(regex = r"^an EventBook with snapshot at sequence (\d+) and no events$")]
 fn snapshot_book(w: &mut Coordinator, snapshot: u64) {
     stored(w, Some(snapshot), None);
 }
 
-#[given(regex = r"^an EventBook with snapshot at (\d+) and events up to (\d+)$")]
 fn snapshot_and_events_book(w: &mut Coordinator, snapshot: u64, last: u64) {
     stored(w, Some(snapshot), Some(last));
 }
 
-#[then(regex = r"^next_sequence should be (\d+)$")]
 fn next_sequence_is(w: &mut Coordinator, next: u64) {
     let delivered = w.business("order").delivered().pop().expect("delivered");
     let history = delivered.history().cloned().expect("a history");

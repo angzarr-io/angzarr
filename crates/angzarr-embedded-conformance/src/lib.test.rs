@@ -18,10 +18,11 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use cucumber::writer::{self, Stats as _};
-use cucumber::World as _;
 
 #[path = "answer.test.rs"]
 mod answer;
+#[path = "bind.test.rs"]
+mod bind;
 #[path = "business.test.rs"]
 mod business;
 #[path = "compensation.test.rs"]
@@ -158,11 +159,53 @@ const PURGE_SCENARIOS: &[&str] = &[
     "C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882", "C-1087",
 ];
 
+/// Every coordinator-contract step, bound: each step module's table.
+fn steps() -> cucumber::step::Collection<world::Coordinator> {
+    bind::collection(&[
+        admission::STEPS,
+        answer_declarations::STEPS,
+        bus_delivery::STEPS,
+        catch_up::STEPS,
+        conflict::STEPS,
+        dead_letters::STEPS,
+        deliveries::STEPS,
+        edition_admin::STEPS,
+        edition_life::STEPS,
+        editions::STEPS,
+        facts::STEPS,
+        handler_failure::STEPS,
+        history::STEPS,
+        inputs::STEPS,
+        logs::STEPS,
+        metrics::STEPS,
+        outcomes::STEPS,
+        pm_events::STEPS,
+        policies::STEPS,
+        policy_facts::STEPS,
+        process_managers::STEPS,
+        processed::STEPS,
+        queries::STEPS,
+        readiness::STEPS,
+        refusals::STEPS,
+        root_fields::STEPS,
+        script::STEPS,
+        state_building::STEPS,
+        streams::STEPS,
+        subscriptions::STEPS,
+        sync_modes::STEPS,
+        upcasting::STEPS,
+        versions::STEPS,
+        #[cfg(feature = "purge")]
+        processed::PURGE_STEPS,
+    ])
+}
+
 /// The tier, run: every untagged scenario passes, and no tagged one does.
 #[test]
 fn coordinator_contract() {
     let writer = block_on(
-        world::Coordinator::cucumber()
+        cucumber::Cucumber::new()
+            .steps(steps())
             .with_default_cli()
             .before(|_, _, scenario, world| {
                 world.row = tags::values(scenario);
@@ -207,7 +250,8 @@ fn tagged_run() -> Vec<tags::Ended> {
     };
     let quiet = writer::Basic::new(out, writer::Coloring::Never, writer::Verbosity::Default);
     block_on(
-        world::Coordinator::cucumber()
+        cucumber::Cucumber::new()
+            .steps(steps())
             .with_writer(quiet)
             .with_default_cli()
             .before(|_, _, scenario, world| {
@@ -238,7 +282,8 @@ fn built(scenario: &cucumber::gherkin::Scenario) -> bool {
 #[test]
 fn compensation_tooling() {
     let writer = block_on(
-        compensation::Shipment::cucumber()
+        cucumber::Cucumber::new()
+            .steps(bind::collection(&[compensation::STEPS]))
             .with_default_cli()
             .fail_on_skipped()
             .run(compensation_feature()),

@@ -13,8 +13,6 @@
 //! store's refusal, answered as angzarr-embedded-serve answers a store
 //! error ([`fork_answer`]).
 
-use cucumber::{given, then, when};
-
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
@@ -28,6 +26,7 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::Failure;
 
 use crate::tests::answer::{status, Answered};
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
 use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{last_policy, quoted, reaction, reacts, Address, Header};
@@ -72,17 +71,533 @@ fn own_pages(w: &Coordinator, cover: &Cover) -> Vec<angzarr_embedded::v1::EventP
         .collect()
 }
 
-#[given(regex = r#"^the source event has edition "([\w-]+)"$"#)]
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(r#"^the source event has edition "([\w-]+)"$"#, |w, c| {
+        source_edition(w, c.arg(0));
+        done()
+    }),
+    given(r"^the source event has no edition set$", |w, _| {
+        source_main(w);
+        done()
+    }),
+    given(
+        r#"^the destination "([\w-]+)" stream is forked in edition "([\w-]+)"$"#,
+        |w, c| {
+            destination_forked(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^the PM's stream is forked in edition "([\w-]+)"$"#,
+        |w, c| {
+            pm_forked(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r"^the policy answers a refusal of (\w+) with an? (\w+) fact (\w+) for the trigger's root$",
+        |w, c| {
+            translates_into(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r"^the (\w+) aggregate refuses (\w+) with a typed refusal$",
+        |w, c| {
+            aggregate_refuses(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends an AddItem command to "([\w-]+)" with edition (unset|"[^"]*")$"#,
+        |w, c| Box::pin(async move { sends_with_edition(w, c.arg(0), c.arg(1)).await }),
+    ),
+    when(
+        r"^an OrderCreated event is dispatched to the policy$",
+        |w, _| Box::pin(dispatched_to_policy(w)),
+    ),
+    then(
+        r#"^the delivered (?:command|fact)'s cover has (?:edition "([\w-]+)"|no edition set)$"#,
+        |w, c| {
+            delivered_cover_edition(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^the (\w+) event is persisted on the PM's stream in edition "([\w-]+)"$"#,
+        |w, c| {
+            pm_event_in_edition(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the PM's stream on the main timeline is unchanged$",
+        |w, _| {
+            pm_main_unchanged(w);
+            done()
+        },
+    ),
+    then(
+        r#"^the (\w+) fact is delivered to the trigger's stream with edition "([\w-]+)"$"#,
+        |w, c| {
+            refusal_fact_in_edition(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^an? "([\w-]+)" aggregate "([\w-]+)" with (\d+) events on the main timeline$"#,
+        |w, c| {
+            with_events_on_main(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)" is forked into edition "([\w-]+)"(?: at sequence (\d+))?$"#,
+        |w, c| {
+            forked_into(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)" with (\d+) events on the main timeline (?:has no fork in|is not forked in) (?:edition )?"[\w-]+"$"#,
+        |w, c| {
+            unforked(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)" has no fork in edition "([\w-]+)"$"#,
+        |w, c| {
+            has_no_fork(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" sends (\w+), a fact "([\w-]+)" declares, to ("[\w-]+" "[^"]+") on (\w+)(?: in place of (\w+))?$"#,
+        |w, c| {
+            sends_fact_instead(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    given(
+        r#"^a client's (\w+) command to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)" was refused (\w+)$"#,
+        |w, c| {
+            Box::pin(async move {
+                was_refused(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4)).await
+            })
+        },
+    ),
+    when(
+        r#"^ForkStream forks "([\w-]+)" "([\w-]+)" into edition "([\w-]+)"(?: at fork_sequence (\d+))?$"#,
+        |w, c| {
+            fork_stream(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    when(
+        r#"^ForkStream forks "([\w-]+)" "([\w-]+)" from edition "([\w-]+)" into edition "([\w-]+)" at fork_sequence (\d+)$"#,
+        |w, c| {
+            fork_from_edition(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)" is not forked into edition "([\w-]+)"$"#,
+        |w, c| {
+            not_forked_into(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the request is refused (\w+) with reason (\w+), naming edition "([\w-]+)"$"#,
+        |w, c| {
+            fork_refused(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the request is refused (ALREADY_EXISTS|ABORTED)$",
+        |w, c| {
+            fork_refused_with(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" holds an EditionCreated event at sequence (\d+)$"#,
+        |w, c| {
+            fork_at(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" "([\w-]+)" loaded in edition "([\w-]+)" is main's events 0 to (\d+), then the fork event at (\d+)$"#,
+        |w, c| {
+            loaded_to_fork(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(
+        r#"^no EditionCreated event of edition "([\w-]+)" exists anywhere$"#,
+        |w, c| {
+            no_fork_of_edition(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r"^the loaded history is main's events 0 to (\d+), edition \x22([\w-]+)\x22's fork event at (\d+) and its event at (\d+), then edition \x22[\w-]+\x22's fork event at (\d+) and its own event at (\d+)$",
+        |w, c| {
+            loaded_through_ancestors(
+                w,
+                c.arg(0),
+                c.arg(1),
+                c.arg(2),
+                c.arg(3),
+                c.arg(4),
+                c.arg(5),
+            );
+            done()
+        },
+    ),
+    then(
+        r#"^the fork event at (\d+) names its parent, edition "([\w-]+)"$"#,
+        |w, c| {
+            fork_names_parent(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^ForkStream has forked "([\w-]+)" "([^"]+)" into edition "([\w-]+)"$"#,
+        |w, c| {
+            fork_stream_given(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r"^the client resends the SeatPlayer command with the same command_id$",
+        |w, _| Box::pin(resends(w)),
+    ),
+    then(
+        r#"^the (\w+) command is handled in edition "([\w-]+)", its events at sequence (\d+) and after$"#,
+        |w, c| {
+            handled_in_edition(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^the main timeline of "([\w-]+)" "([\w-]+)" is unchanged$"#,
+        |w, c| {
+            main_unchanged(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(
+        r#"^"([\w-]+)" "([\w-]+)" records (\w+) in edition "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(
+                async move { records_in_edition(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await },
+            )
+        },
+    ),
+    then(
+        r#"^the (\w+) command is refused at "([\w-]+)" "([\w-]+)" before business code, with reason (\w+), stream "[\w-]+" "[\w-]+" and edition "([\w-]+)"$"#,
+        |w, c| {
+            reaction_refused(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(r"^the policy's ReactToRefusal is never called$", |w, _| {
+        translate_never_called(w);
+        done()
+    }),
+    then(r"^the router is never called$", |w, _| {
+        router_never_called(w);
+        done()
+    }),
+    then(
+        r#"^"([\w-]+)" "([\w-]+)" holds no event in edition "([\w-]+)"$"#,
+        |w, c| {
+            holds_no_event_in(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" "([^"]+)" in edition "([\w-]+)" (?:still )?holds exactly one EditionCreated event(?:, the one ForkStream wrote)?$"#,
+        |w, c| {
+            one_fork(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends a (command|fact) to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"(?:, which has no fork there)?$"#,
+        |w, c| {
+            Box::pin(
+                async move { sends_in_edition(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await },
+            )
+        },
+    ),
+    when(
+        r#"^a command is sent to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move { command_sent_in_edition(w, c.arg(0), c.arg(1), c.arg(2)).await })
+        },
+    ),
+    then(
+        r#"^(?:it|the command) is (?:refused|answered) (?:(\w+) |before business code )with reason (\w+)(?:, naming the stream and the edition|, stream "([\w-]+)" "([\w-]+)" and edition "([\w-]+)")$"#,
+        |w, c| {
+            refused_not_forked(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(
+        r#"^nothing is written(?: in edition "([\w-]+)")?$"#,
+        |w, c| {
+            nothing_written(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^no fork event of edition "([\w-]+)" exists anywhere$"#,
+        |w, c| {
+            no_fork_anywhere(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^a (?:policy "\w+"|projector) with a handler for every "([\w-]+)" event$"#,
+        |w, c| {
+            handler_for_every(w, c.arg(0));
+            done()
+        },
+    ),
+    when(
+        r#"^"([\w-]+)" "([\w-]+)" is loaded in edition "([\w-]+)" for a command$"#,
+        |w, c| Box::pin(async move { loaded_for_command(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    then(
+        r"^the EditionCreated is handed to no policy, process manager, aggregate or projector$",
+        |w, _| {
+            no_handler_given_fork(w);
+            done()
+        },
+    ),
+    then(
+        r"^business code is handed only pages of the event arm$",
+        |w, _| {
+            only_event_pages(w);
+            done()
+        },
+    ),
+    then(r"^the router is never given it$", |w, _| {
+        router_never_given(w);
+        done()
+    }),
+    when(
+        r#"^a client sends a command whose payload is an io\.angzarr\.v1\.EditionCreated to "([\w-]+)" "([\w-]+)"$"#,
+        |w, c| Box::pin(async move { sends_edition_created(w, c.arg(0), c.arg(1)).await }),
+    ),
+    then(r"^no EditionCreated event is written anywhere$", |w, _| {
+        no_fork_written(w);
+        done()
+    }),
+    then(
+        r#"^the client is refused (\w+) with reason (\w+), type_url "([^"]+)"$"#,
+        |w, c| {
+            refused_type_url(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)" (?:on the main timeline|in edition "([\w-]+)") gains (\d+) (?:more events|events?(?: of its own)?)$"#,
+        |w, c| {
+            gains(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    when(
+        r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" gains (\d+) events? of its own$"#,
+        |w, c| {
+            gains_now(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    when(
+        r#"^"([\w-]+)" "([\w-]+)" is loaded in edition "([\w-]+)"$"#,
+        |w, c| {
+            loaded_in(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^the loaded history is main's events 0 to (\d+), then the fork event at (\d+), then the edition's own event at (\d+)$",
+        |w, c| {
+            loaded_history(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^none of main's events at or after sequence (\d+) are in it$",
+        |w, c| {
+            none_of_mains_after(w, c.arg(0));
+            done()
+        },
+    ),
+    given(
+        r#"^("[\w-]+" "[\w-]+" and "[\w-]+" "[\w-]+") are forked into edition "([\w-]+)"$"#,
+        |w, c| {
+            both_forked(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)" (?:is also|was) forked into edition "([\w-]+)"(?: with ForkStream, and no policy flow leads to it from "[\w-]+")?$"#,
+        |w, c| {
+            forked_apart(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^the edition store (fails the first|keeps failing every) append to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"(?:, then takes it)?$"#,
+        |w, c| {
+            fails_appends(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(r"^EndEdition answers (\w+) with reason (\w+)$", |w, c| {
+        end_answers(w, c.arg(0), c.arg(1));
+        done()
+    }),
+    then(
+        r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" holds (one|none)(?: EditionEnded)?$"#,
+        |w, c| {
+            holds_ended(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)" is forked into edition "([\w-]+)" and its EditionEnded is written$"#,
+        |w, c| Box::pin(async move { forked_and_ended(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    given(
+        r#"^(.+) in edition "([\w-]+)" already holds? their EditionEnded$"#,
+        |w, c| {
+            already_ended(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    when(r#"^EndEdition ends "([\w-]+)"$"#, |w, c| {
+        Box::pin(async move { end_edition(w, c.arg(0)).await })
+    }),
+    when(r"^EndEdition is requested with an empty name$", |w, _| {
+        Box::pin(end_unnamed(w))
+    }),
+    then(
+        r#"^it finds ("[\w-]+" "[\w-]+" and "[\w-]+" "[\w-]+") by their EditionCreated events in edition "([\w-]+)"$"#,
+        |w, c| {
+            finds_both(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^each stream in edition "([\w-]+)" gains one page whose meta_event arm holds an EditionEnded in its ended arm$"#,
+        |w, c| {
+            each_gains_ended(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r"^no row of either stream is removed$", |w, _| {
+        no_row_removed(w);
+        done()
+    }),
+    then(r"^no policy is called for the ending$", |w, _| {
+        no_policy_called(w);
+        done()
+    }),
+    then(
+        r"^the request is refused (NOT_FOUND|INVALID_ARGUMENT)(?: because main is unnamed and cannot be ended)?$",
+        |w, c| {
+            request_refused(w, c.arg(0));
+            done()
+        },
+    ),
+    then(
+        r#"^(?:both streams|each of the two streams) in edition "([\w-]+)" holds? (?:one|exactly one) EditionEnded$"#,
+        |w, c| {
+            both_hold_one(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r"^EndEdition answers OK$", |w, _| {
+        end_answers_ok(w);
+        done()
+    }),
+    then(
+        r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" gains nothing$"#,
+        |w, c| {
+            gains_nothing(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(
+        r"^it is dead-lettered as rejected_command with that reason, and an alert is raised$",
+        |w, _| {
+            command_dead_lettered(w);
+            done()
+        },
+    ),
+    when(
+        r#"^(a client's command|a client's fact|a policy's command) arrives at "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move { input_arrives(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await })
+        },
+    ),
+    then(r"^the client is answered it$", |w, _| {
+        client_answered_it(w);
+        done()
+    }),
+    then(
+        r"^business code is not invoked and nothing is written$",
+        |w, _| {
+            not_invoked_nothing_written(w);
+            done()
+        },
+    ),
+    given(
+        r#"^"([\w-]+)" "([\w-]+)"'s EditionEnded is written$"#,
+        |w, c| {
+            its_edition_ended(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)"'s position on "([\w-]+)" "([\w-]+)" in edition "([\w-]+)" does not pass (\w+)$"#,
+        |w, c| {
+            position_held(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            done()
+        },
+    ),
+    then(r#"^"(\w+)"'s position moves past (\w+)$"#, |w, c| {
+        position_past(w, c.arg(0), c.arg(1));
+        done()
+    }),
+];
+
 fn source_edition(w: &mut Coordinator, edition: String) {
     w.edition = Some(edition);
 }
 
-#[given("the source event has no edition set")]
 fn source_main(w: &mut Coordinator) {
     w.edition = None;
 }
 
-#[given(regex = r#"^the destination "([\w-]+)" stream is forked in edition "([\w-]+)"$"#)]
 fn destination_forked(w: &mut Coordinator, aggregate: String, edition: String) {
     let reached: Vec<Cover> = w
         .policies
@@ -99,15 +614,11 @@ fn destination_forked(w: &mut Coordinator, aggregate: String, edition: String) {
     }
 }
 
-#[given(regex = r#"^the PM's stream is forked in edition "([\w-]+)"$"#)]
 fn pm_forked(w: &mut Coordinator, edition: String) {
     let main = w.cover("fulfillment", "0192a6b0-0000-7000-8000-0000000000f1");
     w.fork(&in_edition(&main, Some(&edition)));
 }
 
-#[given(
-    regex = r"^the policy answers a refusal of (\w+) with an? (\w+) fact (\w+) for the trigger's root$"
-)]
 fn translates_into(w: &mut Coordinator, command: String, aggregate: String, fact: String) {
     let header = last_policy(w);
     // A compensation is an output its sends lists (decision 14.140).
@@ -125,7 +636,6 @@ fn translates_into(w: &mut Coordinator, command: String, aggregate: String, fact
     script.translation = Some(Translation::Fact(fact));
 }
 
-#[given(regex = r"^the (\w+) aggregate refuses (\w+) with a typed refusal$")]
 fn aggregate_refuses(w: &mut Coordinator, aggregate: String, command: String) {
     let package = crate::tests::world::package(&aggregate);
     w.business(&aggregate).rule(crate::tests::business::Rule {
@@ -135,7 +645,6 @@ fn aggregate_refuses(w: &mut Coordinator, aggregate: String, command: String) {
     });
 }
 
-#[when(regex = r#"^a client sends an AddItem command to "([\w-]+)" with edition (unset|"[^"]*")$"#)]
 async fn sends_with_edition(w: &mut Coordinator, name: String, edition: String) {
     w.begin();
     let cover = in_edition(&w.cover("order", &name), spelled(&edition).as_deref());
@@ -143,7 +652,6 @@ async fn sends_with_edition(w: &mut Coordinator, name: String, edition: String) 
     w.handle(book).await;
 }
 
-#[when(regex = r"^an OrderCreated event is dispatched to the policy$")]
 async fn dispatched_to_policy(w: &mut Coordinator) {
     let header = last_policy(w);
     if locked(&w.policies.last().expect("a policy").script)
@@ -168,9 +676,6 @@ async fn dispatched_to_policy(w: &mut Coordinator) {
     w.record(&cover, "OrderCreated", None).await;
 }
 
-#[then(
-    regex = r#"^the delivered (?:command|fact)'s cover has (?:edition "([\w-]+)"|no edition set)$"#
-)]
 fn delivered_cover_edition(w: &mut Coordinator, edition: String) {
     let output = w.policies.last().expect("a policy").output.clone();
     let delivered = w
@@ -182,7 +687,6 @@ fn delivered_cover_edition(w: &mut Coordinator, edition: String) {
     assert_eq!(edition_of(&delivered), expected);
 }
 
-#[then(regex = r#"^the (\w+) event is persisted on the PM's stream in edition "([\w-]+)"$"#)]
 fn pm_event_in_edition(w: &mut Coordinator, event: String, edition: String) {
     let main = w.cover("fulfillment", "0192a6b0-0000-7000-8000-0000000000f1");
     let forked = in_edition(&main, Some(&edition));
@@ -194,13 +698,11 @@ fn pm_event_in_edition(w: &mut Coordinator, event: String, edition: String) {
     assert_eq!(own, [event], "its events in {edition}");
 }
 
-#[then("the PM's stream on the main timeline is unchanged")]
 fn pm_main_unchanged(w: &mut Coordinator) {
     let main = w.cover("fulfillment", "0192a6b0-0000-7000-8000-0000000000f1");
     assert!(w.persisted(&main).is_empty(), "none on main");
 }
 
-#[then(regex = r#"^the (\w+) fact is delivered to the trigger's stream with edition "([\w-]+)"$"#)]
 fn refusal_fact_in_edition(w: &mut Coordinator, fact: String, edition: String) {
     let input = w.policies.last().expect("a policy").inputs[0].clone();
     let facts: Vec<Delivered> = w
@@ -216,16 +718,12 @@ fn refusal_fact_in_edition(w: &mut Coordinator, fact: String, edition: String) {
     assert_eq!(cover, trigger, "the trigger's exact stream");
 }
 
-#[given(regex = r#"^an? "([\w-]+)" aggregate "([\w-]+)" with (\d+) events on the main timeline$"#)]
 fn with_events_on_main(w: &mut Coordinator, aggregate: String, name: String, count: usize) {
     let cover = w.cover(&aggregate, &name);
     let names = vec!["Happened"; count];
     w.write(&cover, &names);
 }
 
-#[given(
-    regex = r#"^"([\w-]+)" "([\w-]+)" is forked into edition "([\w-]+)"(?: at sequence (\d+))?$"#
-)]
 fn forked_into(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let head = w.pages(&w.cover(&aggregate, &name)).len() as u64;
@@ -235,22 +733,15 @@ fn forked_into(w: &mut Coordinator, aggregate: String, name: String, edition: St
     w.fork(&cover);
 }
 
-#[given(
-    regex = r#"^"([\w-]+)" "([\w-]+)" with (\d+) events on the main timeline (?:has no fork in|is not forked in) (?:edition )?"[\w-]+"$"#
-)]
 fn unforked(w: &mut Coordinator, aggregate: String, name: String, count: usize) {
     with_events_on_main(w, aggregate, name, count);
 }
 
-#[given(regex = r#"^"([\w-]+)" "([\w-]+)" has no fork in edition "([\w-]+)"$"#)]
 fn has_no_fork(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     assert!(own_pages(w, &cover).is_empty(), "no fork");
 }
 
-#[given(
-    regex = r#"^"(\w+)" sends (\w+), a fact "([\w-]+)" declares, to ("[\w-]+" "[^"]+") on (\w+)(?: in place of (\w+))?$"#
-)]
 fn sends_fact_instead(
     w: &mut Coordinator,
     policy: String,
@@ -273,9 +764,6 @@ fn sends_fact_instead(
     script.reactions.push(reaction);
 }
 
-#[given(
-    regex = r#"^a client's (\w+) command to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)" was refused (\w+)$"#
-)]
 async fn was_refused(
     w: &mut Coordinator,
     command: String,
@@ -299,9 +787,6 @@ async fn was_refused(
 /// states, main's head when it states none: the store writes the fork, or
 /// refuses it (a second fork, one above main's head); what it came to is
 /// kept.
-#[when(
-    regex = r#"^ForkStream forks "([\w-]+)" "([\w-]+)" into edition "([\w-]+)"(?: at fork_sequence (\d+))?$"#
-)]
 fn fork_stream(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: String) {
     w.begin();
     let main = w.cover(&aggregate, &name);
@@ -329,9 +814,6 @@ fn fork_answer(w: &Coordinator) -> (Cover, Coded) {
 
 /// ForkStream from a parent edition (decision 14.142): the store writes
 /// the fork naming its parent, or refuses it; what it came to is kept.
-#[when(
-    regex = r#"^ForkStream forks "([\w-]+)" "([\w-]+)" from edition "([\w-]+)" into edition "([\w-]+)" at fork_sequence (\d+)$"#
-)]
 fn fork_from_edition(
     w: &mut Coordinator,
     aggregate: String,
@@ -346,14 +828,12 @@ fn fork_from_edition(
     w.forked = Some((cover, forked));
 }
 
-#[given(regex = r#"^"([\w-]+)" "([\w-]+)" is not forked into edition "([\w-]+)"$"#)]
 fn not_forked_into(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     has_no_fork(w, aggregate, name, edition);
 }
 
 /// The store's refusal of the fork, as ForkStream answers it
 /// ([`fork_answer`]): its status, reason and edition.
-#[then(regex = r#"^the request is refused (\w+) with reason (\w+), naming edition "([\w-]+)"$"#)]
 fn fork_refused(w: &mut Coordinator, grpc: String, reason: String, edition: String) {
     let (cover, answer) = fork_answer(w);
     assert_eq!(answer.code.name(), grpc, "{answer:?}");
@@ -370,16 +850,12 @@ fn fork_refused(w: &mut Coordinator, grpc: String, reason: String, edition: Stri
 
 /// The store's refusal of a second fork, or of one above main's head, as
 /// ForkStream answers it ([`fork_answer`]).
-#[then(regex = r"^the request is refused (ALREADY_EXISTS|ABORTED)$")]
 fn fork_refused_with(w: &mut Coordinator, grpc: String) {
     let (_, answer) = fork_answer(w);
     assert_eq!(answer.code.name(), grpc, "{answer:?}");
 }
 
 /// The stream's one fork, at `at`, in its page's meta-event arm.
-#[then(
-    regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" holds an EditionCreated event at sequence (\d+)$"#
-)]
 fn fork_at(w: &mut Coordinator, aggregate: String, name: String, edition: String, at: u64) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let forks: Vec<u64> = (w.pages(&cover).iter())
@@ -393,9 +869,6 @@ fn fork_at(w: &mut Coordinator, aggregate: String, name: String, edition: String
 /// kernel loads a stream through): main's events up to `last_main`, then
 /// the fork at `fork`, and nothing after. It is the stream spoken of from
 /// here on.
-#[then(
-    regex = r#"^"([\w-]+)" "([\w-]+)" loaded in edition "([\w-]+)" is main's events 0 to (\d+), then the fork event at (\d+)$"#
-)]
 fn loaded_to_fork(
     w: &mut Coordinator,
     aggregate: String,
@@ -417,14 +890,10 @@ fn loaded_to_fork(
 
 /// No stream holds a fork of the edition: the store lists an edition while
 /// any fork of it exists.
-#[then(regex = r#"^no EditionCreated event of edition "([\w-]+)" exists anywhere$"#)]
 fn no_fork_of_edition(w: &mut Coordinator, edition: String) {
     no_fork_anywhere(w, edition);
 }
 
-#[then(
-    regex = r"^the loaded history is main's events 0 to (\d+), edition \x22([\w-]+)\x22's fork event at (\d+) and its event at (\d+), then edition \x22[\w-]+\x22's fork event at (\d+) and its own event at (\d+)$"
-)]
 fn loaded_through_ancestors(
     w: &mut Coordinator,
     last_main: u64,
@@ -456,7 +925,6 @@ fn loaded_through_ancestors(
     );
 }
 
-#[then(regex = r#"^the fork event at (\d+) names its parent, edition "([\w-]+)"$"#)]
 fn fork_names_parent(w: &mut Coordinator, at: u64, parent: String) {
     let pages = w.pages(&w.order());
     let named = match &pages[at as usize].body {
@@ -468,21 +936,16 @@ fn fork_names_parent(w: &mut Coordinator, at: u64, parent: String) {
     assert_eq!(named, Some(parent));
 }
 
-#[given(regex = r#"^ForkStream has forked "([\w-]+)" "([^"]+)" into edition "([\w-]+)"$"#)]
 fn fork_stream_given(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     forked_into(w, aggregate, name, edition, String::new());
 }
 
-#[when("the client resends the SeatPlayer command with the same command_id")]
 async fn resends(w: &mut Coordinator) {
     w.begin();
     let book = w.last_book();
     w.handle(book).await;
 }
 
-#[then(
-    regex = r#"^the (\w+) command is handled in edition "([\w-]+)", its events at sequence (\d+) and after$"#
-)]
 fn handled_in_edition(w: &mut Coordinator, _command: String, edition: String, from: u64) {
     let book = w.last_book();
     let cover = book.cover().cloned().expect("a cover");
@@ -495,13 +958,11 @@ fn handled_in_edition(w: &mut Coordinator, _command: String, edition: String, fr
     assert!(!own.is_empty() && own.iter().all(|s| *s >= from), "{own:?}");
 }
 
-#[then(regex = r#"^the main timeline of "([\w-]+)" "([\w-]+)" is unchanged$"#)]
 fn main_unchanged(w: &mut Coordinator, aggregate: String, name: String) {
     let main = w.cover(&aggregate, &name);
     assert!(w.persisted(&main).is_empty(), "{:?}", w.persisted(&main));
 }
 
-#[when(regex = r#"^"([\w-]+)" "([\w-]+)" records (\w+) in edition "([\w-]+)"$"#)]
 async fn records_in_edition(
     w: &mut Coordinator,
     aggregate: String,
@@ -525,9 +986,6 @@ fn stream_text(w: &Coordinator, aggregate: &str, name: &str, edition: &str) -> S
     )
 }
 
-#[then(
-    regex = r#"^the (\w+) command is refused at "([\w-]+)" "([\w-]+)" before business code, with reason (\w+), stream "[\w-]+" "[\w-]+" and edition "([\w-]+)"$"#
-)]
 fn reaction_refused(
     w: &mut Coordinator,
     _command: String,
@@ -554,14 +1012,12 @@ fn reaction_refused(
     );
 }
 
-#[then("the policy's ReactToRefusal is never called")]
 fn translate_never_called(w: &mut Coordinator) {
     for def in &w.policies {
         assert!(locked(&def.script).refusals.is_empty(), "{}", def.name);
     }
 }
 
-#[then("the router is never called")]
 fn router_never_called(w: &mut Coordinator) {
     for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
         let delivered = w.business(&aggregate).delivered();
@@ -569,7 +1025,6 @@ fn router_never_called(w: &mut Coordinator) {
     }
 }
 
-#[then(regex = r#"^"([\w-]+)" "([\w-]+)" holds no event in edition "([\w-]+)"$"#)]
 fn holds_no_event_in(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let main = w.cover(&aggregate, &name);
@@ -578,9 +1033,6 @@ fn holds_no_event_in(w: &mut Coordinator, aggregate: String, name: String, editi
 
 /// The stream's one fork: ForkStream's, or the earlier one a refused
 /// second fork left alone.
-#[then(
-    regex = r#"^"([\w-]+)" "([^"]+)" in edition "([\w-]+)" (?:still )?holds exactly one EditionCreated event(?:, the one ForkStream wrote)?$"#
-)]
 fn one_fork(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     let forks = w
@@ -591,9 +1043,6 @@ fn one_fork(w: &mut Coordinator, aggregate: String, name: String, edition: Strin
     assert_eq!(forks, 1);
 }
 
-#[when(
-    regex = r#"^a client sends a (command|fact) to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"(?:, which has no fork there)?$"#
-)]
 async fn sends_in_edition(
     w: &mut Coordinator,
     kind: String,
@@ -610,7 +1059,6 @@ async fn sends_in_edition(
     w.handle(book).await;
 }
 
-#[when(regex = r#"^a command is sent to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#)]
 async fn command_sent_in_edition(
     w: &mut Coordinator,
     aggregate: String,
@@ -689,9 +1137,6 @@ pub(crate) fn reaction_letter(w: &Coordinator) -> Option<Answered> {
     })
 }
 
-#[then(
-    regex = r#"^(?:it|the command) is (?:refused|answered) (?:(\w+) |before business code )with reason (\w+)(?:, naming the stream and the edition|, stream "([\w-]+)" "([\w-]+)" and edition "([\w-]+)")$"#
-)]
 fn refused_not_forked(
     w: &mut Coordinator,
     grpc: String,
@@ -720,7 +1165,6 @@ fn refused_not_forked(
     }
 }
 
-#[then(regex = r#"^nothing is written(?: in edition "([\w-]+)")?$"#)]
 fn nothing_written(w: &mut Coordinator, _edition: String) {
     for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
         for cover in w.store_covers(&aggregate) {
@@ -732,18 +1176,15 @@ fn nothing_written(w: &mut Coordinator, _edition: String) {
     }
 }
 
-#[given(regex = r#"^no fork event of edition "([\w-]+)" exists anywhere$"#)]
 fn no_fork_anywhere(w: &mut Coordinator, edition: String) {
     let editions = w.store.list_editions().ready().expect("the editions list");
     assert!(editions.iter().all(|e| e.name != edition));
 }
 
-#[given(regex = r#"^a (?:policy "\w+"|projector) with a handler for every "([\w-]+)" event$"#)]
 fn handler_for_every(w: &mut Coordinator, aggregate: String) {
     w.aggregate(&aggregate);
 }
 
-#[when(regex = r#"^"([\w-]+)" "([\w-]+)" is loaded in edition "([\w-]+)" for a command$"#)]
 async fn loaded_for_command(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     w.begin();
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
@@ -751,7 +1192,6 @@ async fn loaded_for_command(w: &mut Coordinator, aggregate: String, name: String
     w.handle(book).await;
 }
 
-#[then("the EditionCreated is handed to no policy, process manager, aggregate or projector")]
 fn no_handler_given_fork(w: &mut Coordinator) {
     // The EditionCreated is ForkStream's: a refused fork wrote none to hand.
     let forked = w.forked.as_ref().map(|(_, forked)| forked);
@@ -785,21 +1225,16 @@ pub(crate) fn handed_pages(w: &mut Coordinator) -> Vec<(String, Vec<EventPage>)>
         .collect()
 }
 
-#[then("business code is handed only pages of the event arm")]
 fn only_event_pages(w: &mut Coordinator) {
     for (aggregate, pages) in handed_pages(w) {
         assert!(pages.iter().all(is_event), "{aggregate}: {pages:?}");
     }
 }
 
-#[then("the router is never given it")]
 fn router_never_given(w: &mut Coordinator) {
     only_event_pages(w);
 }
 
-#[when(
-    regex = r#"^a client sends a command whose payload is an io\.angzarr\.v1\.EditionCreated to "([\w-]+)" "([\w-]+)"$"#
-)]
 async fn sends_edition_created(w: &mut Coordinator, aggregate: String, name: String) {
     w.begin();
     let cover = w.cover(&aggregate, &name);
@@ -818,7 +1253,6 @@ async fn sends_edition_created(w: &mut Coordinator, aggregate: String, name: Str
     w.handle(book).await;
 }
 
-#[then("no EditionCreated event is written anywhere")]
 fn no_fork_written(w: &mut Coordinator) {
     let editions = w.store.list_editions().ready().expect("the editions list");
     let main_forks: usize = w
@@ -839,7 +1273,6 @@ fn no_fork_written(w: &mut Coordinator) {
     assert!(editions.is_empty() || editions.iter().all(|e| !e.forks.is_empty()));
 }
 
-#[then(regex = r#"^the client is refused (\w+) with reason (\w+), type_url "([^"]+)"$"#)]
 fn refused_type_url(w: &mut Coordinator, grpc: String, reason: String, type_url: String) {
     let answer = w.answer();
     assert_eq!(answer.status(), Some(status(&grpc)), "{answer:?}");
@@ -847,9 +1280,6 @@ fn refused_type_url(w: &mut Coordinator, grpc: String, reason: String, type_url:
     assert_eq!(answer.arg("type_url"), Some(type_url.as_str()));
 }
 
-#[given(
-    regex = r#"^"([\w-]+)" "([\w-]+)" (?:on the main timeline|in edition "([\w-]+)") gains (\d+) (?:more events|events?(?: of its own)?)$"#
-)]
 fn gains(w: &mut Coordinator, aggregate: String, name: String, edition: String, count: usize) {
     let edition = (!edition.is_empty()).then_some(edition);
     let cover = in_edition(&w.cover(&aggregate, &name), edition.as_deref());
@@ -863,21 +1293,16 @@ fn gains(w: &mut Coordinator, aggregate: String, name: String, edition: String, 
 
 /// [`gains`], as a scenario's action (C-1083: the forked stream gains
 /// its own event after the fork).
-#[when(regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" gains (\d+) events? of its own$"#)]
 fn gains_now(w: &mut Coordinator, aggregate: String, name: String, edition: String, count: usize) {
     gains(w, aggregate, name, edition, count);
 }
 
-#[when(regex = r#"^"([\w-]+)" "([\w-]+)" is loaded in edition "([\w-]+)"$"#)]
 fn loaded_in(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     // The load is the store's read of the edition's stream, the one the
     // kernel loads a stream through: a then reads it again.
     w.speak_of_stream(in_edition(&w.cover(&aggregate, &name), Some(&edition)));
 }
 
-#[then(
-    regex = r"^the loaded history is main's events 0 to (\d+), then the fork event at (\d+), then the edition's own event at (\d+)$"
-)]
 fn loaded_history(w: &mut Coordinator, last_main: u64, fork: u64, own: u64) {
     let pages = w.pages(&w.order());
     let main = w.pages(&in_edition(&w.order(), None));
@@ -892,7 +1317,6 @@ fn loaded_history(w: &mut Coordinator, last_main: u64, fork: u64, own: u64) {
     assert!(is_event(&pages[own as usize]));
 }
 
-#[then(regex = r"^none of main's events at or after sequence (\d+) are in it$")]
 fn none_of_mains_after(w: &mut Coordinator, from: usize) {
     let pages = w.pages(&w.order());
     let main = w.pages(&in_edition(&w.order(), None));
@@ -1014,25 +1438,16 @@ fn streams_named(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-#[given(
-    regex = r#"^("[\w-]+" "[\w-]+" and "[\w-]+" "[\w-]+") are forked into edition "([\w-]+)"$"#
-)]
 fn both_forked(w: &mut Coordinator, streams: String, edition: String) {
     for (aggregate, name) in streams_named(&streams) {
         forked_into(w, aggregate, name, edition.clone(), String::new());
     }
 }
 
-#[given(
-    regex = r#"^"([\w-]+)" "([\w-]+)" (?:is also|was) forked into edition "([\w-]+)"(?: with ForkStream, and no policy flow leads to it from "[\w-]+")?$"#
-)]
 fn forked_apart(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     forked_into(w, aggregate, name, edition, String::new());
 }
 
-#[given(
-    regex = r#"^the edition store (fails the first|keeps failing every) append to "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"(?:, then takes it)?$"#
-)]
 fn fails_appends(
     w: &mut Coordinator,
     how: String,
@@ -1045,7 +1460,6 @@ fn fails_appends(
     w.end_fault = Some(EndFault { stream, times });
 }
 
-#[then(regex = r"^EndEdition answers (\w+) with reason (\w+)$")]
 fn end_answers(w: &mut Coordinator, grpc: String, reason: String) {
     let answered = match w.ended.last() {
         Some(Err(error)) => Answered::of_kernel(error),
@@ -1055,9 +1469,6 @@ fn end_answers(w: &mut Coordinator, grpc: String, reason: String) {
     assert_eq!(answered.reason(), Some(reason.as_str()), "{answered:?}");
 }
 
-#[then(
-    regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" holds (one|none)(?: EditionEnded)?$"#
-)]
 fn holds_ended(
     w: &mut Coordinator,
     aggregate: String,
@@ -1070,9 +1481,6 @@ fn holds_ended(
     assert_eq!(ended_pages(w, &cover), expected, "{cover:?}");
 }
 
-#[given(
-    regex = r#"^"([\w-]+)" "([\w-]+)" is forked into edition "([\w-]+)" and its EditionEnded is written$"#
-)]
 async fn forked_and_ended(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     forked_into(w, aggregate, name, edition.clone(), String::new());
     end(w, &edition).await;
@@ -1103,7 +1511,6 @@ fn write_ended(w: &mut Coordinator, cover: &Cover) {
         .expect("the EditionEnded is written");
 }
 
-#[given(regex = r#"^(.+) in edition "([\w-]+)" already holds? their EditionEnded$"#)]
 fn already_ended(w: &mut Coordinator, streams: String, edition: String) {
     for (aggregate, name) in streams_named(&streams) {
         let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
@@ -1111,13 +1518,11 @@ fn already_ended(w: &mut Coordinator, streams: String, edition: String) {
     }
 }
 
-#[when(regex = r#"^EndEdition ends "([\w-]+)"$"#)]
 async fn end_edition(w: &mut Coordinator, edition: String) {
     w.begin();
     end(w, &edition).await;
 }
 
-#[when("EndEdition is requested with an empty name")]
 async fn end_unnamed(w: &mut Coordinator) {
     w.begin();
     end(w, "").await;
@@ -1151,9 +1556,6 @@ fn ended_pages(w: &Coordinator, cover: &Cover) -> usize {
     own_pages(w, cover).iter().filter(|p| is_ended(p)).count()
 }
 
-#[then(
-    regex = r#"^it finds ("[\w-]+" "[\w-]+" and "[\w-]+" "[\w-]+") by their EditionCreated events in edition "([\w-]+)"$"#
-)]
 fn finds_both(w: &mut Coordinator, streams: String, edition: String) {
     let expected = streams_named(&streams).len() as u64;
     assert!(
@@ -1167,9 +1569,6 @@ fn finds_both(w: &mut Coordinator, streams: String, edition: String) {
     }
 }
 
-#[then(
-    regex = r#"^each stream in edition "([\w-]+)" gains one page whose meta_event arm holds an EditionEnded in its ended arm$"#
-)]
 fn each_gains_ended(w: &mut Coordinator, edition: String) {
     let covers = forked_in(w, &edition);
     assert!(!covers.is_empty());
@@ -1180,7 +1579,6 @@ fn each_gains_ended(w: &mut Coordinator, edition: String) {
     }
 }
 
-#[then("no row of either stream is removed")]
 fn no_row_removed(w: &mut Coordinator) {
     let edition = w.ended.len();
     assert!(edition > 0, "an EndEdition ran");
@@ -1198,7 +1596,6 @@ fn no_row_removed(w: &mut Coordinator) {
     }
 }
 
-#[then("no policy is called for the ending")]
 fn no_policy_called(w: &mut Coordinator) {
     for def in &w.policies {
         assert!(locked(&def.script).sources.is_empty(), "{}", def.name);
@@ -1208,9 +1605,6 @@ fn no_policy_called(w: &mut Coordinator) {
     }
 }
 
-#[then(
-    regex = r"^the request is refused (NOT_FOUND|INVALID_ARGUMENT)(?: because main is unnamed and cannot be ended)?$"
-)]
 fn request_refused(w: &mut Coordinator, grpc: String) {
     if let Some(code) = crate::tests::queries::refused_with(w) {
         assert_eq!(code, crate::tests::answer::status(&grpc));
@@ -1232,9 +1626,6 @@ fn request_refused(w: &mut Coordinator, grpc: String) {
     }
 }
 
-#[then(
-    regex = r#"^(?:both streams|each of the two streams) in edition "([\w-]+)" holds? (?:one|exactly one) EditionEnded$"#
-)]
 fn both_hold_one(w: &mut Coordinator, edition: String) {
     let covers = forked_in(w, &edition);
     assert_eq!(covers.len(), 2, "{covers:?}");
@@ -1243,18 +1634,15 @@ fn both_hold_one(w: &mut Coordinator, edition: String) {
     }
 }
 
-#[then("EndEdition answers OK")]
 fn end_answers_ok(w: &mut Coordinator) {
     assert!(matches!(w.ended.last(), Some(Ok(_))), "{:?}", w.ended);
 }
 
-#[then(regex = r#"^"([\w-]+)" "([\w-]+)" in edition "([\w-]+)" gains nothing$"#)]
 fn gains_nothing(w: &mut Coordinator, aggregate: String, name: String, edition: String) {
     let cover = in_edition(&w.cover(&aggregate, &name), Some(&edition));
     assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
 }
 
-#[then("it is dead-lettered as rejected_command with that reason, and an alert is raised")]
 fn command_dead_lettered(w: &mut Coordinator) {
     let reason = refusal(w).reason().map(str::to_string).expect("a reason");
     let letters = w.log.letters();
@@ -1268,9 +1656,6 @@ fn command_dead_lettered(w: &mut Coordinator) {
     assert!(!w.alerts().is_empty(), "an alert");
 }
 
-#[when(
-    regex = r#"^(a client's command|a client's fact|a policy's command) arrives at "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#
-)]
 async fn input_arrives(
     w: &mut Coordinator,
     input: String,
@@ -1295,13 +1680,11 @@ async fn input_arrives(
     }
 }
 
-#[then("the client is answered it")]
 fn client_answered_it(w: &mut Coordinator) {
     let (_, result) = w.handled.last().expect("a client's input");
     assert!(result.is_err(), "{result:?}");
 }
 
-#[then("business code is not invoked and nothing is written")]
 fn not_invoked_nothing_written(w: &mut Coordinator) {
     for aggregate in w.aggregates.keys().cloned().collect::<Vec<_>>() {
         assert!(
@@ -1312,7 +1695,6 @@ fn not_invoked_nothing_written(w: &mut Coordinator) {
     nothing_written(w, String::new());
 }
 
-#[given(regex = r#"^"([\w-]+)" "([\w-]+)"'s EditionEnded is written$"#)]
 fn its_edition_ended(w: &mut Coordinator, aggregate: String, name: String) {
     let root = crate::tests::world::root(&name);
     let forks: Vec<Cover> = w
@@ -1336,9 +1718,6 @@ fn last_of(w: &Coordinator, cover: &Cover, name: &str) -> Option<u64> {
         .next_back()
 }
 
-#[then(
-    regex = r#"^"(\w+)"'s position on "([\w-]+)" "([\w-]+)" in edition "([\w-]+)" does not pass (\w+)$"#
-)]
 fn position_held(
     w: &mut Coordinator,
     policy: String,
@@ -1352,7 +1731,6 @@ fn position_held(
     assert!(w.position(&policy, &cover) <= trigger, "held at {trigger}");
 }
 
-#[then(regex = r#"^"(\w+)"'s position moves past (\w+)$"#)]
 fn position_past(w: &mut Coordinator, policy: String, event: String) {
     let input = w
         .policies
