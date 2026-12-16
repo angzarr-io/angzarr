@@ -13,9 +13,18 @@
 //!   position records unless that tracker is the store's. A delivery the bus
 //!   settles handled is not delivered again by a feed opened after the bus
 //!   recorded its position. Settling handled changes nothing here.
-//! - **Opened [now](crate::Start::Now)**, a stream no mark lists starts at
-//!   the head the store holds as the feed opens, and one that appears later
-//!   at its first event.
+//! - **Opened [now](crate::Start::Now)**, as the bus opens it, nothing is
+//!   listed or read as the feed opens (decision 14.166): a stream is
+//!   delivered once a commit touches it, from its mark, and one no mark
+//!   lists from the last event the first commit the feed is told of left
+//!   it at (the bus fills what lies before from the store). A stream no
+//!   commit touches is never delivered. Without a change feed
+//!   ([`Following::FullScan`]) the feed lists the scope's streams and
+//!   their heads as it opens, to tell later what a commit touched: the
+//!   cost a full scan takes on. **Opened at the
+//!   [beginning](crate::Start::Beginning)**, every stream of the scope is
+//!   listed at the first ask and delivered from its mark, or its first
+//!   event.
 //! - **Credit**: at most `instances` deliveries unsettled, and one of a
 //!   stream: a stream's next event is delivered only once its last is
 //!   settled.
@@ -117,9 +126,9 @@ pub enum Following<'s> {
     /// is an overflow, and the feed reads everything once, correctly.
     Changes(&'s dyn ChangeSource),
     /// The store has no change feed: a commit, or a poll that finds the
-    /// store changed, lists the scope's streams and reads every head. Slower
-    /// (a commit costs every stream in scope), correct, and the caller's
-    /// explicit choice.
+    /// store changed, lists the scope's streams and reads every head, and
+    /// a feed opened now lists them as it opens. Slower (a commit costs
+    /// every stream in scope), correct, and the caller's explicit choice.
     FullScan,
 }
 
@@ -164,7 +173,7 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'
         Self: 't;
 
     async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<StoreFeed<'t, S, W>, StoreError> {
-        let mut lanes: BTreeMap<Key, Lane> = (opening.marks.iter())
+        let lanes: BTreeMap<Key, Lane> = (opening.marks.iter())
             .filter(|(cover, _)| opening.scope.holds(cover))
             .map(|(cover, mark)| (key(cover), Lane::new(cover.clone(), *mark)))
             .collect();
@@ -176,14 +185,8 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'
             Following::Changes(changes) => Some(changes.cursor().await?),
             Following::FullScan => None,
         };
-        if opening.unmarked == Start::Now {
-            // Each unmarked stream at its head as the feed opens: what is
-            // committed from here on is delivered.
-            for (key, (cover, head)) in listed(self.store, opening.scope).await? {
-                lanes.entry(key).or_insert_with(|| Lane::new(cover, head));
-            }
-        }
-        Ok(StoreFeed {
+        let beginning = opening.unmarked == Start::Beginning;
+        let feed = StoreFeed {
             transport: self,
             scope: opening.scope.clone(),
             state: Mutex::new(State {
@@ -191,7 +194,10 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'
                 owed: BTreeSet::new(),
                 held: BTreeSet::new(),
                 gate: CreditGate::new(opening.credit),
-                stale: true,
+                // From the beginning, everything is listed at the first ask.
+                stale: beginning,
+                owe_unseen: beginning,
+                now: !beginning,
                 token: None,
                 cursor,
                 commit,
@@ -201,7 +207,14 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'
             }),
             delayed: Mutex::default(),
             settled: CommitSignal::new(),
-        })
+        };
+        if !beginning && matches!(self.following, Following::FullScan) {
+            // No change feed to say what a commit touched: what the store
+            // holds as the feed opens is what later scans are told from.
+            feed.scan().await?;
+            feed.lock().owe_unseen = true;
+        }
+        Ok(feed)
     }
 }
 
@@ -234,6 +247,9 @@ struct Lane {
     again: Option<u64>,
     /// Whether the store lists it.
     listed: bool,
+    /// Its head as the feed last read it, if it has: a scan that finds
+    /// another has found it touched.
+    base: Option<u64>,
 }
 
 impl Lane {
@@ -247,6 +263,7 @@ impl Lane {
             delayed: false,
             again: None,
             listed: false,
+            base: None,
         }
     }
 
@@ -279,6 +296,13 @@ struct State {
     gate: CreditGate,
     /// Something may have been committed since the streams were read.
     stale: bool,
+    /// Whether a scan owes a stream the feed has no head for (see
+    /// [`StoreFeed::scan`]): from the beginning always, and once a feed
+    /// opened now with no change feed has listed what it opened on.
+    owe_unseen: bool,
+    /// Opened now: a stream no mark lists and the change feed names first
+    /// is delivered from the last event it names.
+    now: bool,
     /// The store's change token at the last read.
     token: Option<ChangeToken>,
     /// Where the store's change feed was at the last refresh, if it has one.
@@ -338,13 +362,40 @@ impl State {
             if let Some(lane) = self.lanes.get_mut(&key) {
                 lane.listed = false;
                 lane.head = 0;
+                lane.base = Some(0);
             }
         } else {
-            let lane = (self.lanes.entry(key.clone())).or_insert_with(|| Lane::new(cover, 0));
+            let from = match self.now {
+                true => head - 1,
+                false => 0,
+            };
+            let lane = (self.lanes.entry(key.clone())).or_insert_with(|| Lane::new(cover, from));
             lane.listed = true;
             lane.head = head;
+            lane.base = Some(head);
         }
         self.sync(&key);
+    }
+
+    /// A stream a scan listed at `head`: owed from its lane's cursor where
+    /// its head moved since the feed last read it, or, one the feed never
+    /// read, where it owes the unseen ([`State::owe_unseen`]); otherwise its
+    /// head is only noted, at its cursor for a stream no mark lists.
+    fn listed(&mut self, key: Key, cover: Cover, head: u64) {
+        let owe = self.owe_unseen;
+        let lane = self.lanes.entry(key).or_insert_with(|| {
+            let from = if owe { 0 } else { head };
+            Lane::new(cover, from)
+        });
+        lane.listed = true;
+        let moved = match lane.base {
+            Some(base) => base != head,
+            None => owe,
+        };
+        if moved {
+            lane.head = head;
+        }
+        lane.base = Some(head);
     }
 }
 
@@ -399,7 +450,9 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Read the scope's streams and heads, as one read unit saw the store.
+    /// Read the scope's streams and heads, as one read unit saw the store:
+    /// a stream whose head moved since the feed last read it is owed from
+    /// its cursor ([`State::listed`]).
     async fn scan(&self) -> Result<(), StoreError> {
         let store = self.transport.store;
         let token = store.change_token().await?;
@@ -411,12 +464,7 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
             lane.listed = false;
         }
         for (key, (cover, head)) in listed {
-            let lane = state
-                .lanes
-                .entry(key)
-                .or_insert_with(|| Lane::new(cover, 0));
-            lane.listed = true;
-            lane.head = head;
+            state.listed(key, cover, head);
         }
         state.lanes.retain(|_, lane| lane.listed || lane.kept());
         for lane in state.lanes.values_mut().filter(|lane| !lane.listed) {

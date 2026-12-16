@@ -144,6 +144,14 @@ where
     builder.start().await.expect("the app starts")
 }
 
+/// Resolves once the App's bus, standing as `standing`, serves `name`,
+/// within the scenario's patience.
+async fn served(standing: Option<angzarr_embedded::angzarr_bus::Standing>, name: &str) {
+    let standing = standing.expect("the App serves a bus");
+    let waited = tokio::time::timeout(PATIENCE, standing.wait(name));
+    waited.await.expect("served in time");
+}
+
 /// Resolves once `done` holds, within the scenario's patience.
 async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let waited = tokio::time::timeout(PATIENCE, async {
@@ -182,6 +190,7 @@ async fn lost_while_handed(w: &mut Coordinator, name: String) {
     };
     faulty.fail([Fault::Error(lost)]);
     let ended = runtime.block_on(async {
+        served(app.standing(), &name).await;
         w.record(&stream, "OrderCreated", None).await;
         until("the event handed", || !projector.all().is_empty()).await;
         let conditions = app.runtime_conditions();
@@ -208,13 +217,22 @@ fn no_letter(w: &mut Coordinator) {
     assert_eq!(kept.expect("the letters"), [], "no letter kept");
 }
 
+/// The restart catches nothing up (decision 14.166), and the store's own
+/// transport redelivers nothing a serve left unsettled, as a broker would:
+/// the event is handed again by the catch-up the restarted App is asked
+/// for, as an operator triggers it.
 fn handed_again(w: &mut Coordinator) {
     let stream = w.lost.stream.clone().expect("an event handed");
     let (name, source) = w.lost.projector.clone().expect("a projector");
     let runtime = runtime();
     let projector = Handed::new(&name);
+    let sampled = w.next_sample();
     runtime.block_on(async {
         let app = started(w, w.store.clone(), &runtime, (&projector, &source)).await;
+        served(app.standing(), &name).await;
+        let scope = angzarr_embedded::CatchUpScope::Stream(stream.clone());
+        let caught = app.catch_up(&(), &name, scope, &sampled).await;
+        caught.expect("the catch-up is answered");
         until("handed again", || !projector.all().is_empty()).await;
         app.shutdown().await;
     });

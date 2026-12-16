@@ -263,12 +263,47 @@ async fn drain<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(
 ) -> Vec<angzarr_bus::Served> {
     let (stop, mut watching) = {
         let hub = &bus.hub;
-        angzarr_bus::drain_to_heads(hub.store(), &hub.subscriptions())
+        let standing = hub.standing();
+        angzarr_bus::drain_to_heads(hub.store(), &standing, &hub.subscriptions())
             .await
             .unwrap()
     };
     let report = move |report: &angzarr_bus::Report<'_>| watching(report);
     vec![soon(bus.serve(stop, report)).await.unwrap()]
+}
+
+/// Every stream a subscription of `bus` is behind on asked to catch up
+/// when the bus is next served: a serve's start catches nothing up
+/// (decision 14.166), so a test of what a backlog meets asks for it.
+async fn owed<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(bus: &Bus<'_, S>) {
+    let hub = &bus.hub;
+    let standing = hub.standing();
+    let subscriptions = hub.subscriptions();
+    let asked = angzarr_bus::drain_to_heads(hub.store(), &standing, &subscriptions);
+    let _watching = asked.await.unwrap();
+}
+
+/// Serve `bus` as [`serve_until`] does, `live` run once every subscription
+/// of it is served: what a test commits for its handlers to be handed
+/// arrives while they are served, as a serve's start catches nothing up
+/// (decision 14.166).
+async fn serve_live<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(
+    bus: &mut Bus<'_, S>,
+    live: impl FnOnce(),
+    done: impl FnMut(&angzarr_bus::Served) -> bool,
+) -> angzarr_bus::Served {
+    let standing = bus.standing();
+    let names: Vec<String> = (bus.hub.subscriptions().into_iter())
+        .map(|(name, _)| name.to_string())
+        .collect();
+    let committed = async move {
+        for name in &names {
+            standing.wait(name).await;
+        }
+        live();
+    };
+    let (served, ()) = tokio::join!(serve_until(bus, done), committed);
+    served
 }
 
 /// Serve until `done` holds of what was reported so far (asked after each
@@ -360,13 +395,16 @@ async fn no_event_is_read_twice_per_handling() {
     );
 }
 
-/// Why: a host reports its projector not behind once it has caught up from
-/// the store (its readiness, never its health: decision 14.159), and reads
-/// that through the embedded bus, which
-/// holds the hub: the signal says caught up only after what the store held
-/// was handled, and not once the serve has ended.
+/// Why (decision 14.166): a serve's start catches nothing up, so a host
+/// reports its projector served once its transport attaches, the store's
+/// backlog unhanded; the backlog is the triggered catch-up's
+/// ([`Kernel::catch_up`]), which reaches a handler the registry does not
+/// hold through the bus that serves it, its sources its subscription's
+/// scope: ListBehindStreams names the stream, and CatchUp hands it through
+/// the bus, answered caught up, then level. Once the serve ends it is
+/// served no more.
 #[tokio::test]
-async fn a_host_reads_a_subscription_caught_up_through_the_bus() {
+async fn a_bus_served_handler_is_caught_up_through_the_kernel() {
     let registry = registry();
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
@@ -374,21 +412,65 @@ async fn a_host_reads_a_subscription_caught_up_through_the_bus() {
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
     work(&mut bus, &worker, 1).unwrap();
-    let caught = bus.caught_up();
-    assert!(!caught.is("worker"), "not served yet");
-    let host = caught.clone();
-    let mut done_when_caught = None;
-    serve_until(&mut bus, |_| {
-        let now = host.is("worker");
-        if now {
-            done_when_caught = Some(worker.done_of(&cover("account", 1)));
-        }
-        now
-    })
-    .await;
-    let done = done_when_caught.expect("caught up");
-    assert_eq!(done, [vec![0], vec![1]], "its backlog handled");
-    assert!(!caught.is("worker"), "its serve has ended");
+    let standing = bus.standing();
+    assert!(!standing.is("worker"), "not served yet");
+    let behind = kernel.behind_streams(&store, "worker", None).await.unwrap();
+    let behind: Vec<_> = behind
+        .iter()
+        .map(|b| (b.cover.clone(), b.behind()))
+        .collect();
+    assert_eq!(behind, [(cover("account", 1), 2)], "named while not served");
+    let (handle, stop) = angzarr_bus::stop();
+    let serving = bus.serve(stop, |_: &angzarr_bus::Report<'_>| {});
+    let host = async {
+        standing.wait("worker").await;
+        let at_start = worker.done_of(&cover("account", 1));
+        let every = crate::CatchUpScope::Behind(None);
+        let (first, second, third) = (at(30), at(31), at(32));
+        let caught = kernel.catch_up(&store, "worker", every.clone(), &first);
+        let caught = caught.await.unwrap();
+        let again = kernel.catch_up(&store, "worker", every, &second).await;
+        let named = crate::CatchUpScope::Stream(cover("account", 1));
+        let level = kernel.catch_up(&store, "worker", named, &third).await;
+        handle.fire();
+        (at_start, caught, again.unwrap(), level.unwrap())
+    };
+    let (served, (at_start, caught, again, level)) =
+        soon(async { tokio::join!(serving, host) }).await;
+    assert!(served.is_ok());
+    assert!(
+        at_start.is_empty(),
+        "its start handed nothing: {at_start:?}"
+    );
+    let answered: Vec<_> = (caught.iter())
+        .map(|c| (c.cover.clone(), c.from_position, c.position, c.outcome))
+        .collect();
+    let caught_up = crate::CatchUpOutcome::CaughtUp;
+    assert_eq!(answered, [(cover("account", 1), None, 2, caught_up)]);
+    assert_eq!(worker.done_of(&cover("account", 1)), [vec![0], vec![1]]);
+    assert!(again.is_empty(), "nothing behind once caught up: {again:?}");
+    let level: Vec<_> = level.iter().map(|c| c.outcome).collect();
+    assert_eq!(level, [crate::CatchUpOutcome::Level]);
+    assert!(!standing.is("worker"), "its serve has ended");
+}
+
+/// Why: a handler no registry holds and no living bus serves is not
+/// found: a bus dropped takes its subscriptions with it.
+#[tokio::test]
+async fn a_dropped_bus_serves_no_handler_a_catch_up_can_reach() {
+    let registry = registry();
+    let store = MemoryStore::new();
+    let worker = Worker::new("worker");
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    work(&mut bus, &worker, 1).unwrap();
+    assert!(kernel.behind_streams(&store, "worker", None).await.is_ok());
+    drop(bus);
+    let gone = kernel.behind_streams(&store, "worker", None).await;
+    assert!(
+        matches!(gone, Err(crate::CatchUpError::ComponentNotFound { .. })),
+        "{gone:?}"
+    );
 }
 
 /// A store that does not push is polled: its change token, on the timer.
@@ -416,13 +498,15 @@ async fn a_store_that_does_not_push_is_polled() {
 async fn a_failed_event_holds_its_stream_and_is_handed_again() {
     let registry = registry();
     let store = MemoryStore::new();
-    opened(&store, &registry, 1, 5);
-    opened(&store, &registry, 2, 7);
     let worker = Worker::new("worker").fail(cover("account", 1), 0);
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 2).unwrap();
-    let asked = [serve_until(&mut bus, |served| served.handled() >= 4).await];
+    let live = || {
+        opened(&store, &registry, 1, 5);
+        opened(&store, &registry, 2, 7);
+    };
+    let asked = [serve_live(&mut bus, live, |served| served.handled() >= 4).await];
     assert_eq!(
         failures(&asked),
         [("worker".to_string(), cover("account", 1), Some(0))]
@@ -450,7 +534,6 @@ async fn a_failed_event_holds_its_stream_and_is_handed_again() {
 async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
     let registry = registry();
     let store = MemoryStore::new();
-    opened(&store, &registry, 1, 5);
     let at_cap = cover("account", 1);
     let worker = Worker::new("worker")
         .fail(at_cap.clone(), 0)
@@ -466,7 +549,8 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
         .wait_with(&Soon);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
-    let asked = [serve_until(&mut bus, |served| served.handled() >= 1).await];
+    let live = || opened(&store, &registry, 1, 5);
+    let asked = [serve_live(&mut bus, live, |served| served.handled() >= 1).await];
     let held = (failures(&asked).into_iter())
         .filter(|(_, stream, at)| *stream == at_cap && *at == Some(0));
     assert_eq!(
@@ -630,8 +714,10 @@ async fn a_failed_tombstone_book_is_held_and_handed_again() {
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
     drain(&mut bus).await;
-    store.purge(sref(&purged), 2).ready().unwrap();
-    let asked = [serve_until(&mut bus, |served| served.handled() >= 1).await];
+    let live = || {
+        store.purge(sref(&purged), 2).ready().unwrap();
+    };
+    let asked = [serve_live(&mut bus, live, |served| served.handled() >= 1).await];
     assert_eq!(
         failures(&asked),
         [("worker".to_string(), purged.clone(), Some(2))]
@@ -1063,6 +1149,7 @@ async fn a_policys_failed_step_is_reported() {
         .unwrap();
     // Held at its step, the stream never reaches its head: the serve ends
     // on what it reported.
+    owed(&bus).await;
     let asked = [serve_until(&mut bus, |served| !served.failures().is_empty()).await];
     assert_eq!(
         failures(&asked).first(),
@@ -1084,6 +1171,7 @@ async fn a_served_policys_bug_held_at_its_trigger_is_dead_lettered_in_the_store(
     let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
         .unwrap();
+    owed(&bus).await;
     serve_until(&mut bus, |served| !served.failures().is_empty()).await;
     assert_eq!(position(&store, "unlucky", &cover("account", 1)), 1, "held");
     assert_eq!(
@@ -1109,6 +1197,7 @@ async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
     let undecodable = crate::toys::bus_policy(crate::toys::Undecodable);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), undecodable))
         .unwrap();
+    owed(&bus).await;
     serve_until(&mut bus, |served| !served.failures().is_empty()).await;
     assert_eq!(
         position(&store, "undecodable", &cover("account", 1)),
@@ -1122,16 +1211,31 @@ async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
     );
 }
 
+/// A serve's stop, once a failure was reported and the bus has run on for
+/// a while after it: long enough, on [`Soon`]'s waits, for a held stream
+/// to be asked again many times over.
+fn quiet_after_a_failure() -> impl FnMut(&angzarr_bus::Served) -> bool {
+    let mut first: Option<std::time::Instant> = None;
+    move |served| match (served.failures().is_empty(), first) {
+        (true, _) => false,
+        (false, None) => {
+            first = Some(std::time::Instant::now());
+            false
+        }
+        (false, Some(at)) => at.elapsed() > Duration::from_millis(100),
+    }
+}
+
 /// A served policy's stream parked by its failure (decision 14.163) is
-/// handed nothing while its letter stands: the bus holds the trigger and
-/// asks again, but never runs the policy on it again, so the letter is
-/// raised once. Guards PARK on the bus taken as a retry: the handler run
-/// again, and its failure raised again, at every redelivery.
+/// handed nothing while its letter stands: what arrives for it is dropped
+/// (the owner's ruling of 2026-12-16), never held and asked again, so the
+/// policy is never run on it again and the letter is raised once. Guards
+/// PARK on the bus taken as a retry: the handler run again, and its
+/// failure raised again, at every redelivery.
 #[tokio::test]
 async fn under_park_a_served_policys_parked_stream_is_not_run_again() {
     let store = MemoryStore::new();
     let registry = registry();
-    opened(&store, &registry, 1, 13);
     let log = crate::MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry)
         .log_with(&log)
@@ -1140,8 +1244,9 @@ async fn under_park_a_served_policys_parked_stream_is_not_run_again() {
     let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), unlucky))
         .unwrap();
-    let served = serve_until(&mut bus, |served| served.failures().len() >= 3).await;
-    assert!(served.failures().len() >= 3, "held and asked again");
+    let live = || opened(&store, &registry, 1, 13);
+    let served = serve_live(&mut bus, live, quiet_after_a_failure()).await;
+    assert_eq!(served.failures().len(), 1, "never held nor asked again");
     assert_eq!(log.lines().len(), 1, "raised once: {:?}", log.lines());
     assert_eq!(
         position(&store, "unlucky", &cover("account", 1)),
@@ -1168,6 +1273,7 @@ async fn under_park_a_served_policys_malformed_answer_parks_its_stream() {
     let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
     let mut bus = bus_on(&store, &kernel, &Never);
     bus.subscribe(bookkeeping()).unwrap();
+    owed(&bus).await;
     serve_until(&mut bus, |served| !served.failures().is_empty()).await;
     assert_eq!(
         position(&store, "bookkeeping", &cover("account", 1)),
@@ -2423,15 +2529,15 @@ fn under_park_or_halt_a_served_projectors_bug_is_held_at_its_letter() {
 }
 
 /// A served projector's stream parked by its failure (decision 14.163) is
-/// handed nothing while its letter stands: the bus holds the event and
-/// asks again, but never runs the projector on it again, so the letter is
-/// raised once, and the position stays. Guards PARK on the bus taken as a
+/// handed nothing while its letter stands: what arrives for it is dropped
+/// (the owner's ruling of 2026-12-16), never held and asked again, so the
+/// projector is never run on it again, the letter is raised once, and the
+/// position stays. Guards PARK on the bus taken as a
 /// retry, the projector failing again at every redelivery.
 #[tokio::test]
 async fn under_park_a_served_projectors_parked_stream_is_not_run_again() {
     let store = MemoryStore::new();
     let registry = registry();
-    opened(&store, &registry, 1, 13);
     let log = crate::MemoryDeadLetters::new();
     let kernel = kernel(&registry).log_with(&log);
     let mut bus = bus_on(&store, &kernel, &Soon);
@@ -2442,8 +2548,9 @@ async fn under_park_a_served_projectors_parked_stream_is_not_run_again() {
         scope, credit, projector,
     ))
     .unwrap();
-    let served = serve_until(&mut bus, |served| served.failures().len() >= 3).await;
-    assert!(served.failures().len() >= 3, "held and asked again");
+    let live = || opened(&store, &registry, 1, 13);
+    let served = serve_live(&mut bus, live, quiet_after_a_failure()).await;
+    assert_eq!(served.failures().len(), 1, "never held nor asked again");
     assert_eq!(log.letters().len(), 1, "raised once");
     assert_eq!(position(&store, "faulting", &cover("account", 1)), 0);
 }

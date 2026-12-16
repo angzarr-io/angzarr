@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use super::Settings;
 
-/// Why: the stream is a live feed, not the log (the hub catches up from
-/// the store, angzarr-project's A23), so by default it is bounded: an hour
+/// Why: the stream is a live feed, not the log (the hub fills a stream
+/// from the store, angzarr-project's A23), so by default it is bounded: an hour
 /// of messages, at most 256 MiB, never a server's disk filled by a feed no
 /// subscriber needs past the catch-up (slice 7e's scope note).
 #[test]

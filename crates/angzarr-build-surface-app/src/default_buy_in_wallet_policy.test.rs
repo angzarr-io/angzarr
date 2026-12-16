@@ -501,7 +501,8 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
     let scope = angzarr_bus::Scope::aggregate("buyin");
     let served = block_on(async {
         let subscriptions = [("policy-buyin-wallet", &scope)];
-        let (stop, watching) = angzarr_bus::drain_to_heads(store, &subscriptions)
+        let standing = bus.standing();
+        let (stop, watching) = angzarr_bus::drain_to_heads(store, &standing, &subscriptions)
             .await
             .unwrap();
         bus.serve(stop, watching).await.unwrap()

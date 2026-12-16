@@ -211,8 +211,10 @@ impl Sink for Handed {
 
 /// Why: a bounded stream (the defaults keep an hour, 256 MiB) drops what a
 /// subscriber behind it has not taken, and a wiped or replaced broker holds
-/// nothing; the subscriber still reaches every event, caught up from the
-/// store (angzarr-project's A23), the broker's copy only the live feed.
+/// nothing; the subscriber still reaches every event, its stream filled
+/// from the store when an event of it arrives (angzarr-project's A23;
+/// decision 14.166: never at the serve's start), the broker's copy only
+/// the live feed.
 #[tokio::test]
 async fn a_subscriber_behind_the_streams_retention_catches_up_from_the_store() {
     let run = run();
@@ -234,9 +236,12 @@ async fn a_subscriber_behind_the_streams_retention_catches_up_from_the_store() {
     let credit = Credit::new(NonZeroUsize::MIN);
     let subscription = Subscription::projector(Scope::aggregate(&aggregate), credit, projector);
     bus.subscribe(subscription).expect("subscribed");
+    let standing = bus.standing();
     let (handle, stop) = angzarr_bus::stop();
     let all = async {
-        while handed.seen.lock().unwrap().len() < 3 {
+        standing.wait("behind").await;
+        run.append(&stream).await;
+        while handed.seen.lock().unwrap().len() < 4 {
             handed.woken.notified().await;
         }
         handle.fire();
@@ -247,7 +252,10 @@ async fn a_subscriber_behind_the_streams_retention_catches_up_from_the_store() {
         .expect("caught up within the deadline");
     served.expect("served");
     let seen = handed.seen.lock().unwrap().clone();
-    let expected: Vec<_> = (0..3).map(|sequence| (stream.clone(), sequence)).collect();
-    assert_eq!(seen, expected, "every event, from the store");
-    assert_eq!(run.position("behind", &stream).await, 3);
+    let expected: Vec<_> = (0..4).map(|sequence| (stream.clone(), sequence)).collect();
+    assert_eq!(
+        seen, expected,
+        "every event, the first three from the store"
+    );
+    assert_eq!(run.position("behind", &stream).await, 4);
 }

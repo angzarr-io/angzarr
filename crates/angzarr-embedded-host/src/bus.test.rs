@@ -9,7 +9,7 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
+use angzarr_embedded::angzarr_bus::{Credit, Scope, Standing, Subscription};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
@@ -294,6 +294,20 @@ fn futures_ready<F: std::future::Future>(future: F) -> F::Output {
     }
 }
 
+/// Resolves once each of `names` is served on the App's bus (`standing`
+/// the App's): a serve's start catches nothing up (decision 14.166), so a
+/// test commits what its handlers are to be handed once they are served.
+async fn served(standing: Option<Standing>, names: &[&str]) {
+    let standing = standing.expect("it serves a bus");
+    let all = async {
+        for name in names {
+            standing.wait(name).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(20), all);
+    waited.await.expect("served in time");
+}
+
 /// Polled until `done` holds, on the runtime's timer, within a test's
 /// patience.
 async fn until(mut done: impl FnMut() -> bool) {
@@ -309,7 +323,7 @@ async fn until(mut done: impl FnMut() -> bool) {
 /// the transport and the subscriptions in one builder call, and a
 /// committed event reaches the bus-run projector, policy and process
 /// manager; the host never builds or serves angzarr's bus. Each
-/// subscription catches up, and shutdown drains the bus before it closes
+/// subscription is served, and shutdown drains the bus before it closes
 /// the store.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_manager() {
@@ -321,7 +335,12 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
         .start()
         .await
         .expect("the bus serves");
-    let caught_up = app.caught_up().expect("it serves a bus");
+    let standing = app.standing().expect("it serves a bus");
+    served(
+        Some(standing.clone()),
+        &["projector-table-seen", POLICY, MANAGER],
+    )
+    .await;
 
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
         .await
@@ -333,7 +352,7 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
     assert_eq!(pages(&store, &cover("table")).len(), 1);
     assert_eq!(seen.pages().len(), 1, "the projector handed the Seated");
     for name in ["projector-table-seen", POLICY, MANAGER] {
-        assert!(caught_up.is(name), "{name} caught up");
+        assert!(standing.is(name), "{name} served");
     }
 
     let stopped = app.shutdown().await;
@@ -598,7 +617,7 @@ async fn within<F: std::future::Future>(future: F) -> F::Output {
 /// store with a feed, the full scan the explicit choice for a store
 /// without one (docs/embedded/design/audit.md). The App's bus from a
 /// SQLite store learns of a commit from the store's feed: once its
-/// projector has caught up (its feed open, the feed's cursor taken), the
+/// projector is served (its feed open, the feed's cursor taken), the
 /// commit is delivered only after the feed is asked what changed.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
@@ -615,8 +634,8 @@ async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
         .start()
         .await
         .expect("the bus serves");
-    let caught_up = app.caught_up().expect("it serves a bus");
-    within(caught_up.wait(TOLD)).await;
+    let standing = app.standing().expect("it serves a bus");
+    within(standing.wait(TOLD)).await;
     let before = asked.load(std::sync::atomic::Ordering::SeqCst);
 
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
@@ -683,6 +702,7 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
         .start()
         .await
         .expect("the bus serves");
+    served(app.standing(), &[BROKEN]).await;
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
         .await
         .expect("handled");
@@ -804,9 +824,11 @@ impl angzarr_embedded::Wait for Held {
 /// discarded, and the App went on with no bus. It rejoins by itself, on
 /// gRPC's connection backoff (1 s, then 1.6 times longer, moved up to a
 /// fifth either side at random) waited out on the host's timer; meanwhile its
-/// handler reports BEHIND and the runtime stays ready; each failure is
-/// counted (`angzarr.serve_failed`, per subscription and reason); and the
-/// rejoined serve hands the handler what it is owed.
+/// handler is not served and the runtime stays ready; each failure is
+/// counted (`angzarr.serve_failed`, per subscription and reason). The
+/// rejoin catches nothing up (decision 14.166): what the handler is owed
+/// is handed by the rejoined serve at a catch-up an operator triggers
+/// ([`App::catch_up`]).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
     let store = MemoryStore::new();
@@ -825,21 +847,29 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         .start()
         .await
         .expect("the bus serves");
-    let caught_up = app.caught_up().expect("it serves a bus");
+    let standing = app.standing().expect("it serves a bus");
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
         .await
         .expect("handled");
 
     until(|| held.waits.lock().unwrap().len() == 1).await;
     assert!(
-        !caught_up.is("projector-table-seen"),
-        "behind while rejoining"
+        !standing.is("projector-table-seen"),
+        "not served while rejoining"
     );
     assert!(app.runtime_conditions().statuses().readiness);
     held.go.notify_one();
     until(|| held.waits.lock().unwrap().len() == 2).await;
     held.go.notify_one();
-    until(|| !seen.pages().is_empty()).await;
+    within(standing.wait("projector-table-seen")).await;
+    assert!(seen.pages().is_empty(), "the rejoin caught nothing up");
+    let stream = angzarr_embedded::CatchUpScope::Stream(cover("table"));
+    let at = sampled(2);
+    let caught = app.catch_up(&(), "projector-table-seen", stream, &at);
+    let caught = caught.await.expect("answered");
+    let outcomes: Vec<_> = caught.iter().map(|c| c.outcome).collect();
+    assert_eq!(outcomes, [angzarr_embedded::CatchUpOutcome::CaughtUp]);
+    assert_eq!(seen.pages().len(), 1, "what it is owed, by the catch-up");
 
     // The transport's failure, as the bus carries it: the store's
     // unavailable, under its code.
@@ -883,6 +913,7 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
     until(|| held.waits.lock().unwrap().len() == 1).await;
     assert_eq!(*held.waits.lock().unwrap(), [Duration::from_millis(30)]);
     held.go.notify_one();
+    served(app.standing(), &["projector-table-seen"]).await;
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
         .await
         .expect("handled");
@@ -953,6 +984,8 @@ async fn the_hosts_serve_report_callback_is_told_each_failure_and_each_item() {
         "the failure is told before the serve rejoins"
     );
     held.go.notify_one();
+    let standing = app.standing().expect("it serves a bus");
+    within(standing.wait("projector-table-seen")).await;
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
         .await
         .expect("handled");
@@ -1048,6 +1081,7 @@ async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
         .start()
         .await
         .expect("the bus serves");
+    served(app.standing(), &["projector-table-seen"]).await;
     let writer = App::builder(OneStore::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .start()
@@ -1090,6 +1124,7 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
         .await
         .expect("the bus serves");
     assert!(app.runtime_readiness().conditions.is_empty());
+    served(app.standing(), &[POLICY]).await;
     let full = angzarr_embedded::StoreError::unwritable(Cause::new("x-disk-full", []));
     faulty.fail(std::iter::repeat_n(Fault::Error(full), 64));
     let writer = App::builder(OneStore::new(store.clone()), registry())
@@ -1143,7 +1178,8 @@ async fn served_seen(
 /// lost: the serve ends on it and is not rejoined (the host's timer is
 /// never asked for a backoff), the runtime reports STORE_LOST, taking its
 /// liveness down for the restart that mends it, and no letter is kept.
-/// After the restart (an App over the store again) the event is handed
+/// After the restart (an App over the store again), which catches nothing
+/// up (decision 14.166), a catch-up an operator triggers hands the event
 /// again.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again_after_a_restart() {
@@ -1154,6 +1190,8 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
     let faulty = FaultyStore::new(store.clone());
     let (seen, held, reports) = (Seen::default(), Held::default(), Reports::default());
     let app = served_seen(&faulty, &seen, &held, &reports).await;
+    let standing = app.standing().expect("it serves a bus");
+    within(standing.wait("projector-table-seen")).await;
     let lost = angzarr_embedded::StoreError::Lost {
         cause: Cause::new("x-file-moved", []),
     };
@@ -1189,8 +1227,14 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
 
     let again = Seen::default();
     let restarted = served_seen(&faulty, &again, &held, &Reports::default()).await;
-    until(|| !again.pages().is_empty()).await;
-    assert_eq!(again.pages().len(), 1, "handed again after the restart");
+    let standing = restarted.standing().expect("it serves a bus");
+    within(standing.wait("projector-table-seen")).await;
+    assert!(again.pages().is_empty(), "the restart caught nothing up");
+    let stream = angzarr_embedded::CatchUpScope::Stream(cover("table"));
+    let at = sampled(2);
+    let caught = restarted.catch_up(&(), "projector-table-seen", stream, &at);
+    assert!(caught.await.is_ok(), "answered");
+    assert_eq!(again.pages().len(), 1, "handed again at the catch-up");
     restarted.shutdown().await;
     writer.shutdown().await;
 }

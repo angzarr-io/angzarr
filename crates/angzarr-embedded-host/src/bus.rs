@@ -21,8 +21,8 @@
 //! ([`AppBuilder::spawn_on`](crate::AppBuilder::spawn_on)): no thread,
 //! runtime or task of its own, and no connection: the transport, and the
 //! client under it, are the host's.
-//! [`App::caught_up`](crate::App::caught_up) says where each subscription
-//! stands against the store (its catch-up pass, its held streams), and
+//! [`App::standing`](crate::App::standing) says where each subscription
+//! stands (served by a running serve, its held streams), and
 //! [`App::readiness`](crate::App::readiness) each component's readiness,
 //! its letters counted: never its health. [`App::shutdown`](crate::App::shutdown)
 //! stops the bus first and awaits its drain (positions recorded, the
@@ -34,8 +34,11 @@
 //! by the host's code or a restart (decision 14.164; angzarr-project's
 //! `health.md` §6): on [`REJOIN`]'s backoff or the host's, waited out on
 //! the host's timer and reset once a rejoined serve receives a message.
-//! Meanwhile its handlers report BEHIND (the bus's caught-up handle clears
-//! as a serve ends) and the runtime's readiness is untouched. Each failure
+//! Meanwhile its handlers are not served (the bus's standing clears as a
+//! serve ends) and the runtime's readiness is untouched. A rejoin, like a
+//! start, catches nothing up (decision 14.166): a stream is caught up when
+//! an event of it arrives, or by a catch-up an operator triggers
+//! ([`App::catch_up`](crate::App::catch_up)). Each failure
 //! is logged (`angzarr_embedded::log::serve_failed`), counted
 //! (`angzarr.serve_failed`, once for each subscription the serve served)
 //! and told to the host's report callback
@@ -72,9 +75,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
-    self, CaughtUp, Delivery, Feed, Following, Handler, Lost as _, MaybeSend, Opening,
-    PullTransport, Pumped, RetryPolicy, Served, Settle, Stop, StopHandle, StoreTransport,
-    Subscription,
+    self, Delivery, Feed, Following, Handler, Lost as _, MaybeSend, Opening, PullTransport, Pumped,
+    RetryPolicy, Served, Settle, Standing, Stop, StopHandle, StoreTransport, Subscription,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -275,9 +277,9 @@ pub(crate) fn unheard() -> OnReport {
 /// What a bus's serve ends with: what it served, or why it stopped.
 pub(crate) type Ended = Result<Served, KernelError>;
 
-/// What the bus's subscriptions came to at its start: the caught-up handle
-/// of a bus that serves, or the subscription refused.
-type Subscribed = Result<CaughtUp, Misconfigured>;
+/// What the bus's subscriptions came to at its start: the standing of a
+/// bus that serves, or the subscription refused.
+type Subscribed = Result<Standing, Misconfigured>;
 
 /// A bus's serve, type-erased: given the App's parts, its store's wedge
 /// watch, its subscriptions,
@@ -310,7 +312,7 @@ fn wall_clock() -> Timestamp {
 async fn serve<B>(
     mut bus: B,
     subscriptions: Vec<BusSubscription>,
-    (caught_up, rejoin): (CaughtUp, Rejoin<'_>),
+    (standing, rejoin): (Standing, Rejoin<'_>),
     stop: Stop,
     told: oneshot::Sender<Subscribed>,
 ) -> Ended
@@ -329,7 +331,7 @@ where
             return Ok(Served::default());
         }
     }
-    drop(told.send(Ok(caught_up)));
+    drop(told.send(Ok(standing)));
     let mut attempt = 0;
     loop {
         let received = AtomicBool::new(false);
@@ -445,9 +447,9 @@ where
                 conditions: core.conditions(),
             };
             let bus = Bus::over(Pumped::new(paused), host);
-            let caught_up = bus.caught_up();
+            let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);
-            serve(bus, subscriptions, (caught_up, rejoin), stop, told).await
+            serve(bus, subscriptions, (standing, rejoin), stop, told).await
         })
     })
 }
@@ -488,9 +490,9 @@ where
                 conditions: core.conditions(),
             };
             let bus = Bus::over(Pumped::new(paused), host);
-            let caught_up = bus.caught_up();
+            let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);
-            serve(bus, subscriptions, (caught_up, rejoin), stop, told).await
+            serve(bus, subscriptions, (standing, rejoin), stop, told).await
         })
     })
 }
@@ -506,7 +508,7 @@ pub(crate) struct Planned {
 pub(crate) struct Hosted {
     stop: StopHandle,
     task: Option<Joined<Ended>>,
-    pub(crate) caught_up: CaughtUp,
+    pub(crate) standing: Standing,
     /// Each subscription's kind, by its name: what its readiness reports
     /// it as.
     pub(crate) kinds: BTreeMap<String, ComponentKind>,
@@ -551,10 +553,10 @@ pub(crate) async fn start(
     let serving = (planned.launch)(core, held, watch, planned.subscriptions, stop, told);
     let task = spawned(spawn, serving);
     match said.await {
-        Ok(Ok(caught_up)) => Started::Serving(Hosted {
+        Ok(Ok(standing)) => Started::Serving(Hosted {
             stop: stop_handle,
             task: Some(task),
-            caught_up,
+            standing,
             kinds,
         }),
         Ok(Err(refused)) => {

@@ -578,7 +578,8 @@ async fn drain(app: &App<OneStore<SqliteStore>>, (name, subscription): Named) ->
     let mut bus = Bus::new(host);
     bus.subscribe(subscription).expect("the bus takes it");
     let table = Scope::aggregate("table");
-    let (stop, watching) = drain_to_heads(store, &[(name, &table)])
+    let standing = bus.standing();
+    let (stop, watching) = drain_to_heads(store, &standing, &[(name, &table)])
         .await
         .expect("the heads are read");
     let served = bus.serve(stop, watching);

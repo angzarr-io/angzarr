@@ -994,13 +994,17 @@ impl Coordinator {
     }
 
     /// The start: the outbox entries a crash left unsent, sent
-    /// ([`Kernel::resume`]); no stream is caught up.
+    /// ([`Kernel::resume`]); then each handler its letters hold within its
+    /// park bound caught up ([`Kernel::lift_at_restart`]), and no other.
+    /// What the two read is counted for the start.
     pub(crate) async fn resume(&mut self) -> Result<Recorded, Failure<Infallible>> {
         let registry = self.registry();
         let sampled = self.samples.next_sample();
         let store = crate::tests::catch_up::Counted::over(self.store.clone());
         let kernel = self.kernel(&registry);
         let resumed = self.logged.during(kernel.resume(&store, &sampled)).await;
+        let lifted = kernel.lift_at_restart(&store, &sampled);
+        let _lifted = self.logged.during(lifted).await;
         self.caught.start = Some(store.counts());
         resumed
     }

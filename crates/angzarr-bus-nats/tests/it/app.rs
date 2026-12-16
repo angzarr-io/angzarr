@@ -152,10 +152,11 @@ async fn until(mut done: impl FnMut() -> bool) {
 
 /// Why: ctxloom's projectors move to the bus, over JetStream; the host must
 /// add NATS delivery with a builder call and never build or serve
-/// angzarr's bus. One event committed before the App starts is caught up
-/// from the store; one committed after it is published to JetStream by the
-/// kernel and delivered from the feed; each reaches the bus-run projector
-/// once, in order, and shutdown drains the bus.
+/// angzarr's bus. One event committed before the App starts is not handed
+/// at its start (decision 14.166); one committed after it is published to
+/// JetStream by the kernel and delivered from the feed, and its stream is
+/// filled from the store first: each reaches the bus-run projector once,
+/// in order, and shutdown drains the bus.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     let server = NatsServer::start();
@@ -188,9 +189,9 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
         .start()
         .await
         .expect("the app starts");
-    let caught_up = app.caught_up().expect("a bus");
-    caught_up.wait("projector-table-seen").await;
-    until(|| seen.sequences() == [0]).await;
+    let standing = app.standing().expect("a bus");
+    standing.wait("projector-table-seen").await;
+    assert!(seen.sequences().is_empty(), "its start caught nothing up");
 
     let (book, sampled) = seat(2);
     app.handle(book, &sampled).await.expect("handled");

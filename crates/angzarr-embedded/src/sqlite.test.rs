@@ -832,7 +832,8 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
     let scope = angzarr_bus::Scope::aggregate("account");
     let subscription = angzarr_bus::Subscription::projector(scope.clone(), credit, quiet);
     assert!(bus.subscribe(subscription).is_ok());
-    let (stop, mut watching) = angzarr_bus::drain_to_heads(&store, &[("quiet", &scope)])
+    let standing = bus.standing();
+    let (stop, mut watching) = angzarr_bus::drain_to_heads(&store, &standing, &[("quiet", &scope)])
         .await
         .unwrap();
     let report = move |report: &angzarr_bus::Report<'_>| watching(report);

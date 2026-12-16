@@ -35,7 +35,7 @@
 //! A letter whose sender names no component counts against none.
 //!
 //! Where the held streams and HALTED come from is the runtime's (the
-//! bus's `CaughtUp` for a served handler, the runtime's failure setting
+//! bus's `Standing` for a served handler, the runtime's failure setting
 //! for HALTED); [`LetterCount::readiness`] puts the parts together.
 //!
 //! [`DeadLetterStore`]: crate::DeadLetterStore

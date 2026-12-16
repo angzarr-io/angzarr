@@ -99,6 +99,9 @@ struct Spy {
     failing: Mutex<Vec<u64>>,
     /// Every call fails while set.
     failing_always: AtomicBool,
+    /// Every call is answered stopped (its handler halted or its stream
+    /// parked: dropped) while set.
+    stopped: AtomicBool,
     in_flight: AtomicUsize,
     /// The next this many dead letters cannot be kept.
     letter_fails: AtomicUsize,
@@ -177,6 +180,9 @@ impl Spy {
             yields().await;
         }
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if self.stopped.load(Ordering::SeqCst) {
+            return Answer::Dropped;
+        }
         let marker = marker_of(item.page);
         let root = item.stream.root.as_ref().map_or(0, |root| root.value[0]);
         let at = item.sequence;
@@ -294,18 +300,14 @@ struct Probe {
     recovery_down: AtomicBool,
     /// The next this many events of a recovery fail to be read.
     recovery_fails: AtomicUsize,
-    /// Every read, a recovery's, a resolution's or a listing's, meets the
-    /// store lost for good, while set.
+    /// Every read, a recovery's or a resolution's, meets the store lost
+    /// for good, while set.
     lost: AtomicBool,
-    /// How many times the store's streams were listed for a catch-up.
-    listings: AtomicUsize,
 }
 
 struct SpyReads<'h> {
     inner: StoreRead<'h, MemoryStore>,
     probe: Arc<Probe>,
-    /// Whether it lists the store's streams for a catch-up.
-    lists: bool,
 }
 
 struct SpyPages<'a> {
@@ -325,19 +327,6 @@ impl Recover for SpyReads<'_> {
         SpyPages {
             inner: self.inner.recover(stream, from, to),
             probe: self.probe.clone(),
-        }
-    }
-    /// None unless it lists: a scripted rig's deliveries are its feed's
-    /// alone, so a test sees only what its feed carried and the recoveries
-    /// that follow from it (the catch-up itself is the bus suite's).
-    async fn heads(&self, aggregate: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.probe.listings.fetch_add(1, Ordering::SeqCst);
-        if self.probe.lost.load(Ordering::SeqCst) {
-            return Err(lost());
-        }
-        match self.lists {
-            true => self.inner.heads(aggregate).await,
-            false => Ok(Vec::new()),
         }
     }
 }
@@ -446,40 +435,19 @@ impl Rig {
         rig
     }
 
-    /// A hub over `transport`, reading through the probe, catching up
-    /// nothing: what it hands is what `transport` carried.
+    /// A hub over `transport`, reading through the probe: what it hands is
+    /// what `transport` carried, and what the lane fills before it.
     fn hub<T>(&self, transport: T) -> Hub<'_, Pumped<T>, Store, SpyDispatch, SpyReads<'_>>
     where
         T: angzarr_bus::PullTransport,
     {
-        self.hub_listing(transport, false)
-    }
-
-    /// A hub over the store's own transport, catching up from the store
-    /// what the store held before it attached.
-    fn catching_up<T>(&self, transport: T) -> Hub<'_, Pumped<T>, Store, SpyDispatch, SpyReads<'_>>
-    where
-        T: angzarr_bus::PullTransport,
-    {
-        self.hub_listing(transport, true)
-    }
-
-    fn hub_listing<T>(
-        &self,
-        transport: T,
-        lists: bool,
-    ) -> Hub<'_, Pumped<T>, Store, SpyDispatch, SpyReads<'_>>
-    where
-        T: angzarr_bus::PullTransport,
-    {
-        self.hub_timed(transport, lists, Sleeps)
+        self.hub_timed(transport, Sleeps)
     }
 
     /// A hub waiting on `timer`.
     fn hub_timed<T>(
         &self,
         transport: T,
-        lists: bool,
         timer: impl angzarr_bus::Timer + 'static,
     ) -> Hub<'_, Pumped<T>, Store, SpyDispatch, SpyReads<'_>>
     where
@@ -488,7 +456,6 @@ impl Rig {
         let reads = SpyReads {
             inner: StoreRead::new(self.run.memory()),
             probe: self.probe.clone(),
-            lists,
         };
         Hub::reading(
             Pumped::new(transport),
@@ -550,10 +517,10 @@ async fn serve_stopped<B: Bus>(
 }
 
 /// Serve `bus` what the store holds for subscription `name` over `AGGREGATE`
-/// now, then stop it.
-async fn serve_to_heads<B: Bus>(bus: &mut B, run: &Run, name: &str) -> Served {
+/// now, caught up through `standing` (the bus's), then stop it.
+async fn serve_to_heads<B: Bus>(bus: &mut B, standing: &Standing, run: &Run, name: &str) -> Served {
     let scope = Scope::aggregate(AGGREGATE);
-    let (stopped, mut watching) = drain_to_heads(run.memory(), &[(name, &scope)])
+    let (stopped, mut watching) = drain_to_heads(run.memory(), standing, &[(name, &scope)])
         .await
         .unwrap();
     let report = move |report: &Reported<'_>| watching(report);
@@ -573,6 +540,27 @@ async fn serve_to_heads<B: Bus>(bus: &mut B, run: &Run, name: &str) -> Served {
     }
 }
 
+/// Serve `bus` as [`serve`] does, `count` events committed to `stream()`
+/// once subscription `name` is served on `standing` (the bus's): a serve's
+/// start catches nothing up (decision 14.166), so what a test hands its
+/// handler over the store's transport arrives while it is served.
+async fn serve_live<B: Bus>(
+    bus: &mut B,
+    (standing, name): (&Standing, &str),
+    run: &Run,
+    count: u64,
+    done: impl FnMut() -> bool,
+) -> Served {
+    let live = async {
+        standing.wait(name).await;
+        for _ in 0..count {
+            Harness::append(run, &stream()).await;
+        }
+    };
+    let (served, ()) = tokio::join!(serve(bus, done), live);
+    served
+}
+
 fn reference(sequence: u64) -> (Cover, u64, Body) {
     (stream(), sequence, Body::Reference)
 }
@@ -582,10 +570,12 @@ fn reference(sequence: u64) -> (Cover, u64, Body) {
 #[tokio::test(start_paused = true)]
 async fn a_projectors_position_is_the_hubs_and_a_policys_its_dispatchs() {
     let rig = Rig::with(2).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 1);
     let policy = Subscription::policy(one(), "policy".to_string());
     assert!(hub.subscribe(policy).is_ok());
+    hub.standing().ask("projector", stream(), 2);
+    hub.standing().ask("policy", stream(), 2);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 4).await;
     assert_eq!(rig.position("projector").await, 2, "the hub's write");
@@ -666,7 +656,7 @@ async fn a_hub_hands_back_its_dispatch_and_its_transport() {
 #[tokio::test(start_paused = true)]
 async fn a_hub_names_its_subscriptions_and_scopes_and_its_store() {
     let rig = Rig::with(0).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     let two = Subscription::projector(
         Scope::of(AGGREGATE, &["second"]),
         credit(1),
@@ -858,6 +848,36 @@ async fn a_failing_event_that_arrived_is_handed_again_before_any_after_it() {
     assert_eq!(rig.spy.seen.lock().unwrap().calls, 4, "0 failed once");
 }
 
+/// The owner's ruling of 2026-12-16: while a handler is stopped (halted,
+/// or its stream parked) what arrives for it is dropped, never held: each
+/// delivery settled handled, the position kept, nothing handed again on a
+/// retry delay. Guards a halted handler's stream redelivered on the
+/// backoff for as long as its halt lasts.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_its_stopped_handler_answers_is_dropped_its_position_kept() {
+    let rig = Rig::with(3).await;
+    rig.spy.stopped.store(true, Ordering::SeqCst);
+    let script = Scripted::new([reference(0), reference(1), reference(2)]);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut hub, move || spy.seen.lock().unwrap().calls >= 3).await;
+    let settled: Vec<_> = (script.settled().into_iter())
+        .map(|(_, sequence, _, settle)| (sequence, settle))
+        .collect();
+    assert_eq!(
+        settled,
+        [
+            (0, Settle::Handled),
+            (1, Settle::Handled),
+            (2, Settle::Handled)
+        ],
+        "each dropped, none held for a redelivery"
+    );
+    assert!(rig.spy.handed().is_empty());
+    assert_eq!(rig.position("projector").await, 0, "the position kept");
+}
+
 #[tokio::test(start_paused = true)]
 async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
     let rig = Rig::with(3).await;
@@ -937,7 +957,7 @@ async fn a_stream_held_at_a_failure_is_named_until_its_position_moves() {
     };
     let mut hub = rig.hub(script).retrying(policy, || 0.0);
     rig.project(&mut hub, "projector", 1);
-    let watching = hub.caught_up();
+    let watching = hub.standing();
     let spy = rig.spy.clone();
     let (mut named, mut after) = (None, None);
     serve(&mut hub, || {
@@ -999,14 +1019,15 @@ async fn a_held_event_is_not_handed_again_before_its_retry_delay_whatever_arrive
 /// `tokio::time::sleep`, made eager, on a paused clock.
 #[tokio::test(start_paused = true)]
 async fn a_held_event_is_handed_again_after_one_retry_delay_not_two() {
-    let rig = Rig::with(2).await;
+    let rig = Rig::with(0).await;
     rig.spy.failing.lock().unwrap().push(0);
     let delay = Duration::from_millis(200);
-    let mut hub =
-        (rig.catching_up(transport_of(&rig.run, &Sleeps))).retrying(delayed(delay), || 0.0);
+    let mut hub = (rig.hub(transport_of(&rig.run, &Sleeps))).retrying(delayed(delay), || 0.0);
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
-    serve(&mut hub, move || spy.handed().len() >= 2).await;
+    let standing = hub.standing();
+    let at = (&standing, "projector");
+    serve_live(&mut hub, at, &rig.run, 2, move || spy.handed().len() >= 2).await;
     let times = rig.spy.seen.lock().unwrap().times.clone();
     assert_eq!(rig.spy.handed(), [0, 1]);
     let waited = times[1] - times[0];
@@ -1174,11 +1195,13 @@ async fn a_recovery_that_numbers_an_event_wrongly_holds_there_and_is_never_hande
 #[tokio::test(start_paused = true)]
 async fn a_purged_streams_tombstone_is_handed_as_an_event_and_the_position_moves_past_it() {
     let rig = Rig::with(2).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 1);
+    hub.standing().ask("projector", stream(), 2);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 2).await;
     Harness::purge(&rig.run, &stream()).await;
+    hub.standing().ask("projector", stream(), 3);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 3).await;
     let handed = rig.spy.handed();
@@ -1344,11 +1367,12 @@ impl angzarr_bus::Positions for Counting {
 async fn a_subscription_with_its_own_tracker_reads_its_marks_once_and_records_each_handled_event() {
     let rig = Rig::with(3).await;
     let tracker = Arc::new(Counting::default());
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     let scope = Scope::aggregate(AGGREGATE);
     let own = Subscription::projector(scope, credit(1), "projector".to_string())
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
+    hub.standing().ask("projector", stream(), 3);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 3).await;
     assert_eq!(
@@ -1368,7 +1392,7 @@ async fn a_subscription_with_its_own_tracker_reads_its_marks_once_and_records_ea
 #[tokio::test(start_paused = true)]
 async fn a_policy_on_a_tracker_that_cannot_commit_with_outputs_is_refused_and_a_projector_is_not() {
     let rig = Rig::with(0).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     let tracker = Arc::new(Counting::default());
     let policy = Subscription::policy(one(), "policy".to_string()).positions(tracker.clone());
     assert_eq!(
@@ -1477,12 +1501,11 @@ where
 }
 
 /// Why: a projector that keeps its own durable marks (its own database, its
-/// view and marks committed in one transaction) was re-offered every old
-/// sequence: the hub opened the store's transport at the store's position
-/// records or at 0, never at the tracker's own. Restarted, it is opened at
-/// its tracker's mark: the transport's first delivery is the first
-/// sequence the tracker has not handled, not 0 and not the store's record
-/// under the same name.
+/// view and marks committed in one transaction) must not be re-offered an
+/// old sequence: restarted, its transport is opened at its tracker's marks,
+/// not 0 and not the store's record under the same name. Its start delivers
+/// nothing (decision 14.166); once an event of the stream arrives, the
+/// first delivery is the first sequence the tracker has not handled.
 #[tokio::test(start_paused = true)]
 async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark() {
     let rig = Rig::with(5).await;
@@ -1493,14 +1516,20 @@ async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark
         inner: transport_of(&rig.run, &Soon),
         delivered: delivered.clone(),
     };
-    let mut hub = rig.catching_up(watched);
+    let mut hub = rig.hub(watched);
     let scope = Scope::aggregate(AGGREGATE);
     let own = Subscription::projector(scope, credit(1), "projector".to_string())
         .positions(tracker.clone());
     assert!(hub.subscribe(own).is_ok());
     let spy = rig.spy.clone();
-    serve(&mut hub, move || spy.handed().len() >= 2).await;
-    assert_eq!(rig.spy.handed(), [3, 4], "handed what is past its mark");
+    let standing = hub.standing();
+    let at = (&standing, "projector");
+    serve_live(&mut hub, at, &rig.run, 1, move || spy.handed().len() >= 3).await;
+    assert_eq!(
+        rig.spy.handed(),
+        [3, 4, 5],
+        "what is past its mark, not 0 nor the store's record"
+    );
     let first = delivered.lock().unwrap().first().cloned();
     assert_eq!(
         first,
@@ -1567,7 +1596,7 @@ async fn an_endless_patience_retries_in_place_until_stopped() {
         ..angzarr_bus::Patience::default()
     };
     let script = Scripted::new([reference(3)]);
-    let mut hub = rig.hub_timed(script, false, AtOnce).patient(endless);
+    let mut hub = rig.hub_timed(script, AtOnce).patient(endless);
     rig.project(&mut hub, "projector", 1);
     let probe = rig.probe.clone();
     serve(&mut hub, move || probe.recovers.load(Ordering::SeqCst) > 3).await;
@@ -1743,17 +1772,33 @@ async fn a_resolution_that_meets_a_lost_store_ends_the_serve_and_is_never_read_a
     assert_eq!(script.settled(), [], "left unsettled");
 }
 
-/// Why (decision 14.164): the catch-up's listing of the store's streams,
-/// otherwise retried until it lands, ends the serve on a store lost for
-/// good.
+/// Why (decision 14.166): a serve's start reads no event of the store: it
+/// lists no stream and recovers none, so even a store lost for good is not
+/// met until a delivery asks a read of it, and the serve stops cleanly.
 #[tokio::test(start_paused = true)]
-async fn a_catch_up_listing_that_meets_a_lost_store_ends_the_serve() {
+async fn a_serve_reads_no_event_at_its_start() {
     let rig = Rig::with(1).await;
     rig.probe.lost.store(true, Ordering::SeqCst);
-    let mut hub = rig.catching_up(Scripted::new([]));
+    let mut hub = rig.hub(Scripted::new([]));
     rig.project(&mut hub, "projector", 1);
-    assert_eq!(ended(&mut hub).await, lost());
-    assert_eq!(rig.probe.listings.load(Ordering::SeqCst), 1, "listed once");
+    let standing = hub.standing();
+    let (handle, stopped) = stop();
+    let host = async {
+        standing.wait("projector").await;
+        for _ in 0..64 {
+            yields().await;
+        }
+        handle.fire();
+    };
+    let serving = hub.serve(stopped, |_: &Reported<'_>| {});
+    let (served, ()) = beside(serving, host).await;
+    assert!(served.is_ok(), "it stops cleanly");
+    assert_eq!(rig.probe.recovers.load(Ordering::SeqCst), 0, "no recovery");
+    assert_eq!(
+        rig.probe.resolves.load(Ordering::SeqCst),
+        0,
+        "no resolution"
+    );
     assert!(rig.spy.handed().is_empty(), "nothing handed");
 }
 
@@ -2030,7 +2075,7 @@ async fn trail(run: Run, seed: u64) -> Vec<(u8, u64)> {
         spy: Arc::default(),
         probe: Arc::default(),
     };
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 3);
     let mut random = Lcg(seed);
     for _ in 0..25 {
@@ -2050,7 +2095,8 @@ async fn trail(run: Run, seed: u64) -> Vec<(u8, u64)> {
                 }
             }
         }
-        serve_to_heads(&mut hub, &rig.run, "projector").await;
+        let standing = hub.standing();
+        serve_to_heads(&mut hub, &standing, &rig.run, "projector").await;
     }
     let trail = rig.spy.seen.lock().unwrap().trail.clone();
     trail
@@ -2069,95 +2115,84 @@ async fn following_a_random_history_by_the_feed_or_by_a_full_scan_hands_the_same
     }
 }
 
-// ---------------------------------------------------------------- caught up
+// ---------------------------------------------------------------- standing
 
-/// Why: a host reports a subscription current once the hub has caught it
-/// up from the store (its readiness, never its health: decision 14.159),
-/// and each subscription is current on its own. One whose
-/// handler is still working through the store's backlog must not be
-/// reported current because another, beside it on the same hub, is done.
+/// Why: a triggered catch-up (decision 14.166) answers once what it asked is
+/// handled, each subscription on its own: one whose handler is still
+/// working through its backlog must not hold back the answer of another
+/// beside it on the same hub, nor be answered because the other was.
 #[tokio::test(start_paused = true)]
-async fn a_subscription_caught_up_is_signalled_while_another_still_catching_up_is_not() {
+async fn a_triggered_catch_up_answers_each_subscription_on_its_own() {
     let rig = Rig::with(2).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "fast", 1);
     rig.project(&mut hub, "slow", 1);
     rig.spy.stall("slow");
-    let caught = hub.caught_up();
-    let spy = rig.spy.clone();
-    let mut slow_when_fast = None;
-    serve(&mut hub, || {
-        if slow_when_fast.is_none() && caught.is("fast") {
-            slow_when_fast = Some(caught.is("slow"));
-            spy.release("slow");
-        }
-        caught.is("slow")
-    })
-    .await;
-    assert_eq!(
-        slow_when_fast,
-        Some(false),
-        "fast was caught up, and slow, still catching up, was not"
-    );
-    assert_eq!(
-        rig.position("slow").await,
-        2,
-        "slow caught up once released"
-    );
-}
-
-/// Why: current means the subscription has been caught up in a serve that
-/// is running. Before its first serve nothing has caught it up, and once
-/// its serve has ended nothing serves it: a host must not report it
-/// current in either case.
-#[tokio::test(start_paused = true)]
-async fn a_subscription_is_not_caught_up_before_its_serve_nor_after_it() {
-    let rig = Rig::with(2).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
-    let caught = hub.caught_up();
-    rig.project(&mut hub, "projector", 1);
-    assert!(!caught.is("projector"), "subscribed, not yet served");
-    let during = caught.clone();
-    serve(&mut hub, move || during.is("projector")).await;
-    assert!(!caught.is("projector"), "its serve has ended");
-}
-
-/// Why: a host reports a subscription current when the catch-up ends,
-/// woken by it, with no polling loop of its own (a readiness watch streams
-/// the change); and only once what the store held is handled, so a sync read
-/// of the projection after it sees every event committed before the serve.
-#[tokio::test(start_paused = true)]
-async fn a_host_waiting_on_a_subscription_is_woken_once_its_backlog_is_handled() {
-    let rig = Rig::with(2).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
-    rig.project(&mut hub, "projector", 1);
-    let caught = hub.caught_up();
+    let standing = hub.standing();
     let (handle, stopped) = stop();
     let host = async {
-        caught.wait("projector").await;
+        let slow = standing.catch_up("slow", stream(), 2);
+        let fast = async {
+            standing.catch_up("fast", stream(), 2).await;
+            let slow_when_fast = rig.position("slow").await;
+            rig.spy.release("slow");
+            slow_when_fast
+        };
+        let (slow, slow_when_fast) = tokio::join!(slow, fast);
+        handle.fire();
+        (slow, slow_when_fast)
+    };
+    let serving = hub.serve(stopped, |_: &Reported<'_>| {});
+    let (served, (slow, slow_when_fast)) = beside(serving, host).await;
+    assert!(served.is_ok());
+    assert_eq!(slow_when_fast, 0, "fast was answered, slow still stalled");
+    assert_eq!(slow.settle, Settle::Handled, "slow answered once released");
+    assert_eq!(rig.position("slow").await, 2);
+    assert_eq!(rig.position("fast").await, 2);
+}
+
+/// Why: current means the subscription is served by a serve that is
+/// running. Before its first serve nothing serves it, and once its serve
+/// has ended nothing does: a host must not report it current in either
+/// case.
+#[tokio::test(start_paused = true)]
+async fn a_subscription_is_not_current_before_its_serve_nor_after_it() {
+    let rig = Rig::with(2).await;
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
+    let standing = hub.standing();
+    rig.project(&mut hub, "projector", 1);
+    assert!(!standing.is("projector"), "subscribed, not yet served");
+    let during = standing.clone();
+    serve(&mut hub, move || during.is("projector")).await;
+    assert!(!standing.is("projector"), "its serve has ended");
+}
+
+/// Why: a host reports a subscription current once its serve has started
+/// (decision 14.166), woken by it, with no polling loop of its own (a
+/// readiness watch streams the change), and the start hands none of what
+/// the store held: a start whose cost grows with the store outlasts its
+/// supervisor.
+#[tokio::test(start_paused = true)]
+async fn a_host_waiting_on_a_subscription_is_woken_once_served_with_nothing_handed() {
+    let rig = Rig::with(2).await;
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
+    rig.project(&mut hub, "projector", 1);
+    let standing = hub.standing();
+    let (handle, stopped) = stop();
+    let host = async {
+        standing.wait("projector").await;
+        for _ in 0..64 {
+            yields().await;
+        }
         let handed = rig.spy.handed();
         handle.fire();
         handed
     };
     let serving = hub.serve(stopped, |_: &Reported<'_>| {});
-    let mut both = std::pin::pin!(async { tokio::join!(serving, host) });
-    let mut deadline = hang();
-    let ended = std::future::poll_fn(|cx| {
-        if let Poll::Ready(ended) = both.as_mut().poll(cx) {
-            return Poll::Ready(Some(ended));
-        }
-        deadline.as_mut().poll(cx).map(|()| None)
-    })
-    .await;
-    let Some((served, handed_when_woken)) = ended else {
-        panic!("the host was never woken");
-    };
+    let (served, handed_when_woken) = beside(serving, host).await;
     assert!(served.is_ok());
-    assert_eq!(
-        handed_when_woken,
-        [0, 1],
-        "woken once the backlog was handled"
-    );
+    assert!(handed_when_woken.is_empty(), "{handed_when_woken:?}");
+    assert_eq!(rig.position("projector").await, 0);
 }
 
 // ---------------------------------------------------------------- editions
@@ -2221,9 +2256,10 @@ async fn beside<A: Future, B: Future>(serving: A, beside: B) -> (A::Output, B::O
 async fn an_edition_holding_only_its_fork_is_caught_up_from_its_fork() {
     let rig = Rig::with(2).await;
     let fork = forked(&rig.run, &edition()).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 1);
-    serve_to_heads(&mut hub, &rig.run, "projector").await;
+    let standing = hub.standing();
+    serve_to_heads(&mut hub, &standing, &rig.run, "projector").await;
     assert_eq!(
         rig.spy.handed_of(&edition()),
         [fork],
@@ -2241,12 +2277,12 @@ async fn an_edition_holding_only_its_fork_is_caught_up_from_its_fork() {
 #[tokio::test(start_paused = true)]
 async fn an_edition_forked_while_served_is_handed_from_its_fork() {
     let rig = Rig::with(2).await;
-    let mut hub = rig.catching_up(transport_of(&rig.run, &Soon));
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
     rig.project(&mut hub, "projector", 1);
-    let caught = hub.caught_up();
+    let standing = hub.standing();
     let (handle, stopped) = stop();
     let script = async {
-        caught.wait("projector").await;
+        standing.wait("projector").await;
         let fork = forked(&rig.run, &edition()).await;
         Harness::append(&rig.run, &edition()).await;
         while !rig.spy.handed_of(&edition()).contains(&(fork + 1)) {
@@ -2258,7 +2294,10 @@ async fn an_edition_forked_while_served_is_handed_from_its_fork() {
     let serving = hub.serve(stopped, |_: &Reported<'_>| {});
     let (served, fork) = beside(serving, script).await;
     assert!(served.is_ok());
-    assert_eq!(rig.spy.handed_of(&stream()), [0, 1], "main's, as main's");
+    assert!(
+        rig.spy.handed_of(&stream()).is_empty(),
+        "main's, not arrived"
+    );
     assert_eq!(
         rig.spy.handed_of(&edition()),
         [fork, fork + 1],

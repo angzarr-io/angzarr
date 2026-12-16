@@ -1,0 +1,314 @@
+//! Where each of a hub's subscriptions stands: whether its transport is
+//! attached in a serve, and which of its streams are held. The bus's part
+//! of a component's readiness (decision 14.159; angzarr-project's
+//! `bus-interface.md` §2.3), a second status beside `grpc.health.v1`,
+//! which it never changes. This crate serves no health service. And the
+//! way in for a catch-up an operator triggers on a served subscription
+//! ([`Standing::catch_up`], decision 14.166).
+//!
+//! A subscription is **current** while it is served and none of its
+//! streams is held:
+//!
+//! - it is **served** from the moment its transport says it is attached
+//!   in a serve (what is committed from then on is delivered) until that
+//!   serve returns or is dropped. Served is not caught up: a serve, a
+//!   rejoin or a restart catches nothing up (decision 14.166). A stream is
+//!   caught up when an event of it arrives (the lane fills it from its
+//!   position first), or when an operator triggers it;
+//! - a stream is **held** from the moment its handler's failure keeps its
+//!   position at the failure (a handler's answer held, under any retry
+//!   policy, or a sequence missing at the retry cap, dead-lettered with the
+//!   position kept) until its position moves. The held streams are named,
+//!   so a host tells a handler that is stuck from one that is busy.
+//!
+//! The rest of a readiness is the letters (DEGRADED, UNDELIVERED), which
+//! the store counts (`angzarr_ports::DeadLetterStore::letter_counts`):
+//! [`Standing::readiness`] takes them, and answers the component's
+//! `ComponentReadiness`. No condition says a subscription is caught up,
+//! or behind (decision 14.166).
+//!
+//! **A triggered catch-up** ([`Standing::catch_up`]) asks the serve
+//! running a subscription to hand one stream up to a head the caller
+//! read: placed in the stream's lane as a delivery of the head's last
+//! event (a reference), so the lane fills it from its position and hands
+//! each event once, in order, beside whatever arrives for the stream
+//! meanwhile. It waits for a serve that runs the subscription: one asked
+//! while none does, or whose serve ends first, is taken by the next.
+//!
+//! [`Standing`] is a handle: cloneable, any task. A host reads it the two
+//! ways a health service answers: now ([`Standing::readiness`],
+//! [`Standing::is`]), and woken at a change ([`Standing::changed`],
+//! [`Standing::wait`]). It needs no runtime (std's `Mutex` and `Waker`,
+//! through [`CommitSignal`]), so it serves wasm and native alike.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use angzarr_ports::{CommitSignal, CommitWait, Holds, LetterCount};
+use angzarr_proto::v1::{ComponentKind, ComponentReadiness, Cover};
+
+use super::transport::Settle;
+
+/// Where one subscription stands: served or not, and its held streams,
+/// each once, in the order held.
+#[derive(Default)]
+struct Place {
+    served: bool,
+    held: Vec<Cover>,
+}
+
+/// What a triggered catch-up of one stream came to
+/// ([`Standing::catch_up`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filled {
+    /// How the delivery placed at the head's last event settled: handled
+    /// (the stream handed up to the head, or covered already), held (a
+    /// failure holds the stream, its position kept), or dead-lettered.
+    pub settle: Settle,
+    /// How many of the stream's events the fill dead-lettered and moved
+    /// past, or gave up on at the retry cap, while it ran.
+    pub lettered: u32,
+}
+
+/// A catch-up asked and not yet answered.
+pub(crate) struct Asked {
+    pub(crate) subscription: String,
+    pub(crate) stream: Cover,
+    pub(crate) head: u64,
+    answer: Arc<Answer>,
+}
+
+/// Where an asked catch-up's answer is left, and the bell rung with it.
+#[derive(Default)]
+struct Answer {
+    filled: Mutex<Option<Filled>>,
+    rung: CommitSignal,
+}
+
+/// Every subscription's place, by name, the catch-ups asked, and the
+/// signals rung at each change.
+#[derive(Default)]
+struct Shared {
+    places: Mutex<BTreeMap<String, Place>>,
+    /// Each subscription's source aggregates, from its subscribe on: kept
+    /// across serves.
+    sources: Mutex<BTreeMap<String, Vec<String>>>,
+    asked: Mutex<VecDeque<Asked>>,
+    changed: CommitSignal,
+    /// Rung when a catch-up is asked, or a subscription attached.
+    asking: CommitSignal,
+}
+
+/// Where each of a hub's subscriptions stands. See the module.
+#[derive(Clone, Default)]
+pub struct Standing {
+    shared: Arc<Shared>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // Nothing panics under the lock with the state half-changed.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Standing {
+    /// No subscription served, none held.
+    pub(crate) fn new() -> Standing {
+        Standing::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Place>> {
+        locked(&self.shared.places)
+    }
+
+    /// Change `name`'s place by `change`, and ring the change.
+    fn change(&self, name: &str, change: impl FnOnce(&mut Place)) {
+        change(self.lock().entry(name.to_string()).or_default());
+        self.shared.changed.notify();
+    }
+
+    /// Whether subscription `name` is current now: served, and no stream
+    /// of its held. False for a name the hub does not serve. Current is
+    /// neither caught up nor ready: its letters may still leave it degraded
+    /// or undelivered ([`Standing::readiness`]).
+    pub fn is(&self, name: &str) -> bool {
+        (self.lock().get(name)).is_some_and(|place| place.served && place.held.is_empty())
+    }
+
+    /// The streams of subscription `name` held now, in the order held.
+    pub fn held(&self, name: &str) -> Vec<Cover> {
+        (self.lock().get(name)).map_or_else(Vec::new, |place| place.held.clone())
+    }
+
+    /// The aggregates subscription `name` reads, once it is subscribed;
+    /// `None` for a name the hub does not hold.
+    pub fn sources(&self, name: &str) -> Option<Vec<String>> {
+        locked(&self.shared.sources).get(name).cloned()
+    }
+
+    /// The names of the subscriptions subscribed, in name order.
+    pub fn names(&self) -> Vec<String> {
+        locked(&self.shared.sources).keys().cloned().collect()
+    }
+
+    /// Subscription `name`'s readiness now, as component `kind`, its letters
+    /// counted as `letters` (the store's,
+    /// `angzarr_ports::LetterCounts::of`), `halted` as its runtime's
+    /// failure setting has it (decision 14.163): degraded while a stream
+    /// of its is held, the held streams named, the counts whatever the
+    /// conditions, and halted besides when it is. No condition says it is
+    /// caught up (decision 14.166).
+    pub fn readiness(
+        &self,
+        name: &str,
+        kind: ComponentKind,
+        letters: LetterCount,
+        halted: bool,
+    ) -> ComponentReadiness {
+        let streams = self.held(name);
+        let holds = Holds { streams, halted };
+        letters.readiness(name, kind, holds)
+    }
+
+    /// A wait armed now, resolved at the next change of any subscription's
+    /// place: a host reads [`Standing::readiness`] again then. Arm it
+    /// before reading, so a change between the read and the wait is not
+    /// missed. A letter kept or removed is the store's change, not this
+    /// one: a host watching the counts waits on the store's commits too.
+    pub fn changed(&self) -> CommitWait {
+        self.shared.changed.wait()
+    }
+
+    /// Resolves once subscription `name` is current ([`Standing::is`]): at
+    /// once if it is. It does not resolve for a serve that stops first; a
+    /// host waits on it beside its own stop.
+    pub async fn wait(&self, name: &str) {
+        loop {
+            // Armed before the read: a change after it resolves the wait.
+            let changed = self.changed();
+            if self.is(name) {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Subscription `name` handed `stream` up to `head` (the next sequence
+    /// the caller read for it) by the serve that runs it, through the
+    /// stream's lane, as an arriving event's catch-up hands it (see the
+    /// module). Resolves with what the fill came to once it settled; it
+    /// waits for a serve that runs `name`, and is taken by the next serve
+    /// if one ends first. A head at or below the subscription's position
+    /// hands nothing, settled handled.
+    pub async fn catch_up(&self, name: &str, stream: Cover, head: u64) -> Filled {
+        let answer = self.queue(name, stream, head);
+        loop {
+            let rung = answer.rung.wait();
+            if let Some(filled) = *locked(&answer.filled) {
+                return filled;
+            }
+            rung.await;
+        }
+    }
+
+    /// [`Standing::catch_up`], its answer not waited for: what a drain
+    /// asks of every stream it waits on, watching the reports instead.
+    pub fn ask(&self, name: &str, stream: Cover, head: u64) {
+        self.queue(name, stream, head);
+    }
+
+    /// A catch-up of `stream` to `head` asked of subscription `name`: its
+    /// answer, filled once it settled.
+    fn queue(&self, name: &str, stream: Cover, head: u64) -> Arc<Answer> {
+        let answer = Arc::new(Answer::default());
+        let asked = Asked {
+            subscription: name.to_string(),
+            stream,
+            head,
+            answer: Arc::clone(&answer),
+        };
+        locked(&self.shared.asked).push_back(asked);
+        self.shared.asking.notify();
+        answer
+    }
+
+    /// Subscription `name` reads `sources`.
+    pub(crate) fn subscribed(&self, name: &str, sources: &[String]) {
+        let mut known = locked(&self.shared.sources);
+        known.insert(name.to_string(), sources.to_vec());
+    }
+
+    /// Subscription `name`'s transport is attached in a serve: served.
+    pub(crate) fn attached(&self, name: &str) {
+        self.change(name, |place| place.served = true);
+        self.shared.asking.notify();
+    }
+
+    /// `stream` of subscription `name` is held: its position stays at a
+    /// failure.
+    pub(crate) fn hold(&self, name: &str, stream: &Cover) {
+        if (self.lock().get(name)).is_some_and(|place| place.held.contains(stream)) {
+            return;
+        }
+        self.change(name, |place| place.held.push(stream.clone()));
+    }
+
+    /// `stream` of subscription `name` is no longer held: its position
+    /// moved.
+    pub(crate) fn release(&self, name: &str, stream: &Cover) {
+        if !(self.lock().get(name)).is_some_and(|place| place.held.contains(stream)) {
+            return;
+        }
+        self.change(name, |place| place.held.retain(|held| held != stream));
+    }
+
+    /// `names` are no longer served: none holds a stream. What they were
+    /// asked and have not answered stays asked, for the next serve.
+    pub(crate) fn clear<'n>(&self, names: impl IntoIterator<Item = &'n str>) {
+        {
+            let mut places = self.lock();
+            for name in names {
+                places.remove(name);
+            }
+        }
+        self.shared.changed.notify();
+    }
+
+    /// A wait armed now, resolved when a catch-up is next asked or a
+    /// subscription attached.
+    pub(crate) fn asking(&self) -> CommitWait {
+        self.shared.asking.wait()
+    }
+
+    /// The catch-ups asked of the subscriptions `serves` says it runs now,
+    /// taken out: the rest stay asked.
+    pub(crate) fn take(&self, serves: impl Fn(&str) -> bool) -> Vec<Asked> {
+        let mut asked = locked(&self.shared.asked);
+        let mut taken = Vec::new();
+        let mut left = VecDeque::new();
+        for one in asked.drain(..) {
+            match serves(&one.subscription) {
+                true => taken.push(one),
+                false => left.push_back(one),
+            }
+        }
+        *asked = left;
+        taken
+    }
+
+    /// `asked` answered `filled`.
+    pub(crate) fn answer(&self, asked: Asked, filled: Filled) {
+        *locked(&asked.answer.filled) = Some(filled);
+        asked.answer.rung.notify();
+    }
+
+    /// `asked`, taken and not answered (its serve ended first), asked
+    /// again, for the next serve.
+    pub(crate) fn again(&self, asked: Asked) {
+        locked(&self.shared.asked).push_back(asked);
+        self.shared.asking.notify();
+    }
+}
+
+#[cfg(test)]
+#[path = "standing.test.rs"]
+mod tests;

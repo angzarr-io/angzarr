@@ -106,8 +106,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // On demand (decision 14.166).
     when(
-        r#"^the event at sequence (\d+) of (order|payment) "([\w-]+)" arrives for "\w+"$"#,
-        |w, c| Box::pin(async move { arrives_for(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+        r#"^the event at sequence (\d+) of (order|payment) "([\w-]+)" arrives for "(\w+)"$"#,
+        |w, c| {
+            let (sequence, aggregate, root, name) = (c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            Box::pin(async move { arrives_for(w, sequence, (aggregate, root), name).await })
+        },
     ),
     when(
         r#"^an event appended to order "([\w-]+)" after the purge arrives for "\w+"$"#,
@@ -307,6 +310,10 @@ async fn stored_then_live(w: &mut Coordinator, last: u64, live: u64) {
 }
 
 fn handed_once_each(w: &mut Coordinator, name: String, first: u64, last: u64, order: String) {
+    if let Some(served) = crate::tests::readiness::served_sequences(w, &name, &order) {
+        assert_eq!(served, (first..=last).collect::<Vec<_>>());
+        return;
+    }
     let cover = w.cover("order", &order);
     let sequences: Vec<u64> = (books(w, &name).iter())
         .filter(|book| book.cover.as_ref() == Some(&cover))
@@ -670,7 +677,19 @@ async fn arrives(w: &mut Coordinator, sequence: u64, aggregate: String, root: St
     assert!(answer.is_ok(), "the event is recorded: {answer:?}");
 }
 
-async fn arrives_for(w: &mut Coordinator, sequence: u64, aggregate: String, root: String) {
+/// The event arrives for `name`: inline, in the chain of the command that
+/// records it; for a projector a readiness scenario serves on the App's
+/// bus, delivered to it there.
+async fn arrives_for(
+    w: &mut Coordinator,
+    sequence: u64,
+    (aggregate, root): (String, String),
+    name: String,
+) {
+    if crate::tests::readiness::projector_named(w, &name).is_some() {
+        crate::tests::readiness::arrives_served(w, &name, sequence, &root).await;
+        return;
+    }
     arrives(w, sequence, aggregate, root).await;
 }
 

@@ -263,7 +263,8 @@ fn served_retrying(port: &BalancePort, store: &Mem) -> (angzarr_bus::Served, Vec
     .unwrap();
     let served = block_on(async {
         let subscriptions = [("projector-balances", &scope)];
-        let (stop, watching) = angzarr_bus::drain_to_heads(store, &subscriptions)
+        let standing = bus.standing();
+        let (stop, watching) = angzarr_bus::drain_to_heads(store, &standing, &subscriptions)
             .await
             .unwrap();
         bus.serve(stop, watching).await.unwrap()

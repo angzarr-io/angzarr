@@ -76,7 +76,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, RetryPolicy, Served};
+use angzarr_embedded::angzarr_bus::{Publish, PullTransport, RetryPolicy, Served, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds};
@@ -84,7 +84,7 @@ use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
-use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, StreamCaughtUp};
+use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, Lifted, StreamCaughtUp};
 use angzarr_embedded::{
     CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
     HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
@@ -714,8 +714,8 @@ impl<R: Stores> AppBuilder<R> {
     /// retried, the host's children stopped and its stores closed again
     /// first (decision 14.164, C-1194). Then the outbox entries a crash
     /// left unsent in each store [`Stores::at_start`] names are sent
-    /// ([`Kernel::resume`]) at [`started_at`]: the one thing a start does,
-    /// listing no stream and reading no history (decision 14.166). What
+    /// ([`Kernel::resume`]) at [`started_at`], listing no stream and
+    /// reading no history (decision 14.166). What
     /// else a crash left owed is run when an event of its stream next
     /// arrives, or at a catch-up an operator triggers
     /// ([`App::catch_up`]). A send that fails does not stop the start: the
@@ -731,6 +731,12 @@ impl<R: Stores> AppBuilder<R> {
     /// in memory) fails the start with the bus's [`Misconfigured`]: no
     /// application runs with half its components, the host's children
     /// stopped and its stores closed again first ([`App::shutdown`]).
+    ///
+    /// Then each handler its letters hold within its park bound (a halt
+    /// re-derived from them as lifted: the restart cannot tell it from
+    /// none) is caught up on every stream it is behind on, as an admin
+    /// lift catches it up ([`App::lifted`]; C-1207). A handler no letter
+    /// holds is read nothing (C-1211).
     ///
     /// Its runtime conditions ([`AppBuilder::runtime_conditions`]) hold
     /// STARTING until all of that is done, and are cleared of it only
@@ -754,6 +760,7 @@ impl<R: Stores> AppBuilder<R> {
             stores: self.stores,
             exposed: self.exposed,
             resumed: Vec::new(),
+            lifted: Vec::new(),
             memories: Mutex::new(Vec::new()),
             conditions: self.conditions,
             watched: Mutex::new(Vec::new()),
@@ -794,6 +801,7 @@ impl<R: Stores> AppBuilder<R> {
                 }
             }
         }
+        app.lift_at_start(&sampled).await;
         app.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
     }
@@ -817,10 +825,12 @@ where
     /// committed events are published to it right after its write lands
     /// ([`AppBuilder::publish_to`]), and each subscription's feed pulled
     /// from it (angzarr-bus-nats' `NatsTransport`, over the host's NATS
-    /// client). What was committed before the feed attached is caught up
-    /// from the store. What was committed and not published is read from
-    /// the store when a later event of its stream reveals the gap, or at
-    /// the next serve's catch-up: a stream's last event waits until then.
+    /// client). Its start catches nothing up (decision 14.166): what was
+    /// committed before the feed attached, and what was committed and not
+    /// published, is read from the store when a later event of its stream
+    /// arrives (the stream filled from the handler's position first), or
+    /// at a catch-up an operator triggers ([`App::catch_up`]): a stream's
+    /// last event waits until then.
     /// Its failures reach the bus as the store's `Unavailable`
     /// ([`crate::bus`]).
     ///
@@ -927,6 +937,8 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     exposed: BTreeMap<String, Expose>,
     /// The resumes at start that failed, by store.
     resumed: Vec<(R::Key, Failure<Infallible>)>,
+    /// The handlers its start caught up, their halts lifted, by store.
+    lifted: Vec<(R::Key, Lifted)>,
     /// What it holds in memory of each store's handlers' failures, by
     /// the store's key ([`App::kernel_in`]).
     memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
@@ -1084,13 +1096,12 @@ impl<R: Stores> App<R> {
         memory
     }
 
-    /// Where its bus's subscriptions stand against the store, by name
-    /// (their catch-up passes, their held streams; see
-    /// `angzarr_bus::CaughtUp`): `None` when it serves no bus. A
-    /// component's whole readiness, its letters counted, is
-    /// [`App::readiness`]; neither changes health.
-    pub fn caught_up(&self) -> Option<CaughtUp> {
-        self.bus.as_ref().map(|bus| bus.caught_up.clone())
+    /// Where its bus's subscriptions stand, by name (served by a running
+    /// serve, their held streams; see `angzarr_bus::Standing`): `None` when
+    /// it serves no bus. A component's whole readiness, its letters
+    /// counted, is [`App::readiness`]; neither changes health.
+    pub fn standing(&self) -> Option<Standing> {
+        self.bus.as_ref().map(|bus| bus.standing.clone())
     }
 }
 
@@ -1318,8 +1329,46 @@ impl<R: Stores> App<R> {
         off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
     }
 
+    /// Each handler of each store [`Stores::at_start`] names that its
+    /// letters hold within its park bound, caught up on every stream it
+    /// is behind on ([`Kernel::lift_at_restart`]), kept for
+    /// [`App::lifted`]: a halt lives only in memory, so a start lifts what
+    /// the letters no longer halt, and reads what was dropped under it. A
+    /// handler no letter holds is read nothing; one its letters still
+    /// halt stays halted.
+    async fn lift_at_start(&mut self, sampled: &Sampled) {
+        let mut lifted = Vec::new();
+        for key in self.stores.at_start() {
+            for handler in self.lift_in(&key, sampled).await {
+                lifted.push((key.clone(), handler));
+            }
+        }
+        self.lifted = lifted;
+    }
+
+    /// [`Kernel::lift_at_restart`] over the store of `key`, at `sampled`;
+    /// a store that cannot be opened lifts nothing.
+    async fn lift_in(&self, key: &R::Key, sampled: &Sampled) -> Vec<Lifted> {
+        let Ok(store) = self.observed_store(key).await else {
+            return Vec::new();
+        };
+        let kernel = self.kernel_in(key);
+        off_worker(
+            self.core.seams.may_block,
+            kernel.lift_at_restart(&store, sampled),
+        )
+        .await
+    }
+
+    /// The handlers the start caught up, their halts lifted at the
+    /// restart, by the key of their store ([`AppBuilder::start`]).
+    pub fn lifted(&self) -> &[(R::Key, Lifted)] {
+        &self.lifted
+    }
+
     /// ListBehindStreams, in process (decision 14.167): each stream of
-    /// event handler `component`'s sources in the store of `key` (only
+    /// event handler `component`'s sources (the registry's handler, or a
+    /// subscription its bus serves) in the store of `key` (only
     /// `aggregate`'s, when named) whose head is past its position
     /// ([`Kernel::behind_streams`]). Only when asked: no start, serve or
     /// readiness runs it.
@@ -1338,7 +1387,10 @@ impl<R: Stores> App<R> {
 
     /// CatchUp, in process (decision 14.167): event handler `component`
     /// handed `scope`'s streams in the store of `key` from its positions,
-    /// at `sampled` ([`Kernel::catch_up`]). Only when asked.
+    /// at `sampled` ([`Kernel::catch_up`]); a subscription its bus serves
+    /// is handed them through the bus, by the serve that runs it (one
+    /// asked while the bus rejoins waits for the rejoined serve). Only
+    /// when asked.
     pub async fn catch_up(
         &self,
         key: &R::Key,
@@ -1823,10 +1875,10 @@ where
 {
     /// Component `component`'s readiness now, its letters counted in the
     /// store of `key` (`DeadLetterStore::letter_counts`): a bus
-    /// subscription's behind and held streams as its bus says
-    /// (`CaughtUp::readiness`); a projector, policy or process manager the
-    /// kernel runs inline is never behind (it has no catch-up pass: each
-    /// runs in its trigger's chain), and a stream it holds at a failure,
+    /// subscription's held streams as its bus says
+    /// (`Standing::readiness`); no condition says a component is behind
+    /// (decision 14.166), and for one the kernel runs inline a stream it
+    /// holds at a failure,
     /// its position kept at a trigger it dead-lettered
     /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
     /// streams (decision 14.161), as is a stream it holds in the runtime's
@@ -1842,7 +1894,7 @@ where
         component: &str,
     ) -> Result<Option<ComponentReadiness>, StoreError> {
         let on_bus =
-            (self.bus.as_ref()).and_then(|bus| Some((&bus.caught_up, *bus.kinds.get(component)?)));
+            (self.bus.as_ref()).and_then(|bus| Some((&bus.standing, *bus.kinds.get(component)?)));
         let Some(kind) = on_bus
             .map(|(_, kind)| kind)
             .or_else(|| self.registry().kind_of(component))
@@ -1858,7 +1910,7 @@ where
         let kernel = self.kernel_in(key);
         let halted = kernel.halted(component, held.len());
         Ok(Some(match on_bus {
-            Some((caught_up, kind)) => caught_up.readiness(component, kind, letters, halted),
+            Some((standing, kind)) => standing.readiness(component, kind, letters, halted),
             None => {
                 for stream in kernel.held_in_memory(component) {
                     if !held.contains(&stream) {
@@ -1895,7 +1947,7 @@ where
             // Armed before the read: a change after it ends the wait.
             let committed = store.next_commit();
             let remembered = self.memory_of(key).changed();
-            let standing = self.bus.as_ref().map(|bus| bus.caught_up.changed());
+            let standing = self.bus.as_ref().map(|bus| bus.standing.changed());
             let now = self.readiness_in(key, component).await?;
             if now.as_ref() != Some(last) {
                 return Ok(now);

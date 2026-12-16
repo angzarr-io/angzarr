@@ -148,6 +148,17 @@ impl HandlerFailures {
 pub struct RuntimeMemory {
     held: Mutex<Held>,
     changed: CommitSignal,
+    /// The standing of each bus a kernel over this memory serves, by the
+    /// number it was given: what a triggered catch-up of a bus-served
+    /// handler is asked through ([`Kernel::catch_up`](crate::Kernel::catch_up)).
+    served: Mutex<Served>,
+}
+
+/// The buses served over a [`RuntimeMemory`].
+#[derive(Default)]
+struct Served {
+    next: u64,
+    buses: Vec<(u64, angzarr_bus::Standing)>,
 }
 
 impl std::fmt::Debug for RuntimeMemory {
@@ -256,6 +267,47 @@ impl RuntimeMemory {
             moved
         };
         self.moved(moved);
+    }
+
+    /// A bus whose subscriptions stand as `standing` serves handlers over
+    /// this memory, until [`RuntimeMemory::unserved`] with the number
+    /// answered.
+    pub(crate) fn served(&self, standing: angzarr_bus::Standing) -> u64 {
+        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+        served.next += 1;
+        let number = served.next;
+        served.buses.push((number, standing));
+        number
+    }
+
+    /// The bus numbered `number` serves no more: it was dropped.
+    pub(crate) fn unserved(&self, number: u64) {
+        let mut served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+        served.buses.retain(|(held, _)| *held != number);
+    }
+
+    /// The standing of the bus that serves handler `name`, the latest
+    /// built when more than one subscribes it: `None` when no bus does.
+    pub(crate) fn served_by(&self, name: &str) -> Option<angzarr_bus::Standing> {
+        let served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+        (served.buses.iter().rev())
+            .find(|(_, standing)| standing.sources(name).is_some())
+            .map(|(_, standing)| standing.clone())
+    }
+
+    /// The names of the handlers the buses served now subscribe, each
+    /// once, in the order their buses were built.
+    pub(crate) fn served_names(&self) -> Vec<String> {
+        let served = self.served.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut names: Vec<String> = Vec::new();
+        for (_, standing) in &served.buses {
+            for name in standing.names() {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        names
     }
 
     /// The streams `handler` holds in memory at a retryable failure it

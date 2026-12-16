@@ -340,28 +340,12 @@ const DIVERGENCE_RELAY_READS_TRIGGER: Tag = Tag {
     why: "the start's relay reads each unsent entry's one trigger event, by its sequence, to place a refused output's letter; it lists no stream",
 };
 
-/// C-1207's Then has a restart hand an event that arrived while the
-/// handler was halted; decision 14.166 rules that a restart hands nothing
-/// (the event waits for its stream's next event or a triggered catch-up).
-/// The scenario predates the ruling and awaits the owner's rewording.
-const RESTART_HANDS_NOTHING: Tag = Tag {
-    name: "unbound_c1207_restart_hands_nothing",
-    why: "C-1207 expects a restart to hand order-9's event; decision 14.166 rules a restart hands nothing",
-};
-
 /// The kernel hands a projector a stream's owed events as one book; a
 /// failure of the book holds the stream at the book's first event, not at
 /// the event inside it the business code failed on.
 const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
     name: "divergence_projector_book_held_at_its_start",
     why: "a projector is handed a stream's owed events as one book, and a failure holds the stream at the book's first event, not at the event that failed inside it",
-};
-
-/// A served handler catching a stream up when an event of it arrives
-/// (bus-interface.md §16.4) is the bus's own unit of work.
-const UNBOUND_SERVED_CATCH_UP: Tag = Tag {
-    name: "unbound_served_catch_up",
-    why: "a served handler's catch-up on an arriving event is the bus's unit of work (decision 14.166)",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -429,7 +413,6 @@ const TAGGED: &[(&str, Tag)] = &[
     // handler_failure.feature
     ("C-1160#1", SPACED_PLACEHOLDER),
     ("C-1160#2", SPACED_PLACEHOLDER),
-    ("C-1207", RESTART_HANDS_NOTHING),
     ("C-1166#1", SPACED_PLACEHOLDER),
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
@@ -475,7 +458,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1130", NO_BUS_REPLAY),
     ("C-1132", NO_BUS_REPLAY),
     ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1221", UNBOUND_SERVED_CATCH_UP),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
     ("C-1150", UNBOUND_READINESS_ADMIN),

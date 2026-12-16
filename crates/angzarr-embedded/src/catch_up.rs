@@ -1,8 +1,9 @@
 //! The behind diagnostic and the triggered catch-up, in process
 //! (angzarr-project's `docs/design/readiness-admin.md` §5 and §6; decision
 //! 14.166): ReadinessAdminService's ListBehindStreams and CatchUp as this
-//! runtime answers them for the event handlers its registry runs, an
-//! internal API its host calls in process (decision 14.167).
+//! runtime answers them for the event handlers its registry runs and those
+//! a bus serves, an internal API its host calls in process (decision
+//! 14.167).
 //!
 //! Neither runs on its own. An event handler catches a stream up when an
 //! event of it arrives: [`Kernel::handle`]'s chain reads the written
@@ -26,6 +27,12 @@
 //!   next stream goes on), or [`CatchUpOutcome::Halted`] when the handler
 //!   is halted, which ends the call. This runtime keeps no operator
 //!   suspension, so it never answers SUSPENDED.
+//! - **A handler a bus serves** (one the registry does not hold, a bus's
+//!   subscription) is caught up through its bus
+//!   ([`angzarr_bus::Standing::catch_up`]): the serve that runs it hands
+//!   the stream through the stream's lane, as an arriving event's fill
+//!   does, and answers once it settled; asked while no serve runs it, it
+//!   waits for the next. Its sources are its subscription's scope.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -222,12 +229,14 @@ fn key(cover: &Cover) -> Key {
     )
 }
 
-/// The registry's event handler a call names.
-#[derive(Clone, Copy)]
+/// The event handler a call names: the registry's, or a bus's.
+#[derive(Clone)]
 pub(super) enum Handler<'r> {
     Projector(&'r ProjectorEntry),
     /// A policy or a process manager: its steps run as a chain's.
     Stepped,
+    /// A subscription a bus serves, caught up through its standing.
+    Served(angzarr_bus::Standing),
 }
 
 /// Where one stream's run left its handler.
@@ -297,7 +306,7 @@ impl<'k> Kernel<'k> {
         let total = streams.len() as u64;
         let mut answers = Vec::with_capacity(streams.len());
         for (done, cover) in streams.into_iter().enumerate() {
-            let answer = self.caught_up_on(store, (component, handler), cover, sampled);
+            let answer = self.caught_up_on(store, (component, handler.clone()), cover, sampled);
             let mut answer = answer.await?;
             (answer.done, answer.total) = (done as u64 + 1, total);
             let halted = answer.outcome == CatchUpOutcome::Halted;
@@ -309,7 +318,8 @@ impl<'k> Kernel<'k> {
         Ok(answers)
     }
 
-    /// The event handler the registry runs as `component`.
+    /// The event handler the registry runs as `component`, else the
+    /// subscription a bus serves under that name.
     pub(super) fn handler_named(&self, component: &str) -> Result<Handler<'_>, CatchUpError> {
         if component.is_empty() {
             return Err(CatchUpError::RequestInvalid { field: "component" });
@@ -324,7 +334,10 @@ impl<'k> Kernel<'k> {
             (Some(ComponentKind::Aggregate), _) => {
                 Err(CatchUpError::NotEventHandler { component: named() })
             }
-            _ => Err(CatchUpError::ComponentNotFound { component: named() }),
+            _ => match self.memory().served_by(component) {
+                Some(standing) => Ok(Handler::Served(standing)),
+                None => Err(CatchUpError::ComponentNotFound { component: named() }),
+            },
         }
     }
 
@@ -335,7 +348,12 @@ impl<'k> Kernel<'k> {
         component: &str,
         aggregate: Option<&str>,
     ) -> Result<Vec<String>, CatchUpError> {
-        let sources = self.registry.sources_of(component);
+        let mut sources = self.registry.sources_of(component);
+        if sources.is_empty() {
+            let served = self.memory().served_by(component);
+            let read = served.and_then(|standing| standing.sources(component));
+            sources = read.unwrap_or_default();
+        }
         let Some(aggregate) = aggregate else {
             return Ok(sources);
         };
@@ -375,6 +393,7 @@ impl<'k> Kernel<'k> {
                 let owed = (&mut port, &letters);
                 Ok(self.step_owed(owed, name, &cover, ran, sampled).await)
             }
+            Handler::Served(standing) => Ok(served_owed(&standing, name, &cover, ran).await),
         }?;
         let _unkept = port.write_letters(None).await;
         let position = port.position(name, &cover).await.map_err(unavailable)?;
@@ -454,6 +473,23 @@ impl<'k> Kernel<'k> {
         let _projected = projected.await;
         ran
     }
+}
+
+/// Subscription `name`'s bus asked to hand `cover`'s stream from its
+/// position to the head read, through its lane; what it dead-lettered in
+/// the answer. Its failure is in the outcome, never the call's.
+async fn served_owed(
+    standing: &angzarr_bus::Standing,
+    name: &str,
+    cover: &Cover,
+    mut ran: Ran,
+) -> Ran {
+    if ran.from >= ran.head {
+        return ran;
+    }
+    let filled = standing.catch_up(name, cover.clone(), ran.head).await;
+    ran.lettered = filled.lettered;
+    ran
 }
 
 /// A named stream's cover checked: an aggregate, and a root of 16 bytes.

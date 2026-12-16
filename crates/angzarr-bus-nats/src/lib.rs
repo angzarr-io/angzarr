@@ -69,7 +69,8 @@ pub const EN_US: (&str, &str) = (
 );
 
 /// How long the stream keeps a message by default: the feed is live, and
-/// a subscriber behind it catches up from the store.
+/// a subscriber behind it is filled from the store when an event of the
+/// stream arrives.
 const MAX_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// The stream's size by default.

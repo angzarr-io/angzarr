@@ -17,7 +17,7 @@
 //!
 //! | Check | Holds |
 //! |---|---|
-//! | [`a_crash_hands_again_exactly_what_the_stored_position_does_not_cover`] | at least once, nothing skipped |
+//! | [`a_crash_hands_again_exactly_what_the_stored_position_does_not_cover`] | at least once, nothing skipped, once an event arrives |
 //! | [`a_re_served_policy_delivers_nothing_twice`] | routing in one place: ids derived, deduplicated |
 //! | [`several_subscriptions_on_one_bus_are_each_served_their_scope`] | scope, one bus for many |
 //! | [`a_streams_events_are_handed_one_at_a_time_in_order_by_default`] | per-stream order |
@@ -48,8 +48,9 @@
 //! | [`deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked`] | credit, not a nack, bounds what waits ahead |
 //! | [`a_handlers_failure_is_the_one_hold_the_transport_sees`] | only a handler's failure raises an attempt |
 //! | [`a_held_delivery_never_comes_back_at_once`] | no zero-delay hold |
-//! | [`a_subscription_catches_up_from_the_store_what_its_feed_never_carried`] | catch-up from the store, the feed live only (A23) |
-//! | [`a_held_catch_up_event_is_handed_again_from_the_store`] | a held catch-up event retried by the bus, from the store |
+//! | [`a_serve_catches_nothing_up_at_its_start`] | a start reads nothing; a stream caught up when an event of it arrives (decision 14.166) |
+//! | [`a_held_fill_holds_the_arriving_delivery_and_is_handed_again`] | a fill's held event holds the delivery that arrived, redelivered |
+//! | [`a_triggered_catch_up_hands_a_served_stream_to_its_head`] | an operator's catch-up through the stream's lane |
 //!
 //! **Broker-like.** [`bus_contract!`](crate::bus_contract) runs every check
 //! twice: [`Carry::Exact`], and [`Carry::Broker`]: its transports redeliver
@@ -103,7 +104,8 @@ use super::transport::{
     Body, Delivery as Carried, Feed, Opening, OrderingKey, PullTransport, Settle,
 };
 use super::{
-    Bus, Credit, Failed, Lost, MemoryPositions, Outcome, Report, Scope, Served, Subscription,
+    Bus, Credit, Failed, Lost, MemoryPositions, Outcome, Report, Scope, Served, Standing,
+    Subscription,
 };
 use support::{bump, credit, nonzero, stream, yields, Driven};
 
@@ -192,6 +194,10 @@ pub trait Harness {
     /// A new bus over the harness's state whose deliveries `transport`
     /// makes, in the order it is scripted, carried as `carry` says.
     fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_>;
+    /// Where `bus`'s subscriptions stand: what a check waits on to commit
+    /// once a subscription is served (a serve's start catches nothing up,
+    /// decision 14.166), and asks a triggered catch-up through.
+    fn standing(&self, bus: &Self::Bus<'_>) -> Standing;
     /// `sink` as the bus's projector named `name`.
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector;
     /// `react` as the bus's policy named `name`, over `source`'s events,
@@ -258,37 +264,6 @@ pub fn hang(idle: impl Future<Output = ()> + 'static) -> Pin<Box<dyn Future<Outp
     }))
 }
 
-/// The stream a check commits to before its serve, when what it scripts
-/// must be the feed's alone: once the sentinel is handed, the subscription
-/// has listed the store for its catch-up (angzarr-project's A23), so what
-/// is committed after is delivered by the feed only.
-fn sentinel(aggregates: &Aggregates) -> Cover {
-    stream(&aggregates.first, 9)
-}
-
-/// Once `probe` was handed `sentinel`'s first event, `stream`'s next event
-/// committed, and `script` delivering it: a commit made while the feed is
-/// attached, after the catch-up listed the store.
-async fn committed_live<H: Harness>(
-    harness: &H,
-    probe: &Probe,
-    sentinel: &Cover,
-    script: &Scripted,
-    stream: &Cover,
-) {
-    until(|| async { probe.handed().contains(&event(sentinel, 0)) }).await;
-    let at = harness.landed(stream).await.len() as u64;
-    harness.append(stream).await;
-    script.push(stream.clone(), at);
-}
-
-/// What of `deliveries` is `stream`'s, in order.
-fn of(deliveries: Vec<Delivery>, stream: &Cover) -> Vec<Delivery> {
-    (deliveries.into_iter())
-        .filter(|delivery| stream_of(delivery) == stream)
-        .collect()
-}
-
 /// The suite's projector's name.
 const PROBE: &str = "probe";
 /// Another projector's.
@@ -307,38 +282,48 @@ const SCRIPTED: &str = "angzarr-bus-contract-scripted-failure";
 // ---------------------------------------------------------------- checks
 
 /// A bus crashes with a stream's second event in its handler, the first
-/// recorded: re-served, it hands the second again and the third, and
-/// nothing it recorded.
+/// recorded: re-served, it hands nothing until an event of the stream
+/// arrives, then the second again, the third and the new one, and nothing
+/// it recorded (decision 14.166).
 pub async fn a_crash_hands_again_exactly_what_the_stored_position_does_not_cover<H: Harness>(
     harness: H,
     carry: Carry,
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 3).await;
     let scope = Scope::aggregate(&aggregates.first);
     let stuck = Probe::new();
     stuck.lock().stuck.push(event(&a, 1));
     let mut bus = harness.bus(Wake::Poll, carry);
     project(&harness, &mut bus, PROBE, scope.clone(), credit(4), &stuck);
-    let crash = until(|| async { harness.position(PROBE, &a).await == 1 });
+    let standing = harness.standing(&bus);
+    let crash = async {
+        served(&standing, &[PROBE]).await;
+        append(&harness, &a, 3).await;
+        until(|| async { harness.position(PROBE, &a).await == 1 }).await;
+    };
     crash_when(&harness, &mut bus, "the first recorded", crash).await;
     drop(bus);
     let probe = Probe::new();
     let mut bus = harness.bus(Wake::Poll, carry);
     project(&harness, &mut bus, PROBE, scope, credit(4), &probe);
-    serve(&harness, &mut bus, "re-served", |t| t.handled >= 2).await;
+    let live = [(&a, 1)];
+    serve_live(&harness, &mut bus, "re-served", &[PROBE], &live, |t| {
+        t.handled >= 3
+    })
+    .await;
     assert_eq!(
         probe.handed(),
-        events(&a, 1..3),
-        "only what was not recorded"
+        events(&a, 1..4),
+        "only what was not recorded, once an event arrived"
     );
-    assert_eq!(harness.position(PROBE, &a).await, 3);
+    assert_eq!(harness.position(PROBE, &a).await, 4);
 }
 
 /// A policy answering two outputs per trigger delivers each once, its
 /// command id `reaction_id(trigger, name, index)`; its checkpoint
-/// lost and the bus re-served, it runs again and lands nothing more.
+/// lost and the bus re-served, it runs again on the stream's next event
+/// and lands nothing twice.
 pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
@@ -346,11 +331,14 @@ pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H, c
         stream(&aggregates.target, 11),
         stream(&aggregates.target, 12),
     ];
-    append(&harness, &a, 2).await;
     let relay = Relay::to(&targets);
     let mut bus = harness.bus(Wake::Poll, carry);
     react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
-    serve(&harness, &mut bus, "the policy", |t| t.handled >= 2).await;
+    let live = [(&a, 2)];
+    serve_live(&harness, &mut bus, "the policy", &[RELAY], &live, |t| {
+        t.handled >= 2
+    })
+    .await;
     for (index, target) in targets.iter().enumerate() {
         let expected: Vec<Uuid> = (0..2).map(|s| derived(&a, s, index)).collect();
         let landed = causes(&harness.landed(target).await);
@@ -360,12 +348,18 @@ pub async fn a_re_served_policy_delivers_nothing_twice<H: Harness>(harness: H, c
     harness.rewind(RELAY, &a, 0).await;
     let mut bus = harness.bus(Wake::Poll, carry);
     react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
-    serve(&harness, &mut bus, "re-served", |t| t.handled >= 2).await;
-    assert_eq!(relay.triggers().len(), 4, "the policy runs again");
-    for target in &targets {
-        assert_eq!(harness.landed(target).await.len(), 2, "nothing lands twice");
+    let live = [(&a, 1)];
+    serve_live(&harness, &mut bus, "re-served", &[RELAY], &live, |t| {
+        t.handled >= 3
+    })
+    .await;
+    assert_eq!(relay.triggers().len(), 5, "the policy runs again");
+    for (index, target) in targets.iter().enumerate() {
+        let expected: Vec<Uuid> = (0..3).map(|s| derived(&a, s, index)).collect();
+        let landed = causes(&harness.landed(target).await);
+        assert_eq!(landed, expected, "output {index}: nothing lands twice");
     }
-    assert_eq!(harness.position(RELAY, &a).await, 2);
+    assert_eq!(harness.position(RELAY, &a).await, 3);
 }
 
 /// Three projectors and a policy on one bus, over one aggregate, the other,
@@ -377,8 +371,6 @@ pub async fn several_subscriptions_on_one_bus_are_each_served_their_scope<H: Har
 ) {
     let aggregates = harness.aggregates();
     let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.second, 2));
-    append(&harness, &a, 2).await;
-    append(&harness, &b, 3).await;
     let (first, second, both) = (Probe::new(), Probe::new(), Probe::new());
     let relay = Relay::to(&[]);
     let mut bus = harness.bus(Wake::Poll, carry);
@@ -402,9 +394,16 @@ pub async fn several_subscriptions_on_one_bus_are_each_served_their_scope<H: Har
     );
     project(&harness, &mut bus, BOTH, scope_both, one, &both);
     react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
-    serve(&harness, &mut bus, "four subscriptions", |t| {
-        t.handled >= 12
-    })
+    let names = [PROBE, SECOND, BOTH, RELAY];
+    let live = [(&a, 2), (&b, 3)];
+    serve_live(
+        &harness,
+        &mut bus,
+        "four subscriptions",
+        &names,
+        &live,
+        |t| t.handled >= 12,
+    )
     .await;
     assert_eq!(sorted(first.done()), events(&a, 0..2));
     assert_eq!(sorted(second.done()), events(&b, 0..3));
@@ -438,8 +437,6 @@ pub async fn a_streams_events_are_handed_one_at_a_time_in_order_by_default<H: Ha
 ) {
     let aggregates = harness.aggregates();
     let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
-    append(&harness, &a, 5).await;
-    append(&harness, &b, 5).await;
     let probe = Probe::new();
     let relay = Relay::to(&[]);
     let mut bus = harness.bus(Wake::Poll, carry);
@@ -454,7 +451,16 @@ pub async fn a_streams_events_are_handed_one_at_a_time_in_order_by_default<H: Ha
     );
     let policy = harness.policy(RELAY, &aggregates.first, relay.clone());
     subscribe(&mut bus, Subscription::policy(nonzero(4), policy));
-    serve(&harness, &mut bus, "in order", |t| t.handled >= 20).await;
+    let live = [(&a, 5), (&b, 5)];
+    serve_live(
+        &harness,
+        &mut bus,
+        "in order",
+        &[PROBE, RELAY],
+        &live,
+        |t| t.handled >= 20,
+    )
+    .await;
     assert_eq!(probe.lock().most_of_one, 1, "one event of a stream at once");
     let done = probe.done();
     let triggers = relay.triggers();
@@ -476,17 +482,19 @@ pub async fn credit_bounds_what_is_in_flight<H: Harness>(harness: H, carry: Carr
     const INSTANCES: usize = 2;
     let aggregates = harness.aggregates();
     let streams: Vec<Cover> = (1..=4).map(|n| stream(&aggregates.first, n)).collect();
-    for s in &streams {
-        append(&harness, s, 2).await;
-    }
     let probe = Probe::new();
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(INSTANCES), &probe);
-    // Half caught up from the store, then half carried live by the feed,
-    // its first two meeting in the handler: the credit bounds the handler
-    // whichever handed the event, and the feed takes as many as it allows.
+    let standing = harness.standing(&bus);
+    // Half committed and handled, then half more, its first two meeting
+    // in the handler: the credit bounds the handler, and the feed takes as
+    // many as it allows.
     let live = async {
+        served(&standing, &[PROBE]).await;
+        for s in &streams {
+            append(&harness, s, 2).await;
+        }
         until(|| async { probe.done().len() >= 8 }).await;
         probe.meet_after(8, INSTANCES);
         for s in &streams {
@@ -512,12 +520,13 @@ pub async fn a_policys_position_moves_only_with_its_outputs<H: Harness>(harness:
         stream(&aggregates.target, 11),
         stream(&aggregates.target, 12),
     ];
-    append(&harness, &a, 1).await;
     let relay = Relay::to(&targets);
     harness.fail_position_commit(targets.len());
     let mut bus = harness.bus(Wake::Poll, carry);
     react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
-    let handed = serve(&harness, &mut bus, "a failed commit, handed again", |t| {
+    let live = [(&a, 1)];
+    let what = "a failed commit, handed again";
+    let handed = serve_live(&harness, &mut bus, what, &[RELAY], &live, |t| {
         !t.failures.is_empty() && t.handled >= 1
     })
     .await;
@@ -542,13 +551,16 @@ pub async fn a_policys_position_moves_only_with_its_outputs<H: Harness>(harness:
 pub async fn a_held_failure_is_handed_again<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 1).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    let tally = serve(&harness, &mut bus, "handed again", |t| t.handled >= 1).await;
+    let live = [(&a, 1)];
+    let tally = serve_live(&harness, &mut bus, "handed again", &[PROBE], &live, |t| {
+        t.handled >= 1
+    })
+    .await;
     for failed in &tally.failures {
         let at = (
             failed.subscription.as_str(),
@@ -572,13 +584,17 @@ pub async fn a_projectors_bug_is_dead_lettered_and_its_stream_goes_on<H: Harness
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 2).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), true));
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    let tally = serve(&harness, &mut bus, "a projector's bug", |t| t.handled >= 1).await;
+    let live = [(&a, 2)];
+    let what = "a projector's bug";
+    let tally = serve_live(&harness, &mut bus, what, &[PROBE], &live, |t| {
+        t.handled >= 1
+    })
+    .await;
     let reported: Vec<_> = (tally.failures.iter())
         .map(|f| (f.subscription.as_str(), &f.stream, f.sequence))
         .collect();
@@ -595,7 +611,6 @@ pub async fn a_projectors_bug_is_dead_lettered_and_its_stream_goes_on<H: Harness
 pub async fn a_policys_bug_is_dead_lettered_or_held<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 1).await;
     let relay = Relay::to(&[]);
     relay.lock().failing = true;
     let mut bus = harness.bus(Wake::Poll, carry);
@@ -607,7 +622,16 @@ pub async fn a_policys_bug_is_dead_lettered_or_held<H: Harness>(harness: H, carr
         let passed = t.failures.iter().any(|f| f.outcome == Outcome::Passed);
         passed || (!t.failures.is_empty() && watched.triggers().len() >= 2)
     };
-    let tally = serve(&harness, &mut bus, "a policy's bug", enough).await;
+    let live = [(&a, 1)];
+    let tally = serve_live(
+        &harness,
+        &mut bus,
+        "a policy's bug",
+        &[RELAY],
+        &live,
+        enough,
+    )
+    .await;
     for failed in &tally.failures {
         let at = (
             failed.subscription.as_str(),
@@ -665,22 +689,19 @@ pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    let s = sentinel(&aggregates);
-    append(&harness, &s, 1).await;
     let probe = Probe::new();
     probe.lock().gated_on.push(event(&a, 0));
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let standing = harness.standing(&bus);
     let (handle, stop) = stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
     let mut run = Driven::new(serving.as_mut(), harness.deadline());
-    // Caught up first, then three committed live: the first of them, the
-    // feed's, is in the handler when the stop fires.
-    let caught = run
-        .until("caught up", || probe.done().contains(&event(&s, 0)))
-        .await;
-    assert!(caught.is_none(), "it ended before it caught up");
+    // Served first, then three committed: the first of them is in the
+    // handler when the stop fires.
+    let served = run.until("served", || standing.is(PROBE)).await;
+    assert!(served.is_none(), "it ended before it was served");
     append(&harness, &a, 3).await;
     let early = run
         .until("the first is in its handler", || {
@@ -699,10 +720,9 @@ pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(
         Some(Err(error)) => panic!("drained: the bus stopped: {}", Cause::of(&error)),
         None => panic!("drained: it did not end"),
     };
-    let both = [event(&s, 0), event(&a, 0)];
-    assert_eq!(probe.handed(), both, "nothing new was taken");
-    assert_eq!(probe.done(), both, "what was in flight finished");
-    assert_eq!(served.handled(), 2, "and was served");
+    assert_eq!(probe.handed(), [event(&a, 0)], "nothing new was taken");
+    assert_eq!(probe.done(), [event(&a, 0)], "what was in flight finished");
+    assert_eq!(served.handled(), 1, "and was served");
     assert_eq!(
         harness.position(PROBE, &a).await,
         1,
@@ -740,12 +760,12 @@ pub async fn a_stop_fired_before_the_serve_delivers_nothing<H: Harness>(harness:
 pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 3).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 1), true));
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let standing = harness.standing(&bus);
     let (handle, stop) = stop();
     let log: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
     let tally = Shared::default();
@@ -764,6 +784,9 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H, car
     };
     let mut serving = pin!(bus.serve(stop, report));
     let mut run = Driven::new(serving.as_mut(), harness.deadline());
+    let served = run.until("served", || standing.is(PROBE)).await;
+    assert!(served.is_none(), "it ended before it was served");
+    append(&harness, &a, 3).await;
     let early = run.until("two handled", || probe.done().len() >= 2).await;
     assert!(early.is_none(), "it ended before it was stopped");
     handle.fire();
@@ -786,20 +809,28 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H, car
 }
 
 /// A serve stopped leaves every position it handled recorded: served again,
-/// the bus hands exactly what was not handled, nothing twice and nothing
-/// skipped.
+/// the bus hands exactly what was not handled once an event of the stream
+/// arrives, nothing twice and nothing skipped.
 pub async fn a_stopped_serve_leaves_its_positions_for_the_next<H: Harness>(
     harness: H,
     carry: Carry,
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 4).await;
     let scope = Scope::aggregate(&aggregates.first);
     let (first, second) = (Probe::new(), Probe::new());
     let mut bus = harness.bus(Wake::Poll, carry);
     project(&harness, &mut bus, PROBE, scope, credit(1), &first);
-    serve(&harness, &mut bus, "the first serve", |t| t.handled >= 2).await;
+    let live = [(&a, 4)];
+    serve_live(
+        &harness,
+        &mut bus,
+        "the first serve",
+        &[PROBE],
+        &live,
+        |t| t.handled >= 2,
+    )
+    .await;
     let handled = first.done();
     assert!(handled.len() >= 2, "stopped once two were handled");
     assert_eq!(
@@ -811,19 +842,25 @@ pub async fn a_stopped_serve_leaves_its_positions_for_the_next<H: Harness>(
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &second);
-    let owed = 4 - handled.len() as u64;
-    serve(&harness, &mut bus, "the next serve", move |t| {
-        t.handled >= owed
-    })
+    let owed = 5 - handled.len() as u64;
+    let live = [(&a, 1)];
+    serve_live(
+        &harness,
+        &mut bus,
+        "the next serve",
+        &[PROBE],
+        &live,
+        move |t| t.handled >= owed,
+    )
     .await;
     let mut all = handled;
     all.extend(second.done());
     assert_eq!(
         all,
-        events(&a, 0..4),
+        events(&a, 0..5),
         "each once, in order, across the stop"
     );
-    assert_eq!(harness.position(PROBE, &a).await, 4);
+    assert_eq!(harness.position(PROBE, &a).await, 5);
 }
 
 /// A fill the bus cannot read is the bus's own problem, not a failure of
@@ -838,25 +875,20 @@ pub async fn a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    let s = sentinel(&aggregates);
-    append(&harness, &s, 1).await;
-    let script = Scripted::new([]);
+    append(&harness, &a, 3).await;
+    // The feed carries the last of three: the fill of the first two from
+    // the store fails three times.
+    let script = Scripted::new([(a.clone(), 2, Body::Reference)]);
+    harness.fail_reads(3);
     let probe = Probe::new();
     let mut bus = harness.bus_over(script.clone(), carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    // Three committed live, the feed carrying the last: the fill of the
-    // first two from the store fails three times.
-    let live = async {
-        until(|| async { probe.done().contains(&event(&s, 0)) }).await;
-        append(&harness, &a, 3).await;
-        harness.fail_reads(3);
-        script.push(a.clone(), 2);
-    };
     let all = script.clone();
-    let tally = Shared::default();
-    let done = move |_: &Tally| !all.settled().is_empty();
-    serve_beside(&harness, &mut bus, "a failed fill", &tally, done, live).await;
+    serve(&harness, &mut bus, "a failed fill", move |_| {
+        !all.settled().is_empty()
+    })
+    .await;
     let settled: Vec<_> = (script.settled().into_iter())
         .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
         .collect();
@@ -865,8 +897,7 @@ pub async fn a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport
         [(2, 0, Settle::Handled)],
         "settled once, no hold, no attempt counted"
     );
-    let of_a = of(probe.handed(), &a);
-    assert_eq!(of_a, events(&a, 0..3), "in order, once each");
+    assert_eq!(probe.handed(), events(&a, 0..3), "in order, once each");
     assert_eq!(harness.position(PROBE, &a).await, 3);
 }
 
@@ -914,8 +945,9 @@ pub async fn a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_
 /// write after the handler answers meets it: the serve ends at once with
 /// that error, though the store would take the write again; the delivery
 /// is left unsettled, as a crash leaves it, the handler handed it once, no
-/// letter kept, the position where it was. Served again (the restart), the
-/// event is handed again and recorded.
+/// letter kept, the position where it was. Served again (the restart), its
+/// transport delivers it again, as a broker redelivers what was never
+/// settled, and it is handed again and recorded.
 pub async fn a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_again_after<
     H: Harness,
 >(
@@ -947,7 +979,8 @@ pub async fn a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_aga
     assert_eq!(harness.position(PROBE, &a).await, 0, "nothing recorded");
     drop(bus);
     let again = Probe::new();
-    let mut bus = harness.bus(Wake::Poll, carry);
+    let redelivered = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let mut bus = harness.bus_over(redelivered, carry);
     project(&harness, &mut bus, PROBE, scope, credit(1), &again);
     serve(&harness, &mut bus, "restarted", |t| t.handled >= 1).await;
     assert_eq!(again.handed(), events(&a, 0..1), "handed again");
@@ -962,7 +995,8 @@ pub async fn a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_aga
 /// hands it again in place nor letters it, and the serve ends at once on
 /// it. The delivery is left unsettled, as a crash leaves it, no letter
 /// kept, neither the position nor the output landed. Served again (the
-/// restart), the trigger is handed again and its output lands once.
+/// restart), its transport delivers it again, and the trigger is handed
+/// again and its output lands once.
 pub async fn a_store_lost_inside_a_policys_step_ends_the_serve_and_its_trigger_is_handed_again_after<
     H: Harness,
 >(
@@ -998,7 +1032,8 @@ pub async fn a_store_lost_inside_a_policys_step_ends_the_serve_and_its_trigger_i
     assert_eq!(harness.position(RELAY, &a).await, 0, "nothing recorded");
     assert!(harness.landed(&target).await.is_empty(), "no output landed");
     drop(bus);
-    let mut bus = harness.bus(Wake::Poll, carry);
+    let redelivered = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let mut bus = harness.bus_over(redelivered, carry);
     react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     serve(&harness, &mut bus, "restarted", |t| t.handled >= 1).await;
     assert_eq!(relay.triggers().len(), 2, "handed again");
@@ -1079,9 +1114,8 @@ pub async fn a_handlers_failure_is_the_one_hold_the_transport_sees<H: Harness>(
 pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    let s = sentinel(&aggregates);
-    append(&harness, &s, 1).await;
-    let script = Scripted::new([]);
+    append(&harness, &a, 1).await;
+    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
     for _ in 0..2 {
         probe.lock().failing.push((event(&a, 0), false));
@@ -1090,10 +1124,10 @@ pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H, ca
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    let live = committed_live(&harness, &probe, &s, &script, &a);
-    let tally = Shared::default();
-    let done = move |_: &Tally| all.settled().len() >= 3;
-    serve_beside(&harness, &mut bus, "two holds", &tally, done, live).await;
+    serve(&harness, &mut bus, "two holds", move |_| {
+        all.settled().len() >= 3
+    })
+    .await;
     let holds: Vec<_> = (script.settled().into_iter())
         .filter_map(|(_, _, _, settle)| match settle {
             Settle::Held { after } => Some(after),
@@ -1110,60 +1144,64 @@ pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H, ca
     }
 }
 
-/// A subscription whose feed carries nothing from before it attached (a
-/// broker opened at [`Start::Now`](crate::Start::Now), or one whose
-/// retention dropped the history) is caught up from the store: every
-/// stream of its scope, in order, from its mark (angzarr-project's A23).
-pub async fn a_subscription_catches_up_from_the_store_what_its_feed_never_carried<H: Harness>(
-    harness: H,
-    carry: Carry,
-) {
+/// Decision 14.166 (angzarr-project's `bus-interface.md` §16.4): a serve's
+/// start catches nothing up. Events committed before it are not handed at
+/// its start, however long it runs; once an event of their stream
+/// arrives, the stream is handed from its position (0, for a subscription
+/// that holds none) to that event, in order, once each, and a stream no
+/// event arrives on stays unhanded. A start whose cost grows with the
+/// store outlasts its supervisor.
+pub async fn a_serve_catches_nothing_up_at_its_start<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
-    let a = stream(&aggregates.first, 1);
-    let b = stream(&aggregates.first, 2);
-    let other = stream(&aggregates.second, 3);
-    append(&harness, &a, 3).await;
+    let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
+    append(&harness, &a, 2).await;
     append(&harness, &b, 2).await;
-    append(&harness, &other, 1).await;
-    let script = Scripted::new([]);
     let probe = Probe::new();
-    let mut bus = harness.bus_over(script, carry);
+    let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(2), &probe);
-    let caught = probe.clone();
-    serve(&harness, &mut bus, "caught up", move |_| {
-        caught.done().len() >= 5
-    })
-    .await;
-    let mut expected = events(&a, 0..3);
-    expected.extend(events(&b, 0..2));
+    let standing = harness.standing(&bus);
+    let (handle, stop) = stop();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let mut run = Driven::new(serving.as_mut(), harness.deadline());
+    let served = run.until("served", || standing.is(PROBE)).await;
+    assert!(served.is_none(), "it ended before it was served");
+    let mut polls = 0;
+    let waited = run.until("started", || bump(&mut polls, WAITS * 4)).await;
+    assert!(waited.is_none(), "it ended before it was stopped");
+    assert!(probe.handed().is_empty(), "its start handed nothing");
+    append(&harness, &a, 1).await;
+    let arrived = run.until("arrived", || probe.done().len() >= 3).await;
+    assert!(arrived.is_none(), "it ended before the event arrived");
+    handle.fire();
+    let ended = run.until("stopped", || false).await;
+    assert!(ended.is_some_and(|ended| ended.is_ok()), "it ends, cleanly");
     assert_eq!(
-        sorted(probe.handed()),
-        sorted(expected),
-        "its scope, once each"
+        probe.handed(),
+        events(&a, 0..3),
+        "its stream, from 0, once each"
     );
-    for s in [&a, &b] {
-        let of: Vec<_> = (probe.handed().into_iter())
-            .filter(|d| stream_of(d) == s)
-            .collect();
-        assert_eq!(sorted(of.clone()), of, "{s:?} in stream order");
-    }
     assert_eq!(harness.position(PROBE, &a).await, 3);
-    assert_eq!(harness.position(PROBE, &b).await, 2);
+    assert_eq!(
+        harness.position(PROBE, &b).await,
+        0,
+        "no event of it arrived"
+    );
 }
 
-/// An event caught up from the store that its handler fails retryably is
-/// held and handed again by the bus itself, after its delay, read again
-/// from the store at the subscription's position: no feed delivered it, so
-/// none can redeliver it (Axon and EventStoreDB retry from the checkpoint).
-pub async fn a_held_catch_up_event_is_handed_again_from_the_store<H: Harness>(
+/// An event the fill reads from the store, which its handler fails
+/// retryably, holds the delivery that arrived: settled held, it is
+/// delivered again, and the fill reads the held event from the store
+/// again, then what follows. Only the arriving delivery's hold reaches the
+/// transport.
+pub async fn a_held_fill_holds_the_arriving_delivery_and_is_handed_again<H: Harness>(
     harness: H,
     carry: Carry,
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
     append(&harness, &a, 3).await;
-    let script = Scripted::new([]);
+    let script = Scripted::new([(a.clone(), 2, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 1), false));
     let mut bus = harness.bus_over(script.clone(), carry);
@@ -1180,9 +1218,64 @@ pub async fn a_held_catch_up_event_is_handed_again_from_the_store<H: Harness>(
         "the held event again, then what follows"
     );
     assert_eq!(tally.failures.len(), 1, "{:?}", tally.failures);
-    assert!(script.settled().is_empty(), "nothing the feed carried");
+    let settled: Vec<_> = (script.settled().into_iter())
+        .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
+        .collect();
+    assert!(
+        matches!(
+            settled[..],
+            [(2, 0, Settle::Held { .. }), (2, 1, Settle::Handled)]
+        ),
+        "the arriving delivery held once, then handled: {settled:?}"
+    );
     assert_eq!(harness.position(PROBE, &a).await, 3);
     assert_eq!(harness.dead_letters().await, 0, "nothing dead-lettered");
+}
+
+/// Decision 14.166: a catch-up an operator triggers on a served
+/// subscription ([`Standing::catch_up`](crate::Standing::catch_up)) hands
+/// the stream from the subscription's position up to the head asked, in
+/// order, once each, through the stream's lane, and answers once it
+/// settled; a stream at its head hands nothing. It is the remedy for a
+/// stream no event arrives on (work a crash left owed, a subscription
+/// added over existing history).
+pub async fn a_triggered_catch_up_hands_a_served_stream_to_its_head<H: Harness>(
+    harness: H,
+    carry: Carry,
+) {
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    append(&harness, &a, 3).await;
+    let probe = Probe::new();
+    let mut bus = harness.bus(Wake::Poll, carry);
+    let scope = Scope::aggregate(&aggregates.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let standing = harness.standing(&bus);
+    let answers: Arc<Mutex<Vec<crate::Filled>>> = Arc::default();
+    let asking = async {
+        let filled = standing.catch_up(PROBE, a.clone(), 3).await;
+        answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(filled);
+        let level = standing.catch_up(PROBE, a.clone(), 3).await;
+        answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(level);
+    };
+    let tally = Shared::default();
+    let asked = answers.clone();
+    let done = move |_: &Tally| asked.lock().unwrap_or_else(PoisonError::into_inner).len() >= 2;
+    serve_beside(&harness, &mut bus, "caught up", &tally, done, asking).await;
+    assert_eq!(probe.handed(), events(&a, 0..3), "to its head, once each");
+    assert_eq!(harness.position(PROBE, &a).await, 3);
+    let handled = crate::Filled {
+        settle: Settle::Handled,
+        lettered: 0,
+    };
+    let answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
+    assert_eq!(answers[..], [handled, handled], "handed, then level");
 }
 
 #[cfg(feature = "purge")]
@@ -1195,18 +1288,35 @@ pub async fn a_purged_stream_hands_a_projector_its_tombstone_then_what_follows<H
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 2).await;
     let probe = Probe::new();
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    serve(&harness, &mut bus, "before the purge", |t| t.handled >= 2).await;
-    harness.purge(&a).await;
-    serve(&harness, &mut bus, "the purge", |t| t.handled >= 1).await;
+    let live = [(&a, 2)];
+    serve_live(
+        &harness,
+        &mut bus,
+        "before the purge",
+        &[PROBE],
+        &live,
+        |t| t.handled >= 2,
+    )
+    .await;
+    let standing = harness.standing(&bus);
+    let purged = async {
+        served(&standing, &[PROBE]).await;
+        harness.purge(&a).await;
+    };
+    let tally = Shared::default();
+    let one = |t: &Tally| t.handled >= 1;
+    serve_beside(&harness, &mut bus, "the purge", &tally, one, purged).await;
     assert_eq!(probe.done(), [event(&a, 0), event(&a, 1), event(&a, 2)]);
     assert_eq!(harness.position(PROBE, &a).await, 3);
-    append(&harness, &a, 1).await;
-    serve(&harness, &mut bus, "written again", |t| t.handled >= 1).await;
+    let live = [(&a, 1)];
+    serve_live(&harness, &mut bus, "written again", &[PROBE], &live, |t| {
+        t.handled >= 1
+    })
+    .await;
     assert_eq!(probe.done().last(), Some(&event(&a, 3)));
     assert_eq!(harness.position(PROBE, &a).await, 4);
 }
@@ -1220,11 +1330,13 @@ pub async fn a_commit_wakes_the_bus_with_no_poll<H: Harness>(harness: H, carry: 
     let mut bus = harness.bus(Wake::CommitOnly, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let standing = harness.standing(&bus);
     let tally = Shared::default();
     let commit = async {
-        // The bus has no way to say it is waiting: a cooperative runtime has
-        // run it to the point of waiting once everything else has yielded
-        // many times, and no poll will fire to find the commit.
+        // Served, the bus is run to the point of waiting once everything
+        // else has yielded many times, and no poll will fire to find the
+        // commit.
+        served(&standing, &[PROBE]).await;
         yields(WAITS).await;
         harness.append(&a).await;
     };
@@ -1315,19 +1427,18 @@ pub async fn a_held_delivery_is_settled_held_and_delivered_again<H: Harness>(
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    let s = sentinel(&aggregates);
-    append(&harness, &s, 1).await;
-    let script = Scripted::new([]);
+    append(&harness, &a, 1).await;
+    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = harness.bus_over(script.clone(), carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    let live = committed_live(&harness, &probe, &s, &script, &a);
-    let tally = Shared::default();
-    let done = move |_: &Tally| all.settled().len() >= 2;
-    serve_beside(&harness, &mut bus, "held", &tally, done, live).await;
+    serve(&harness, &mut bus, "held", move |_| {
+        all.settled().len() >= 2
+    })
+    .await;
     let settled: Vec<_> = (script.settled().into_iter())
         .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
         .collect();
@@ -1473,19 +1584,18 @@ pub async fn a_long_gap_is_recovered_within_credit<H: Harness>(harness: H, carry
 pub async fn a_held_delivery_carries_its_delay<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    let s = sentinel(&aggregates);
-    append(&harness, &s, 1).await;
-    let script = Scripted::new([]);
+    append(&harness, &a, 1).await;
+    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     let mut bus = harness.bus_over(script.clone(), carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    let live = committed_live(&harness, &probe, &s, &script, &a);
-    let tally = Shared::default();
-    let done = move |_: &Tally| all.settled().len() >= 2;
-    serve_beside(&harness, &mut bus, "held", &tally, done, live).await;
+    serve(&harness, &mut bus, "held", move |_| {
+        all.settled().len() >= 2
+    })
+    .await;
     let first = script
         .settled()
         .into_iter()
@@ -1498,20 +1608,29 @@ pub async fn a_held_delivery_carries_its_delay<H: Harness>(harness: H, carry: Ca
 }
 
 /// An ephemeral projector keeps its positions in memory: each serve starts
-/// every stream at 0, nothing is stored under its name, and a restart (a
-/// new bus) is handed the history again.
+/// every stream at 0, nothing is stored under its name, and after a
+/// restart (a new bus) it is handed the history again, from 0, once an
+/// event of the stream arrives.
 pub async fn an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_position<H: Harness>(
     harness: H,
     carry: Carry,
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 3).await;
     let scope = Scope::aggregate(&aggregates.first);
     let first = Probe::new();
     let mut bus = harness.bus(Wake::Poll, carry);
     project_ephemeral(&harness, &mut bus, PROBE, scope.clone(), credit(2), &first);
-    serve(&harness, &mut bus, "the first serve", |t| t.handled >= 3).await;
+    let live = [(&a, 3)];
+    serve_live(
+        &harness,
+        &mut bus,
+        "the first serve",
+        &[PROBE],
+        &live,
+        |t| t.handled >= 3,
+    )
+    .await;
     assert_eq!(first.handed(), events(&a, 0..3), "from 0, in order");
     assert_eq!(harness.position_rows(PROBE).await, 0, "no row stored");
     assert_eq!(harness.position(PROBE, &a).await, 0);
@@ -1519,8 +1638,12 @@ pub async fn an_ephemeral_projector_starts_at_zero_each_serve_and_stores_no_posi
     let second = Probe::new();
     let mut bus = harness.bus(Wake::Poll, carry);
     project_ephemeral(&harness, &mut bus, PROBE, scope, credit(2), &second);
-    serve(&harness, &mut bus, "the restart", |t| t.handled >= 3).await;
-    assert_eq!(second.handed(), events(&a, 0..3), "the history again");
+    let live = [(&a, 1)];
+    serve_live(&harness, &mut bus, "the restart", &[PROBE], &live, |t| {
+        t.handled >= 4
+    })
+    .await;
+    assert_eq!(second.handed(), events(&a, 0..4), "the history again");
     assert_eq!(harness.position_rows(PROBE).await, 0, "still no row");
 }
 
@@ -1577,14 +1700,17 @@ pub async fn an_ephemeral_projector_holds_and_dead_letters_as_a_durable_one<H: H
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 3).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     probe.lock().failing.push((event(&a, 1), true));
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project_ephemeral(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    let tally = serve(&harness, &mut bus, "failures", |t| t.handled >= 2).await;
+    let live = [(&a, 3)];
+    let tally = serve_live(&harness, &mut bus, "failures", &[PROBE], &live, |t| {
+        t.handled >= 2
+    })
+    .await;
     let reported: Vec<_> = (tally.failures.iter())
         .map(|f| (f.subscription.as_str(), &f.stream, f.sequence))
         .collect();
@@ -1602,15 +1728,15 @@ pub async fn an_ephemeral_projector_holds_and_dead_letters_as_a_durable_one<H: H
 }
 
 /// One bus serves a durable subscription and an ephemeral one side by side:
-/// after a restart the durable one is handed only what is new, the
-/// ephemeral one everything, and only the durable one has a stored row.
+/// after a restart, once an event arrives, the durable one is handed only
+/// what is new, the ephemeral one everything, and only the durable one has
+/// a stored row.
 pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(
     harness: H,
     carry: Carry,
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 2).await;
     let scope = Scope::aggregate(&aggregates.first);
     let (durable, ephemeral) = (Probe::new(), Probe::new());
     let mut bus = harness.bus(Wake::Poll, carry);
@@ -1630,7 +1756,11 @@ pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(
         credit(1),
         &ephemeral,
     );
-    serve(&harness, &mut bus, "both", |t| t.handled >= 4).await;
+    let live = [(&a, 2)];
+    serve_live(&harness, &mut bus, "both", &[PROBE, SECOND], &live, |t| {
+        t.handled >= 4
+    })
+    .await;
     assert_eq!(
         harness.position_rows(PROBE).await,
         1,
@@ -1642,7 +1772,6 @@ pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(
         "the ephemeral one's none"
     );
     drop(bus);
-    append(&harness, &a, 1).await;
     let (durable, ephemeral) = (Probe::new(), Probe::new());
     let mut bus = harness.bus(Wake::Poll, carry);
     project(
@@ -1654,7 +1783,16 @@ pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(
         &durable,
     );
     project_ephemeral(&harness, &mut bus, SECOND, scope, credit(1), &ephemeral);
-    serve(&harness, &mut bus, "restarted", |t| t.handled >= 4).await;
+    let live = [(&a, 1)];
+    serve_live(
+        &harness,
+        &mut bus,
+        "restarted",
+        &[PROBE, SECOND],
+        &live,
+        |t| t.handled >= 4,
+    )
+    .await;
     assert_eq!(durable.handed(), events(&a, 2..3), "only what is new");
     assert_eq!(ephemeral.handed(), events(&a, 0..3), "everything again");
 }
@@ -1664,14 +1802,17 @@ pub async fn a_durable_and_an_ephemeral_projector_share_a_bus<H: Harness>(
 pub async fn a_failure_is_reported_with_what_became_of_it<H: Harness>(harness: H, carry: Carry) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 3).await;
     let probe = Probe::new();
     probe.lock().failing.push((event(&a, 0), false));
     probe.lock().failing.push((event(&a, 1), true));
     let mut bus = harness.bus(Wake::Poll, carry);
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
-    let tally = serve(&harness, &mut bus, "failures", |t| t.handled >= 2).await;
+    let live = [(&a, 3)];
+    let tally = serve_live(&harness, &mut bus, "failures", &[PROBE], &live, |t| {
+        t.handled >= 2
+    })
+    .await;
     let reported: Vec<(Option<u64>, Outcome)> = (tally.failures.iter())
         .map(|f| (f.sequence, f.outcome))
         .collect();
@@ -1722,13 +1863,21 @@ pub async fn a_policys_failure_is_reported_by_what_became_of_its_position<H: Har
 ) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
-    append(&harness, &a, 1).await;
     let relay = Relay::to(&[]);
     relay.lock().failing = true;
     let mut bus = harness.bus(Wake::Poll, carry);
     react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
     let enough = |t: &Tally| !t.failures.is_empty();
-    let tally = serve(&harness, &mut bus, "a policy's bug", enough).await;
+    let live = [(&a, 1)];
+    let tally = serve_live(
+        &harness,
+        &mut bus,
+        "a policy's bug",
+        &[RELAY],
+        &live,
+        enough,
+    )
+    .await;
     assert!(!tally.failures.is_empty(), "its bug is reported");
     let expected = match harness.position(RELAY, &a).await {
         0 => Outcome::Held,
@@ -1803,8 +1952,9 @@ macro_rules! bus_contract {
             deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked,
             a_handlers_failure_is_the_one_hold_the_transport_sees,
             a_held_delivery_never_comes_back_at_once,
-            a_subscription_catches_up_from_the_store_what_its_feed_never_carried,
-            a_held_catch_up_event_is_handed_again_from_the_store,
+            a_serve_catches_nothing_up_at_its_start,
+            a_held_fill_holds_the_arriving_delivery_and_is_handed_again,
+            a_triggered_catch_up_hands_a_served_stream_to_its_head,
         }
     };
     (@purge_checks $($then:tt)*) => {
@@ -2255,8 +2405,42 @@ async fn serve<H: Harness, B: Bus>(
     tally.take()
 }
 
+/// Resolves once each of `names` is served on `standing`: its transport
+/// attached, so what is committed from then on is delivered.
+async fn served(standing: &Standing, names: &[&str]) {
+    for name in names {
+        standing.wait(name).await;
+    }
+}
+
+/// Serve `bus` as [`serve`] does, each of `live`'s streams committed its
+/// count of events once every one of `names` is served: what a check hands
+/// its subscriptions, as a serve's start catches nothing up (decision
+/// 14.166).
+async fn serve_live<H: Harness>(
+    harness: &H,
+    bus: &mut H::Bus<'_>,
+    what: &str,
+    names: &[&str],
+    live: &[(&Cover, u64)],
+    done: impl FnMut(&Tally) -> bool + MaybeSend,
+) -> Tally {
+    let standing = harness.standing(bus);
+    let commits = async {
+        served(&standing, names).await;
+        for (stream, count) in live {
+            append(harness, stream, *count).await;
+        }
+    };
+    let tally = Shared::default();
+    serve_beside(harness, bus, what, &tally, done, commits).await;
+    tally.take()
+}
+
 /// Serve `bus` as [`serve`] does, into `tally`, with `beside` run alongside
-/// it until it ends. The totals the serve returns are what it reported.
+/// it until it ends; the serve is stopped only once `beside` has ended (a
+/// commit cut short would leave the stream shorter than the check counts).
+/// The totals the serve returns are what it reported.
 async fn serve_beside<H: Harness, B: Bus>(
     harness: &H,
     bus: &mut B,
@@ -2278,7 +2462,7 @@ async fn serve_beside<H: Harness, B: Bus>(
         if !beside_done && beside.as_mut().poll(cx).is_ready() {
             beside_done = true;
         }
-        if !stopped && done(&tally.lock()) {
+        if !stopped && beside_done && done(&tally.lock()) {
             stopped = true;
             handle.fire();
         }

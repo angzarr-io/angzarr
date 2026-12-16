@@ -247,6 +247,10 @@ impl Harness for Embedded {
         )
     }
 
+    fn standing(&self, bus: &Self::Bus<'_>) -> angzarr_bus::Standing {
+        bus.standing()
+    }
+
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector {
         Box::new(Sinking {
             name: name.to_string(),

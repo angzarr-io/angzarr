@@ -76,8 +76,10 @@ enum Flaw {
     // ---- the reads that recover
     /// A recovery invents the events it lacks.
     Fabricates,
-    /// No stream is listed to catch up from the store.
-    NoCatchUp,
+    // ---- a triggered catch-up
+    /// What a host is handed to ask a catch-up through is not the bus's:
+    /// no serve takes what it asks.
+    Unasked,
     // ---- a transport, as a transport
     /// A delivery names the wrong sequence.
     WrongSequence,
@@ -167,7 +169,6 @@ impl Broken {
         let reads = Reads {
             inner: self.run.reads(),
             invents: self.is(Flaw::Fabricates),
-            lists: !self.is(Flaw::NoCatchUp),
         };
         let transport = Pushed {
             inner: Halting {
@@ -578,8 +579,6 @@ impl<K: BusSink> BusSink for Mangled<'_, K> {
 struct Reads<'h> {
     inner: Faulted<'h>,
     invents: bool,
-    /// Whether it lists the streams a subscription catches up.
-    lists: bool,
 }
 
 /// [`Reads`]'s recovery.
@@ -603,14 +602,6 @@ impl Recover for Reads<'_> {
             at: from,
             to,
             invents: self.invents,
-        }
-    }
-    /// None listed under [`Flaw::NoCatchUp`]: a bus that catches up
-    /// nothing from the store.
-    async fn heads(&self, aggregate: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
-        match self.lists {
-            true => self.inner.heads(aggregate).await,
-            false => Ok(Vec::new()),
         }
     }
 }
@@ -658,7 +649,7 @@ impl Resolve for Reads<'_> {
 impl Harness for Broken {
     type Projector = (String, Arc<dyn Sink>);
     type Policy = Policy;
-    type Bus<'h> = Wrapped<BrokenBus<'h, StoreTransport<'h, Store>>>;
+    type Bus<'h> = Wrapped<BrokenBus<'h, Pulled<StoreTransport<'h, Store>>>>;
     type Scripted<'h> = Wrapped<BrokenBus<'h, Scripted>>;
 
     fn aggregates(&self) -> Aggregates {
@@ -675,11 +666,25 @@ impl Harness for Broken {
         if !self.is(Flaw::Deaf) {
             transport = transport.pushed_by(self.run.memory());
         }
-        self.wrapped(self.hub(transport, carry))
+        // Under [`Flaw::IgnoresNow`] the serve's start hands what the store
+        // held: the bus suite's start check must fail it.
+        let pulled = Pulled {
+            inner: transport,
+            flaw: self.flaw.filter(|flaw| *flaw == Flaw::IgnoresNow),
+            seen: self.seen.clone(),
+        };
+        self.wrapped(self.hub(pulled, carry))
     }
 
     fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_> {
         self.wrapped(self.hub(transport, carry))
+    }
+
+    fn standing(&self, bus: &Self::Bus<'_>) -> Standing {
+        match self.is(Flaw::Unasked) {
+            true => Standing::default(),
+            false => bus.inner.standing(),
+        }
     }
 
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector {
@@ -1014,15 +1019,21 @@ mod bus_checks {
     use super::{allows, catches, Flaw};
 
     #[tokio::test(start_paused = true)]
-    async fn the_catch_up_check_fails_a_bus_that_reads_nothing_from_the_store() {
-        let check = kit::a_subscription_catches_up_from_the_store_what_its_feed_never_carried;
-        catches(Flaw::NoCatchUp, "caught up: timed out", check).await;
+    async fn the_start_check_fails_a_bus_that_hands_what_came_before_at_its_start() {
+        let check = kit::a_serve_catches_nothing_up_at_its_start;
+        catches(Flaw::IgnoresNow, "its start handed nothing", check).await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_held_catch_up_check_fails_a_bus_that_swallows_the_failure() {
-        let check = kit::a_held_catch_up_event_is_handed_again_from_the_store;
+    async fn the_held_fill_check_fails_a_bus_that_swallows_the_failure() {
+        let check = kit::a_held_fill_holds_the_arriving_delivery_and_is_handed_again;
         catches(Flaw::Swallows, "handed again: timed out", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_triggered_catch_up_check_fails_a_bus_that_never_takes_it() {
+        let check = kit::a_triggered_catch_up_hands_a_served_stream_to_its_head;
+        catches(Flaw::Unasked, "caught up: timed out", check).await;
     }
 
     #[tokio::test(start_paused = true)]

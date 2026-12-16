@@ -37,10 +37,16 @@
 //!   is next served.
 //! - **A policy or process manager on the bus** ([`BusPolicy`]) is one the
 //!   registry does not hold, never both: no chain runs it, and
-//!   neither [`Kernel::resume`](super::Kernel::resume) nor
-//!   [`Kernel::catch_up`](super::Kernel::catch_up) touches it. Its
+//!   [`Kernel::resume`](super::Kernel::resume) does not touch it. Its
 //!   position is an inline one's (the next sequence, under its name), so
 //!   one moved between the two keeps its place.
+//! - **A triggered catch-up of a handler on the bus**
+//!   ([`Kernel::catch_up`](super::Kernel::catch_up),
+//!   [`Kernel::behind_streams`](super::Kernel::behind_streams)) is asked
+//!   through the bus's [`angzarr_bus::Standing`], which the kernel's
+//!   memory knows while the bus lives: the bus's serve hands the stream
+//!   through its lane, as an arriving event's catch-up hands it. A serve's
+//!   start catches nothing up (decision 14.166).
 //! - **A store lost for good under an item's step** (its read of the
 //!   handler's letters, a policy's commit, a letter kept) is answered
 //!   [`Answer::Lost`], never held (decision 14.164): the bus ends its
@@ -285,6 +291,17 @@ pub struct KernelDispatch<'h, S> {
 /// [`Bus::over`] says). See the module.
 pub struct Bus<'h, S: Store + Outbox, T = StoreFed<'h, S>> {
     hub: Hub<'h, T, S, KernelDispatch<'h, S>, StoreRead<'h, S>>,
+    /// The kernel's memory, which knows this bus's standing (numbered
+    /// `served`) while it lives: a triggered catch-up of a handler it
+    /// serves is asked through it ([`Kernel::catch_up`](super::Kernel::catch_up)).
+    kernel: &'h Kernel<'h>,
+    served: u64,
+}
+
+impl<S: Store + Outbox, T> Drop for Bus<'_, S, T> {
+    fn drop(&mut self) {
+        self.kernel.memory().unserved(self.served);
+    }
 }
 
 impl<'h, S: Store + Outbox + ReadStore + Processed + Watch> Bus<'h, S> {
@@ -304,8 +321,8 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
     /// `every` unused), its deliveries made by `transport`. What
     /// `transport` never delivers (an event its broker was never given) is
     /// handed when a later event of its stream reveals the gap, filled from
-    /// the store, or at the next serve's catch-up: a stream's last event
-    /// waits until then. Its held deliveries are retried as the host says
+    /// the store, or at a catch-up an operator triggers: a stream's last
+    /// event waits until then. Its held deliveries are retried as the host says
     /// ([`Host::retrying`]), else as the kernel retries
     /// ([`Kernel::retryable`]): its retries the cap (none: never given up),
     /// its backoff each delay, its timer's draw the jitter.
@@ -326,20 +343,24 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         let wait = host.wait;
         let reads = StoreRead::new(host.store);
         let hub = Hub::reading(transport, host.store, dispatch, reads, Waiting(wait));
+        let served = host.kernel.memory().served(hub.standing());
         Bus {
             hub: hub.retrying(policy, move || wait.draw()),
+            kernel: host.kernel,
+            served,
         }
     }
 
-    /// Where each of its subscriptions stands against the store, by name
-    /// (its catch-up pass finished, its held streams): the handle a host
-    /// keeps (taken before it serves) and reads each subscription's
-    /// readiness from, its letters counted by the store
-    /// ([`DeadLetterStore::letter_counts`](super::DeadLetterStore::letter_counts)).
-    /// Readiness never changes health: a subscription behind is served
-    /// (decision 14.159). See [`angzarr_bus::CaughtUp`].
-    pub fn caught_up(&self) -> angzarr_bus::CaughtUp {
-        self.hub.caught_up()
+    /// Where each of its subscriptions stands, by name (served by a
+    /// running serve, its held streams): the handle a host keeps (taken
+    /// before it serves) and reads each subscription's readiness from, its
+    /// letters counted by the store
+    /// ([`DeadLetterStore::letter_counts`](super::DeadLetterStore::letter_counts)),
+    /// and asks a triggered catch-up through. Readiness never changes
+    /// health: a subscription behind is served (decision 14.159). See
+    /// [`angzarr_bus::Standing`].
+    pub fn standing(&self) -> angzarr_bus::Standing {
+        self.hub.standing()
     }
 }
 
@@ -386,14 +407,14 @@ where
 impl<S: Store + Outbox> KernelDispatch<'_, S> {
     /// What the bus answers for `item` when its handler `name` is handed
     /// nothing: its stream parked, or the handler halted, by its failure
-    /// setting (decision 14.163), held and asked again on the bus's
-    /// backoff until its letters are cleared; held too when the store
-    /// cannot say. None when it is handed the item.
+    /// setting (decision 14.163), dropped, its position kept, for the
+    /// catch-up the lift runs to read again; held when the store cannot
+    /// say. None when it is handed the item.
     async fn stopped(&self, name: &str, item: &Item<'_>) -> Option<Answer> {
         let stopped = (self.kernel).stopped(self.store, name, item.stream, item.recorded);
         match stopped.await {
             Ok(false) => None,
-            Ok(true) => Some(Answer::Held(Report::of(&Stopped::of(name, item.stream)))),
+            Ok(true) => Some(Answer::Dropped),
             Err(error) => Some(store_failed(error)),
         }
     }
@@ -605,9 +626,8 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     }
 }
 
-/// What a bus answers for an item it does not hand its handler: the
-/// handler's stream parked, or the handler halted, by its failure setting
-/// (decision 14.163).
+/// Why a named projector was handed nothing of a stream: its stream
+/// parked, or it halted, by its failure setting (decision 14.163).
 #[derive(Debug)]
 pub(crate) struct Stopped {
     handler: String,

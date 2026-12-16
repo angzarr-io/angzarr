@@ -230,6 +230,7 @@ pub use handle::catch_up::{
     BehindStream, CatchUpError, CatchUpOutcome, CatchUpScope, StreamCaughtUp,
 };
 pub use handle::dlq_admin::{Deleted, DlqAdminError, Released, Replayed};
+pub use handle::restart_lift::Lifted;
 pub use handle::{
     hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
     DEFAULT_WINDOW_CAP,

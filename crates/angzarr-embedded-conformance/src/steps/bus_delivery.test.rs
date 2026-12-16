@@ -16,6 +16,7 @@ use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
+use angzarr_embedded::v1::Cover;
 use angzarr_embedded::DeadLetterLog;
 use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
 
@@ -98,10 +99,11 @@ fn subscriptions(w: &Coordinator) -> Vec<BusSubscription> {
         .collect()
 }
 
-/// The scenario's application, hosting its bus, served until the
-/// dead-letter log holds `letters`, then shut down, the bus's serve
-/// drained.
-fn served_until_letters(w: &Coordinator, letters: usize) {
+/// The scenario's application, hosting its bus, an OrderCreated recorded
+/// on `cover` once each of its projectors is served (a serve's start
+/// catches nothing up, decision 14.166), served until the dead-letter log
+/// holds `letters`, then shut down, the bus's serve drained.
+fn served_until_letters(w: &mut Coordinator, letters: usize, cover: &Cover) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -113,8 +115,19 @@ fn served_until_letters(w: &Coordinator, letters: usize) {
         .dead_letter_log(log)
         .on_retryable(w.retry)
         .bus_from_store(EVERY, subscriptions(w));
+    let names: Vec<String> = w.on_bus.iter().map(|on| on.name.clone()).collect();
     runtime.block_on(async {
         let app = app.start().await.expect("the app starts");
+        let standing = app.standing().expect("it serves a bus");
+        let served = async {
+            for name in &names {
+                standing.wait(name).await;
+            }
+        };
+        let served = tokio::time::timeout(PATIENCE, served);
+        served.await.expect("the bus served in time");
+        w.begin();
+        w.record(cover, "OrderCreated", None).await;
         let lettered = tokio::time::timeout(PATIENCE, async {
             while w.log.letters().len() < letters {
                 tokio::time::sleep(EVERY).await;
@@ -127,10 +140,8 @@ fn served_until_letters(w: &Coordinator, letters: usize) {
 }
 
 async fn delivered_to_projector(w: &mut Coordinator, order: String) {
-    w.begin();
     let cover = w.cover("order", &order);
-    w.record(&cover, "OrderCreated", None).await;
-    served_until_letters(w, w.on_bus.len());
+    served_until_letters(w, w.on_bus.len(), &cover);
     let attempts = (w.retry.max_retries + 1) as usize;
     for on in &w.on_bus {
         assert_eq!(on.calls.load(Ordering::SeqCst), attempts, "{}", on.name);

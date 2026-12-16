@@ -2,7 +2,7 @@
 //! beside health, read as an embedded application's host reads it,
 //! `App::readiness` (angzarr-embedded-host) over the scenario's store and
 //! registry. A projector is served on the App's bus (its held streams are
-//! the bus's, `angzarr_bus::CaughtUp`) unless a Given runs it inline; a
+//! the bus's, `angzarr_bus::Standing`) unless a Given runs it inline; a
 //! policy and a process manager run inline, in their trigger's chain, but
 //! for a policy a Given serves on the bus. A stream a handler holds at a
 //! failure, served or inline (PARK, `OnHandlerFailure::Park`), is
@@ -17,6 +17,7 @@
 //! the bus's serve still running after the read, ended only by the
 //! shutdown, and well.
 
+use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,6 +100,8 @@ pub(crate) struct Projecting {
     pub(crate) fails_on: Arc<Mutex<Vec<(Cover, String)>>>,
     /// The events it projected, by stream and bare type name, in order.
     pub(crate) projected: Arc<Mutex<Vec<(Cover, String)>>>,
+    /// The events it projected, by stream and sequence, in order.
+    pub(crate) sequences: Arc<Mutex<Vec<(Cover, u64)>>>,
     /// How many books it was handed.
     pub(crate) attempts: Arc<Mutex<usize>>,
     /// Its failure on every book, when a Given makes it fail so.
@@ -114,6 +117,7 @@ impl Projecting {
             failing: Arc::default(),
             fails_on: Arc::default(),
             projected: Arc::default(),
+            sequences: Arc::default(),
             attempts: Arc::default(),
             every: Arc::default(),
             gate: Arc::default(),
@@ -182,6 +186,10 @@ impl ProjectorHandler for Projecting {
         let mut projected = self.projected.lock().unwrap();
         for event in event_names(&book) {
             projected.push((stream.clone(), event));
+        }
+        let mut sequences = self.sequences.lock().unwrap();
+        for page in &book.pages {
+            sequences.push((stream.clone(), page.plain_sequence()));
         }
         Ok(ProjectResponse::default())
     }
@@ -509,6 +517,31 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         letter_deleted(w);
         done()
     }),
+    given(
+        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, with no unreplayed letter$"#,
+        |w, c| {
+            served_with_no_letter(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
+        r#"^order "([\w-]+)" holds events at sequences 0 to (\d+), and "(\w+)" has processed it to next_sequence (\d+)$"#,
+        |w, c| {
+            processed_part(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" reports no condition and its health is serving$"#,
+        |w, c| {
+            no_condition_serving(w, c.arg(0));
+            done()
+        },
+    ),
+    then(r#"^"(\w+)" still reports no condition$"#, |w, c| {
+        still_no_condition(w, c.arg(0));
+        done()
+    }),
 ];
 
 fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
@@ -754,7 +787,7 @@ fn no_letter_no_condition(w: &mut Coordinator, name: String) {
 // ------------------------------------------- run inline (decision 14.161)
 
 /// Registered in the kernel's registry: run inline, in its trigger's
-/// chain, with no subscription and no catch-up pass.
+/// chain, with no subscription.
 fn inline_projector(w: &mut Coordinator, name: String, source: String) {
     run_inline(w, &name, &source);
 }
@@ -1045,11 +1078,87 @@ fn asked(w: &mut Coordinator, name: String) {
 /// to what the Givens set up; then every gate opened and the App shut
 /// down.
 pub(crate) fn read(w: &mut Coordinator, name: &str) {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
+    let runtime = runtime();
+    let builder = app_of(w, &runtime);
+    // An inline projector failing still holds its stream in the memory
+    // of the runtime that ran it (decision 14.165), which a start never
+    // rebuilds (decision 14.166): the App catches it up, as an operator
+    // triggers it, so its own memory holds what the Givens' runtime did.
+    let failing: Vec<String> = (w.readied.inline.iter())
+        .filter(|p| !p.failing.lock().unwrap().is_empty())
+        .map(|p| p.name.clone())
+        .collect();
+    // A served handler's start catches nothing up either (decision
+    // 14.166): what the Givens wrote for it to fail on (the letters and
+    // held streams the read waits for) is handed by a catch-up the App is
+    // asked for, as an operator triggers it, beside the read: a gated
+    // projector's answer waits on its gate, opened after the read.
+    let owed = w.readied.letters > 0 || !w.readied.held.is_empty();
+    let served: Vec<String> = (w.readied.projectors.iter())
+        .map(|p| p.name.clone())
+        .chain(w.readied.bus_policies.iter().cloned())
+        .filter(|_| owed)
+        .collect();
+    let sampled = w.next_sample();
+    let readied = &w.readied;
+    let read = runtime.block_on(async {
+        let app = builder.start().await.expect("the app starts");
+        for name in &failing {
+            let behind = angzarr_embedded::CatchUpScope::Behind(None);
+            let caught = app.catch_up(&(), name, behind, &sampled).await;
+            caught.expect("the catch-up is answered");
+        }
+        let mut catching: Vec<_> = (served.iter())
+            .map(|name| {
+                let behind = angzarr_embedded::CatchUpScope::Behind(None);
+                Box::pin(app.catch_up(&(), name, behind, &sampled))
+            })
+            .collect();
+        let caught_up = std::future::poll_fn(move |cx| {
+            catching.retain_mut(|caught| caught.as_mut().poll(cx).is_pending());
+            std::task::Poll::<()>::Pending
+        });
+        let read = tokio::time::timeout(
+            PATIENCE,
+            beside(caught_up, async {
+                let mut now = app
+                    .readiness(name)
+                    .await
+                    .expect("read")
+                    .expect("a component");
+                while !readied.come_to(&now) {
+                    let next = app.readiness_change(name, &now).await.expect("read");
+                    now = next.expect("a component");
+                }
+                now
+            }),
+        );
+        let read = read.await.expect("the bus came to the Givens in time");
+        for projector in &readied.projectors {
+            projector.gate.open();
+        }
+        let stopped = app.shutdown().await;
+        let serving = stopped.bus.is_none_or(|served| served.is_ok());
+        (read, serving)
+    });
+    w.readied.read = Some(read);
+}
+
+/// The runtime a scenario's App runs on.
+fn runtime() -> tokio::runtime::Runtime {
+    let built = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
-        .build()
-        .expect("a runtime");
+        .build();
+    built.expect("a runtime")
+}
+
+/// The scenario's App, its tasks on `runtime`: the Givens' failure
+/// settings, its bus serving the Givens' projectors and policies.
+fn app_of(
+    w: &Coordinator,
+    runtime: &tokio::runtime::Runtime,
+) -> angzarr_embedded_host::AppBuilder<OneStore<angzarr_embedded::testing::MemoryStore>> {
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
     let mut builder = App::builder(OneStore::new(w.store.clone()), w.registry())
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
@@ -1063,44 +1172,101 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
     if !subscriptions.is_empty() {
         builder = builder.bus_from_store(EVERY, subscriptions);
     }
-    // An inline projector failing still holds its stream in the memory
-    // of the runtime that ran it (decision 14.165), which a start never
-    // rebuilds (decision 14.166): the App catches it up, as an operator
-    // triggers it, so its own memory holds what the Givens' runtime did.
-    let failing: Vec<String> = (w.readied.inline.iter())
-        .filter(|p| !p.failing.lock().unwrap().is_empty())
-        .map(|p| p.name.clone())
-        .collect();
-    let sampled = w.next_sample();
-    let readied = &w.readied;
+    builder
+}
+
+// ------------------------------------------- behind is no condition (decision 14.166)
+
+fn served_with_no_letter(w: &mut Coordinator, name: String, source: String) {
+    projector(w, &name, &source);
+}
+
+/// Order `order` written to `last`, and `name`'s position on it put at
+/// `at`, as if it had handled the events below.
+fn processed_part(w: &mut Coordinator, order: String, last: u64, name: String, at: u64) {
+    let cover = w.cover("order", &order);
+    let events = vec![EVENT; last as usize + 1];
+    w.write(&cover, &events);
+    let sref = angzarr_embedded::StreamRef::try_from(&cover).expect("a stream");
+    let marked = angzarr_embedded::testing::mark(&w.store, &name, sref, at);
+    angzarr_embedded::testing::block_on_ready(marked).expect("the in-memory store");
+}
+
+/// Read as a host reads it: no condition, and its health serving.
+fn no_condition_serving(w: &mut Coordinator, name: String) {
+    read(w, &name);
+    let (read, serving) = w.readied.read.as_ref().expect("a readiness read");
+    assert_eq!(conditions(read), [], "{read:?}");
+    assert!(*serving, "its health is serving");
+}
+
+/// The event at `sequence` of order `order` committed while the App serves
+/// `name`, on its bus: the App started, the event recorded once `name` is
+/// served, then waited for until `name` has projected it; its readiness
+/// read then, and the App shut down.
+pub(crate) async fn arrives_served(w: &mut Coordinator, name: &str, sequence: u64, order: &str) {
+    let cover = w.cover("order", order);
+    assert_eq!(w.pages(&cover).len() as u64, sequence, "the stream's next");
+    let runtime = runtime();
+    let builder = app_of(w, &runtime);
+    let projected = Arc::clone(&projector_named(w, name).expect("served").sequences);
     let read = runtime.block_on(async {
         let app = builder.start().await.expect("the app starts");
-        for name in &failing {
-            let behind = angzarr_embedded::CatchUpScope::Behind(None);
-            let caught = app.catch_up(&(), name, behind, &sampled).await;
-            caught.expect("the catch-up is answered");
-        }
-        let read = tokio::time::timeout(PATIENCE, async {
-            let mut now = app
-                .readiness(name)
-                .await
-                .expect("read")
-                .expect("a component");
-            while !readied.come_to(&now) {
-                let next = app.readiness_change(name, &now).await.expect("read");
-                now = next.expect("a component");
+        let standing = app.standing().expect("the App serves a bus");
+        let waited = tokio::time::timeout(PATIENCE, standing.wait(name));
+        waited.await.expect("served in time");
+        w.begin();
+        w.record(&cover, EVENT, None).await;
+        let handed = || {
+            projected
+                .lock()
+                .unwrap()
+                .contains(&(cover.clone(), sequence))
+        };
+        let arrived = tokio::time::timeout(PATIENCE, async {
+            while !handed() {
+                tokio::time::sleep(EVERY).await;
             }
-            now
         });
-        let read = read.await.expect("the bus came to the Givens in time");
-        for projector in &readied.projectors {
-            projector.gate.open();
-        }
+        arrived.await.expect("handed in time");
+        let read = app
+            .readiness(name)
+            .await
+            .expect("read")
+            .expect("a component");
         let stopped = app.shutdown().await;
-        let serving = stopped.bus.is_none_or(|served| served.is_ok());
-        (read, serving)
+        (read, stopped.bus.is_none_or(|served| served.is_ok()))
     });
     w.readied.read = Some(read);
+}
+
+/// The sequences of order `order` the served projector `name` projected,
+/// in order.
+pub(crate) fn served_sequences(w: &Coordinator, name: &str, order: &str) -> Option<Vec<u64>> {
+    let cover = w.cover("order", order);
+    let projector = projector_named(w, name)?;
+    let sequences = projector.sequences.lock().unwrap();
+    let of: Vec<u64> = (sequences.iter())
+        .filter(|(stream, _)| *stream == cover)
+        .map(|(_, sequence)| *sequence)
+        .collect();
+    Some(of)
+}
+
+fn still_no_condition(w: &mut Coordinator, name: String) {
+    let read = the_read(w);
+    assert_eq!(read.component, name);
+    assert_eq!(conditions(read), [], "{read:?}");
+}
+
+/// `read` to its end, `beside` polled with it until then.
+async fn beside<T>(beside: impl Future<Output = ()>, read: impl Future<Output = T>) -> T {
+    let (mut beside, mut read) = (std::pin::pin!(beside), std::pin::pin!(read));
+    std::future::poll_fn(|cx| {
+        let _pending = beside.as_mut().poll(cx);
+        read.as_mut().poll(cx)
+    })
+    .await
 }
 
 /// What the last read reported.

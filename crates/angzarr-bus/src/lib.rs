@@ -19,8 +19,11 @@
 //!
 //! What every implementation guarantees:
 //!
-//! - **At least once.** A position is written after its handler answers; a
-//!   crash hands again exactly what the stored position does not cover.
+//! - **At least once.** A position is written after its handler answers;
+//!   what a crash left past the stored position is handed again, exactly
+//!   that, when an event of its stream next arrives, or at a catch-up an
+//!   operator triggers ([`Standing::catch_up`]): never by a serve's start
+//!   (decision 14.166).
 //! - **A position is a mark** per (subscription, stream): every sequence
 //!   below it handled, the watermark of the distributed `Subscribe`.
 //! - **One event of a stream in flight, in order**; nothing orders two
@@ -48,11 +51,10 @@
 //!   the bus takes no new delivery, settles what is in flight (positions
 //!   recorded first) and closes its transports, and returns what it
 //!   reported ([`Report`], as each delivery settles). [`drain_to_heads`] is
-//!   the stop for "what is there now". What the store can say, the hub
-//!   does: where each subscription stands, its catch-up from it finished
-//!   or not and the streams a failure holds, is [`CaughtUp`] (a host's
-//!   readiness, beside its health, decision 14.159), while the serve goes
-//!   on.
+//!   the stop for "what is there now". Where each subscription stands,
+//!   served or not and the streams a failure holds, is [`Standing`] (a
+//!   host's readiness, beside its health, decision 14.159), while the
+//!   serve goes on.
 //! - **A purged stream** is no special case: its tombstone
 //!   ([`angzarr_ports::tombstone`]) is an event delivered at its sequence, a
 //!   projector's reset and nothing a policy is called for.
@@ -67,9 +69,10 @@
 //! transport, the coordinator's role whether in process or distributed:
 //! positions, dedup by the mark, order and gaps recovered through a
 //! [`Recover`] (the event store's, [`StoreRead`], unless the transport
-//! re-sends), the catch-up from it of what came before the live feed
-//! attached ([`Recover::heads`]; the feed is opened at
-//! [`Start::Now`]), references resolved through a [`Resolve`], attempts and the
+//! re-sends): a stream is caught up from it when an event of it arrives
+//! (the feed is opened at [`Start::Now`]; decision 14.166), or when an
+//! operator triggers it ([`Standing::catch_up`]), never at a serve's
+//! start; references resolved through a [`Resolve`], attempts and the
 //! [`RetryPolicy`] (each delay jittered either side by
 //! [`angzarr_ports::jitter::jittered`], from the host's randomness), its
 //! own retries ([`Patience`]), credit, and the stop and drain of a serve; its
@@ -91,7 +94,6 @@
 //!   any transport's (it takes angzarr-ports' in-memory and faulty stores,
 //!   prost-types and tokio's timer).
 
-mod caught_up;
 mod credit;
 mod drain;
 mod hub;
@@ -101,6 +103,7 @@ mod pump;
 mod recovery;
 mod retry;
 mod served;
+mod standing;
 mod stop;
 mod store;
 mod subscription;
@@ -111,7 +114,6 @@ pub mod contract;
 
 use std::future::Future;
 
-pub use caught_up::CaughtUp;
 pub use credit::CreditGate;
 pub use drain::drain_to_heads;
 pub use hub::{Admitted, Answer, Dispatch, Hub, Item, MISSING};
@@ -121,6 +123,7 @@ pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
 pub use retry::{Delayed, Patience, RetryPolicy};
 pub use served::{Failed, Outcome, Report, Served, Unstarted};
+pub use standing::{Filled, Standing};
 pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
 pub use subscription::{Credit, Handler, Scope, Subscription};

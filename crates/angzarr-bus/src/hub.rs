@@ -16,18 +16,18 @@
 //!   opened at them ([`Opening::marks`]) and the hub's lanes start at them.
 //!   Written after its handler answers (a projector's by the hub, a
 //!   policy's by its dispatch, with its outputs).
-//! - **Catch-up, then live** (angzarr-project's A23): the transport is
-//!   opened at the marks, every other stream from now ([`Start::Now`]), so
-//!   the feed is live only and a broker's retention never bounds what a
-//!   subscription reaches. Once it is attached, every stream of the scope
-//!   the store holds past its mark ([`Recover::heads`]) is placed in its
-//!   lane, as many at once as the credit's instances, and filled from the
-//!   store like any gap. A caught-up event held is placed again after its
-//!   delay, on the hub's own timer: no feed carried it to redeliver it.
-//!   Both sources pass one lane per stream, so what both carry is handed
-//!   once.
+//! - **Live, and caught up on arrival** (decision 14.166; angzarr-project's
+//!   `bus-interface.md` §16.4): the transport is opened at the marks,
+//!   every other stream from now ([`Start::Now`]), so the feed is live only
+//!   and a broker's retention never bounds what a subscription reaches. A
+//!   serve's start lists no stream and reads no event: a stream is caught
+//!   up when an event of it arrives, its lane filling what lies between its
+//!   mark (0 for a stream it holds none of) and the event from the store
+//!   first, or when an operator triggers it ([`Standing::catch_up`]),
+//!   placed in the lane as a delivery of the head's last event, so what
+//!   both carry is handed once.
 //! - **Credit bounds the handler**, whatever handed the event (the feed,
-//!   the catch-up): at most the instances at once.
+//!   a triggered catch-up): at most the instances at once.
 //! - **One event of a stream in its handler at a time, in order.**
 //! - **Dedup by the mark**: a delivery below it is answered handled without
 //!   its handler.
@@ -72,9 +72,9 @@
 //!   handler's step met it ([`Answer::Lost`]: a policy's commit, a letter
 //!   its dispatch keeps). The call never answers: its delivery stays
 //!   unsettled, as a crash leaves it, and the serve returns
-//!   the error at once, nothing drained. The next serve, after the restart
-//!   that mends the store, hands again what the stored positions do not
-//!   cover.
+//!   the error at once, nothing drained. After the restart that mends the
+//!   store, the transport delivers it again, or the stream's next event
+//!   reaches it.
 //! - **Attempts** are the handler's: the transport's count where it keeps
 //!   one, else the hub's, in memory, per (subscription, stream, sequence),
 //!   whatever source delivered it; after a restart a count the transport
@@ -90,14 +90,15 @@
 //! - **Reports**: each delivery's outcome is reported as it settles
 //!   ([`Report`]): handled with its position recorded, or failed with what
 //!   became of it. The totals are returned at the end.
-//! - **Where each subscription stands** ([`CaughtUp`], [`Hub::caught_up`]):
-//!   its catch-up pass finished, on its own, while its serve goes on, and
-//!   each stream a failure holds, from the failure that keeps its position
-//!   until the position moves; the serve ending, returned or dropped,
-//!   clears every one. A host's readiness (decision 14.159), never its
-//!   health.
+//! - **Where each subscription stands** ([`Standing`], [`Hub::standing`]):
+//!   served, from its transport's attach, and each stream a failure holds,
+//!   from the failure that keeps its position until the position moves;
+//!   the serve ending, returned or dropped, clears every one. A host's
+//!   readiness (decision 14.159), never its health. It is the way in for
+//!   a triggered catch-up too, which the serve running the subscription
+//!   takes once its transport is attached.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::future::{poll_fn, Future};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -112,12 +113,12 @@ use angzarr_ports::{
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
 
-use super::caught_up::CaughtUp;
 use super::lost::Lost;
 use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
 use super::served::{Outcome, Unstarted};
+use super::standing::{Asked, Filled, Standing};
 use super::transport::{
     Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Timer, Transport,
 };
@@ -162,6 +163,13 @@ pub enum Answer {
     Passed(Cause),
     /// Failed and held: the position stays, and it is delivered again.
     Held(Cause),
+    /// Not handed, its handler stopped (its stream parked, or the handler
+    /// halted): the delivery is settled and dropped, the position stays
+    /// where it was, and nothing of the stream is handed until a catch-up
+    /// reads it from there again (the one the lift of the park or halt
+    /// runs). Never held: held, it would be handed again on the retry
+    /// delay for as long as the handler stays stopped.
+    Dropped,
     /// The store lost for good under the handler's step (decision 14.164):
     /// the cause of the [`StoreError::Lost`] it met, as the store gave it.
     /// The serve ends on that error at once, as on one the hub's own calls
@@ -305,7 +313,7 @@ pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
     timer: Box<dyn Timer + 'h>,
     patience: Patience,
     pools: Vec<Pool<D::Projector, D::Policy>>,
-    caught_up: CaughtUp,
+    standing: Standing,
 }
 
 impl<'h, T, P: EventRead, D: Dispatch> Hub<'h, T, P, D> {
@@ -346,7 +354,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             timer: Box::new(timer),
             patience: Patience::default(),
             pools: Vec::new(),
-            caught_up: CaughtUp::new(),
+            standing: Standing::new(),
         }
     }
 
@@ -396,10 +404,10 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     }
 
     /// Where each of its subscriptions stands, by name: a handle the host
-    /// keeps (taken before it serves, which borrows the hub) and reads its
-    /// readiness from. See [`CaughtUp`].
-    pub fn caught_up(&self) -> CaughtUp {
-        self.caught_up.clone()
+    /// keeps (taken before it serves, which borrows the hub), reads its
+    /// readiness from, and triggers a catch-up through. See [`Standing`].
+    pub fn standing(&self) -> Standing {
+        self.standing.clone()
     }
 }
 
@@ -433,6 +441,7 @@ where
         {
             return Err(self.dispatch.non_atomic_policy(&name));
         }
+        self.standing.subscribed(&name, scope.aggregates());
         self.pools.push(Pool {
             name,
             scope,
@@ -458,7 +467,7 @@ where
             patience: self.patience,
             budget: self.patience.budget(self.transport.ack_wait()),
             stop: stop.clone(),
-            caught_up: &self.caught_up,
+            standing: &self.standing,
         };
         serve(&self.transport, shared, &self.pools, stop, report)
     }
@@ -535,13 +544,14 @@ impl<'p> Lane<'p> {
 struct Run<'p, P, Q> {
     pool: &'p Pool<P, Q>,
     state: Mutex<RunState<'p>>,
-    /// Its transport is attached ([`Sink::attached`]): what the store
-    /// holds from now on is caught up from it.
+    /// Its transport is attached ([`Sink::attached`]): what is committed
+    /// from now on is delivered, and a triggered catch-up is taken.
     attached: AtomicBool,
-    /// Its transport's run returned: its catch-up takes nothing new.
+    /// Its transport's run returned.
     over: AtomicBool,
     /// How many of its events are in its handler now: never more than its
-    /// credit's instances, whatever handed them (its feed, its catch-up).
+    /// credit's instances, whatever handed them (its feed, a triggered
+    /// catch-up).
     in_hand: AtomicUsize,
 }
 
@@ -553,6 +563,9 @@ struct RunState<'p> {
     /// What the hub has waited out, retrying a stream's own problems, since
     /// the stream last moved.
     waited: BTreeMap<Key, Waited>,
+    /// How many of a stream's events this serve dead-lettered, by stream:
+    /// what a triggered catch-up answers it wrote.
+    lettered: BTreeMap<Key, u32>,
 }
 
 /// How long, and how many times, the hub has waited on one stream.
@@ -573,6 +586,16 @@ impl<'p, P, Q> Run<'p, P, Q> {
         let state = self.lock();
         let counted = state.attempts.get(&(key(stream), sequence));
         counted.copied().unwrap_or_default()
+    }
+
+    /// How many of `stream`'s events this serve dead-lettered.
+    fn lettered(&self, stream: &Cover) -> u32 {
+        let state = self.lock();
+        state
+            .lettered
+            .get(&key(stream))
+            .copied()
+            .unwrap_or_default()
     }
 
     /// One more attempt of `sequence` of `stream`.
@@ -609,9 +632,9 @@ struct Shared<'s, P, D, R> {
     budget: Option<Duration>,
     /// The serve's stop: it cuts a wait short.
     stop: Stop,
-    /// Where each subscription's finished catch-up and held streams are
-    /// marked.
-    caught_up: &'s CaughtUp,
+    /// Where each subscription's attach and held streams are marked, and
+    /// its triggered catch-ups asked.
+    standing: &'s Standing,
 }
 
 impl<P: EventStore + Processed, D, R> Shared<'_, P, D, R> {
@@ -663,7 +686,7 @@ where
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
     let _serving = Serving {
-        caught_up: shared.caught_up,
+        standing: shared.standing,
         names: pools.iter().map(|pool| pool.name.as_str()).collect(),
     };
     for pool in pools {
@@ -702,41 +725,71 @@ where
         drain::<D::Error, _, T::Error>(&mut running).await
     });
     let mut lost = std::pin::pin!(serve.lost());
+    let mut asked = std::pin::pin!(serve.asked());
+    let (mut ran, mut answered) = (false, false);
     // A store lost for good ends the serve at once: what is in flight is
-    // dropped unsettled, a crash.
+    // dropped unsettled, a crash. Otherwise it ends once its transports
+    // have drained and no triggered catch-up is in its handler.
     poll_fn(|cx| {
         if let Poll::Ready(error) = lost.as_mut().poll(cx) {
             return Poll::Ready(Err(error));
         }
-        drained.as_mut().poll(cx)
+        if !ran {
+            match drained.as_mut().poll(cx) {
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => ran = true,
+                Poll::Pending => {}
+            }
+        }
+        if !answered {
+            answered = asked.as_mut().poll(cx).is_ready();
+        }
+        match ran && answered {
+            true => Poll::Ready(Ok(())),
+            false => Poll::Pending,
+        }
     })
     .await?;
     let served = std::mem::take(&mut *serve.total());
     Ok(served)
 }
 
-/// The subscriptions of one serve: none is caught up once it ends, whether
+/// The subscriptions of one serve: none is served once it ends, whether
 /// it returned or was dropped.
 struct Serving<'s> {
-    caught_up: &'s CaughtUp,
+    standing: &'s Standing,
     names: Vec<&'s str>,
 }
 
 impl Drop for Serving<'_> {
     fn drop(&mut self) {
-        self.caught_up.clear(self.names.iter().copied());
+        self.standing.clear(self.names.iter().copied());
+    }
+}
+
+/// A triggered catch-up a serve took: asked again when it is dropped
+/// unanswered (the serve ended first), for the next serve.
+struct Taking<'s> {
+    standing: &'s Standing,
+    asked: Option<Asked>,
+}
+
+impl Drop for Taking<'_> {
+    fn drop(&mut self) {
+        if let Some(asked) = self.asked.take() {
+            self.standing.again(asked);
+        }
     }
 }
 
 /// Run `sink`'s subscription on `transport`: its marks read first (retried
 /// in place until they are, or the serve is stopped, which starts nothing),
 /// then the transport opened at them, every stream it holds no mark for
-/// from now ([`Start::Now`]): the feed is live only. Once the transport is
-/// attached, every stream of the subscription's scope is caught up from
-/// the store through its lane (angzarr-project's A23: the feed first, then
-/// the store, so nothing committed falls between them, and the lane drops
-/// what both carry). A broker's retention never bounds what it reaches.
-/// Its catch-up finished, it is marked caught up.
+/// from now ([`Start::Now`]): the feed is live only. Nothing is listed or
+/// read at the start (decision 14.166): a stream is caught up through its
+/// lane when an event of it arrives, from its mark, or from 0 for a
+/// stream it holds none of; a broker's retention never bounds what it
+/// reaches.
 async fn started<'s, T, P, D, R, F>(
     transport: &'s T,
     sink: &Subscribed<'_, 's, P, D, R, F>,
@@ -759,56 +812,15 @@ where
         scope: &pool.scope,
         credit: pool.credit,
         marks: &marks,
-        // What came before the attach is caught up from the store.
+        // What came before is filled from the store when an event of its
+        // stream arrives.
         unmarked: Start::Now,
     };
-    let mut run = std::pin::pin!(transport.run(opening, sink, stop));
-    let mut catching = std::pin::pin!(sink.serve.catch_up(sink.at));
-    let (mut caught, mut ran) = (false, false);
-    // The serve drains both: what the catch-up has in its handler finishes
-    // as a delivery does. The transport's error ends it at once.
-    poll_fn(|cx| {
-        if !caught {
-            if let Poll::Ready(whole) = catching.as_mut().poll(cx) {
-                caught = true;
-                sink.serve.finished(sink.at, whole);
-            }
-        }
-        if !ran {
-            match run.as_mut().poll(cx) {
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Ready(Ok(())) => {
-                    ran = true;
-                    let over = &sink.serve.runs[sink.at].over;
-                    over.store(true, Ordering::SeqCst);
-                    sink.serve.bell.notify();
-                }
-                Poll::Pending => {}
-            }
-        }
-        match caught && ran {
-            true => Poll::Ready(Ok(())),
-            false => Poll::Pending,
-        }
-    })
-    .await
-}
-
-/// Poll each stream `catching` is catching up, dropping those done: whether
-/// every one done reached its head (none was cut short by a stop).
-fn settle_streams(
-    catching: &mut Vec<BoxFuture<'_, bool>>,
-    cx: &mut std::task::Context<'_>,
-) -> bool {
-    let mut whole = true;
-    catching.retain_mut(|caught| match caught.as_mut().poll(cx) {
-        Poll::Ready(reached) => {
-            whole &= reached;
-            false
-        }
-        Poll::Pending => true,
-    });
-    whole
+    transport.run(opening, sink, stop).await?;
+    let over = &sink.serve.runs[sink.at].over;
+    over.store(true, Ordering::SeqCst);
+    sink.serve.bell.notify();
+    Ok(())
 }
 
 /// Poll `running` until every transport has drained and returned, or one
@@ -853,6 +865,7 @@ where
     fn attached(&self) {
         let run = &self.serve.runs[self.at];
         run.attached.store(true, Ordering::SeqCst);
+        self.serve.shared.standing.attached(&run.pool.name);
         self.serve.bell.notify();
     }
 }
@@ -969,7 +982,11 @@ where
         // its stream until the position moves; the hub's own failure, at
         // no sequence, holds none.
         if sequence.is_some() && outcome != Outcome::Passed {
-            self.shared.caught_up.hold(&self.runs[at].pool.name, stream);
+            self.shared.standing.hold(&self.runs[at].pool.name, stream);
+        }
+        if sequence.is_some() && outcome != Outcome::Held {
+            let mut state = self.runs[at].lock();
+            *state.lettered.entry(key(stream)).or_default() += 1;
         }
         let failed = Failed {
             subscription: self.runs[at].pool.name.clone(),
@@ -1424,6 +1441,10 @@ where
                 self.holds(at, stream, (sequence, attempt), cause, waiters);
                 return Ok(false);
             }
+            Answer::Dropped => {
+                self.dropped(at, stream, waiters);
+                return Ok(false);
+            }
             Answer::Lost(cause) => {
                 let lost = <D::Error as From<StoreError>>::from(StoreError::Lost { cause });
                 let error = self.unless_lost(lost).await;
@@ -1461,6 +1482,17 @@ where
         self.hold_all(at, stream, held);
     }
 
+    /// `stream`'s handler is stopped: `waiters`, and every delivery waiting
+    /// on the stream, settled and dropped; its position and mark stay, and
+    /// no hold is kept.
+    fn dropped(&self, at: usize, stream: &Cover, waiters: Vec<Waiter>) {
+        self.runs[at].with_lane(stream, |lane| lane.hold = None);
+        for waiter in waiters {
+            fill_slot(&waiter.slot, Settle::Handled);
+        }
+        self.hold_all(at, stream, Settle::Handled);
+    }
+
     /// `sequence` of `stream` was answered handled, or failed and
     /// dead-lettered: its position moves past it (a policy's was moved with
     /// its outputs), and what became of it is reported, once it is recorded.
@@ -1487,7 +1519,7 @@ where
             lane.recorded = lane.recorded.max(sequence + 1);
             lane.hold = None;
         });
-        self.shared.caught_up.release(&run.pool.name, stream);
+        self.shared.standing.release(&run.pool.name, stream);
         match answer {
             Answer::Passed(cause) => {
                 self.fail(at, stream, Some(sequence), cause, Outcome::Passed);
@@ -1620,59 +1652,6 @@ where
         Ok(())
     }
 
-    /// Once subscription `at`'s transport is attached, every stream of its
-    /// scope the store holds past its lane's mark, caught up through the
-    /// lane: placed as a delivery of the stream's last event (a reference),
-    /// so the lane recovers what lies between from the store and hands it
-    /// in order, as it does any gap. A stream held is placed again after
-    /// its delay, read again from the store at the subscription's position:
-    /// the hub retries it on its own timer, for no feed carried it. A read
-    /// of the store that fails is retried at the serve's patience until it
-    /// lands or the serve stops.
-    ///
-    /// As many streams are caught up at once as the subscription has
-    /// instances; once the serve stops, no stream is started and none
-    /// placed again.
-    ///
-    /// Whether the pass finished: every stream reached its head (or was
-    /// given up at the retry cap), the serve not stopped first.
-    async fn catch_up(&self, at: usize) -> bool {
-        if !self.attached(at).await {
-            return false;
-        }
-        let run = &self.runs[at];
-        let mut owed = VecDeque::new();
-        for aggregate in run.pool.scope.aggregates() {
-            let reads = self.shared.reads;
-            let Some(heads) = self.read_store(|| reads.heads(aggregate)).await else {
-                return false;
-            };
-            owed.extend(heads.into_iter().filter(|(c, _)| run.pool.scope.holds(c)));
-        }
-        let at_once = run.pool.credit.instances().get();
-        let mut catching: Vec<BoxFuture<'_, bool>> = Vec::new();
-        let mut whole = true;
-        poll_fn(|cx| loop {
-            whole &= settle_streams(&mut catching, cx);
-            let room = catching.len() < at_once && !self.closing(at);
-            match room.then(|| owed.pop_front()).flatten() {
-                Some((stream, head)) => catching.push(Box::pin(self.caught_up(at, stream, head))),
-                None if catching.is_empty() => return Poll::Ready(()),
-                None => return Poll::Pending,
-            }
-        })
-        .await;
-        whole && owed.is_empty()
-    }
-
-    /// Subscription `at`'s catch-up pass ended: marked caught up if it
-    /// finished (`whole`).
-    fn finished(&self, at: usize, whole: bool) {
-        if whole {
-            self.shared.caught_up.mark(&self.runs[at].pool.name);
-        }
-    }
-
     /// One of subscription `at`'s instances, waited for until one is free:
     /// its feed's credit bounds what it delivers, and this bounds the
     /// handler whatever handed the event (a catch-up beside the feed).
@@ -1699,70 +1678,98 @@ where
         self.shared.stop.is_fired() || self.runs[at].over.load(Ordering::SeqCst)
     }
 
-    /// Whether subscription `at`'s transport is attached: waited for until
-    /// it is, false if the serve stops first.
-    async fn attached(&self, at: usize) -> bool {
+    /// The catch-ups asked of this serve's subscriptions
+    /// ([`Standing::catch_up`]), each taken once its subscription's
+    /// transport is attached and run through its stream's lane
+    /// ([`Serve::requested`]). Resolves once the serve is stopped, or every
+    /// transport's run returned, and none is in its handler: what is asked
+    /// after that waits for the next serve.
+    async fn asked(&self) {
+        let standing = self.shared.standing;
+        let mut working: Vec<BoxFuture<'_, ()>> = Vec::new();
+        let mut asking = standing.asking();
+        poll_fn(|cx| loop {
+            working.retain_mut(|run| run.as_mut().poll(cx).is_pending());
+            if self.shared.stop.is_fired() || self.over() {
+                return match working.is_empty() {
+                    true => Poll::Ready(()),
+                    false => Poll::Pending,
+                };
+            }
+            let rung = std::pin::Pin::new(&mut asking).poll(cx).is_ready();
+            if rung {
+                // Armed again before what was asked is taken.
+                asking = standing.asking();
+            }
+            let taken = standing.take(|name| self.attached_named(name).is_some());
+            if taken.is_empty() && !rung {
+                return Poll::Pending;
+            }
+            for asked in taken {
+                working.push(Box::pin(self.requested(asked)));
+            }
+        })
+        .await;
+    }
+
+    /// Whether every transport's run of this serve returned: nothing is
+    /// taken any more.
+    fn over(&self) -> bool {
+        (self.runs.iter()).all(|run| run.over.load(Ordering::SeqCst))
+    }
+
+    /// The subscription of this serve named `name`, once its transport is
+    /// attached.
+    fn attached_named(&self, name: &str) -> Option<usize> {
+        (self.runs.iter())
+            .position(|run| run.pool.name == name && run.attached.load(Ordering::SeqCst))
+    }
+
+    /// `asked` run and answered ([`Serve::filled`]); asked again if the
+    /// serve drops it first.
+    async fn requested(&self, asked: Asked) {
+        let standing = self.shared.standing;
+        let Some(at) = self.attached_named(&asked.subscription) else {
+            standing.again(asked);
+            return;
+        };
+        let (stream, head) = (asked.stream.clone(), asked.head);
+        let mut taking = Taking {
+            standing,
+            asked: Some(asked),
+        };
+        let filled = self.filled(at, &stream, head).await;
+        if let Some(asked) = taking.asked.take() {
+            standing.answer(asked, filled);
+        }
+    }
+
+    /// Subscription `at` handed `stream` up to `head` through its lane:
+    /// placed as a delivery of the head's last event (a reference), so the
+    /// lane fills what lies between from the store and hands it in order,
+    /// as it does any gap, beside what arrives meanwhile. A head at or
+    /// below its mark hands nothing.
+    async fn filled(&self, at: usize, stream: &Cover, head: u64) -> Filled {
         let run = &self.runs[at];
-        loop {
-            let rung = self.bell.wait();
-            if run.attached.load(Ordering::SeqCst) {
-                return true;
+        let before = run.lettered(stream);
+        let mark = run.with_lane(stream, |lane| lane.mark);
+        let settle = match head.checked_sub(1) {
+            Some(last) if last >= mark => {
+                let delivery = Delivery {
+                    key: OrderingKey::of(stream),
+                    stream: stream.clone(),
+                    sequence: last,
+                    attempt: None,
+                    body: Body::Reference,
+                };
+                let settle = self.place(at, delivery).await;
+                self.bell.notify();
+                settle
             }
-            if self.closing(at) || !self.until(Box::pin(rung)).await {
-                return false;
-            }
-        }
-    }
-
-    /// `stream` caught up to `head` for subscription `at`: false once the
-    /// serve stops.
-    async fn caught_up(&self, at: usize, stream: Cover, head: u64) -> bool {
-        loop {
-            let mark = self.runs[at].with_lane(&stream, |lane| lane.mark);
-            if head <= mark {
-                return true;
-            }
-            if self.closing(at) {
-                return false;
-            }
-            let delivery = Delivery {
-                key: OrderingKey::of(&stream),
-                stream: stream.clone(),
-                sequence: head - 1,
-                attempt: None,
-                body: Body::Reference,
-            };
-            let settle = self.place(at, delivery).await;
-            self.bell.notify();
-            let Settle::Held { after } = settle else {
-                return true;
-            };
-            if !self.slept(after.unwrap_or(RetryPolicy::MIN_DELAY)).await {
-                return false;
-            }
-        }
-    }
-
-    /// `read`, retried at the serve's patience until it lands; `None` once
-    /// the serve stops. A store lost for good is never read again: the
-    /// serve ends on it.
-    async fn read_store<A, E, Fut>(&self, read: impl Fn() -> Fut) -> Option<A>
-    where
-        Fut: Future<Output = Result<A, E>>,
-        E: Into<D::Error>,
-    {
-        let mut tries = 0;
-        loop {
-            match read().await {
-                Ok(read) => return Some(read),
-                Err(error) => drop(self.unless_lost(error.into()).await),
-            }
-            let step = self.shared.patience.wait(tries);
-            tries = tries.saturating_add(1);
-            if !self.slept(step).await {
-                return None;
-            }
-        }
+            _ => Settle::Handled,
+        };
+        let lettered = run.lettered(stream).saturating_sub(before);
+        Filled { settle, lettered }
     }
 
     /// Subscription `at`'s marks, read from its tracker and seeded into its

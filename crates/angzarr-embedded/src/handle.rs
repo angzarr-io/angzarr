@@ -782,6 +782,12 @@ impl<'k> Kernel<'k> {
         self
     }
 
+    /// What the runtime keeps in memory, this kernel's or the one it was
+    /// given ([`Kernel::remember_in`]).
+    pub(crate) fn memory(&self) -> &RuntimeMemory {
+        &self.memory
+    }
+
     /// Whether event handler `handler`, its position at `position` on
     /// `stream`, is handed nothing there (decision 14.163): its stream
     /// parked, or the handler halted, under its failure setting. What a
@@ -1341,8 +1347,9 @@ impl<'k> Kernel<'k> {
 
     /// Send each output a process manager's write left in the outbox
     /// unsent (a crash between the write and the send, or a send that
-    /// failed), its entry cleared (decision 14.118): the one thing a start
-    /// does (decision 14.166). It reads those entries and each one's
+    /// failed), its entry cleared (decision 14.118): what a start does
+    /// besides lifting the halts its letters no longer call for
+    /// ([`Kernel::lift_at_restart`]; decision 14.166). It reads those entries and each one's
     /// trigger, never a stream's history, lists no stream and compares no
     /// head: what a crash left owed elsewhere (a step, a projection, a
     /// lost publish) is run when an event of its stream next arrives
@@ -3841,6 +3848,11 @@ pub(crate) mod served;
 // The behind diagnostic and the triggered catch-up (decision 14.166).
 #[path = "catch_up.rs"]
 pub(crate) mod catch_up;
+
+// A restart's catch-up of each handler whose letters no longer halt it
+// (decision 14.165, the owner's ruling of 2026-12-16).
+#[path = "restart_lift.rs"]
+pub(crate) mod restart_lift;
 
 // The dead-letter admin: letters listed, read, deleted and replayed.
 #[path = "dlq_admin.rs"]
