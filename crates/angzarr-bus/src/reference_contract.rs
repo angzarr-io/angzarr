@@ -32,7 +32,7 @@ use angzarr_proto::v1::{
     EventRef, MetaEvent, Produced, Sequence,
 };
 use angzarr_proto::Any;
-use coded_diagnostic::{Arg, Diagnostic, Report};
+use coded_diagnostic::{Arg, Diagnostic};
 
 use super::transport::TransportHarness;
 use super::{
@@ -174,14 +174,14 @@ where
                 self.letters.fetch_add(1, Ordering::SeqCst);
                 return match self.output(name, &position, None).await {
                     Ok(()) => Answer::Passed(report),
-                    Err(error) => Answer::Held(Report::of(&error)),
+                    Err(error) => Answer::held_or_lost(error),
                 };
             }
         };
         if roots.is_empty() {
             return match self.output(name, &position, None).await {
                 Ok(()) => Answer::Handled,
-                Err(error) => Answer::Held(Report::of(&error)),
+                Err(error) => Answer::held_or_lost(error),
             };
         }
         let last = roots.len() - 1;
@@ -204,7 +204,7 @@ where
                 false => &[],
             };
             if let Err(error) = self.output(name, positions, Some((&target, cause))).await {
-                return Answer::Held(Report::of(&error));
+                return Answer::held_or_lost(error);
             }
         }
         Answer::Handled

@@ -44,6 +44,7 @@
 //! | [`a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport`] | the bus's own read failing stays in the bus |
 //! | [`a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back`] | a store failure inside a delivery stays in the bus |
 //! | [`a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_again_after`] | a lost store never retried in place nor lettered (C-1193) |
+//! | [`a_store_lost_inside_a_policys_step_ends_the_serve_and_its_trigger_is_handed_again_after`] | a lost store under a handler's step ends the serve too ([`Answer::Lost`](crate::Answer::Lost)) |
 //! | [`deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked`] | credit, not a nack, bounds what waits ahead |
 //! | [`a_handlers_failure_is_the_one_hold_the_transport_sees`] | only a handler's failure raises an attempt |
 //! | [`a_held_delivery_never_comes_back_at_once`] | no zero-delay hold |
@@ -218,7 +219,8 @@ pub trait Harness {
     /// The next commit that moves a policy's position past a trigger whose
     /// answer was `outputs` outputs fails, landing nothing.
     fn fail_position_commit(&self, outputs: usize);
-    /// The store is lost for good at the bus's next write (a position's):
+    /// The store is lost for good at the bus's next write (a projector's
+    /// position, or a policy's commit of its position with its outputs):
     /// that write fails [`StoreError::Lost`], landing nothing (decision
     /// 14.164). Every write after it succeeds, as a restarted runtime's
     /// would: the bus must make none before it is built again.
@@ -950,6 +952,58 @@ pub async fn a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_aga
     serve(&harness, &mut bus, "restarted", |t| t.handled >= 1).await;
     assert_eq!(again.handed(), events(&a, 0..1), "handed again");
     assert_eq!(harness.position(PROBE, &a).await, 1);
+}
+
+/// Decision 14.164: a store lost for good under a handler's step (here a
+/// policy's commit of its position with its output, which the dispatch
+/// makes, not the bus) is a lost store to the bus as surely as one its own
+/// call meets: the dispatch answers it lost
+/// ([`Answer::Lost`](crate::Answer::Lost)), never held, so the bus neither
+/// hands it again in place nor letters it, and the serve ends at once on
+/// it. The delivery is left unsettled, as a crash leaves it, no letter
+/// kept, neither the position nor the output landed. Served again (the
+/// restart), the trigger is handed again and its output lands once.
+pub async fn a_store_lost_inside_a_policys_step_ends_the_serve_and_its_trigger_is_handed_again_after<
+    H: Harness,
+>(
+    harness: H,
+    carry: Carry,
+) {
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    let target = stream(&aggregates.target, 11);
+    append(&harness, &a, 1).await;
+    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let relay = Relay::to(std::slice::from_ref(&target));
+    harness.lose_store();
+    let mut bus = harness.bus_over(script.clone(), carry);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
+    let error = ended(&harness, &mut bus, "a lost store under a step").await;
+    assert!(
+        error.is_lost(),
+        "ended on the lost store: {}",
+        Cause::of(&error)
+    );
+    assert_eq!(
+        relay.triggers(),
+        [trigger(&a, 0)],
+        "reacted once, not again"
+    );
+    let settled = script.settled();
+    assert!(
+        settled.is_empty(),
+        "left unsettled, as a crash leaves it: {settled:?}"
+    );
+    assert_eq!(harness.dead_letters().await, 0, "no letter kept");
+    assert_eq!(harness.position(RELAY, &a).await, 0, "nothing recorded");
+    assert!(harness.landed(&target).await.is_empty(), "no output landed");
+    drop(bus);
+    let mut bus = harness.bus(Wake::Poll, carry);
+    react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
+    serve(&harness, &mut bus, "restarted", |t| t.handled >= 1).await;
+    assert_eq!(relay.triggers().len(), 2, "handed again");
+    assert_eq!(harness.position(RELAY, &a).await, 1);
+    assert_eq!(harness.landed(&target).await.len(), 1, "its output once");
 }
 
 /// Deliveries that wait ahead of their stream's mark stay unsettled, within
@@ -1745,6 +1799,7 @@ macro_rules! bus_contract {
             a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport,
             a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back,
             a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_again_after,
+            a_store_lost_inside_a_policys_step_ends_the_serve_and_its_trigger_is_handed_again_after,
             deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked,
             a_handlers_failure_is_the_one_hold_the_transport_sees,
             a_held_delivery_never_comes_back_at_once,

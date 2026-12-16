@@ -39,9 +39,10 @@
 //!   delivery failed, or that it is poison. **The bus's own problems** (a
 //!   store that cannot be read) are never a redelivery: it retries them in
 //!   place, the delivery unsettled ([`Patience`]), but for a store lost
-//!   for good ([`Lost`]): never retried in place nor dead-lettered for, it
-//!   ends the serve at once, its deliveries unsettled as a crash leaves
-//!   them, to be handed again after the restart that mends it.
+//!   for good ([`Lost`]), whether the bus's own call or a handler's step
+//!   meets it ([`Answer::Lost`]): never retried in place nor dead-lettered
+//!   for, it ends the serve at once, its deliveries unsettled as a crash
+//!   leaves them, to be handed again after the restart that mends it.
 //! - **A serve ends when it is stopped**, never on a quiet moment: no
 //!   broker can say a consumer is caught up. [`stop`] makes the signal; on it
 //!   the bus takes no new delivery, settles what is in flight (positions

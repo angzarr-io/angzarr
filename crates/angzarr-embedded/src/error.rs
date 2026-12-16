@@ -658,6 +658,33 @@ impl angzarr_bus::Lost for KernelError {
     }
 }
 
+impl KernelError {
+    /// The cause of the store lost for good this is (decision 14.164), if
+    /// it is one.
+    pub(crate) fn lost_cause(&self) -> Option<&angzarr_ports::Cause> {
+        match self {
+            KernelError::Store(StoreError::Lost { cause }) => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+impl<R> Failure<R> {
+    /// The cause of the store lost for good this failure met (decision
+    /// 14.164), at the originating stream or in a step down the chain, if
+    /// it met one.
+    pub(crate) fn lost_cause(&self) -> Option<&angzarr_ports::Cause> {
+        match self {
+            Failure::Kernel(error) => error.lost_cause(),
+            Failure::Downstream(downstream) => match &downstream.error {
+                StepError::Kernel(error) => error.lost_cause(),
+                StepError::Rejected(_) | StepError::PolicyFailed(_) => None,
+            },
+            Failure::Rejected(_) | Failure::Projection { .. } => None,
+        }
+    }
+}
+
 impl fmt::Display for KernelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         coded_diagnostic::display(self, f)

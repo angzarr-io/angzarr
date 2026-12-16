@@ -10,6 +10,8 @@
 
 use angzarr_ports::{tombstone, Outbox, OutboxEntry};
 
+use angzarr_bus::Answer as BusAnswer;
+
 use super::*;
 use crate::registry::ProcessManagerEntry;
 use crate::store::{step_mark, Stepped};
@@ -228,11 +230,13 @@ impl<'k> Kernel<'k> {
     /// on its `last` attempt dead-lettered at its cap (`attempt` its
     /// retries so far); any other dead-lettered at once. Its letter is
     /// kept in the store, placed at `at`, stamped `now`. Failed, the
-    /// failure and whether the bus moves past it: its letter kept and its
+    /// failure as the bus settles it: passed, its letter kept and its
     /// failure setting SKIP, or the run not decoding (decision 14.163);
-    /// under PARK and HALT the letter kept holds the stream there, and the
-    /// bus holds it, handing nothing more while the letter stands
-    /// ([`Kernel::stopped`]).
+    /// else held. Under PARK and HALT the letter kept holds the stream
+    /// there, and the bus holds it, handing nothing more while the letter
+    /// stands ([`Kernel::stopped`]). A store lost for good keeping the
+    /// letter is [`Answer::Lost`]: the bus ends its serve on it (decision
+    /// 14.164).
     pub(crate) async fn project_served<S: Store>(
         &self,
         store: &S,
@@ -240,7 +244,7 @@ impl<'k> Kernel<'k> {
         book: &EventBook,
         (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
         now: prost_types::Timestamp,
-    ) -> Result<(), (Report, bool)> {
+    ) -> Result<(), BusAnswer> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
@@ -251,7 +255,7 @@ impl<'k> Kernel<'k> {
         let error = KernelError::Router(error);
         let failure = Report::of(&error);
         if retryable && !last {
-            return Err((failure, false));
+            return Err(BusAnswer::Held(failure));
         }
         let letters = CallLetters::new(self.dead_letters, Some(now));
         let payload = Payload::RejectedEvents(book.clone());
@@ -267,8 +271,9 @@ impl<'k> Kernel<'k> {
             alert_halt(halts, self.registry, &mut port, (name, stream)).await;
         }
         match port.write_letters(at).await {
-            Ok(()) => Err((failure, passes)),
-            Err(error) => Err((Report::of(&KernelError::Store(error)), false)),
+            Ok(()) if passes => Err(BusAnswer::Passed(failure)),
+            Ok(()) => Err(BusAnswer::Held(failure)),
+            Err(error) => Err(store_failed(error)),
         }
     }
 
@@ -395,5 +400,16 @@ fn sampled(now: prost_types::Timestamp) -> Sampled {
     Sampled {
         now,
         command_id: angzarr_proto::v1::Uuid::default(),
+    }
+}
+
+/// What a bus is answered for a step that failed on `error`, a store
+/// failure: [`BusAnswer::Lost`] for a store lost for good (decision
+/// 14.164), its serve to end on it; held, as the kernel's store failure,
+/// for any other.
+pub(crate) fn store_failed(error: StoreError) -> BusAnswer {
+    match error {
+        StoreError::Lost { cause } => BusAnswer::Lost(cause),
+        error => BusAnswer::Held(Report::of(&KernelError::Store(error))),
     }
 }

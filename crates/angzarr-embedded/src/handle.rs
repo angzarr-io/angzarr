@@ -3869,7 +3869,7 @@ impl Recorded {
 // A bus's handlers through the kernel: a served projector's item, and a
 // served policy's step through the outbox.
 #[path = "served.rs"]
-mod served;
+pub(crate) mod served;
 
 // The dead-letter admin: letters listed, read, deleted and replayed.
 #[path = "dlq_admin.rs"]

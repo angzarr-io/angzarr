@@ -68,8 +68,10 @@
 //! - **A store lost for good ends the serve** ([`Lost`], decision 14.164):
 //!   any of the hub's own calls that meets it (a read, a position, a letter)
 //!   is never tried again, for a later success on that connection could not
-//!   be trusted, and no letter is kept for it. The call never answers: its
-//!   delivery stays unsettled, as a crash leaves it, and the serve returns
+//!   be trusted, and no letter is kept for it; nor is a delivery whose
+//!   handler's step met it ([`Answer::Lost`]: a policy's commit, a letter
+//!   its dispatch keeps). The call never answers: its delivery stays
+//!   unsettled, as a crash leaves it, and the serve returns
 //!   the error at once, nothing drained. The next serve, after the restart
 //!   that mends the store, hands again what the stored positions do not
 //!   cover.
@@ -160,6 +162,26 @@ pub enum Answer {
     Passed(Cause),
     /// Failed and held: the position stays, and it is delivered again.
     Held(Cause),
+    /// The store lost for good under the handler's step (decision 14.164):
+    /// the cause of the [`StoreError::Lost`] it met, as the store gave it.
+    /// The serve ends on that error at once, as on one the hub's own calls
+    /// meet: the delivery is
+    /// never retried in place nor dead-lettered for, nor held, but left
+    /// unsettled, as a crash leaves it, the position where it was, to be
+    /// handed again by the serve after the restart that mends the store.
+    Lost(angzarr_ports::Cause),
+}
+
+impl Answer {
+    /// What a handler's step that failed on `error`, a store failure,
+    /// answers: [`Answer::Lost`] for a store lost for good, its cause;
+    /// held for any other, which the bus hands again.
+    pub fn held_or_lost(error: StoreError) -> Answer {
+        match error {
+            StoreError::Lost { cause } => Answer::Lost(cause),
+            error => Answer::Held(Cause::of(&error)),
+        }
+    }
 }
 
 /// A subscription as its dispatch reads its handler: its name and scope.
@@ -212,7 +234,8 @@ pub trait Dispatch: MaybeSend + MaybeSync {
     }
 
     /// Hand `item` to `projector`, subscription `name`. On its last
-    /// attempt, a failure is dead-lettered.
+    /// attempt, a failure is dead-lettered. A store lost for good under
+    /// it is answered [`Answer::Lost`], never held nor passed.
     fn project<'a>(
         &'a self,
         projector: &'a Self::Projector,
@@ -222,7 +245,9 @@ pub trait Dispatch: MaybeSend + MaybeSync {
 
     /// Hand `item` to `policy`,
     /// subscription `name`, routing its outputs and committing its position
-    /// past the event with them when it answers handled or passed.
+    /// past the event with them when it answers handled or passed. A store
+    /// lost for good under it is answered [`Answer::Lost`], never held nor
+    /// passed.
     fn react<'a>(
         &'a self,
         policy: &'a Self::Policy,
@@ -1399,6 +1424,11 @@ where
                 self.holds(at, stream, (sequence, attempt), cause, waiters);
                 return Ok(false);
             }
+            Answer::Lost(cause) => {
+                let lost = <D::Error as From<StoreError>>::from(StoreError::Lost { cause });
+                let error = self.unless_lost(lost).await;
+                return self.released(waiters, error).map(|()| false);
+            }
             answer => match self.moves_past(at, stream, sequence, answer).await {
                 Ok(settle) => settle,
                 Err(error) => return self.released(waiters, error).map(|()| false),
@@ -1809,3 +1839,7 @@ where
         self.patiently(at, stream, record).await
     }
 }
+
+#[cfg(test)]
+#[path = "hub.test.rs"]
+mod tests;
