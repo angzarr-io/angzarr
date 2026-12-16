@@ -6,15 +6,18 @@
 //! workspace root: it reads `archlint.toml` and `Cargo.toml` there.
 //!
 //! ```text
-//! archlint [--package NAME]... [--edges]
+//! archlint [--package NAME]... [--edges | --duplicate-traits | --cfg-test-fields]
 //! ```
 //!
 //! `--package` (repeatable) limits the model to the named workspace packages; the
 //! others are external, as in a workspace that holds more than one product.
 //! `--edges` prints the model (one `scope from -> to` line per edge) instead
 //! of checking it: the starting point when writing rules for a new repo.
+//! `--duplicate-traits` and `--cfg-test-fields` run one of the declaration
+//! checks ([`declared`]) instead of the rules: opt-in, in no default run.
 //! Exit status: 0 clean, 1 violations, 2 a configuration or scan error.
 
+mod declared;
 mod model;
 mod rules;
 mod scan;
@@ -31,13 +34,26 @@ const MANIFEST: &str = "Cargo.toml";
 
 struct Args {
     packages: Vec<String>,
-    edges: bool,
+    mode: Mode,
+}
+
+/// What a run does with the model.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Check `archlint.toml`'s rules.
+    Rules,
+    /// Print the edges.
+    Edges,
+    /// Report each `pub trait` name more than one crate declares.
+    DuplicateTraits,
+    /// Report each `#[cfg(test)]` field of a library struct.
+    CfgTestFields,
 }
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         packages: Vec::new(),
-        edges: false,
+        mode: Mode::Rules,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -45,7 +61,9 @@ fn parse_args() -> Result<Args, String> {
             "--package" => args
                 .packages
                 .push(it.next().ok_or("--package needs a name")?),
-            "--edges" => args.edges = true,
+            "--edges" => args.mode = Mode::Edges,
+            "--duplicate-traits" => args.mode = Mode::DuplicateTraits,
+            "--cfg-test-fields" => args.mode = Mode::CfgTestFields,
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
@@ -70,12 +88,57 @@ fn run() -> Result<bool, String> {
     for w in &warnings {
         eprintln!("archlint: warning: {w}");
     }
-    if args.edges {
-        print_edges(&model);
-        return Ok(true);
+    match args.mode {
+        Mode::Rules => check_rules(&model),
+        Mode::Edges => {
+            print_edges(&model);
+            Ok(true)
+        }
+        Mode::DuplicateTraits => Ok(report_duplicate_traits(&model)),
+        Mode::CfgTestFields => Ok(report_cfg_test_fields(&model)),
     }
+}
+
+/// Each `pub trait` name more than one crate declares, every declaration
+/// listed; true when there is none.
+fn report_duplicate_traits(model: &Model) -> bool {
+    let dups = declared::duplicate_traits(model);
+    for (name, all) in &dups {
+        eprintln!("\n`pub trait {name}` is declared in more than one crate:");
+        for d in all {
+            eprintln!("  {}:{}  {}", d.file.display(), d.line, d.module);
+        }
+    }
+    println!(
+        "archlint: {} pub traits, {} names declared in more than one crate",
+        model.pub_traits.len(),
+        dups.len()
+    );
+    dups.is_empty()
+}
+
+/// Each `#[cfg(test)]` field of a library struct; true when there is none.
+fn report_cfg_test_fields(model: &Model) -> bool {
+    for d in &model.cfg_test_fields {
+        eprintln!(
+            "  {}:{}  {} ({})",
+            d.file.display(),
+            d.line,
+            d.name,
+            d.module
+        );
+    }
+    println!(
+        "archlint: {} #[cfg(test)] fields in library structs",
+        model.cfg_test_fields.len()
+    );
+    model.cfg_test_fields.is_empty()
+}
+
+/// Checks `archlint.toml`'s rules against `model`.
+fn check_rules(model: &Model) -> Result<bool, String> {
     let file = rules::load(Path::new(RULES))?;
-    let stale = rules::unmatched_from(&file, &model);
+    let stale = rules::unmatched_from(&file, model);
     if !stale.is_empty() {
         let list: Vec<String> = stale
             .iter()
@@ -85,7 +148,7 @@ fn run() -> Result<bool, String> {
             .collect();
         return Err(list.join("\n"));
     }
-    let violations = rules::check(&file, &model);
+    let violations = rules::check(&file, model);
     if violations.is_empty() {
         println!(
             "archlint: {} rules, {} modules, {} edges: no violations",

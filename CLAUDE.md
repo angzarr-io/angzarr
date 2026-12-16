@@ -45,13 +45,18 @@ runtime is retired and to be brought back (README, "Retired").
   it, and passes `just lint-deps`. Third-party licences must be permissive;
   copyleft fails the gate. Changing `deny.toml` needs a stated reason.
 - **Crates know no application.** Anything specific to one application belongs in
-  that application's repository.
+  that application's repository. Every `pub` item of a core crate has a non-test
+  caller in the workspace or a named consumer.
 - **angzarr is a library; the host is in control (IoC).** A crate never opens its
   own connections or clients, reads env vars, config files or well-known paths,
   starts a runtime or threads, installs global state (subscriber, panic hook,
   signal handler), or binds a socket. It takes them from the host (a NATS client,
   a tonic channel or listener, held-open DB connections, a `Wait`, a meter), and
-  every default is overridable. Opt-in launching (the child host) is allowed.
+  every default is overridable and inert (no waiting, measuring or I/O); anything
+  active (threads, clocks, connections, randomness) is the host's. A host-given
+  capability (time, randomness, files, credentials, connections) has one trait,
+  in angzarr-ports or rust-support, never a crate's own. Opt-in launching (the
+  child host) is allowed.
   Tests build a component the way a host does, passing in what it uses, and
   where a resource is the contract (connections opened, threads started) a test
   counts it: results alone never show a per-call connection.
@@ -127,7 +132,9 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - **Tests live beside the code**: `foo.rs` includes `foo.test.rs` at its end with
   `#[cfg(test)] #[path = "foo.test.rs"] mod tests;`. No inline `mod tests {}`.
   Shared fixtures are `*.test.rs` too. Always say WHY a test exists (the failure
-  mode or business rule).
+  mode or business rule). No `#[cfg(test)]` field in a non-test struct: a test
+  seam is a production port the test implements, a production observer reports
+  what a test would watch.
 - **One integration-test binary per crate**, `tests/it/main.rs`, a `mod` per subject; a separate target only for `harness = false` or process isolation, its `[[test]]` saying why.
 - Contract tests must break the build: `angzarr-ports` carries the conformance
   suite every store runs; `angzarr-bus` the bus's; the spec's features run under
