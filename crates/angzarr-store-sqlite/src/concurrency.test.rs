@@ -388,3 +388,39 @@ async fn a_hooked_write_tells_its_hook_while_it_holds_the_write_lock() {
     task.await.unwrap().expect("the write lands");
     assert_eq!(*told.0.lock().unwrap(), ["taken", "released"]);
 }
+
+/// Why: after SQLITE_FULL or SQLITE_IOERR a transaction "may or may not"
+/// have been rolled back by SQLite itself, and the application is to
+/// answer by issuing an explicit `ROLLBACK` (lang_transaction), which may
+/// then fail harmlessly; a retried write then redoes the whole transaction
+/// (decision 14.164, `health.md` §4). Here the failed write's transaction
+/// is one SQLite has already ended while sqlx still counts it open: the
+/// connection must come out of the failure outside any transaction, so
+/// the retry, on that same connection (the pool holds one), lands.
+#[tokio::test]
+async fn a_write_whose_transaction_sqlite_ended_leaves_its_connection_fit_for_the_retry() {
+    let path = database();
+    let settings = crate::connect::Settings {
+        connections: 1,
+        ..crate::connect::Settings::default()
+    };
+    let store = SqliteStore::over(crate::connect::to_write(&path, &settings).await.unwrap());
+    let failed = store
+        .conn
+        .written(async |ex| {
+            sqlx::raw_sql("ROLLBACK")
+                .execute(&mut *ex.conn)
+                .await
+                .expect("SQLite ends the transaction by itself");
+            Err::<(), _>(crate::error::no_data_version())
+        })
+        .await;
+    assert!(failed.is_err(), "the write failed");
+    let s = stream(1);
+    assert_eq!(
+        append(&store, s, 0, &[page(0, 1)]).await,
+        Ok(1),
+        "the retry, on the same connection, lands"
+    );
+    assert_eq!(sequences(&store, s).await, [0]);
+}

@@ -1,6 +1,7 @@
 //! The App's watch of its writes against the wedge bound (decision 14.164;
-//! angzarr-project's `health.md` §4): every write the App's calls make is
-//! made with its [`WriteWatch`] as the store's write lock hook
+//! angzarr-project's `health.md` §4: WRITER_WEDGED and STORE_LOCKED):
+//! every write the App's calls make is made with its [`WriteWatch`] as the
+//! store's write lock hook, the watch told its outcome
 //! ([`Observed::watched`](angzarr_embedded::Observed::watched)), and the
 //! watch ticks once every bound, `wedged_write_factor` times the store's
 //! lock wait ([`AppBuilder::wedged_write_factor`](crate::AppBuilder::wedged_write_factor)),

@@ -567,7 +567,9 @@ impl<R: Stores> AppBuilder<R> {
     /// The wedge bound, as a multiple of the store's lock wait (decision
     /// 14.164; angzarr-project's `health.md` §4): a write of this
     /// application holding the store's write lock for `factor` lock waits
-    /// sets WRITER_WEDGED, taking liveness down ([`crate::wedged`]). 3 until
+    /// sets WRITER_WEDGED, taking liveness down, and its writes answering
+    /// contention for as long, none of them holding the lock, set
+    /// STORE_LOCKED, draining it ([`crate::wedged`]). 3 until
     /// given; a host's config refuses one below 2 when it is loaded
     /// (`store.wedged_write_factor`), and one given here is taken as at
     /// least 2.
@@ -1166,8 +1168,9 @@ impl<R: Stores> App<R> {
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
     /// shared, as [`AppBuilder::runtime_conditions`] handed them: STOPPING
-    /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST and
-    /// STORE_DAMAGED as its calls' store outcomes say ([`Observed`]). A
+    /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST,
+    /// STORE_DAMAGED and STORE_LOCKED as its calls' store outcomes say
+    /// ([`Observed`]); WRITER_WEDGED by the wedge bound's watch. A
     /// component's conditions are never here ([`App::readiness`]).
     pub fn runtime_conditions(&self) -> RuntimeConditions {
         self.conditions.clone()

@@ -127,3 +127,116 @@ async fn the_watch_waits_only_while_a_write_is_held_and_never_starves_its_thread
     let _ = stop.send(());
     watching.await.expect("the watch ends when stopped");
 }
+
+/// Contention, as a store answers it: the transient class.
+fn busy() -> angzarr_ports::StoreError {
+    angzarr_ports::StoreError::transient(angzarr_ports::Cause::new("x-busy", []))
+}
+
+/// Why: decision 14.164 (`health.md` section 4): this process's writes
+/// answered contention without a break for longer than the bound, while no
+/// write of this process holds the lock, is STORE_LOCKED: another process
+/// holds the lock, which a restart of this one does not mend, so readiness
+/// only, never liveness. It clears when a write commits. Forced by ticking
+/// by hand: contention across two ticks (at least one bound) sets it, with
+/// the last contention as its failure; across one tick it does not.
+#[test]
+fn contention_across_two_ticks_with_no_write_held_is_store_locked_until_a_commit() {
+    use crate::DiagnosticToWire;
+    let conditions = RuntimeConditions::new();
+    let watch = WriteWatch::new(conditions.clone());
+    watch.contended(&busy());
+    watch.tick();
+    watch.contended(&busy());
+    assert!(
+        !conditions.holds(RuntimeCondition::StoreLocked),
+        "under a bound"
+    );
+    watch.tick();
+    assert!(conditions.holds(RuntimeCondition::StoreLocked));
+    assert_eq!(
+        conditions.readiness().failures[0].cause,
+        Some(busy().to_wire()),
+        "the contention its failure"
+    );
+    assert!(!conditions.statuses().readiness, "drained");
+    assert!(conditions.statuses().liveness, "never restarted for it");
+    watch.committed();
+    assert!(!conditions.holds(RuntimeCondition::StoreLocked));
+    watch.tick();
+    watch.tick();
+    assert!(
+        !conditions.holds(RuntimeCondition::StoreLocked),
+        "the commit broke the run"
+    );
+}
+
+/// Why: contention while a write of this process holds the lock is that
+/// write's (WRITER_WEDGED, if it lasts), never another process's lock: no
+/// STORE_LOCKED while one is held, however long the contention lasts; and
+/// a write that ends however (here, refused for a race the store is sure
+/// of) breaks the run, so contention resumed after it counts afresh.
+#[test]
+fn contention_behind_a_write_of_this_process_or_broken_by_one_is_not_store_locked() {
+    let conditions = RuntimeConditions::new();
+    let watch = WriteWatch::new(conditions.clone());
+    let held = watch.taken();
+    watch.contended(&busy());
+    watch.tick();
+    watch.tick();
+    assert!(
+        !conditions.holds(RuntimeCondition::StoreLocked),
+        "ours holds it"
+    );
+    watch.released(held);
+    watch.answered();
+    watch.contended(&busy());
+    watch.tick();
+    assert!(
+        !conditions.holds(RuntimeCondition::StoreLocked),
+        "a run begun again"
+    );
+}
+
+/// Why: the watch must tick while contention lasts, though no write of
+/// this process holds the lock (contention is a write that never took it),
+/// or STORE_LOCKED could never be judged; and stop asking the timer once a
+/// write commits.
+#[tokio::test(flavor = "current_thread")]
+async fn the_watch_ticks_while_contention_lasts() {
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+    let conditions = RuntimeConditions::new();
+    let watch = Arc::new(WriteWatch::new(conditions.clone()));
+    let timer = Arc::new(AtOnce(std::sync::atomic::AtomicUsize::new(0)));
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let watching = tokio::spawn({
+        let (watch, timer) = (Arc::clone(&watch), Arc::clone(&timer));
+        async move {
+            let stopped = async {
+                let _ = stopped.await;
+            };
+            watch
+                .watch(&*timer, std::time::Duration::from_secs(1), stopped)
+                .await;
+        }
+    });
+    tokio::task::yield_now().await;
+    watch.contended(&busy());
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(conditions.holds(RuntimeCondition::StoreLocked), "ticked");
+    watch.committed();
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    let asked = timer.0.load(Ordering::SeqCst);
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(timer.0.load(Ordering::SeqCst), asked, "idle again");
+    assert!(!conditions.holds(RuntimeCondition::StoreLocked));
+    let _ = stop.send(());
+    watching.await.expect("the watch ends when stopped");
+}

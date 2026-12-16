@@ -1509,6 +1509,17 @@ impl OnTheClock {
         limit: u32,
         adjusted: impl FnOnce(&mut crate::config::HostConfig),
     ) -> OnTheClock {
+        OnTheClock::hooked(player, limit, adjusted, Hooks::default())
+    }
+
+    /// [`OnTheClock::configured`], its supervisor also held or told
+    /// where `more` says.
+    fn hooked(
+        player: ComponentConfig,
+        limit: u32,
+        adjusted: impl FnOnce(&mut crate::config::HostConfig),
+        more: Hooks,
+    ) -> OnTheClock {
         let sockets = for_sockets("angzarr-sockets");
         let mut config = config(vec![player]);
         config.supervision.unhealthy_reset_ms = 3_600_000;
@@ -1528,7 +1539,7 @@ impl OnTheClock {
             relaunch_failed: Some(fail),
             misconfigured: Some(misconfigure),
             applied: Some(apply),
-            ..Hooks::default()
+            ..more
         };
         let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
         OnTheClock {
@@ -1842,6 +1853,88 @@ fn a_child_whose_health_does_not_serve_the_named_statuses_is_stopped_and_not_res
         supervised.host.shutdown_blocking(),
         [("player".to_string(), ChildExit::NotRunning)]
     );
+}
+
+/// C-1203, decision 14.164 (health.md section 2, child-protocol.md
+/// section 8): a supervisor ignores a child's liveness during a stop it
+/// started. A server takes its liveness down as it stops; read as a
+/// failure, that would restart the very child the host is stopping. The
+/// stop begins (the child's stdin ends), then the child's liveness reports
+/// NOT_SERVING before it exits, which a supervisor still watching it
+/// judges at once (C-0765): nothing is judged, and supervision ends with
+/// that child's own exit, none launched.
+#[test]
+fn a_child_the_host_is_stopping_is_not_restarted_for_its_liveness() {
+    use fake_child::CONTROL_ENV;
+    let socket = scratch("stopping.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let player = with(
+        player(mode::STOPPING),
+        &[(CONTROL_ENV, socket.to_str().unwrap())],
+    );
+    let OnTheClock {
+        host,
+        judged,
+        sockets,
+        ..
+    } = OnTheClock::configured(player, 3, |config| {
+        // The child exits when the test says, long before this.
+        config.supervision.shutdown_grace_ms = 600_000;
+    });
+    let (mut fake, _) = control.accept().unwrap();
+    fake.set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    let stopping = std::thread::spawn(move || host.shutdown_blocking());
+    let mut told = [0u8];
+    std::io::Read::read_exact(&mut fake, &mut told).expect("the stop began");
+    assert_eq!(told, [fake_child::STOPPING], "its liveness NOT_SERVING");
+    std::io::Write::write_all(&mut fake, &[fake_child::EXIT]).unwrap();
+    assert_eq!(
+        stopping.join().expect("the stop ends"),
+        [("player".to_string(), ChildExit::Exited(Some(0)))],
+        "supervision ended with the child it stopped"
+    );
+    let _ = std::fs::remove_file(&socket);
+    assert_eq!(judged.try_iter().collect::<Vec<_>>(), [], "nothing judged");
+    assert_eq!(files_in(&sockets), 0, "none launched");
+}
+
+/// C-1203, decision 14.164 (child-protocol.md section 8): a stop the host
+/// starts is heeded before any launch. The supervisor has just stopped its
+/// child for its liveness and is about to launch another when the host
+/// starts its stop: no child is launched, and supervision ends.
+#[test]
+fn a_stop_started_as_a_child_is_restarted_launches_no_other() {
+    use crate::vitals::Verdict;
+    use fake_child::CONTROL_ENV;
+    let socket = scratch("relaunch.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    let (launch, launched) = mpsc::channel();
+    let hooks = Hooks {
+        relaunching: Some(Arc::clone(&hold)),
+        launched: Some(launch),
+        ..Hooks::default()
+    };
+    let player = with(
+        player(mode::SERVE),
+        &[(CONTROL_ENV, socket.to_str().unwrap())],
+    );
+    let mut supervised = OnTheClock::hooked(player, 3, |_| {}, hooks);
+    let (mut fake, _) = control.accept().unwrap();
+    assert_eq!(launched.try_iter().count(), 1, "the first child");
+    std::io::Write::write_all(&mut fake, b"0").unwrap();
+    assert_eq!(supervised.verdict(), Verdict::Down, "its watch, at 0 ms");
+    assert_eq!(supervised.check(true), Verdict::Down, "1000 ms");
+    assert_eq!(supervised.check(true), Verdict::Restart, "2000 ms");
+    supervised.host.signal_all();
+    hold.notify_one();
+    assert_eq!(
+        supervised.host.shutdown_blocking(),
+        [("player".to_string(), ChildExit::NotRunning)]
+    );
+    let _ = std::fs::remove_file(&socket);
+    assert_eq!(launched.try_iter().count(), 0, "none launched");
 }
 
 /// A child healthy for the whole reset window, unbroken, clears its

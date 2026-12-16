@@ -2217,8 +2217,11 @@ enum Origin {
 /// may run again: an unreachable handler, upcaster sidecar or store, and a
 /// router error under a retryable status, are retryable bugs; a router
 /// error's own class otherwise. `None` for a failure never run again: a
-/// refusal (the business's final answer, decision 14.124), any other. A
-/// race lost at the write is [`raced`]'s.
+/// refusal (the business's final answer, decision 14.124), a store lost
+/// for good (decision 14.164, health.md section 5: never retried in place,
+/// so never dead-lettered at a cap either; the step runs again once the
+/// runtime has restarted), any other. A race lost at the write is
+/// [`raced`]'s.
 fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
     match failure {
         Failure::Kernel(KernelError::HandlerUnavailable { .. })
@@ -2226,7 +2229,9 @@ fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
             error: super::UpcastError::Unavailable { .. },
             ..
         }) => Some(Class::BugRetryable),
-        Failure::Kernel(KernelError::Store(StoreError::Conflict { .. })) => None,
+        Failure::Kernel(KernelError::Store(
+            StoreError::Conflict { .. } | StoreError::Lost { .. },
+        )) => None,
         Failure::Kernel(KernelError::Store(error))
             if error.recovery() == super::Recovery::Retry =>
         {

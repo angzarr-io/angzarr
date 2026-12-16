@@ -11,16 +11,22 @@
 //! | a read is answered | STORE_UNREADABLE cleared |
 //! | any call meets the store lost ([`StoreError::Lost`]) | STORE_LOST set (liveness) |
 //! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted ([`crate::log::store_damaged`]) |
+//! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
+//! | a watched write commits | STORE_LOCKED cleared |
 //!
 //! Each condition set carries the failure that set or last kept it, as a
-//! wire `Diagnostic`. Contention (the transient class) sets nothing: it
-//! passes, and counting it would flap readiness under load. STORE_LOST and
+//! wire `Diagnostic`. Contention (the transient class) sets nothing by
+//! itself: it passes, and counting each one would flap readiness under
+//! load; only a run of it lasting past the wedge bound does. STORE_LOST and
 //! STORE_DAMAGED are never cleared here: only a restart (and, for damage,
 //! an operator's repair) mends them.
 //!
 //! Watched ([`Observed::watched`]), each write is made with the runtime's
 //! [`WriteWatch`] as its write lock hook ([`EventStore::write_hooked`]), so
-//! a write holding the lock past the wedge bound sets WRITER_WEDGED.
+//! a write holding the lock past the wedge bound sets WRITER_WEDGED; and
+//! the watch is told each write's outcome, so writes answering contention
+//! past the bound, none of this process's holding the lock, set
+//! STORE_LOCKED, which a write that commits clears.
 //!
 //! The outbox, the letter reads and the runtime state a store hands out
 //! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner
@@ -68,8 +74,20 @@ impl<S> Observed<S> {
 
     /// `outcome`, a write's, seen: a commit, or a refusal the store is
     /// sure of, clears UNWRITABLE (another writer committed meanwhile);
-    /// the medium refusing sets it.
+    /// the medium refusing sets it. The watch, if any, is told it.
     fn wrote<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
+        if let Some(watch) = &self.watch {
+            match &outcome {
+                Ok(_) => watch.committed(),
+                Err(
+                    error @ StoreError::Unavailable {
+                        class: Unavailability::Transient,
+                        ..
+                    },
+                ) => watch.contended(error),
+                Err(_) => watch.answered(),
+            }
+        }
         match &outcome {
             Ok(_) | Err(StoreError::Conflict { .. } | StoreError::PositionMoved { .. }) => {
                 self.conditions.clear(RuntimeCondition::Unwritable);

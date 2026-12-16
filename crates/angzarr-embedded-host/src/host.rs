@@ -28,6 +28,9 @@
 //! either is not, a check unanswered within its deadline included; a watch
 //! that ends reports nothing more. Only its liveness counts towards its
 //! grace: a child not ready is withdrawn and never restarted for it. A
+//! child the host is stopping is watched no more, so its liveness going
+//! down as it stops restarts nothing, and a stop told is heeded before any
+//! launch (C-1203). A
 //! child whose health answers either name NOT_FOUND, or UNIMPLEMENTED,
 //! breaks the protocol: refused at its start at once, and once it is up,
 //! logged (`EMBEDDED_REASON_CHILD_NOT_SERVING`), stopped, and none launched
@@ -1010,6 +1013,14 @@ pub(crate) struct Hooks {
     /// on it: published or withdrawn the child, or stopped it.
     #[cfg(test)]
     judged: Option<std::sync::mpsc::Sender<crate::vitals::Verdict>>,
+    /// Awaited by a supervisor once a running child has ended (exited, or
+    /// stopped for its liveness), before it launches another.
+    #[cfg(test)]
+    relaunching: Option<Arc<tokio::sync::Notify>>,
+    /// Told, by a supervisor, each child process it has launched, as it
+    /// launches it.
+    #[cfg(test)]
+    launched: Option<std::sync::mpsc::Sender<()>>,
     /// Told, by a starting child's readiness, each health status a check
     /// answers before it is ready.
     #[cfg(test)]
@@ -1046,6 +1057,20 @@ impl Hooks {
         #[cfg(test)]
         if let Some(hold) = &self.reported_up {
             hold.notified().await;
+        }
+    }
+
+    async fn relaunching(&self) {
+        #[cfg(test)]
+        if let Some(hold) = &self.relaunching {
+            hold.notified().await;
+        }
+    }
+
+    fn launched(&self) {
+        #[cfg(test)]
+        if let Some(launched) = &self.launched {
+            let _ = launched.send(());
         }
     }
 
@@ -1125,9 +1150,12 @@ impl Supervisor {
         let clock = self.hooks.clock();
         let mut vitals = Vitals::new(&self.supervision);
         loop {
+            // A stop already told is heeded before a child is launched
+            // (C-1203): the launch is the first poll of `come_up`.
             let started = tokio::select! {
-                started = self.come_up() => started,
+                biased;
                 _ = &mut stop => return ChildExit::NotRunning,
+                started = self.come_up() => started,
             };
             let started = match started {
                 // Every child is registered by its descriptor before it is
@@ -1156,7 +1184,7 @@ impl Supervisor {
                         Ended::Stopped(exit) => return exit,
                         // Restarted at once (child-protocol.md §8): the
                         // backoff is for a child that fails to come up.
-                        Ended::Exited | Ended::Unhealthy => {}
+                        Ended::Exited | Ended::Unhealthy => self.hooks.relaunching().await,
                         Ended::GivenUp => {
                             drop(child);
                             let _ = (&mut stop).await;
@@ -1464,6 +1492,7 @@ impl Supervisor {
             kind: format!("{:?}", e.kind()),
             ext_err_txt: e.to_string(),
         })?;
+        self.hooks.launched();
         let stdin = child.stdin.take();
         copied(&*self.spawn, child.stdout.take(), stdout_into);
         copied(&*self.spawn, child.stderr.take(), stderr_into);

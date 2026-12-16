@@ -119,11 +119,12 @@ impl Conn {
     /// `body` in one `BEGIN IMMEDIATE` transaction on a connection of the
     /// calls' pool, committed once it succeeds and the commit then pushed
     /// to the followers of every store over these connections. Rolled back
-    /// however else it ends: an error returned, a panic, or this future
-    /// dropped anywhere before the commit drops the transaction
-    /// uncommitted, which rolls it back before its connection goes back to
-    /// the pool (sqlx-core 0.8.6's `Transaction` drop and pool return; the
-    /// invariant is [`pool`]'s).
+    /// however else it ends: an error returned, by an explicit `ROLLBACK`
+    /// before the call answers ([`Conn::rolled_back`]); a panic, or this
+    /// future dropped anywhere before the commit, by dropping the
+    /// transaction uncommitted, which rolls it back before its connection
+    /// goes back to the pool (sqlx-core 0.8.6's `Transaction` drop and pool
+    /// return; the invariant is [`pool`]'s).
     async fn written<T>(
         &self,
         body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
@@ -147,10 +148,57 @@ impl Conn {
             .map_err(unavailable)?;
         let held = LockHeld::taken(hook);
         let done = self.committed(tx, body).await;
+        let done = self.ended(&mut conn, done).await;
         drop(held);
         let done = done?;
         self.held.held().signal.notify();
         Ok(done)
+    }
+
+    /// `done`, a transaction's outcome on `conn`; when it failed, the
+    /// connection first rolled back ([`Conn::rolled_back`]), and a failure
+    /// to roll back answered in its place.
+    async fn ended<T>(
+        &self,
+        conn: &mut SqliteConnection,
+        done: Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        if done.is_err() {
+            self.rolled_back(conn).await?;
+        }
+        done
+    }
+
+    /// `conn` out of the transaction a failure left, by an explicit
+    /// `ROLLBACK`: after SQLITE_FULL or SQLITE_IOERR SQLite "may or may
+    /// not" have rolled the transaction back by itself, and the answer is
+    /// to issue a `ROLLBACK`, which fails, harmlessly, where it already
+    /// has ([lang_transaction](https://www.sqlite.org/lang_transaction.html);
+    /// decision 14.164, `health.md` section 4). A retried write then redoes
+    /// its whole transaction on a connection outside any.
+    ///
+    /// The dropped transaction's own `ROLLBACK`, queued on the connection's
+    /// thread, runs before this one. sqlx counts the transaction open
+    /// until a `ROLLBACK` of its own succeeds (sqlx-sqlite 0.8.6,
+    /// `Command::Rollback`), so where SQLite ended it first, and sqlx would
+    /// otherwise roll back a transaction that is not there at every later
+    /// take of the connection, one `BEGIN` gives sqlx's `ROLLBACK` a
+    /// transaction to end.
+    async fn rolled_back(&self, conn: &mut SqliteConnection) -> Result<(), StoreError> {
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        // Fails, harmlessly, where the transaction has ended already.
+        sqlx::query("ROLLBACK").execute(&mut *conn).await.ok();
+        if <Sqlite as Database>::TransactionManager::get_transaction_depth(conn) > 0 {
+            self.sent.fetch_add(2, Ordering::Relaxed);
+            sqlx::query("BEGIN")
+                .execute(&mut *conn)
+                .await
+                .map_err(unavailable)?;
+            <Sqlite as Database>::TransactionManager::rollback(conn)
+                .await
+                .map_err(unavailable)?;
+        }
+        Ok(())
     }
 
     /// `body` in one deferred `BEGIN` on a connection of the calls' pool,
@@ -163,7 +211,8 @@ impl Conn {
         let mut conn = self.acquire().await?;
         self.sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn.begin().await.map_err(unavailable)?;
-        self.committed(tx, body).await
+        let done = self.committed(tx, body).await;
+        self.ended(&mut conn, done).await
     }
 
     /// `body` on `tx`, then its `COMMIT`.

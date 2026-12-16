@@ -111,3 +111,28 @@ fn a_read_sets_unreadable_and_a_lost_or_damaged_store_stays_so() {
     );
     assert!(!conditions.statuses().liveness);
 }
+
+/// Why: decision 14.164 (`health.md` section 4): the watch judges
+/// STORE_LOCKED from the outcomes of this process's writes, so a watched
+/// store tells it each: contention (the transient class) continues a run,
+/// a commit ends it and clears STORE_LOCKED. Without the telling, a store
+/// locked by another process would never drain the runtime.
+#[tokio::test]
+async fn a_watched_store_tells_its_watch_of_contention_and_commits() {
+    let conditions = RuntimeConditions::new();
+    let watch = std::sync::Arc::new(crate::WriteWatch::new(conditions.clone()));
+    let store = Observed::new(FaultyStore::new(MemoryStore::new()), conditions.clone())
+        .watched(std::sync::Arc::clone(&watch));
+    store.inner().fail([Fault::Unavailable, Fault::Unavailable]);
+    assert!(append(&store).await.is_err());
+    watch.tick();
+    assert!(append(&store).await.is_err());
+    watch.tick();
+    assert!(conditions.holds(RuntimeCondition::StoreLocked));
+    assert!(
+        !conditions.holds(RuntimeCondition::Unwritable),
+        "contention is never unwritable"
+    );
+    append(&store).await.expect("the other process let go");
+    assert!(!conditions.holds(RuntimeCondition::StoreLocked));
+}

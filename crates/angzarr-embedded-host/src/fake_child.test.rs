@@ -60,8 +60,9 @@
 //! says a child must (its readiness: there is no handshake line): SERVING,
 //! or `ANGZARR_FAKE_HEALTH`'s ([`health`]: `none` serves no health at
 //! all); given `ANGZARR_FAKE_CONTROL`, a Unix socket's path, it
-//! connects there as it starts, and each byte read sets its status: `1`
-//! SERVING, any other NOT_SERVING; and it writes `h` there when a
+//! connects there as it starts, and each byte read sets its status (`1`
+//! SERVING, any other NOT_SERVING) but `x`, which makes it exit with code
+//! 0; and it writes `h` there when a
 //! `...Hang` command reaches it, so a test knows the call is in flight.
 //! Given `ANGZARR_FAKE_CHECK_HANG`, a path, a health `Check` made while a
 //! file is there never answers (a wedged child, its health watch still
@@ -156,6 +157,13 @@ pub(crate) const RENAMED_ENV: &str = "ANGZARR_FAKE_RENAMED";
 /// reaches it.
 pub(crate) const HUNG: u8 = b'h';
 
+/// What the stopping fake ([`mode::STOPPING`]) writes to the control
+/// socket once its stdin has ended and its health reports NOT_SERVING.
+pub(crate) const STOPPING: u8 = b'e';
+
+/// Read from the control socket, it makes the fake exit with code 0.
+pub(crate) const EXIT: u8 = b'x';
+
 /// The control socket's writing half, once the fake has connected: where
 /// a `...Hang` command says it arrived.
 static CONTROL: std::sync::OnceLock<tokio::sync::Mutex<tokio::net::unix::OwnedWriteHalf>> =
@@ -210,6 +218,11 @@ pub(crate) mod mode {
     /// Serve; on stdin's end, exit only once no health watch is open, as a
     /// server letting its calls in flight finish does.
     pub(crate) const GRACEFUL: &str = "graceful";
+    /// Serve; on stdin's end, report its liveness and readiness
+    /// NOT_SERVING, as a server stopping does, write
+    /// [`STOPPING`](super::STOPPING) to the control socket, and exit
+    /// once it reads [`EXIT`](super::EXIT) there.
+    pub(crate) const STOPPING: &str = "stopping";
     /// Write more on stdout than a pipe holds
     /// ([`FLOOD_BYTES`](super::FLOOD_BYTES)), then serve: it serves only
     /// once the host drains its stdout.
@@ -483,7 +496,7 @@ fn entry() {
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
         }
     }
-    if mode != mode::STUBBORN && mode != mode::DEAF {
+    if ![mode::STUBBORN, mode::DEAF, mode::STOPPING].contains(&mode.as_str()) {
         let graceful = mode == mode::GRACEFUL;
         std::thread::spawn(move || {
             let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
@@ -610,16 +623,35 @@ async fn health_status(started: &str) -> tokio::sync::watch::Receiver<Held> {
         .unwrap()
         .into_split();
     let _ = CONTROL.set(tokio::sync::Mutex::new(writer));
+    let set = std::sync::Arc::new(set);
+    if std::env::var(MODE_ENV).is_ok_and(|mode| mode == mode::STOPPING) {
+        tokio::spawn(stopped_by_stdin(std::sync::Arc::clone(&set)));
+    }
     tokio::spawn(async move {
         use tokio::io::AsyncReadExt;
         let mut byte = [0u8];
         while control.read_exact(&mut byte).await.is_ok() {
+            if byte[0] == EXIT {
+                std::process::exit(0);
+            }
             let now = set.borrow().told(byte[0]);
             let _ = set.send(now);
         }
         std::future::pending::<()>().await;
     });
     status
+}
+
+/// The stopping fake's stop ([`mode::STOPPING`]): once its stdin ends,
+/// its health set NOT_SERVING, then [`STOPPING`] written to the control
+/// socket.
+async fn stopped_by_stdin(set: std::sync::Arc<tokio::sync::watch::Sender<Held>>) {
+    let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await;
+    let _ = set.send(Held::both(ServingStatus::NotServing));
+    if let Some(control) = CONTROL.get() {
+        use tokio::io::AsyncWriteExt;
+        let _ = control.lock().await.write_all(&[STOPPING]).await;
+    }
 }
 
 fn serve(name: String, close_stdout: bool, flood: bool) -> ! {

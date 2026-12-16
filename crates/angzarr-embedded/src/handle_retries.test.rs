@@ -888,3 +888,102 @@ fn first_page(request: &cpb::ReactRequest) -> crate::v1::Sequence {
         .and_then(|page| page.sequence)
         .unwrap_or_default()
 }
+
+// ------------------------------------------ a store lost or damaged mid-step
+
+/// What a deposit's policy step came to when every write after the
+/// deposit's own failed ([`against_a_store_failing`]).
+struct MidStep {
+    /// The call's answer.
+    answered: Result<Answer, Failure<Infallible>>,
+    /// The dead letters raised.
+    letters: Vec<crate::v1::AngzarrDeadLetter>,
+    /// The backoffs waited out.
+    waited: Vec<Duration>,
+    /// How many writes the ledger's stream was attempted by.
+    ledger: usize,
+    /// The policy's position on the account.
+    position: u64,
+}
+
+/// What a deposit's policy step came to when every write after the
+/// deposit's own fails with `error`, retrying as [`two_retries`] says.
+fn against_a_store_failing(error: crate::StoreError) -> MidStep {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let plain = registry();
+    let mut registry = registry();
+    registry
+        .component_policy(
+            FlakyPolicy {
+                fail_first: 0,
+                calls: Arc::default(),
+                translates: Arc::default(),
+            },
+            "ledger",
+        )
+        .unwrap();
+    let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(two_retries())
+        .wait_with(&waits);
+    let store = FaultyStore::new(MemoryStore::new());
+    opened(store.inner(), &plain, 1, 0);
+    crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
+    let mut faults = vec![Fault::Sound];
+    faults.extend(std::iter::repeat_n(Fault::Error(error), 16));
+    store.fail(faults);
+    let answered = kernel
+        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .ready();
+    let ledger = (store.writes().iter())
+        .filter(|write| (write.wrote.as_ref()).is_some_and(|(s, _)| s.aggregate == "ledger"))
+        .count();
+    MidStep {
+        answered,
+        letters: log.letters(),
+        waited: waits.waited(),
+        ledger,
+        position: crate::toys::position(store.inner(), "flaky-policy", &cover("account", 1)),
+    }
+}
+
+/// `step`, a store failure mid-step, neither retried nor dead-lettered:
+/// the ledger's write attempted once, and the policy held at its trigger.
+fn held_without_a_letter(step: MidStep) {
+    assert!(step.answered.is_err(), "the step fails");
+    assert!(
+        step.letters.is_empty(),
+        "no dead letter: {:?}",
+        step.letters
+    );
+    assert_eq!(step.waited, [], "no retry in place");
+    assert_eq!(step.ledger, 1, "the ledger's write attempted once");
+    assert_eq!(step.position, 2, "held at the deposit, its trigger");
+}
+
+/// C-1193, decision 14.164 (health.md section 5): a store lost for good is
+/// never retried in place, since every later call on that connection
+/// fails or cannot be trusted, and never dead-lettered for, since the
+/// failure is the store's, not the handler's (and no letter could be
+/// written). The policy's position stays at its trigger, so the step runs
+/// again once the runtime has restarted.
+#[test]
+fn a_store_lost_mid_step_is_neither_retried_in_place_nor_dead_lettered() {
+    let lost = crate::StoreError::Lost {
+        cause: angzarr_ports::Cause::new("toy-lost", []),
+    };
+    held_without_a_letter(against_a_store_failing(lost));
+}
+
+/// C-1192, decision 14.164 (health.md section 5): damage is the store's,
+/// never the handler's: a step that met it is held, never dead-lettered
+/// for it, and never retried in hope; an operator repairs or restores the
+/// store. The policy's position stays at its trigger.
+#[test]
+fn a_store_damaged_mid_step_is_neither_retried_nor_dead_lettered() {
+    let damaged = crate::StoreError::Damaged {
+        cause: angzarr_ports::Cause::new("toy-damaged", []),
+    };
+    held_without_a_letter(against_a_store_failing(damaged));
+}

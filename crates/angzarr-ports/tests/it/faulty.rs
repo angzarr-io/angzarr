@@ -678,3 +678,106 @@ fn the_module_doc_names_exactly_the_ports_it_passes_through() {
         "named as lacking: {named_but_had:?}"
     );
 }
+
+/// A store with a write lock of its own: [`MemoryStore`]'s events, each
+/// hooked write telling its hook it took the lock and let it go, its lock
+/// wait one second.
+struct Locking(MemoryStore);
+
+impl EventStore for Locking {
+    async fn write(&self, write: Write<'_>) -> Result<angzarr_ports::Written, StoreError> {
+        self.0.write(write).await
+    }
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, StoreError> {
+        self.0.read(stream, from, to).await
+    }
+    async fn find_command(
+        &self,
+        stream: StreamRef<'_>,
+        command_id: angzarr_ports::Uuid,
+    ) -> Result<Vec<angzarr_proto::v1::EventPage>, StoreError> {
+        self.0.find_command(stream, command_id).await
+    }
+    async fn covers(&self, aggregate: &str) -> Result<Vec<angzarr_proto::v1::Cover>, StoreError> {
+        self.0.covers(aggregate).await
+    }
+    async fn write_hooked(
+        &self,
+        write: Write<'_>,
+        hook: &dyn angzarr_ports::WriteLockHook,
+    ) -> Result<angzarr_ports::Written, StoreError> {
+        let _held = angzarr_ports::LockHeld::taken(Some(hook));
+        self.0.write(write).await
+    }
+    fn lock_wait(&self) -> Option<std::time::Duration> {
+        Some(std::time::Duration::from_secs(1))
+    }
+}
+
+/// What a write lock hook was told: each lock taken and let go.
+#[derive(Default)]
+struct Told {
+    taken: AtomicU32,
+    released: AtomicU32,
+}
+
+impl angzarr_ports::WriteLockHook for Told {
+    fn taken(&self) -> u64 {
+        u64::from(self.taken.fetch_add(1, Ordering::Relaxed))
+    }
+    fn released(&self, _taken: u64) {
+        self.released.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Why: a runtime watches its writes holding the store's write lock
+/// through the hook a hooked write is made with, against the store's lock
+/// wait (decision 14.164, the wedge bound). A store wrapped to inject
+/// faults that dropped the hook, or the lock wait, would hide every write
+/// from the watch, and a test of the wedge over it would prove nothing.
+/// The faulty store hands both through, its faults still applied: a
+/// faulted hooked write fails before the store underneath takes its lock.
+#[tokio::test]
+async fn a_hooked_write_and_the_lock_wait_are_the_store_underneath_s() {
+    let store = FaultyStore::new(Locking(MemoryStore::new()));
+    assert_eq!(store.lock_wait(), Some(std::time::Duration::from_secs(1)));
+    let told = Told::default();
+    let pages = [page(0, 1)];
+    let write = Write::append("ledger", stream(), 0, &pages);
+    store.write_hooked(write, &told).await.unwrap();
+    assert_eq!(told.taken.load(Ordering::Relaxed), 1, "the lock taken");
+    assert_eq!(told.released.load(Ordering::Relaxed), 1, "and let go");
+    store.fail([Fault::Unavailable]);
+    let pages = [page(1, 1)];
+    let write = Write::append("ledger", stream(), 1, &pages);
+    assert_eq!(store.write_hooked(write, &told).await, Err(injected()));
+    assert_eq!(
+        told.taken.load(Ordering::Relaxed),
+        1,
+        "a faulted write takes no lock"
+    );
+    assert_eq!(store.writes().len(), 2, "both recorded");
+}
+
+/// Why: a caller's test of what it does when a read meets a store lost or
+/// damaged (decision 14.164: never retried in place, never dead-lettered
+/// for) needs that read to fail with that error, not only with the
+/// injected unavailable one. The `nth` read fails with the error given;
+/// the reads around it are sound.
+#[tokio::test]
+async fn a_read_fails_with_the_error_it_is_given() {
+    let store = FaultyStore::new(MemoryStore::new());
+    append(&store, stream(), 0).await.unwrap();
+    let damaged = StoreError::Damaged {
+        cause: Cause::new("toy-damaged", []),
+    };
+    store.fail_read_with(2, damaged.clone());
+    assert!(store.read(stream(), 0, None).await.is_ok(), "the first");
+    assert_eq!(store.read(stream(), 0, None).await, Err(damaged));
+    assert!(store.read(stream(), 0, None).await.is_ok(), "the third");
+}

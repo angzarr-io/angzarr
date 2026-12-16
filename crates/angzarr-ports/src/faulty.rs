@@ -8,7 +8,8 @@
 //!   purges go wrong as a list of [`Fault`]s says, in order: the store
 //!   could not say, the write landed and its answer was lost, someone
 //!   appended first, a sequence no retry mends, or any [`StoreError`].
-//!   [`FaultyStore::fail_read`] fails one stream read, and
+//!   [`FaultyStore::fail_read`] fails one stream read
+//!   ([`FaultyStore::fail_read_with`], with the error given), and
 //!   [`FaultyStore::fail_clear`] one outbox clear ([`Outbox::clear`],
 //!   through [`EventStore::outbox`] or the store itself).
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
@@ -22,7 +23,8 @@
 //!
 //! The wrapper has these ports of the inner store's, each where the inner
 //! store has it, passed through: the base ones ([`EventStore`],
-//! [`SnapshotStore`], [`PositionStore`]), [`Purge`](crate::Purge),
+//! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
+//! and lock wait among them), [`Purge`](crate::Purge),
 //! [`Changes`], [`Watch`], [`ListStreams`], [`Processed`], [`Outbox`],
 //! [`DeadLetterStore`] and [`ReadStore`]. It has no other: not
 //! [`Editions`](crate::Editions) (nor so
@@ -33,7 +35,7 @@
 //! [`Import`](crate::Import), [`Migrations`](crate::Migrations) or
 //! [`Backup`](crate::Backup).
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -154,7 +156,7 @@ struct Script<S> {
     writes: Vec<WriteRecord>,
     attempts: u32,
     reads: u32,
-    failing_reads: BTreeSet<u32>,
+    failing_reads: BTreeMap<u32, StoreError>,
     /// Outbox clears made, and which fail.
     clears: u32,
     failing_clears: BTreeSet<u32>,
@@ -175,7 +177,7 @@ impl<S> Default for Script<S> {
             writes: Vec::new(),
             attempts: 0,
             reads: 0,
-            failing_reads: BTreeSet::new(),
+            failing_reads: BTreeMap::new(),
             clears: 0,
             failing_clears: BTreeSet::new(),
             changes: 0,
@@ -254,9 +256,14 @@ impl<S> FaultyStore<S> {
     /// The `nth` stream read from now (1: the next) fails: the store could
     /// not say.
     pub fn fail_read(&self, nth: u32) {
+        self.fail_read_with(nth, unavailable());
+    }
+
+    /// The `nth` stream read from now (1: the next) fails with `error`.
+    pub fn fail_read_with(&self, nth: u32, error: StoreError) {
         let mut script = self.script();
         let at = script.reads + nth.max(1) - 1;
-        script.failing_reads.insert(at);
+        script.failing_reads.insert(at, error);
     }
 
     /// The `nth` outbox clear from now (1: the next) fails, clearing
@@ -376,8 +383,8 @@ impl<S> FaultyStore<S> {
         script.faults.pop_front().unwrap_or(Fault::Sound)
     }
 
-    /// Whether this stream read fails, counting it.
-    fn read_fails(&self) -> bool {
+    /// How this stream read fails, if it does, counting it.
+    fn read_fails(&self) -> Option<StoreError> {
         let mut script = self.script();
         let made = script.reads;
         script.reads += 1;
@@ -435,8 +442,15 @@ fn judged(fault: Fault, stream: Cover, expected: u64) -> Result<bool, StoreError
     }
 }
 
-impl<S: EventStore> EventStore for FaultyStore<S> {
-    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+impl<S: EventStore> FaultyStore<S> {
+    /// One write, as the script says: refused before the store underneath
+    /// sees it, or made there, `hook` told as the store underneath tells
+    /// it ([`EventStore::write_hooked`]), and its answer kept or lost.
+    async fn scripted_write(
+        &self,
+        write: Write<'_>,
+        hook: Option<&dyn crate::WriteLockHook>,
+    ) -> Result<Written, StoreError> {
         self.interleave(At::Write);
         let index = {
             let mut script = self.script();
@@ -448,12 +462,36 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
             |append| (append.stream.to_cover(), append.expected),
         );
         let lost = judged(self.next_fault(), stream, expected)?;
-        let written = self.inner.write(write).await?;
+        let written = match hook {
+            Some(hook) => self.inner.write_hooked(write, hook).await?,
+            None => self.inner.write(write).await?,
+        };
         self.script().writes[index].landed = true;
         match lost {
             true => Err(unavailable()),
             false => Ok(written),
         }
+    }
+}
+
+impl<S: EventStore> EventStore for FaultyStore<S> {
+    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        self.scripted_write(write, None).await
+    }
+
+    /// The store underneath's hooked write, faulted as [`EventStore::write`]
+    /// is: a write refused by the script takes no lock.
+    async fn write_hooked(
+        &self,
+        write: Write<'_>,
+        hook: &dyn crate::WriteLockHook,
+    ) -> Result<Written, StoreError> {
+        self.scripted_write(write, Some(hook)).await
+    }
+
+    /// The store underneath's lock wait.
+    fn lock_wait(&self) -> Option<std::time::Duration> {
+        self.inner.lock_wait()
     }
 
     async fn read(
@@ -463,8 +501,8 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         self.interleave(At::Read);
-        if self.read_fails() {
-            return Err(unavailable());
+        if let Some(error) = self.read_fails() {
+            return Err(error);
         }
         let slice = self.inner.read(stream, from, to).await?;
         Ok(self.hollowed(slice))

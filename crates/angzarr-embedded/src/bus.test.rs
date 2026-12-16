@@ -3711,3 +3711,79 @@ fn a_bus_subscribes_a_subscription_of_its_own_name_beside_inline_readers() {
     let mut bus = bus_on(&store, &kernel, &Never);
     work(&mut bus, &Worker::new("worker"), 1).unwrap();
 }
+
+/// What a served Bookkeeping step on the account's opening came to when
+/// every stream read it makes fails with `error`: the step's answer, the
+/// letters raised, the letters kept, the policy's position, and the
+/// outbox entries still owed.
+async fn bookkeeping_reading_through(
+    error: crate::StoreError,
+) -> (
+    Result<crate::Recorded, crate::Failure<std::convert::Infallible>>,
+    usize,
+    Vec<String>,
+    u64,
+    usize,
+) {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 13);
+    let log = crate::MemoryDeadLetters::new();
+    let retry = crate::OnRetryable {
+        max_retries: 2,
+        ..crate::OnRetryable::default()
+    };
+    let kernel = Kernel::new(&registry)
+        .on_retryable(retry)
+        .wait_with(&Soon)
+        .log_with(&log);
+    let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    let account = cover("account", 1);
+    let opening = account_page(store.inner(), 0);
+    for nth in 1..=16 {
+        store.fail_read_with(nth, error.clone());
+    }
+    let at = (&account, 0);
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, clock())).await;
+    let position = position(store.inner(), "bookkeeping", &account);
+    let owed = crate::Outbox::pending(store.inner(), 10).await.unwrap();
+    (
+        stepped,
+        log.letters().len(),
+        stored_letters(store.inner()),
+        position,
+        owed.len(),
+    )
+}
+
+/// C-1192 and C-1193, decision 14.164 (health.md section 5): a delivery
+/// that meets the store damaged on a read, or lost for good, is held, as
+/// any store failure inside a delivery is, and never dead-lettered for it:
+/// the failure is the store's, not the handler's. Here the reads that fail
+/// are the relay's (the ledger's stream, loaded for the policy's
+/// command), after the policy's outputs were written to the outbox with
+/// its position: no letter is raised or kept, and the output stays owed,
+/// relayed again when the policy is next served (after the restart a lost
+/// store needs, or the repair a damaged one does).
+#[tokio::test]
+async fn a_served_step_meeting_a_store_damaged_or_lost_on_a_read_is_never_dead_lettered() {
+    let damaged = crate::StoreError::Damaged {
+        cause: angzarr_ports::Cause::new("toy-damaged", []),
+    };
+    let lost = crate::StoreError::Lost {
+        cause: angzarr_ports::Cause::new("toy-lost", []),
+    };
+    for error in [damaged, lost] {
+        let (stepped, raised, kept, position, owed) =
+            bookkeeping_reading_through(error.clone()).await;
+        assert!(stepped.is_err(), "{error:?}: the step fails");
+        assert_eq!(raised, 0, "{error:?}: no letter raised");
+        assert_eq!(kept, Vec::<String>::new(), "{error:?}: none kept");
+        assert_eq!(
+            position, 1,
+            "{error:?}: past the opening, in the outbox write"
+        );
+        assert_eq!(owed, 1, "{error:?}: its output owed, to relay again");
+    }
+}
