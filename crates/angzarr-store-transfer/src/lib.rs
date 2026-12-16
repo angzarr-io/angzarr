@@ -42,6 +42,13 @@
 //!   outbox entry with no trigger on record) is at angzarr-ports'
 //!   `NO_ORIGIN`, the cover with no aggregate and the nil root, and the
 //!   `end` counts it under that cover.
+//! - **A payload that does not decode is written raw** (the owner's
+//!   ruling): an `Any` of a type the pool names whose bytes do not decode
+//!   as it, wherever it sits, is `{"@type": type_url, "@undecodable":
+//!   base64}`, its type URL and its stored bytes in base64 (as proto3
+//!   JSON writes `bytes`), never refusing the export nor dropping the
+//!   row; an import lands it byte for byte. Raw bytes that are not base64
+//!   refuse the import.
 //! - **A suspension is the runtime's operational state** (decision
 //!   14.165), never an event: carried so a store moved keeps what
 //!   suspended its handlers. It is no stream's, so the `end` counts it
@@ -99,6 +106,8 @@
 //! re-encode to its own bytes (prost drops a field it does not know: the
 //! row would lose it), an `Any` whose type no descriptor names, and a
 //! message holding a field its descriptor does not know, at any depth.
+//! An `Any` whose bytes do not decode as its type is no refusal: it is
+//! written raw.
 //! Business payloads are expanded through the descriptors the app gives
 //! ([`descriptor_pool`]), so the app's `FileDescriptorSet` is part of an
 //! export (D3 (a)).
@@ -108,6 +117,7 @@ mod error;
 mod export;
 pub mod generations;
 mod import;
+mod raw;
 pub mod record;
 
 pub use digest::{compare_digests, DigestVerdict, DIGEST_FORMAT};

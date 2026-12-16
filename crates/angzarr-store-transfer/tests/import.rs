@@ -933,3 +933,139 @@ async fn a_file_whose_letters_repeat_an_id_is_refused_and_lands_nothing() {
     );
     assert!(empty(&target).await);
 }
+
+/// A payload of a type the pool names whose bytes do not decode as it:
+/// what a store keeps after a proto change it was never migrated across.
+fn garbled() -> Any {
+    Any {
+        type_url: "/io.angzarr.v1.FactOrigin".to_string(),
+        value: vec![0xff, 0x01].into(),
+    }
+}
+
+/// WHY: an undecodable payload is exactly what a store being carried
+/// away from a broken proto generation holds, and the one row an operator
+/// cannot rebuild: the owner ruled it is written raw (its `type_url`, its
+/// bytes in base64, marked undecodable), never failing the export nor
+/// dropped, and an import lands it byte for byte. Here on a page's event
+/// and in an undecodable outbox entry's letter.
+#[tokio::test]
+async fn an_undecodable_payload_crosses_raw_byte_for_byte() {
+    let source = MemoryStore::new();
+    let pages = [page(0), page_with(1, garbled())];
+    source
+        .write(Write::append("projector", stream(), 0, &pages))
+        .await
+        .unwrap();
+    let mut letter = no_origin_letter();
+    let Some(Payload::Undecodable(entry)) = &mut letter.letter.payload else {
+        panic!("an undecodable entry");
+    };
+    entry.payload = Some(garbled());
+    keep(&source, std::slice::from_ref(&letter)).await;
+    let original = exported(&source).await;
+    let records = lines(&original);
+    let raw = json!({"@type": "/io.angzarr.v1.FactOrigin", "@undecodable": "/wE="});
+    let events: Vec<&Value> = (records.iter())
+        .filter_map(|r| r.get("page").map(|p| &p["page"]["event"]))
+        .collect();
+    assert_eq!(events[1], &raw, "the page's event");
+    let kept_letter = (records.iter())
+        .find_map(|r| r.get("deadLetter"))
+        .expect("the letter");
+    assert_eq!(kept_letter["letter"]["undecodable"]["payload"], raw);
+    let target = MemoryStore::new();
+    import(&target, &pool(), original.as_slice()).await.unwrap();
+    let read = target.read(stream(), 0, None).await.unwrap().pages;
+    assert_eq!(read, pages, "the page's event, its type and bytes");
+    assert_eq!(
+        target.dead_letters(NO_ORIGIN).await,
+        Ok(vec![letter]),
+        "the letter's payload, its type and bytes"
+    );
+    assert_eq!(exported(&target).await, original);
+}
+
+/// Page `sequence` of the stream, its event `event`.
+fn page_with(sequence: u64, event: Any) -> EventPage {
+    EventPage {
+        body: Some(Body::Event(event)),
+        ..page(sequence)
+    }
+}
+
+/// WHY: an undecodable payload may sit deeper than a row's own fields: in
+/// a list (a rejected book's later page) or inside a payload that does
+/// decode (an event packing a message that packs it). Each is written raw
+/// where it sits, the rest expanded as ever, and lands byte for byte.
+#[tokio::test]
+async fn an_undecodable_payload_in_a_list_or_a_packed_message_crosses_raw() {
+    let packing = Any {
+        type_url: "/io.angzarr.v1.EventPage".to_string(),
+        value: page_with(7, garbled()).encode_to_vec().into(),
+    };
+    let source = MemoryStore::new();
+    let pages = [page_with(0, packing)];
+    source
+        .write(Write::append("projector", stream(), 0, &pages))
+        .await
+        .unwrap();
+    let book = angzarr_ports::angzarr_proto::v1::EventBook {
+        cover: Some(stream().to_cover()),
+        pages: vec![page(0), page_with(1, garbled())],
+        ..Default::default()
+    };
+    let mut letter = letter_on(stream(), 0, "projector");
+    letter.letter.payload = Some(Payload::RejectedEvents(book));
+    keep(&source, std::slice::from_ref(&letter)).await;
+    let original = exported(&source).await;
+    let records = lines(&original);
+    let raw = json!({"@type": "/io.angzarr.v1.FactOrigin", "@undecodable": "/wE="});
+    let event = (records.iter())
+        .find_map(|r| r.get("page").map(|p| &p["page"]["event"]))
+        .expect("the page");
+    assert_eq!(event["@type"], json!("/io.angzarr.v1.EventPage"));
+    assert_eq!(event["event"], raw, "raw inside the packed page");
+    let kept_letter = (records.iter())
+        .find_map(|r| r.get("deadLetter"))
+        .expect("the letter");
+    let book = &kept_letter["letter"]["rejectedEvents"]["pages"];
+    assert_eq!(book[1]["event"], raw, "raw at its place in the list");
+    assert_ne!(book[0]["event"], raw, "the decodable page expanded");
+    let target = MemoryStore::new();
+    import(&target, &pool(), original.as_slice()).await.unwrap();
+    let read = target.read(stream(), 0, None).await.unwrap().pages;
+    assert_eq!(read, pages);
+    assert_eq!(
+        target.dead_letters(stream()).await,
+        Ok(vec![letter]),
+        "the book's pages, each as it was"
+    );
+    assert_eq!(exported(&target).await, original);
+}
+
+/// WHY: the raw form is read back only as what export writes: bytes that
+/// are not base64 are a bad file, refused before anything lands, never a
+/// payload landed as other bytes.
+#[tokio::test]
+async fn a_raw_payload_whose_bytes_are_not_base64_is_refused_and_lands_nothing() {
+    let source = MemoryStore::new();
+    let pages = [page_with(0, garbled())];
+    source
+        .write(Write::append("projector", stream(), 0, &pages))
+        .await
+        .unwrap();
+    let mut whole = lines(&exported(&source).await);
+    for line in &mut whole {
+        if let Some(page) = line.get_mut("page") {
+            page["page"]["event"]["@undecodable"] = json!("not base64!");
+        }
+    }
+    let target = MemoryStore::new();
+    let refused = import(&target, &pool(), file(&whole).as_slice()).await;
+    assert!(
+        matches!(&refused, Err(ImportError::Undecodable { line: 2, .. })),
+        "{refused:?}"
+    );
+    assert!(empty(&target).await);
+}

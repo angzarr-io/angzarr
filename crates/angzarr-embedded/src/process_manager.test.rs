@@ -2103,3 +2103,132 @@ mod retries {
         assert_eq!(received, 1, "sent once the store is back");
     }
 }
+
+/// `registry`'s kernel over `store`, logging to `log`, its handlers'
+/// failures moved past (SKIP).
+fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> Kernel<'k> {
+    Kernel::new(registry)
+        .log_with(log)
+        .on_retryable(no_retries())
+        .on_handler_failure(crate::OnHandlerFailure::Skip)
+}
+
+/// The one letter `store` keeps.
+fn one_kept(kernel: &Kernel<'_>, store: &MemoryStore) -> crate::angzarr_ports::KeptLetter {
+    let kept = (kernel.list_dead_letters(store, None, usize::MAX))
+        .ready()
+        .unwrap();
+    let [letter] = kept.as_slice() else {
+        panic!("one letter: {kept:?}");
+    };
+    letter.clone()
+}
+
+/// dlq-admin.md §4, event entries: a process manager that failed on an
+/// event and was moved past it (SKIP) is handed the event again by its
+/// replay, with its instance's history as it is now: its event appended
+/// and its command sent once, the replay recorded APPLIED, its position
+/// past as it was, and no later run handing the event again. Guards a
+/// process manager's SKIP letter refused replay, or one handed twice.
+#[test]
+fn a_passed_process_manager_letters_replay_runs_its_step_once() {
+    let answers = Answers {
+        fails: Some(CodedError::bug("toy-broken", [])),
+        fails_times: Some(1),
+        ..Answers::default()
+    };
+    let (registry, handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let kernel = skipping(&registry, &log);
+    let open = to_account(AccountCmd::Open, 1, None);
+    let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
+    let letter = one_kept(&kernel, &store);
+    let passed = position(&store, NAME, &cover("account", 1));
+    assert!(
+        pages(&store, &instance(None)).is_empty(),
+        "nothing appended"
+    );
+    let replayed = (kernel.replay_dead_letter(&store, letter.id, &at(30)))
+        .ready()
+        .unwrap()
+        .answer;
+    assert_eq!(
+        replayed.replay.outcome,
+        crate::angzarr_ports::ReplayOutcome::Applied
+    );
+    assert_eq!(handed.lock().unwrap().len(), 2, "handed once more");
+    assert_eq!(pages(&store, &instance(None)).len(), 1, "its event, once");
+    let ledger = Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    };
+    assert_eq!(pages(&store, &ledger).len(), 1, "its command, once");
+    assert_eq!(position(&store, NAME, &cover("account", 1)), passed);
+    let deposit = to_account(AccountCmd::Deposit(5), 2, None);
+    kernel
+        .handle::<Account, _>(&store, deposit, &at(31))
+        .ready()
+        .unwrap();
+    assert_eq!(handed.lock().unwrap().len(), 3, "the deposit alone");
+    assert_eq!(pages(&store, &instance(None)).len(), 2);
+    assert_eq!(one_kept(&kernel, &store).replays, [replayed.replay]);
+}
+
+/// dlq-admin.md §4, refusal entries (decision 14.151): a process manager's
+/// refusal callback that failed is run again by its letter's replay,
+/// handed the refused command as it was and its instance's history loaded
+/// afresh: its answer's event appended once, the replay recorded APPLIED,
+/// and no later run calling the callback again. Guards a process
+/// manager's refusal letter refused replay, or its answer kept twice.
+#[test]
+fn a_process_managers_refusal_letters_replay_runs_the_callback_once() {
+    let answers = Answers {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        refusal_fails: Some(CodedError::bug("toy-translates-nothing", [])),
+        refusal_fails_times: Some(1),
+        ..Answers::default()
+    };
+    let refusals = Arc::clone(&answers.refusals);
+    let (registry, _) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let kernel = skipping(&registry, &log);
+    let open = to_account(AccountCmd::Open, 1, None);
+    let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
+    let letter = one_kept(&kernel, &store);
+    assert!(
+        matches!(
+            letter.letter.letter.payload,
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedRefusal(_))
+        ),
+        "{letter:?}"
+    );
+    assert_eq!(refusals.lock().unwrap().len(), 1);
+    assert_eq!(pages(&store, &instance(None)).len(), 1, "its step's event");
+    let replayed = (kernel.replay_dead_letter(&store, letter.id, &at(30)))
+        .ready()
+        .unwrap()
+        .answer;
+    assert_eq!(
+        replayed.replay.outcome,
+        crate::angzarr_ports::ReplayOutcome::Applied
+    );
+    let handed = refusals.lock().unwrap().clone();
+    assert_eq!(handed.len(), 2, "run again");
+    assert_eq!(
+        handed[1].refused, handed[0].refused,
+        "the refused command as it was"
+    );
+    assert_eq!(
+        pages(&store, &instance(None)).len(),
+        2,
+        "its answer's event, once"
+    );
+    let deposit = to_account(AccountCmd::Deposit(5), 2, None);
+    kernel
+        .handle::<Account, _>(&store, deposit, &at(31))
+        .ready()
+        .unwrap();
+    assert_eq!(refusals.lock().unwrap().len(), 2, "not run again");
+    assert_eq!(one_kept(&kernel, &store).replays, [replayed.replay]);
+}

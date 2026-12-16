@@ -2,19 +2,21 @@
 //! and what a delete or a replay releases. An inline projector failing on
 //! account 1 under PARK (or HALT) is the letter that holds its handler.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, PayloadKind};
 use crate::toys::prelude::*;
 use crate::toys::{
-    at, command, cover, no_retries, opened, registry, Account, AccountCmd, Edit as _,
+    at, command, cover, ledger_root, no_retries, opened, registry, Account, AccountCmd,
+    Declares as _, Edit as _,
 };
 use crate::v1::angzarr_dead_letter::Payload as Letter;
-use crate::v1::{CommandBook, UndecodablePayload};
+use crate::v1::{CommandBook, EventBook, UndecodablePayload};
 use crate::{
     DeadLetterStore, Deleted, DlqAdminError, Kernel, MemoryDeadLetters, OnHandlerFailure,
-    Payload as _, Registry, RuntimeMemory,
+    Payload as _, Registry, Replayed, RuntimeMemory,
 };
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::{DeadLetter, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome, NO_ORIGIN};
@@ -587,32 +589,408 @@ fn a_commands_replay_its_aggregate_refuses_is_recorded_failed_with_the_refusal()
     assert!(matches!(replay.why, Some(Why::Refusal(_))), "{replay:?}");
 }
 
-/// What this runtime cannot redeliver yet is refused, nothing replayed
-/// and no replay recorded: a letter whose events its handler was moved
-/// past (SKIP). Guards a replay recorded for events never handed.
+/// A letter ahead of its handler's position, neither holding it nor
+/// passed, is refused replay, nothing replayed and no replay recorded:
+/// handing it now would hand it again when the handler reaches it. Guards
+/// a replay that delivers events twice.
 #[test]
-fn a_letter_holding_no_position_is_not_replayable_and_records_nothing() {
+fn a_letter_its_handler_has_not_reached_is_not_replayable_and_records_nothing() {
     let parked = Parked::new(OnHandlerFailure::Skip);
-    let letter = parked.kept()[0].clone();
+    let stream = cover("account", 2);
+    let ahead = parked.position(2) + 10;
+    let page = EventPage {
+        sequence: Some(crate::v1::Sequence::at(ahead)),
+        ..pages(&parked.store, &stream)[2].clone()
+    };
+    let letter = DeadLetter {
+        stream: stream.clone(),
+        at: DeadLetterAt::Sequence(ahead),
+        letter: AngzarrDeadLetter {
+            source_component: "summary".to_string(),
+            payload: Some(Letter::RejectedEvents(EventBook {
+                cover: Some(stream),
+                pages: vec![page],
+                ..EventBook::default()
+            })),
+            ..AngzarrDeadLetter::default()
+        },
+    };
+    let letters = [letter];
+    let write = Write {
+        dead_letters: &letters,
+        ..Write::by("summary")
+    };
+    EventStore::write(&parked.store, write).ready().unwrap();
+    let id = parked.kept().last().unwrap().id;
+    let kernel = parked.kernel();
+    let replayed = kernel
+        .replay_dead_letter(&parked.store, id, &at(30))
+        .ready();
+    assert_eq!(
+        replayed.err(),
+        Some(DlqAdminError::NotReplayable {
+            id,
+            payload: "rejected_events".to_string()
+        })
+    );
+    let kept = kernel.dead_letter(&parked.store, id).ready();
+    assert!(kept.unwrap().replays.is_empty(), "no replay recorded");
+    assert_eq!(parked.projector.seen_on(&cover("account", 2)), [0, 1, 2]);
+}
+
+/// dlq-admin.md §4, event entries (decision 14.162): a letter whose
+/// handler was moved past it (SKIP) is re-delivered to that handler alone:
+/// its events handed once, its position never rewound, and the replay
+/// recorded APPLIED, the letter no longer counting. Guards a SKIP letter
+/// refused replay, one replayed by rewinding the position (handing what
+/// followed it twice), and one handed again by a later run.
+#[test]
+fn a_passed_letters_replay_hands_its_events_once_and_nothing_twice() {
+    let parked = Parked::new(OnHandlerFailure::Skip);
+    let letters = parked.kept();
+    let letter = letters[0].clone();
+    let Some(Letter::RejectedEvents(book)) = &letter.letter.letter.payload else {
+        panic!("events: {letter:?}");
+    };
+    let handed: Vec<u64> = book.pages.iter().map(EventPage::plain_sequence).collect();
+    let passed = parked.position(1);
+    assert!(passed >= letter_past(&letter), "passed");
+    parked.projector.mended();
     let replayed = (parked
         .kernel()
         .replay_dead_letter(&parked.store, letter.id, &at(30)))
-    .ready();
-    let Err(refused) = replayed else {
-        panic!("not replayable");
-    };
+    .ready()
+    .unwrap();
+    assert_eq!(replayed.answer.replay.outcome, ReplayOutcome::Applied);
+    let below = |seen: Vec<u64>| seen.into_iter().filter(|n| *n < passed).collect::<Vec<_>>();
     assert_eq!(
-        refused,
-        DlqAdminError::NotReplayable {
-            id: letter.id,
-            payload: "rejected_events".to_string()
-        }
+        below(parked.projector.seen_on(&cover("account", 1))),
+        handed,
+        "the letter's events, once, and nothing else it was moved past"
     );
-    assert!(parked
-        .kernel()
+    let kernel = parked.kernel();
+    (kernel.handle::<Account, _>(&parked.store, deposit(1, 7, 5), &at(31)))
+        .ready()
+        .unwrap();
+    let seen = parked.projector.seen_on(&cover("account", 1));
+    assert_eq!(below(seen.clone()), handed, "never handed twice");
+    let head = pages(&parked.store, &cover("account", 1)).len() as u64;
+    assert_eq!(
+        seen[handed.len()..],
+        (passed..head).collect::<Vec<_>>(),
+        "what it owed and what is new, each once"
+    );
+    assert_eq!(parked.position(1), head);
+    let kept = kernel
         .dead_letter(&parked.store, letter.id)
         .ready()
-        .unwrap()
-        .replays
-        .is_empty());
+        .unwrap();
+    assert_eq!(kept.replays, std::slice::from_ref(&replayed.answer.replay));
+    let counts = DeadLetterStore::letter_counts(&parked.store)
+        .ready()
+        .unwrap();
+    assert_eq!(
+        counts.of("summary").unreplayed_letters,
+        letters.len() as u64 - 1,
+        "the replayed letter stops counting"
+    );
+}
+
+/// What the cause of `book`'s first page is: its sequence.
+fn first_page(book: &EventBook) -> crate::v1::Sequence {
+    (book.pages.first())
+        .and_then(|page| page.sequence)
+        .unwrap_or_default()
+}
+
+/// A policy, "keeper", booking each deposit of the accounts into the
+/// ledger, its `Record` of the deposit's cents; its refusal callback
+/// answering the ledger's refusal with a `Record` of 0 cents, source
+/// sequence [`TRANSLATED`]. Each fails while told to, with its bug.
+#[derive(Clone, Default)]
+struct Keeper {
+    failing: Arc<AtomicBool>,
+    translating_fails: Arc<AtomicBool>,
+    /// How many times React was called.
+    reacts: Arc<AtomicUsize>,
+    /// How many times its refusal callback was called.
+    translations: Arc<AtomicUsize>,
+}
+
+/// The source sequence of the `Record` keeper's refusal callback sends.
+const TRANSLATED: u64 = 99;
+
+impl crate::angzarr_router::router::PolicyComponent for Keeper {
+    fn name(&self) -> &str {
+        "keeper"
+    }
+
+    fn input_aggregates(&self) -> &[String] {
+        crate::toys::sources!("account")
+    }
+
+    fn sends(&self) -> &[String] {
+        crate::toys::sends!(crate::toys::ledger::Record)
+    }
+
+    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
+        self.reacts.fetch_add(1, SeqCst);
+        if self.failing.load(SeqCst) {
+            return Err(CodedError::bug("toy-keeper-down", []));
+        }
+        let book = request.events.clone().unwrap_or_default();
+        let deposited = (book.pages.first())
+            .and_then(crate::angzarr_router::page_event)
+            .and_then(|event| crate::toys::AccountEvent::from_any(event).ok());
+        let Some(crate::toys::AccountEvent::Deposited(cents)) = deposited else {
+            return Ok(cpb::ReactResponse::default());
+        };
+        let record = crate::pack(&crate::toys::ledger::Record {
+            source_sequence: first_page(&book).sequence,
+            cents,
+        });
+        let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
+        Ok(cpb::ReactResponse {
+            outputs: crate::angzarr_router::caused_by(vec![output], first_page(&book)),
+        })
+    }
+
+    async fn react_to_refusal(
+        &self,
+        refused: &crate::angzarr_router::pb::RefusedCommand,
+    ) -> Result<cpb::ReactResponse, CodedError> {
+        self.translations.fetch_add(1, SeqCst);
+        if self.translating_fails.load(SeqCst) {
+            return Err(CodedError::bug("toy-keeper-translates-nothing", []));
+        }
+        let record = crate::pack(&crate::toys::ledger::Record {
+            source_sequence: TRANSLATED,
+            cents: 0,
+        });
+        let output = crate::angzarr_router::policy::command(Some(ledger_root()), record);
+        let trigger = refused.trigger.clone().unwrap_or_default();
+        Ok(cpb::ReactResponse {
+            outputs: crate::angzarr_router::caused_by(vec![output], first_page(&trigger)),
+        })
+    }
+}
+
+/// What a keeper scenario holds: the policy, its registry and store.
+struct Keeping {
+    keeper: Keeper,
+    registry: Registry,
+    store: MemoryStore,
+    log: MemoryDeadLetters,
+    setting: OnHandlerFailure,
+}
+
+impl Keeping {
+    /// Account 1 opened and the keeper caught up on it, its failures
+    /// moved past (SKIP).
+    fn new() -> Keeping {
+        Keeping::under(OnHandlerFailure::Skip)
+    }
+
+    /// [`Keeping::new`], its failures under `setting`.
+    fn under(setting: OnHandlerFailure) -> Keeping {
+        let keeper = Keeper::default();
+        let mut registry = registry();
+        registry.component_policy(keeper.clone(), "ledger").unwrap();
+        let keeping = Keeping {
+            keeper,
+            registry,
+            store: MemoryStore::new(),
+            log: MemoryDeadLetters::new(),
+            setting,
+        };
+        opened(&keeping.store, &crate::toys::registry(), 1, 0);
+        crate::toys::caught_up(&keeping.store, &keeping.registry, &cover("account", 1));
+        keeping
+    }
+
+    fn kernel(&self) -> Kernel<'_> {
+        Kernel::new(&self.registry)
+            .log_with(&self.log)
+            .on_retryable(no_retries())
+            .on_handler_failure(self.setting)
+    }
+
+    /// The one letter kept.
+    fn letter(&self) -> KeptLetter {
+        let kept = (self
+            .kernel()
+            .list_dead_letters(&self.store, None, usize::MAX))
+        .ready()
+        .unwrap();
+        let [letter] = kept.as_slice() else {
+            panic!("one letter: {kept:?}");
+        };
+        letter.clone()
+    }
+
+    /// The source sequences the ledger recorded, in order.
+    fn recorded(&self) -> Vec<u64> {
+        (pages(&self.store, &ledger_cover()).iter())
+            .filter_map(crate::angzarr_router::page_event)
+            .filter_map(|event| {
+                <crate::toys::ledger::Recorded as prost::Message>::decode(&*event.value).ok()
+            })
+            .map(|recorded| recorded.source_sequence)
+            .collect()
+    }
+
+    fn replay(&self, id: LetterId, t: i64) -> Replayed {
+        (self.kernel().replay_dead_letter(&self.store, id, &at(t)))
+            .ready()
+            .unwrap()
+            .answer
+    }
+}
+
+/// dlq-admin.md §4, event entries: a policy that failed on an event and
+/// was moved past it (SKIP) is handed the event again by its replay, its
+/// command sent once; a second replay sends nothing twice (its command's
+/// id derives from the trigger, so the ledger answers it DUPLICATE), and
+/// the position stays past. Guards a policy's SKIP letter refused replay,
+/// or a replay that books the deposit twice.
+#[test]
+fn a_passed_policy_letters_replay_sends_its_command_once() {
+    let keeping = Keeping::new();
+    keeping.keeper.failing.store(true, SeqCst);
+    let kernel = keeping.kernel();
+    let _failed = (kernel.handle::<Account, _>(&keeping.store, deposit(1, 5, 3), &at(20))).ready();
+    let letter = keeping.letter();
+    let passed = position(&keeping.store, "keeper", &cover("account", 1));
+    assert!(keeping.recorded().is_empty(), "nothing booked");
+    keeping.keeper.failing.store(false, SeqCst);
+    let first = keeping.replay(letter.id, 30);
+    assert_eq!(first.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(keeping.recorded(), [2], "the deposit booked, once");
+    let again = keeping.replay(letter.id, 31);
+    assert_eq!(again.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(keeping.recorded(), [2], "never booked twice");
+    assert_eq!(
+        position(&keeping.store, "keeper", &cover("account", 1)),
+        passed,
+        "the position where it was"
+    );
+    let kept = keeping.letter();
+    assert_eq!(kept.replays, [first.replay, again.replay]);
+}
+
+/// dlq-admin.md §4, refusal entries (decision 14.151): a refusal callback
+/// that failed is run again by its letter's replay, handed the refused
+/// command as it was, and its answer sent: the replay recorded APPLIED,
+/// its command booked once, a second replay sending it nothing twice (its
+/// id derives from the refused command's), and no later run calling the
+/// callback again. Guards a refusal letter refused replay, a replay that
+/// re-sends the refused command in place of the callback, or one that
+/// books the translation twice.
+#[test]
+fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() {
+    let keeping = Keeping::new();
+    keeping.keeper.translating_fails.store(true, SeqCst);
+    let kernel = keeping.kernel();
+    let refused = deposit(1, crate::toys::LEDGER_LIMIT + 1, 3);
+    let _failed = (kernel.handle::<Account, _>(&keeping.store, refused, &at(20))).ready();
+    let letter = keeping.letter();
+    assert!(
+        matches!(
+            letter.letter.letter.payload,
+            Some(Letter::RejectedRefusal(_))
+        ),
+        "{letter:?}"
+    );
+    assert_eq!(keeping.keeper.translations.load(SeqCst), 1);
+    keeping.keeper.translating_fails.store(false, SeqCst);
+    let first = keeping.replay(letter.id, 30);
+    assert_eq!(first.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "run again");
+    assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked");
+    let again = keeping.replay(letter.id, 31);
+    assert_eq!(again.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(keeping.recorded(), [TRANSLATED], "never booked twice");
+    let reacts = keeping.keeper.reacts.load(SeqCst);
+    let kernel = keeping.kernel();
+    (kernel.handle::<Account, _>(&keeping.store, deposit(1, 5, 4), &at(32)))
+        .ready()
+        .unwrap();
+    assert_eq!(
+        keeping.keeper.reacts.load(SeqCst),
+        reacts + 1,
+        "the new deposit alone"
+    );
+    assert_eq!(
+        keeping.keeper.translations.load(SeqCst),
+        3,
+        "the callback not run again"
+    );
+    assert_eq!(keeping.letter().replays, [first.replay, again.replay]);
+}
+
+/// The ledger's one stream.
+fn ledger_cover() -> Cover {
+    Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    }
+}
+
+/// dlq-admin.md §4, a letter that holds its handler (decision 14.163):
+/// under PARK a policy's failed refusal callback leaves its position at
+/// the trigger. A replay that fails again is recorded FAILED, the
+/// callback's failure its why, the letter kept as it was and the position
+/// where it was; one that lands sends the callback's answer and moves the
+/// position past the trigger, so no later run hands the trigger again.
+/// Guards a held refusal letter whose landed replay leaves its trigger to
+/// be reacted to again, or whose failed replay moves the position.
+#[test]
+fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lands() {
+    let keeping = Keeping::under(OnHandlerFailure::Park);
+    keeping.keeper.translating_fails.store(true, SeqCst);
+    let kernel = keeping.kernel();
+    let refused = deposit(1, crate::toys::LEDGER_LIMIT + 1, 3);
+    let _failed = (kernel.handle::<Account, _>(&keeping.store, refused, &at(20))).ready();
+    let letter = keeping.letter();
+    let account = cover("account", 1);
+    let trigger = pages(&keeping.store, &account).len() as u64 - 1;
+    assert_eq!(
+        position(&keeping.store, "keeper", &account),
+        trigger,
+        "held"
+    );
+    let failed = keeping.replay(letter.id, 30);
+    assert_eq!(failed.replay.outcome, ReplayOutcome::Failed);
+    let Some(Why::Reason(reason)) = &failed.replay.why else {
+        panic!("a reason: {failed:?}");
+    };
+    assert!(
+        texts(&reason.to_report()).contains(&(
+            "cause".to_string(),
+            "toy-keeper-translates-nothing".to_string()
+        )),
+        "{reason:?}"
+    );
+    assert_eq!(keeping.letter().letter, letter.letter, "kept as it was");
+    assert_eq!(position(&keeping.store, "keeper", &account), trigger);
+    keeping.keeper.translating_fails.store(false, SeqCst);
+    let landed = keeping.replay(letter.id, 31);
+    assert_eq!(landed.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked once");
+    assert_eq!(
+        position(&keeping.store, "keeper", &account),
+        trigger + 1,
+        "past the trigger"
+    );
+    let translations = keeping.keeper.translations.load(SeqCst);
+    (kernel.handle::<Account, _>(&keeping.store, deposit(1, 5, 4), &at(32)))
+        .ready()
+        .unwrap();
+    assert_eq!(
+        keeping.keeper.translations.load(SeqCst),
+        translations,
+        "the trigger not reacted to again"
+    );
+    assert_eq!(keeping.recorded(), [TRANSLATED, trigger + 1]);
 }

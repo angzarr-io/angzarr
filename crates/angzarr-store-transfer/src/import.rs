@@ -535,7 +535,8 @@ impl<'p> Decoder<'p> {
 
     /// `json`, a message of `descriptor` in proto3 JSON, as the build's
     /// `M`: every `Any` in it of a type the pool names, every field one
-    /// its descriptor knows.
+    /// its descriptor knows; an `Any` written raw lands as its type URL
+    /// and bytes ([`crate::raw`]).
     fn message<M: Message + Default, J: serde::Serialize>(
         &self,
         descriptor: &MessageDescriptor,
@@ -552,16 +553,27 @@ impl<'p> Decoder<'p> {
             message: descriptor.full_name().to_string(),
             ext_err_txt,
         };
-        let dynamic = DynamicMessage::deserialize(descriptor.clone(), value)
+        let mut raw = value.clone();
+        let holds_raw = crate::raw::holds_raw(&value);
+        if holds_raw {
+            crate::raw::unmarked(&mut raw);
+        }
+        let mut dynamic = DynamicMessage::deserialize(descriptor.clone(), raw)
             .map_err(|e| undecodable(e.to_string()))?;
+        if holds_raw {
+            let mut value = value;
+            crate::raw::restored(self.pool, &mut dynamic, &mut value).map_err(undecodable)?;
+        }
         M::decode(dynamic.encode_to_vec().as_slice()).map_err(|e| undecodable(e.to_string()))
     }
 
     /// That every `Any` in `value` (an object with `@type`) is of a type
     /// the pool names: an unresolved one named by its URL, not as a
-    /// decoding failure.
+    /// decoding failure. One written raw is landed as its bytes, whatever
+    /// its type ([`crate::raw`]).
     fn resolved(&self, value: &Value, line: u64) -> Result<(), ImportError> {
         match value {
+            Value::Object(object) if object.contains_key(crate::raw::UNDECODABLE) => Ok(()),
             Value::Object(object) => {
                 if let Some(Value::String(type_url)) = object.get("@type") {
                     let name = type_url.rsplit('/').next().unwrap_or_default();

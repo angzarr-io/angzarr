@@ -360,10 +360,8 @@ impl Run<'_> {
         (rejected, delivered): (&Rejected, &Identified),
     ) -> Option<StepError> {
         let store = |e| Some(StepError::Kernel(KernelError::Store(e)));
-        let orders = match self
-            .react_to_refusal(policy, event, (rejected, delivered))
-            .await
-        {
+        let refused = (rejected.refusal_object(), delivered);
+        let orders = match self.react_to_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {
                 let trigger = trigger_of(delivered);

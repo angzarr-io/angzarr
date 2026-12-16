@@ -235,18 +235,36 @@ impl Run<'_> {
         (held, parts): (u64, &[EventPage]),
         path: &[Step],
     ) -> Result<(), Failed> {
+        let Some(trigger) = parts.first() else {
+            return Ok(());
+        };
+        let position = [Advance {
+            handler: &manager.name,
+            stream: source,
+            held,
+            next: trigger.plain_sequence() + 1,
+        }];
+        self.manage_at(port, manager, (source, parts), &position, path)
+            .await
+    }
+
+    /// [`Run::manage`]'s step on `parts` of `source`, `position` written
+    /// as it says: the process manager's mark past the trigger, or none
+    /// for a replay of a trigger its position is already past
+    /// (docs/design/dlq-admin.md §4).
+    pub(super) async fn manage_at<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        manager: &ProcessManagerEntry,
+        (source, parts): (&Cover, &[EventPage]),
+        position: &[Advance<'_>],
+        path: &[Step],
+    ) -> Result<(), Failed> {
         let failed = |error| (path.to_vec(), error);
         let store = |e| failed(StepError::Kernel(KernelError::Store(e)));
         let Some(trigger) = parts.first() else {
             return Ok(());
         };
-        let next = trigger.plain_sequence() + 1;
-        let position = [Advance {
-            handler: &manager.name,
-            stream: source,
-            held,
-            next,
-        }];
         let book = EventBook {
             cover: Some(source.clone()),
             pages: parts.to_vec(),
@@ -256,7 +274,7 @@ impl Run<'_> {
         loop {
             let Some(instance) = instance_of(manager, source, trigger) else {
                 no_instance(manager, source, trigger, self.metrics);
-                return port.write_positions(&position).await.map_err(store);
+                return port.write_positions(position).await.map_err(store);
             };
             let history = port.read_from(&instance, 0).await.map_err(store)?;
             if !forked_in(&instance, &history.pages) {
@@ -268,7 +286,7 @@ impl Run<'_> {
                 .any(|page| angzarr_router::page_event(page).is_some());
             if !started && !manager.starts(event_type(trigger)) {
                 no_instance(manager, &instance, trigger, self.metrics);
-                return port.write_positions(&position).await.map_err(store);
+                return port.write_positions(position).await.map_err(store);
             }
             let head = history.head().next_sequence;
             let recorded_at = self.recorded_at(&history);
@@ -284,7 +302,7 @@ impl Run<'_> {
             };
             let request = &request;
             let react = move || manager.handler.react(request);
-            let reacted = self.reacted(port, react, (&book, manager.component()), &position);
+            let reacted = self.reacted(port, react, (&book, manager.component()), position);
             let managed = reacted.await.map_err(failed)?;
             let at = (&instance, head, recorded_at);
             let checked = self.checked(manager, &book, at, managed, None);
@@ -292,7 +310,7 @@ impl Run<'_> {
                 Ok(managed) => managed,
                 Err(error) => {
                     self.manager_bug(manager, &book, &error);
-                    self.past_bug(port, &position).await.map_err(failed)?;
+                    self.past_bug(port, position).await.map_err(failed)?;
                     return Err(failed(StepError::Kernel(error)));
                 }
             };
@@ -303,7 +321,7 @@ impl Run<'_> {
                 .write_managed(
                     &manager.name,
                     (&instance, head, &managed.pages),
-                    Some(&position[0]),
+                    position.first(),
                     &entries,
                 )
                 .await;
@@ -551,6 +569,8 @@ impl Run<'_> {
                 (false, Box::pin(translated).await)
             }
             OutboxOwner::Manager(manager) => {
+                let (rejected, delivered) = refused;
+                let refused = (rejected.refusal_object(), delivered);
                 Box::pin(self.refused_managed(port, manager, book, refused)).await
             }
         }
@@ -559,7 +579,8 @@ impl Run<'_> {
 
 impl Run<'_> {
     /// `delivered`, a command `manager` sent for `book`, refused with
-    /// `rejected`, back to its ReactToRefusal (decision 14.136): handed the
+    /// `refusal` (the target's typed refusal, packed), back to its
+    /// ReactToRefusal (decision 14.136): handed the
     /// refused command with its instance's stream set (the one its
     /// correlation, its trigger's, roots: process-managers.md §3), the
     /// instance's history as loaded now with its head (`next_sequence`,
@@ -574,12 +595,12 @@ impl Run<'_> {
     /// retries when it was retried to the cap. What came of it: whether the
     /// refused command's entry is done (a store's failure leaves it
     /// pending), and its failure.
-    async fn refused_managed<S: Store>(
+    pub(super) async fn refused_managed<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         book: &EventBook,
-        (rejected, delivered): (&Rejected, &Identified),
+        (refusal, delivered): (&crate::Any, &Identified),
     ) -> (bool, Option<StepError>) {
         let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))));
         let trigger = delivered.causation().cloned().unwrap_or_default();
@@ -590,7 +611,7 @@ impl Run<'_> {
         let refused = angzarr_router::pb::RefusedCommand {
             trigger: Some(book.clone()),
             command: delivered.to_command(),
-            refusal: Some(rejected.refusal_object().clone()),
+            refusal: Some(refusal.clone()),
             instance: Some(instance.clone()),
         };
         let mut races = 1;

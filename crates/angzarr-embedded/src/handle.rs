@@ -2840,11 +2840,25 @@ impl<'k> Run<'k> {
             pages: parts.to_vec(),
             ..EventBook::default()
         };
+        self.react_at(port, policy, &event, &position, path).await
+    }
+
+    /// [`Run::react`]'s step on `event`, `position` written as it says:
+    /// the policy's mark past the trigger, or none for a replay of a
+    /// trigger its position is already past (docs/design/dlq-admin.md §4).
+    pub(super) async fn react_at<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        policy: &PolicyEntry,
+        event: &EventBook,
+        position: &[Advance<'_>],
+        path: &[Step],
+    ) -> Result<(), Failed> {
         let orders = self
-            .orders(port, policy, &event, &position)
+            .orders(port, policy, event, position)
             .await
             .map_err(|error| (path.to_vec(), error))?;
-        self.deliver(port, (policy, &event), orders, &position, path)
+        self.deliver(port, (policy, event), orders, position, path)
             .await
             .map_err(|(failed, _)| failed)
     }
@@ -2856,7 +2870,7 @@ impl<'k> Run<'k> {
     /// whatever failed before it, else the first failure
     /// ([`keep_failure`]), and how far the failures move the position past
     /// the trigger ([`Moves`]): as far as the least of them does.
-    async fn deliver<S: Store>(
+    pub(super) async fn deliver<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         (policy, event): (&PolicyEntry, &EventBook),
@@ -3328,10 +3342,8 @@ impl<'k> Run<'k> {
         positions: &[Advance<'_>],
         path: &[Step],
     ) -> Result<(), (StepError, Moves)> {
-        let orders = match self
-            .react_to_refusal(policy, event, (rejected, delivered))
-            .await
-        {
+        let refused = (rejected.refusal_object(), delivered);
+        let orders = match self.react_to_refusal(policy, event, refused).await {
             Ok(orders) => orders,
             Err(failed) => {
                 self.past_bug(port, positions)
@@ -3346,8 +3358,8 @@ impl<'k> Run<'k> {
             .map_err(|((_, error), moves)| (error, moves))
     }
 
-    /// `policy`'s ReactToRefusal of `delivered`, refused with `rejected` for
-    /// `event`: its outputs, checked and addressed
+    /// `policy`'s ReactToRefusal of `delivered`, refused with `refusal`
+    /// (the target's typed refusal, packed) for `event`: its outputs, checked and addressed
     /// ([`check_refusal_outputs`]) and stamped as React's, their ids the
     /// refused command's (decision 14.145; [`refusal_answered`]); or the
     /// policy's bug (its own ABORTED included, [`route::from_handler`]; an
@@ -3362,12 +3374,12 @@ impl<'k> Run<'k> {
         &self,
         policy: &PolicyEntry,
         event: &EventBook,
-        (rejected, delivered): (&Rejected, &Identified),
+        (refusal, delivered): (&crate::Any, &Identified),
     ) -> Result<Vec<Order>, StepError> {
         let request = angzarr_router::pb::RefusedCommand {
             trigger: Some(event.clone()),
             command: delivered.to_command(),
-            refusal: Some(rejected.refusal_object().clone()),
+            refusal: Some(refusal.clone()),
             // A policy's: no process manager instance.
             instance: None,
         };

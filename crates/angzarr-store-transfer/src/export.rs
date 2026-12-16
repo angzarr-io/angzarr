@@ -362,14 +362,16 @@ impl<'p> Writer<'p> {
     }
 
     /// `bytes`, a message of `descriptor`, as proto3 JSON, refused if any
-    /// field at any depth is unknown or any `Any` unresolved.
+    /// field at any depth is unknown or any `Any` unresolved; an `Any`
+    /// whose bytes do not decode as its type is written raw
+    /// ([`crate::raw`]).
     fn json(
         &self,
         descriptor: &MessageDescriptor,
         bytes: &[u8],
         at: &dyn Fn() -> RowAt,
     ) -> Result<serde_json::Value, ExportError> {
-        let dynamic = DynamicMessage::decode(descriptor.clone(), bytes).map_err(|e| {
+        let mut dynamic = DynamicMessage::decode(descriptor.clone(), bytes).map_err(|e| {
             ExportError::Undecodable {
                 row: at(),
                 message: descriptor.full_name().to_string(),
@@ -377,11 +379,22 @@ impl<'p> Writer<'p> {
             }
         })?;
         self.known(&dynamic, &mut Vec::new(), at)?;
-        let value = serde_json::to_value(&dynamic).map_err(|e| ExportError::Unwritable {
+        let mut placed = dynamic.clone();
+        let raw = crate::raw::placed(self.pool, &mut placed);
+        let mut value = serde_json::to_value(&placed).map_err(|e| ExportError::Unwritable {
             row: at(),
             message: descriptor.full_name().to_string(),
             ext_err_txt: e.to_string(),
         })?;
+        if raw {
+            crate::raw::marked(self.pool, &mut dynamic, &mut value).map_err(|ext_err_txt| {
+                ExportError::Unwritable {
+                    row: at(),
+                    message: descriptor.full_name().to_string(),
+                    ext_err_txt,
+                }
+            })?;
+        }
         Ok(sorted(value))
     }
 
@@ -432,7 +445,9 @@ impl<'p> Writer<'p> {
         }
     }
 
-    /// An `Any`: its type named by the pool, its value decoded and known.
+    /// An `Any`: its type named by the pool, its value decoded and known;
+    /// one whose value does not decode is written raw ([`crate::raw`]),
+    /// nothing in it to know.
     fn known_any(
         &self,
         any: &DynamicMessage,
@@ -453,14 +468,10 @@ impl<'p> Writer<'p> {
             type_url: type_url.clone(),
         };
         let descriptor = self.pool.get_message_by_name(name).ok_or_else(unresolved)?;
-        let inner = DynamicMessage::decode(descriptor.clone(), value.as_ref()).map_err(|e| {
-            ExportError::Undecodable {
-                row: at(),
-                message: descriptor.full_name().to_string(),
-                ext_err_txt: e.to_string(),
-            }
-        })?;
-        self.known(&inner, path, at)
+        match DynamicMessage::decode(descriptor, value.as_ref()) {
+            Ok(inner) => self.known(&inner, path, at),
+            Err(_) => Ok(()),
+        }
     }
 }
 

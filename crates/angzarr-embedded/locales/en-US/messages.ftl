@@ -77,4 +77,4 @@ handler-stopped = { $handler } is handed nothing of { $stream }: its stream is p
 
 ## The dead-letter admin (handle::dlq_admin).
 
-dead-letter-not-replayable = dead letter { $id } holding { $payload } cannot be replayed here: delete it, or redeliver what it holds by hand
+dead-letter-not-replayable = dead letter { $id } holding { $payload } is ahead of its handler, which would be handed it again: replay it once its handler has reached it, or delete it
