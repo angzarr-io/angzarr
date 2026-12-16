@@ -177,6 +177,30 @@ pub trait Changes: MaybeSend + MaybeSync {
     }
 }
 
+/// A shared handle's feed is its store's: every call forwarded, so a host
+/// that shares one store (its calls and its bus) follows one feed.
+impl<T: Changes + ?Sized> Changes for std::sync::Arc<T> {
+    fn changes_cursor(&self) -> impl Future<Output = Result<ChangeCursor, StoreError>> + MaybeSend {
+        (**self).changes_cursor()
+    }
+
+    fn changed_since(
+        &self,
+        since: &ChangeCursor,
+        limit: usize,
+    ) -> impl Future<Output = Result<Changed, StoreError>> + MaybeSend {
+        (**self).changed_since(since, limit)
+    }
+
+    fn changed_through(
+        &self,
+        since: &ChangeCursor,
+        page: usize,
+    ) -> impl Future<Output = Result<Changed, StoreError>> + MaybeSend {
+        (**self).changed_through(since, page)
+    }
+}
+
 /// How many touches a follower asks the feed for at a time
 /// ([`Changes::changed_through`]).
 pub const CHANGES_PAGE: usize = 1024;

@@ -49,11 +49,12 @@
 //! - **dyn.** [`dyn_store`] boxes a port only where a caller holds it as a
 //!   trait object: [`DynReadUntilTime`], [`DynOutbox`], [`DynLetterReads`]
 //!   and [`DynRuntimeStore`].
-//! - **Shared handles.** `Arc<T>` forwards each port a coordinator holds
-//!   through one (the base ports, [`ListStreams`], [`Processed`],
-//!   [`ReadByCorrelation`], [`ReadUntilTime`], [`Watch`], [`EditionKnown`],
-//!   [`CommitNotify`], [`DeadLetterStore`], [`RuntimeStore`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`]
-//!   again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
+//! - **Shared handles.** `Arc<T>` forwards each port a coordinator or a
+//!   host sharing one store holds through one (the base ports,
+//!   [`ListStreams`], [`Processed`], [`ReadByCorrelation`],
+//!   [`ReadUntilTime`], [`Watch`], [`EditionKnown`], [`CommitNotify`],
+//!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`], [`Outbox`],
+//!   [`Changes`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
 //!
 //! # Features

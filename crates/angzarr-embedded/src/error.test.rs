@@ -508,3 +508,25 @@ fn a_store_failure_is_coded_under_its_classs_key_with_its_cause_alone() {
         );
     }
 }
+
+/// Decision 14.164: the bus ends its serve on a store lost for good, and
+/// knows it by the kernel's error, so the kernel's forwarding of the
+/// store's error must keep it lost, and nothing else may read as lost (a
+/// passing store taken for lost would end a serve that should have waited).
+#[test]
+fn a_kernel_error_is_lost_to_the_bus_only_when_the_store_is_lost() {
+    use angzarr_bus::Lost as _;
+    use angzarr_ports::{Cause, StoreError};
+
+    use super::KernelError;
+    let cause = || Cause::new("x-cause", []);
+    assert!(KernelError::Store(StoreError::Lost { cause: cause() }).is_lost());
+    for passing in [
+        StoreError::transient(cause()),
+        StoreError::unwritable(cause()),
+        StoreError::Damaged { cause: cause() },
+    ] {
+        assert!(!KernelError::Store(passing).is_lost());
+    }
+    assert!(!KernelError::SyncNoProjectors.is_lost());
+}

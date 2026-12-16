@@ -43,6 +43,7 @@
 //! | [`a_stopped_serve_leaves_its_positions_for_the_next`] | positions recorded across a stop |
 //! | [`a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport`] | the bus's own read failing stays in the bus |
 //! | [`a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back`] | a store failure inside a delivery stays in the bus |
+//! | [`a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_again_after`] | a lost store never retried in place nor lettered (C-1193) |
 //! | [`deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked`] | credit, not a nack, bounds what waits ahead |
 //! | [`a_handlers_failure_is_the_one_hold_the_transport_sees`] | only a handler's failure raises an attempt |
 //! | [`a_held_delivery_never_comes_back_at_once`] | no zero-delay hold |
@@ -100,7 +101,9 @@ use super::stop::stop;
 use super::transport::{
     Body, Delivery as Carried, Feed, Opening, OrderingKey, PullTransport, Settle,
 };
-use super::{Bus, Credit, Failed, MemoryPositions, Outcome, Report, Scope, Served, Subscription};
+use super::{
+    Bus, Credit, Failed, Lost, MemoryPositions, Outcome, Report, Scope, Served, Subscription,
+};
 use support::{bump, credit, nonzero, stream, yields, Driven};
 
 /// How a bus the suite builds wakes.
@@ -215,6 +218,11 @@ pub trait Harness {
     /// The next commit that moves a policy's position past a trigger whose
     /// answer was `outputs` outputs fails, landing nothing.
     fn fail_position_commit(&self, outputs: usize);
+    /// The store is lost for good at the bus's next write (a position's):
+    /// that write fails [`StoreError::Lost`], landing nothing (decision
+    /// 14.164). Every write after it succeeds, as a restarted runtime's
+    /// would: the bus must make none before it is built again.
+    fn lose_store(&self);
     /// The bus's retry cap: how many attempts after the first a failing
     /// event is held before it is dead-lettered (at least 1).
     fn retry_cap(&self) -> u32;
@@ -895,6 +903,53 @@ pub async fn a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_
         "no hold, no attempt counted"
     );
     assert_eq!(harness.position(PROBE, &a).await, 2);
+}
+
+/// C-1193, decision 14.164 (angzarr-project's `health.md` section 5): a
+/// store lost for good (its connection gone, a reopen needed) is never
+/// retried in place, for a later success on it could not be trusted, and
+/// never dead-lettered for, for no letter could be written. The position
+/// write after the handler answers meets it: the serve ends at once with
+/// that error, though the store would take the write again; the delivery
+/// is left unsettled, as a crash leaves it, the handler handed it once, no
+/// letter kept, the position where it was. Served again (the restart), the
+/// event is handed again and recorded.
+pub async fn a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_again_after<
+    H: Harness,
+>(
+    harness: H,
+    carry: Carry,
+) {
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    append(&harness, &a, 1).await;
+    let script = Scripted::new([(a.clone(), 0, Body::Reference)]);
+    let probe = Probe::new();
+    harness.lose_store();
+    let mut bus = harness.bus_over(script.clone(), carry);
+    let scope = Scope::aggregate(&aggregates.first);
+    project(&harness, &mut bus, PROBE, scope.clone(), credit(1), &probe);
+    let error = ended(&harness, &mut bus, "a lost store").await;
+    assert!(
+        error.is_lost(),
+        "ended on the lost store: {}",
+        Cause::of(&error)
+    );
+    assert_eq!(probe.handed(), events(&a, 0..1), "handed once, not again");
+    let settled = script.settled();
+    assert!(
+        settled.is_empty(),
+        "left unsettled, as a crash leaves it: {settled:?}"
+    );
+    assert_eq!(harness.dead_letters().await, 0, "no letter kept");
+    assert_eq!(harness.position(PROBE, &a).await, 0, "nothing recorded");
+    drop(bus);
+    let again = Probe::new();
+    let mut bus = harness.bus(Wake::Poll, carry);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &again);
+    serve(&harness, &mut bus, "restarted", |t| t.handled >= 1).await;
+    assert_eq!(again.handed(), events(&a, 0..1), "handed again");
+    assert_eq!(harness.position(PROBE, &a).await, 1);
 }
 
 /// Deliveries that wait ahead of their stream's mark stay unsettled, within
@@ -1689,6 +1744,7 @@ macro_rules! bus_contract {
             a_stopped_serve_leaves_its_positions_for_the_next,
             a_failed_fill_is_retried_in_the_bus_and_never_reaches_the_transport,
             a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back,
+            a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_again_after,
             deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked,
             a_handlers_failure_is_the_one_hold_the_transport_sees,
             a_held_delivery_never_comes_back_at_once,
@@ -2199,6 +2255,26 @@ fn agrees(what: &str, served: &Served, tally: &Shared) {
         (reported.failures(), reported.repeated()),
         "{what}: the totals are the failed reports, in order"
     );
+}
+
+/// Serve `bus`, never stopped, until it ends on its own: the error it ends
+/// with. Ending with what it served, or not by the deadline, fails.
+async fn ended<H: Harness, B: Bus>(harness: &H, bus: &mut B, what: &str) -> B::Error {
+    let (_handle, stop) = stop();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let mut deadline = harness.deadline();
+    let ended = poll_fn(|cx| {
+        if let Poll::Ready(served) = serving.as_mut().poll(cx) {
+            return Poll::Ready(Some(served));
+        }
+        deadline.as_mut().poll(cx).map(|()| None)
+    })
+    .await;
+    match ended {
+        Some(Err(error)) => error,
+        Some(Ok(_)) => panic!("{what}: the serve ended with no error"),
+        None => panic!("{what}: the serve never ended"),
+    }
 }
 
 /// Serve `bus` until `crash` resolves, then drop it mid-serve.

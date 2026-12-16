@@ -649,6 +649,15 @@ impl From<StoreError> for KernelError {
     }
 }
 
+/// A store lost for good, as the kernel forwards it, is lost to the bus
+/// too: the bus ends its serve on it rather than retry it in place
+/// (decision 14.164).
+impl angzarr_bus::Lost for KernelError {
+    fn is_lost(&self) -> bool {
+        matches!(self, KernelError::Store(error) if angzarr_bus::Lost::is_lost(error))
+    }
+}
+
 impl fmt::Display for KernelError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         coded_diagnostic::display(self, f)

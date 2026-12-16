@@ -102,6 +102,10 @@ struct Spy {
     in_flight: AtomicUsize,
     /// The next this many dead letters cannot be kept.
     letter_fails: AtomicUsize,
+    /// Every dead letter meets the store lost for good, while set.
+    letter_lost: AtomicBool,
+    /// How many dead letters it was asked to keep.
+    letter_asks: AtomicUsize,
     /// Subscriptions whose calls wait, unanswered, until released.
     stalled: Mutex<Vec<String>>,
     /// Rung at each release.
@@ -238,6 +242,10 @@ impl Dispatch for SpyDispatch {
         sequence: u64,
         missing: u64,
     ) -> Result<(), StoreError> {
+        self.0.letter_asks.fetch_add(1, Ordering::SeqCst);
+        if self.0.letter_lost.load(Ordering::SeqCst) {
+            return Err(lost());
+        }
         if fails(&self.0.letter_fails) {
             return Err(unavailable());
         }
@@ -286,6 +294,11 @@ struct Probe {
     recovery_down: AtomicBool,
     /// The next this many events of a recovery fail to be read.
     recovery_fails: AtomicUsize,
+    /// Every read, a recovery's, a resolution's or a listing's, meets the
+    /// store lost for good, while set.
+    lost: AtomicBool,
+    /// How many times the store's streams were listed for a catch-up.
+    listings: AtomicUsize,
 }
 
 struct SpyReads<'h> {
@@ -318,6 +331,10 @@ impl Recover for SpyReads<'_> {
     /// alone, so a test sees only what its feed carried and the recoveries
     /// that follow from it (the catch-up itself is the bus suite's).
     async fn heads(&self, aggregate: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.probe.listings.fetch_add(1, Ordering::SeqCst);
+        if self.probe.lost.load(Ordering::SeqCst) {
+            return Err(lost());
+        }
         match self.lists {
             true => self.inner.heads(aggregate).await,
             false => Ok(Vec::new()),
@@ -330,6 +347,9 @@ impl Pages for SpyPages<'_> {
 
     async fn next(&mut self) -> Option<Result<Recovered, StoreError>> {
         loop {
+            if self.probe.lost.load(Ordering::SeqCst) {
+                return Some(Err(lost()));
+            }
             if self.probe.recovery_down.load(Ordering::SeqCst) || fails(&self.probe.recovery_fails)
             {
                 let cause = Cause::new("angzarr-bus-test-read-failed", []);
@@ -380,6 +400,9 @@ impl Resolve for SpyReads<'_> {
         sequence: u64,
     ) -> Result<Option<EventPage>, StoreError> {
         self.probe.resolves.fetch_add(1, Ordering::SeqCst);
+        if self.probe.lost.load(Ordering::SeqCst) {
+            return Err(lost());
+        }
         let failing =
             self.probe
                 .resolve_fails
@@ -1230,6 +1253,8 @@ struct Counting {
     marks_fails: AtomicUsize,
     /// The next this many records fail.
     record_fails: AtomicUsize,
+    /// Every read of its marks meets the store lost for good, while set.
+    marks_lost: AtomicBool,
 }
 
 /// Whether one of `fails` is left to fail with, spending it.
@@ -1242,6 +1267,12 @@ fn fails(fails: &AtomicUsize) -> bool {
 
 fn unavailable() -> StoreError {
     StoreError::transient(Cause::new("angzarr-bus-test-store-down", []))
+}
+
+fn lost() -> StoreError {
+    StoreError::Lost {
+        cause: Cause::new("angzarr-bus-test-store-lost", []),
+    }
 }
 
 impl angzarr_bus::Positions for Counting {
@@ -1268,6 +1299,9 @@ impl angzarr_bus::Positions for Counting {
 
     fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
         self.listings.fetch_add(1, Ordering::SeqCst);
+        if self.marks_lost.load(Ordering::SeqCst) {
+            return Box::pin(std::future::ready(Err(lost())));
+        }
         if fails(&self.marks_fails) {
             return Box::pin(std::future::ready(Err(unavailable())));
         }
@@ -1623,6 +1657,122 @@ async fn a_failed_read_while_looking_for_a_tombstone_is_not_taken_for_a_miss() {
     assert!(rig.spy.letters().is_empty(), "no miss");
     assert!(served.failures().is_empty(), "{served:?}");
     assert_eq!(holds(&script), [], "the transport saw no hold");
+}
+
+// ------------------------------------------------ a store lost for good ends the serve
+
+/// Serve `bus`, never stopped, until it ends on its own: the error it ends
+/// with. Ending with what it served, or never, fails.
+async fn ended<B: Bus>(bus: &mut B) -> B::Error {
+    let (_handle, stopped) = stop();
+    let mut serving = std::pin::pin!(bus.serve(stopped, |_: &Reported<'_>| {}));
+    let mut deadline = hang();
+    let ended = std::future::poll_fn(|cx| {
+        if let Poll::Ready(ended) = serving.as_mut().poll(cx) {
+            return Poll::Ready(Some(ended));
+        }
+        deadline.as_mut().poll(cx).map(|()| None)
+    })
+    .await;
+    match ended {
+        Some(Err(error)) => error,
+        Some(Ok(served)) => panic!("ended with no error: {served:?}"),
+        None => panic!("never ended"),
+    }
+}
+
+/// Why (decision 14.164, C-1193): a recovery that meets the store lost for
+/// good is never read again, for a later answer on that connection could
+/// not be trusted: the serve ends on it, the delivery that waited unsettled
+/// and nothing handed. A store that passes is retried in place instead
+/// (`a_recovery_that_fails_midway_is_retried_in_the_hub_from_where_it_failed`).
+#[tokio::test(start_paused = true)]
+async fn a_recovery_that_meets_a_lost_store_ends_the_serve_and_is_never_read_again() {
+    let rig = Rig::with(3).await;
+    rig.probe.lost.store(true, Ordering::SeqCst);
+    let script = Scripted::new([reference(2)]);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 1);
+    let error = ended(&mut hub).await;
+    assert_eq!(error, lost());
+    assert_eq!(rig.probe.recovers.load(Ordering::SeqCst), 1, "read once");
+    assert!(rig.spy.handed().is_empty(), "nothing handed");
+    assert_eq!(script.settled(), [], "left unsettled");
+}
+
+/// Why (decision 14.164): a reference resolved on a store lost for good is
+/// never resolved again; the serve ends, the delivery unsettled.
+#[tokio::test(start_paused = true)]
+async fn a_resolution_that_meets_a_lost_store_ends_the_serve_and_is_never_read_again() {
+    let rig = Rig::with(1).await;
+    rig.probe.lost.store(true, Ordering::SeqCst);
+    let script = Scripted::new([reference(0)]);
+    let mut hub = rig.hub(script.clone());
+    rig.project(&mut hub, "projector", 1);
+    assert_eq!(ended(&mut hub).await, lost());
+    assert_eq!(rig.probe.resolves.load(Ordering::SeqCst), 1, "read once");
+    assert!(rig.spy.handed().is_empty(), "nothing handed");
+    assert_eq!(script.settled(), [], "left unsettled");
+}
+
+/// Why (decision 14.164): the catch-up's listing of the store's streams,
+/// otherwise retried until it lands, ends the serve on a store lost for
+/// good.
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_listing_that_meets_a_lost_store_ends_the_serve() {
+    let rig = Rig::with(1).await;
+    rig.probe.lost.store(true, Ordering::SeqCst);
+    let mut hub = rig.catching_up(Scripted::new([]));
+    rig.project(&mut hub, "projector", 1);
+    assert_eq!(ended(&mut hub).await, lost());
+    assert_eq!(rig.probe.listings.load(Ordering::SeqCst), 1, "listed once");
+    assert!(rig.spy.handed().is_empty(), "nothing handed");
+}
+
+/// Why (decision 14.164): a subscription's marks, otherwise read again
+/// until they are, end the serve on a store lost for good, before anything
+/// is delivered.
+#[tokio::test(start_paused = true)]
+async fn marks_that_meet_a_lost_store_end_the_serve_before_anything_is_delivered() {
+    let rig = Rig::with(1).await;
+    let tracker = Arc::new(Counting::default());
+    tracker.marks_lost.store(true, Ordering::SeqCst);
+    let script = Scripted::new([reference(0)]);
+    let mut hub = tracked(&rig, script.clone(), &tracker);
+    let error = ended(&mut hub).await;
+    assert!(
+        angzarr_bus::Lost::is_lost(&error),
+        "ended on the lost store"
+    );
+    assert_eq!(tracker.listings.load(Ordering::SeqCst), 1, "read once");
+    assert!(rig.spy.handed().is_empty(), "nothing handed");
+    assert_eq!(script.settled(), [], "nothing delivered");
+}
+
+/// Why (decision 14.164): no letter is kept for a store lost for good, nor
+/// asked for again: a predecessor missing at the cap, whose letter meets the
+/// lost store, ends the serve with its delivery unsettled, not dead-lettered.
+#[tokio::test(start_paused = true)]
+async fn a_letter_that_meets_a_lost_store_ends_the_serve_and_is_never_asked_again() {
+    let rig = Rig::with(3).await;
+    *rig.probe.skips.lock().unwrap() = Some(1);
+    rig.spy.letter_lost.store(true, Ordering::SeqCst);
+    let script = Scripted::new([reference(2)]);
+    let policy = RetryPolicy {
+        cap: Some(1),
+        initial: Duration::from_millis(1),
+        multiplier: 1.0,
+        max: Duration::from_millis(1),
+        jitter: 0.0,
+    };
+    let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
+    rig.project(&mut hub, "projector", 1);
+    assert_eq!(ended(&mut hub).await, lost());
+    assert_eq!(rig.spy.letter_asks.load(Ordering::SeqCst), 1, "asked once");
+    assert!(rig.spy.letters().is_empty(), "no letter kept");
+    let settled = script.settled();
+    let lettered = (settled.iter()).any(|(_, _, _, settle)| matches!(settle, Settle::DeadLettered));
+    assert!(!lettered, "not dead-lettered: {settled:?}");
 }
 
 /// A genuine loss stays one: the authoritative store lacks the predecessor,

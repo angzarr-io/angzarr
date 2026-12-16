@@ -142,6 +142,13 @@ impl From<NatsError> for Failure {
     }
 }
 
+/// Lost when the store is: a broker that fails is no lost store.
+impl angzarr_bus::Lost for Failure {
+    fn is_lost(&self) -> bool {
+        matches!(self, Failure::Store(error) if angzarr_bus::Lost::is_lost(error))
+    }
+}
+
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         angzarr_bus::coded_diagnostic::display(self, f)

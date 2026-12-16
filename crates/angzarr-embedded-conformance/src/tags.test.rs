@@ -293,9 +293,9 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 /// that is built: the failed write retained and retried until it commits
 /// (C-1188: `angzarr_embedded::Retained`, the App's calls), no new
 /// delivery while unwritable (C-1190: the App's bus), the gauge of
-/// halted handlers (C-1195), and a store damaged or lost alerted and
-/// conditioned by the App's store (`Observed`) and never dead-lettered
-/// for, its step held or its output owed to be run again (C-1192, C-1193:
+/// halted handlers (C-1195), and a store damaged alerted and conditioned
+/// by the App's store (`Observed`) and never dead-lettered for, its step
+/// held or its output owed to be run again (C-1192:
 /// `handle_retries.test.rs`, `bus.test.rs`), each proved by
 /// angzarr-embedded's and angzarr-embedded-host's own tests
 /// (`retained.test.rs`, `observed.test.rs`, `app.test.rs`, `bus.test.rs`,
@@ -303,7 +303,7 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
 /// binds no App, bus, meter or alert.
 const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_app_runtime_health",
-    why: "decision 14.164's retained write retry, delivery pause while unwritable, halted-handler gauge and letter-free lost and damaged stores are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
+    why: "decision 14.164's retained write retry, delivery pause while unwritable, halted-handler gauge and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -461,7 +461,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1191#2", UNBOUND_RUNTIME_HEALTH),
     ("C-1191#3", UNBOUND_RUNTIME_HEALTH),
     ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1193", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1196", UNBOUND_RUNTIME_HEALTH),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),

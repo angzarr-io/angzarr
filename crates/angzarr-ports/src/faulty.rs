@@ -25,13 +25,13 @@
 //! store has it, passed through: the base ones ([`EventStore`],
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
 //! and lock wait among them), [`Purge`](crate::Purge),
-//! [`Changes`], [`Watch`], [`ListStreams`], [`Processed`], [`Outbox`],
-//! [`DeadLetterStore`] and [`ReadStore`]. It has no other: not
+//! [`Changes`], [`CommitNotify`], [`Watch`], [`ListStreams`],
+//! [`Processed`], [`Outbox`], [`DeadLetterStore`] and [`ReadStore`].
+//! It has no other: not
 //! [`Editions`](crate::Editions) (nor so
 //! [`EditionKnown`](crate::EditionKnown)),
 //! [`ReadByCorrelation`](crate::ReadByCorrelation),
-//! [`ReadUntilTime`](crate::ReadUntilTime),
-//! [`CommitNotify`](crate::CommitNotify), [`Export`](crate::Export),
+//! [`ReadUntilTime`](crate::ReadUntilTime), [`Export`](crate::Export),
 //! [`Import`](crate::Import), [`Migrations`](crate::Migrations) or
 //! [`Backup`](crate::Backup).
 
@@ -42,6 +42,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use coded_diagnostic::code;
 
+use crate::notify::{CommitNotify, CommitWait};
 use crate::store::{
     ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams,
     Outbox, OutboxEntry, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, Watch,
@@ -614,6 +615,14 @@ impl<S> FaultyStore<S> {
             return Err(unavailable());
         }
         Ok(script.overflowing_changes.remove(&made))
+    }
+}
+
+impl<S: CommitNotify> CommitNotify for FaultyStore<S> {
+    /// The inner store's: a commit through the wrapper is the inner
+    /// store's commit.
+    fn next_commit(&self) -> CommitWait {
+        self.inner.next_commit()
     }
 }
 

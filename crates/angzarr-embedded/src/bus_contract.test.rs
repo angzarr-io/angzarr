@@ -335,6 +335,10 @@ impl Harness for Embedded {
         self.store.fail([Fault::Unavailable]);
     }
 
+    fn lose_store(&self) {
+        angzarr_bus::contract::reference::lose_store(&self.store);
+    }
+
     async fn dead_letters(&self) -> usize {
         self.letters.letters().len()
     }

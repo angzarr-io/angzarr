@@ -94,6 +94,8 @@ pub(crate) mod runtime_health;
 mod script;
 #[path = "steps/state_building.test.rs"]
 pub(crate) mod state_building;
+#[path = "steps/store_lost.test.rs"]
+pub(crate) mod store_lost;
 #[path = "steps/streams.test.rs"]
 mod streams;
 #[path = "steps/subscriptions.test.rs"]
@@ -193,6 +195,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         runtime_health::STEPS,
         script::STEPS,
         state_building::STEPS,
+        store_lost::STEPS,
         streams::STEPS,
         subscriptions::STEPS,
         sync_modes::STEPS,

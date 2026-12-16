@@ -1,6 +1,7 @@
 //! The shared handles and the read-side capabilities (coordinator slice C1):
 //! `Arc<T>` forwards the opt-in ports a reader holds
-//! (`ReadByCorrelation`, `ReadUntilTime`, `Watch`), `dyn DynReadUntilTime`
+//! (`ReadByCorrelation`, `ReadUntilTime`, `Watch`, `ReadStore`) and a
+//! relay holds (`Outbox`), `dyn DynReadUntilTime`
 //! is `ReadUntilTime`, `EventRead` is the read half of `EventStore` (a
 //! handle with no `write` is one), and `EditionKnown` says whether an
 //! edition exists without a write.
@@ -63,6 +64,26 @@ async fn arc_and_dyn_forward_commit_notify() {
     tokio::time::timeout(std::time::Duration::from_secs(300), wait)
         .await
         .expect("the commit wakes the wait through dyn");
+}
+
+/// Why: a host shares one store between its calls and its bus behind an
+/// `Arc`, and the bus relays from the store's outbox: the outbox through
+/// the handle is the store's own, drained in order and cleared.
+#[tokio::test]
+async fn arc_forwards_outbox() {
+    contract::the_outbox_drains_each_stream_in_order_and_clears(Arc::new(MemoryStore::new())).await;
+    contract::a_pending_entry_is_redelivered_until_cleared(Arc::new(MemoryStore::new())).await;
+}
+
+/// Why: a read unit begun through the shared handle is the store's own,
+/// one moment through any handle: a write through another `Arc` after it
+/// began is not seen in it.
+#[tokio::test]
+async fn arc_forwards_read_store() {
+    let a = Arc::new(MemoryStore::new());
+    contract::a_read_unit_sees_the_store_as_it_began((a.clone(), a)).await;
+    let b = Arc::new(MemoryStore::new());
+    contract::a_read_unit_heads_and_snapshots_as_it_began((b.clone(), b)).await;
 }
 
 // ------------------------------------------------------- dyn is the trait

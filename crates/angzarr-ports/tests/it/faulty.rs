@@ -781,3 +781,17 @@ async fn a_read_fails_with_the_error_it_is_given() {
     assert_eq!(store.read(stream(), 0, None).await, Err(damaged));
     assert!(store.read(stream(), 0, None).await.is_ok(), "the third");
 }
+
+/// Why: a host serves a bus woken by its store's commits
+/// (`CommitNotify`), and a test that wraps that store to fail it must not
+/// lose the wake: a commit made through the wrapper resolves a wait armed
+/// on it, as it would on the store underneath.
+#[tokio::test]
+async fn a_commit_through_the_wrapper_wakes_a_wait_armed_on_it() {
+    use angzarr_ports::CommitNotify;
+    let store = FaultyStore::new(MemoryStore::new());
+    let woken = store.next_commit();
+    append(&store, stream(), 0).await.unwrap();
+    let woke = tokio::time::timeout(std::time::Duration::from_secs(5), woken).await;
+    assert!(woke.is_ok(), "the commit woke the wait");
+}

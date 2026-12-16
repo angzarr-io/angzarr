@@ -1111,3 +1111,86 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
     app.shutdown().await;
     writer.shutdown().await;
 }
+
+/// What the App's bus over `store` (faulty, for the App alone) hands its
+/// projector `seen`, its rejoins waited on `held` and its reports told to
+/// `reports`.
+async fn served_seen(
+    store: &angzarr_ports::faulty::FaultyStore<MemoryStore>,
+    seen: &Seen,
+    held: &Held,
+    reports: &Reports,
+) -> App<OneStore<angzarr_ports::faulty::FaultyStore<MemoryStore>>> {
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    let subscription =
+        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let told = reports.clone();
+    App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .wait_with(Arc::new(held.clone()))
+        .on_serve_report(move |report| told.told(report))
+        .bus_over(Flaky::over(store.inner(), 0), [subscription])
+        .start()
+        .await
+        .expect("the bus serves")
+}
+
+/// C-1193, decision 14.164 (`health.md` section 5): a store lost for good
+/// is never retried in place, and a dead serve's rejoin (section 6) is a
+/// retry in place of the whole serve on the same lost connection. The
+/// bus's position write after its projector answered meets the store
+/// lost: the serve ends on it and is not rejoined (the host's timer is
+/// never asked for a backoff), the runtime reports STORE_LOST, taking its
+/// liveness down for the restart that mends it, and no letter is kept.
+/// After the restart (an App over the store again) the event is handed
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again_after_a_restart() {
+    use angzarr_embedded::angzarr_ports::Cause;
+    use angzarr_embedded::v1::RuntimeCondition;
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let (seen, held, reports) = (Seen::default(), Held::default(), Reports::default());
+    let app = served_seen(&faulty, &seen, &held, &reports).await;
+    let lost = angzarr_embedded::StoreError::Lost {
+        cause: Cause::new("x-file-moved", []),
+    };
+    faulty.fail([Fault::Error(lost.clone())]);
+    let writer = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the writer starts");
+    writer
+        .handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("committed by another writer");
+
+    let reason = coded_diagnostic::Diagnostic::code(&lost).to_string();
+    until(|| {
+        reports
+            .all()
+            .contains(&format!("failed projector-table-seen {reason}"))
+    })
+    .await;
+    let conditions = app.runtime_conditions();
+    assert!(conditions.holds(RuntimeCondition::StoreLost));
+    assert!(!conditions.statuses().liveness, "liveness down");
+    // A rejoin asks the host's timer for its backoff at once after the
+    // failure is told; give it the moment it would take.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(*held.waits.lock().unwrap(), [], "never rejoined");
+    assert_eq!(seen.pages().len(), 1, "handed once");
+    assert!(letters(&store, &cover("table")).is_empty(), "no letter");
+    let ended = app.shutdown().await.bus.expect("it served a bus");
+    assert!(ended.is_err(), "the serve ended on the lost store");
+
+    let again = Seen::default();
+    let restarted = served_seen(&faulty, &again, &held, &Reports::default()).await;
+    until(|| !again.pages().is_empty()).await;
+    assert_eq!(again.pages().len(), 1, "handed again after the restart");
+    restarted.shutdown().await;
+    writer.shutdown().await;
+}

@@ -182,6 +182,8 @@ pub(crate) struct Coordinator {
     /// What a runtime-health scenario's store refuses, and what its start
     /// came to.
     pub(crate) started: crate::tests::runtime_health::Started,
+    /// The bus-served projector a lost store meets, and its event.
+    pub(crate) lost: crate::tests::store_lost::Lost,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -347,6 +349,7 @@ impl Coordinator {
             dropped: Vec::new(),
             readied: Default::default(),
             started: Default::default(),
+            lost: Default::default(),
         }
     }
 

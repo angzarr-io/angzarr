@@ -3,6 +3,7 @@
 //! start, STOPPING from its shutdown, and its calls' store outcomes
 //! setting and clearing the store's conditions.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::Statuses;
@@ -16,10 +17,12 @@ use angzarr_embedded::v1::{
     Uuid,
 };
 use angzarr_embedded::{
-    Any, Failure, KernelError, Misconfigured, Registry, Sampled, StoreError, Timestamp, Wait,
+    Any, Failure, KernelError, Misconfigured, OnRetryable, Registry, Sampled, StoreError,
+    Timestamp, Wait,
 };
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
+use tokio::sync::Notify;
 
 use crate::{App, OneStore};
 
@@ -119,6 +122,45 @@ struct Instant;
 impl Wait for Instant {
     fn wait(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// The host's timer, its waits held until the test opens it, then over
+/// at once: a write the medium refused is kept and not retried until
+/// then, so the only write that can commit meanwhile is one the test
+/// makes. Not [`Instant`] where a test reads the conditions a refused
+/// write set: a retry that never waits races the read, and its commit
+/// clears them first. Opened before the App's shutdown, which waits out
+/// each store's wedge watch, itself waiting on this timer.
+#[derive(Clone, Default)]
+struct Gated {
+    open: Arc<AtomicBool>,
+    opened: Arc<Notify>,
+}
+
+impl Gated {
+    /// Every wait, held or to come, over at once.
+    fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+        self.opened.notify_waiters();
+    }
+}
+
+impl Wait for Gated {
+    fn wait(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
+        Box::pin(async move {
+            loop {
+                let opened = self.opened.notified();
+                if self.open.load(Ordering::SeqCst) {
+                    return;
+                }
+                opened.await;
+            }
+        })
     }
 
     fn draw(&self) -> f64 {
@@ -263,10 +305,28 @@ async fn a_store_that_refuses_its_open_fails_the_start() {
 /// C-1187 and C-1188 (`health.md` §4): a command whose write the store's
 /// medium refuses is answered UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE`
 /// and drains the application (UNWRITABLE, with the store's failure),
-/// never restarting it; the next write that commits clears it.
+/// never restarting it; the next write that commits clears it. The kept
+/// write is not retried until the end ([`Gated`]), and the command is not
+/// retried in its call (no wait is taken on the held timer), so the drain
+/// is read before any write can commit, and the write that clears it is
+/// the next command's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
-    let app = started().await;
+    let timer = Gated::default();
+    let once = OnRetryable {
+        max_retries: 0,
+        ..OnRetryable::default()
+    };
+    let app = App::builder(
+        OneStore::new(FaultyStore::new(MemoryStore::new())),
+        registry(),
+    )
+    .spawn_on(crate::counted::current())
+    .wait_with(Arc::new(timer.clone()))
+    .on_retryable(once)
+    .start()
+    .await
+    .unwrap();
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     app.stores()
         .get()
@@ -289,6 +349,7 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
     app.stores().get().fail([]);
     app.handle(seat(2), &sampled(2)).await.unwrap();
     assert!(conditions_of(&app).is_empty());
+    timer.open();
     app.shutdown().await;
 }
 

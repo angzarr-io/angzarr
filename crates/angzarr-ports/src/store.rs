@@ -1289,6 +1289,34 @@ impl<T: ReadUntilTime + ?Sized> ReadUntilTime for Arc<T> {
     }
 }
 
+impl<T: ReadStore + ?Sized> ReadStore for Arc<T> {
+    type Reads<'s>
+        = T::Reads<'s>
+    where
+        Self: 's;
+
+    fn begin_read(&self) -> impl Future<Output = Result<Self::Reads<'_>, StoreError>> + MaybeSend {
+        (**self).begin_read()
+    }
+}
+
+impl<T: Outbox + ?Sized> Outbox for Arc<T> {
+    fn pending(
+        &self,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>> + MaybeSend {
+        (**self).pending(limit)
+    }
+
+    fn clear(
+        &self,
+        owner: &str,
+        ids: &[Uuid],
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
+        (**self).clear(owner, ids)
+    }
+}
+
 impl<T: Watch + ?Sized> Watch for Arc<T> {
     fn change_token(&self) -> impl Future<Output = Result<ChangeToken, StoreError>> + MaybeSend {
         (**self).change_token()

@@ -168,11 +168,51 @@ impl angzarr_ports::Outbox for Refusing {
 }
 
 impl angzarr_ports::ReadStore for Refusing {
-    type Reads<'s> = <MemoryStore as angzarr_ports::ReadStore>::Reads<'s>;
+    type Reads<'s> = RefusingUnit<'s>;
 
-    async fn begin_read(&self) -> Result<Self::Reads<'_>, StoreError> {
+    async fn begin_read(&self) -> Result<RefusingUnit<'_>, StoreError> {
         self.refused()?;
-        self.store.begin_read().await
+        Ok(RefusingUnit {
+            unit: self.store.begin_read().await?,
+            store: self,
+        })
+    }
+}
+
+/// [`Refusing`]'s read unit: each read answers its refusal while it holds
+/// one, the unit's answer otherwise.
+struct RefusingUnit<'s> {
+    unit: <MemoryStore as angzarr_ports::ReadStore>::Reads<'s>,
+    store: &'s Refusing,
+}
+
+impl angzarr_ports::ReadUnit for RefusingUnit<'_> {
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<crate::v1::Cover>, StoreError> {
+        self.store.refused()?;
+        self.unit.covers(aggregate).await
+    }
+
+    async fn read(
+        &mut self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, StoreError> {
+        self.store.refused()?;
+        self.unit.read(stream, from, to).await
+    }
+
+    async fn head(&mut self, stream: StreamRef<'_>) -> Result<angzarr_ports::Head, StoreError> {
+        self.store.refused()?;
+        self.unit.head(stream).await
+    }
+
+    async fn read_snapshot(
+        &mut self,
+        stream: StreamRef<'_>,
+    ) -> Result<Option<crate::v1::Snapshot>, StoreError> {
+        self.store.refused()?;
+        self.unit.read_snapshot(stream).await
     }
 }
 
@@ -319,4 +359,69 @@ async fn a_wait_armed_on_the_observed_store_is_resolved_by_its_next_commit() {
     let write = Write::append("order", stream, 0, pages);
     store.inner().store.write(write).await.unwrap();
     assert!(std::future::Future::poll(wait.as_mut(), &mut cx).is_ready());
+}
+
+/// The reads a one-moment read unit makes.
+#[derive(Clone, Copy, Debug)]
+enum UnitRead {
+    Covers,
+    Read,
+    Head,
+    Snapshot,
+}
+
+/// `read` made in `unit`: whether it was answered.
+async fn unit_read(unit: &mut impl angzarr_ports::ReadUnit, read: UnitRead) -> bool {
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    match read {
+        UnitRead::Covers => unit.covers("order").await.is_ok(),
+        UnitRead::Read => unit.read(stream, 0, None).await.is_ok(),
+        UnitRead::Head => unit.head(stream).await.is_ok(),
+        UnitRead::Snapshot => unit.read_snapshot(stream).await.is_ok(),
+    }
+}
+
+/// Decision 14.164 (`health.md` sections 4 and 5): every read the runtime
+/// makes of its store is observed, those inside a begun one-moment read
+/// unit too (a bus's feed reads its streams through one). Only the unit's
+/// start was: a medium that refused every read after it set no condition,
+/// and a store lost in the middle of a unit left the runtime live. Each
+/// read the medium refuses sets STORE_UNREADABLE and the next answered
+/// clears it; a lost store sets STORE_LOST.
+#[tokio::test]
+async fn a_read_inside_a_read_unit_is_observed_as_the_stores_own() {
+    use angzarr_ports::ReadStore;
+    let reads = [
+        UnitRead::Covers,
+        UnitRead::Read,
+        UnitRead::Head,
+        UnitRead::Snapshot,
+    ];
+    for read in reads {
+        let (store, conditions) = observed_shared();
+        let mut unit = store.begin_read().await.expect("begun");
+        let refusal = StoreError::unwritable(cause());
+        store.inner().refuse(Some(refusal.clone()));
+        assert!(!unit_read(&mut unit, read).await, "{read:?} refused");
+        assert_eq!(
+            conditions.readiness().conditions,
+            vec![RuntimeCondition::StoreUnreadable as i32],
+            "{read:?}"
+        );
+        assert_eq!(
+            conditions.readiness().failures[0].cause,
+            Some(refusal.to_wire()),
+            "{read:?} carries its failure"
+        );
+        store.inner().refuse(None);
+        assert!(unit_read(&mut unit, read).await, "{read:?} answered");
+        assert!(conditions.readiness().conditions.is_empty(), "{read:?}");
+
+        store
+            .inner()
+            .refuse(Some(StoreError::Lost { cause: cause() }));
+        assert!(!unit_read(&mut unit, read).await, "{read:?} lost");
+        assert!(conditions.holds(RuntimeCondition::StoreLost), "{read:?}");
+        assert!(!conditions.statuses().liveness, "{read:?}");
+    }
 }

@@ -100,7 +100,7 @@ pub struct Reference<'s, E, S = Store> {
 
 impl<E, S> Dispatch for Reference<'_, E, S>
 where
-    E: Diagnostic + From<StoreError> + MaybeSend,
+    E: Diagnostic + From<StoreError> + crate::Lost + MaybeSend,
     S: EventStore,
 {
     type Projector = (String, Arc<dyn Sink>);
@@ -415,7 +415,7 @@ pub trait Live {
     where
         Self: 'h;
     /// Why a serve stopped: the store's failures and the transport's.
-    type Error: Diagnostic + From<StoreError> + From<Self::TransportError> + MaybeSend;
+    type Error: Diagnostic + From<StoreError> + From<Self::TransportError> + crate::Lost + MaybeSend;
 
     /// The live feed over `store`, woken as `wake` says.
     fn transport<'h>(&'h self, store: &'h Store, wake: Wake) -> Self::Transport<'h>;
@@ -622,6 +622,10 @@ impl<L: Live> Harness for ReferenceRun<L> {
         self.reads_down.store(times, Ordering::SeqCst);
     }
 
+    fn lose_store(&self) {
+        lose_store(&self.store);
+    }
+
     fn retry_cap(&self) -> u32 {
         CAP
     }
@@ -640,6 +644,13 @@ impl<L: Live> Harness for ReferenceRun<L> {
 pub fn fail_position_commit<S>(store: &FaultyStore<S>, outputs: usize) {
     let sound = std::iter::repeat_n(Fault::Sound, outputs.saturating_sub(1));
     store.fail(sound.chain([Fault::Unavailable]));
+}
+
+/// [`Harness::lose_store`] on `store`: its next write fails
+/// [`StoreError::Lost`], landing nothing, and every write after it lands.
+pub fn lose_store<S>(store: &FaultyStore<S>) {
+    let cause = angzarr_ports::Cause::new("angzarr-bus-test-store-lost", []);
+    store.fail([Fault::Error(StoreError::Lost { cause })]);
 }
 
 /// Subscription `name`'s position on `stream` moved to `mark` from where it

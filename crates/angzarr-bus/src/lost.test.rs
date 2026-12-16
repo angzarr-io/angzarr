@@ -1,0 +1,27 @@
+//! Which store failure is a lost store: the one class the bus never retries
+//! in place (decision 14.164). A transient or unwritable store, or a
+//! damaged one, taken for lost would end a serve that should have waited;
+//! a lost one taken for any other would be retried on a connection that
+//! can no longer be trusted.
+
+use angzarr_ports::{Cause, StoreError};
+
+use super::*;
+
+fn cause() -> Cause {
+    Cause::new("angzarr-bus-test-cause", [])
+}
+
+#[test]
+fn only_a_store_lost_for_good_is_lost() {
+    let lost = StoreError::Lost { cause: cause() };
+    assert!(lost.is_lost());
+    let others = [
+        StoreError::transient(cause()),
+        StoreError::unwritable(cause()),
+        StoreError::Damaged { cause: cause() },
+    ];
+    for other in others {
+        assert!(!other.is_lost(), "{other:?} is not lost");
+    }
+}

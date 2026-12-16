@@ -65,6 +65,14 @@
 //!   redeliver anyway) or on a stop, the stream's waiting deliveries are let
 //!   go held, and the failure is reported. With no ack wait declared the hub
 //!   retries until stopped.
+//! - **A store lost for good ends the serve** ([`Lost`], decision 14.164):
+//!   any of the hub's own calls that meets it (a read, a position, a letter)
+//!   is never tried again, for a later success on that connection could not
+//!   be trusted, and no letter is kept for it. The call never answers: its
+//!   delivery stays unsettled, as a crash leaves it, and the serve returns
+//!   the error at once, nothing drained. The next serve, after the restart
+//!   that mends the store, hands again what the stored positions do not
+//!   cover.
 //! - **Attempts** are the handler's: the transport's count where it keeps
 //!   one, else the hub's, in memory, per (subscription, stream, sequence),
 //!   whatever source delivered it; after a restart a count the transport
@@ -102,6 +110,7 @@ use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
 
 use super::caught_up::CaughtUp;
+use super::lost::Lost;
 use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
@@ -171,8 +180,9 @@ pub trait Dispatch: MaybeSend + MaybeSync {
     type Policy: MaybeSend + MaybeSync;
     /// Why a subscription is refused.
     type Refused: Diagnostic;
-    /// Why serving stopped.
-    type Error: Diagnostic + From<StoreError> + MaybeSend;
+    /// Why serving stopped. A [`StoreError::Lost`] converted into it stays
+    /// [lost](Lost::is_lost): the hub ends the serve on it.
+    type Error: Diagnostic + From<StoreError> + Lost + MaybeSend;
 
     /// `handler`'s name and scope, or why it is refused.
     fn admit(
@@ -597,6 +607,11 @@ struct Serve<'s, P, D: Dispatch, R, F> {
     reporter: Mutex<F>,
     /// What was reported, summed.
     served: Mutex<Served>,
+    /// The store lost for good, once a call of the hub met it: the serve
+    /// ends with it.
+    lost: Mutex<Option<D::Error>>,
+    /// Rung when `lost` is set.
+    lost_bell: CommitSignal,
 }
 
 /// Subscription `at` of a serve, as its transport's sink.
@@ -643,6 +658,8 @@ where
         bell: CommitSignal::new(),
         reporter: Mutex::new(report),
         served: Mutex::default(),
+        lost: Mutex::new(None),
+        lost_bell: CommitSignal::new(),
     };
     let serve = &serve;
     let sinks: Vec<Subscribed<'_, 's, P, D, R, F>> = (0..pools.len())
@@ -651,10 +668,22 @@ where
     let mut running: Vec<_> = (sinks.iter())
         .map(|sink| Some(Box::pin(started(transport, sink, stop.clone()))))
         .collect();
-    if running.is_empty() {
-        stop.fired().await;
-    }
-    drain::<D::Error, _, T::Error>(&mut running).await?;
+    let mut drained = std::pin::pin!(async {
+        if running.is_empty() {
+            stop.fired().await;
+        }
+        drain::<D::Error, _, T::Error>(&mut running).await
+    });
+    let mut lost = std::pin::pin!(serve.lost());
+    // A store lost for good ends the serve at once: what is in flight is
+    // dropped unsettled, a crash.
+    poll_fn(|cx| {
+        if let Poll::Ready(error) = lost.as_mut().poll(cx) {
+            return Poll::Ready(Err(error));
+        }
+        drained.as_mut().poll(cx)
+    })
+    .await?;
     let served = std::mem::take(&mut *serve.total());
     Ok(served)
 }
@@ -851,6 +880,41 @@ where
     D: Dispatch,
     R: Recover + Resolve<Error = <R as Recover>::Error>,
 {
+    /// The store lost for good, once a call of the hub meets it.
+    async fn lost(&self) -> D::Error {
+        loop {
+            let rung = self.lost_bell.wait();
+            let lost = self
+                .lost
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(error) = lost {
+                return error;
+            }
+            rung.await;
+        }
+    }
+
+    /// `error`, unless it is a store lost for good: then the serve is told
+    /// to end on it, and this never answers, so the call that met it is
+    /// never tried again and its delivery stays unsettled.
+    async fn unless_lost(&self, error: D::Error) -> D::Error {
+        if !error.is_lost() {
+            return error;
+        }
+        self.ends_on(error);
+        std::future::pending().await
+    }
+
+    /// The serve ends on `lost`, a store lost for good (the first, if
+    /// several calls met it).
+    fn ends_on(&self, lost: D::Error) {
+        let mut slot = self.lost.lock().unwrap_or_else(PoisonError::into_inner);
+        slot.get_or_insert(lost);
+        self.lost_bell.notify();
+    }
+
     /// What was served so far.
     fn total(&self) -> MutexGuard<'_, Served> {
         // Nothing panics under the lock with the state half-changed.
@@ -1182,8 +1246,9 @@ where
                     return Ok(Read::Page(recovered));
                 }
                 Some(Err(error)) => {
+                    let error = self.unless_lost(error.into()).await;
                     if !self.pause(at, stream).await {
-                        return Err(error.into());
+                        return Err(error);
                     }
                     *pages = self.shared.reads.recover(stream, expected, to);
                 }
@@ -1202,26 +1267,28 @@ where
     ) -> Result<Option<EventPage>, D::Error> {
         let reads = self.shared.reads;
         let read = || reads.resolve(stream, sequence);
-        Ok(self.patiently(at, stream, read).await?)
+        self.patiently(at, stream, read).await
     }
 
     /// `attempt` until it succeeds: when it fails, the hub waits as its
     /// patience says on `stream` and tries again, until the patience is
     /// spent or the serve stopped, and then the last failure is the result.
-    /// The delivery the attempt is for stays unsettled meanwhile.
+    /// The delivery the attempt is for stays unsettled meanwhile. A store
+    /// lost for good is never tried again: the serve ends on it.
     async fn patiently<A, E, Fut>(
         &self,
         at: usize,
         stream: &Cover,
         mut attempt: impl FnMut() -> Fut,
-    ) -> Result<A, E>
+    ) -> Result<A, D::Error>
     where
         Fut: Future<Output = Result<A, E>>,
+        E: Into<D::Error>,
     {
         loop {
             let error = match attempt().await {
                 Ok(done) => return Ok(done),
-                Err(error) => error,
+                Err(error) => self.unless_lost(error.into()).await,
             };
             if !self.pause(at, stream).await {
                 return Err(error);
@@ -1645,15 +1712,18 @@ where
     }
 
     /// `read`, retried at the serve's patience until it lands; `None` once
-    /// the serve stops.
+    /// the serve stops. A store lost for good is never read again: the
+    /// serve ends on it.
     async fn read_store<A, E, Fut>(&self, read: impl Fn() -> Fut) -> Option<A>
     where
         Fut: Future<Output = Result<A, E>>,
+        E: Into<D::Error>,
     {
         let mut tries = 0;
         loop {
-            if let Ok(read) = read().await {
-                return Some(read);
+            match read().await {
+                Ok(read) => return Some(read),
+                Err(error) => drop(self.unless_lost(error.into()).await),
             }
             let step = self.shared.patience.wait(tries);
             tries = tries.saturating_add(1);
@@ -1669,7 +1739,8 @@ where
     /// first. Nothing is delivered meanwhile, so nothing waits unsettled
     /// and no ack wait bounds the retries. Once the patience is spent (its
     /// backoff at its longest wait) the subscription is reported
-    /// [unstarted](Unstarted::MarksUnread), once, and the read goes on.
+    /// [unstarted](Unstarted::MarksUnread), once, and the read goes on. A
+    /// store lost for good is never read again: the serve ends on it.
     async fn marks(&self, at: usize) -> Option<Vec<(Cover, u64)>> {
         let run = &self.runs[at];
         let tracker = self.shared.tracker(run.pool);
@@ -1681,6 +1752,10 @@ where
                 Ok(marks) => {
                     self.seed(at, &marks);
                     return Some(marks);
+                }
+                Err(error) if error.is_lost() => {
+                    self.ends_on(error.into());
+                    return std::future::pending().await;
                 }
                 Err(error) => error,
             };
@@ -1729,6 +1804,6 @@ where
                 recorded => recorded,
             }
         };
-        Ok(self.patiently(at, stream, record).await?)
+        self.patiently(at, stream, record).await
     }
 }

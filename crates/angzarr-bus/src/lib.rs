@@ -38,7 +38,10 @@
 //!   its broker's own mechanism ([`Settle`]); the bus says only that the
 //!   delivery failed, or that it is poison. **The bus's own problems** (a
 //!   store that cannot be read) are never a redelivery: it retries them in
-//!   place, the delivery unsettled ([`Patience`]).
+//!   place, the delivery unsettled ([`Patience`]), but for a store lost
+//!   for good ([`Lost`]): never retried in place nor dead-lettered for, it
+//!   ends the serve at once, its deliveries unsettled as a crash leaves
+//!   them, to be handed again after the restart that mends it.
 //! - **A serve ends when it is stopped**, never on a quiet moment: no
 //!   broker can say a consumer is caught up. [`stop`] makes the signal; on it
 //!   the bus takes no new delivery, settles what is in flight (positions
@@ -89,6 +92,7 @@ mod caught_up;
 mod credit;
 mod drain;
 mod hub;
+mod lost;
 mod positions;
 mod pump;
 mod recovery;
@@ -108,6 +112,7 @@ pub use caught_up::CaughtUp;
 pub use credit::CreditGate;
 pub use drain::drain_to_heads;
 pub use hub::{Admitted, Answer, Dispatch, Hub, Item, MISSING};
+pub use lost::Lost;
 pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
@@ -148,10 +153,14 @@ pub trait Bus {
     type Refused: coded_diagnostic::Diagnostic;
     /// Why serving stopped: what the bus cannot go on after, which is a
     /// subscription that cannot be opened (a policy's pending outputs that
-    /// cannot be relayed) or a transport that fails. A store that fails inside
-    /// a delivery is not one: the bus retries it in place, and past its
-    /// patience lets the delivery go held and reports it ([`Failed`]).
-    type Error: coded_diagnostic::Diagnostic;
+    /// cannot be relayed), a transport that fails, or a store lost for good
+    /// ([`Lost::is_lost`], decision 14.164): never retried in place nor
+    /// dead-lettered for, it ends the serve at once, the delivery that met
+    /// it unsettled, to be handed again by the serve after the restart. A
+    /// store that fails otherwise inside a delivery is not one: the bus
+    /// retries it in place, and past its patience lets the delivery go held
+    /// and reports it ([`Failed`]).
+    type Error: coded_diagnostic::Diagnostic + Lost;
 
     /// Serve `subscription` too, from the next [`Bus::serve`] on.
     fn subscribe(

@@ -54,6 +54,9 @@ enum Flaw {
     NacksAhead,
     /// The hub has no patience: what it cannot read it hands back at once.
     GivesUp,
+    /// A store lost for good is taken for one that passes: retried in
+    /// place.
+    LostPasses,
     // ---- what a failure is reported as
     /// A failure is reported as what it did not become.
     Mislabels,
@@ -714,6 +717,13 @@ impl Harness for Broken {
         self.run.fail_reads(times);
     }
 
+    fn lose_store(&self) {
+        match self.is(Flaw::LostPasses) {
+            true => self.run.fail_position_commit(1),
+            false => self.run.lose_store(),
+        }
+    }
+
     fn retry_cap(&self) -> u32 {
         self.run.retry_cap()
     }
@@ -1024,6 +1034,18 @@ mod bus_checks {
     async fn the_store_failure_check_fails_a_bus_that_hands_back_a_position_it_could_not_write() {
         let check = kit::a_store_failure_inside_a_delivery_is_retried_in_the_bus_not_handed_back;
         catches(Flaw::GivesUp, "each handled once", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lost_store_check_fails_a_bus_that_retries_a_lost_store_in_place() {
+        let check =
+            kit::a_store_lost_for_good_ends_the_serve_and_its_delivery_is_handed_again_after;
+        catches(
+            Flaw::LostPasses,
+            "a lost store: the serve never ended",
+            check,
+        )
+        .await;
     }
 
     #[tokio::test(start_paused = true)]

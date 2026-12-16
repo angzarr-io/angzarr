@@ -232,7 +232,7 @@ pub use handle::{
 pub use hatch::GeneratedDescriptors;
 pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
-pub use observed::Observed;
+pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{
     no_refusal_handler, target_cover, CommandTarget, EventSource, Order, Policy, Refused,

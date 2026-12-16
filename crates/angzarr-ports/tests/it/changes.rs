@@ -94,6 +94,46 @@ impl ChangesFixture for Faulty {
     }
 }
 
+/// A memory store shared behind an `Arc`, as a host shares one store
+/// between its calls and its bus: the feed is the store's own, through
+/// every handle.
+#[derive(Default)]
+struct Shared {
+    store: std::sync::Arc<MemoryStore>,
+}
+
+impl ChangesFixture for Shared {
+    type Store = std::sync::Arc<MemoryStore>;
+
+    async fn handle(&self) -> std::sync::Arc<MemoryStore> {
+        self.store.clone()
+    }
+
+    async fn another(&self) -> std::sync::Arc<MemoryStore> {
+        std::sync::Arc::new(MemoryStore::new())
+    }
+
+    async fn expire(&self) {
+        age(&self.store).await;
+    }
+
+    /// No persistence: a restart leaves a new, empty store.
+    async fn reopen(&self) -> std::sync::Arc<MemoryStore> {
+        std::sync::Arc::new(MemoryStore::new())
+    }
+}
+
+/// Why: `Arc<T>` is the feed of the `T` it shares, every call forwarded:
+/// the feed's own contract, run through the handle, fails a forwarding
+/// that answers anything else.
+mod shared {
+    use super::Shared;
+    angzarr_ports::changes_contract!(#[tokio::test], Shared::default());
+    angzarr_ports::changes_contract!(retention, #[tokio::test], Shared::default());
+    #[cfg(feature = "purge")]
+    angzarr_ports::changes_contract!(purge, #[tokio::test], Shared::default());
+}
+
 mod faulty {
     use super::Faulty;
     angzarr_ports::changes_contract!(#[tokio::test], Faulty::default());

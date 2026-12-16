@@ -41,7 +41,10 @@
 //! and told to the host's report callback
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)),
 //! as [`Report::ServeFailed`], beside what each serve reports of its items
-//! ([`Report::Served`]).
+//! ([`Report::Served`]). A serve that ends on a store lost for good is
+//! reported and never rejoined: that would serve again on the lost
+//! connection (`health.md` §5); the runtime's STORE_LOST takes its liveness
+//! down, and the restart that mends the store serves the bus again.
 //!
 //! **Paused while unwritable.** While the runtime holds UNWRITABLE
 //! (decision 14.164; angzarr-project's `health.md` §4), every serve takes
@@ -69,8 +72,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
-    self, CaughtUp, Delivery, Feed, Following, Handler, MaybeSend, Opening, PullTransport, Pumped,
-    RetryPolicy, Served, Settle, Stop, StopHandle, StoreTransport, Subscription,
+    self, CaughtUp, Delivery, Feed, Following, Handler, Lost as _, MaybeSend, Opening,
+    PullTransport, Pumped, RetryPolicy, Served, Settle, Stop, StopHandle, StoreTransport,
+    Subscription,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -300,7 +304,11 @@ fn wall_clock() -> Timestamp {
 
 /// Every subscription subscribed on `bus`, then `told` how they came out,
 /// then the bus served until `stop`, rejoined after each failure
-/// ([`Rejoin`]).
+/// ([`Rejoin`]) but a store lost for good: a rejoin would serve again on
+/// the connection that cannot be trusted, a retry in place (decision
+/// 14.164, `health.md` section 5), so the serve ends on it, reported, and
+/// the runtime's STORE_LOST (set as the store's call failed) takes its
+/// liveness down for the restart that mends it.
 async fn serve<B>(
     mut bus: B,
     subscriptions: Vec<BusSubscription>,
@@ -339,7 +347,7 @@ where
             attempt = 0;
         }
         rejoin.failed(&names, &failure);
-        if !rejoin.after(attempt, &stop).await {
+        if failure.is_lost() || !rejoin.after(attempt, &stop).await {
             return Err(failure);
         }
         attempt = attempt.saturating_add(1);

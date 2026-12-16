@@ -31,27 +31,24 @@
 //! The ports a bus is served on pass through, observed as the base ports
 //! are, so the bus's own writes and reads set and clear the conditions as
 //! a call's do: the relay's side of the outbox ([`Outbox`]: `pending` a
-//! read, `clear` a write), a one-moment read's start
-//! ([`ReadStore::begin_read`]), the change token ([`Watch`]) and the change
-//! feed ([`Changes`]), each a read; the commit push ([`CommitNotify`])
-//! passes through as it is. [`Outbox`], [`ReadStore`] and [`Changes`] are
-//! reached through the store's handle ([`Deref`]), so an `Observed` over a
-//! shared store (an `Arc`, as a bus is served on) has them where the store
-//! underneath does.
+//! read, `clear` a write), a one-moment read ([`ReadStore::begin_read`]
+//! and every read made in the unit it begins, [`ObservedReads`]), the
+//! change token ([`Watch`]) and the change feed ([`Changes`]), each a
+//! read; the commit push ([`CommitNotify`]) passes through as it is. Each
+//! is where the store underneath has it, a shared store (an `Arc`, as a
+//! bus is served on) included: angzarr-ports' `Arc<T>` forwards them.
 //!
 //! The outbox, the letter reads and the runtime state a store hands out
 //! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner
-//! store's, unobserved, as are the reads within a one-moment read unit.
+//! store's, unobserved.
 
-use std::ops::Deref;
 use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, Head,
-    ListStreams, MaybeSend, MaybeSync, Outbox, OutboxEntry, PositionKey, PositionStore, Processed,
-    ReadStore, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write,
-    Written,
+    ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
+    Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -228,11 +225,7 @@ impl<S: Processed> Processed for Observed<S> {
     }
 }
 
-impl<S> Outbox for Observed<S>
-where
-    S: Deref + MaybeSend + MaybeSync,
-    S::Target: Outbox,
-{
+impl<S: Outbox> Outbox for Observed<S> {
     async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
         self.answered(self.store.pending(limit).await)
     }
@@ -242,18 +235,51 @@ where
     }
 }
 
-impl<S> ReadStore for Observed<S>
-where
-    S: Deref + MaybeSend + MaybeSync,
-    S::Target: ReadStore,
-{
+impl<S: ReadStore> ReadStore for Observed<S> {
     type Reads<'s>
-        = <S::Target as ReadStore>::Reads<'s>
+        = ObservedReads<'s, S>
     where
         Self: 's;
 
-    async fn begin_read(&self) -> Result<Self::Reads<'_>, StoreError> {
-        self.answered(self.store.begin_read().await)
+    async fn begin_read(&self) -> Result<ObservedReads<'_, S>, StoreError> {
+        let unit = self.answered(self.store.begin_read().await)?;
+        Ok(ObservedReads { unit, store: self })
+    }
+}
+
+/// A one-moment read unit begun on an [`Observed`] store: every read made
+/// in it is seen as the store's own reads are (a refusal of the medium
+/// sets STORE_UNREADABLE, an answer clears it, a lost store sets
+/// STORE_LOST, damage STORE_DAMAGED), so no read of the runtime's goes
+/// unobserved for being made in a unit.
+pub struct ObservedReads<'s, S: ReadStore + 's> {
+    unit: S::Reads<'s>,
+    store: &'s Observed<S>,
+}
+
+impl<'s, S: ReadStore + 's> ReadUnit for ObservedReads<'s, S> {
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.store.answered(self.unit.covers(aggregate).await)
+    }
+
+    async fn read(
+        &mut self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.store.answered(self.unit.read(stream, from, to).await)
+    }
+
+    async fn head(&mut self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        self.store.answered(self.unit.head(stream).await)
+    }
+
+    async fn read_snapshot(
+        &mut self,
+        stream: StreamRef<'_>,
+    ) -> Result<Option<Snapshot>, StoreError> {
+        self.store.answered(self.unit.read_snapshot(stream).await)
     }
 }
 
@@ -269,11 +295,7 @@ impl<S: CommitNotify> CommitNotify for Observed<S> {
     }
 }
 
-impl<S> Changes for Observed<S>
-where
-    S: Deref + MaybeSend + MaybeSync,
-    S::Target: Changes,
-{
+impl<S: Changes> Changes for Observed<S> {
     async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
         self.answered(self.store.changes_cursor().await)
     }
