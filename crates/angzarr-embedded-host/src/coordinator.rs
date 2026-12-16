@@ -7,8 +7,10 @@
 //! refusal); `record` is `Record`, answering its `Accepted`.
 //!
 //! The caller makes the channel (a Unix socket, TCP, TLS: the transport is
-//! the composition root's) and may give a bearer secret, presented on every
-//! call as `authorization: Bearer <secret>`, for the server's gate.
+//! the composition root's) and may give a tonic `Interceptor`, through
+//! which every call goes: the credential the server's gate identifies is
+//! its to add (angzarr-proto-transport-distributed's `BearerInterceptor`
+//! presents a bearer). The port knows nothing of credentials.
 //!
 //! A non-OK status is read as a remote component's is ([`crate::remote`]'s
 //! one mapping): its code kept, its `google.rpc.ErrorInfo` the error's code
@@ -20,77 +22,60 @@
 //! [`Registry::remote`]: angzarr_embedded::Registry::remote
 //! [`Answered`]: angzarr_embedded::Answered
 
-use std::fmt;
-
 use angzarr_embedded::{Answered, Coordinated, CoordinatorPort};
-use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::v1::{CommandBook, Cover, ReferenceBook};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use angzarr_router::error::CodedError;
-use coded_diagnostic::{Arg, Diagnostic};
-use tonic::metadata::AsciiMetadataValue;
+use tonic::service::interceptor::InterceptedService;
+use tonic::service::Interceptor;
 use tonic::transport::Channel;
 use tonic::{Request, Response, Status};
 
 use crate::remote::status_to_coded;
 
-/// A coordinator elsewhere over `channel`: the port
+/// A coordinator elsewhere over `channel`, every call through the
+/// interceptor `I`: the port
 /// [`Registry::remote`](angzarr_embedded::Registry::remote) is given.
 #[derive(Clone)]
-pub struct RemoteCoordinator {
-    client: CommandHandlerCoordinatorServiceClient<Channel>,
-    bearer: Option<AsciiMetadataValue>,
+pub struct RemoteCoordinator<I = fn(Request<()>) -> Result<Request<()>, Status>> {
+    client: CommandHandlerCoordinatorServiceClient<InterceptedService<Channel, I>>,
 }
 
 impl RemoteCoordinator {
-    /// The coordinator served on `channel`, presenting no credential.
+    /// The coordinator served on `channel`, its calls as they are: no
+    /// credential is presented.
     pub fn new(channel: Channel) -> RemoteCoordinator {
-        RemoteCoordinator {
-            client: CommandHandlerCoordinatorServiceClient::new(channel),
-            bearer: None,
-        }
-    }
-
-    /// This coordinator, presenting `secret` as a bearer on every call.
-    /// Refused ([`BearerNotText`]) for a secret a header cannot carry.
-    pub fn presenting(self, secret: &str) -> Result<RemoteCoordinator, BearerNotText> {
-        let bearer =
-            AsciiMetadataValue::try_from(format!("Bearer {secret}")).map_err(|_| BearerNotText)?;
-        Ok(RemoteCoordinator {
-            bearer: Some(bearer),
-            ..self
-        })
-    }
-
-    /// `message` as a request, presenting the bearer, if there is one.
-    fn request<T>(&self, message: T) -> Request<T> {
-        let mut request = Request::new(message);
-        if let Some(bearer) = &self.bearer {
-            request.metadata_mut().insert(AUTHORIZATION, bearer.clone());
-        }
-        request
+        RemoteCoordinator::intercepted(channel, Ok)
     }
 }
 
-/// The header a bearer travels in.
-const AUTHORIZATION: &str = "authorization";
+impl<I: Interceptor> RemoteCoordinator<I> {
+    /// The coordinator served on `channel`, every call through
+    /// `interceptor`, which adds what the server's gate identifies.
+    pub fn intercepted(channel: Channel, interceptor: I) -> RemoteCoordinator<I> {
+        RemoteCoordinator {
+            client: CommandHandlerCoordinatorServiceClient::with_interceptor(channel, interceptor),
+        }
+    }
+}
 
 /// `Handle` for a command, `Record` for a fact, either provenance (a
 /// client's, or a policy's produced one): who may claim `produced` is the
 /// server's gate's to enforce (decision 14.121), so a process whose kernel
-/// steps a policy into a remote aggregate presents a bearer its gate admits.
-impl CoordinatorPort for RemoteCoordinator {
+/// steps a policy into a remote aggregate presents, through its
+/// interceptor, a credential its gate admits.
+impl<I: Interceptor + Clone + Send + Sync + 'static> CoordinatorPort for RemoteCoordinator<I> {
     fn handle(&self, book: CommandBook) -> Coordinated<'_> {
         let aggregate = aggregate_of(book.cover.as_ref());
-        let request = self.request(book);
+        let request = Request::new(book);
         let mut client = self.client.clone();
         Box::pin(async move { answered(&aggregate, client.handle(request).await) })
     }
 
     fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
         let aggregate = aggregate_of(book.cover.as_ref());
-        let request = self.request(book);
+        let request = Request::new(book);
         let mut client = self.client.clone();
         Box::pin(async move { recorded(&aggregate, client.record(request).await) })
     }
@@ -138,36 +123,6 @@ fn accepted_of(accepted: Accepted) -> Answered {
         delivery: accepted.delivery(),
         events: accepted.events,
     }
-}
-
-/// A bearer secret that is not visible ASCII, which an `authorization`
-/// header cannot carry. The secret is never in the error.
-/// `ANGZARR_REASON_BEARER_NOT_TEXT` (decision 14.157).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BearerNotText;
-
-impl fmt::Display for BearerNotText {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl std::error::Error for BearerNotText {}
-
-impl Diagnostic for BearerNotText {
-    fn code(&self) -> &str {
-        AngzarrReason::BearerNotText.as_str_name()
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        Vec::new()
-    }
-}
-
-/// One value of every error this module defines, for the catalog parity
-/// test.
-pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
-    vec![Box::new(BearerNotText)]
 }
 
 #[cfg(test)]

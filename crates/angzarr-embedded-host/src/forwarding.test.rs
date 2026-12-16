@@ -13,6 +13,7 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{Handled, OnRetryable, Recovery, Registry, Sampled, Timestamp};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Export;
+use angzarr_proto_transport_distributed::BearerInterceptor;
 use tonic::transport::Channel;
 
 use crate::served::{
@@ -24,9 +25,8 @@ use crate::{App, OneStore, RemoteCoordinator};
 /// `channel`, over a store of its own; a retryable failure is retried once, at once.
 async fn runner(channel: Channel) -> App<OneStore<MemoryStore>> {
     let mut registry = Registry::new();
-    let port = RemoteCoordinator::new(channel)
-        .presenting(TOKEN)
-        .expect("a visible-ASCII token");
+    let bearer = BearerInterceptor::new(TOKEN).expect("a visible-ASCII token");
+    let port = RemoteCoordinator::intercepted(channel, bearer);
     registry.remote(AGGREGATE, port).expect("routes");
     App::builder(OneStore::new(MemoryStore::new()), registry)
         .spawn_on(crate::counted::current())

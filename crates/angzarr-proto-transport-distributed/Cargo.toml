@@ -3,7 +3,7 @@ name = "angzarr-proto-transport-distributed"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "angzarr's distributed transport, io.angzarr.transport.distributed.v1: the coordinator, query, stream, edition-admin and DLQ-admin services as tonic stubs, the bus and dead-letter envelopes, CloudEvents and the distribution-only reason keys, on angzarr-proto's messages"
+description = "angzarr's distributed transport, io.angzarr.transport.distributed.v1: the coordinator, query, stream, edition-admin and DLQ-admin services as tonic stubs, the bus and dead-letter envelopes, CloudEvents and the distribution-only reason keys, a bearer interceptor for the clients, on angzarr-proto's messages"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
@@ -14,6 +14,9 @@ angzarr-proto = { path = "../angzarr-proto" }
 # this transport imports component and core (decision 14.64).
 angzarr-proto-component = { path = "../angzarr-proto-component" }
 bytes = "1"
+# The error of a secret a bearer header cannot carry (`BearerNotText`) is a
+# coded diagnostic, under the spec's key.
+coded-diagnostic = { workspace = true }
 prost = "0.14"
 prost-types = "0.14"
 # The services' stubs, always (the transport is its services): tonic's
