@@ -541,11 +541,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-store-sql"
+version = "0.1.0"
+dependencies = [
+ "angzarr-ports",
+ "prost",
+ "prost-types",
+ "sea-query",
+]
+
+[[package]]
 name = "angzarr-store-sqlite"
 version = "0.1.0"
 dependencies = [
  "angzarr-ports",
  "angzarr-reads",
+ "angzarr-store-sql",
  "coded-diagnostic",
  "prost",
  "prost-types",

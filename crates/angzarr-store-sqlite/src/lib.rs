@@ -82,9 +82,11 @@
 //! 0009, `stamp.rs`).
 //!
 //! The store's statements are built with sea-query from the schema's
-//! identifiers (`schema`, `statements`); the reads of a stream share one
-//! condition, the stream as read in its edition. Stored rows decode in
-//! `rows`. Pages are stored as written and never decoded except to read
+//! identifiers: the SQL stores' shared ones, angzarr-store-sql's, rendered
+//! by SQLite's builder ([`SqliteDialect`](sqlite::SqliteDialect)), and
+//! SQLite's own (`schema`, `statements`); the reads of a stream share one
+//! condition, the stream as read in its edition. Stored rows decode by
+//! angzarr-store-sql's `rows`, each failure this crate's error. Pages are stored as written and never decoded except to read
 //! them back (and, once, to fill the columns migration 0003 added:
 //! `migrations/sqlite/`).
 
@@ -99,7 +101,6 @@ mod error;
 mod migrations;
 pub mod probe;
 mod returns;
-mod rows;
 mod schema;
 mod stamp;
 mod statements;
@@ -107,8 +108,6 @@ mod statements;
 pub mod sqlite;
 
 pub use stamp::{ShapeCounts, WireDetected, WireRewritten};
-
-use angzarr_ports::angzarr_proto::v1::Cover;
 
 pub use connections::{Backups, SqliteConnections};
 pub use error::{causes, damage_sample, errors, Damage, Integrity, SqlError};
@@ -125,17 +124,6 @@ pub const EN_US: (&str, &str) = (
     env!("CARGO_PKG_NAME"),
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
-
-/// What differs between SQL backends in how a stream is keyed.
-pub(crate) trait Dialect {
-    /// The edition column's value for `cover`. A backend whose keys treat
-    /// NULLs as distinct (SQLite) stores the main timeline as `''`, which
-    /// the ports' refusal of an empty edition keeps from naming a real one.
-    fn edition(cover: &Cover) -> String;
-
-    /// The edition a stored value names: `None` for the main timeline.
-    fn cover_edition(stored: String) -> Option<String>;
-}
 
 #[cfg(test)]
 #[path = "lib.test.rs"]

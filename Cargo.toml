@@ -41,6 +41,7 @@ members = [
     "crates/angzarr-sealed",
     "crates/spool",
     "crates/angzarr-store-remote",
+    "crates/angzarr-store-sql",
     "crates/angzarr-store-sqlite",
     "crates/angzarr-store-transfer",
     "crates/angzarr-yaml",

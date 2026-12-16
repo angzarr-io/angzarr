@@ -1,0 +1,27 @@
+[package]
+name = "angzarr-store-sql"
+version = "0.1.0"
+description = "The SQL stores' schema identifiers, the statements every SQL backend runs built with sea-query, and the decoding of their rows: shared by angzarr-store-sqlite and angzarr-store-postgres, each rendering with its own builder on its own driver."
+edition = "2021"
+license = "Apache-2.0 OR BSD-3-Clause"
+publish.workspace = true
+rust-version = "1.96"
+
+# A LEAF below the SQL backends: angzarr-ports (the keys and rows the
+# statements are about, and the errors decoding answers), prost (a row's
+# bytes are a message) and sea-query (every statement is built with it, the
+# owner, 2026-12-13 and 2026-12-16). No driver: rendering and running are
+# each backend's.
+# The purge capability, off by default: without it no statement that
+# removes history is compiled.
+[features]
+purge = ["angzarr-ports/purge"]
+
+[dependencies]
+angzarr-ports = { path = "../angzarr-ports" }
+prost = "0.14"
+prost-types = "0.14"
+sea-query = "0.32"
+
+[lints]
+workspace = true

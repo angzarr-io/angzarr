@@ -1,102 +1,14 @@
-//! The tables and columns, as sea-query identifiers: every statement names
-//! them through these, never as strings. Each backend's migrations create
-//! the tables (`migrations/<backend>/`), but for SQLite's schema table and
-//! sqlx's ledger of migrations, which are read. The column `domain` holds a
-//! stream's aggregate (`Cover.aggregate`): the name is the stored schema's,
-//! which the spec does not dictate.
+//! SQLite's own tables and columns, as sea-query identifiers, beside the
+//! SQL stores' shared ones (angzarr-store-sql's `schema`, re-exported
+//! here): its change feed, the backfills its older migrations run once,
+//! and what SQLite reads as tables (its pragmas, its schema table). Every
+//! statement names them through these, never as strings. The migrations
+//! create the tables (`migrations/sqlite/`), but for SQLite's schema table
+//! and sqlx's ledger of migrations, which are read.
 
 use sea_query::Iden;
 
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Events {
-    Table,
-    Domain,
-    Edition,
-    Root,
-    Sequence,
-    CommandId,
-    Page,
-    CorrelationId,
-    RecordedAt,
-    Wire,
-    Parent,
-}
-
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Snapshots {
-    Table,
-    Domain,
-    Edition,
-    Root,
-    Snapshot,
-    Wire,
-}
-
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Positions {
-    Table,
-    Domain,
-    Edition,
-    Root,
-    Handler,
-    Next,
-}
-
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Outbox {
-    Table,
-    Id,
-    Origin,
-    Message,
-    Edition,
-    Domain,
-    StreamEdition,
-    Root,
-    Sequence,
-    Place,
-    Trigger,
-}
-
-/// Dead letters (migrations 0006 and 0014): `id` the store's row number,
-/// the rest the letter's key and its bytes.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum DeadLetters {
-    Table,
-    Id,
-    Domain,
-    Edition,
-    Root,
-    AtKind,
-    At,
-    Component,
-    Letter,
-}
-
-/// Each replay of a dead letter (migration 0014), `n` its place among the
-/// letter's.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum DeadLetterReplays {
-    Table,
-    Letter,
-    N,
-    ReplayedAt,
-    Outcome,
-    OutcomeAt,
-    WhyKind,
-    Why,
-}
-
-/// The runtime's operational state (migration 0013): a row per record,
-/// its kind first. A suspension's row: `''` for every handler, `x''` for
-/// every root.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum RuntimeState {
-    Table,
-    Kind,
-    Domain,
-    Root,
-    Component,
-}
+pub(crate) use angzarr_store_sql::schema::*;
 
 /// The change feed (migration 0007): a row per stream written or purged.
 #[derive(Iden, Clone, Copy)]
@@ -114,13 +26,6 @@ pub(crate) enum Changes {
 pub(crate) enum Feed {
     Table,
     Identity,
-}
-
-/// An import's mark (migration 0011), a row while its rows land.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum BulkLoad {
-    Table,
-    Id,
 }
 
 /// The backfills a migration runs once.
@@ -152,58 +57,4 @@ pub(crate) enum SqliteMaster {
     Table,
     Type,
     Name,
-}
-
-/// The store's wire stamp (migration 0009), one row.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum WireStamp {
-    Table,
-    Id,
-    Oldest,
-    Newest,
-}
-
-/// sqlx's ledger of the migrations applied.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum SqlxMigrations {
-    #[iden = "_sqlx_migrations"]
-    Table,
-    Version,
-    Description,
-    InstalledOn,
-    Success,
-    Checksum,
-    ExecutionTime,
-}
-
-/// The timeline a stream reads in its edition, a common table expression
-/// of the reads (`statements::chain`): each edition back to main, with the
-/// sequence its rows are read below.
-#[derive(Iden, Clone, Copy)]
-pub(crate) enum Chain {
-    Table,
-    Edition,
-    Upto,
-}
-
-/// A table whose rows are keyed by stream.
-pub(crate) trait Keyed: Iden + Copy + 'static {
-    /// The key's columns: domain (the aggregate), edition, root.
-    const KEY: [Self; 3];
-}
-
-impl Keyed for Events {
-    const KEY: [Self; 3] = [Events::Domain, Events::Edition, Events::Root];
-}
-
-impl Keyed for Snapshots {
-    const KEY: [Self; 3] = [Snapshots::Domain, Snapshots::Edition, Snapshots::Root];
-}
-
-impl Keyed for Positions {
-    const KEY: [Self; 3] = [Positions::Domain, Positions::Edition, Positions::Root];
-}
-
-impl Keyed for DeadLetters {
-    const KEY: [Self; 3] = [DeadLetters::Domain, DeadLetters::Edition, DeadLetters::Root];
 }

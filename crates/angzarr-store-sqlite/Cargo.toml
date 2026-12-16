@@ -7,7 +7,8 @@ license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 rust-version = "1.96"
 
-# A LEAF: angzarr-ports (and the wire types through it) and SQL, nothing of
+# A LEAF: angzarr-ports (and the wire types through it), the SQL stores'
+# shared statements (angzarr-store-sql) and SQL, nothing of
 # angzarr-embedded (`a_store_depends_on_nothing_of_angzarr_embedded`), so angzarr's runtimes use
 # it as angzarr-embedded does. Third-party by design (the owner, 2026-12-13:
 # every statement sea-query can build is built with it): a SQL store needs
@@ -17,10 +18,13 @@ rust-version = "1.96"
 # without it the store implements `Purge` by refusing (`PurgeNotEnabled`) and
 # compiles no statement that removes history. Reading a tombstone is in every build.
 [features]
-purge = ["angzarr-ports/purge"]
+purge = ["angzarr-ports/purge", "angzarr-store-sql/purge"]
 
 [dependencies]
 angzarr-ports = { path = "../angzarr-ports" }
+# The SQL stores' schema identifiers, statements and row decoding, shared
+# with angzarr-store-postgres; rendered here by SQLite's builder.
+angzarr-store-sql = { path = "../angzarr-store-sql" }
 prost = "0.14"
 prost-types = "0.14"
 sea-query = "0.32"

@@ -23,7 +23,8 @@ use sqlx::{Connection, Row};
 use crate::error::unavailable;
 use crate::sqlite::SqliteDialect;
 use crate::statements::StoredKey;
-use crate::{rows, schema, statements};
+use crate::{schema, statements};
+use angzarr_store_sql::rows;
 
 /// The migration that adds the stamp: once it is applied, a migration runs
 /// the backfill (which runs once).
@@ -230,7 +231,11 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
         };
         run(conn, stamp).await?;
     }
-    run(conn, statements::insert_stamp(oldest, newest)?).await?;
+    run(
+        conn,
+        statements::insert_stamp::<SqliteDialect>(oldest, newest)?,
+    )
+    .await?;
     run(conn, statements::backfill_ran(WIRE_BACKFILL)).await
 }
 
@@ -300,7 +305,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         let bytes: Vec<u8> = row.try_get(4).map_err(unavailable)?;
         let wire: i64 = row.try_get(5).map_err(unavailable)?;
         let cover: Cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-        let page = rows::page(&cover, sequence, wire, &bytes)?;
+        let page = rows::page::<SqliteDialect>(&cover, sequence, wire, &bytes)?;
         let key = (aggregate, edition, root);
         let rewrite = statements::rewrite_page(key, sequence, page.encode_to_vec(), current);
         run(&mut tx, rewrite).await?;
@@ -318,7 +323,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         let bytes: Vec<u8> = row.try_get(3).map_err(unavailable)?;
         let wire: i64 = row.try_get(4).map_err(unavailable)?;
         let cover: Cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-        let snapshot = rows::snapshot(&cover, wire, &bytes)?;
+        let snapshot = rows::snapshot::<SqliteDialect>(&cover, wire, &bytes)?;
         let key = (aggregate, edition, root);
         let rewrite = statements::rewrite_snapshot(key, snapshot.encode_to_vec(), current);
         run(&mut tx, rewrite).await?;

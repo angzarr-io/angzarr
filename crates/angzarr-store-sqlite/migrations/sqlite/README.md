@@ -51,7 +51,7 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in
-`src/statements.rs`). 0006's comment says such a letter replaces the kept
+angzarr-store-sql's `src/statements.rs`). 0006's comment says such a letter replaces the kept
 one; the table it makes holds either, and the store keeps the first.
 
 Migration 0014 makes `dead_letters` again with `id`, an `AUTOINCREMENT` row
