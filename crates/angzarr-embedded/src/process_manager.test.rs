@@ -2113,6 +2113,53 @@ fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> Kernel<'k
         .on_handler_failure(crate::OnHandlerFailure::Skip)
 }
 
+/// Decision 14.163, SKIP (C-1157): a call whose process manager, behind
+/// the stream's head (its earlier event committed without it), first
+/// catches up on that event, fails on it and is moved past it, manages
+/// the call's own event in that same call: the stream goes on. Guards the
+/// committed event left owed behind a passed catch-up, handed only by the
+/// stream's next commit or a resume (the shape an inline projector had).
+#[test]
+fn under_skip_a_call_manages_its_own_event_after_a_passed_catch_up() {
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    // Opened (0), its instance started, the process manager at 1.
+    let (started, _) = registered(OPENED, Answers::default());
+    run(&store, &started, &log, AccountCmd::Open, 1);
+    // A deposit (1) committed without the process manager: it is behind.
+    let bare = crate::toys::registry();
+    run(&store, &bare, &log, AccountCmd::Deposit(5), 2);
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
+    let answers = Answers {
+        fails: Some(CodedError::bug("toy-broken", [])),
+        fails_times: Some(1),
+        ..Answers::default()
+    };
+    let (registry, handed) = registered(OPENED, answers);
+    let kernel = skipping(&registry, &log);
+    let deposit = to_account(AccountCmd::Deposit(6), 3, None);
+    let failed = kernel.handle::<Account, _>(&store, deposit, &at(3)).ready();
+    assert!(failed.is_err(), "the catch-up's failure is the call's");
+    let handed: Vec<Vec<u64>> = (handed.lock().unwrap().iter())
+        .map(|request| {
+            (request.events.iter().flat_map(|book| &book.pages))
+                .map(|page| page.plain_sequence())
+                .collect()
+        })
+        .collect();
+    assert_eq!(handed, [vec![1], vec![2]], "the catch-up, then its own");
+    assert_eq!(log.letters().len(), 1, "the catch-up, lettered");
+    let recorded: Vec<u64> = (pages(&store, &instance(None)).iter())
+        .filter_map(crate::angzarr_router::page_event)
+        .map(|event| {
+            <ledger::Recorded as Payload>::from_any(event)
+                .unwrap()
+                .source_sequence
+        })
+        .collect();
+    assert_eq!(recorded, [0, 2], "the opening's step, then the call's own");
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 3);
+}
+
 /// The one letter `store` keeps.
 fn one_kept(kernel: &Kernel<'_>, store: &MemoryStore) -> crate::angzarr_ports::KeptLetter {
     let kept = (kernel.list_dead_letters(store, None, usize::MAX))

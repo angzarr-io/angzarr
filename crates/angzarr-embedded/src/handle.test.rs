@@ -1317,6 +1317,43 @@ fn under_skip_no_failure_stops_a_handler() {
     assert_eq!(log.letters().len(), 2);
 }
 
+/// Decision 14.163, SKIP (C-1157): a call whose policy, behind the
+/// stream's head (registered after its history), first catches up on an
+/// earlier event, fails on it and is moved past it, reacts to the call's
+/// own event in that same call: the stream goes on. Guards the committed
+/// event left owed behind a passed catch-up, handed only by the stream's
+/// next commit or a resume (the shape an inline projector had).
+#[test]
+fn under_skip_a_call_reacts_to_its_own_event_after_a_passed_catch_up() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(crate::toys::no_retries())
+        .on_handler_failure(OnHandlerFailure::Skip);
+    let store = MemoryStore::new();
+    // Opened (0) and an unlucky deposit (1), the policy never handed them.
+    opened(&store, &plain, 1, 13);
+    assert_eq!(position(&store, "unlucky", &cover("account", 1)), 0);
+    let failed = kernel
+        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .ready();
+    assert!(failed.is_err(), "the catch-up's failure is the call's");
+    assert_eq!(log.letters().len(), 1, "the unlucky deposit, lettered");
+    let recorded: Vec<u64> = (pages(&store, &ledger_cover()).iter())
+        .filter_map(crate::angzarr_router::page_event)
+        .map(|event| {
+            <crate::toys::ledger::Recorded as crate::Payload>::from_any(event)
+                .unwrap()
+                .source_sequence
+        })
+        .collect();
+    assert_eq!(recorded, [2], "the call's own deposit, reacted to");
+    assert_eq!(position(&store, "unlucky", &cover("account", 1)), 3);
+}
+
 /// Removes every letter `store` keeps about `stream`, and moves every
 /// position on it past what it held: an operator's delete (the DLQ
 /// admin's, which moves the position past the deleted letter's event),
