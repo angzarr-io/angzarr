@@ -20,7 +20,8 @@ use crate::{flat_args, Coded, Wait};
 
 /// How a retry inside one call waits: `attempts` calls at most (the first
 /// included; at least one is always made), the `n`th retry waiting `first`
-/// doubled `n - 1` times, less up to `jitter` (0 to 1) of it at random.
+/// doubled `n - 1` times, moved up to `jitter` (0 to 1) of it either side at
+/// random ([`Wait::jittered`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Backoff {
     pub attempts: u32,

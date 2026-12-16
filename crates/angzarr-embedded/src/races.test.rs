@@ -250,8 +250,8 @@ fn notes(more: usize) -> Vec<String> {
     vec![NOTE_ADDED.to_string(); 3 + more]
 }
 
-/// Waits that complete at once, kept; every jitter draw 0, so each is the
-/// backoff itself.
+/// Waits that complete at once, kept; every jitter draw 0.5, so each is
+/// the backoff itself, moved neither way.
 #[derive(Default)]
 struct Waits(Mutex<Vec<Duration>>);
 
@@ -271,14 +271,14 @@ impl Wait for Waits {
     }
 
     fn draw(&self) -> f64 {
-        0.0
+        0.5
     }
 }
 
-/// The kernel's backoffs before its first `n` re-runs, jitter drawn 0.
+/// The kernel's backoffs before its first `n` re-runs, jitter drawn 0.5.
 fn backoffs(n: u32) -> Vec<Duration> {
     let retry = OnRetryable::default();
-    (0..n).map(|k| retry.backoff(k, 0.0)).collect()
+    (0..n).map(|k| retry.backoff(k, 0.5)).collect()
 }
 
 /// A kernel retrying as `retry` says, waiting on `waits`.

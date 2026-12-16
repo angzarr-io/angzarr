@@ -17,16 +17,16 @@ pub trait Wait: MaybeSend + MaybeSync {
     /// A draw uniform in `[0, 1)`: the jitter's randomness.
     fn draw(&self) -> f64;
 
-    /// `backoff` with its jitter taken off: `backoff * (1 - jitter * draw)`,
-    /// the draw from [`Wait::draw`]. A jitter outside `[0, 1]` is the nearer
-    /// end, a NaN 0; a draw likewise.
+    /// `backoff` moved either side by up to `jitter` of it, the draw from
+    /// [`Wait::draw`]: every backoff's jitter
+    /// ([`angzarr_ports::jitter::jittered`]: a draw of 0 the least, 0.5
+    /// none, near 1 the most). A jitter or a draw outside `[0, 1]` is the
+    /// nearer end; a NaN jitter is none and a NaN draw moves nothing.
     fn jittered(&self, backoff: Duration, jitter: f64) -> Duration {
-        let jitter = unit(jitter);
-        let draw = unit(self.draw());
-        Duration::from_secs_f64(backoff.as_secs_f64() * (1.0 - jitter * draw))
+        angzarr_ports::jitter::jittered(backoff, jitter, self.draw())
     }
 
-    /// Wait out `backoff` less its jitter ([`Wait::jittered`], then
+    /// Wait out `backoff` moved by its jitter ([`Wait::jittered`], then
     /// [`Wait::wait`]).
     fn pause(&self, backoff: Duration, jitter: f64) -> BoxFuture<'_, ()> {
         self.wait(self.jittered(backoff, jitter))
@@ -36,12 +36,3 @@ pub trait Wait: MaybeSend + MaybeSync {
 #[cfg(test)]
 #[path = "wait.test.rs"]
 mod tests;
-
-/// `value` clamped into `[0, 1]`; a NaN is 0.
-fn unit(value: f64) -> f64 {
-    if value.is_nan() {
-        0.0
-    } else {
-        value.clamp(0.0, 1.0)
-    }
-}

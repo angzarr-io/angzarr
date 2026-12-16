@@ -41,6 +41,11 @@
 //!   [`Kernel::catch_up`](super::Kernel::catch_up) touches it. Its
 //!   position is an inline one's (the next sequence, under its name), so
 //!   one moved between the two keeps its place.
+//! - **A store lost for good under an item's step** (its read of the
+//!   handler's letters, a policy's commit, a letter kept) is answered
+//!   [`Answer::Lost`], never held (decision 14.164): the bus ends its
+//!   serve on it, the item unsettled, to be handed again after the restart
+//!   that mends the store.
 
 use std::future::Future;
 use std::time::Duration;
@@ -57,6 +62,7 @@ use prost_types::Timestamp;
 
 use super::dead_letter::Component;
 use super::error::KernelError;
+use super::handle::served::store_failed;
 use super::handle::{Kernel, OutboxOwner, Wait};
 use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
@@ -388,7 +394,7 @@ impl<S: Store + Outbox> KernelDispatch<'_, S> {
         match stopped.await {
             Ok(false) => None,
             Ok(true) => Some(Answer::Held(Report::of(&Stopped::of(name, item.stream)))),
-            Err(error) => Some(Answer::Held(Report::of(&KernelError::Store(error)))),
+            Err(error) => Some(store_failed(error)),
         }
     }
 }
@@ -518,8 +524,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             .await;
         match served {
             Ok(()) => Answer::Handled,
-            Err((failure, true)) => Answer::Passed(failure),
-            Err((failure, false)) => Answer::Held(failure),
+            Err(answer) => answer,
         }
     }
 
@@ -557,7 +562,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             // Landed or covered, the item is handled.
             return match step_mark(self.store, &position).await {
                 Ok(_) => Answer::Handled,
-                Err(error) => Answer::Held(Report::of(&KernelError::Store(error))),
+                Err(error) => store_failed(error),
             };
         }
         if let Some(stopped) = self.stopped(name, &item).await {
@@ -578,6 +583,9 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         let Err(failure) = reacted else {
             return Answer::Handled;
         };
+        if let Some(cause) = failure.lost_cause() {
+            return Answer::Lost(cause.clone());
+        }
         let failure = Report::of(&failure);
         let at = match StreamRef::try_from(item.stream) {
             Ok(stream) => {
@@ -591,6 +599,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         };
         match at {
             Ok(at) if at > item.sequence => Answer::Passed(failure),
+            Err(StoreError::Lost { cause }) => Answer::Lost(cause),
             _ => Answer::Held(failure),
         }
     }

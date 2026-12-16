@@ -530,3 +530,40 @@ fn a_kernel_error_is_lost_to_the_bus_only_when_the_store_is_lost() {
     }
     assert!(!KernelError::SyncNoProjectors.is_lost());
 }
+
+/// Decision 14.164: a bus-served step that met a store lost for good must
+/// answer it lost, at the originating stream or in a step down the chain,
+/// for the bus to end its serve rather than hand the trigger again on a
+/// store that can no longer be trusted; nothing else may read as lost.
+#[test]
+fn a_failure_names_the_lost_stores_cause_only_when_it_met_one() {
+    use angzarr_ports::{Cause, StoreError};
+
+    use super::{Downstream, Failure, KernelError, StepError};
+    let cause = || Cause::new("x-cause", []);
+    let lost = || KernelError::Store(StoreError::Lost { cause: cause() });
+    let down = |error| {
+        Failure::<()>::Downstream(Box::new(Downstream {
+            path: Vec::new(),
+            error,
+            dead_letters: Vec::new(),
+        }))
+    };
+    assert_eq!(lost().lost_cause(), Some(&cause()));
+    assert_eq!(Failure::<()>::Kernel(lost()).lost_cause(), Some(&cause()));
+    assert_eq!(down(StepError::Kernel(lost())).lost_cause(), Some(&cause()));
+    let passing = KernelError::Store(StoreError::transient(cause()));
+    assert_eq!(passing.lost_cause(), None);
+    assert_eq!(Failure::<()>::Kernel(passing.clone()).lost_cause(), None);
+    assert_eq!(down(StepError::Kernel(passing)).lost_cause(), None);
+    let report = coded_diagnostic::Report::of(&lost());
+    assert_eq!(down(StepError::Rejected(report.clone())).lost_cause(), None);
+    assert_eq!(down(StepError::PolicyFailed(report)).lost_cause(), None);
+    assert_eq!(Failure::Rejected(()).lost_cause(), None);
+    let projection = Failure::<()>::Projection {
+        committed: Vec::new(),
+        failures: Vec::new(),
+        dead_letters: Vec::new(),
+    };
+    assert_eq!(projection.lost_cause(), None);
+}

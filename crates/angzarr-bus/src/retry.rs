@@ -9,13 +9,15 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use angzarr_ports::jitter::jittered;
 use angzarr_ports::BoxFuture;
 
 use super::transport::Timer;
 
 /// How a held delivery is retried: `cap` attempts (none: never given up),
 /// the `n`th retry waiting `initial` times `multiplier` to the `n`, at most
-/// `max`, less a random part up to `jitter` (0 to 1).
+/// `max`, then moved at random either side by up to `jitter` (0 to 1) of
+/// it ([`jittered`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetryPolicy {
     /// Retries before it is given up (dead-lettered); `None`: never.
@@ -24,15 +26,17 @@ pub struct RetryPolicy {
     pub initial: Duration,
     /// Each retry's delay over the one before.
     pub multiplier: f64,
-    /// The longest delay.
+    /// The longest delay before its jitter.
     pub max: Duration,
-    /// The random part of each delay, 0 to 1.
+    /// How far each delay is moved at random either side, as a fraction
+    /// of it, 0 to 1.
     pub jitter: f64,
 }
 
 impl Default for RetryPolicy {
     /// Never given up, held again after a second, then two, four and so on
-    /// to a minute, a fifth of each delay taken off at random.
+    /// to a minute, each delay moved up to a fifth of it either side at
+    /// random.
     ///
     /// A hold that comes back at once is a busy loop at the broker's speed
     /// (JetStream redelivers a `nak` with no delay immediately, an SQS
@@ -40,9 +44,10 @@ impl Default for RetryPolicy {
     /// worth retrying is one that something outside the handler may mend
     /// (a downstream that is unavailable), which takes seconds, not
     /// microseconds. A second keeps a poison event to one delivery a second
-    /// at first; the minute stays well inside what every broker can delay
-    /// (SQS caps a delay at 15 minutes, a visibility timeout at 12 hours),
-    /// so the delay never has to be cut by a transport.
+    /// at first; the minute, jittered to at most 72 seconds, stays well
+    /// inside what every broker can delay (SQS caps a delay at 15 minutes,
+    /// a visibility timeout at 12 hours), so the delay never has to be cut
+    /// by a transport.
     fn default() -> Self {
         RetryPolicy {
             cap: None,
@@ -67,15 +72,15 @@ impl RetryPolicy {
     pub const MIN_DELAY: Duration = Duration::from_millis(1);
 
     /// The delay before the retry after attempt `attempt`, `draw` uniform
-    /// in `[0, 1)`: `base * (1 - jitter * draw)`, at least
-    /// [`RetryPolicy::MIN_DELAY`]. A NaN `jitter` or `draw` takes nothing
-    /// off, and a NaN `multiplier` is `max`.
+    /// in `[0, 1)`: the base delay, at most `max`, moved either side by up
+    /// to `jitter` of it ([`jittered`]: a draw of 0 the least, 0.5 none),
+    /// at least [`RetryPolicy::MIN_DELAY`]. A NaN `jitter` or `draw` moves
+    /// nothing, and a NaN `multiplier` is `max`.
     pub fn after(&self, attempt: u32, draw: f64) -> Duration {
         let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
         let base = self.initial.as_secs_f64() * self.multiplier.powi(exponent);
-        let base = base.min(self.max.as_secs_f64()).max(0.0);
-        let jitter = fraction(self.jitter) * fraction(draw);
-        at_most(base * (1.0 - jitter), self.max).max(Self::MIN_DELAY)
+        let base = at_most(base.min(self.max.as_secs_f64()).max(0.0), self.max);
+        jittered(base, self.jitter, draw).max(Self::MIN_DELAY)
     }
 }
 

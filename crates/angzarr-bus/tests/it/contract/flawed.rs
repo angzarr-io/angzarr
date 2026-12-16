@@ -57,6 +57,9 @@ enum Flaw {
     /// A store lost for good is taken for one that passes: retried in
     /// place.
     LostPasses,
+    /// A store lost for good under a handler's step is answered held, not
+    /// lost: handed again in place.
+    LostHeld,
     // ---- what a failure is reported as
     /// A failure is reported as what it did not become.
     Mislabels,
@@ -351,6 +354,9 @@ impl Flawed<'_> {
             (Some(Flaw::EarlyLetter), Answer::Held(cause)) => {
                 self.real.fetch_add(1, Ordering::SeqCst);
                 Answer::Held(cause)
+            }
+            (Some(Flaw::LostHeld), Answer::Lost(cause)) => {
+                Answer::Held(Report::of(&StoreError::Lost { cause }))
             }
             (_, answer) => answer,
         }
@@ -1043,6 +1049,17 @@ mod bus_checks {
         catches(
             Flaw::LostPasses,
             "a lost store: the serve never ended",
+            check,
+        )
+        .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lost_step_check_fails_a_dispatch_that_holds_a_lost_store() {
+        let check = kit::a_store_lost_inside_a_policys_step_ends_the_serve_and_its_trigger_is_handed_again_after;
+        catches(
+            Flaw::LostHeld,
+            "a lost store under a step: the serve never ended",
             check,
         )
         .await;

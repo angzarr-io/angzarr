@@ -972,6 +972,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
+        draw: crate::host::default_draw(),
         hooks: Hooks::default(),
     }
 }
@@ -1277,6 +1278,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
+        draw: crate::host::default_draw(),
         hooks: Hooks::default(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);
@@ -1500,12 +1502,26 @@ impl OnTheClock {
     }
 
     /// [`OnTheClock::configured`], its supervisor also held or told
-    /// where `more` says.
+    /// where `more` says. Its restart backoff's jitter is drawn at the
+    /// middle of its range: each delay as the backoff has it, no more and
+    /// no less.
     fn hooked(
         player: ComponentConfig,
         limit: u32,
         adjusted: impl FnOnce(&mut crate::config::HostConfig),
         more: Hooks,
+    ) -> OnTheClock {
+        OnTheClock::drawing(player, limit, adjusted, more, 0.5)
+    }
+
+    /// [`OnTheClock::hooked`], its restart backoff's jitter drawn `draw`
+    /// every time, given as a host gives its randomness.
+    fn drawing(
+        player: ComponentConfig,
+        limit: u32,
+        adjusted: impl FnOnce(&mut crate::config::HostConfig),
+        more: Hooks,
+        draw: f64,
     ) -> OnTheClock {
         let sockets = for_sockets("angzarr-sockets");
         let mut config = config(vec![player]);
@@ -1531,12 +1547,10 @@ impl OnTheClock {
             misconfigured: Some(misconfigure),
             applied: Some(apply),
             restart_delayed: Some(delay),
-            // The middle of the jitter's range: each delay as the backoff
-            // has it, no more and no less.
-            draw: Some(0.5),
             ..more
         };
-        let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
+        let draw = Arc::new(move || draw);
+        let host = Host::start_drawing(config, &sockets, hooks, draw).expect("the host starts");
         OnTheClock {
             host,
             clock,
@@ -1770,9 +1784,38 @@ fn a_failed_liveness_check_below_the_failure_threshold_changes_nothing() {
 /// failing is not relaunched in a hot loop.
 #[test]
 fn each_restart_for_liveness_waits_longer_than_the_one_before() {
+    let delays = restart_delays("backoff", 0.5);
+    assert!(delays[1] > delays[0], "{delays:?}");
+    assert_eq!(
+        delays,
+        [Duration::from_millis(1_000), Duration::from_millis(1_600)]
+    );
+}
+
+/// C-1205: the restart backoff's jitter is drawn from the randomness the
+/// host gives its launcher ([`crate::Launcher::drawing`]), not one only a
+/// test can replace, and moves each delay either side of the backoff's by
+/// up to a fifth by default: the host's fixed draw gives exact delays, the
+/// least at 0, the most near 1.
+#[test]
+fn the_restart_backoff_is_jittered_either_side_by_the_hosts_draw() {
+    assert_eq!(
+        restart_delays("least", 0.0),
+        [Duration::from_millis(800), Duration::from_millis(1_280)]
+    );
+    assert_eq!(
+        restart_delays("most", 1.0),
+        [Duration::from_millis(1_200), Duration::from_millis(1_920)]
+    );
+}
+
+/// The delays before the first two restarts for liveness of a child that
+/// keeps failing, under the default backoff, its jitter drawn `draw` by
+/// the host; the wedge file named `wedge`.
+fn restart_delays(wedge: &str, draw: f64) -> Vec<Duration> {
     use crate::vitals::Verdict;
-    let wedge = scratch("backoff");
-    let supervised = OnTheClock::configured(
+    let wedge = scratch(wedge);
+    let supervised = OnTheClock::drawing(
         with(
             player(mode::SERVE),
             &[(fake_child::CHECK_HANG_ENV, wedge.to_str().unwrap())],
@@ -1783,6 +1826,8 @@ fn each_restart_for_liveness_waits_longer_than_the_one_before() {
             config.supervision.initial_backoff_ms = defaults.initial_backoff_ms;
             config.supervision.max_backoff_ms = defaults.max_backoff_ms;
         },
+        Hooks::default(),
+        draw,
     );
     let mut delays = Vec::new();
     for child in 1..=2 {
@@ -1795,12 +1840,8 @@ fn each_restart_for_liveness_waits_longer_than_the_one_before() {
         delays.push(supervised.restarted());
         supervised.came_up(child + 1);
     }
-    assert!(delays[1] > delays[0], "{delays:?}");
-    assert_eq!(
-        delays,
-        [Duration::from_millis(1_000), Duration::from_millis(1_600)]
-    );
     supervised.host.shutdown_blocking();
+    delays
 }
 
 /// A component restarted for its health as often as its limit stays down

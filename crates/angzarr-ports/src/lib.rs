@@ -97,6 +97,7 @@
 mod changes;
 mod error;
 pub mod import;
+pub mod jitter;
 mod notify;
 mod readiness;
 mod runtime_store;

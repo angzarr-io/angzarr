@@ -2366,7 +2366,12 @@ fn served_first_under(
     let handler: &dyn DynProjectorHandler = &projector;
     let first = (Some((&account, 0)), 0, false);
     let served = kernel.project_served(&store, ("faulting", handler), &book, first, at(30).now);
-    (served.ready().err(), log.letters())
+    let failure = served.ready().err().map(|answer| match answer {
+        angzarr_bus::Answer::Passed(report) => (report, true),
+        angzarr_bus::Answer::Held(report) => (report, false),
+        other => panic!("a projector's own failure is passed or held: {other:?}"),
+    });
+    (failure, log.letters())
 }
 
 /// A bus-served projector's own ABORTED is its bug, as an inline one's is
@@ -3758,9 +3763,10 @@ async fn bookkeeping_reading_through(
 }
 
 /// C-1192 and C-1193, decision 14.164 (health.md section 5): a delivery
-/// that meets the store damaged on a read, or lost for good, is held, as
-/// any store failure inside a delivery is, and never dead-lettered for it:
-/// the failure is the store's, not the handler's. Here the reads that fail
+/// that meets the store damaged on a read, or lost for good, is never
+/// dead-lettered for it: the failure is the store's, not the handler's (a
+/// damaged store's delivery is held, a lost one's ends the serve,
+/// `Answer::Lost`). Here the reads that fail
 /// are the relay's (the ledger's stream, loaded for the policy's
 /// command), after the policy's outputs were written to the outbox with
 /// its position: no letter is raised or kept, and the output stays owed,
@@ -3786,4 +3792,74 @@ async fn a_served_step_meeting_a_store_damaged_or_lost_on_a_read_is_never_dead_l
         );
         assert_eq!(owed, 1, "{error:?}: its output owed, to relay again");
     }
+}
+
+/// Decision 14.164: a bus-served step's store failure is answered by its
+/// class. A store lost for good must answer lost, its cause as the store
+/// gave it, so the bus ends its serve rather than hold the item and hand
+/// it again on a store that can no longer be trusted; any other is held
+/// under the kernel's store failure, as the bus has always seen it.
+#[test]
+fn a_store_failure_under_a_served_step_is_lost_only_when_the_store_is() {
+    use angzarr_bus::Answer;
+    let cause = || angzarr_ports::Cause::new("x-cause", []);
+    let lost = crate::handle::served::store_failed(StoreError::Lost { cause: cause() });
+    assert_eq!(lost, Answer::Lost(cause()));
+    let transient = StoreError::transient(cause());
+    let held = crate::handle::served::store_failed(transient.clone());
+    let report = coded_diagnostic::Report::of(&crate::KernelError::Store(transient));
+    assert_eq!(held, Answer::Held(report));
+}
+
+/// Decision 14.164: the kernel's dispatch answers the bus [`Answer::Lost`]
+/// wherever an item's step meets a store lost for good, not only in a
+/// policy's commit (the conformance suite's check): a tombstone's mark
+/// written alone, and a projector's dead letter kept. Held, the bus would
+/// hand the item again on a store that can no longer be trusted; the
+/// serve must end instead.
+///
+/// [`Answer::Lost`]: angzarr_bus::Answer::Lost
+#[tokio::test]
+async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
+    use angzarr_bus::{Answer, Dispatch as _};
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let cause = || angzarr_ports::Cause::new("toy-lost", []);
+    let lose = |store: &FaultyStore<MemoryStore>| {
+        store.fail([Fault::Error(StoreError::Lost { cause: cause() })]);
+    };
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(&store, &registry, 1, 0);
+    let kernel = kernel(&registry);
+    let dispatch = crate::KernelDispatch {
+        store: &store,
+        kernel: &kernel,
+        clock: &clock,
+    };
+    let account = cover("account", 1);
+    let item = |page| angzarr_bus::Item {
+        stream: &account,
+        sequence: 1,
+        recorded: 1,
+        attempt: 0,
+        last: false,
+        page,
+    };
+    let tombstone = angzarr_ports::tombstone::page(1);
+    let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    lose(&store);
+    let answer = dispatch
+        .react(&bookkeeping, "bookkeeping", item(&tombstone))
+        .await;
+    assert_eq!(answer, Answer::Lost(cause()), "a tombstone's mark");
+    let opening = account_page(store.inner(), 0);
+    let faulting: Box<dyn DynProjectorHandler> = Box::new(Faulting { panics: false });
+    lose(&store);
+    let first = angzarr_bus::Item {
+        sequence: 0,
+        recorded: 0,
+        ..item(&opening)
+    };
+    let answer = dispatch.project(&faulting, "faulting", first).await;
+    assert_eq!(answer, Answer::Lost(cause()), "a projector's letter kept");
 }

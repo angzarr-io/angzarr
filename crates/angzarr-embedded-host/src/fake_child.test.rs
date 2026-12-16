@@ -362,6 +362,20 @@ impl crate::host::Host {
         runtime().block_on(launcher.hooks(hooks).start())
     }
 
+    /// [`Host::start_with`], its restart backoff's jitter drawn by `draw`
+    /// as a host gives its randomness ([`Launcher::drawing`]).
+    ///
+    /// [`Launcher::drawing`]: crate::host::Launcher::drawing
+    pub(crate) fn start_drawing(
+        config: HostConfig,
+        sockets: &std::path::Path,
+        hooks: crate::host::Hooks,
+        draw: std::sync::Arc<crate::wait::Draw>,
+    ) -> Result<crate::host::Host, crate::error::HostError> {
+        let launcher = crate::host::Host::launcher(config, sockets).drawing(draw);
+        runtime().block_on(launcher.hooks(hooks).start())
+    }
+
     /// [`Host::shutdown`](crate::host::Host::shutdown), awaited on the
     /// tests' runtime.
     pub(crate) fn shutdown_blocking(self) -> Vec<(String, crate::host::ChildExit)> {

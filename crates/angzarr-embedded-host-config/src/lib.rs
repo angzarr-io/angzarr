@@ -92,7 +92,7 @@
 //!   initial_backoff_ms: 100     # this long first,
 //!   multiplier: 2.0             # this many times longer each retry,
 //!   max_backoff_ms: 5000        # at most this long,
-//!   jitter: 0.2                 # less up to this fraction of it at random
+//!   jitter: 0.2                 # more or less up to this fraction of it at random
 //! ```
 //!
 //! - **Versioned.** The file is stamped `schema_version` ([`KEY`]), an
@@ -408,8 +408,8 @@ pub struct RetryConfig {
     pub multiplier: f64,
     /// The longest wait between retries.
     pub max_backoff_ms: u64,
-    /// The most of each wait taken off at random, as a fraction of it (0
-    /// to 1).
+    /// The most each wait is moved either side at random, as a fraction
+    /// of it (0 to 1).
     pub jitter: f64,
 }
 

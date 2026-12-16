@@ -541,7 +541,10 @@ impl<R: Stores> AppBuilder<R> {
 
     /// How the kernel waits out a backoff and draws its jitter
     /// ([`Kernel::wait_with`]): until given, [`TokioWait`], on the timer
-    /// of the host's tokio runtime, with no thread of its own.
+    /// of the host's tokio runtime, with no thread of its own. Its draw is
+    /// the host's randomness for every backoff of the App's: the kernel's
+    /// retries, its bus's held deliveries, its rejoin and its kept writes
+    /// ([`TokioWait::drawing`] gives the host's own).
     pub fn wait_with(mut self, wait: Arc<dyn Wait>) -> AppBuilder<R> {
         self.seams.wait = wait;
         self
@@ -549,11 +552,12 @@ impl<R: Stores> AppBuilder<R> {
 
     /// The backoff its bus's serve rejoins on when it ends on a failure
     /// (decision 14.164; angzarr-project's `health.md` §6): each wait
-    /// `initial` times `multiplier` to the attempt, at most `max`, less up
-    /// to `jitter` of it at random, waited out on [`AppBuilder::wait_with`]'s
-    /// timer, and back to the first once a rejoined serve receives a
-    /// message. `cap` is not read: a serve rejoins until stopped. Until
-    /// given, gRPC's connection backoff (`crate::bus::REJOIN`).
+    /// `initial` times `multiplier` to the attempt, at most `max`, moved
+    /// up to `jitter` of it either side at random from the draw of
+    /// [`AppBuilder::wait_with`]'s wait, waited out on its timer, and back
+    /// to the first once a rejoined serve receives a message. `cap` is not
+    /// read: a serve rejoins until stopped. Until given, gRPC's connection
+    /// backoff (`crate::bus::REJOIN`).
     pub fn rejoin_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
         self.seams.rejoin = backoff;
         self
@@ -562,10 +566,11 @@ impl<R: Stores> AppBuilder<R> {
     /// The backoff a write the store's medium refused is retried on until
     /// it lands (decision 14.164; angzarr-project's `health.md` §4): each
     /// wait `initial` times `multiplier` to the attempt, at most `max`,
-    /// less up to `jitter` of it at random, on [`AppBuilder::wait_with`]'s
-    /// timer, back to the first once a kept write is done. `cap` is not
-    /// read: a kept write is retried until it lands. Until given, gRPC's
-    /// connection backoff (`crate::bus::REJOIN`).
+    /// moved up to `jitter` of it either side at random from the draw of
+    /// [`AppBuilder::wait_with`]'s wait, on its timer, back to the first
+    /// once a kept write is done. `cap` is not read: a kept write is
+    /// retried until it lands. Until given, gRPC's connection backoff
+    /// (`crate::bus::REJOIN`).
     pub fn retry_kept_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
         self.seams.kept = backoff;
         self

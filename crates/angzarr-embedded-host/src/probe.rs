@@ -322,6 +322,7 @@ fn supervisor(
         link: Default::default(),
         output,
         spawn,
+        draw: crate::host::default_draw(),
         hooks: Hooks::default(),
     })
 }

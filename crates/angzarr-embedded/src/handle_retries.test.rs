@@ -38,11 +38,16 @@ fn two_retries() -> OnRetryable {
 }
 
 /// Waits that complete at once, kept in order; every jitter draw `draw`
-/// (0 by default).
-#[derive(Default)]
+/// (0.5 by default: each wait the backoff's own, moved neither way).
 pub(crate) struct Waits {
     waited: Mutex<Vec<Duration>>,
     draw: f64,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits::drawing(0.5)
+    }
 }
 
 impl Waits {
