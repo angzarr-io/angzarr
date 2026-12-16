@@ -15,7 +15,7 @@
 //! its own and clears its entry once the step is done.
 
 use angzarr_ports::{is_fork, OutboxEntry};
-use angzarr_proto::v1::EventMeta;
+use angzarr_proto::v1::{EventMeta, Snapshot};
 
 use super::*;
 use crate::error::cover_text;
@@ -30,11 +30,14 @@ use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::v1::AngzarrReason;
 
 /// What a process manager's answer to one book came to once checked: its
-/// events, stamped for its instance's stream from `head` on, and its
-/// outputs, addressed and stamped.
+/// events, stamped for its instance's stream from `head` on, its outputs,
+/// addressed and stamped, and its state with the events folded in, as the
+/// snapshot at the last of them (snapshots.md §2: one mechanism for an
+/// aggregate's stream and an instance's, decision 14.166).
 struct Managed {
     pages: Vec<EventPage>,
     orders: Vec<Order>,
+    snapshot: Option<Snapshot>,
 }
 
 impl Run<'_> {
@@ -280,28 +283,22 @@ impl Run<'_> {
                 no_instance(manager, source, trigger, self.metrics);
                 return port.write_positions(position).await.map_err(store);
             };
-            let history = port.read_from(&instance, 0).await.map_err(store)?;
-            if !forked_in(&instance, &history.pages) {
+            let loaded = instance_history(port, manager, &instance).await;
+            let (history, head) = loaded.map_err(|e| failed(StepError::Kernel(e)))?;
+            if !history.forked_in(&instance) {
                 return Err(failed(StepError::Kernel(not_forked(&instance))));
             }
-            let started = history
-                .pages
-                .iter()
-                .any(|page| angzarr_router::page_event(page).is_some());
+            let started = history.snapshot.is_some()
+                || (history.pages.iter()).any(|page| angzarr_router::page_event(page).is_some());
             if !started && !manager.starts(event_type(trigger)) {
                 no_instance(manager, &instance, trigger, self.metrics);
                 return port.write_positions(position).await.map_err(store);
             }
-            let head = history.head().next_sequence;
+            let since = history.snapshot.as_ref().map(Snapshot::plain_sequence);
             let recorded_at = self.recorded_at(&history);
             let request = cpb::ProcessManagerRequest {
                 events: Some(book.clone()),
-                history: Some(EventBook {
-                    cover: Some(instance.clone()),
-                    next_sequence: Some(Sequence::at(head)),
-                    pages: history.pages,
-                    ..EventBook::default()
-                }),
+                history: Some(instance_book(&instance, history, head)),
                 recorded_at: Some(recorded_at),
             };
             let request = &request;
@@ -330,7 +327,10 @@ impl Run<'_> {
                 )
                 .await;
             match wrote {
-                Ok(Stepped::Landed) => {}
+                Ok(Stepped::Landed) => {
+                    let snapshot = managed.snapshot.clone();
+                    write_snapshot(port, &instance, snapshot, since, self.snapshots).await;
+                }
                 // Another instance did the step: none of this one's relayed.
                 Ok(Stepped::Covered) => return Ok(()),
                 Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
@@ -379,6 +379,7 @@ impl Run<'_> {
         response: cpb::ProcessManagerResponse,
         refused: Option<&angzarr_proto::v1::Uuid>,
     ) -> Result<Managed, KernelError> {
+        let state = response.state;
         if response.rules_version != manager.rules_version {
             return Err(KernelError::RulesVersionMismatch {
                 stream: Box::new(instance.clone()),
@@ -428,7 +429,19 @@ impl Run<'_> {
                 None => answered(&manager.name, &trigger, &meta, addressed),
             });
         }
-        Ok(Managed { pages, orders })
+        let snapshot = match (pages.last(), state) {
+            (Some(last), Some(state)) => Some(Snapshot {
+                sequence: last.sequence,
+                state: Some(state),
+                rules_version: manager.rules_version.clone(),
+            }),
+            _ => None,
+        };
+        Ok(Managed {
+            pages,
+            orders,
+            snapshot,
+        })
     }
 
     /// `outputs`, `manager`'s for one page of `source`, checked and
@@ -620,20 +633,15 @@ impl Run<'_> {
         };
         let mut races = 1;
         loop {
-            let history = match port.read_from(&instance, 0).await {
-                Ok(history) => history,
-                Err(e) => return store(e),
+            let (history, head) = match instance_history(port, manager, &instance).await {
+                Ok(loaded) => loaded,
+                Err(e) => return (false, Some(StepError::Kernel(e))),
             };
-            let head = history.head().next_sequence;
+            let since = history.snapshot.as_ref().map(Snapshot::plain_sequence);
             let recorded_at = self.recorded_at(&history);
             let request = cpb::ProcessManagerReactToRefusalRequest {
                 refused: Some(refused.clone()),
-                history: Some(EventBook {
-                    cover: Some(instance.clone()),
-                    next_sequence: Some(Sequence::at(head)),
-                    pages: history.pages,
-                    ..EventBook::default()
-                }),
+                history: Some(instance_book(&instance, history, head)),
                 recorded_at: Some(recorded_at),
             };
             let call = || manager.handler.react_to_refusal(&request);
@@ -660,7 +668,11 @@ impl Run<'_> {
                 .write_managed(&manager.name, events, None, &entries)
                 .await
             {
-                Ok(_landed) => {}
+                Ok(Stepped::Landed) => {
+                    let snapshot = managed.snapshot.clone();
+                    write_snapshot(port, &instance, snapshot, since, self.snapshots).await;
+                }
+                Ok(Stepped::Covered) => {}
                 Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
                     let backoff = self.retry.backoff(races - 1, self.wait.draw());
                     self.wait.wait(backoff).await;
@@ -692,7 +704,7 @@ impl Run<'_> {
     /// run's instant and the stream's last `recorded_at`, as an aggregate's
     /// are ([`crate::not_before`]), so the stream's `recorded_at` never
     /// goes backwards (identity-and-streams.md §5.4).
-    fn recorded_at(&self, history: &angzarr_ports::Slice) -> prost_types::Timestamp {
+    fn recorded_at(&self, history: &History) -> prost_types::Timestamp {
         crate::not_before(history.last_recorded_at.as_ref(), self.sampled.now)
     }
 }
@@ -718,10 +730,27 @@ fn instance_of(
         .then(|| cover_in(&manager.aggregate, source, correlation))
 }
 
-/// Whether `pages`, the whole of `instance`'s stream as read in its
-/// edition, hold its fork there: always on main.
-fn forked_in(instance: &Cover, pages: &[EventPage]) -> bool {
-    instance.edition.as_deref().is_none_or(str::is_empty) || pages.iter().any(is_fork)
+/// `manager`'s instance stream as its step loads it: the newest snapshot
+/// its registration takes (snapshots.md §3: its state type and rules
+/// version), then the events after it, as an aggregate's stream is loaded
+/// ([`read_history`]; decision 14.166), and the stream's head.
+async fn instance_history<S: Store>(
+    port: &mut StorePort<'_, S>,
+    manager: &ProcessManagerEntry,
+    instance: &Cover,
+) -> Result<(History, u64), KernelError> {
+    read_history(port, instance, |snapshot| manager.snapshot_usable(snapshot)).await
+}
+
+/// `history` of `instance`, at `head`, as a process manager is handed it:
+/// the snapshot it offers, then the events after it.
+fn instance_book(instance: &Cover, history: History, head: u64) -> EventBook {
+    EventBook {
+        cover: Some(instance.clone()),
+        snapshot: history.snapshot,
+        pages: history.pages,
+        next_sequence: Some(Sequence::at(head)),
+    }
 }
 
 /// The step for an instance not forked in the trigger's edition, refused

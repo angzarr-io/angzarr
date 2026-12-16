@@ -46,6 +46,7 @@ use angzarr_proto::v1::{Cover, EventPage, Snapshot, Uuid};
 use super::dead_letter::CallLetters;
 use super::log::{self, Lost};
 use super::publish::Publishing;
+use super::state_cache::StateCache;
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,
@@ -204,6 +205,8 @@ pub(crate) struct StorePort<'s, S> {
     letters: &'s CallLetters<'s>,
     /// Where a step's committed events are published, if anywhere.
     publish: Option<Publishing<'s>>,
+    /// The streams' latest states, when the kernel keeps them.
+    cache: Option<&'s StateCache>,
 }
 
 impl<'s, S> StorePort<'s, S> {
@@ -216,6 +219,34 @@ impl<'s, S> StorePort<'s, S> {
             store,
             letters,
             publish,
+            cache: None,
+        }
+    }
+
+    /// This port, keeping the streams' latest states in `cache`.
+    pub(crate) fn cached(mut self, cache: Option<&'s StateCache>) -> StorePort<'s, S> {
+        self.cache = cache;
+        self
+    }
+
+    /// `stream`'s state as the cache holds it, if it keeps one.
+    pub(crate) fn cached_state(&self, stream: &Cover) -> Option<Snapshot> {
+        self.cache?.get(stream)
+    }
+
+    /// `snapshot` kept as `stream`'s latest state, when the port keeps
+    /// them.
+    pub(crate) fn keep_state(&self, stream: &Cover, snapshot: &Snapshot) {
+        if let Some(cache) = self.cache {
+            cache.put(stream, snapshot);
+        }
+    }
+
+    /// `stream`'s cached state dropped: it claims events the stream does
+    /// not hold.
+    pub(crate) fn forget_state(&self, stream: &Cover) {
+        if let Some(cache) = self.cache {
+            cache.forget(stream);
         }
     }
 

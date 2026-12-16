@@ -621,6 +621,87 @@ mod snapshot {
         (used, prepared.stream().state().cents)
     }
 
+    /// Account 1's cents as a kernel keeping states in `cache` loads it.
+    fn cents_cached(store: &MemoryStore, cache: &crate::StateCache) -> i64 {
+        let registry = registry();
+        let kernel = crate::Kernel::new(&registry).state_cache(cache.clone());
+        let loaded = kernel
+            .load::<Account, _>(store, &cover("account", 1))
+            .ready();
+        loaded.unwrap().0.state().cents
+    }
+
+    /// The state cache is read before the store's snapshot, under the
+    /// same checks (decision 14.166): a cached state the rules take is
+    /// used (its poison shows), one under other rules is not. Guards a
+    /// cache that skips the snapshot checks, or is never read.
+    #[test]
+    fn a_cached_state_is_used_before_the_stores_snapshot_under_its_checks() {
+        let store = MemoryStore::new();
+        opened(&store, &registry(), 1, 100);
+        let stream = cover("account", 1);
+        store
+            .write_snapshot(sref(&stream), &poisoned("v2", 999))
+            .ready()
+            .unwrap();
+        let cache = crate::StateCache::new(64 * 1024);
+        cache.put(&stream, &poisoned("v2", 555));
+        assert_eq!(cents_cached(&store, &cache), 555, "the cached state");
+        let stale = crate::StateCache::new(64 * 1024);
+        stale.put(&stream, &poisoned("v1", 555));
+        assert_eq!(
+            cents_cached(&store, &stale),
+            999,
+            "the store's, the cached refused"
+        );
+    }
+
+    /// A cached state at or past the stream's head (a purge left it, or it
+    /// was kept ahead of the events) is forgotten, and the stream read
+    /// from its start. Guards a cache that offers events the stream does
+    /// not hold.
+    #[test]
+    fn a_cached_state_past_the_head_is_forgotten() {
+        let store = MemoryStore::new();
+        opened(&store, &registry(), 1, 100);
+        let stream = cover("account", 1);
+        let cache = crate::StateCache::new(64 * 1024);
+        let ahead = Snapshot {
+            sequence: Some(crate::v1::Sequence::at(5)),
+            ..poisoned("v2", 555)
+        };
+        cache.put(&stream, &ahead);
+        assert_eq!(cents_cached(&store, &cache), 100, "folded from 0");
+        assert_eq!(cache.held(), 0, "{cache:?}");
+    }
+
+    /// A step that commits keeps its state in the cache whether or not the
+    /// snapshot policy stores it; the next step's load starts from it.
+    /// Guards a cache the policy gates.
+    #[test]
+    fn a_committed_state_is_cached_whatever_the_policy() {
+        let registry = registry();
+        let store = MemoryStore::new();
+        let cache = crate::StateCache::new(64 * 1024);
+        let rarely = crate::SnapshotPolicy::every(std::num::NonZeroU64::new(100).unwrap());
+        let kernel = crate::Kernel::new(&registry)
+            .on_retryable(crate::toys::no_retries())
+            .snapshot_policy(&rarely)
+            .state_cache(cache.clone());
+        let stream = cover("account", 1);
+        for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(7))] {
+            let book = command(stream.clone(), cmd.to_any()).id(id);
+            let sampled = at(10 + id as i64);
+            let answered = kernel.handle::<Account, _>(&store, book, &sampled);
+            answered.ready().unwrap();
+        }
+        let stored = store.read_snapshot(sref(&stream)).ready().unwrap();
+        assert_eq!(stored, None, "the policy stored none");
+        let cached = cache.get(&stream).map(|s| s.plain_sequence());
+        assert_eq!(cached, Some(1), "the state at the last event");
+        assert_eq!(cents_cached(&store, &cache), 7);
+    }
+
     #[test]
     fn a_snapshot_under_another_rules_version_is_discarded() {
         let registry = registry();

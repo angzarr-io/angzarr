@@ -88,8 +88,8 @@ use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, StreamCaughtUp}
 use angzarr_embedded::{
     CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
     HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
-    Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StoreError, StreamRef, Wait,
-    WriteWatch, WriteWatches,
+    Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache, StoreError,
+    StreamRef, Wait, WriteWatch, WriteWatches,
 };
 use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
@@ -470,6 +470,7 @@ pub struct AppBuilder<R: Stores> {
     failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
+    cache: Option<StateCache>,
     exposed: BTreeMap<String, Expose>,
     /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
     /// [`AppBuilder::bus_from_store`]), with the key of the store it
@@ -672,6 +673,16 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// Keeps the latest state of each aggregate and process manager stream
+    /// its kernels step in memory, in snapshot form, within `budget` bytes
+    /// across every store, least recently used first out (decision 14.166;
+    /// [`StateCache`]): filled on demand, never warmed at a start. None
+    /// until given.
+    pub fn state_cache(mut self, budget: usize) -> AppBuilder<R> {
+        self.cache = Some(StateCache::new(budget));
+        self
+    }
+
     /// Which of the snapshots each aggregate's state offers are stored, per
     /// aggregate ([`Kernel::snapshot_policy`]): one at every write until given.
     pub fn snapshot_policy(mut self, snapshots: SnapshotPolicy) -> AppBuilder<R> {
@@ -727,6 +738,7 @@ impl<R: Stores> AppBuilder<R> {
             failures: self.failures,
             retry: self.retry,
             snapshots: self.snapshots,
+            cache: self.cache,
             conditions: self.conditions.clone(),
             watches: WriteWatches::new(self.conditions.clone()),
         });
@@ -761,7 +773,7 @@ impl<R: Stores> AppBuilder<R> {
         }
         app.resumed = failed;
         if let Some((key, planned)) = self.bus {
-            let memory = app.memory_of(&key);
+            let held = app.held_of(&key);
             let watch = match app.watched_store(&key).await {
                 Ok((_, watch)) => watch,
                 Err(cause) => {
@@ -769,7 +781,7 @@ impl<R: Stores> AppBuilder<R> {
                     return Err(Misconfigured::StoreRefused { cause });
                 }
             };
-            match crate::bus::start(planned, app.core.clone(), memory, watch, &*spawn).await {
+            match crate::bus::start(planned, app.core.clone(), held, watch, &*spawn).await {
                 crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
                 crate::bus::Started::Refused(refused) => {
                     app.shutdown().await;
@@ -1019,6 +1031,7 @@ impl<R: Stores> App<R> {
             failures: HandlerFailures::new(),
             retry: OnRetryable::default(),
             snapshots: SnapshotPolicy::default(),
+            cache: None,
             exposed: BTreeMap::new(),
             bus: None,
             spawn: None,
@@ -1032,7 +1045,24 @@ impl<R: Stores> App<R> {
     /// and the runtime's memory of that store's handlers' failures
     /// (decision 14.165).
     pub fn kernel_in(&self, key: &R::Key) -> Kernel<'_> {
-        self.core.kernel(self.memory_of(key))
+        self.core.kernel(self.held_of(key))
+    }
+
+    /// The state cache its kernels keep the streams' latest states in, when
+    /// the host gave it one ([`AppBuilder::state_cache`]): how much it
+    /// holds, against its budget.
+    pub fn state_cache(&self) -> Option<&StateCache> {
+        self.core.cache.as_ref()
+    }
+
+    /// What the application holds in memory of the store of `key`: its
+    /// handlers' failures ([`App::memory_of`]) and its name, its view of
+    /// the state cache.
+    pub(crate) fn held_of(&self, key: &R::Key) -> Held {
+        Held {
+            memory: self.memory_of(key),
+            store: self.stores.named(key),
+        }
     }
 
     /// What the application holds in memory of the failures of the store
@@ -1068,6 +1098,9 @@ pub(crate) struct Core {
     failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
+    /// The streams' latest states, when the host keeps them
+    /// ([`AppBuilder::state_cache`]): one budget, each store its own view.
+    cache: Option<StateCache>,
     /// The runtime's own conditions ([`App::runtime_conditions`]): what its
     /// bus's serve pauses on.
     conditions: RuntimeConditions,
@@ -1084,16 +1117,26 @@ struct Watched<K> {
     ticking: Option<crate::wedged::Watching>,
 }
 
+/// What the runtime holds in memory of one store: what it keeps of its
+/// handlers' failures (decision 14.165), and the store's name, whose view
+/// of the state cache its kernels keep states in.
+#[derive(Clone)]
+pub(crate) struct Held {
+    pub(crate) memory: Arc<RuntimeMemory>,
+    pub(crate) store: String,
+}
+
 impl Core {
     /// The kernel over the registry, with its settings and every port,
-    /// holding what it keeps of its handlers' failures in `memory`.
-    pub(crate) fn kernel(&self, memory: Arc<RuntimeMemory>) -> Kernel<'_> {
+    /// holding what it keeps of one store's handlers' failures and states
+    /// as `held` says.
+    pub(crate) fn kernel(&self, held: Held) -> Kernel<'_> {
         let seams = &self.seams;
         let mut kernel = Kernel::new(&self.registry)
             .on_handler_failure(self.failure.mode)
             .park_bound(self.failure.park_bound)
             .handler_failures(&self.failures)
-            .remember_in(memory)
+            .remember_in(held.memory)
             .on_retryable(self.retry)
             .snapshot_policy(&self.snapshots)
             .wait_with(&*seams.wait);
@@ -1111,6 +1154,9 @@ impl Core {
         }
         if let Some(cap) = seams.window_cap {
             kernel = kernel.window_cap(cap);
+        }
+        if let Some(cache) = &self.cache {
+            kernel = kernel.state_cache(cache.for_store(&held.store));
         }
         kernel
     }

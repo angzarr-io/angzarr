@@ -63,6 +63,10 @@ struct Answers {
     refusals: Arc<Mutex<Vec<cpb::ProcessManagerReactToRefusalRequest>>>,
     /// An output its refusal callback answers beside its event.
     refusal_output: Option<cpb::Output>,
+    /// The state it answers with its events, as a client library fills
+    /// it: how many pages it has been handed, folded from the snapshot
+    /// it was offered and the history after it.
+    keeps_state: bool,
 }
 
 /// The source sequence of the event `onboarding`'s refusal callback
@@ -85,8 +89,23 @@ impl Default for Answers {
             refusal_fails_times: None,
             refusals: Arc::default(),
             refusal_output: None,
+            keeps_state: false,
         }
     }
+}
+
+/// `onboarding`'s state as `req` hands it: the offered snapshot's count,
+/// plus one per event page after it.
+fn folded(req: &cpb::ProcessManagerRequest) -> u64 {
+    let history = req.history.clone().unwrap_or_default();
+    let offered = (history.snapshot.and_then(|s| s.state))
+        .map(|state| {
+            use prost::Message as _;
+            let decoded = ledger::LedgerSnapshot::decode(&state.value[..]);
+            decoded.unwrap().next_source
+        })
+        .unwrap_or_default();
+    offered + history.pages.len() as u64
 }
 
 /// The process manager, named `name` (its instances' aggregate too): its
@@ -120,6 +139,17 @@ impl ProcessManagerHandler for Onboarding {
             rules_version: self.answers.reported.to_string(),
             ..cpb::ProcessManagerResponse::default()
         };
+        if self.answers.keeps_state {
+            let handed = req
+                .events
+                .as_ref()
+                .map_or(0, |book| book.pages.len() as u64);
+            let state = ledger::LedgerSnapshot {
+                next_source: folded(req) + handed,
+                total: 0,
+            };
+            response.state = Some(crate::pack(&state));
+        }
         for page in &req.events.clone().unwrap_or_default().pages {
             let at = page.sequence.unwrap_or_default();
             let cause = self.answers.cause.unwrap_or(Some(at));
@@ -2252,4 +2282,149 @@ fn a_process_managers_refusal_letters_replay_runs_the_callback_once() {
         .unwrap();
     assert_eq!(refusals.lock().unwrap().len(), 2, "not run again");
     assert_eq!(one_kept(&kernel, &store).replays, [replayed.replay]);
+}
+
+// ------------------------------------------- snapshots (decision 14.166)
+
+/// A process manager's state is snapshotted by the aggregate's one
+/// mechanism (snapshots.md §2): the state its answer carries is stored at
+/// the instance's last event, and offered with its next step, which is
+/// handed only the events after it. Guards a process manager refolded
+/// from its stream's start on every step, and a snapshot offered beside
+/// the events it already holds (folded twice).
+#[test]
+fn a_process_managers_state_is_snapshotted_and_offered_with_its_next_step() {
+    let answers = Answers {
+        keeps_state: true,
+        ..Answers::default()
+    };
+    let (registry, handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
+    run(&store, &registry, &log, AccountCmd::Deposit(6), 3);
+    let handed = handed.lock().unwrap().clone();
+    let offered: Vec<_> = (handed.iter())
+        .map(|req| {
+            let history = req.history.clone().unwrap_or_default();
+            let at = history.snapshot.map(|s| s.plain_sequence());
+            (at, history.pages.len(), folded(req))
+        })
+        .collect();
+    assert_eq!(offered, [(None, 0, 0), (Some(0), 0, 1), (Some(1), 0, 2)]);
+    let stored = store.read_snapshot(sref(&instance(None))).ready().unwrap();
+    assert_eq!(stored.map(|s| s.plain_sequence()), Some(2));
+}
+
+/// A snapshot of an instance under a rules version its registration does
+/// not take is never offered (snapshots.md §3, §4): the step is handed the
+/// instance's whole stream. Guards a snapshot offered on its type alone.
+#[test]
+fn an_instances_snapshot_under_another_rules_version_is_not_offered() {
+    let (registry, handed) = registered(OPENED, Answers::default());
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let snapshot = crate::v1::Snapshot {
+        sequence: Some(Sequence::at(0)),
+        state: Some(crate::pack(&ledger::LedgerSnapshot {
+            next_source: 1,
+            total: 0,
+        })),
+        rules_version: "2.0.0".to_string(),
+    };
+    let stream = instance(None);
+    store
+        .write_snapshot(sref(&stream), &snapshot)
+        .ready()
+        .unwrap();
+    run(&store, &registry, &log, AccountCmd::Deposit(5), 2);
+    let handed = handed.lock().unwrap().clone();
+    let history = handed[1].history.clone().unwrap_or_default();
+    assert_eq!((history.snapshot, history.pages.len()), (None, 1));
+}
+
+/// `payload` handled through a kernel over `store` keeping states in
+/// `cache` and storing a snapshot only every thousand events.
+fn run_cached(
+    store: &MemoryStore,
+    registry: &Registry,
+    cache: &crate::StateCache,
+    payload: AccountCmd,
+    n: u128,
+) {
+    let rarely = crate::SnapshotPolicy::every(std::num::NonZeroU64::new(1000).unwrap());
+    let kernel = Kernel::new(registry)
+        .on_retryable(no_retries())
+        .snapshot_policy(&rarely)
+        .state_cache(cache.clone());
+    let _answered = kernel
+        .handle::<Account, _>(store, to_account(payload, n, None), &at(n as i64))
+        .ready();
+}
+
+/// The state cache holds an instance's latest state whether or not the
+/// snapshot policy stores it, and its next step is offered it from there,
+/// the store holding none (decision 14.166). Guards a cache filled only
+/// from the store, and one the snapshot policy gates.
+#[test]
+fn a_cached_state_is_offered_where_the_store_holds_no_snapshot() {
+    let answers = Answers {
+        keeps_state: true,
+        ..Answers::default()
+    };
+    let (registry, handed) = registered(OPENED, answers);
+    let store = MemoryStore::new();
+    let cache = crate::StateCache::new(64 * 1024);
+    run_cached(&store, &registry, &cache, AccountCmd::Open, 1);
+    run_cached(&store, &registry, &cache, AccountCmd::Deposit(5), 2);
+    let stored = store.read_snapshot(sref(&instance(None))).ready().unwrap();
+    assert_eq!(stored, None, "the policy stored none");
+    let handed = handed.lock().unwrap().clone();
+    let history = handed[1].history.clone().unwrap_or_default();
+    let offered = history.snapshot.map(|s| s.plain_sequence());
+    assert_eq!(
+        (offered, history.pages.len(), folded(&handed[1])),
+        (Some(0), 0, 1)
+    );
+    assert!(cache.held() >= 1, "{cache:?}");
+}
+
+/// A cache of no budget keeps nothing: each step is handed the whole
+/// stream. Guards a budget the cache does not hold to.
+#[test]
+fn a_cache_of_no_budget_offers_nothing() {
+    let answers = Answers {
+        keeps_state: true,
+        ..Answers::default()
+    };
+    let (registry, handed) = registered(OPENED, answers);
+    let store = MemoryStore::new();
+    let cache = crate::StateCache::new(0);
+    run_cached(&store, &registry, &cache, AccountCmd::Open, 1);
+    run_cached(&store, &registry, &cache, AccountCmd::Deposit(5), 2);
+    let handed = handed.lock().unwrap().clone();
+    let history = handed[1].history.clone().unwrap_or_default();
+    assert_eq!((history.snapshot, history.pages.len()), (None, 1));
+    assert_eq!((cache.held(), cache.used()), (0, 0));
+}
+
+/// A cache is filled on demand, never warmed: a new one over a store
+/// holding a snapshot is empty until a step loads the stream, and then
+/// holds what the store answered.
+#[test]
+fn a_new_cache_is_empty_until_a_step_loads_a_stream() {
+    let answers = Answers {
+        keeps_state: true,
+        ..Answers::default()
+    };
+    let (registry, handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let cache = crate::StateCache::new(64 * 1024);
+    assert_eq!(cache.held(), 0, "nothing at its start");
+    run_cached(&store, &registry, &cache, AccountCmd::Deposit(5), 2);
+    let handed = handed.lock().unwrap().clone();
+    let history = handed[1].history.clone().unwrap_or_default();
+    assert_eq!(history.snapshot.map(|s| s.plain_sequence()), Some(0));
+    assert!(cache.held() >= 1, "{cache:?}");
 }

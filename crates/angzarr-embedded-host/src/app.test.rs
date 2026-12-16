@@ -1923,6 +1923,35 @@ mod parts {
         assert_eq!(stored, [None, Some(1), Some(1)]);
     }
 
+    /// The app's kernels keep each stream's latest state in the cache the
+    /// host budgets, whatever the snapshot policy stores, and each store's
+    /// streams apart: one cover stepped in two stores is two states held
+    /// (decision 14.166). Guards a cache the App never hands its kernels,
+    /// and one shared across stores by cover.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_apps_kernels_keep_each_stores_states_in_its_cache() {
+        let mut registry = Registry::new();
+        registry
+            .command_handler("stated", Stated, descriptor("stated"))
+            .unwrap();
+        let rarely = std::num::NonZeroU64::new(1000).unwrap();
+        let app = App::builder(Projects::default(), registry)
+            .spawn_on(crate::counted::current())
+            .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(rarely))
+            .state_cache(64 * 1024)
+            .start()
+            .await
+            .expect("the app starts");
+        let cache = app.state_cache().expect("a cache").clone();
+        assert_eq!(cache.held(), 0, "never warmed");
+        for key in ["a", "b"] {
+            let (key, at) = (key.to_string(), sampled(1));
+            app.handle_in(&key, meet("stated", 1), &at).await.unwrap();
+        }
+        assert_eq!(cache.held(), 2, "{cache:?}");
+        assert!(cache.used() <= cache.budget(), "{cache:?}");
+    }
+
     /// One MemoryStore per project, opened by name.
     #[derive(Default)]
     struct Projects(Mutex<BTreeMap<String, Arc<MemoryStore>>>);

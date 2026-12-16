@@ -132,6 +132,7 @@ use super::policy::{
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
 use super::route::{self, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
+use super::state_cache::StateCache;
 use super::store::StreamRef;
 use super::store::{Advance, DeadLetter, Store, StoreError, StorePort};
 use super::stream::{Envelope, Stream};
@@ -167,6 +168,9 @@ pub struct Kernel<'k> {
     wait: &'k dyn Wait,
     sync_deadline: Option<std::time::Duration>,
     snapshots: &'k SnapshotPolicy,
+    /// The streams' latest states, when the host keeps them
+    /// ([`Kernel::state_cache`]).
+    cache: Option<StateCache>,
     publish: Option<&'k dyn crate::Publishes>,
     window_cap: u64,
     metrics: &'k dyn Metrics,
@@ -596,6 +600,7 @@ impl<'k> Kernel<'k> {
             wait: default_wait(THREADS),
             sync_deadline: default_sync_deadline(THREADS),
             snapshots: &EVERY_WRITE,
+            cache: None,
             publish: None,
             window_cap: DEFAULT_WINDOW_CAP,
             metrics: DEFAULT_METRICS,
@@ -689,6 +694,26 @@ impl<'k> Kernel<'k> {
         self
     }
 
+    /// Holds the latest state of each aggregate and process manager stream
+    /// it steps in `cache`, in snapshot form, so the next step on the
+    /// stream reads only the events after it ([`StateCache`]; decision
+    /// 14.166): filled on demand, within the byte budget the host gave it.
+    /// None unless given.
+    pub fn state_cache(mut self, cache: StateCache) -> Kernel<'k> {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// The store port of a call on `store`, its letters `letters`: where
+    /// the kernel publishes, and the state cache it keeps.
+    pub(crate) fn port<'s, S>(
+        &'s self,
+        store: &'s S,
+        letters: &'s CallLetters<'s>,
+    ) -> StorePort<'s, S> {
+        StorePort::new(store, letters, self.publishing()).cached(self.cache.as_ref())
+    }
+
     /// Which of the snapshots each aggregate's state offers this kernel stores.
     pub fn snapshots(&self) -> &SnapshotPolicy {
         self.snapshots
@@ -776,7 +801,7 @@ impl<'k> Kernel<'k> {
         position: u64,
     ) -> Result<bool, StoreError> {
         let letters = CallLetters::new(self.dead_letters, None);
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let at = (handler, stream, position);
         stopped_by(self.halts_of(handler), self.registry, &mut port, at).await
     }
@@ -940,7 +965,7 @@ impl<'k> Kernel<'k> {
             });
         }
         let letters = CallLetters::new(self.dead_letters, None);
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let registry = self.registry;
         let usable =
             |snapshot: &angzarr_proto::v1::Snapshot| registry.snapshot_usable(D::NAME, snapshot);
@@ -1217,7 +1242,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Handled, Failure<Rejected>> {
         self.outbox_kept(store).map_err(Failure::Kernel)?;
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let handled = self
             .chain(&mut port, &letters, checked, sampled, waited)
             .await;
@@ -1344,7 +1369,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         self.outbox_kept(store).map_err(Failure::Kernel)?;
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let resumed = self.resume_on(&mut port, &letters, sampled).await;
         match lettered(resumed.map(Handled::Applied), letters.take())? {
             Handled::Applied(recorded) => Ok(recorded),
@@ -1404,7 +1429,7 @@ impl<'k> Kernel<'k> {
             return Ok(0);
         }
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let book = EventBook {
             cover: Some(stream.to_cover()),
             snapshot: None,

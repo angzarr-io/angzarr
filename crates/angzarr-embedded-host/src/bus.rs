@@ -83,13 +83,12 @@ use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::{ComponentKind, RuntimeCondition};
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox,
-    Processed, ReadStore, RuntimeMemory, Spawn, Store, StoreError, Timestamp, Wait, Watch,
-    WriteWatch,
+    Processed, ReadStore, Spawn, Store, StoreError, Timestamp, Wait, Watch, WriteWatch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
 
-use crate::app::Core;
+use crate::app::{Core, Held};
 use crate::spawn::{spawned, Joined};
 
 /// One component the App's bus serves: a projector over its scope, or a
@@ -287,7 +286,7 @@ type Subscribed = Result<CaughtUp, Misconfigured>;
 pub(crate) type Launch = Box<
     dyn FnOnce(
             Arc<Core>,
-            Arc<RuntimeMemory>,
+            Held,
             Arc<WriteWatch>,
             Vec<BusSubscription>,
             Stop,
@@ -429,10 +428,10 @@ where
     P: PullTransport + Send + Sync + 'static,
     P::Error: Diagnostic,
 {
-    Box::new(move |core, memory, watch, subscriptions, stop, told| {
+    Box::new(move |core, held, watch, subscriptions, stop, told| {
         Box::pin(async move {
             let store = observed(store, &core, watch);
-            let kernel = core.kernel(memory);
+            let kernel = core.kernel(held);
             let clock = wall_clock;
             let host = BusHost::new(
                 &store,
@@ -470,10 +469,10 @@ where
         + Sync
         + 'static,
 {
-    Box::new(move |core, memory, watch, subscriptions, stop, told| {
+    Box::new(move |core, held, watch, subscriptions, stop, told| {
         Box::pin(async move {
             let store = observed(store, &core, watch);
-            let kernel = core.kernel(memory);
+            let kernel = core.kernel(held);
             let clock = wall_clock;
             let host = BusHost::new(
                 &store,
@@ -543,14 +542,14 @@ const DROPPED: &str = "the host's spawner dropped the bus's serve before its end
 pub(crate) async fn start(
     planned: Planned,
     core: Arc<Core>,
-    memory: Arc<RuntimeMemory>,
+    held: Held,
     watch: Arc<WriteWatch>,
     spawn: &dyn Spawn,
 ) -> Started {
     let kinds = kinds(&planned.subscriptions);
     let (stop_handle, stop) = angzarr_bus::stop();
     let (told, said) = oneshot::channel();
-    let serving = (planned.launch)(core, memory, watch, planned.subscriptions, stop, told);
+    let serving = (planned.launch)(core, held, watch, planned.subscriptions, stop, told);
     let task = spawned(spawn, serving);
     match said.await {
         Ok(Ok(caught_up)) => Started::Serving(Hosted {

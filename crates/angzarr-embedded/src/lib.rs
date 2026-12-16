@@ -131,6 +131,7 @@ mod retained;
 mod root;
 mod route;
 mod snapshot_policy;
+mod state_cache;
 mod store;
 mod stream;
 mod sync;
@@ -247,6 +248,7 @@ pub use registry::{Registry, UpcastersChecked};
 pub use retained::{KeptWrite, Retained, Retention};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
+pub use state_cache::StateCache;
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetter, DeadLetterAt, DeadLetterKey,

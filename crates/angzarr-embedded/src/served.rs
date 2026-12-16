@@ -41,7 +41,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let run = Run::new(self, &sampled, &letters);
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(&mut port, run, policy, marked)).await;
@@ -136,7 +136,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), KernelError> {
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, owner).await;
         self.settled_on_open(run, &mut port, relayed).await
@@ -260,7 +260,7 @@ impl<'k> Kernel<'k> {
             true => write_at_cap(&letters, payload, component, Cause::Kernel(&error), attempt),
             false => dead_letter::write(&letters, payload, component, Cause::Kernel(&error)),
         }
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let passes = self.projector_passes(name, &failure);
         if let (false, Some((stream, _))) = (passes, at) {
             let halts = self.halts_of(name);
@@ -291,7 +291,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<Recorded, Failure<Infallible>> {
         let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters);
         if angzarr_router::page_event(page).is_none() {
             let position = Advance {
@@ -337,7 +337,7 @@ impl<'k> Kernel<'k> {
             ..EventBook::default()
         });
         dead_letter::write(&letters, payload, component, Cause::Kernel(&error));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         port.write_letters(Some((stream, sequence))).await
     }
 }

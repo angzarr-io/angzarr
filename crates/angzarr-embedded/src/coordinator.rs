@@ -384,19 +384,28 @@ pub(crate) async fn read<S: Store>(
     })
 }
 
-/// `stream`'s history and its head, as step 3 loads it: the newest
-/// snapshot `usable` takes, and the events after it. A snapshot at or past
-/// the head is not usable: the stream is read from 0.
+/// `stream`'s history and its head, as step 3 loads it: the state the
+/// port's cache holds of it, else the newest snapshot the store holds,
+/// either only if `usable` takes it, and the events after it. A snapshot
+/// at or past the head is not usable: the stream is read from 0, and the
+/// cache forgets it. A usable snapshot the store answered is kept in the
+/// cache (filled on demand, decision 14.166).
 pub(crate) async fn read_history<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
     usable: impl Fn(&Snapshot) -> bool,
 ) -> Result<(History, u64), KernelError> {
-    let snapshot = port
-        .read_snapshot(stream)
-        .await
-        .map_err(KernelError::Store)?
-        .filter(|s| usable(s));
+    let snapshot = match port.cached_state(stream).filter(|s| usable(s)) {
+        Some(cached) => Some(cached),
+        None => {
+            let stored = port.read_snapshot(stream).await;
+            let stored = stored.map_err(KernelError::Store)?.filter(|s| usable(s));
+            if let Some(stored) = &stored {
+                port.keep_state(stream, stored);
+            }
+            stored
+        }
+    };
     let from = snapshot.as_ref().map_or(0, |s| s.plain_sequence() + 1);
     let mut slice = port
         .read_from(stream, from)
@@ -408,6 +417,7 @@ pub(crate) async fn read_history<S: Store>(
         // unusable, like one under other rules, and the stream is read
         // from its events.
         (Some(s), read) if s.plain_sequence() >= read.next_sequence => {
+            port.forget_state(stream);
             slice = port
                 .read_from(stream, 0)
                 .await
@@ -813,12 +823,13 @@ pub(crate) struct Decided {
     pub(crate) history: Vec<EventPage>,
 }
 
-/// Write `snapshot` of `stream` over the one it has, when `policy` says
-/// it is due: the store keeps the newest only (decision 14.40), and the
-/// policy counts the events since `since`, the snapshot the write's load
-/// started from. A snapshot is a cache: the events are committed already,
-/// so a failed write fails nothing, and the next load replays from the
-/// snapshot it finds.
+/// Keep `snapshot` as `stream`'s latest state in the port's cache, then
+/// write it over the one the store has, when `policy` says it is due:
+/// the store keeps the newest only (decision 14.40), and the policy counts
+/// the events since `since`, the snapshot the write's load started from.
+/// A snapshot is a cache: the events are committed already, so a failed
+/// write fails nothing, and the next load replays from the snapshot it
+/// finds.
 pub(crate) async fn write_snapshot<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
@@ -826,6 +837,9 @@ pub(crate) async fn write_snapshot<S: Store>(
     since: Option<u64>,
     policy: &SnapshotPolicy,
 ) {
+    if let Some(snapshot) = &snapshot {
+        port.keep_state(stream, snapshot);
+    }
     let due = snapshot.filter(|s| policy.due(&stream.aggregate, since, s.plain_sequence()));
     if let Some(snapshot) = due {
         let _ = port.write_snapshot(stream, &snapshot).await;

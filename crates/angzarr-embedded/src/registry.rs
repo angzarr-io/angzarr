@@ -111,6 +111,9 @@ pub(crate) struct ProcessManagerEntry {
     events: Vec<String>,
     /// The rules version it is registered at: its answers must report it.
     pub(crate) rules_version: String,
+    /// The full name of its state's type: the snapshots of its instances
+    /// it takes are of it (snapshots.md §3).
+    state_type: String,
     pub(crate) handler: Box<dyn DynProcessManagerHandler>,
 }
 
@@ -148,8 +151,19 @@ impl ProcessManagerEntry {
             sends: declared.sends.clone(),
             events: declared.events.clone(),
             rules_version: descriptor.rules_version.clone(),
+            state_type: (declared.state.as_ref()).map_or_else(String::new, |s| s.type_name.clone()),
             handler,
         })
+    }
+
+    /// Whether `snapshot` of one of its instances may be offered with a
+    /// step (snapshots.md §3): its state of the type it registered, its
+    /// rules version passing the compatibility rule against its own (§4),
+    /// as an aggregate's is judged.
+    pub(crate) fn snapshot_usable(&self, snapshot: &angzarr_proto::v1::Snapshot) -> bool {
+        let typed = (snapshot.state.as_ref())
+            .is_some_and(|s| super::payload::type_name(&s.type_url) == self.state_type);
+        typed && super::catalog::compatible(&snapshot.rules_version, &self.rules_version)
     }
 
     /// Whether an event of `event_type` (its full name) may start an

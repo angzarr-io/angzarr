@@ -358,7 +358,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<StreamCaughtUp, CatchUpError> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let from = port.position(name, &cover).await.map_err(unavailable)?;
         let head = port.head(&cover).await.map_err(unavailable)?;
         let ran = Ran {

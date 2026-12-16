@@ -332,7 +332,7 @@ impl<'k> Kernel<'k> {
             position: held.position,
         });
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let ran = replaying
             .run_owed(&mut port, &letters, handler, &stream, sampled)
             .await;
@@ -386,7 +386,7 @@ impl<'k> Kernel<'k> {
         }];
         let moved: &[Advance<'_>] = if stays { &advance } else { &[] };
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let mut run = Run::new(self, sampled, &letters);
         let ran = match again {
             Again::Events(book, receiver) => {
@@ -448,6 +448,7 @@ impl<'k> Kernel<'k> {
             wait: self.wait,
             sync_deadline: self.sync_deadline,
             snapshots: self.snapshots,
+            cache: self.cache.clone(),
             publish: self.publish,
             window_cap: self.window_cap,
             metrics: self.metrics,
@@ -498,7 +499,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Option<Result<Vec<StreamCaughtUp>, CatchUpError>> {
         let letters = CallLetters::new(self.dead_letters, None);
-        let mut port = StorePort::new(store, &letters, self.publishing());
+        let mut port = self.port(store, &letters);
         let sources = self.registry.sources_of(handler);
         let held = match port.held_streams(handler, &sources).await {
             Ok(held) => held,
