@@ -530,16 +530,77 @@ fn park() -> ! {
     }
 }
 
+/// What a fake's health holds: its liveness and readiness statuses, and
+/// whether its liveness is not served (answered NOT_FOUND).
+#[derive(Clone, Copy)]
+struct Held {
+    liveness: i32,
+    readiness: i32,
+    liveness_unserved: bool,
+}
+
+impl Held {
+    /// Both statuses `status`, both served.
+    fn both(status: ServingStatus) -> Held {
+        Held {
+            liveness: status as i32,
+            readiness: status as i32,
+            liveness_unserved: false,
+        }
+    }
+
+    /// `byte`, read from the control socket, applied: `1` both SERVING,
+    /// `R` readiness SERVING, `r` readiness NOT_SERVING, `n` liveness not
+    /// served, anything else both NOT_SERVING.
+    fn told(self, byte: u8) -> Held {
+        let not_serving = ServingStatus::NotServing as i32;
+        match byte {
+            b'1' => Held::both(ServingStatus::Serving),
+            b'R' => Held {
+                readiness: ServingStatus::Serving as i32,
+                ..self
+            },
+            b'r' => Held {
+                readiness: not_serving,
+                ..self
+            },
+            b'n' => Held {
+                liveness_unserved: true,
+                ..self
+            },
+            _ => Held::both(ServingStatus::NotServing),
+        }
+    }
+
+    /// The status of `service`: each name's own; the overall status
+    /// (`""`) NOT_SERVING while the two differ; NOT_FOUND for a name not
+    /// served.
+    fn of(&self, service: &str) -> Result<i32, Status> {
+        use angzarr_proto_transport_embedded::child_protocol::{
+            LIVENESS_SERVICE, READINESS_SERVICE,
+        };
+        match service {
+            LIVENESS_SERVICE if self.liveness_unserved => Err(Status::not_found(service)),
+            LIVENESS_SERVICE => Ok(self.liveness),
+            READINESS_SERVICE => Ok(self.readiness),
+            "" if self.liveness == self.readiness => Ok(self.liveness),
+            "" => Ok(ServingStatus::NotServing as i32),
+            _ => Err(Status::not_found(service.to_string())),
+        }
+    }
+}
+
 /// The health a child starts with (`started`, [`HEALTH_ENV`]'s), changed by
-/// each byte read from the control socket [`CONTROL_ENV`] names, if any.
-async fn health_status(started: &str) -> tokio::sync::watch::Receiver<i32> {
+/// each byte read from the control socket [`CONTROL_ENV`] names, if any
+/// ([`Held::told`]).
+async fn health_status(started: &str) -> tokio::sync::watch::Receiver<Held> {
     let initial = match started {
         health::NOT_SERVING => ServingStatus::NotServing,
         health::UNKNOWN => ServingStatus::Unknown,
         health::SERVICE_UNKNOWN => ServingStatus::ServiceUnknown,
         _ => ServingStatus::Serving,
     };
-    let (set, status) = tokio::sync::watch::channel(initial as i32);
+    let (set, status) = tokio::sync::watch::channel(Held::both(initial));
     let Ok(control) = std::env::var(CONTROL_ENV) else {
         std::mem::forget(set);
         return status;
@@ -553,11 +614,8 @@ async fn health_status(started: &str) -> tokio::sync::watch::Receiver<i32> {
         use tokio::io::AsyncReadExt;
         let mut byte = [0u8];
         while control.read_exact(&mut byte).await.is_ok() {
-            let now = match byte[0] {
-                b'1' => ServingStatus::Serving,
-                _ => ServingStatus::NotServing,
-            };
-            let _ = set.send(now as i32);
+            let now = set.borrow().told(byte[0]);
+            let _ = set.send(now);
         }
         std::future::pending::<()>().await;
     });
@@ -641,10 +699,9 @@ struct Fake {
 /// for none.
 static WATCHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// A child's gRPC health: the status it holds, for the server as a whole
-/// and for every service.
+/// A child's gRPC health: the statuses it holds ([`Held`]).
 struct FakeHealth {
-    status: tokio::sync::watch::Receiver<i32>,
+    status: tokio::sync::watch::Receiver<Held>,
 }
 
 #[tonic::async_trait]
@@ -653,37 +710,45 @@ impl Health for FakeHealth {
 
     async fn check(
         &self,
-        _: Request<HealthCheckRequest>,
+        request: Request<HealthCheckRequest>,
     ) -> Result<Response<HealthCheckResponse>, Status> {
         if std::env::var_os(CHECK_HANG_ENV).is_some_and(|path| PathBuf::from(path).exists()) {
             std::future::pending::<()>().await;
         }
-        Ok(Response::new(HealthCheckResponse {
-            status: *self.status.borrow(),
-        }))
+        let status = self.status.borrow().of(&request.into_inner().service)?;
+        Ok(Response::new(HealthCheckResponse { status }))
     }
 
     /// The status now, then each status it changes to.
     async fn watch(
         &self,
-        _: Request<HealthCheckRequest>,
+        request: Request<HealthCheckRequest>,
     ) -> Result<Response<Self::WatchStream>, Status> {
         if std::env::var_os(NO_WATCH_ENV).is_some() {
             return Err(Status::unimplemented("no health watch"));
         }
+        let service = request.into_inner().service;
+        self.status.borrow().of(&service)?;
         let mut status = self.status.clone();
         let (send, sent) = tokio::sync::mpsc::channel(4);
         WATCHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         tokio::spawn(async move {
+            // Each status the name changes to, once: a change of the other
+            // name's is not reported here.
+            let mut last = None;
             loop {
-                let now = *status.borrow_and_update();
-                if send
-                    .send(Ok(HealthCheckResponse { status: now }))
-                    .await
-                    .is_err()
+                let Ok(now) = status.borrow_and_update().of(&service) else {
+                    break;
+                };
+                if last != Some(now)
+                    && send
+                        .send(Ok(HealthCheckResponse { status: now }))
+                        .await
+                        .is_err()
                 {
                     break;
                 }
+                last = Some(now);
                 tokio::select! {
                     changed = status.changed() => if changed.is_err() { break },
                     _ = send.closed() => break,

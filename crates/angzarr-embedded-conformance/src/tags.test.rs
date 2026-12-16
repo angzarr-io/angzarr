@@ -289,18 +289,29 @@ const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
     why: "a runtime's health statuses and runtime readiness (decision 14.164) are an App's served by a bound listener, proved by angzarr-coordinator-grpc's and angzarr-embedded-host's own tests; this runner drives the kernel and binds neither",
 };
 
+/// What decision 14.164 asks of an App beyond reporting its conditions
+/// that is built: the failed write retained and retried until it commits
+/// (C-1188: `angzarr_embedded::Retained`, the App's calls), no new
+/// delivery while unwritable (C-1190: the App's bus), and the gauge of
+/// halted handlers (C-1195), each proved by angzarr-embedded's and
+/// angzarr-embedded-host's own tests (`retained.test.rs`, `app.test.rs`,
+/// `bus.test.rs`, `failures.test.rs`); this runner drives the kernel over a
+/// store and binds no App, bus or meter.
+const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
+    name: "unbound_app_runtime_health",
+    why: "decision 14.164's retained write retry, delivery pause while unwritable and halted-handler gauge are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
+};
+
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
-/// not built in angzarr-embedded yet: the failed write retained and
-/// retried until it commits (C-1188), no new delivery while unwritable
-/// (C-1190), a store lost or damaged kept out of the dead letters and its
-/// delivery handed again after a restart (C-1192, C-1193), a start that
-/// fails when its store refuses the open (C-1194), the gauge of halted
-/// handlers (C-1195), and the distributed coordinator's own conditions
-/// (C-1197, C-1198: no embedded component answers Describe late, and no
-/// sidecar's reach is a runtime condition there).
+/// not built in angzarr-embedded yet: a store lost or damaged kept out of
+/// the dead letters and its delivery handed again after a restart (C-1192,
+/// C-1193), a start that fails when its store refuses the open (C-1194),
+/// and the distributed coordinator's own conditions (C-1197, C-1198: no
+/// embedded component answers Describe late, and no sidecar's reach is a
+/// runtime condition there).
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
-    why: "decision 14.164's retained write retry, delivery pause while unwritable, letter-free lost and damaged stores, start failing on a refused open, halted-handler gauge and coordinator conditions are not built in angzarr-embedded yet",
+    why: "decision 14.164's letter-free lost and damaged stores, start failing on a refused open and coordinator conditions are not built in angzarr-embedded yet",
 };
 
 /// An operator's suspension of a handler at one root or a whole aggregate
@@ -442,9 +453,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1185", UNBOUND_RUNTIME_HEALTH),
     ("C-1186", UNBOUND_RUNTIME_HEALTH),
     ("C-1187", UNBOUND_RUNTIME_HEALTH),
-    ("C-1188", UNBUILT_RUNTIME_HEALTH),
+    ("C-1188", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1189", UNBOUND_RUNTIME_HEALTH),
-    ("C-1190", UNBUILT_RUNTIME_HEALTH),
+    ("C-1190", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1191#1", UNBOUND_RUNTIME_HEALTH),
     ("C-1191#2", UNBOUND_RUNTIME_HEALTH),
     ("C-1191#3", UNBOUND_RUNTIME_HEALTH),
@@ -453,7 +464,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1194#1", UNBUILT_RUNTIME_HEALTH),
     ("C-1194#2", UNBUILT_RUNTIME_HEALTH),
     ("C-1194#3", UNBUILT_RUNTIME_HEALTH),
-    ("C-1195", UNBUILT_RUNTIME_HEALTH),
+    ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1196", UNBOUND_RUNTIME_HEALTH),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),

@@ -785,6 +785,7 @@ impl<'k> Kernel<'k> {
         Halts {
             setting: self.failure_setting(handler),
             memory: &self.memory,
+            metrics: self.metrics,
             replaying: self.replaying.as_ref(),
         }
     }
@@ -818,7 +819,8 @@ impl<'k> Kernel<'k> {
     /// reach its failure setting's halt until none holds it. What a host
     /// reports as HALTED.
     pub fn halted(&self, component: &str, held: usize) -> bool {
-        (self.memory).halted(component, self.failure_setting(component), held)
+        let setting = self.failure_setting(component);
+        (self.memory).halted(component, (setting, held), self.metrics)
     }
 
     /// The streams event handler `component`, run inline, holds in memory
@@ -2410,6 +2412,7 @@ impl<'k> Run<'k> {
         Halts {
             setting: self.failure_of(handler),
             memory: &self.memory,
+            metrics: self.metrics,
             replaying: self.replaying.as_ref(),
         }
     }
@@ -3636,6 +3639,8 @@ fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
 struct Halts<'h> {
     setting: FailureSetting,
     memory: &'h RuntimeMemory,
+    /// Where a halt's change is gauged.
+    metrics: &'h dyn Metrics,
     /// The letter a replay re-delivers past: its handler at its position
     /// on its stream is handed its event.
     replaying: Option<&'h Replaying>,
@@ -3671,7 +3676,7 @@ async fn stopped_by<S: Store>(
     let held = port
         .held_streams(handler, &registry.sources_of(handler))
         .await?;
-    Ok(halts.memory.halted(handler, halts.setting, held.len()))
+    Ok((halts.memory).halted(handler, (halts.setting, held.len()), halts.metrics))
 }
 
 /// Alert that `handler` halts at the failure about to hold `stream`, as
@@ -3691,7 +3696,7 @@ async fn alert_halt<S: Store>(
         return;
     };
     let others = held.iter().filter(|held| *held != stream).count();
-    if halts.memory.halted(handler, halts.setting, others + 1) {
+    if (halts.memory).halted(handler, (halts.setting, others + 1), halts.metrics) {
         log::halted(handler, halts.setting.park_bound.get(), others + 1);
     }
 }

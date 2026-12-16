@@ -50,10 +50,57 @@ use crate::error::HostError;
 /// and, as its cause, the reader's error (its code, the source, and for a
 /// decode the key path: `component[1].kind`, `retry.retries`).
 pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
-    HostConfig::from_yaml(text, path).map_err(|error| HostError::ConfigInvalid {
+    let invalid = |cause: Report| HostError::ConfigInvalid {
         path: path.to_string(),
-        cause: Report::of(&error),
-    })
+        cause,
+    };
+    let config = HostConfig::from_yaml(text, path).map_err(|error| invalid(Report::of(&error)))?;
+    let factor = config.store.wedged_write_factor;
+    if factor < angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR {
+        return Err(invalid(Report::of(&WedgedWriteFactorTooSmall { factor })));
+    }
+    Ok(config)
+}
+
+/// A config's `store.wedged_write_factor` below 2 (decision 14.164;
+/// angzarr-project's `health.md` §4): a writer waiting its whole lock wait
+/// once could be taken for a wedge. The cause of the config's
+/// [`HostError::ConfigInvalid`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WedgedWriteFactorTooSmall {
+    /// The factor the config gave.
+    pub factor: u32,
+}
+
+impl std::fmt::Display for WedgedWriteFactorTooSmall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for WedgedWriteFactorTooSmall {}
+
+impl coded_diagnostic::Diagnostic for WedgedWriteFactorTooSmall {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("wedged-write-factor-too-small")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![
+            ("key_path", "store.wedged_write_factor".into()),
+            ("factor", u64::from(self.factor).into()),
+            (
+                "least",
+                u64::from(angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR).into(),
+            ),
+        ]
+    }
+}
+
+/// One value of every error this module defines, for the catalog parity
+/// test.
+pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
+    vec![Box::new(WedgedWriteFactorTooSmall { factor: 1 })]
 }
 
 /// The config file at `path`, read strictly ([`parse`]): refused as

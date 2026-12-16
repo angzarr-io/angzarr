@@ -89,12 +89,27 @@ fn a_recorder_counts_each_failed_serve_per_subscription_and_reason() {
     Unmeasured.serve_failed("projector-order-summary", "x-broker-down");
 }
 
+/// Why: C-1195, decision 14.164 (`health.md` §7): a halted handler touches
+/// no health status, so its gauge is all an alert rule has; a test reads
+/// back the last value set per component, and measuring nothing takes it.
+#[test]
+fn a_recorder_keeps_each_components_last_halted_gauge() {
+    let recorder = Recorder::new();
+    assert_eq!(recorder.halted("projector-order-summary"), None);
+    recorder.handler_halted("projector-order-summary", true);
+    recorder.handler_halted("saga-order-fulfillment", true);
+    recorder.handler_halted("saga-order-fulfillment", false);
+    assert_eq!(recorder.halted("projector-order-summary"), Some(true));
+    assert_eq!(recorder.halted("saga-order-fulfillment"), Some(false));
+    Unmeasured.handler_halted("projector-order-summary", true);
+}
+
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
     use std::sync::{Arc, Mutex};
 
     use opentelemetry::metrics::{
-        Counter, Histogram, HistogramBuilder, InstrumentBuilder, InstrumentProvider, Meter,
+        Counter, Gauge, Histogram, HistogramBuilder, InstrumentBuilder, InstrumentProvider, Meter,
         MeterProvider, SyncInstrument,
     };
     use opentelemetry::{InstrumentationScope, KeyValue};
@@ -148,6 +163,10 @@ mod opentelemetry_api {
 
         fn u64_histogram(&self, builder: HistogramBuilder<'_, Histogram<u64>>) -> Histogram<u64> {
             Histogram::new(self.instrument(&builder.name))
+        }
+
+        fn u64_gauge(&self, builder: InstrumentBuilder<'_, Gauge<u64>>) -> Gauge<u64> {
+            Gauge::new(self.instrument(&builder.name))
         }
     }
 
@@ -322,5 +341,32 @@ mod opentelemetry_api {
             .map(|(name, _, _)| name)
             .collect();
         assert_eq!(names, ["angzarr.refusals"]);
+    }
+
+    /// Why: C-1195, decision 14.164 (`health.md` §7): an alert rule fires
+    /// on a halt that lasts by the documented gauge, 1 while the handler
+    /// is halted and 0 once it is not, per component, through the global
+    /// provider too.
+    #[test]
+    fn opentelemetry_gauges_a_halted_handler_under_the_documented_name() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
+        metrics.handler_halted("projector-order-summary", true);
+        metrics.handler_halted("projector-order-summary", false);
+        let at = |value| {
+            (
+                "angzarr.handler_halted".to_string(),
+                value,
+                vec![pair("component", "projector-order-summary")],
+            )
+        };
+        assert_eq!(taking.taken(), [at(1), at(0)]);
+        let global = Taking::default();
+        opentelemetry::global::set_meter_provider(global.clone());
+        GlobalOpenTelemetry.handler_halted("projector-order-summary", true);
+        let names: Vec<(String, u64)> = (global.taken().into_iter())
+            .map(|(name, value, _)| (name, value))
+            .collect();
+        assert_eq!(names, [("angzarr.handler_halted".to_string(), 1)]);
     }
 }

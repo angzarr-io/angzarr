@@ -496,7 +496,7 @@ impl<'k> Kernel<'k> {
             Err(e) => return Some(Err(Failure::Kernel(KernelError::Store(e)))),
         };
         let setting = self.failure_setting(handler);
-        if self.memory.halted(handler, setting, held.len()) {
+        if (self.memory).halted(handler, (setting, held.len()), self.metrics) {
             return None;
         }
         Some(self.resume(store, sampled).await)

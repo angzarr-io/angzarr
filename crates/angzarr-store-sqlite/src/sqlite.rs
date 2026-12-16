@@ -42,6 +42,7 @@ use angzarr_ports::{
     SnapshotStore, StoreError, StreamChange, StreamRef, Suspension, Uuid, Watch, WireStamp, Write,
     Written,
 };
+use angzarr_ports::{LockHeld, WriteLockHook};
 use prost::Message;
 use prost_types::Timestamp;
 use sea_query_binder::SqlxBinder;
@@ -127,13 +128,27 @@ impl Conn {
         &self,
         body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        self.written_hooked(None, body).await
+    }
+
+    /// [`Conn::written`], `hook` told while the transaction holds the
+    /// write lock: from its `BEGIN IMMEDIATE` answered until its `COMMIT`
+    /// answered, or until it ends however else it ends ([`LockHeld`]).
+    async fn written_hooked<T>(
+        &self,
+        hook: Option<&dyn WriteLockHook>,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         let mut conn = self.acquire().await?;
         self.sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(unavailable)?;
-        let done = self.committed(tx, body).await?;
+        let held = LockHeld::taken(hook);
+        let done = self.committed(tx, body).await;
+        drop(held);
+        let done = done?;
         self.held.held().signal.notify();
         Ok(done)
     }
@@ -1199,33 +1214,16 @@ fn head_after(last: Option<&EventPage>) -> Head {
     }
 }
 
-impl EventStore for SqliteStore {
-    /// It keeps an outbox ([`Outbox`]), and offers it.
-    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
-        Some(self)
-    }
-
-    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
-    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
-        Some(self)
-    }
-
-    /// It keeps the runtime's operational state ([`RuntimeStore`]), and
-    /// offers it.
-    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
-        Some(self)
-    }
-
-    /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
-    /// call: the stream's length checked against `expected` under the write
-    /// lock, its pages inserted, the
-    /// positions upserted, the outbox entries it clears cleared and then its
-    /// own, its owner's letters it removes removed, and its dead letters
-    /// kept. Nothing is held open
-    /// after it returns; a failure lands nothing.
-    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+impl SqliteStore {
+    /// One `BEGIN IMMEDIATE` transaction for `write`, `hook` told while
+    /// it holds the write lock ([`EventStore::write`]).
+    async fn write_with(
+        &self,
+        write: Write<'_>,
+        hook: Option<&dyn WriteLockHook>,
+    ) -> Result<Written, StoreError> {
         self.conn
-            .written(async |ex| {
+            .written_hooked(hook, async |ex| {
                 write.foreign_row()?;
                 let next_sequence = ex.land(&write).await?;
                 for mark in write.marks {
@@ -1258,6 +1256,50 @@ impl EventStore for SqliteStore {
                 Ok(Written { next_sequence })
             })
             .await
+    }
+}
+
+impl EventStore for SqliteStore {
+    /// It keeps an outbox ([`Outbox`]), and offers it.
+    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
+        Some(self)
+    }
+
+    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
+    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
+        Some(self)
+    }
+
+    /// It keeps the runtime's operational state ([`RuntimeStore`]), and
+    /// offers it.
+    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
+        Some(self)
+    }
+
+    /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
+    /// call: the stream's length checked against `expected` under the write
+    /// lock, its pages inserted, the
+    /// positions upserted, the outbox entries it clears cleared and then its
+    /// own, its owner's letters it removes removed, and its dead letters
+    /// kept. Nothing is held open
+    /// after it returns; a failure lands nothing.
+    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        self.write_with(write, None).await
+    }
+
+    /// [`SqliteStore::write`], `hook` told while it holds the write lock.
+    async fn write_hooked(
+        &self,
+        write: Write<'_>,
+        hook: &dyn WriteLockHook,
+    ) -> Result<Written, StoreError> {
+        self.write_with(write, Some(hook)).await
+    }
+
+    /// The calls' pool's wait for a connection, which [`crate::connect`]
+    /// sets to the busy timeout, SQLite's wait for its write lock.
+    fn lock_wait(&self) -> Option<Duration> {
+        Some(self.conn.held.held().calls.options().get_acquire_timeout())
     }
 
     /// One statement when the read runs to the end ([`Exec::read_to_end`]),

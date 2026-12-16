@@ -159,6 +159,7 @@ fn a_current_file_loads() {
                         }
                     )]),
                 },
+                wedged_write_factor: 4,
                 ..StoreConfig::default()
             },
             handlers: HandlersConfig {
@@ -213,6 +214,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
                 every: NonZeroU64::MIN,
                 aggregate: BTreeMap::new(),
             },
+            wedged_write_factor: 3,
         }
     );
     assert_eq!(
@@ -605,6 +607,7 @@ fn the_store_mapping_names_the_file_or_memory() {
             path: PathBuf::from("angzarr.db"),
             in_memory: true,
             snapshots: SnapshotsConfig::default(),
+            wedged_write_factor: 3,
         })
     );
     assert_eq!(

@@ -287,6 +287,30 @@ pub trait EventStore: MaybeSend + MaybeSync {
         }
     }
 
+    /// [`EventStore::write`], `hook` told while the write holds the store's
+    /// write lock ([`crate::LockHeld`]): from the moment it takes the lock
+    /// until it commits or rolls back, never while it waits for it
+    /// (decision 14.164, the wedge bound). By default the write alone: a
+    /// store with no write lock of this process's (in memory, remote) has
+    /// nothing to tell. A store with one tells `hook` around each write
+    /// that takes it.
+    fn write_hooked(
+        &self,
+        write: Write<'_>,
+        hook: &dyn crate::WriteLockHook,
+    ) -> impl Future<Output = Result<Written, StoreError>> + MaybeSend {
+        let _ = hook;
+        self.write(write)
+    }
+
+    /// How long a write waits for the store's write lock before it answers
+    /// contention (SQLite's busy timeout), when the store has a write lock
+    /// a write of this process holds: the unit the wedge bound is a
+    /// multiple of (decision 14.164). By default none.
+    fn lock_wait(&self) -> Option<std::time::Duration> {
+        None
+    }
+
     /// The store's transactional outbox, when it keeps one ([`Outbox`]):
     /// what a coordinator holding the store as a plain [`Store`] relays a
     /// process manager's outputs through, and refuses to run one without
@@ -1177,6 +1201,16 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         (**self).health()
+    }
+    fn write_hooked(
+        &self,
+        write: Write<'_>,
+        hook: &dyn crate::WriteLockHook,
+    ) -> impl Future<Output = Result<Written, StoreError>> + MaybeSend {
+        (**self).write_hooked(write, hook)
+    }
+    fn lock_wait(&self) -> Option<std::time::Duration> {
+        (**self).lock_wait()
     }
     fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
         (**self).outbox()

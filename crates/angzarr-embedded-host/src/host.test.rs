@@ -852,9 +852,10 @@ fn threads() -> std::collections::BTreeSet<String> {
 /// the host gives, so the host decides where they run, and counts them.
 /// One child, both its streams captured, is its supervisor and two copies,
 /// three; its channel's connection is three more (tonic's connection and
-/// request buffer, hyper's HTTP/2 connection); and each of the three
-/// calls made by the time it is up, the health check that readies it, the
-/// health watch and Describe, is two (hyper's call, and the call's body,
+/// request buffer, hyper's HTTP/2 connection); and each of the four
+/// calls made by the time it is up, the readiness check that readies it,
+/// the watches of its readiness and its liveness, and Describe, is two
+/// (hyper's call, and the call's body,
 /// which waits on a task of its own until the HTTP/2 connection opens its
 /// stream). The runtime has one
 /// worker, so the connection cannot open a stream while a call is being
@@ -876,11 +877,11 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
                 .start(),
         )
         .expect("the host starts");
-    let (supervision, connection, calls) = (3, 3, 3 * 2);
+    let (supervision, connection, calls) = (3, 3, 4 * 2);
     assert_eq!(
         counting.spawned(),
         supervision + connection + calls,
-        "its supervisor and the copies of its child's two streams, its channel's connection, and its three calls"
+        "its supervisor and the copies of its child's two streams, its channel's connection, and its four calls"
     );
     let exits = runtime.block_on(host.shutdown());
     assert_eq!(exits, [("player".to_string(), ChildExit::Exited(Some(0)))]);
@@ -1482,6 +1483,10 @@ struct OnTheClock {
     judged: mpsc::Receiver<crate::vitals::Verdict>,
     /// Why each child launched again did not come up, once it is stopped.
     relaunch_failed: mpsc::Receiver<HostError>,
+    /// Why each running child that breaks the protocol was stopped.
+    misconfigured: mpsc::Receiver<HostError>,
+    /// Each time the supervisor published (`true`) or withdrew its child.
+    applied: mpsc::Receiver<bool>,
     sockets: TestDir,
 }
 
@@ -1515,10 +1520,14 @@ impl OnTheClock {
         let clock = crate::clock::ManualClock::new();
         let (judge, judged) = mpsc::channel();
         let (fail, relaunch_failed) = mpsc::channel();
+        let (misconfigure, misconfigured) = mpsc::channel();
+        let (apply, applied) = mpsc::channel();
         let hooks = Hooks {
             clock: Some(clock.clone()),
             judged: Some(judge),
             relaunch_failed: Some(fail),
+            misconfigured: Some(misconfigure),
+            applied: Some(apply),
             ..Hooks::default()
         };
         let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
@@ -1527,6 +1536,8 @@ impl OnTheClock {
             clock,
             judged,
             relaunch_failed,
+            misconfigured,
+            applied,
             sockets,
         }
     }
@@ -1539,6 +1550,14 @@ impl OnTheClock {
             self.clock.advance(DEADLINE);
         }
         self.verdict()
+    }
+
+    /// The next time the supervisor publishes (`true`) or withdraws its
+    /// child.
+    fn applied(&self) -> bool {
+        self.applied
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the supervisor acted on its child's health")
     }
 
     /// The next verdict the supervisor reaches.
@@ -1733,6 +1752,92 @@ fn past_its_restart_limit_a_child_stays_down() {
     assert_eq!(cause(&down), Some(crate::remote::causes::NOT_RUNNING));
     std::fs::remove_file(&wedge).unwrap();
     assert!(!alive(&first) && !alive(&second));
+    assert_eq!(
+        supervised.host.shutdown_blocking(),
+        [("player".to_string(), ChildExit::NotRunning)]
+    );
+}
+
+/// C-1201, decision 14.164 (child-protocol.md §8): readiness withdraws,
+/// liveness restarts. A child whose readiness reports NOT_SERVING, its
+/// liveness SERVING, is sent no call for as long as that lasts, past its
+/// grace included, and is never restarted for it: a dependency it waits
+/// for is not mended by a restart. Ready again, the same child answers.
+#[test]
+fn a_child_not_ready_is_sent_no_call_and_never_restarted_for_it() {
+    use crate::vitals::Verdict;
+    use fake_child::CONTROL_ENV;
+    let socket = scratch("unready.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let supervised = OnTheClock::start(
+        with(
+            player(mode::SERVE),
+            &[(CONTROL_ENV, socket.to_str().unwrap())],
+        ),
+        3,
+    );
+    let (mut fake, _) = control.accept().unwrap();
+    let first = pid_of(&supervised.handler());
+    assert!(supervised.applied(), "published as it came up");
+    std::io::Write::write_all(&mut fake, b"r").unwrap();
+    assert!(!supervised.applied(), "withdrawn: not ready");
+    for _ in 0..4 {
+        assert_eq!(supervised.check(true), Verdict::Up, "live throughout");
+    }
+    let down = supervised.sit().expect_err("not sent");
+    assert!(is_retryable(&down), "{down:?}");
+    assert_eq!(cause(&down), Some(crate::remote::causes::NOT_SERVING));
+    std::io::Write::write_all(&mut fake, b"R").unwrap();
+    assert!(supervised.applied(), "published again: ready");
+    let answered = supervised.sit().expect("the child answers again");
+    assert_eq!(answered.rules_version, first, "the same child");
+    let _ = std::fs::remove_file(&socket);
+    supervised.host.shutdown_blocking();
+}
+
+/// C-1204, decision 14.164 (child-protocol.md §8): a running child whose
+/// health answers its liveness NOT_FOUND breaks the protocol, and is
+/// misconfigured, not unhealthy: reported
+/// `EMBEDDED_REASON_CHILD_NOT_SERVING` (its status the code's name),
+/// stopped, and none launched, its calls failing retryably as past the
+/// restart limit. A restart would only launch the same misconfiguration.
+#[test]
+fn a_child_whose_health_does_not_serve_the_named_statuses_is_stopped_and_not_restarted() {
+    use fake_child::CONTROL_ENV;
+    let socket = scratch("unserved.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let supervised = OnTheClock::start(
+        with(
+            player(mode::SERVE),
+            &[(CONTROL_ENV, socket.to_str().unwrap())],
+        ),
+        3,
+    );
+    let (mut fake, _) = control.accept().unwrap();
+    let first = pid_of(&supervised.handler());
+    std::io::Write::write_all(&mut fake, b"n").unwrap();
+    supervised.clock.advance(INTERVAL);
+    let refused = supervised
+        .misconfigured
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the supervisor stopped its misconfigured child");
+    assert!(
+        matches!(
+            &refused,
+            HostError::NotServing { component, status, .. }
+                if component == "player" && status == "NOT_FOUND"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&refused),
+        "EMBEDDED_REASON_CHILD_NOT_SERVING"
+    );
+    assert!(!alive(&first), "stopped");
+    assert!(supervised.no_sockets(), "and none launched");
+    let down = supervised.sit().expect_err("given up");
+    assert!(is_retryable(&down), "{down:?}");
+    assert_eq!(cause(&down), Some(crate::remote::causes::NOT_RUNNING));
     assert_eq!(
         supervised.host.shutdown_blocking(),
         [("player".to_string(), ChildExit::NotRunning)]

@@ -544,8 +544,10 @@ async fn an_app_without_a_spawner_is_refused_when_built() {
 /// Why: the owner's ruling (2026-12-12): `run` is the generated main's one
 /// call, and every task it runs is the host's. The config's read, which
 /// blocks, is handed to the host's spawner, counted, never to a blocking
-/// pool or a thread of angzarr's; an application of in-process components
-/// only runs nothing else off its caller.
+/// pool or a thread of angzarr's; so is the watch of its store's write lock
+/// (the wedge bound, decision 14.164), which its SQLite store has. An
+/// application of in-process components only runs nothing else off its
+/// caller.
 #[tokio::test(flavor = "multi_thread")]
 async fn run_hands_its_config_read_to_the_hosts_spawner() {
     let dir = TestDir::new("angzarr-host-app");
@@ -566,7 +568,11 @@ async fn run_hands_its_config_read_to_the_hosts_spawner() {
     )
     .await;
     assert!(app.is_ok(), "{:?}", app.err());
-    assert_eq!(counting.spawned(), 1, "the config's read");
+    assert_eq!(
+        counting.spawned(),
+        2,
+        "the config's read, and the wedge bound's watch"
+    );
 }
 
 /// A store that cannot be opened fails the run, its cause the kernel's
@@ -2195,6 +2201,39 @@ mod parts {
         }
     }
 
+    /// C-1195, decision 14.164 (`health.md` §1 and §7): a halted handler
+    /// never drains the runtime, since one handler in trouble must not
+    /// stop every command; and since no probe shows its halt, the gauge of
+    /// halted handlers counts it. Guards a halt that sets a runtime
+    /// condition, and one that only its log shows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_halted_handler_is_gauged_and_never_drains_the_runtime() {
+        use angzarr_embedded::OnHandlerFailure;
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        registry.dispatch_policy(buggy()).unwrap();
+        let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
+        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
+            .metrics(metrics.clone())
+            .on_handler_failure(OnHandlerFailure::Halt)
+            .start()
+            .await
+            .expect("the app starts");
+        let failure = app.handle(meet("left", 1), &sampled(1)).await;
+        let _ = failure.expect_err("the policy's bug halts it");
+        assert_eq!(metrics.halted("left-right"), Some(true));
+        app.handle(meet("left", 2), &sampled(2))
+            .await
+            .expect("the command is answered, the halted policy handed nothing");
+        assert!(app.runtime_conditions().statuses().readiness);
+        assert_eq!(
+            app.runtime_readiness().conditions,
+            Vec::<i32>::new(),
+            "no runtime condition for a halted handler"
+        );
+    }
+
     /// Counts the books it is handed.
     #[derive(Clone, Default)]
     struct Counted(Arc<Mutex<usize>>);
@@ -2568,5 +2607,259 @@ mod hosted {
         let shutdown = app.shutdown().await;
         assert_eq!(shutdown.stores, Ok(()));
         assert!(!dir.join("app.db-wal").exists(), "the log is checkpointed");
+    }
+}
+
+/// The wedge bound (decision 14.164; `health.md` §4): a write of the App's
+/// holding the store's write lock past `wedged_write_factor` lock waits
+/// takes liveness down, judged on the host's timer.
+mod wedge {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use angzarr_embedded::angzarr_ports::memory::MemoryStore;
+    use angzarr_embedded::angzarr_ports::{
+        BoxFuture, Head, ListStreams, LockHeld, PositionKey, PositionStore, Processed, Slice,
+        SnapshotStore, Uuid, Write, WriteLockHook, Written,
+    };
+    use angzarr_embedded::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
+    use angzarr_embedded::Registry;
+
+    use super::fixtures::*;
+    use super::*;
+    use crate::stores::OneStore;
+
+    /// A store in memory with a write lock: a lock wait of one second, and
+    /// each hooked write held, the lock told taken, until the test lets
+    /// it go.
+    #[derive(Clone, Default)]
+    struct Locked {
+        store: MemoryStore,
+        reached: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    impl EventStore for Locked {
+        async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+            self.store.write(write).await
+        }
+
+        async fn write_hooked(
+            &self,
+            write: Write<'_>,
+            hook: &dyn WriteLockHook,
+        ) -> Result<Written, StoreError> {
+            let _held = LockHeld::taken(Some(hook));
+            self.reached.notify_one();
+            self.release.notified().await;
+            self.store.write(write).await
+        }
+
+        fn lock_wait(&self) -> Option<Duration> {
+            Some(Duration::from_secs(1))
+        }
+
+        async fn read(
+            &self,
+            stream: StreamRef<'_>,
+            from: u64,
+            to: Option<u64>,
+        ) -> Result<Slice, StoreError> {
+            self.store.read(stream, from, to).await
+        }
+
+        async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+            self.store.head(stream).await
+        }
+
+        async fn find_command(
+            &self,
+            stream: StreamRef<'_>,
+            command_id: Uuid,
+        ) -> Result<Vec<EventPage>, StoreError> {
+            self.store.find_command(stream, command_id).await
+        }
+
+        async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+            self.store.covers(aggregate).await
+        }
+    }
+
+    impl SnapshotStore for Locked {
+        async fn read_snapshot(
+            &self,
+            stream: StreamRef<'_>,
+        ) -> Result<Option<Snapshot>, StoreError> {
+            self.store.read_snapshot(stream).await
+        }
+
+        async fn write_snapshot(
+            &self,
+            stream: StreamRef<'_>,
+            snapshot: &Snapshot,
+        ) -> Result<(), StoreError> {
+            self.store.write_snapshot(stream, snapshot).await
+        }
+    }
+
+    impl PositionStore for Locked {
+        async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+            self.store.position(key).await
+        }
+    }
+
+    impl Processed for Locked {
+        async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+            self.store.processed(handler).await
+        }
+    }
+
+    impl ListStreams for Locked {
+        async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+            self.store.list_streams(aggregate).await
+        }
+    }
+
+    /// The host's timer, each wait recorded and held until the test lets
+    /// it go.
+    #[derive(Clone, Default)]
+    struct Held {
+        waits: Arc<Mutex<Vec<Duration>>>,
+        go: Arc<tokio::sync::Notify>,
+    }
+
+    impl Wait for Held {
+        fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()> {
+            self.waits.lock().unwrap().push(backoff);
+            Box::pin(self.go.notified())
+        }
+
+        fn draw(&self) -> f64 {
+            0.5
+        }
+    }
+
+    /// Polled until `done` holds, within a test's patience.
+    async fn until(mut done: impl FnMut() -> bool) {
+        let patience = std::time::Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(std::time::Instant::now() < patience, "never came");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    /// C-1185's liveness and decision 14.164 (`health.md` §4): a write of
+    /// the App's holding the store's write lock for the wedge bound
+    /// (`wedged_write_factor` lock waits, here 4 of one second) sets
+    /// WRITER_WEDGED, liveness NOT_SERVING, so a supervisor restarts it;
+    /// once the write ends, the condition clears. Forced: the store holds
+    /// the write, and the test lets each of the watch's waits pass. The
+    /// watch asks for no wait before a write holds the lock.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_write_holding_the_lock_past_the_bound_takes_liveness_down_until_it_ends() {
+        let store = Locked::default();
+        let held = Held::default();
+        let mut registry = Registry::new();
+        parts_meeting(&mut registry);
+        let app = Arc::new(
+            App::builder(OneStore::new(store.clone()), registry)
+                .spawn_on(crate::counted::current())
+                .wait_with(Arc::new(held.clone()))
+                .wedged_write_factor(4)
+                .start()
+                .await
+                .expect("the app starts"),
+        );
+        let handling = {
+            let app = Arc::clone(&app);
+            tokio::spawn(async move {
+                app.handle(book("left", 1, 1, "/test.meet.v1.Meet"), &super::sampled(1))
+                    .await
+            })
+        };
+        store.reached.notified().await;
+        until(|| held.waits.lock().unwrap().len() == 1).await;
+        held.go.notify_one();
+        until(|| held.waits.lock().unwrap().len() == 2).await;
+        let conditions = app.runtime_conditions();
+        assert!(conditions.statuses().liveness, "held under a bound");
+        held.go.notify_one();
+        until(|| conditions.holds(RuntimeCondition::WriterWedged)).await;
+        assert!(!conditions.statuses().liveness);
+        assert_eq!(
+            held.waits.lock().unwrap()[..2],
+            [Duration::from_secs(4), Duration::from_secs(4)],
+            "the bound: four lock waits"
+        );
+        store.release.notify_one();
+        handling.await.unwrap().expect("the write lands");
+        assert!(!conditions.holds(RuntimeCondition::WriterWedged));
+        assert!(conditions.statuses().liveness);
+    }
+
+    /// C-1188, decision 14.164 (`health.md` §4): the failed write is the
+    /// probe. A command whose write the store's medium refuses is answered
+    /// as it failed and its write kept; the runtime reports UNWRITABLE.
+    /// Once the medium has room, the retried write (on the host's timer)
+    /// commits, UNWRITABLE clears and readiness serves again, and the
+    /// caller's resend of that command is answered as a duplicate: it
+    /// landed once.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_write_kept_and_retried_clears_unwritable_and_dedupes_the_resend() {
+        use angzarr_embedded::angzarr_ports::faulty::{Fault, FaultyStore};
+        use angzarr_embedded::angzarr_ports::Cause;
+        use angzarr_embedded::v1::DeliveryOutcome;
+        let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+        let full = StoreError::unwritable(Cause::new("x-disk-full", []));
+        store.fail([Fault::Error(full)]);
+        let held = Held::default();
+        let mut registry = Registry::new();
+        parts_meeting(&mut registry);
+        let app = App::builder(OneStore::new(Arc::clone(&store)), registry)
+            .spawn_on(crate::counted::current())
+            .wait_with(Arc::new(held.clone()))
+            .on_retryable(angzarr_embedded::OnRetryable {
+                max_retries: 0,
+                ..angzarr_embedded::OnRetryable::default()
+            })
+            .start()
+            .await
+            .expect("the app starts");
+        let command = || book("left", 1, 1, "/test.meet.v1.Meet");
+        app.handle(command(), &super::sampled(1))
+            .await
+            .expect_err("the medium refused its write");
+        let conditions = app.runtime_conditions();
+        assert!(conditions.holds(RuntimeCondition::Unwritable));
+        until(|| held.waits.lock().unwrap().len() == 1).await;
+        assert_eq!(
+            held.waits.lock().unwrap()[0],
+            Duration::from_millis(900),
+            "gRPC's backoff: 1 s, less a tenth (a draw of 0.5 of 0.2)"
+        );
+        held.go.notify_one();
+        until(|| !conditions.holds(RuntimeCondition::Unwritable)).await;
+        assert!(conditions.statuses().readiness);
+        let resent = app
+            .handle(command(), &super::sampled(2))
+            .await
+            .expect("the resend is answered");
+        match resent {
+            angzarr_embedded::Answer::Accepted(handled) => {
+                assert_eq!(handled.delivery(), DeliveryOutcome::Duplicate);
+            }
+            refused => panic!("{refused:?}"),
+        }
+    }
+
+    /// `left` registered as the fixtures' meeting aggregate.
+    fn parts_meeting(registry: &mut Registry) {
+        registry
+            .command_handler(
+                "left",
+                Meeting(Arc::new(Rendezvous::of(1))),
+                descriptor("left"),
+            )
+            .unwrap();
     }
 }

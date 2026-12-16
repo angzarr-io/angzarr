@@ -17,16 +17,22 @@
 //! child describing another component (another name or kind, or a policy
 //! or projector of other inputs or another output aggregate) is not published.
 //!
-//! Every child's gRPC health (`grpc.health.v1`, its server's, service
-//! `""`), which the child protocol has every child serve, is checked every
-//! `health_check_interval_ms` with a `Check` given
-//! `health_check_deadline_ms` (the protocol's supervision, decision 14.63;
-//! [`crate::vitals`]) and, where the child serves `Watch`, watched too
-//! from when it is ready on: a child is up while it is running and its
-//! health, as last seen by either, is SERVING, and down (its calls
-//! retryable, cause `not-serving`) while it is not, a check unanswered
-//! within its deadline included; a watch that ends reports nothing more.
-//! A child is ready once a `Check` of its health answers SERVING on the
+//! Every child's gRPC health (`grpc.health.v1`) serves two named statuses,
+//! which the child protocol has every child serve (decisions 14.63 and
+//! 14.164; [`crate::vitals`]): its liveness, `angzarr-liveness`, is checked
+//! every `health_check_interval_ms` with a `Check` given
+//! `health_check_deadline_ms`, and, where the child serves `Watch`, both
+//! it and its readiness, `angzarr-readiness`, are watched from when it is
+//! ready on. A child is up while it is running and both, as last seen, are
+//! SERVING, and down (its calls retryable, cause `not-serving`) while
+//! either is not, a check unanswered within its deadline included; a watch
+//! that ends reports nothing more. Only its liveness counts towards its
+//! grace: a child not ready is withdrawn and never restarted for it. A
+//! child whose health answers either name NOT_FOUND, or UNIMPLEMENTED,
+//! breaks the protocol: refused at its start at once, and once it is up,
+//! logged (`EMBEDDED_REASON_CHILD_NOT_SERVING`), stopped, and none launched
+//! again, as past its restart limit.
+//! A child is ready once a `Check` of its readiness answers SERVING on the
 //! socket path the host chose (`ANGZARR_SOCKET`), within the start limit,
 //! and only then is it described (child-protocol.md §2; decision 14.80:
 //! there is no handshake line); an upcaster
@@ -93,10 +99,11 @@ use crate::remote::{
 #[cfg(unix)]
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
-use crate::vitals::{check, checked_status, Clock, Verdict, Vitals};
+use crate::vitals::{asked, Answer, Clock, Verdict, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
+use angzarr_proto_transport_embedded::child_protocol::{LIVENESS_SERVICE, READINESS_SERVICE};
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::{HealthCheckRequest, HealthCheckResponse};
@@ -806,12 +813,44 @@ pub(crate) struct Up {
     /// The socket it was told to serve on, held for its removal when this
     /// drops.
     _socket: SocketFile,
-    /// Whether it serves, as its health watch first reported it, else as
-    /// its readiness check answered.
-    serving: bool,
-    /// Its health, each status it changes to; `None` once the watch has
+    /// Whether it is ready, as its readiness watch first reported it, else
+    /// as its readiness check answered.
+    ready: bool,
+    /// Whether it is live, as its liveness watch first reported it, else
+    /// SERVING (the protocol has it SERVING from its start).
+    live: bool,
+    /// Its liveness, each status it changes to; `None` once the watch has
     /// ended, or when the child serves none (its checks alone tell).
-    health: Option<tonic::Streaming<HealthCheckResponse>>,
+    liveness: Option<tonic::Streaming<HealthCheckResponse>>,
+    /// Its readiness, each status it changes to; `None` once the watch has
+    /// ended, or when the child serves none.
+    readiness: Option<tonic::Streaming<HealthCheckResponse>>,
+}
+
+impl Up {
+    /// Whether its calls are sent to it: ready and live.
+    fn serving(&self) -> bool {
+        self.ready && self.live
+    }
+}
+
+/// A ready child's two watches, and what each first reported.
+struct Watched {
+    ready: bool,
+    live: bool,
+    liveness: Option<tonic::Streaming<HealthCheckResponse>>,
+    readiness: Option<tonic::Streaming<HealthCheckResponse>>,
+}
+
+/// What a supervisor saw of its running child's health.
+enum Seen {
+    /// Its liveness, by its watch or a check: SERVING or not.
+    Liveness(bool),
+    /// Its readiness, by its watch: SERVING or not.
+    Readiness(bool),
+    /// Its health answered a name NOT_FOUND or UNIMPLEMENTED (by that
+    /// code's name): it breaks the protocol.
+    Unserved(&'static str),
 }
 
 /// The next status `health` reports, `true` for SERVING; never, when it is
@@ -844,21 +883,24 @@ async fn connect(
     }
 }
 
-/// The ready child's health watch on `channel` (child-protocol.md §8: a
-/// host MAY also watch), given `deadline` on `clock`, and whether it is
+/// The ready child's watch of its health's `service` on `channel`
+/// (child-protocol.md §8), given `deadline` on `clock`, and whether it is
 /// SERVING: the watch's first report, the status now, read here, so the
 /// supervisor hears only its changes. A child that serves no watch, or
 /// does not report within the deadline, is watched by its checks alone,
-/// and is SERVING as its readiness check (`checked`) said.
+/// and is SERVING as `checked` says.
 async fn watched(
     channel: &tonic::transport::Channel,
-    checked: ServingStatus,
+    (service, checked): (&str, ServingStatus),
     deadline: Duration,
     clock: &Clock,
 ) -> (Option<tonic::Streaming<HealthCheckResponse>>, bool) {
     let opened = async {
+        let request = HealthCheckRequest {
+            service: service.to_string(),
+        };
         let mut watch = HealthClient::new(channel.clone())
-            .watch(HealthCheckRequest::default())
+            .watch(request)
             .await
             .ok()?
             .into_inner();
@@ -877,13 +919,15 @@ async fn watched(
 
 /// `component`'s child brought to readiness (docs/design/child-protocol.md
 /// §2; decision 14.80: there is no handshake line): a `Check` of its
-/// overall server sent on the socket the host chose, `socket`, until it
+/// readiness sent on the socket the host chose, `socket`, until it
 /// answers SERVING (for a sidecar, `ready_at_any`, until it answers at
 /// all), within the start limit, as the clock tells it a check interval at
 /// a time (and every `start_poll_ms` meanwhile, so a child is ready as soon
 /// as it serves). Refused ([`HostError::NotServing`]) when the limit passes
 /// first, or `child` exits first: `status` the last status a check
-/// answered, `none` for none. Its channel, which runs its tasks on `spawn`,
+/// answered, `none` for none; and at once when its health answers the name
+/// NOT_FOUND or UNIMPLEMENTED, `status` that code's name: a child that
+/// breaks the protocol, not one still starting. Its channel, which runs its tasks on `spawn`,
 /// the host's spawner, and the status its check answered.
 async fn ready(
     component: &str,
@@ -899,44 +943,45 @@ async fn ready(
     let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
     let started = clock.now();
     let mut seen: Option<ServingStatus> = None;
-    let not_serving = |seen: Option<ServingStatus>| HostError::NotServing {
+    let not_serving = |seen: Option<&str>| HostError::NotServing {
         component: component.to_string(),
-        status: seen.map_or("none", |s| s.as_str_name()).to_string(),
+        status: seen.unwrap_or("none").to_string(),
         timeout_ms: supervision.handshake_timeout_ms,
     };
     let mut channel: Option<tonic::transport::Channel> = None;
     loop {
         if channel.is_none() {
             channel = tokio::select! {
-                _ = child.wait() => return Err(not_serving(seen)),
+                _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
                 connected = connect(socket, deadline, (clock, spawn)) => connected,
             };
         }
         if let Some(connected) = &channel {
             let answered = tokio::select! {
-                _ = child.wait() => return Err(not_serving(seen)),
-                answered = checked_status(connected, deadline, clock) => answered,
+                _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
+                answered = asked(connected, READINESS_SERVICE, deadline, clock) => answered,
             };
             match answered {
-                Some(status) if status == ServingStatus::Serving || ready_at_any => {
+                Answer::Status(status) if status == ServingStatus::Serving || ready_at_any => {
                     let channel = channel.take().expect("a channel is open");
                     return Ok((channel, status));
                 }
-                Some(status) => {
+                Answer::Status(status) => {
                     seen = Some(status);
                     hooks.starting(status);
                 }
+                Answer::Unserved(code) => return Err(not_serving(Some(code))),
                 // A failed check: connected again at the next turn.
-                None => channel = None,
+                Answer::Unanswered => channel = None,
             }
         }
         let waited = clock.now().saturating_sub(started);
         if waited >= limit {
-            return Err(not_serving(seen));
+            return Err(not_serving(seen.map(|s| s.as_str_name())));
         }
         let pause = interval.min(limit - waited);
         tokio::select! {
-            _ = child.wait() => return Err(not_serving(seen)),
+            _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
             _ = clock.sleep(pause) => {}
             _ = tokio::time::sleep(start_poll) => {}
         }
@@ -973,6 +1018,10 @@ pub(crate) struct Hooks {
     /// came up) did not come up or was refused, once it has stopped it.
     #[cfg(test)]
     relaunch_failed: Option<std::sync::mpsc::Sender<HostError>>,
+    /// Told, by a supervisor, why it stopped a running child that breaks
+    /// the protocol, once it has stopped it.
+    #[cfg(test)]
+    misconfigured: Option<std::sync::mpsc::Sender<HostError>>,
 }
 
 impl Hooks {
@@ -1013,6 +1062,14 @@ impl Hooks {
         #[cfg(test)]
         if let Some(failed) = &self.relaunch_failed {
             let _ = failed.send(error.clone());
+        }
+    }
+
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn misconfigured(&self, error: &HostError) {
+        #[cfg(test)]
+        if let Some(told) = &self.misconfigured {
+            let _ = told.send(error.clone());
         }
     }
 
@@ -1089,7 +1146,7 @@ impl Supervisor {
                     backoff = initial;
                     // Published before `start` hears the child is up, so
                     // the handler it hands back reaches the child at once.
-                    self.serve(child.serving, &child.channel).await;
+                    self.serve(child.serving(), &child.channel).await;
                     if let Some(up) = up.take() {
                         let _ = up.send(Ok(child.descriptor.clone()));
                         self.hooks.reported_up().await;
@@ -1126,11 +1183,13 @@ impl Supervisor {
     }
 
     /// Supervises the running `child` until it ends: it exits, `stop` is
-    /// told (the child is stopped), or its health, from its watch and from
-    /// a check every interval, is unhealthy past its grace (the child is
-    /// stopped, to be restarted or, past the restart limit, given up).
-    /// Meanwhile it is published while it is healthy and withdrawn while it
-    /// is not, each time that changes.
+    /// told (the child is stopped), its liveness, from its watch and from a
+    /// check every interval, is unhealthy past its grace (the child is
+    /// stopped, to be restarted or, past the restart limit, given up), or
+    /// its health answers a name NOT_FOUND or UNIMPLEMENTED (the child is
+    /// stopped and given up). Meanwhile it is published while it is ready
+    /// and live and withdrawn while it is not, each time that changes; its
+    /// readiness never counts towards its grace.
     async fn watch(
         &self,
         child: &mut Up,
@@ -1138,31 +1197,37 @@ impl Supervisor {
         vitals: &mut Vitals,
         clock: &Clock,
     ) -> Ended {
-        let mut published = child.serving;
+        let mut published = child.serving();
         let mut checking = Box::pin(self.checked(child.channel.clone(), clock.clone()));
         loop {
-            let serving = tokio::select! {
+            let seen = tokio::select! {
                 _ = child.child.wait() => {
                     self.set_channel(Err(causes::NOT_RUNNING));
                     return Ended::Exited;
                 }
                 _ = &mut *stop => return Ended::Stopped(self.stopped(child).await),
-                serving = next_health(&mut child.health) => serving,
-                serving = &mut checking => {
+                live = next_health(&mut child.liveness) => Seen::Liveness(live),
+                ready = next_health(&mut child.readiness) => Seen::Readiness(ready),
+                seen = &mut checking => {
                     checking = Box::pin(self.checked(child.channel.clone(), clock.clone()));
-                    serving
+                    seen
                 }
             };
-            let verdict = vitals.seen(serving, clock.now());
+            let verdict = match seen {
+                Seen::Readiness(ready) => {
+                    child.ready = ready;
+                    published = self.published(child, published).await;
+                    continue;
+                }
+                Seen::Unserved(code) => return self.misconfigured(child, code).await,
+                Seen::Liveness(live) => {
+                    child.live = live;
+                    vitals.seen(live, clock.now())
+                }
+            };
             let ended = match verdict {
                 Verdict::Up | Verdict::Down => {
-                    if serving != published {
-                        self.serve(serving, &child.channel).await;
-                        published = serving;
-                    } else if serving && self.undescribed() {
-                        // A sidecar whose Describe failed is asked again.
-                        self.describe_sidecar(&child.channel).await;
-                    }
+                    published = self.published(child, published).await;
                     None
                 }
                 Verdict::Restart => Some(Ended::Unhealthy),
@@ -1178,13 +1243,47 @@ impl Supervisor {
         }
     }
 
-    /// The child's health, by a `Check` once the check interval has passed
-    /// on `clock`, given its deadline: whether it answered SERVING.
-    async fn checked(&self, channel: tonic::transport::Channel, clock: Clock) -> bool {
+    /// `child` published or withdrawn as it now serves, when that is not
+    /// `published`, else a sidecar whose Describe failed asked again; what
+    /// is published now.
+    async fn published(&self, child: &Up, published: bool) -> bool {
+        let serving = child.serving();
+        if serving != published {
+            self.serve(serving, &child.channel).await;
+        } else if serving && self.undescribed() {
+            self.describe_sidecar(&child.channel).await;
+        }
+        serving
+    }
+
+    /// `child`, whose health answered a name `code` (NOT_FOUND or
+    /// UNIMPLEMENTED), stopped as misconfigured (child-protocol.md §8):
+    /// logged `EMBEDDED_REASON_CHILD_NOT_SERVING`, its `status` the code's
+    /// name, and given up, none launched again.
+    async fn misconfigured(&self, child: &mut Up, code: &'static str) -> Ended {
+        let error = HostError::NotServing {
+            component: self.aggregate.clone(),
+            status: code.to_string(),
+            timeout_ms: self.supervision.handshake_timeout_ms,
+        };
+        angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
+        self.stopped(child).await;
+        self.hooks.misconfigured(&error);
+        Ended::GivenUp
+    }
+
+    /// The child's liveness, by a `Check` once the check interval has
+    /// passed on `clock`, given its deadline: SERVING or not (a check
+    /// unanswered included), or its name not served.
+    async fn checked(&self, channel: tonic::transport::Channel, clock: Clock) -> Seen {
         let interval = Duration::from_millis(self.supervision.health_check_interval_ms.get());
         let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
         clock.sleep(interval).await;
-        check(&channel, deadline, &clock).await
+        match asked(&channel, LIVENESS_SERVICE, deadline, &clock).await {
+            Answer::Status(status) => Seen::Liveness(status == ServingStatus::Serving),
+            Answer::Unserved(code) => Seen::Unserved(code),
+            Answer::Unanswered => Seen::Liveness(false),
+        }
     }
 
     /// The child withdrawn and stopped ([`Supervisor::stop_child`]): how
@@ -1298,13 +1397,14 @@ impl Supervisor {
         }
     }
 
-    /// Ends the host's watch of the child's health (a call in flight the
+    /// Ends the host's watches of the child's health (calls in flight the
     /// child would otherwise wait out its grace for), closes the child's
     /// stdin and gives it the grace to exit; then sends it SIGTERM (where
     /// there is none, starts its kill) and gives it the terminate grace;
     /// then kills it.
     pub(crate) async fn stop_child(&self, up: &mut Up) -> ChildExit {
-        drop(up.health.take());
+        drop(up.liveness.take());
+        drop(up.readiness.take());
         self.stop_process(&mut up.child, up.stdin.take()).await
     }
 
@@ -1381,13 +1481,22 @@ impl Supervisor {
             )
             .await?;
             let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
-            let (watch, serving) = watched(&channel, checked, deadline, &clock).await;
+            let (readiness, ready) =
+                watched(&channel, (READINESS_SERVICE, checked), deadline, &clock).await;
+            let live = (LIVENESS_SERVICE, ServingStatus::Serving);
+            let (liveness, live) = watched(&channel, live, deadline, &clock).await;
+            let watch = Watched {
+                ready,
+                live,
+                liveness,
+                readiness,
+            };
             // An upcaster sidecar is up while its health reports SERVING,
             // and described by its supervisor once it is published
             // (decision 14.155).
             if sidecar {
                 let descriptor = pb::ComponentDescriptor::default();
-                return Ok((channel, descriptor, serving, watch));
+                return Ok((channel, descriptor, watch));
             }
             let descriptor = describe(&channel, call_timeout)
                 .await
@@ -1399,18 +1508,20 @@ impl Supervisor {
                     cause,
                 }
             })?;
-            Ok((channel, descriptor, serving, watch))
+            Ok((channel, descriptor, watch))
         }
         .await;
         match reached {
-            Ok((channel, descriptor, serving, health)) => Ok(Up {
+            Ok((channel, descriptor, watch)) => Ok(Up {
                 child,
                 stdin,
                 channel,
                 descriptor,
                 _socket: socket,
-                serving,
-                health,
+                ready: watch.ready,
+                live: watch.live,
+                liveness: watch.liveness,
+                readiness: watch.readiness,
             }),
             // Refused, it is stopped as any child is (child-protocol.md
             // §7), never killed outright.

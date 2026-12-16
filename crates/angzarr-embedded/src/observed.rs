@@ -18,9 +18,15 @@
 //! STORE_DAMAGED are never cleared here: only a restart (and, for damage,
 //! an operator's repair) mends them.
 //!
+//! Watched ([`Observed::watched`]), each write is made with the runtime's
+//! [`WriteWatch`] as its write lock hook ([`EventStore::write_hooked`]), so
+//! a write holding the lock past the wedge bound sets WRITER_WEDGED.
+//!
 //! The outbox, the letter reads and the runtime state a store hands out
 //! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner
 //! store's, unobserved.
+
+use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
@@ -30,17 +36,29 @@ use angzarr_ports::{
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
 use crate::diagnostic::DiagnosticToWire;
+use crate::WriteWatch;
 
 /// `store`, its calls' outcomes setting and clearing `conditions`.
 pub struct Observed<S> {
     store: S,
     conditions: RuntimeConditions,
+    watch: Option<Arc<WriteWatch>>,
 }
 
 impl<S> Observed<S> {
     /// `store`, observed for `conditions`.
     pub fn new(store: S, conditions: RuntimeConditions) -> Observed<S> {
-        Observed { store, conditions }
+        Observed {
+            store,
+            conditions,
+            watch: None,
+        }
+    }
+
+    /// Each write made with `watch` as its write lock hook.
+    pub fn watched(mut self, watch: Arc<WriteWatch>) -> Observed<S> {
+        self.watch = Some(watch);
+        self
     }
 
     /// The store observed.
@@ -93,7 +111,15 @@ impl<S> Observed<S> {
 
 impl<S: EventStore> EventStore for Observed<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        self.wrote(self.store.write(write).await)
+        let written = match &self.watch {
+            Some(watch) => self.store.write_hooked(write, &**watch).await,
+            None => self.store.write(write).await,
+        };
+        self.wrote(written)
+    }
+
+    fn lock_wait(&self) -> Option<std::time::Duration> {
+        self.store.lock_wait()
     }
 
     async fn read(

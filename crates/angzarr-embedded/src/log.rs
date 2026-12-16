@@ -64,6 +64,12 @@
 //!   the failure: its code ([`REASON`]) and its code and args ([`ERROR`]).
 //!   It rejoins by itself; the failure is never discarded.
 //!
+//! - a host's child that breaks the child protocol once it is up (its
+//!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
+//!   14.164): at error under [`CHILD`], naming the component
+//!   ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its code
+//!   and args ([`ERROR`]). The host stops it and launches none.
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -91,6 +97,8 @@ pub const PUBLISH: &str = "angzarr_embedded::publish";
 pub const STORE: &str = "angzarr_embedded::store";
 /// The target of a bus serve that ended on a failure.
 pub const SERVE: &str = "angzarr_embedded::serve";
+/// The target of a host's child that breaks the child protocol.
+pub const CHILD: &str = "angzarr_embedded::child";
 /// The subscriptions a serve that failed served, a [`SERVE`] field.
 pub const SUBSCRIPTION: &str = "subscription";
 /// The target of an event handler's halt.
@@ -317,6 +325,19 @@ pub fn store_damaged(failure: &StoreError) {
         reason = %failure.code(),
         error = %failure,
         "the store is damaged",
+    );
+}
+
+/// A host's child of `component` that breaks the child protocol once it is
+/// up (decision 14.164), `failure` the host's, at error under [`CHILD`]:
+/// it is stopped, and none launched again.
+pub fn child_not_serving(component: &str, failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        reason = %failure.code(),
+        error = %failure,
+        "a child's health does not serve its named statuses: it is stopped, and none launched",
     );
 }
 

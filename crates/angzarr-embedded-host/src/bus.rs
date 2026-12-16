@@ -36,8 +36,19 @@
 //! the host's timer and reset once a rejoined serve receives a message.
 //! Meanwhile its handlers report BEHIND (the bus's caught-up handle clears
 //! as a serve ends) and the runtime's readiness is untouched. Each failure
-//! is logged (`angzarr_embedded::log::serve_failed`) and counted
-//! (`angzarr.serve_failed`, once for each subscription the serve served).
+//! is logged (`angzarr_embedded::log::serve_failed`), counted
+//! (`angzarr.serve_failed`, once for each subscription the serve served)
+//! and told to the host's report callback
+//! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)),
+//! as [`Report::ServeFailed`], beside what each serve reports of its items
+//! ([`Report::Served`]).
+//!
+//! **Paused while unwritable.** While the runtime holds UNWRITABLE
+//! (decision 14.164; angzarr-project's `health.md` §4), every serve takes
+//! no new delivery: its feed is not asked for one, and is not closed
+//! ([`Paused`]). What it took before stays unsettled under the hub's
+//! in-place retry. Once UNWRITABLE clears, the feed is asked again, and
+//! hands what is owed from the subscriptions' positions.
 //!
 //! A transport's failure is the store's `Unavailable` as the bus sees it,
 //! its cause `angzarr-embedded-host-bus-transport`: the transport's code
@@ -52,12 +63,13 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
     self, CaughtUp, Delivery, Feed, Following, Handler, MaybeSend, Opening, PullTransport, Pumped,
-    RetryPolicy, Served, Settle, Stop, StopHandle, Subscription,
+    RetryPolicy, Served, Settle, Stop, StopHandle, StoreTransport, Subscription,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
-use angzarr_embedded::v1::ComponentKind;
+use angzarr_embedded::v1::{ComponentKind, RuntimeCondition};
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Outbox, Processed,
     ReadStore, RuntimeMemory, Spawn, Store, StoreError, Timestamp, Wait, Watch,
@@ -142,6 +154,76 @@ where
     }
 }
 
+/// A transport whose feeds take no new delivery while the runtime holds
+/// UNWRITABLE (decision 14.164; angzarr-project's `health.md` §4): nothing
+/// it took could be recorded.
+pub(crate) struct Paused<P> {
+    pub(crate) transport: P,
+    pub(crate) conditions: RuntimeConditions,
+}
+
+/// [`Paused`]'s feed.
+pub(crate) struct PausedFeed<F> {
+    feed: F,
+    conditions: RuntimeConditions,
+}
+
+impl<P: PullTransport> PullTransport for Paused<P> {
+    type Token = P::Token;
+    type Error = P::Error;
+    type Feed<'t>
+        = PausedFeed<P::Feed<'t>>
+    where
+        Self: 't;
+
+    fn ack_wait(&self) -> Option<Duration> {
+        self.transport.ack_wait()
+    }
+
+    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Self::Feed<'t>, P::Error> {
+        let feed = self.transport.open(opening).await?;
+        Ok(PausedFeed {
+            feed,
+            conditions: self.conditions.clone(),
+        })
+    }
+}
+
+impl<F: Feed> PausedFeed<F> {
+    /// Resolves once the runtime does not hold UNWRITABLE: at once when it
+    /// does not.
+    async fn writable(&self) {
+        loop {
+            let seen = self.conditions.version();
+            if !self.conditions.holds(RuntimeCondition::Unwritable) {
+                return;
+            }
+            self.conditions.changed(seen).await;
+        }
+    }
+}
+
+impl<F: Feed> Feed for PausedFeed<F>
+where
+    F::Token: MaybeSend,
+{
+    type Token = F::Token;
+    type Error = F::Error;
+
+    async fn next(&self) -> Result<(F::Token, Box<Delivery>), F::Error> {
+        self.writable().await;
+        self.feed.next().await
+    }
+
+    async fn settle(&self, token: F::Token, settle: Settle) -> Result<(), F::Error> {
+        self.feed.settle(token, settle).await
+    }
+
+    async fn close(self) -> Result<(), F::Error> {
+        self.feed.close().await
+    }
+}
+
 /// gRPC's connection backoff, what a bus serve that ended on a failure
 /// rejoins on until the host gives another
 /// ([`AppBuilder::rejoin_on`](crate::AppBuilder::rejoin_on)): 1 s, each
@@ -156,6 +238,29 @@ pub(crate) const REJOIN: RetryPolicy = RetryPolicy {
     max: Duration::from_secs(120),
     jitter: 0.2,
 };
+
+/// What the App's bus tells the host's report callback
+/// ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)).
+#[derive(Debug)]
+pub enum Report<'a> {
+    /// What a serve reports of an item, or of a subscription not started
+    /// (angzarr-bus's `Report`).
+    Served(&'a angzarr_bus::Report<'a>),
+    /// A serve ended on `failure`, before it rejoins: `subscriptions` the
+    /// names of those it served.
+    ServeFailed {
+        subscriptions: &'a [String],
+        failure: &'a KernelError,
+    },
+}
+
+/// The host's report callback, as the App holds it.
+pub(crate) type OnReport = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
+
+/// The report callback of a host that gave none: told nothing.
+pub(crate) fn unheard() -> OnReport {
+    Arc::new(|_: &Report<'_>| {})
+}
 
 /// What a bus's serve ends with: what it served, or why it stopped.
 pub(crate) type Ended = Result<Served, KernelError>;
@@ -212,7 +317,10 @@ where
     let mut attempt = 0;
     loop {
         let received = AtomicBool::new(false);
-        let served = bus.serve(stop.clone(), |report| heard(report, &received));
+        let served = bus.serve(stop.clone(), |report| {
+            heard(report, &received);
+            (rejoin.report)(&Report::Served(report));
+        });
         let failure = match served.await {
             Ok(served) => return Ok(served),
             Err(failure) => failure,
@@ -241,17 +349,24 @@ fn heard(report: &angzarr_bus::Report<'_>, received: &AtomicBool) {
 
 /// How a serve that ended on a failure rejoins (decision 14.164;
 /// angzarr-project's `health.md` §6): on `backoff`, waited out on `wait`,
-/// each failure logged and counted on `metrics`.
+/// each failure logged, counted on `metrics` and told to `report`, the
+/// host's callback, which is told each serve's reports too.
 pub(crate) struct Rejoin<'r> {
     pub(crate) backoff: RetryPolicy,
     pub(crate) wait: &'r dyn Wait,
     pub(crate) metrics: &'r dyn Metrics,
+    pub(crate) report: &'r (dyn Fn(&Report<'_>) + Send + Sync),
 }
 
 impl Rejoin<'_> {
-    /// `failure`, the serve of `subscriptions`', reported: logged, and
-    /// counted once for each subscription it served.
+    /// `failure`, the serve of `subscriptions`', reported: told to the
+    /// host's callback, logged, and counted once for each subscription it
+    /// served.
     fn failed(&self, subscriptions: &[String], failure: &KernelError) {
+        (self.report)(&Report::ServeFailed {
+            subscriptions,
+            failure,
+        });
         let reason = failure.code().to_string();
         angzarr_embedded::log::serve_failed(&subscriptions.join(","), failure);
         for subscription in subscriptions {
@@ -298,7 +413,11 @@ where
                 Duration::MAX,
                 Following::FullScan,
             );
-            let bus = Bus::over(Pumped::new(Reported(transport)), host);
+            let paused = Paused {
+                transport: Reported(transport),
+                conditions: core.conditions(),
+            };
+            let bus = Bus::over(Pumped::new(paused), host);
             let caught_up = bus.caught_up();
             let rejoin = core.rejoin(&kernel);
             serve(bus, subscriptions, (caught_up, rejoin), stop, told).await
@@ -333,9 +452,14 @@ where
                 core.wait(),
                 every,
                 Following::Changes(&*store),
-            )
-            .pushed_by(&*store);
-            let bus = Bus::new(host);
+            );
+            let own = StoreTransport::new(&*store, core.wait(), every, Following::Changes(&*store))
+                .pushed_by(&*store);
+            let paused = Paused {
+                transport: own,
+                conditions: core.conditions(),
+            };
+            let bus = Bus::over(Pumped::new(paused), host);
             let caught_up = bus.caught_up();
             let rejoin = core.rejoin(&kernel);
             serve(bus, subscriptions, (caught_up, rejoin), stop, told).await

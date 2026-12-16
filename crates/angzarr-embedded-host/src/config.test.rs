@@ -254,6 +254,32 @@ mod strict {
         }
     }
 
+    /// Decision 14.164 (`health.md` §4): the wedge bound is at least two
+    /// lock waits, so a `store.wedged_write_factor` below 2 is refused when
+    /// the config is loaded, under the config's invalid key with a coded
+    /// cause naming the key and the factor; 2 loads, and the default is 3.
+    #[test]
+    fn a_wedged_write_factor_below_two_is_refused_at_load() {
+        let cause = refused(&stamped("store:\n  wedged_write_factor: 1\n"));
+        assert_eq!(
+            cause.code(),
+            "angzarr-embedded-host-wedged-write-factor-too-small"
+        );
+        let args = cause.args();
+        assert!(
+            args.iter()
+                .any(|(name, arg)| *name == "factor" && matches!(arg, Arg::Uint(1))),
+            "{args:?}"
+        );
+        let two = parse(
+            &stamped("store:\n  wedged_write_factor: 2\n"),
+            "angzarr.yaml",
+        );
+        assert_eq!(two.unwrap().store.wedged_write_factor, 2);
+        let default = parse(&stamped(""), "angzarr.yaml").unwrap();
+        assert_eq!(default.store.wedged_write_factor, 3);
+    }
+
     /// The code of `cause`'s problem, and its key path if it has one.
     fn problem(cause: &Report) -> (String, Option<String>) {
         let args = cause.args();

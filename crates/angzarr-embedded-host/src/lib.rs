@@ -101,6 +101,7 @@ pub mod spawn;
 pub mod stores;
 pub(crate) mod vitals;
 pub mod wait;
+mod wedged;
 #[cfg(not(unix))]
 mod without_unix;
 
@@ -141,6 +142,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let mut samples = error::diagnostic_samples();
     samples.extend(exposure::diagnostic_samples());
     samples.extend(coordinator::diagnostic_samples());
+    samples.extend(config::diagnostic_samples());
     samples
 }
 

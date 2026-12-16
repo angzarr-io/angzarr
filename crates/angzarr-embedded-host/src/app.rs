@@ -83,13 +83,14 @@ use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, Mode};
 use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
-use angzarr_embedded::Observed;
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
     CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
     HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
     Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StoreError, StreamRef, Wait,
+    WriteWatch,
 };
+use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
@@ -219,6 +220,7 @@ pub struct Configured {
     failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
+    wedged_write_factor: u32,
 }
 
 impl Configured {
@@ -234,6 +236,7 @@ impl Configured {
             .handler_failures(self.failures)
             .on_retryable(self.retry)
             .snapshot_policy(self.snapshots)
+            .wedged_write_factor(self.wedged_write_factor)
     }
 
     /// Its host's children stopped ([`Host::shutdown`]), for a caller
@@ -472,6 +475,9 @@ pub struct AppBuilder<R: Stores> {
     /// The runtime's own conditions (decision 14.164): STARTING until the
     /// start has resumed and served ([`AppBuilder::runtime_conditions`]).
     conditions: RuntimeConditions,
+    /// The wedge bound's multiple of the store's lock wait
+    /// ([`AppBuilder::wedged_write_factor`]).
+    wedged_write_factor: u32,
 }
 
 /// The kernel's ports and settings an [`App`] passes it, each the kernel's
@@ -488,6 +494,11 @@ struct Seams {
     /// The backoff a bus serve that ended on a failure rejoins on
     /// ([`AppBuilder::rejoin_on`]).
     rejoin: RetryPolicy,
+    /// The host's report callback ([`AppBuilder::on_serve_report`]).
+    serve_report: crate::bus::OnReport,
+    /// The backoff a write the medium refused is retried on
+    /// ([`AppBuilder::retry_kept_on`]).
+    kept: RetryPolicy,
 }
 
 impl Default for Seams {
@@ -501,6 +512,8 @@ impl Default for Seams {
             window_cap: None,
             may_block: true,
             rejoin: crate::bus::REJOIN,
+            serve_report: crate::bus::unheard(),
+            kept: crate::bus::REJOIN,
         }
     }
 }
@@ -536,6 +549,44 @@ impl<R: Stores> AppBuilder<R> {
     /// given, gRPC's connection backoff (`crate::bus::REJOIN`).
     pub fn rejoin_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
         self.seams.rejoin = backoff;
+        self
+    }
+
+    /// The backoff a write the store's medium refused is retried on until
+    /// it lands (decision 14.164; angzarr-project's `health.md` §4): each
+    /// wait `initial` times `multiplier` to the attempt, at most `max`,
+    /// less up to `jitter` of it at random, on [`AppBuilder::wait_with`]'s
+    /// timer, back to the first once a kept write is done. `cap` is not
+    /// read: a kept write is retried until it lands. Until given, gRPC's
+    /// connection backoff (`crate::bus::REJOIN`).
+    pub fn retry_kept_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
+        self.seams.kept = backoff;
+        self
+    }
+
+    /// The wedge bound, as a multiple of the store's lock wait (decision
+    /// 14.164; angzarr-project's `health.md` §4): a write of this
+    /// application holding the store's write lock for `factor` lock waits
+    /// sets WRITER_WEDGED, taking liveness down ([`crate::wedged`]). 3 until
+    /// given; a host's config refuses one below 2 when it is loaded
+    /// (`store.wedged_write_factor`), and one given here is taken as at
+    /// least 2.
+    pub fn wedged_write_factor(mut self, factor: u32) -> AppBuilder<R> {
+        self.wedged_write_factor = factor.max(angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR);
+        self
+    }
+
+    /// The host's report callback: told what its bus's serve reports of
+    /// each item, and each failure a serve ends on before it rejoins
+    /// (decision 14.164; angzarr-project's `health.md` §6), so none is
+    /// discarded ([`crate::bus::Report`]). Called on the serve's task, as
+    /// each happens: it must not block. Until given, told nothing (each
+    /// failure is still logged and counted).
+    pub fn on_serve_report(
+        mut self,
+        report: impl Fn(&crate::bus::Report<'_>) + Send + Sync + 'static,
+    ) -> AppBuilder<R> {
+        self.seams.serve_report = Arc::new(report);
         self
     }
 
@@ -659,6 +710,7 @@ impl<R: Stores> AppBuilder<R> {
             failures: self.failures,
             retry: self.retry,
             snapshots: self.snapshots,
+            conditions: self.conditions.clone(),
         });
         let mut app = App {
             host: self.host,
@@ -668,7 +720,11 @@ impl<R: Stores> AppBuilder<R> {
             exposed: self.exposed,
             resumed: Vec::new(),
             memories: Mutex::new(Vec::new()),
+            watch: Arc::new(WriteWatch::new(self.conditions.clone())),
             conditions: self.conditions,
+            watching: None,
+            retentions: Mutex::new(Vec::new()),
+            spawn: self.spawn.clone(),
         };
         let Some(spawn) = self.spawn else {
             app.shutdown().await;
@@ -682,6 +738,7 @@ impl<R: Stores> AppBuilder<R> {
             }
         }
         app.resumed = failed;
+        app.watching = app.watching(self.wedged_write_factor, &*spawn).await;
         if let Some((key, planned)) = self.bus {
             let memory = app.memory_of(&key);
             match crate::bus::start(planned, app.core.clone(), memory, &*spawn).await {
@@ -830,6 +887,17 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
     /// The runtime's own conditions ([`App::runtime_conditions`]).
     conditions: RuntimeConditions,
+    /// The hook every write of its calls is made with: the wedge bound's
+    /// watch ([`crate::wedged`]).
+    watch: Arc<WriteWatch>,
+    /// The watch ticking, while its store has a write lock to wedge.
+    watching: Option<crate::wedged::Watching>,
+    /// The writes each store's medium refused, kept for their retry
+    /// ([`Retention`]), by the store's key.
+    retentions: Mutex<Vec<(R::Key, Arc<Retention>)>>,
+    /// The host's spawner: what a kept write's retry runs on (none only
+    /// in an application refused at start).
+    spawn: Option<Arc<dyn Spawn>>,
 }
 
 impl App {
@@ -863,6 +931,7 @@ impl App {
                 failures,
                 retry: on_retryable(&config.retry),
                 snapshots: snapshot_policy(&config.store.snapshots),
+                wedged_write_factor: config.store.wedged_write_factor,
             }),
             Err(error) => Err(stopped(host, error).await),
         }
@@ -925,6 +994,7 @@ impl<R: Stores> App<R> {
             bus: None,
             spawn: None,
             conditions: RuntimeConditions::starting(),
+            wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
         }
     }
 
@@ -969,6 +1039,9 @@ pub(crate) struct Core {
     failures: HandlerFailures,
     retry: OnRetryable,
     snapshots: SnapshotPolicy,
+    /// The runtime's own conditions ([`App::runtime_conditions`]): what its
+    /// bus's serve pauses on.
+    conditions: RuntimeConditions,
 }
 
 impl Core {
@@ -1002,6 +1075,11 @@ impl Core {
         kernel
     }
 
+    /// The runtime's own conditions, shared.
+    pub(crate) fn conditions(&self) -> RuntimeConditions {
+        self.conditions.clone()
+    }
+
     /// The wait the kernel's retries take.
     pub(crate) fn wait(&self) -> &dyn Wait {
         &*self.seams.wait
@@ -1014,6 +1092,7 @@ impl Core {
             backoff: self.seams.rejoin,
             wait: self.wait(),
             metrics: kernel.measured_by(),
+            report: &*self.seams.serve_report,
         }
     }
 }
@@ -1029,7 +1108,60 @@ impl<R: Stores> App<R> {
     /// on it sets and clears the runtime's conditions ([`Observed`]).
     async fn observed_of(&self, key: &R::Key) -> Result<Observed<R::Store>, KernelError> {
         let store = self.store_of(key).await?;
-        Ok(Observed::new(store, self.conditions.clone()))
+        Ok(Observed::new(store, self.conditions.clone()).watched(Arc::clone(&self.watch)))
+    }
+
+    /// The writes the medium of the store of `key` refused, kept for
+    /// their retry: one [`Retention`] per store, from its first call on.
+    fn retention_of(&self, key: &R::Key) -> Arc<Retention> {
+        let mut kept = (self.retentions.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, retention)) = kept.iter().find(|(k, _)| k == key) {
+            return Arc::clone(retention);
+        }
+        let retention = Arc::new(Retention::new());
+        kept.push((key.clone(), Arc::clone(&retention)));
+        retention
+    }
+
+    /// The writes `retention` keeps for the store of `key` retried, when it
+    /// keeps one and none is being retried: on a task handed to the host's
+    /// spawner, through the store observed (so a retry that commits clears
+    /// UNWRITABLE), on the host's timer and the kept writes' backoff
+    /// ([`AppBuilder::retry_kept_on`]). Decision 14.164; `health.md` §4.
+    async fn retry_kept(&self, key: &R::Key, retention: &Arc<Retention>) {
+        let Some(spawn) = &self.spawn else {
+            return;
+        };
+        if !retention.start_retry() {
+            return;
+        }
+        let retention = Arc::clone(retention);
+        let Ok(store) = self.observed_of(key).await else {
+            retention.retry_abandoned();
+            return;
+        };
+        let wait = Arc::clone(&self.core.seams.wait);
+        let backoff = self.core.seams.kept;
+        spawn.spawn(Box::pin(async move {
+            retention.retry(&store, &*wait, backoff, None).await;
+        }));
+    }
+
+    /// The wedge bound's watch started on `spawn`, ticking every `factor`
+    /// lock waits of the first store resumed at start: none when there is
+    /// none, or it has no write lock of this process's
+    /// ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)).
+    async fn watching(&self, factor: u32, spawn: &dyn Spawn) -> Option<crate::wedged::Watching> {
+        let key = self.stores.at_start().into_iter().next()?;
+        let lock_wait = self.store_of(&key).await.ok()?.lock_wait()?;
+        let bound = angzarr_embedded::wedge_bound(lock_wait, factor);
+        let wait = Arc::clone(&self.core.seams.wait);
+        Some(crate::wedged::start(
+            Arc::clone(&self.watch),
+            wait,
+            bound,
+            spawn,
+        ))
     }
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
@@ -1099,13 +1231,17 @@ impl<R: Stores> App<R> {
         book: CommandBook,
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let retention = self.retention_of(key);
+        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
-        off_worker(
+        let answered = off_worker(
             self.core.seams.may_block,
             kernel.handle_any(&store, book, sampled),
         )
-        .await
+        .await;
+        self.retry_kept(key, &retention).await;
+        answered
     }
 
     /// Records one fact in the store of `key`, for any aggregate, and every
@@ -1117,13 +1253,17 @@ impl<R: Stores> App<R> {
         book: ReferenceBook,
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let retention = self.retention_of(key);
+        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
-        off_worker(
+        let answered = off_worker(
             self.core.seams.may_block,
             kernel.record_any(&store, book, sampled),
         )
-        .await
+        .await;
+        self.retry_kept(key, &retention).await;
+        answered
     }
 
     /// [`App::handle_in`], answered once each projector `projectors` names
@@ -1136,13 +1276,17 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let retention = self.retention_of(key);
+        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
-        off_worker(
+        let answered = off_worker(
             self.core.seams.may_block,
             kernel.handle_sync(&store, book, projectors, sampled),
         )
-        .await
+        .await;
+        self.retry_kept(key, &retention).await;
+        answered
     }
 
     /// [`App::record_in`], answered once each projector `projectors` names
@@ -1154,13 +1298,17 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let retention = self.retention_of(key);
+        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
+        let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
-        off_worker(
+        let answered = off_worker(
             self.core.seams.may_block,
             kernel.record_sync(&store, book, projectors, sampled),
         )
-        .await
+        .await;
+        self.retry_kept(key, &retention).await;
+        answered
     }
 
     /// **Enabled by the `purge` feature, visible in every build.** Without
@@ -1365,12 +1513,19 @@ impl<R: Stores> App<R> {
     pub async fn shutdown(self) -> Shutdown {
         self.conditions.set(RuntimeCondition::Stopping, None);
         let App {
-            host, stores, bus, ..
+            host,
+            stores,
+            bus,
+            watching,
+            ..
         } = self;
         let bus = match bus {
             Some(bus) => Some(bus.stopped().await),
             None => None,
         };
+        if let Some(watching) = watching {
+            watching.stopped().await;
+        }
         let children = host.shutdown().await;
         let stores = stores.close().await;
         Shutdown {
@@ -1489,7 +1644,8 @@ where
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams
         + Send
-        + Sync,
+        + Sync
+        + 'static,
 {
     /// The application's one store.
     pub fn store(&self) -> &S {

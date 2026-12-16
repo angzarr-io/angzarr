@@ -1222,20 +1222,22 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
     }
 }
 
-/// A sidecar that serves no gRPC health is never ready: refused at start
-/// once its start limit has passed, `EMBEDDED_REASON_CHILD_NOT_SERVING`
-/// with no status (decision 14.80). Its limit is short: it is waited out.
+/// A sidecar that serves no gRPC health breaks the child protocol, and is
+/// not one still starting: refused at start at once,
+/// `EMBEDDED_REASON_CHILD_NOT_SERVING` its status `UNIMPLEMENTED`
+/// (decision 14.164; child-protocol.md §2). Its limit is long, so a
+/// refusal that waited it out would not come within the test's guard.
 #[test]
 fn a_sidecar_serving_no_health_is_refused_at_start() {
     let sidecar = with_env(upcaster_aggregate(), &[(HEALTH_ENV, health::NONE)]);
     let mut config = config(vec![sidecar]);
-    config.supervision.handshake_timeout_ms = 300;
+    config.supervision.handshake_timeout_ms = 3_600_000;
     assert_eq!(
         Host::start_blocking(config).err(),
         Some(HostError::NotServing {
             component: "table-upcaster".to_string(),
-            status: "none".to_string(),
-            timeout_ms: 300,
+            status: "UNIMPLEMENTED".to_string(),
+            timeout_ms: 3_600_000,
         })
     );
 }

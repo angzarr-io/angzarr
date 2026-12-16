@@ -104,6 +104,7 @@ mod store;
 mod stream;
 pub mod tombstone;
 mod wire;
+mod write_lock;
 
 pub mod dyn_store;
 pub mod metrics;
@@ -140,6 +141,7 @@ pub use store::{
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use wire::{Shape, WireStamp, WireVersion};
+pub use write_lock::{LockHeld, WriteLockHook};
 
 /// The diagnostic crate every error here implements, as the ports use it.
 pub use coded_diagnostic;

@@ -126,6 +126,7 @@ mod policy;
 mod projector;
 mod publish;
 mod registry;
+mod retained;
 mod root;
 mod route;
 mod snapshot_policy;
@@ -137,6 +138,7 @@ mod target;
 pub mod testing;
 mod upcast;
 mod upcast_rules;
+mod wedge;
 mod wire;
 
 // The toy aggregates the kernel's tests run on.
@@ -238,6 +240,7 @@ pub use policy::{
 pub use projector::{CatchUp, Caught, HeldRecord};
 pub use publish::{PublishFailure, Publishes};
 pub use registry::{Registry, UpcastersChecked};
+pub use retained::{KeptWrite, Retained, Retention};
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use snapshot_policy::SnapshotPolicy;
 pub use store::Purge;
@@ -254,6 +257,7 @@ pub use sync::{DeadlinePassed, HandledSync, ProjectorPanicked, DEFAULT_SYNC_DEAD
 pub use target::{Answered, Coordinated, CoordinatorPort, Target};
 pub use upcast::{UpcastFn, UpcastPort, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
+pub use wedge::{wedge_bound, WriteWatch, DEFAULT_WEDGED_WRITE_FACTOR, LEAST_WEDGED_WRITE_FACTOR};
 pub use wire::WireError;
 
 /// angzarr's id helpers: `Display`/`FromStr` for [`v1::Uuid`] (text only at

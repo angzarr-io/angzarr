@@ -2,14 +2,18 @@
 //! supervision (angzarr-project's `docs/design/child-protocol.md`, section
 //! 8; decision 14.63).
 //!
-//! Every check interval the supervisor sends the child a grpc.health.v1
-//! `Check` of its overall server, within a deadline ([`check`]), beside the
-//! health watch it holds from when it was first ready on: a child wedged with its
-//! watch still SERVING answers no check. Each time it sees the child's
-//! health, by a check or its watch, it asks [`Vitals::seen`] what to do:
-//! publish it (up), withdraw it (down: unhealthy, its calls failing
-//! retryably), restart it (unhealthy for its whole grace, unbroken), or
-//! give it up (so, past its component's restart limit: it stays down).
+//! A child serves two named statuses (decision 14.164): its readiness,
+//! `angzarr-readiness`, which only withdraws it, and its liveness,
+//! `angzarr-liveness`, which restarts it. Every check interval the
+//! supervisor sends the child a grpc.health.v1 `Check` of its liveness,
+//! within a deadline ([`asked`]), beside the health watches it holds from
+//! when it was first ready on: a child wedged with its watch still SERVING
+//! answers no check. Each time it sees the child's liveness, by a check or
+//! its watch, it asks [`Vitals::seen`] what to do: keep it (up), withdraw
+//! it (down: unhealthy, its calls failing retryably), restart it
+//! (unhealthy for its whole grace, unbroken), or give it up (so, past its
+//! component's restart limit: it stays down). A child whose health answers
+//! a name NOT_FOUND, or UNIMPLEMENTED, breaks the protocol ([`Answer::Unserved`]).
 //!
 //! The checks run on a [`Clock`]: tokio's, or in a test one the test moves
 //! itself.
@@ -151,27 +155,52 @@ impl Clock {
     }
 }
 
-/// The status one `Check` of the overall server (service `""`) on
-/// `channel` answers, given `deadline` on `clock`: `None` when the check
-/// fails or is not answered in time.
-pub(crate) async fn checked_status(
+/// What one `Check` of a named status answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Answer {
+    /// The status the child's health holds for the name.
+    Status(ServingStatus),
+    /// The name is not served: answered NOT_FOUND, or UNIMPLEMENTED (no
+    /// health service at all), by that code's name. The child breaks the
+    /// protocol (child-protocol.md §2 and §8): it is
+    /// misconfigured, not starting or unhealthy.
+    Unserved(&'static str),
+    /// No answer: the check failed otherwise, or passed its deadline.
+    Unanswered,
+}
+
+/// What one `Check` of `service` on `channel` answers, given `deadline` on
+/// `clock`.
+pub(crate) async fn asked(
     channel: &Channel,
+    service: &str,
     deadline: Duration,
     clock: &Clock,
-) -> Option<ServingStatus> {
+) -> Answer {
     let mut health = HealthClient::new(channel.clone());
+    let request = HealthCheckRequest {
+        service: service.to_string(),
+    };
     tokio::select! {
-        answered = health.check(HealthCheckRequest::default()) => answered.ok().map(|answer| {
-            ServingStatus::try_from(answer.into_inner().status).unwrap_or(ServingStatus::Unknown)
-        }),
-        _ = clock.sleep(deadline) => None,
+        answered = health.check(request) => match answered {
+            Ok(answer) => Answer::Status(
+                ServingStatus::try_from(answer.into_inner().status)
+                    .unwrap_or(ServingStatus::Unknown),
+            ),
+            Err(refused) => unserved(refused.code()).map_or(Answer::Unanswered, Answer::Unserved),
+        },
+        _ = clock.sleep(deadline) => Answer::Unanswered,
     }
 }
 
-/// Whether one `Check` ([`checked_status`]) was answered SERVING. A check
-/// that fails, or is not answered within its deadline, is not.
-pub(crate) async fn check(channel: &Channel, deadline: Duration, clock: &Clock) -> bool {
-    checked_status(channel, deadline, clock).await == Some(ServingStatus::Serving)
+/// The name of `code` when it says a health name is not served: NOT_FOUND
+/// or UNIMPLEMENTED.
+fn unserved(code: tonic::Code) -> Option<&'static str> {
+    match code {
+        tonic::Code::NotFound => Some("NOT_FOUND"),
+        tonic::Code::Unimplemented => Some("UNIMPLEMENTED"),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

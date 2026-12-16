@@ -889,3 +889,177 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
     until(|| !seen.pages().is_empty()).await;
     app.shutdown().await;
 }
+
+/// What a host's serve report callback was told, as text the test reads.
+#[derive(Clone, Default)]
+struct Reports(Arc<Mutex<Vec<String>>>);
+
+impl Reports {
+    fn told(&self, report: &crate::bus::Report<'_>) {
+        let said = match report {
+            crate::bus::Report::Served(angzarr_embedded::angzarr_bus::Report::Handled {
+                subscription,
+                sequence,
+                ..
+            }) => format!("handled {subscription} {sequence}"),
+            crate::bus::Report::Served(_) => "served".to_string(),
+            crate::bus::Report::ServeFailed {
+                subscriptions,
+                failure,
+            } => format!(
+                "failed {} {}",
+                subscriptions.join(","),
+                coded_diagnostic::Diagnostic::code(*failure)
+            ),
+        };
+        self.0.lock().unwrap().push(said);
+    }
+
+    fn all(&self) -> Vec<String> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// C-1196, decision 14.164 (`health.md` §6): each serve failure is
+/// reported to the host's report callback, never discarded, and so is what
+/// the serve reports of its items. A host given none had no way to hear of
+/// a serve that died but the log: its callback is told of the failure
+/// before the rejoin, then of the item the rejoined serve handled.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_hosts_serve_report_callback_is_told_each_failure_and_each_item() {
+    let store = MemoryStore::new();
+    let seen = Seen::default();
+    let held = Held::default();
+    let reports = Reports::default();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    let subscription =
+        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let told = reports.clone();
+    let app = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .wait_with(Arc::new(held.clone()))
+        .on_serve_report(move |report| told.told(report))
+        .bus_over(Flaky::over(&store, 1), [subscription])
+        .start()
+        .await
+        .expect("the bus serves");
+    until(|| held.waits.lock().unwrap().len() == 1).await;
+    let down = angzarr_embedded::KernelError::Store(super::reported(Misconfigured::NoSpawner));
+    let reason = coded_diagnostic::Diagnostic::code(&down).to_string();
+    assert_eq!(
+        reports.all(),
+        [format!("failed projector-table-seen {reason}")],
+        "the failure is told before the serve rejoins"
+    );
+    held.go.notify_one();
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+    until(|| !seen.pages().is_empty()).await;
+    until(|| reports.all().len() == 2).await;
+    assert_eq!(reports.all()[1], "handled projector-table-seen 0");
+    app.shutdown().await;
+}
+
+/// A feed that counts how often it is asked for a delivery, and has none.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<usize>>);
+
+impl angzarr_embedded::angzarr_bus::Feed for Asked {
+    type Token = ();
+    type Error = angzarr_embedded::StoreError;
+
+    async fn next(
+        &self,
+    ) -> Result<((), Box<angzarr_embedded::angzarr_bus::Delivery>), angzarr_embedded::StoreError>
+    {
+        *self.0.lock().unwrap() += 1;
+        std::future::pending().await
+    }
+
+    async fn settle(
+        &self,
+        _: (),
+        _: angzarr_embedded::angzarr_bus::Settle,
+    ) -> Result<(), angzarr_embedded::StoreError> {
+        Ok(())
+    }
+
+    async fn close(self) -> Result<(), angzarr_embedded::StoreError> {
+        Ok(())
+    }
+}
+
+/// `future` polled once, with a waker that does nothing.
+fn polled_once<F: std::future::Future>(future: std::pin::Pin<&mut F>) -> bool {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    future.poll(&mut cx).is_pending()
+}
+
+/// C-1190, decision 14.164 (`health.md` §4): while the runtime holds
+/// UNWRITABLE, a serve takes no new delivery, since nothing it took could
+/// be recorded; its feed is not asked for one (nor closed), and is asked
+/// again as soon as UNWRITABLE clears. Forced by setting and clearing the
+/// condition between polls: no timing.
+#[test]
+fn a_feed_is_asked_for_no_delivery_while_the_runtime_is_unwritable() {
+    use angzarr_embedded::angzarr_bus::Feed;
+    use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+    use angzarr_embedded::v1::RuntimeCondition;
+    let conditions = RuntimeConditions::new();
+    conditions.set(RuntimeCondition::Unwritable, None);
+    let asked = Asked::default();
+    let feed = super::PausedFeed {
+        feed: asked.clone(),
+        conditions: conditions.clone(),
+    };
+    let mut next = std::pin::pin!(feed.next());
+    assert!(polled_once(next.as_mut()));
+    conditions.set(RuntimeCondition::StoreUnreadable, None);
+    assert!(polled_once(next.as_mut()));
+    assert_eq!(*asked.0.lock().unwrap(), 0, "paused while unwritable");
+    conditions.clear(RuntimeCondition::Unwritable);
+    assert!(polled_once(next.as_mut()));
+    assert_eq!(*asked.0.lock().unwrap(), 1, "asked once it clears");
+}
+
+/// C-1190, decision 14.164 (`health.md` §4): an App's bus, its runtime
+/// unwritable, hands its projector nothing of an event another writer
+/// committed, and hands it that event once unwritable clears. The pause
+/// is the runtime's, not the projector's: commands meanwhile are still
+/// attempted.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
+    use angzarr_embedded::v1::RuntimeCondition;
+    let store = MemoryStore::new();
+    let seen = Seen::default();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    let subscription =
+        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let builder =
+        App::builder(OneStore::new(store.clone()), registry()).spawn_on(crate::counted::current());
+    builder
+        .runtime_conditions()
+        .set(RuntimeCondition::Unwritable, None);
+    let app = builder
+        .bus_over(Flaky::over(&store, 0), [subscription])
+        .start()
+        .await
+        .expect("the bus serves");
+    let writer = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the writer starts");
+    writer
+        .handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("committed by another writer");
+    assert!(seen.pages().is_empty(), "handed nothing while unwritable");
+    app.runtime_conditions().clear(RuntimeCondition::Unwritable);
+    until(|| !seen.pages().is_empty()).await;
+    app.shutdown().await;
+    writer.shutdown().await;
+}

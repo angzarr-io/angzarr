@@ -65,6 +65,9 @@
 //!     aggregate:
 //!       table:
 //!         every: 10             # an aggregate's own, in place of `every`
+//!   wedged_write_factor: 3      # a write of the application holding the
+//!                               # store's write lock this many lock waits
+//!                               # is wedged: liveness fails (at least 2)
 //! handlers:
 //!   on_handler_failure: park    # an event handler's own failure, dead-lettered:
 //!                               # skip moves past it, park holds its stream,
@@ -167,7 +170,9 @@ pub const CURRENT: u32 = 7;
 /// - **6 to 7**: a `component` entry gains `on_handler_failure` and
 ///   `park_bound`, an event handler's own failure setting (decision
 ///   14.163: every event handler has its own), each left unset, so the
-///   handler follows the `handlers` mapping as a version-6 file's did.
+///   handler follows the `handlers` mapping as a version-6 file's did;
+///   `store` gains `wedged_write_factor` (decision 14.164), left at its
+///   default.
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
         .step(0, same_shape)
@@ -468,6 +473,12 @@ pub struct StoreConfig {
     pub in_memory: bool,
     /// How often each aggregate's snapshots are stored.
     pub snapshots: SnapshotsConfig,
+    /// The wedge bound, in the store's lock waits (SQLite's busy timeout):
+    /// a write of the application holding the store's write lock this long
+    /// is wedged, and its liveness fails (decision 14.164). 3 by default;
+    /// at least 2, below which the host refuses the config when it loads
+    /// it (`ANGZARR_REASON_CONFIG_INVALID`).
+    pub wedged_write_factor: u32,
 }
 
 impl Default for StoreConfig {
@@ -476,6 +487,7 @@ impl Default for StoreConfig {
             path: PathBuf::from("angzarr.db"),
             in_memory: false,
             snapshots: SnapshotsConfig::default(),
+            wedged_write_factor: 3,
         }
     }
 }
@@ -687,9 +699,10 @@ pub struct Supervision {
     /// fails retryably (`cause = timeout`).
     pub call_timeout_ms: u64,
     /// How often the host sends each child a grpc.health.v1 `Check` of
-    /// its overall server (the child protocol's supervision, decision
-    /// 14.63), and a starting child one until it is serving; at least 1,
-    /// as checks with no pause between them would be a hot loop.
+    /// its liveness, `angzarr-liveness` (the child protocol's supervision,
+    /// decisions 14.63 and 14.164), and a starting child one of its
+    /// readiness, `angzarr-readiness`, until it is ready; at least 1, as
+    /// checks with no pause between them would be a hot loop.
     pub health_check_interval_ms: NonZeroU64,
     /// How long a `Check` has to be answered; past it, the child is
     /// unhealthy, as it is when the check answers other than SERVING. At

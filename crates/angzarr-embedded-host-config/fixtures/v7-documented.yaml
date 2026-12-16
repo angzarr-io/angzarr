@@ -69,6 +69,9 @@ store:
     aggregate:
       table:
         every: 10             # an aggregate's own, in place of `every`
+  wedged_write_factor: 4      # a write of the application holding the
+                              # store's write lock this many lock waits
+                              # is wedged: liveness fails (at least 2)
 
 handlers:
   on_handler_failure: park    # an event handler's own failure, dead-lettered:

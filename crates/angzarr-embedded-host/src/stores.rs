@@ -25,7 +25,9 @@ pub trait Stores: Send + Sync {
     /// the policies' record of what they processed and lists its streams,
     /// so a resume tells a policy of a stream purged since (decision
     /// 14.68).
-    type Store: Store + Processed + ListStreams + Send + Sync;
+    /// `'static`: a write its medium refused is retried on a task of the
+    /// host's spawner, which holds the store (decision 14.164).
+    type Store: Store + Processed + ListStreams + Send + Sync + 'static;
 
     /// The store of `key`, opened (and migrated, backed up first, as every
     /// open of a store does) if it is not open already. A store that cannot
@@ -99,7 +101,7 @@ impl<S> OneStore<S> {
     }
 }
 
-impl<S: Store + Processed + ListStreams + Send + Sync> Stores for OneStore<S> {
+impl<S: Store + Processed + ListStreams + Send + Sync + 'static> Stores for OneStore<S> {
     type Key = ();
     type Store = Arc<S>;
 

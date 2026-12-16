@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use angzarr_ports::metrics::Metrics;
 use angzarr_ports::{CommitSignal, CommitWait};
 use angzarr_proto::v1::Cover;
 
@@ -191,8 +192,14 @@ impl RuntimeMemory {
     /// Whether `handler`, `held` of its streams held by its letters, is
     /// halted under `setting`: halted once they reach its halt, and kept
     /// halted until none holds it (decision 14.165). Kept in memory as it
-    /// is asked.
-    pub(crate) fn halted(&self, handler: &str, setting: FailureSetting, held: usize) -> bool {
+    /// is asked, and each change gauged on `metrics`
+    /// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt).
+    pub(crate) fn halted(
+        &self,
+        handler: &str,
+        (setting, held): (FailureSetting, usize),
+        metrics: &dyn Metrics,
+    ) -> bool {
         let (halted, moved) = {
             let mut memory = self.lock();
             if held == 0 || setting.mode == OnHandlerFailure::Skip {
@@ -203,6 +210,9 @@ impl RuntimeMemory {
                 (memory.halted.contains(handler), false)
             }
         };
+        if moved {
+            metrics.handler_halted(handler, halted);
+        }
         self.moved(moved);
         halted
     }

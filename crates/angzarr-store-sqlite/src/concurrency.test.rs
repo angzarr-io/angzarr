@@ -343,3 +343,48 @@ async fn a_change_token_holds_across_concurrent_reads_and_moves_with_every_commi
         "another handle's commit"
     );
 }
+
+/// What a write lock hook was told, in order.
+#[derive(Default)]
+struct Told(std::sync::Mutex<Vec<&'static str>>);
+
+impl angzarr_ports::WriteLockHook for Told {
+    fn taken(&self) -> u64 {
+        self.0.lock().unwrap().push("taken");
+        7
+    }
+
+    fn released(&self, taken: u64) {
+        assert_eq!(taken, 7);
+        self.0.lock().unwrap().push("released");
+    }
+}
+
+/// Why: decision 14.164's wedge bound measures a write of this process
+/// from the moment it holds the write lock until it commits or rolls back,
+/// on the store's signal alone (`health.md` §4). Held between its `BEGIN
+/// IMMEDIATE` and its `COMMIT`, the write has told its hook it holds the
+/// lock and not yet that it let it go; once it commits it has. The lock
+/// wait the bound multiplies is the busy timeout the store was opened
+/// with.
+#[tokio::test]
+async fn a_hooked_write_tells_its_hook_while_it_holds_the_write_lock() {
+    let path = database();
+    let store = Arc::new(open(&path).await.unwrap());
+    assert_eq!(store.lock_wait(), Some(super::BUSY_TIMEOUT));
+    let told = Arc::new(Told::default());
+    let held = store.stall.arm(Point::Write, Then::Continue);
+    let task = {
+        let (store, told) = (Arc::clone(&store), Arc::clone(&told));
+        tokio::spawn(async move {
+            let pages = [page(0, 1)];
+            let write = angzarr_ports::Write::append("tasks", stream(1), 0, &pages);
+            store.write_hooked(write, &*told).await
+        })
+    };
+    held.reached.notified().await;
+    assert_eq!(*told.0.lock().unwrap(), ["taken"], "held: not let go");
+    held.release.notify_one();
+    task.await.unwrap().expect("the write lands");
+    assert_eq!(*told.0.lock().unwrap(), ["taken", "released"]);
+}

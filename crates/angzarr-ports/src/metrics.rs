@@ -8,6 +8,7 @@
 //! | [`Metrics::pm_skipped`] | counter [`PM_SKIPPED`] | [`PROCESS_MANAGER`], [`EVENT_TYPE`] | an event a process manager skips for want of an instance is never dead-lettered (the owner's ruling Q2, 2026-12-09), so only this count shows it |
 //! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (when its stream's next event reveals the gap, or at the next serve's catch-up), so only this count shows a broker refusing (the owner's ruling, 2026-12-13) |
 //! | [`Metrics::serve_failed`] | counter [`SERVE_FAILED`] | [`SUBSCRIPTION`], [`REASON`] | a bus serve that ends on a failure rejoins by itself and never drains the runtime (decision 14.164), so only this count and its log show a transport failing |
+//! | [`Metrics::handler_halted`] | gauge [`HANDLER_HALTED`] | [`COMPONENT`] | a halted handler is alerted once when it halts and touches no health status (decision 14.164), so only this gauge, 1 while it is halted and 0 otherwise, lets an alert rule fire on a halt that lasts |
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
 //!
@@ -55,6 +56,11 @@ pub const SERVE_FAILED: &str = "angzarr.serve_failed";
 /// The subscription a serve that failed served, a [`SERVE_FAILED`]
 /// attribute.
 pub const SUBSCRIPTION: &str = "subscription";
+/// The gauge of halted event handlers: 1 while the handler is halted, 0
+/// once it is not.
+pub const HANDLER_HALTED: &str = "angzarr.handler_halted";
+/// The event handler halted, a [`HANDLER_HALTED`] attribute.
+pub const COMPONENT: &str = "component";
 /// Why it failed: the failure's code (`coded_diagnostic`'s), a
 /// [`PUBLISH_FAILED`] and [`SERVE_FAILED`] attribute.
 pub const REASON: &str = "reason";
@@ -83,6 +89,10 @@ pub trait Metrics: Send + Sync {
     /// A bus serve of `subscription` ended on a failure with `reason` (its
     /// code), and rejoins.
     fn serve_failed(&self, subscription: &str, reason: &str);
+
+    /// Event handler `component` was halted (`true`) or its halt cleared
+    /// (`false`): the gauge set to 1 or 0.
+    fn handler_halted(&self, component: &str, halted: bool);
 }
 
 /// One measure, as a [`Recorder`] keeps it.
@@ -107,6 +117,10 @@ pub enum Measure {
     ServeFailed {
         subscription: String,
         reason: String,
+    },
+    HandlerHalted {
+        component: String,
+        halted: bool,
     },
 }
 
@@ -182,6 +196,19 @@ impl Recorder {
         counted.count() as u64
     }
 
+    /// The halted gauge of `component` as last set: `None` before any.
+    pub fn halted(&self, component: &str) -> Option<bool> {
+        let held = self.held();
+        let set = held.iter().rev().find_map(|measure| match measure {
+            Measure::HandlerHalted {
+                component: c,
+                halted,
+            } if c == component => Some(*halted),
+            _ => None,
+        });
+        set
+    }
+
     fn held(&self) -> std::sync::MutexGuard<'_, Vec<Measure>> {
         self.measures.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -226,6 +253,13 @@ impl Metrics for Recorder {
             reason: reason.to_string(),
         });
     }
+
+    fn handler_halted(&self, component: &str, halted: bool) {
+        self.keep(Measure::HandlerHalted {
+            component: component.to_string(),
+            halted,
+        });
+    }
 }
 
 /// Measures nothing: what a runtime measures through when the application
@@ -243,6 +277,8 @@ impl Metrics for Unmeasured {
     fn publish_failed(&self, _aggregate: &str, _reason: &str) {}
 
     fn serve_failed(&self, _subscription: &str, _reason: &str) {}
+
+    fn handler_halted(&self, _component: &str, _halted: bool) {}
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -252,12 +288,13 @@ pub use otel::{GlobalOpenTelemetry, OpenTelemetry, METER};
 mod otel {
     use std::sync::{Arc, PoisonError, RwLock};
 
-    use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider};
+    use opentelemetry::metrics::{Counter, Gauge, Histogram, Meter, MeterProvider};
     use opentelemetry::KeyValue;
 
     use super::{
-        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, EVENT_TYPE, PM_SKIPPED, PROCESS_MANAGER,
-        PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE, SERVE_FAILED, SUBSCRIPTION,
+        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, EVENT_TYPE, HANDLER_HALTED,
+        PM_SKIPPED, PROCESS_MANAGER, PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE, SERVE_FAILED,
+        SUBSCRIPTION,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -273,6 +310,7 @@ mod otel {
         skipped: Counter<u64>,
         unpublished: Counter<u64>,
         unserved: Counter<u64>,
+        halted: Gauge<u64>,
     }
 
     impl OpenTelemetry {
@@ -304,6 +342,10 @@ mod otel {
                     .with_description(
                         "bus serves ended on a failure, per subscription and failure code",
                     )
+                    .build(),
+                halted: meter
+                    .u64_gauge(HANDLER_HALTED)
+                    .with_description("1 while an event handler is halted, 0 once it is not")
                     .build(),
             }
         }
@@ -351,6 +393,11 @@ mod otel {
                 KeyValue::new(REASON, reason.to_string()),
             ];
             self.unserved.add(1, &attributes);
+        }
+
+        fn handler_halted(&self, component: &str, halted: bool) {
+            let attributes = [KeyValue::new(COMPONENT, component.to_string())];
+            self.halted.record(u64::from(halted), &attributes);
         }
     }
 
@@ -411,6 +458,10 @@ mod otel {
 
         fn serve_failed(&self, subscription: &str, reason: &str) {
             GlobalOpenTelemetry::measure(|on| on.serve_failed(subscription, reason));
+        }
+
+        fn handler_halted(&self, component: &str, halted: bool) {
+            GlobalOpenTelemetry::measure(|on| on.handler_halted(component, halted));
         }
     }
 }
