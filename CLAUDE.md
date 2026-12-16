@@ -61,8 +61,9 @@ runtime is retired and to be brought back (README, "Retired").
   `temp_dir().join(..)`.
 - `angzarr-embedded` and `angzarr-router` must keep building for
   `wasm32-unknown-unknown` (`just wasm`, `just wasm-router`).
-- Only the root `Cargo.toml` profiles apply (size-optimised, `panic = "abort"` in
-  release). The `angzarr-project` rev moves only when the spec itself is bumped,
+- Only the root `Cargo.toml` profiles apply: `dev` and `test` build the
+  workspace's crates at `opt-level` 0 and every dependency at 2, with `debug = 0`
+  (built for build speed); `release` is size-optimised with `panic = "abort"`. The `angzarr-project` rev moves only when the spec itself is bumped,
   never in passing.
 - The codegen constants `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV` name a
   commit already on main: a generated app is an external consumer. Move them in

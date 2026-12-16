@@ -110,19 +110,29 @@ cognitive_complexity = "warn"
 too_many_lines = "warn"
 excessive_nesting = "warn"
 
-# === Build Profiles (core's, now the whole workspace's: profiles are read
-# from the workspace root only) ===
+# === Build Profiles (profiles are read from the workspace root only) ===
+# Development and test builds are built for speed of building: the
+# workspace's own crates unoptimised (opt-level 0; a cold workspace test build
+# is about 5x faster than at "z", 1 or 2), and every dependency at opt-level
+# 2, built once and then reused, so tests run on optimised libraries (owner's
+# ruling). Release alone is size-optimised.
 [profile.dev]
-opt-level = "z"
+opt-level = 0
 debug = 0
 strip = true
 incremental = true
 
+[profile.dev.package."*"]
+opt-level = 2
+
 [profile.test]
-opt-level = "z"
+opt-level = 0
 debug = 0
 strip = true
 incremental = true
+
+[profile.test.package."*"]
+opt-level = 2
 
 [profile.release]
 opt-level = "z"
