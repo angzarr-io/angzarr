@@ -268,25 +268,6 @@ pub trait EventStore: MaybeSend + MaybeSync {
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
-    /// One read of the head of a stream no one writes, through the store's
-    /// own connection: `Ok` when that read was answered, else its failure,
-    /// in the class the adapter gives it ([`StoreError::Unavailable`],
-    /// transient or unwritable, [`StoreError::Lost`] or
-    /// [`StoreError::Damaged`]). It writes nothing and so says nothing of
-    /// whether a write would land: a full disk, or a write lock another
-    /// process holds, can pass it. It reads one empty stream's head, so
-    /// damage elsewhere in the store passes it too (an integrity check is
-    /// the adapter's own). No adapter angzarr ships overrides it; a runtime's
-    /// readiness comes from its calls' own outcomes (decision 14.164), never
-    /// from this.
-    fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
-        async move {
-            self.head(StreamRef::main(HEALTH_PROBE_AGGREGATE, Uuid::nil()))
-                .await
-                .map(|_| ())
-        }
-    }
-
     /// [`EventStore::write`], `hook` told while the write holds the store's
     /// write lock ([`crate::LockHeld`]): from the moment it takes the lock
     /// until it commits or rolls back, never while it waits for it
@@ -341,10 +322,6 @@ pub trait EventStore: MaybeSend + MaybeSync {
         None
     }
 }
-
-/// The aggregate of the stream [`EventStore::health`] reads by default. A
-/// read of an absent stream is empty, so the probe creates nothing.
-const HEALTH_PROBE_AGGREGATE: &str = "angzarr-health-probe";
 
 // ============================================================ read-only
 
@@ -1204,9 +1181,6 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
         (**self).covers(aggregate)
-    }
-    fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
-        (**self).health()
     }
     fn write_hooked(
         &self,

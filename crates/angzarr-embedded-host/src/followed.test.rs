@@ -86,10 +86,6 @@ impl EventStore for Followed {
         EventStore::covers(&self.inner, aggregate).await
     }
 
-    async fn health(&self) -> Result<(), StoreError> {
-        self.inner.health().await
-    }
-
     fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
         self.inner.outbox()
     }

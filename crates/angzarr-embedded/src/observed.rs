@@ -176,10 +176,6 @@ impl<S: EventStore> EventStore for Observed<S> {
         self.answered(self.store.covers(aggregate).await)
     }
 
-    async fn health(&self) -> Result<(), StoreError> {
-        self.answered(self.store.health().await)
-    }
-
     fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
         self.store.outbox()
     }
