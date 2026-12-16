@@ -37,7 +37,10 @@
 //! a serve has ended on a store lost for good ([`Lost`](crate::Lost),
 //! decision 14.164), no serve of the bus runs again (only a restart of
 //! the runtime mends the store), so every catch-up asked then or after is
-//! answered with the loss at once, never left waiting.
+//! answered with the loss at once, never left waiting. An ask nobody
+//! waits on ([`Standing::ask`]) is never answered held: the serve asks it
+//! again itself once the hold's delay has passed, as a broker redelivers
+//! a delivery it was told to hold.
 //!
 //! [`Standing`] is a handle: cloneable, any task. A host reads it the two
 //! ways a health service answers: now ([`Standing::readiness`],
@@ -80,6 +83,9 @@ pub(crate) struct Asked {
     pub(crate) subscription: String,
     pub(crate) stream: Cover,
     pub(crate) head: u64,
+    /// Asked again by the serve after a held answer's delay, never
+    /// answered held: an ask nobody waits on ([`Standing::ask`]).
+    pub(crate) renewed: bool,
     answer: Arc<Answer>,
 }
 
@@ -217,7 +223,7 @@ impl Standing {
     /// The cause of the store lost for good that ended a serve of the bus
     /// (decision 14.164): no serve runs it, now or later.
     pub async fn catch_up(&self, name: &str, stream: Cover, head: u64) -> Result<Filled, Cause> {
-        let answer = self.queue(name, stream, head);
+        let answer = self.queue(name, stream, head, false);
         loop {
             let rung = answer.rung.wait();
             if let Some(answered) = locked(&answer.filled).clone() {
@@ -229,18 +235,22 @@ impl Standing {
 
     /// [`Standing::catch_up`], its answer not waited for: what a drain
     /// asks of every stream it waits on, watching the reports instead.
+    /// Never answered held: a fill held is asked again by the serve once
+    /// the hold's delay has passed, until it settles otherwise.
     pub fn ask(&self, name: &str, stream: Cover, head: u64) {
-        self.queue(name, stream, head);
+        self.queue(name, stream, head, true);
     }
 
-    /// A catch-up of `stream` to `head` asked of subscription `name`: its
-    /// answer, filled once it settled.
-    fn queue(&self, name: &str, stream: Cover, head: u64) -> Arc<Answer> {
+    /// A catch-up of `stream` to `head` asked of subscription `name`,
+    /// `renewed` as [`Asked::renewed`] says: its answer, filled once it
+    /// settled.
+    fn queue(&self, name: &str, stream: Cover, head: u64, renewed: bool) -> Arc<Answer> {
         let answer = Arc::new(Answer::default());
         let asked = Asked {
             subscription: name.to_string(),
             stream,
             head,
+            renewed,
             answer: Arc::clone(&answer),
         };
         self.again(asked);

@@ -98,7 +98,10 @@
 //!   a triggered catch-up too, which the serve running the subscription
 //!   takes once its transport is attached. A serve that ends on a store
 //!   lost for good tells the standing, which answers every catch-up asked
-//!   with the loss: no serve of the bus runs again.
+//!   with the loss: no serve of the bus runs again. A catch-up asked with
+//!   nobody waiting on it ([`Standing::ask`]) is filled again each time
+//!   its fill is held, after the hold's delay, as a broker redelivers a
+//!   held delivery.
 
 use std::collections::BTreeMap;
 use std::future::{poll_fn, Future};
@@ -1738,19 +1741,31 @@ where
     }
 
     /// `asked` run and answered ([`Serve::filled`]); asked again if the
-    /// serve drops it first.
+    /// serve drops it first. One nobody waits on ([`Asked::renewed`]) is
+    /// filled again each time its fill is held, once the hold's delay has
+    /// passed on the hub's timer, as a broker redelivers a held delivery:
+    /// nothing else would, for a fill held where the delay outlasts the
+    /// transport's ack wait is answered with no report.
     async fn requested(&self, asked: Asked) {
         let standing = self.shared.standing;
         let Some(at) = self.attached_named(&asked.subscription) else {
             standing.again(asked);
             return;
         };
-        let (stream, head) = (asked.stream.clone(), asked.head);
+        let (stream, head, renewed) = (asked.stream.clone(), asked.head, asked.renewed);
         let mut taking = Taking {
             standing,
             asked: Some(asked),
         };
-        let filled = self.filled(at, &stream, head).await;
+        let mut filled = self.filled(at, &stream, head).await;
+        while let (true, Settle::Held { after }) = (renewed, filled.settle) {
+            let after = after.unwrap_or_else(|| self.after(0));
+            if !self.until(self.shared.timer.after(after)).await {
+                // Stopped: asked again of the next serve, as it is dropped.
+                return;
+            }
+            filled = self.filled(at, &stream, head).await;
+        }
         if let Some(asked) = taking.asked.take() {
             standing.answer(asked, filled);
         }

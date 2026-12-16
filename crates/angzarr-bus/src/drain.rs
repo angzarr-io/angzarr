@@ -24,13 +24,10 @@ use super::stop::{stop, Stop, StopHandle};
 use super::transport::OrderingKey;
 use super::{Outcome, Report, Scope};
 
-/// What a drain still waits for: per (subscription, stream), the stream
-/// and the sequence that must be reached (its head when the drain began);
-/// and the served bus's standing, asked again of a stream whose catch-up
-/// was held.
+/// What a drain still waits for: per (subscription, stream), the sequence
+/// that must be reached (its head when the drain began).
 struct Owed {
-    heads: BTreeMap<(String, OrderingKey), (Cover, u64)>,
-    standing: Standing,
+    heads: BTreeMap<(String, OrderingKey), u64>,
     stop: StopHandle,
 }
 
@@ -38,7 +35,7 @@ impl Owed {
     /// Subscription `name` has moved its position on `stream` to `mark`.
     fn reached(&mut self, name: &str, stream: &Cover, mark: u64) {
         let at = (name.to_string(), OrderingKey::of(stream));
-        if self.heads.get(&at).is_some_and(|(_, head)| mark >= *head) {
+        if self.heads.get(&at).is_some_and(|head| mark >= *head) {
             self.heads.remove(&at);
         }
         self.fire_if_done();
@@ -62,18 +59,7 @@ impl Owed {
                     self.reached(&failed.subscription, &failed.stream, sequence + 1);
                 }
             }
-            Report::Failed(failed) => self.held(&failed.subscription, &failed.stream),
-            Report::Unstarted(_) => {}
-        }
-    }
-
-    /// Subscription `name`'s catch-up of `stream` was held: asked again,
-    /// if the drain still waits on it. The lane keeps the hold's retry
-    /// delay, so the ask is handed no earlier than it.
-    fn held(&self, name: &str, stream: &Cover) {
-        let at = (name.to_string(), OrderingKey::of(stream));
-        if let Some((cover, head)) = self.heads.get(&at) {
-            self.standing.ask(name, cover.clone(), *head);
+            Report::Failed(_) | Report::Unstarted(_) => {}
         }
     }
 }
@@ -84,9 +70,11 @@ impl Owed {
 /// none: an ephemeral one); and the report callback to serve with, which
 /// does the watching. Compose another callback with it by calling both.
 /// Each stream owed is asked of `standing` (the served bus's) to catch up
-/// to its head, taken by the serve once the subscription is attached, and
-/// asked again each time its catch-up is held (a retryable failure, after
-/// its retry delay; a store the hub could not read).
+/// to its head ([`Standing::ask`]), taken by the serve once the
+/// subscription is attached, and filled again by the serve each time it is
+/// held (a retryable failure, a store the hub could not read), after the
+/// hold's delay: the drain depends on no report of a hold, for a fill held
+/// past the transport's ack wait is answered with none.
 ///
 /// A stop is fired at once if nothing is owed.
 ///
@@ -104,7 +92,6 @@ where
     let (handle, stop) = stop();
     let mut owed = Owed {
         heads: BTreeMap::new(),
-        standing: standing.clone(),
         stop: handle,
     };
     for (name, scope) in subscriptions {
@@ -119,8 +106,8 @@ where
                     .map_or(0, |(_, mark)| *mark);
                 if mark < head.next_sequence {
                     standing.ask(name, cover.clone(), head.next_sequence);
-                    let owes = (cover.clone(), head.next_sequence);
-                    owed.heads.insert((name.to_string(), key), owes);
+                    owed.heads
+                        .insert((name.to_string(), key), head.next_sequence);
                 }
             }
         }

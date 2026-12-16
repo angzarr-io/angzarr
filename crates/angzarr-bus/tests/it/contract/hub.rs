@@ -1061,7 +1061,7 @@ fn backing_off<'r>(
     script: &Scripted,
     ack_wait: Duration,
     delay: Duration,
-) -> impl Bus + 'r {
+) -> Hub<'r, Pumped<Scripted>, Store, SpyDispatch, SpyReads<'r>> {
     rig.spy.failing.lock().unwrap().push(0);
     let patience = angzarr_bus::Patience {
         share: 0.5,
@@ -1123,6 +1123,28 @@ async fn a_delay_past_the_budget_holds_the_waiting_delivery() {
         Some(Settle::Held { after: Some(delay) })
     );
     assert!(rig.spy.handed().is_empty(), "{:?}", rig.spy.handed());
+}
+
+/// Why: a drain asks the serve to catch each stream up to its head (a
+/// serve's start catches nothing up, decision 14.166). Its fill, held at
+/// event 0 for a delay past the hub's budget (the transport's ack wait
+/// share), is answered held when asked again before the delay has passed,
+/// with no report, and no broker redelivers a triggered fill: a drain that
+/// asked again only on a hold's report stalled there for good. The serve
+/// fills an ask again itself once the hold's delay has passed, so the
+/// drain ends with the heads served, after the delay and not before.
+#[tokio::test(start_paused = true)]
+async fn a_drain_ends_when_a_held_fills_delay_outlasts_the_transports_ack_wait() {
+    let rig = Rig::with(2).await;
+    let delay = Duration::from_millis(201);
+    let script = Scripted::new([]);
+    let mut hub = backing_off(&rig, &script, Duration::from_millis(400), delay);
+    let standing = hub.standing();
+    serve_to_heads(&mut hub, &standing, &rig.run, "projector").await;
+    assert_eq!(rig.spy.handed(), [0, 1], "the heads, after the hold");
+    let times = rig.spy.seen.lock().unwrap().times.clone();
+    assert!(times[1] - times[0] >= delay, "{times:?}");
+    assert_eq!(rig.position("projector").await, 2);
 }
 
 /// Why: a stop that arrives while the hub waits out a held event's delay
