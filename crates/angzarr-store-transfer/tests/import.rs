@@ -4,18 +4,20 @@
 
 use std::io::Write as _;
 
+use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload;
 use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
 use angzarr_ports::angzarr_proto::v1::{
-    AngzarrDeadLetter, Diagnostic, EventMeta, EventPage, FactOrigin, Sequence, Snapshot,
+    AngzarrDeadLetter, Diagnostic, EventMeta, EventPage, EventRef, FactOrigin, Sequence, Snapshot,
+    UndecodablePayload,
 };
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Import, ImportRow,
-    Imported, Mark, Migration, Migrations, SnapshotStore, StoreError, StreamRef, Suspension, Uuid,
-    Write,
+    AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
+    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Replay,
+    ReplayOutcome, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Write, NO_ORIGIN,
 };
 use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{
@@ -198,7 +200,7 @@ async fn a_version_1_file_imports_stepped_with_what_has_no_counterpart_left_out(
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (1, SCHEMA_VERSION, &[1, 2, 3][..])
+        (1, SCHEMA_VERSION, &[1, 2, 3, 4][..])
     );
     assert_eq!(
         report.left_out,
@@ -238,7 +240,7 @@ async fn a_file_whose_header_names_no_version_imports_as_version_1() {
     let report = check(file(&lines).as_slice(), &pool()).unwrap();
     assert_eq!(
         (report.from, report.applied.as_slice()),
-        (1, &[1, 2, 3][..])
+        (1, &[1, 2, 3, 4][..])
     );
 }
 
@@ -262,13 +264,13 @@ async fn a_current_file_whose_header_names_no_version_is_refused_by_the_version_
 /// is parsed, never as a record this build cannot read.
 #[tokio::test]
 async fn a_newer_file_is_refused_naming_both_versions_before_any_record() {
-    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":5}}\n{\"garbage\":1}\n";
+    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":6}}\n{\"garbage\":1}\n";
     assert_eq!(
         check(&newer[..], &pool()),
         Err(ImportError::Migrate {
             line: 1,
             cause: MigrateError::TooNew {
-                found: 5,
+                found: 6,
                 current: SCHEMA_VERSION
             }
         })
@@ -352,7 +354,7 @@ async fn an_upgraded_file_is_current_and_reimports_with_no_step() {
     let upgraded = upgrade(old.as_slice(), &pool(), &mut out).unwrap();
     assert_eq!(
         (upgraded.from, upgraded.applied.as_slice()),
-        (1, &[1, 2, 3][..])
+        (1, &[1, 2, 3, 4][..])
     );
     assert_eq!(old, before, "the input is read, never written");
     let header = &lines(&out)[0]["header"];
@@ -645,20 +647,289 @@ async fn a_suspension_into_a_store_keeping_none_is_refused_and_lands_nothing() {
     assert!(empty(&target).await);
 }
 
-/// WHY: a version 3 file holds no suspension and steps to the current
-/// version unchanged, so a store exported before suspensions were carried
-/// still crosses whole.
+/// WHY: a version 3 file holds no suspension and no letter id, and steps
+/// to the current version, so a store exported before suspensions and ids
+/// were carried still crosses whole.
 #[tokio::test]
-async fn a_version_3_file_imports_through_its_one_step() {
-    let mut whole = lines(&exported(&source().await).await);
-    whole[0]["header"]["schema_version"] = json!(3);
+async fn a_version_3_file_imports_through_its_steps() {
+    let whole = written_at(3, lines(&exported(&source().await).await));
     let target = MemoryStore::new();
     let report = import(&target, &pool(), file(&whole).as_slice())
         .await
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (3, SCHEMA_VERSION, &[3][..])
+        (3, SCHEMA_VERSION, &[3, 4][..])
     );
     assert_eq!(report.imported.pages, 3);
+    assert_eq!(report.imported.dead_letters, 1);
+}
+
+/// `lines`, a current file, as a file of `version` (4 or below) spells
+/// what this test holds: its header's version, and no letter's id or
+/// replays.
+fn written_at(version: u32, mut lines: Vec<Value>) -> Vec<Value> {
+    lines[0]["header"]["schema_version"] = json!(version);
+    for line in &mut lines {
+        if let Some(letter) = line.get_mut("deadLetter").and_then(Value::as_object_mut) {
+            letter.remove("id");
+            letter.remove("replays");
+        }
+    }
+    lines
+}
+
+fn at(seconds: i64) -> Timestamp {
+    Timestamp { seconds, nanos: 0 }
+}
+
+/// A letter of `component` about `stream` at `sequence`, its why a reason.
+fn letter_on(stream: StreamRef<'_>, sequence: u64, component: &str) -> DeadLetter {
+    DeadLetter {
+        stream: stream.to_cover(),
+        at: DeadLetterAt::Sequence(sequence),
+        letter: AngzarrDeadLetter {
+            why: Some(Why::Reason(Diagnostic::with_text_args(
+                "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
+                [("why".to_string(), "test".to_string())],
+            ))),
+            source_component: component.to_string(),
+            ..AngzarrDeadLetter::default()
+        },
+    }
+}
+
+/// `letters` kept in `store`, one write each, in their order.
+async fn keep(store: &MemoryStore, letters: &[DeadLetter]) {
+    for letter in letters {
+        store
+            .write(Write {
+                dead_letters: std::slice::from_ref(letter),
+                ..Write::by(&letter.letter.source_component)
+            })
+            .await
+            .unwrap();
+    }
+}
+
+/// Every letter `store` keeps, in id order.
+async fn kept(store: &MemoryStore) -> Vec<KeptLetter> {
+    store.kept_letters(None, usize::MAX).await.unwrap()
+}
+
+/// A store of two letters kept in the order other than the file's (the
+/// `wallet` letter first, so its id is the lower, though the file lists
+/// the `tasks` stream first), the `tasks` letter replayed once to each
+/// outcome and with each why: failed with a reason, applied with none,
+/// duplicate with a transport's why, and pending, its outcome undecided,
+/// with a refusal.
+async fn replayed_source() -> MemoryStore {
+    let store = MemoryStore::new();
+    keep(
+        &store,
+        &[
+            letter_on(StreamRef::main("wallet", uuid(2)), 4, "summary"),
+            letter_on(stream(), 1, "projector"),
+        ],
+    )
+    .await;
+    let tasks = kept(&store).await[1].id;
+    let failed = Replay {
+        replayed_at: at(100),
+        outcome: ReplayOutcome::Failed,
+        outcome_at: Some(at(101)),
+        why: Some(Why::Reason(Diagnostic::with_text_args(
+            "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
+            [("why".to_string(), "again".to_string())],
+        ))),
+    };
+    let applied = Replay {
+        replayed_at: at(200),
+        outcome: ReplayOutcome::Applied,
+        outcome_at: Some(at(201)),
+        why: None,
+    };
+    let duplicate = Replay {
+        replayed_at: at(300),
+        outcome: ReplayOutcome::Duplicate,
+        outcome_at: Some(at(301)),
+        why: Some(Why::Transport(origin("transport"))),
+    };
+    let pending = Replay {
+        replayed_at: at(400),
+        outcome: ReplayOutcome::Pending,
+        outcome_at: None,
+        why: Some(Why::Refusal(origin("refusal"))),
+    };
+    for replay in [&failed, &applied, &duplicate, &pending] {
+        assert!(store.record_replay(tasks, replay).await.unwrap());
+    }
+    store
+}
+
+/// WHY: the DLQ admin addresses a letter by its store-assigned id and
+/// keeps its replays beside it (decision 14.162): a store moved must keep
+/// both, or an operator's id names another letter (or none) after the
+/// move, and a replayed letter's history, and whether it still counts
+/// against its component, is lost. The file says each letter's id and
+/// its replays (times in RFC 3339, the outcome by name, the why through
+/// the descriptors); the import keeps the ids as they were, never
+/// renumbered in file order, and the store exports back to its bytes.
+#[tokio::test]
+async fn a_letters_id_and_replays_cross_with_the_store() {
+    let source = replayed_source().await;
+    let original = exported(&source).await;
+    let records = lines(&original);
+    let letters: Vec<&Value> = (records.iter())
+        .filter_map(|r| r.get("deadLetter"))
+        .collect();
+    let before = kept(&source).await;
+    assert_eq!(letters[0]["cover"]["aggregate"], json!("tasks"));
+    assert_eq!(letters[0]["id"], json!(before[1].id.0.to_string()));
+    assert_eq!(letters[1]["id"], json!(before[0].id.0.to_string()));
+    assert_eq!(
+        letters[0]["replays"],
+        json!([
+            {"replayedAt": "1970-01-01T00:01:40Z", "outcome": "REPLAY_OUTCOME_FAILED",
+             "outcomeAt": "1970-01-01T00:01:41Z",
+             "reason": {"code": "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
+                 "typedArgs": [{"name": "why", "text": "again"}]}},
+            {"replayedAt": "1970-01-01T00:03:20Z", "outcome": "REPLAY_OUTCOME_APPLIED",
+             "outcomeAt": "1970-01-01T00:03:21Z"},
+            {"replayedAt": "1970-01-01T00:05:00Z", "outcome": "REPLAY_OUTCOME_DUPLICATE",
+             "outcomeAt": "1970-01-01T00:05:01Z",
+             "transport": {"@type": "/io.angzarr.v1.FactOrigin", "description": "test",
+                 "externalId": "transport"}},
+            {"replayedAt": "1970-01-01T00:06:40Z", "outcome": "REPLAY_OUTCOME_PENDING",
+             "refusal": {"@type": "/io.angzarr.v1.FactOrigin", "description": "test",
+                 "externalId": "refusal"}},
+        ])
+    );
+    assert!(letters[1].get("replays").is_none(), "none: absent");
+    let target = MemoryStore::new();
+    let report = import(&target, &pool(), original.as_slice()).await.unwrap();
+    assert_eq!(report.imported.dead_letters, 2);
+    for letter in &before {
+        assert_eq!(
+            target.kept_letter(letter.id).await,
+            Ok(Some(letter.clone())),
+            "the letter, its id and its replays, as they were"
+        );
+    }
+    assert_eq!(exported(&target).await, original);
+}
+
+/// The letter of an outbox entry whose bytes do not decode, written with
+/// no trigger on record: kept at the no-origin place, at the entry's id.
+fn no_origin_letter() -> DeadLetter {
+    DeadLetter {
+        stream: NO_ORIGIN.to_cover(),
+        at: DeadLetterAt::Command(uuid(9)),
+        letter: AngzarrDeadLetter {
+            payload: Some(Payload::Undecodable(UndecodablePayload {
+                payload: Some(origin("as-held")),
+                origin: Some(EventRef::default()),
+                component: "policy".to_string(),
+            })),
+            why: Some(Why::Reason(Diagnostic::with_text_args(
+                "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
+                [("why".to_string(), "undecodable".to_string())],
+            ))),
+            source_component: "policy".to_string(),
+            ..AngzarrDeadLetter::default()
+        },
+    }
+}
+
+/// WHY: a letter about no stream (decision 14.160) is kept at
+/// angzarr-ports' `NO_ORIGIN`, the cover with no aggregate and the nil
+/// root, and its letter holds the `undecodable` payload: a file that
+/// could not say either would refuse, or drop, the one letter that says
+/// an outbox entry was lost. It is written under that cover, counted by
+/// the end under it, and lands at its place with its id, the store
+/// exporting back to its bytes.
+#[tokio::test]
+async fn a_letter_about_no_stream_crosses_with_the_store() {
+    let source = MemoryStore::new();
+    keep(&source, &[no_origin_letter()]).await;
+    let original = exported(&source).await;
+    let records = lines(&original);
+    let letter = &records[1]["deadLetter"];
+    assert!(letter["cover"].get("aggregate").is_none(), "no aggregate");
+    assert_eq!(
+        letter["cover"]["root"],
+        json!({"value": "AAAAAAAAAAAAAAAAAAAAAA=="}),
+        "the nil root"
+    );
+    assert_eq!(
+        letter["letter"]["undecodable"]["component"],
+        json!("policy")
+    );
+    let target = MemoryStore::new();
+    let report = import(&target, &pool(), original.as_slice()).await.unwrap();
+    assert_eq!(report.imported.dead_letters, 1);
+    assert_eq!(
+        report.imported.streams, 0,
+        "the no-origin place is no stream"
+    );
+    let before = kept(&source).await;
+    assert_eq!(kept(&target).await, before);
+    assert_eq!(
+        target.dead_letters(NO_ORIGIN).await,
+        Ok(vec![no_origin_letter()])
+    );
+    assert_eq!(exported(&target).await, original);
+}
+
+/// WHY: a version 4 file holds no letter ids: its letters are given ids in
+/// the order the file lists them, 1, 2, ..., and no replay (the v4 to v5
+/// step), so a store exported before ids were carried still crosses, its
+/// letters addressable, and a letter kept after the import is given an id
+/// above theirs.
+#[tokio::test]
+async fn a_version_4_files_letters_import_with_ids_in_file_order() {
+    let whole = written_at(4, lines(&exported(&replayed_source().await).await));
+    let in_file: Vec<Value> = (whole.iter())
+        .filter_map(|r| r.get("deadLetter").map(|d| d["cover"].clone()))
+        .collect();
+    let target = MemoryStore::new();
+    let report = import(&target, &pool(), file(&whole).as_slice())
+        .await
+        .unwrap();
+    assert_eq!((report.from, report.applied.as_slice()), (4, &[4][..]));
+    let landed = kept(&target).await;
+    assert_eq!(
+        landed.iter().map(|k| k.id).collect::<Vec<_>>(),
+        [LetterId(1), LetterId(2)]
+    );
+    assert_eq!(landed[0].letter.stream.aggregate, "tasks");
+    assert_eq!(landed[1].letter.stream.aggregate, "wallet");
+    assert_eq!(in_file.len(), 2);
+    assert!(landed.iter().all(|k| k.replays.is_empty()), "no replay");
+    keep(&target, &[letter_on(stream(), 2, "projector")]).await;
+    assert_eq!(kept(&target).await[2].id, LetterId(3), "above the imported");
+}
+
+/// WHY: a letter's id names one letter: a file whose letters repeat an id
+/// is a bad file, refused by the store's judgement before anything lands,
+/// never two letters under one id.
+#[tokio::test]
+async fn a_file_whose_letters_repeat_an_id_is_refused_and_lands_nothing() {
+    let mut whole = lines(&exported(&replayed_source().await).await);
+    for line in &mut whole {
+        if let Some(letter) = line.get_mut("deadLetter") {
+            letter["id"] = json!("7");
+        }
+    }
+    let target = MemoryStore::new();
+    let refused = import(&target, &pool(), file(&whole).as_slice()).await;
+    assert!(
+        matches!(
+            &refused,
+            Err(ImportError::Store(StoreError::ImportDuplicateRow { kind, place, .. }))
+                if kind == "dead-letter-id" && place == "7"
+        ),
+        "{refused:?}"
+    );
+    assert!(empty(&target).await);
 }

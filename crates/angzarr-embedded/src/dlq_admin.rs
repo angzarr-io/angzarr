@@ -1,0 +1,521 @@
+//! The dead-letter admin, in process (angzarr-project's
+//! `docs/design/dlq-admin.md`; decision 14.132: every runtime that keeps
+//! dead letters serves it): the letters the store keeps listed store-wide
+//! and read by their id, deleted and replayed, each as DlqAdminService's
+//! method of its name answers it.
+//!
+//! A letter that holds its handler (one at which the handler's position
+//! stays, decision 14.165) is released by its delete, which moves the
+//! position past its events without handing them, and by a replay that
+//! lands (APPLIED or DUPLICATE), which hands them; a replay that fails
+//! again, or is still pending, releases nothing. A halt is the runtime's
+//! memory ([`RuntimeMemory`]): re-derived once a letter is released, it
+//! lifts when no letter holds the handler any more, and what was owed
+//! then runs ([`Kernel::resume`]).
+
+use std::fmt;
+
+use angzarr_ports::{
+    Against, CountsAgainst, DeadLetterAt, DeadLetterStore, KeptLetter, LetterId, Mark, Replay,
+    ReplayOutcome, Write,
+};
+use angzarr_proto::v1::angzarr_dead_letter::Why;
+use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, ComponentKind};
+use coded_diagnostic::{code, Arg, Diagnostic};
+
+use super::*;
+use crate::diagnostic::{DiagnosticToWire, WireDiagnosticExt};
+
+/// What a delete came to: DeleteDeadLetterResponse's outcome. A delete is
+/// idempotent: an id with no letter is [`Deleted::NoEntry`], never a
+/// failure.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Deleted {
+    /// The letter was kept, and is removed.
+    Removed,
+    /// No letter has the id: nothing was removed.
+    NoEntry,
+}
+
+/// What a replay came to: ReplayDeadLetterResponse, the letter's original
+/// correlation id and the replay as recorded beside the letter.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Replayed {
+    pub correlation_id: Option<angzarr_proto::v1::Uuid>,
+    pub replay: Replay,
+}
+
+/// An admin call's answer, and what ran because of it: a letter that held
+/// its handler released, what its handler was owed is run at once
+/// ([`Kernel::resume`]), its outcome in `resumed`; `None` when the call
+/// released nothing, or its handler is halted still.
+pub struct Released<T> {
+    pub answer: T,
+    pub resumed: Option<Result<Recorded, Failure<Infallible>>>,
+}
+
+impl<T: fmt::Debug> fmt::Debug for Released<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let resumed = (self.resumed.as_ref()).map(|resumed| resumed.as_ref().map(drop));
+        f.debug_struct("Released")
+            .field("answer", &self.answer)
+            .field("resumed", &resumed)
+            .finish()
+    }
+}
+
+/// Why an admin call failed, under the spec's keys (dlq-admin.md).
+#[derive(Clone, PartialEq, Debug)]
+pub enum DlqAdminError {
+    /// The store failed to answer, or to keep what the call changed:
+    /// UNAVAILABLE `ANGZARR_REASON_DEAD_LETTER_STORE_UNAVAILABLE`, the
+    /// store's error its `cause`.
+    StoreUnavailable { cause: StoreError },
+    /// A get or a replay of an id with no letter: NOT_FOUND
+    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND`.
+    NotFound { id: LetterId },
+    /// A replay of an outbox entry that does not decode (decision 14.160):
+    /// it has no message to send, so it is refused under the key that
+    /// dead-lettered it, the letter's own reason (DATA_LOSS
+    /// `ANGZARR_REASON_PAYLOAD_UNDECODABLE`), and no replay is recorded.
+    Undecodable { why: Box<Report> },
+    /// A replay this runtime cannot redeliver yet: a letter that holds no
+    /// handler's position (its events were passed), or a refusal
+    /// callback's request. `payload` names the letter's arm. Nothing is
+    /// replayed and no replay is recorded.
+    NotReplayable { id: LetterId, payload: String },
+}
+
+impl fmt::Display for DlqAdminError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for DlqAdminError {}
+
+impl Diagnostic for DlqAdminError {
+    fn code(&self) -> &str {
+        match self {
+            DlqAdminError::StoreUnavailable { .. } => {
+                AngzarrReason::DeadLetterStoreUnavailable.as_str_name()
+            }
+            DlqAdminError::NotFound { .. } => AngzarrReason::DeadLetterNotFound.as_str_name(),
+            DlqAdminError::Undecodable { why } => why.code(),
+            DlqAdminError::NotReplayable { .. } => code!("dead-letter-not-replayable"),
+        }
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        match self {
+            DlqAdminError::StoreUnavailable { cause } => {
+                vec![(args::CAUSE, Arg::nested(cause))]
+            }
+            DlqAdminError::NotFound { id } => vec![(args::ID, id.0.into())],
+            DlqAdminError::Undecodable { why } => why.args(),
+            DlqAdminError::NotReplayable { id, payload } => {
+                vec![("id", id.0.into()), ("payload", payload.as_str().into())]
+            }
+        }
+    }
+}
+
+/// Each [`DlqAdminError`] variant, for the catalog parity test.
+pub(crate) fn dlq_admin_samples() -> Vec<DlqAdminError> {
+    let undecodable = angzarr_router::error::CodedError::undecodable(
+        angzarr_router::error::PayloadKind::Command,
+        "type.googleapis.com/inventory.v1.ReserveStock",
+        "inventory.v1.ReserveStock",
+        "failed to decode Protobuf message: invalid wire type",
+    );
+    vec![
+        DlqAdminError::StoreUnavailable {
+            cause: StoreError::PurgeNotEnabled,
+        },
+        DlqAdminError::NotFound { id: LetterId(99) },
+        DlqAdminError::Undecodable {
+            why: Box::new(Report::of(&KernelError::Router(undecodable))),
+        },
+        DlqAdminError::NotReplayable {
+            id: LetterId(7),
+            payload: "rejected_refusal".to_string(),
+        },
+    ]
+}
+
+/// The store's failure, as the admin answers it.
+fn unavailable(cause: StoreError) -> DlqAdminError {
+    DlqAdminError::StoreUnavailable { cause }
+}
+
+impl<'k> Kernel<'k> {
+    /// ListDeadLetters: the letters `store` keeps, on every stream and the
+    /// no-origin place, in id order, those after `after` (from the first
+    /// with none), at most `limit`.
+    pub async fn list_dead_letters<S: DeadLetterStore>(
+        &self,
+        store: &S,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<KeptLetter>, DlqAdminError> {
+        store.kept_letters(after, limit).await.map_err(unavailable)
+    }
+
+    /// GetDeadLetter: letter `id`, with its replays.
+    pub async fn dead_letter<S: DeadLetterStore>(
+        &self,
+        store: &S,
+        id: LetterId,
+    ) -> Result<KeptLetter, DlqAdminError> {
+        (store.kept_letter(id).await.map_err(unavailable)?).ok_or(DlqAdminError::NotFound { id })
+    }
+
+    /// DeleteDeadLetter: letter `id` removed, in its handler's write
+    /// (`Write::removed_letters`); a letter that holds its handler's
+    /// position moves the position past its events in the same write,
+    /// never handing them (dlq-admin.md: the parked stream moves past
+    /// without the event). Then what it held is released ([`Released`]).
+    /// Idempotent: an id with no letter is [`Deleted::NoEntry`].
+    pub async fn delete_dead_letter<S: Store + DeadLetterStore>(
+        &self,
+        store: &S,
+        id: LetterId,
+        sampled: &Sampled,
+    ) -> Result<Released<Deleted>, DlqAdminError> {
+        let Some(kept) = store.kept_letter(id).await.map_err(unavailable)? else {
+            return Ok(Released {
+                answer: Deleted::NoEntry,
+                resumed: None,
+            });
+        };
+        let handler = kept.letter.letter.source_component.as_str();
+        let held = held_at(store, &kept).await.map_err(unavailable)?;
+        let ids = [id];
+        let marks: Vec<Mark<'_>> = (held.iter())
+            .map(|held| Mark {
+                stream: held.stream,
+                expected: held.position,
+                next: held.past,
+            })
+            .collect();
+        let write = Write {
+            marks: &marks,
+            removed_letters: &ids,
+            ..Write::by(handler)
+        };
+        store.write(write).await.map_err(unavailable)?;
+        let resumed = match held {
+            Some(_) => self.released(store, handler, sampled).await,
+            None => None,
+        };
+        Ok(Released {
+            answer: Deleted::Removed,
+            resumed,
+        })
+    }
+
+    /// ReplayDeadLetter: letter `id` redelivered to its source component,
+    /// the replay recorded beside it (decision 14.162, keep-first: the
+    /// letter itself never changes, a failure again is the replay's why).
+    /// Events that hold their handler are handed to it once more at its
+    /// position, past its park and its halt for that step alone; a
+    /// command or a fact is sent to its stream again (DUPLICATE when its
+    /// id is there already). A component that is not running is no
+    /// receiver: the replay is recorded FAILED,
+    /// `ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN`, and the call
+    /// succeeds. A replay that lands releases what the letter held
+    /// ([`Released`]).
+    pub async fn replay_dead_letter<S: Store + DeadLetterStore>(
+        &self,
+        store: &S,
+        id: LetterId,
+        sampled: &Sampled,
+    ) -> Result<Released<Replayed>, DlqAdminError> {
+        let kept = self.dead_letter(store, id).await?;
+        let letter = &kept.letter.letter;
+        if let Some(why) = undecodable(letter) {
+            return Err(DlqAdminError::Undecodable { why });
+        }
+        let handler = letter.source_component.as_str();
+        let replay = match self.registry.kind_of(handler) {
+            None => receiver_unknown(letter, sampled),
+            Some(_) => self.redeliver(store, &kept, sampled).await?,
+        };
+        let recorded = store.record_replay(id, &replay).await;
+        if !recorded.map_err(unavailable)? {
+            return Err(DlqAdminError::NotFound { id });
+        }
+        let resumed = match replay.outcome.landed() {
+            true => self.released(store, handler, sampled).await,
+            false => None,
+        };
+        let answer = Replayed {
+            correlation_id: correlation_of(letter),
+            replay,
+        };
+        Ok(Released { answer, resumed })
+    }
+
+    /// `kept` redelivered, by its payload: the replay it came to.
+    async fn redeliver<S: Store + DeadLetterStore>(
+        &self,
+        store: &S,
+        kept: &KeptLetter,
+        sampled: &Sampled,
+    ) -> Result<Replay, DlqAdminError> {
+        let letter = &kept.letter.letter;
+        let not_replayable = |payload: &str| DlqAdminError::NotReplayable {
+            id: kept.id,
+            payload: payload.to_string(),
+        };
+        match &letter.payload {
+            Some(Payload::RejectedEvents(_)) => {
+                let held = held_at(store, kept).await.map_err(unavailable)?;
+                let held = held.ok_or_else(|| not_replayable("rejected_events"))?;
+                self.rehand(store, kept, &held, sampled).await
+            }
+            Some(Payload::RejectedCommand(book)) => {
+                let resent = self.any(store, book.clone().into(), sampled).await;
+                Ok(resent_as(resent, sampled))
+            }
+            Some(Payload::RejectedFact(book)) => {
+                let resent = self.any(store, book.clone().into(), sampled).await;
+                Ok(resent_as(resent, sampled))
+            }
+            Some(Payload::RejectedRefusal(_)) => Err(not_replayable("rejected_refusal")),
+            Some(Payload::Undecodable(_)) | None => Err(not_replayable("none")),
+        }
+    }
+
+    /// The events `kept` holds its handler at, `held`, handed to it once
+    /// more: run as owed work is, with its park and halt passed for that
+    /// one step ([`Replaying`]). APPLIED when its position moved past
+    /// them; else FAILED, with the failure the run raised again, kept-first
+    /// under the letter's key and so only the replay's.
+    async fn rehand<S: Store>(
+        &self,
+        store: &S,
+        kept: &KeptLetter,
+        held: &Held<'_>,
+        sampled: &Sampled,
+    ) -> Result<Replay, DlqAdminError> {
+        let handler = kept.letter.letter.source_component.as_str();
+        let stream = kept.letter.stream.clone();
+        let replaying = self.replaying(Replaying {
+            handler: handler.to_string(),
+            stream: stream.clone(),
+            position: held.position,
+        });
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let mut port = StorePort::new(store, &letters, self.publishing());
+        let ran = replaying
+            .run_owed(&mut port, &letters, handler, &stream, sampled)
+            .await;
+        let position = (port.position(handler, &stream).await).map_err(unavailable)?;
+        if position >= held.past {
+            return Ok(landed(ReplayOutcome::Applied, sampled));
+        }
+        let raised = letters.take();
+        let again = (raised.into_iter()).find(|placed| {
+            placed.letter.source_component == handler
+                && placed.stream == stream
+                && placed.at == kept.letter.at
+        });
+        let why = match (again, ran) {
+            (Some(placed), _) => placed.letter.why,
+            (None, Err(failure)) => Some(Why::Reason(failure.to_wire())),
+            (None, Ok(())) => None,
+        };
+        Ok(Replay {
+            why,
+            ..landed(ReplayOutcome::Failed, sampled)
+        })
+    }
+
+    /// This kernel, its run re-delivering `replaying`'s letter.
+    fn replaying(&self, replaying: Replaying) -> Kernel<'k> {
+        Kernel {
+            registry: self.registry,
+            dead_letters: self.dead_letters,
+            failure: self.failure,
+            failures: self.failures,
+            memory: Arc::clone(&self.memory),
+            retry: self.retry,
+            wait: self.wait,
+            sync_deadline: self.sync_deadline,
+            snapshots: self.snapshots,
+            publish: self.publish,
+            window_cap: self.window_cap,
+            metrics: self.metrics,
+            replaying: Some(replaying),
+        }
+    }
+
+    /// `handler`'s owed work on `stream`'s events: a projector's catch-up
+    /// of the stream, or the stream settled for its policies and process
+    /// managers. Its failure, as a report.
+    async fn run_owed<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        letters: &CallLetters<'_>,
+        handler: &str,
+        stream: &Cover,
+        sampled: &Sampled,
+    ) -> Result<(), Report> {
+        let projector = (self.registry.projectors().iter()).find(|entry| entry.name == handler);
+        if let Some(entry) = projector {
+            let held = (port.position(handler, stream).await).map_err(|e| Report::of(&e))?;
+            let pages = (port.read_from(stream, held).await).map_err(|e| Report::of(&e))?;
+            let mut via = Via::Inline;
+            let caught =
+                self.caught_up(port, entry, (stream, held), pages.pages, letters, &mut via);
+            return caught.await.map(drop);
+        }
+        let mut run = Run::new(self, sampled, letters);
+        run.queue.push_back((stream.clone(), Vec::new()));
+        let settled = run.settle(port).await;
+        let kept = port.write_letters(None).await;
+        settled.map_err(|(_, error)| Report::of(&error))?;
+        kept.map_err(|e| Report::of(&e))
+    }
+
+    /// What a letter of `handler`'s released: its halt re-derived from the
+    /// letters still holding it (decision 14.165; lifted at none, the
+    /// memory's waiters woken), then, unless it is halted still, what was
+    /// owed run ([`Kernel::resume`]).
+    async fn released<S: Store>(
+        &self,
+        store: &S,
+        handler: &str,
+        sampled: &Sampled,
+    ) -> Option<Result<Recorded, Failure<Infallible>>> {
+        let letters = CallLetters::new(self.dead_letters, None);
+        let mut port = StorePort::new(store, &letters, self.publishing());
+        let sources = self.registry.sources_of(handler);
+        let held = match port.held_streams(handler, &sources).await {
+            Ok(held) => held,
+            Err(e) => return Some(Err(Failure::Kernel(KernelError::Store(e)))),
+        };
+        let setting = self.failure_setting(handler);
+        if self.memory.halted(handler, setting, held.len()) {
+            return None;
+        }
+        Some(self.resume(store, sampled).await)
+    }
+}
+
+/// Where a kept letter holds its handler: the stream, the position it
+/// stays at, and the position past the letter's events.
+struct Held<'a> {
+    stream: StreamRef<'a>,
+    position: u64,
+    past: u64,
+}
+
+/// Where `kept` holds its source component, if it does: a letter of
+/// events it failed on as their receiver, sitting at its position
+/// (`angzarr_ports::letter_holds`).
+async fn held_at<'a, S: Store>(
+    store: &S,
+    kept: &'a KeptLetter,
+) -> Result<Option<Held<'a>>, StoreError> {
+    let letter = &kept.letter;
+    let handler = letter.letter.source_component.as_str();
+    let receiver = letter.letter.counts_against() == Some(Against::Receiver(handler));
+    let (DeadLetterAt::Sequence(first), Some(Payload::RejectedEvents(book)), true) =
+        (letter.at, &letter.letter.payload, receiver)
+    else {
+        return Ok(None);
+    };
+    let stream = StreamRef::try_from(&letter.stream)?;
+    let key = angzarr_ports::PositionKey { handler, stream };
+    let position = store.position(key).await?;
+    let past = book.pages.last().map_or(first, EventPage::plain_sequence) + 1;
+    Ok((position == first).then_some(Held {
+        stream,
+        position,
+        past,
+    }))
+}
+
+/// The reason an undecodable outbox entry's letter was kept under, as the
+/// refusal of its replay: none for any other letter.
+fn undecodable(letter: &AngzarrDeadLetter) -> Option<Box<Report>> {
+    let Some(Payload::Undecodable(_)) = &letter.payload else {
+        return None;
+    };
+    let reason = match &letter.why {
+        Some(Why::Reason(reason)) => reason.to_report(),
+        _ => Report::new(AngzarrReason::PayloadUndecodable.as_str_name().to_string()),
+    };
+    Some(Box::new(reason))
+}
+
+/// A replay to no running component: FAILED,
+/// `ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN` naming the component and
+/// its kind as the letter records them.
+fn receiver_unknown(letter: &AngzarrDeadLetter, sampled: &Sampled) -> Replay {
+    let kind =
+        ComponentKind::try_from(letter.source_component_kind).unwrap_or(ComponentKind::Unspecified);
+    let reason = Report::new(
+        AngzarrReason::DeadLetterReceiverUnknown
+            .as_str_name()
+            .to_string(),
+    )
+    .arg(args::COMPONENT, letter.source_component.as_str())
+    .arg(args::COMPONENT_KIND, kind.as_str_name());
+    Replay {
+        why: Some(Why::Reason(reason.to_wire())),
+        ..landed(ReplayOutcome::Failed, sampled)
+    }
+}
+
+/// A command or fact sent again, as its replay: APPLIED, DUPLICATE when
+/// its id was on its stream already, else FAILED with its refusal or its
+/// failure.
+fn resent_as(resent: Result<Handled, Failure<Rejected>>, sampled: &Sampled) -> Replay {
+    let (outcome, why) = match resent {
+        Ok(Handled::Applied(_)) => (ReplayOutcome::Applied, None),
+        Ok(Handled::Duplicate(..)) => (ReplayOutcome::Duplicate, None),
+        Err(Failure::Rejected(rejected)) => (
+            ReplayOutcome::Failed,
+            Some(Why::Refusal(rejected.refusal_object().clone())),
+        ),
+        Err(failure) => (ReplayOutcome::Failed, Some(Why::Reason(failure.to_wire()))),
+    };
+    Replay {
+        why,
+        ..landed(outcome, sampled)
+    }
+}
+
+/// A replay decided now: requested and decided at the call's instant.
+fn landed(outcome: ReplayOutcome, sampled: &Sampled) -> Replay {
+    Replay {
+        replayed_at: sampled.now,
+        outcome,
+        outcome_at: Some(sampled.now),
+        why: None,
+    }
+}
+
+/// The correlation of what `letter` holds: its first event's, its
+/// command's, its fact's, or its refused request trigger's.
+fn correlation_of(letter: &AngzarrDeadLetter) -> Option<angzarr_proto::v1::Uuid> {
+    let of_events = |book: &EventBook| {
+        (book.pages.first())
+            .and_then(|page| page.meta.as_ref())
+            .and_then(|meta| meta.correlation_id.clone())
+    };
+    match letter.payload.as_ref()? {
+        Payload::RejectedEvents(book) => of_events(book),
+        Payload::RejectedCommand(book) => book.page.as_ref()?.correlation_id.clone(),
+        Payload::RejectedFact(book) => book.page.as_ref()?.correlation_id.clone(),
+        Payload::RejectedRefusal(request) => of_events(request.trigger.as_ref()?),
+        Payload::Undecodable(_) => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "dlq_admin.test.rs"]
+mod tests;

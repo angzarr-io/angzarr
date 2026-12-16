@@ -488,7 +488,8 @@ impl<S: Store> StorePort<'_, S> {
 
     /// Clear `owner`'s outbox entry `id`, its step done, with the dead
     /// letters the step raised, placed at `trigger` where a letter names no
-    /// place of its own: another component's each in its own write first,
+    /// place of its own (the entry's own letter, when it does not decode,
+    /// at `id`): another component's each in its own write first,
     /// so a crash between leaves the entry pending, never a step cleared
     /// without its letter (a letter is keyed by its place: written again,
     /// it is the one letter). With no letter of `owner`'s own to keep, the
@@ -500,7 +501,7 @@ impl<S: Store> StorePort<'_, S> {
         id: &angzarr_ports::Uuid,
         trigger: Option<(&Cover, u64)>,
     ) -> Result<(), StoreError> {
-        let letters = self.letters.place(trigger);
+        let letters = self.letters.place_entry(trigger, Some(*id));
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
             (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
         write_owned_letters(self.store, &others).await?;

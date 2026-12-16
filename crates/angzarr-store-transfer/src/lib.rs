@@ -17,11 +17,11 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 4, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 5, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
-//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter}}` | dead letter |
+//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay]}}`, `replays` absent with none | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "component": "..."}}`, `root` absent for the whole aggregate, `component` for every event handler | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
@@ -30,6 +30,18 @@
 //!   pages by sequence, its snapshot, its positions by handler, its dead
 //!   letters in key order; then the suspensions, in their order. The order
 //!   across streams orders nothing.
+//! - **A dead letter keeps its id and its replays** (decision 14.162):
+//!   its `id` is the one its store gave it, what the DLQ admin addresses
+//!   it by; a store landing the file keeps it and gives a letter kept
+//!   later an id above it, and a file whose letters repeat an id is
+//!   refused. Each replay is `{"replayedAt": Timestamp, "outcome":
+//!   "REPLAY_OUTCOME_...", "outcomeAt": Timestamp, "reason": Diagnostic}`
+//!   (`DeadLetterReplay`), `outcomeAt` absent while pending, and its why,
+//!   absent with none, one of `reason`, `refusal` (an `Any`) or
+//!   `transport` (an `Any`). A letter about no stream (an undecodable
+//!   outbox entry with no trigger on record) is at angzarr-ports'
+//!   `NO_ORIGIN`, the cover with no aggregate and the nil root, and the
+//!   `end` counts it under that cover.
 //! - **A suspension is the runtime's operational state** (decision
 //!   14.165), never an event: carried so a store moved keeps what
 //!   suspended its handlers. It is no stream's, so the `end` counts it
@@ -112,11 +124,12 @@ pub use prost_reflect::DescriptorPool;
 pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes, and every older
-/// one it reads is stepped to: a header's `schema_version`. Version 4:
+/// one it reads is stepped to: a header's `schema_version`. Version 5:
 /// version 3's records (the 2026-12-10 spec draft's messages, whose events
 /// are identified by a `Sequence` and whose streams name their aggregate,
-/// `Cover.aggregate`) and the runtime's suspensions.
-pub const SCHEMA_VERSION: tidemark::Version = 4;
+/// `Cover.aggregate`), the runtime's suspensions, and each dead letter's
+/// id and replays.
+pub const SCHEMA_VERSION: tidemark::Version = 5;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).

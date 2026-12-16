@@ -257,14 +257,18 @@ fn position(next: u64) -> ImportRow {
 }
 
 fn letter(body: u8) -> ImportRow {
-    ImportRow::DeadLetter(DeadLetter {
-        stream: main_cover(),
-        at: crate::store::DeadLetterAt::Sequence(0),
-        letter: angzarr_proto::v1::AngzarrDeadLetter {
-            source_component: "c".to_string(),
-            retry_count: u32::from(body),
-            ..Default::default()
+    ImportRow::DeadLetter(crate::KeptLetter {
+        id: crate::LetterId(u64::from(body)),
+        letter: crate::DeadLetter {
+            stream: main_cover(),
+            at: crate::store::DeadLetterAt::Sequence(0),
+            letter: angzarr_proto::v1::AngzarrDeadLetter {
+                source_component: "c".to_string(),
+                retry_count: u32::from(body),
+                ..Default::default()
+            },
         },
+        replays: Vec::new(),
     })
 }
 

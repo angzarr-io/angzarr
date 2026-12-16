@@ -134,8 +134,9 @@ use crate::runtime_store::Suspension;
 use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
-    ExportRow, Import, ImportRow, Imported, ListStreams, Mark, Outbox, OutboxEntry, Processed,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Store, Watch, Write, Written,
+    ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
+    OutboxEntry, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
+    ReplayOutcome, Store, Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -3487,6 +3488,216 @@ where
     );
 }
 
+/// A letter about no stream, as an outbox entry that does not decode and
+/// has no trigger on record is kept (decision 14.160): at the no-origin
+/// place ([`NO_ORIGIN`]), at the entry's id, under its producer.
+pub fn no_origin_letter(entry: Uuid, producer: &str) -> DeadLetter {
+    use angzarr_proto::v1::angzarr_dead_letter::Payload;
+    use angzarr_proto::v1::UndecodablePayload;
+    let mut letter = dead_letter(NO_ORIGIN, DeadLetterAt::Command(entry), producer, 1);
+    letter.letter.payload = Some(Payload::Undecodable(UndecodablePayload {
+        payload: Some(Any {
+            type_url: "/nowhere.Undecodable".to_string(),
+            value: vec![0xff].into(),
+        }),
+        origin: Some(EventRef::default()),
+        component: producer.to_string(),
+    }));
+    letter
+}
+
+/// The ids of `kept`, in its order.
+fn ids_of(kept: &[KeptLetter]) -> Vec<LetterId> {
+    kept.iter().map(|kept| kept.id).collect()
+}
+
+/// Every letter `store` keeps, listed store-wide, each answered.
+async fn every_kept<S: DeadLetterStore>(store: &S) -> Vec<KeptLetter> {
+    store.kept_letters(None, usize::MAX).await.unwrap()
+}
+
+/// Why: the DLQ admin addresses a letter by its id and lists the letters of
+/// the whole store (`ListDeadLetters`, decision 14.162; ctxloom's ask), not
+/// one stream's: every letter kept, on every aggregate, edition and the
+/// no-origin place, is listed once, in id order, the ids growing in the
+/// order the letters were kept; a page after an id takes the letters after
+/// it; and each letter is read back by its id, an id with none answering
+/// none.
+pub async fn kept_letters_are_listed_store_wide_in_id_order_and_read_by_id<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let (a, b) = (main_stream("order", 1), main_stream("wallet", 2));
+    let e = edition_stream("order", 1, "what-if");
+    let letters = [
+        dead_letter(b, DeadLetterAt::Sequence(3), "summary", 1),
+        dead_letter(a, DeadLetterAt::Sequence(1), "summary", 2),
+        dead_letter(e, DeadLetterAt::Sequence(2), "summary", 3),
+        no_origin_letter(command(4), "summary"),
+    ];
+    for letter in &letters {
+        put_dead_letters(&store, std::slice::from_ref(letter)).await;
+    }
+    let kept = every_kept(&store).await;
+    let listed: Vec<&DeadLetter> = kept.iter().map(|kept| &kept.letter).collect();
+    assert_eq!(
+        listed,
+        letters.iter().collect::<Vec<_>>(),
+        "in the order kept"
+    );
+    let ids = ids_of(&kept);
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "ids grow: {ids:?}");
+    assert!(
+        kept.iter().all(|kept| kept.replays.is_empty()),
+        "no replay yet"
+    );
+    let page = store.kept_letters(Some(ids[0]), 2).await.unwrap();
+    assert_eq!(ids_of(&page), ids[1..3], "a page after the first");
+    let rest = store.kept_letters(Some(ids[2]), 10).await.unwrap();
+    assert_eq!(ids_of(&rest), ids[3..], "the last page");
+    for kept in &kept {
+        assert_eq!(store.kept_letter(kept.id).await, Ok(Some(kept.clone())));
+    }
+    let unknown = LetterId(ids[3].0 + 1000);
+    assert_eq!(store.kept_letter(unknown).await, Ok(None), "no such id");
+    assert_eq!(
+        store.dead_letters(NO_ORIGIN).await,
+        Ok(vec![letters[3].clone()]),
+        "the no-origin letter is read at its place"
+    );
+}
+
+/// Why: a letter's id follows its failure's identity (keep-first, decision
+/// 14.162): the same failure raised again is the same letter under the same
+/// id, never a second one, and a letter kept anew after its removal is a new
+/// one, never given the removed one's id, so an operator's id never comes to
+/// name another letter.
+pub async fn a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let first = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
+    let other = dead_letter(s, DeadLetterAt::Sequence(2), "summary", 2);
+    put_dead_letters(&store, &[first.clone(), other.clone()]).await;
+    let ids = ids_of(&every_kept(&store).await);
+    let raised = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 9);
+    put_dead_letters(&store, std::slice::from_ref(&raised)).await;
+    assert_eq!(ids_of(&every_kept(&store).await), ids, "the same letters");
+    store.remove_dead_letters(&keys(&[first])).await.unwrap();
+    put_dead_letters(&store, std::slice::from_ref(&raised)).await;
+    let kept = every_kept(&store).await;
+    assert_eq!(kept.len(), 2, "kept anew: {kept:?}");
+    let anew = (kept.iter()).find(|kept| kept.letter == raised).unwrap();
+    assert!(
+        anew.id > ids[1],
+        "a new id, above every id given: {:?} after {ids:?}",
+        anew.id
+    );
+}
+
+/// Why: the DLQ admin's delete moves the handler's position past the
+/// letter's event and removes the letter in one write (decision 14.163), so
+/// a crash never leaves the event handed again with its letter gone, nor
+/// the letter kept with the position past it. A write removes its owner's
+/// letters by id with its marks, all or nothing, and never another
+/// component's.
+pub async fn a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    append(&store, s, 0, &[page(0, 1), page(1, 2)])
+        .await
+        .unwrap();
+    let k = key("summary", s);
+    put_dead_letters(
+        &store,
+        &[dead_letter(s, DeadLetterAt::Sequence(0), "summary", 1)],
+    )
+    .await;
+    put_dead_letters(
+        &store,
+        &[dead_letter(s, DeadLetterAt::Sequence(0), "auditor", 2)],
+    )
+    .await;
+    let ids = ids_of(&every_kept(&store).await);
+    let stale = [mark(k, 5, 1)];
+    let refused = store
+        .write(Write {
+            marks: &stale,
+            removed_letters: &ids,
+            ..Write::by("summary")
+        })
+        .await;
+    assert!(refused.is_err(), "a stale mark refuses the write");
+    assert_eq!(every_kept(&store).await.len(), 2, "nothing removed");
+    let marks = [mark(k, 0, 1)];
+    store
+        .write(Write {
+            marks: &marks,
+            removed_letters: &ids,
+            ..Write::by("summary")
+        })
+        .await
+        .unwrap();
+    assert_eq!(store.position(k).await, Ok(1), "the mark lands");
+    let left = every_kept(&store).await;
+    assert_eq!(ids_of(&left), ids[1..], "only the owner's letter removed");
+    assert_eq!(left[0].letter.letter.source_component, "auditor");
+}
+
+/// Why: a replay is recorded beside its letter, which never changes
+/// (`dlq-admin.md` §2, keep-first), and a letter whose replay landed no
+/// longer counts against its component (decision 14.165): its readiness is
+/// judged by the letters still unreplayed. A failed replay changes no
+/// count. A replay of an id with no letter records nothing.
+pub async fn a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    use angzarr_proto::v1::angzarr_dead_letter::Why;
+    use angzarr_proto::v1::Diagnostic;
+    let s = main_stream("order", 1);
+    let letter = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
+    put_dead_letters(&store, std::slice::from_ref(&letter)).await;
+    let id = every_kept(&store).await[0].id;
+    let at = |seconds| Timestamp { seconds, nanos: 0 };
+    let failed = Replay {
+        replayed_at: at(10),
+        outcome: ReplayOutcome::Failed,
+        outcome_at: Some(at(11)),
+        why: Some(Why::Reason(Diagnostic::with_text_args(
+            "ANGZARR_REASON_HANDLER_UNAVAILABLE",
+            [("component".to_string(), "summary".to_string())],
+        ))),
+    };
+    assert_eq!(store.record_replay(id, &failed).await, Ok(true));
+    assert_eq!(summary_letters(&store).await, 1, "a failed replay counts");
+    let applied = Replay {
+        replayed_at: at(20),
+        outcome: ReplayOutcome::Applied,
+        outcome_at: Some(at(21)),
+        why: None,
+    };
+    assert_eq!(store.record_replay(id, &applied).await, Ok(true));
+    assert_eq!(
+        store.kept_letter(id).await,
+        Ok(Some(KeptLetter {
+            id,
+            letter: letter.clone(),
+            replays: vec![failed, applied.clone()],
+        })),
+        "each replay beside the letter, oldest first, the letter unchanged"
+    );
+    assert_eq!(summary_letters(&store).await, 0, "a landed replay stops it");
+    assert_eq!(
+        store.record_replay(LetterId(id.0 + 1000), &applied).await,
+        Ok(false),
+        "no such letter"
+    );
+}
+
 /// Q5 (owner, 2026-10-31): a dead letter lands in the same atomic write
 /// as the position its step moved past, or not at all.
 pub async fn a_dead_letter_lands_with_its_write_or_not_at_all<S>(store: S)
@@ -3839,8 +4050,8 @@ where
 }
 
 /// Every change to the letters kept is a commit: a write of letters
-/// alone, a drain and a removal each change the change token, to a token
-/// not seen before.
+/// alone, a drain, a removal, a replay recorded and a removal by id each
+/// change the change token, to a token not seen before.
 pub async fn dead_letters_written_drained_and_removed_change_the_change_token<S>(store: S)
 where
     S: Store + DeadLetterStore + Watch,
@@ -3859,6 +4070,26 @@ where
         .await
         .unwrap();
     seen.push(steady(&store, "a removal").await);
+    put_dead_letters(&store, &[letter(2)]).await;
+    seen.push(steady(&store, "a third write").await);
+    let id = every_kept(&store).await[0].id;
+    let replay = Replay {
+        replayed_at: Timestamp::default(),
+        outcome: ReplayOutcome::Applied,
+        outcome_at: None,
+        why: None,
+    };
+    store.record_replay(id, &replay).await.unwrap();
+    seen.push(steady(&store, "a replay recorded").await);
+    let removing = [id];
+    store
+        .write(Write {
+            removed_letters: &removing,
+            ..Write::by("wallet")
+        })
+        .await
+        .unwrap();
+    seen.push(steady(&store, "a removal by id").await);
     for (i, token) in seen.iter().enumerate() {
         assert!(
             !seen[..i].contains(token),
@@ -4555,6 +4786,7 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 at,
                 component,
                 stored,
+                ..
             } => {
                 let letter = AngzarrDeadLetter::decode(stored.as_slice())
                     .unwrap_or_else(|e| panic!("an exported dead letter does not decode: {e}"));
@@ -4907,7 +5139,10 @@ where
         handler: "h".to_string(),
         next,
     };
-    let letter = |body| ImportRow::DeadLetter(dead_letter(s, DeadLetterAt::Sequence(1), "c", body));
+    let letter = |body| {
+        let letter = dead_letter(s, DeadLetterAt::Sequence(1), "c", body);
+        ImportRow::DeadLetter(kept(letter, u64::from(body)))
+    };
     for (twice, kind, place) in [
         ([snapshot(0), snapshot(1)], "snapshot", ""),
         ([position(1), position(2)], "position", "h"),
@@ -5154,7 +5389,7 @@ where
     let letter = dead_letter(s, DeadLetterAt::Command(command(7)), "c", 1);
     imported(
         &store,
-        &[ImportRow::DeadLetter(letter.clone())],
+        &[ImportRow::DeadLetter(kept(letter.clone(), 1))],
         "a letter alone",
     )
     .await;
@@ -5163,6 +5398,74 @@ where
         Some(letter.clone())
     );
     assert_eq!(store.dead_letters(s).await.unwrap(), [letter]);
+}
+
+/// `letter` as an import lands it: under id `id`, with no replay.
+pub fn kept(letter: DeadLetter, id: u64) -> KeptLetter {
+    KeptLetter {
+        id: LetterId(id),
+        letter,
+        replays: Vec::new(),
+    }
+}
+
+/// Why: a store moved keeps its letters' ids, by which an operator holds
+/// them, and their replays, the record of what was tried (decision 14.165:
+/// replay records are operational state an export carries): an imported
+/// letter is read back and exported under its own id with its replays, and
+/// a letter kept after the import is given an id above every imported
+/// one, never one of theirs.
+pub async fn an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them<S>(store: S)
+where
+    S: Store + Import + Export + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let replay = Replay {
+        replayed_at: Timestamp {
+            seconds: 7,
+            nanos: 0,
+        },
+        outcome: ReplayOutcome::Duplicate,
+        outcome_at: None,
+        why: None,
+    };
+    let mut first = kept(dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1), 5);
+    first.replays.push(replay);
+    let second = kept(no_origin_letter(command(2), "summary"), 9);
+    let rows = [
+        ImportRow::DeadLetter(first.clone()),
+        ImportRow::DeadLetter(second.clone()),
+    ];
+    imported(&store, &rows, "two letters").await;
+    assert_eq!(
+        store.kept_letter(LetterId(5)).await,
+        Ok(Some(first.clone()))
+    );
+    assert_eq!(
+        store.kept_letter(LetterId(9)).await,
+        Ok(Some(second.clone()))
+    );
+    let exported: Vec<(LetterId, Vec<Replay>)> = (store.export().await.unwrap().into_iter())
+        .filter_map(|row| match row {
+            ExportRow::DeadLetter { id, replays, .. } => Some((id, replays)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        exported.contains(&(first.id, first.replays.clone()))
+            && exported.contains(&(second.id, Vec::new())),
+        "exported under their ids with their replays: {exported:?}"
+    );
+    put_dead_letters(
+        &store,
+        &[dead_letter(s, DeadLetterAt::Sequence(2), "summary", 3)],
+    )
+    .await;
+    let ids = ids_of(&every_kept(&store).await);
+    assert!(
+        ids.len() == 3 && ids[2] > LetterId(9),
+        "a new letter above every imported id: {ids:?}"
+    );
 }
 
 /// I11: watchers see an import: the change token moves.
@@ -5205,7 +5508,7 @@ where
         handler: "p".to_string(),
         next: 2,
     });
-    rows.push(ImportRow::DeadLetter(letter.clone()));
+    rows.push(ImportRow::DeadLetter(kept(letter.clone(), 1)));
     rows.extend(page_rows(forked, &own));
     imported(&store, &rows, "every kind").await;
     let mut want = pages_of(main, &mains);
@@ -5441,6 +5744,10 @@ macro_rules! store_contract {
             letter_counts_tally_every_kept_letter_by_receiver_and_sender,
             a_letter_removed_drained_or_raised_again_counts_as_kept,
             a_store_keeping_dead_letters_offers_their_reads,
+            kept_letters_are_listed_store_wide_in_id_order_and_read_by_id,
+            a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
+            a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
+            a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {
@@ -5512,6 +5819,7 @@ macro_rules! store_contract {
     (export_import, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_of_an_import_is_its_rows,
+            an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
         );
     };
     (migrations, $(#[$t:meta])+, $f:expr) => {

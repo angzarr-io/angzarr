@@ -49,8 +49,9 @@ use crate::notify::{CommitNotify, CommitSignal, CommitWait};
 use crate::store::{
     edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
     DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow,
-    Imported, ListStreams, Outbox, OutboxEntry, PositionStore, Processed, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Watch, Write, Written,
+    Imported, KeptLetter, LetterId, ListStreams, Outbox, OutboxEntry, PositionStore, Processed,
+    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, SnapshotStore, Watch, Write,
+    Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -65,6 +66,12 @@ type LetterPlace = (Key, DeadLetterAt, String);
 
 fn letter_place(letter: DeadLetterKey<'_>) -> LetterPlace {
     (key(letter.stream), letter.at, letter.component.to_string())
+}
+
+/// Whether a write of `owner`'s removing `ids` removes `kept`: one of the
+/// ids, and `owner`'s letter.
+fn removed_by(kept: &KeptLetter, owner: &str, ids: &[LetterId]) -> bool {
+    ids.contains(&kept.id) && kept.letter.letter.source_component == owner
 }
 
 /// A position's place: the stream, then the handler.
@@ -307,8 +314,12 @@ struct Data {
     /// stream's order; the contract promises none across streams).
     outbox: Arc<Vec<OutboxEntry>>,
     /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
-    /// them: by stream, then place, then component.
-    dead_letters: Arc<BTreeMap<LetterPlace, DeadLetter>>,
+    /// them: by stream, then place, then component; each with its id and
+    /// its replays.
+    dead_letters: Arc<BTreeMap<LetterPlace, KeptLetter>>,
+    /// The last letter id given: the next letter kept takes the one after,
+    /// so no id is ever given twice, a removed letter's included.
+    last_letter: u64,
     /// Commits of anything: the change token.
     commits: u64,
 }
@@ -363,11 +374,37 @@ impl Data {
     }
 
     /// The dead letters about stream `k`, in key order.
-    fn letters_of<'d>(&'d self, k: &'d Key) -> impl Iterator<Item = &'d DeadLetter> + 'd {
+    fn letters_of<'d>(&'d self, k: &'d Key) -> impl Iterator<Item = &'d KeptLetter> + 'd {
         self.dead_letters
             .iter()
             .filter(move |((stream, ..), _)| stream == k)
-            .map(|(_, letter)| letter)
+            .map(|(_, kept)| kept)
+    }
+
+    /// The kept letter of id `id`.
+    fn letter_of_id(&self, id: LetterId) -> Option<(&LetterPlace, &KeptLetter)> {
+        self.dead_letters.iter().find(|(_, kept)| kept.id == id)
+    }
+
+    /// Keep `letter` under `place` unless a letter is kept there already
+    /// (keep-first, decision 14.162): a new one takes the next id.
+    fn keep_letter(&mut self, place: LetterPlace, letter: DeadLetter) {
+        if self.dead_letters.contains_key(&place) {
+            return;
+        }
+        self.last_letter += 1;
+        let kept = KeptLetter {
+            id: LetterId(self.last_letter),
+            letter,
+            replays: Vec::new(),
+        };
+        Arc::make_mut(&mut self.dead_letters).insert(place, kept);
+    }
+
+    /// Whether `owner`'s letters of `ids` include one kept: what a write
+    /// removing them removes.
+    fn removes_any(&self, owner: &str, ids: &[LetterId]) -> bool {
+        (self.dead_letters.values()).any(|kept| removed_by(kept, owner, ids))
     }
 
     /// Every row, as [`Export`] orders it: each stream holding any row,
@@ -418,11 +455,13 @@ impl Data {
                     next: *next,
                 }),
         );
-        rows.extend(self.letters_of(k).map(|letter| ExportRow::DeadLetter {
+        rows.extend(self.letters_of(k).map(|kept| ExportRow::DeadLetter {
             stream: stream.clone(),
-            at: letter.at,
-            component: letter.letter.source_component.clone(),
-            stored: letter.letter.encode_to_vec(),
+            at: kept.letter.at,
+            component: kept.letter.letter.source_component.clone(),
+            stored: kept.letter.letter.encode_to_vec(),
+            id: kept.id,
+            replays: kept.replays.clone(),
         }));
         rows
     }
@@ -878,6 +917,7 @@ impl EventStore for MemoryStore {
             && write.outbox.is_empty()
             && write.cleared.is_empty()
             && letters.is_empty()
+            && !state.data.removes_any(write.owner, write.removed_letters)
         {
             return Ok(Written { next_sequence });
         }
@@ -893,13 +933,14 @@ impl EventStore for MemoryStore {
                 positions.insert((key(mark.stream), write.owner.to_string()), mark.next);
             }
         }
-        if !letters.is_empty() {
-            // Keep-first (decision 14.162): a letter under a key already
-            // kept leaves the kept one unchanged.
-            let kept = Arc::make_mut(&mut data.dead_letters);
-            for (place, letter) in letters {
-                kept.entry(place).or_insert(letter);
-            }
+        if data.removes_any(write.owner, write.removed_letters) {
+            let (owner, ids) = (write.owner, write.removed_letters);
+            Arc::make_mut(&mut data.dead_letters).retain(|_, kept| !removed_by(kept, owner, ids));
+        }
+        // Keep-first (decision 14.162): a letter under a key already kept
+        // leaves the kept one unchanged.
+        for (place, letter) in letters {
+            data.keep_letter(place, letter);
         }
         let cleared =
             |kept: &OutboxEntry| kept.origin == write.owner && write.cleared.contains(&kept.id);
@@ -1319,7 +1360,12 @@ impl Processed for MemoryStore {
 impl DeadLetterStore for MemoryStore {
     async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
         let k = key(stream);
-        Ok(self.lock().data.letters_of(&k).cloned().collect())
+        let state = self.lock();
+        Ok(state
+            .data
+            .letters_of(&k)
+            .map(|kept| kept.letter.clone())
+            .collect())
     }
 
     async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
@@ -1328,7 +1374,7 @@ impl DeadLetterStore for MemoryStore {
             .data
             .dead_letters
             .get(&letter_place(key))
-            .cloned())
+            .map(|kept| kept.letter.clone()))
     }
 
     async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
@@ -1349,7 +1395,9 @@ impl DeadLetterStore for MemoryStore {
     ) -> Result<Vec<DeadLetter>, StoreError> {
         let k = key(stream);
         let mut state = self.lock();
-        let drained: Vec<DeadLetter> = state.data.letters_of(&k).cloned().collect();
+        let drained: Vec<DeadLetter> = (state.data.letters_of(&k))
+            .map(|kept| kept.letter.clone())
+            .collect();
         if drained.is_empty() {
             return Ok(drained);
         }
@@ -1380,11 +1428,47 @@ impl DeadLetterStore for MemoryStore {
         Ok(held as u64)
     }
 
-    /// One moment: the letters counted under the lock.
+    /// One moment: the unreplayed letters counted under the lock.
     async fn letter_counts(&self) -> Result<crate::LetterCounts, StoreError> {
         let state = self.lock();
-        let letters = state.data.dead_letters.values();
-        Ok(crate::LetterCounts::tally(letters.map(|kept| &kept.letter)))
+        let letters = (state.data.dead_letters.values()).filter(|kept| !kept.replayed());
+        Ok(crate::LetterCounts::tally(
+            letters.map(|kept| &kept.letter.letter),
+        ))
+    }
+
+    async fn kept_letters(
+        &self,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<KeptLetter>, StoreError> {
+        let state = self.lock();
+        let mut kept: Vec<&KeptLetter> = (state.data.dead_letters.values())
+            .filter(|kept| after.is_none_or(|after| kept.id > after))
+            .collect();
+        kept.sort_by_key(|kept| kept.id);
+        Ok(kept.into_iter().take(limit).cloned().collect())
+    }
+
+    async fn kept_letter(&self, id: LetterId) -> Result<Option<KeptLetter>, StoreError> {
+        let state = self.lock();
+        Ok(state.data.letter_of_id(id).map(|(_, kept)| kept.clone()))
+    }
+
+    async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
+        let mut state = self.lock();
+        let Some((place, _)) = state.data.letter_of_id(id) else {
+            return Ok(false);
+        };
+        let place = place.clone();
+        let data = Arc::make_mut(&mut state.data);
+        let letters = Arc::make_mut(&mut data.dead_letters);
+        if let Some(kept) = letters.get_mut(&place) {
+            kept.replays.push(replay.clone());
+        }
+        data.commits += 1;
+        self.signal.notify();
+        Ok(true)
     }
 }
 
@@ -1451,9 +1535,11 @@ impl Import for MemoryStore {
             positions.insert((key(StreamRef::try_from(stream)?), handler.clone()), *next);
         }
         let letters = Arc::make_mut(&mut data.dead_letters);
-        for letter in &plan.dead_letters {
-            letters.insert(letter_place(letter.key()?), letter.clone());
+        for kept in &plan.dead_letters {
+            letters.insert(letter_place(kept.letter.key()?), kept.clone());
         }
+        let imported = (plan.dead_letters.iter()).map(|kept| kept.id.0).max();
+        data.last_letter = imported.unwrap_or_default();
         data.commits += 1;
         self.signal.notify();
         Ok(plan.imported)

@@ -15,10 +15,12 @@
 //!
 //! The counts are derived from the letters a [`DeadLetterStore`] keeps
 //! ([`DeadLetterStore::letter_counts`]), never from a counter beside them
-//! that could drift: a letter counts while it is kept. A store keeps no
-//! record of a replay, so a letter stops counting when it is removed
-//! ([`DeadLetterStore::remove_dead_letters`], a drain, or a purge of its
-//! stream). Whose a letter is ([`CountsAgainst`]):
+//! that could drift: a letter counts while it is kept and unreplayed. It
+//! stops counting once a replay of it lands (recorded APPLIED or
+//! DUPLICATE beside it, [`DeadLetterStore::record_replay`]; decision
+//! 14.165), or when it is removed
+//! ([`DeadLetterStore::remove_dead_letters`], a removal by id in a write,
+//! a drain, or a purge of its stream). Whose a letter is ([`CountsAgainst`]):
 //!
 //! - `rejected_events` and `rejected_refusal`: the receiver's, its
 //!   `source_component`;
@@ -40,6 +42,7 @@
 //! [`DeadLetterStore`]: crate::DeadLetterStore
 //! [`DeadLetterStore::letter_counts`]: crate::DeadLetterStore::letter_counts
 //! [`DeadLetterStore::remove_dead_letters`]: crate::DeadLetterStore::remove_dead_letters
+//! [`DeadLetterStore::record_replay`]: crate::DeadLetterStore::record_replay
 
 use std::collections::BTreeMap;
 
@@ -226,6 +229,15 @@ impl LetterCounts {
             true => count.undelivered_outputs += 1,
             false => count.unreplayed_letters += 1,
         }
+    }
+
+    /// A letter kept under `component` whose bytes no longer decode,
+    /// counted against it as the receiver: whose it is cannot be read, and
+    /// it is kept all the same, so it is counted where it is kept rather
+    /// than failing the count of every other.
+    pub fn count_unreadable(&mut self, component: &str) {
+        let count = self.0.entry(component.to_string()).or_default();
+        count.unreplayed_letters += 1;
     }
 
     /// `component`'s letters: none for a component no letter counts

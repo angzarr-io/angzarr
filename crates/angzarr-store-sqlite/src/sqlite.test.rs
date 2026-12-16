@@ -1196,7 +1196,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -3786,4 +3786,40 @@ async fn a_store_whose_database_is_broken_is_unavailable() {
         matches!(store.health().await, Err(StoreError::Unavailable(_))),
         "a broken database is unavailable"
     );
+}
+
+/// Why: readiness counts every component's letters in one call
+/// (`letter_counts`), so one letter whose bytes no longer decode must not
+/// fail the count of every other: each component's readiness would be
+/// unanswerable. It is counted against the component it is kept under, as
+/// the receiver, and every other letter counted as ever.
+#[tokio::test]
+async fn one_undecodable_letter_never_fails_the_letter_counts() {
+    use angzarr_ports::contract::dead_letter;
+    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
+    let path = database();
+    let s = stream(1);
+    {
+        let store = open(&path).await.unwrap();
+        let letters = [
+            dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1),
+            dead_letter(s, DeadLetterAt::Sequence(1), "wallet", 2),
+        ];
+        store
+            .write(Write {
+                dead_letters: &letters,
+                ..Write::by("wallet")
+            })
+            .await
+            .unwrap();
+    }
+    let mut conn = raw(&path).await;
+    sqlx::query("UPDATE dead_letters SET letter = x'ff' WHERE at = x'0000000000000000'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    let store = open(&path).await.unwrap();
+    let counts = store.letter_counts().await.expect("counted");
+    assert_eq!(counts.of("wallet").unreplayed_letters, 2, "both counted");
 }

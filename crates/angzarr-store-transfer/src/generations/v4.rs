@@ -1,8 +1,7 @@
 //! Schema version 4: version 3's records and a suspension
 //! (decision 14.165: an export carries the runtime's operational state
 //! and an import restores it), and the step that brings version 3 to it.
-//! The current version: what an import lands, through the build's
-//! descriptors, and what an upgrade writes.
+//! Version 5 ([`super::v5`]) spells its other records with these types.
 //!
 //! Every record version 3 holds is spelled as version 3 spells it, so its
 //! types are version 3's; only [`Record`] is this version's own, with the

@@ -1003,45 +1003,45 @@ fn still_serving(w: &mut Coordinator) {
 
 /// The component a scenario's letters are deleted for, and the streams
 /// they are about: its projector's failing streams, or the origin of its
-/// served policy's undecodable entry.
-fn lettered(w: &Coordinator) -> (String, Vec<Cover>) {
+/// served policy's undecodable entry; `None` for a scenario with neither
+/// (handler_failure's, whose handler runs in the registry).
+fn lettered(w: &Coordinator) -> Option<(String, Vec<Cover>)> {
     if let Some(projector) = w.readied.projectors.first() {
         let streams = (projector.failing.lock().unwrap().iter())
             .map(|(stream, _)| stream.clone())
             .collect();
-        return (projector.name.clone(), streams);
+        return Some((projector.name.clone(), streams));
     }
-    let owed = w
-        .readied
-        .owed
-        .as_ref()
-        .expect("a projector or an owed entry");
+    let owed = w.readied.owed.as_ref()?;
     let origin = owed.trigger.stream.clone().expect("the entry's origin");
-    (owed.origin.clone(), vec![origin])
+    Some((owed.origin.clone(), vec![origin]))
 }
 
-/// Deleted as an embedded application deletes one: from the store, by its
-/// key.
+/// Deleted through the DLQ admin (`Kernel::delete_dead_letter`), as an
+/// operator's call deletes one; a handler_failure scenario's handler's
+/// letter on order-1 likewise.
 #[when("the letter is deleted")]
 fn letter_deleted(w: &mut Coordinator) {
-    let (component, streams) = lettered(w);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let removed = runtime.block_on(async {
-        let mut removed = 0;
-        for stream in &streams {
-            let kept = w.store.dead_letters(StreamRef::try_from(stream).unwrap());
-            let kept = kept.await.expect("the letters");
-            let keys: Vec<_> = (kept.iter())
-                .filter(|l| l.letter.source_component == component)
-                .map(|l| l.key().expect("a key"))
-                .collect();
-            removed += w.store.remove_dead_letters(&keys).await.expect("removed");
-        }
-        removed
-    });
-    assert_eq!(removed, w.readied.letters, "its letters, each once");
+    let Some((component, streams)) = lettered(w) else {
+        let name = crate::tests::handler_failure::the_handler(w);
+        let cover = w.cover("order", "order-1");
+        let removed = runtime.block_on(crate::tests::handler_failure::deleted(
+            w,
+            &name,
+            Some(std::slice::from_ref(&cover)),
+        ));
+        assert_eq!(removed, 1, "its letter, once");
+        return;
+    };
+    let removed = runtime.block_on(crate::tests::handler_failure::deleted(
+        w,
+        &component,
+        Some(&streams),
+    ));
+    assert_eq!(removed as u64, w.readied.letters, "its letters, each once");
     w.readied.letters = 0;
     read(w, &component);
 }

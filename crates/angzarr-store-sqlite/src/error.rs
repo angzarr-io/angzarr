@@ -54,6 +54,9 @@ pub enum SqlError {
     /// A dead letter's stored place, of `kind` and `length` bytes: neither
     /// a sequence (kind 0, eight bytes) nor a command id (kind 1, sixteen).
     BadDeadLetterPlace { kind: u64, length: usize },
+    /// A dead letter's replay whose stored outcome names no
+    /// `ReplayOutcome`.
+    BadReplayOutcome { outcome: String },
 }
 
 impl SqlError {
@@ -69,6 +72,7 @@ impl SqlError {
             SqlError::MigrationsPending { .. } => code!("migrations-pending"),
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
+            SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
         }
     }
 
@@ -98,6 +102,9 @@ impl SqlError {
                 ("kind", Arg::Uint(*kind)),
                 ("length", Arg::Uint(*length as u64)),
             ],
+            SqlError::BadReplayOutcome { outcome } => {
+                vec![("outcome", Arg::Str(outcome.clone()))]
+            }
         }
     }
 
@@ -229,6 +236,9 @@ pub fn errors() -> Vec<SqlError> {
         },
         SqlError::BadRoot { length: 3 },
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
+        SqlError::BadReplayOutcome {
+            outcome: "REPLAY_OUTCOME_LOST".to_string(),
+        },
     ])
 }
 

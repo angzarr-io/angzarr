@@ -168,6 +168,19 @@ pub struct Kernel<'k> {
     publish: Option<&'k dyn crate::Publishes>,
     window_cap: u64,
     metrics: &'k dyn Metrics,
+    /// The one letter a replay re-delivers past ([`Replaying`]): none
+    /// but in a replay's own run.
+    replaying: Option<Replaying>,
+}
+
+/// The letter a replay re-delivers (docs/design/dlq-admin.md): its
+/// handler, handed the event its stream is parked at once more, the park
+/// and a halt notwithstanding, that one step alone.
+#[derive(Clone, PartialEq, Debug)]
+struct Replaying {
+    handler: String,
+    stream: Cover,
+    position: u64,
 }
 
 /// What the kernel does with a step's retryable failure (decision 14.37:
@@ -584,6 +597,7 @@ impl<'k> Kernel<'k> {
             publish: None,
             window_cap: DEFAULT_WINDOW_CAP,
             metrics: DEFAULT_METRICS,
+            replaying: None,
         }
     }
 
@@ -765,6 +779,7 @@ impl<'k> Kernel<'k> {
         Halts {
             setting: self.failure_setting(handler),
             memory: &self.memory,
+            replaying: self.replaying.as_ref(),
         }
     }
 
@@ -2146,6 +2161,8 @@ struct Run<'k> {
     window_cap: u64,
     /// What each decision measures.
     metrics: &'k dyn Metrics,
+    /// The letter the run re-delivers past, in a replay's run.
+    replaying: Option<Replaying>,
 }
 
 /// What the originating command's step came to.
@@ -2357,6 +2374,7 @@ impl<'k> Run<'k> {
             snapshots: kernel.snapshots,
             window_cap: kernel.window_cap,
             metrics: kernel.metrics,
+            replaying: kernel.replaying.clone(),
         }
     }
 
@@ -2384,6 +2402,7 @@ impl<'k> Run<'k> {
         Halts {
             setting: self.failure_of(handler),
             memory: &self.memory,
+            replaying: self.replaying.as_ref(),
         }
     }
 
@@ -3597,19 +3616,33 @@ fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
 struct Halts<'h> {
     setting: FailureSetting,
     memory: &'h RuntimeMemory,
+    /// The letter a replay re-delivers past: its handler at its position
+    /// on its stream is handed its event.
+    replaying: Option<&'h Replaying>,
+}
+
+impl Halts<'_> {
+    /// Whether `at` is the replayed letter's place: handed, whatever else
+    /// stops its handler.
+    fn replays(&self, (handler, stream, position): (&str, &Cover, u64)) -> bool {
+        self.replaying
+            .is_some_and(|r| r.handler == handler && &r.stream == stream && r.position == position)
+    }
 }
 
 /// Whether `handler`, at `position` on `stream`, is handed nothing there
-/// as `halts` says ([`Run::stopped`]): never under SKIP; its stream parked
-/// by a letter at its position; or the handler halted, the streams its
-/// letters hold having reached its halt and not yet all cleared.
+/// as `halts` says ([`Run::stopped`]): never under SKIP, nor at the letter
+/// a replay re-delivers; its stream parked by a letter at its position; or
+/// the handler halted, the streams its letters hold having reached its
+/// halt and not yet all cleared.
 async fn stopped_by<S: Store>(
     halts: Halts<'_>,
     registry: &Registry,
     port: &mut StorePort<'_, S>,
     (handler, stream, position): (&str, &Cover, u64),
 ) -> Result<bool, StoreError> {
-    if halts.setting.mode == OnHandlerFailure::Skip {
+    let replayed = halts.replays((handler, stream, position));
+    if halts.setting.mode == OnHandlerFailure::Skip || replayed {
         return Ok(false);
     }
     if port.parked(handler, stream, position).await? {
@@ -3784,6 +3817,10 @@ impl Recorded {
 // served policy's step through the outbox.
 #[path = "served.rs"]
 mod served;
+
+// The dead-letter admin: letters listed, read, deleted and replayed.
+#[path = "dlq_admin.rs"]
+pub(crate) mod dlq_admin;
 
 // A process manager's step: events only, its instance's stream, its
 // outputs through the outbox.

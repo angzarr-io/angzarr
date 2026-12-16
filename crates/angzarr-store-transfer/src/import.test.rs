@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 
-fn lined(line: u64, record: Value) -> Lined<v4::Record> {
+fn lined(line: u64, record: Value) -> Lined<v5::Record> {
     Lined {
         line,
         record: serde_json::from_value(record).unwrap(),
@@ -56,4 +56,23 @@ fn a_suspension_is_counted_among_the_records_and_under_no_stream() {
             found: 0
         })
     ));
+}
+
+/// WHY: the file spells an outcome by the name angzarr-ports gives it
+/// (`ReplayOutcome::name`), and version 5's frozen names must decode to
+/// that very outcome: a crossed arm would turn a failed replay into an
+/// applied one, releasing a letter that still holds its component.
+#[test]
+fn each_outcome_name_decodes_to_its_outcome() {
+    let pool = crate::descriptor_pool(&[]).unwrap();
+    let decoder = Decoder::new(&pool).unwrap();
+    for outcome in angzarr_ports::ReplayOutcome::ALL {
+        let replay: v5::Replay = serde_json::from_value(
+            json!({"replayedAt": "1970-01-01T00:00:01Z", "outcome": outcome.name()}),
+        )
+        .unwrap();
+        let decoded = decoder.replay(&replay, 2).unwrap();
+        assert_eq!(decoded.outcome, outcome);
+        assert_eq!(decoded.replayed_at.seconds, 1);
+    }
 }

@@ -119,7 +119,8 @@ impl Run<'_> {
     /// never retried (decision 14.160). It is dead-lettered as
     /// `undecodable` (its message as held, its trigger as its origin,
     /// `owner` its producer), alerted, and cleared in the write that keeps
-    /// the letter, placed on its origin's stream. `owner`'s position is
+    /// the letter, placed on its origin's stream at the entry's id (the
+    /// no-origin place for an entry kept with no trigger). `owner`'s position is
     /// untouched: it moved past the trigger when the entry was written.
     async fn undecodable<S: Store>(
         &mut self,

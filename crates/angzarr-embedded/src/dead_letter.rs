@@ -90,6 +90,7 @@ use super::error::{cover_text, KernelError};
 use super::payload::type_name;
 use super::route;
 use super::store::{DeadLetter, DeadLetterAt, StreamRef};
+use angzarr_ports::NO_ORIGIN;
 use angzarr_proto::v1::{reason_args as args, AngzarrReason};
 
 /// The start of every dead-letter line: a key to alert on.
@@ -493,10 +494,21 @@ impl<'k> CallLetters<'k> {
     /// ([`keyed`], `trigger` the step's trigger event), now the call's:
     /// what the step's write keeps.
     pub(crate) fn place(&self, trigger: Option<(&Cover, u64)>) -> Vec<DeadLetter> {
+        self.place_entry(trigger, None)
+    }
+
+    /// [`CallLetters::place`], the letters of outbox entry `entry` among
+    /// them: an entry that does not decode is lettered at its id
+    /// ([`keyed`]).
+    pub(crate) fn place_entry(
+        &self,
+        trigger: Option<(&Cover, u64)>,
+        entry: Option<angzarr_ports::Uuid>,
+    ) -> Vec<DeadLetter> {
         let mut held = self.held();
         let placed: Vec<DeadLetter> = std::mem::take(&mut held.raised)
             .into_iter()
-            .filter_map(|letter| keyed(letter, trigger))
+            .filter_map(|letter| keyed(letter, trigger, entry))
             .collect();
         held.placed.extend(placed.iter().cloned());
         placed
@@ -532,15 +544,21 @@ impl DeadLetterLog for CallLetters<'_> {
     }
 }
 
-/// `letter`, keyed as the store keeps it: about the stream and place its
-/// payload names (events: their stream and first sequence; a command: its
-/// stream and id; a refusal callback's request: its trigger's stream and
-/// the refused command's id; an outbox entry that does not decode: its
-/// origin's stream and sequence), or else `trigger`'s, the event its step ran on (a
-/// policy's command the kernel booked malformed has neither stream nor
-/// id). `None` for one about nothing it can name, which only the log
-/// keeps.
-fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<DeadLetter> {
+/// `letter`, keyed as the store keeps it, by its failure's identity: about
+/// the stream and place its payload names (events: their stream and first
+/// sequence; a command: its stream and id; a refusal callback's request:
+/// its trigger's stream and the refused command's id; outbox entry
+/// `entry` that does not decode: its origin's stream, or the no-origin
+/// place ([`NO_ORIGIN`]) for an entry kept with no trigger, at the entry's
+/// id, so two entries of one trigger are two letters), or else
+/// `trigger`'s, the event its step ran on (a policy's command the kernel
+/// booked malformed has neither stream nor id). `None` for one about
+/// nothing it can name, which only the log keeps.
+fn keyed(
+    letter: AngzarrDeadLetter,
+    trigger: Option<(&Cover, u64)>,
+    entry: Option<angzarr_ports::Uuid>,
+) -> Option<DeadLetter> {
     let named = match &letter.payload {
         Some(Payload::RejectedEvents(book)) => book.cover.clone().zip(
             book.pages
@@ -573,11 +591,12 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
                     .and_then(|id| angzarr_ports::Uuid::try_from(id).ok())
                     .map(DeadLetterAt::Command),
             ),
-        // An outbox entry that does not decode, at its origin (decision
-        // 14.160): it has no cover of its own.
-        Some(Payload::Undecodable(entry)) => {
-            origin(entry).map(|(cover, sequence)| (cover.clone(), DeadLetterAt::Sequence(sequence)))
-        }
+        // An outbox entry that does not decode, on its origin's stream
+        // (decision 14.160: it has no cover of its own), at its id.
+        Some(Payload::Undecodable(undecodable)) => entry.map(|id| {
+            let stream = origin(undecodable).map_or_else(no_origin, |(cover, _)| cover.clone());
+            (stream, DeadLetterAt::Command(id))
+        }),
         None => None,
     };
     let (stream, at) = named
@@ -586,6 +605,12 @@ fn keyed(letter: AngzarrDeadLetter, trigger: Option<(&Cover, u64)>) -> Option<De
             trigger.map(|(cover, sequence)| (cover.clone(), DeadLetterAt::Sequence(sequence)))
         })?;
     Some(DeadLetter { stream, at, letter })
+}
+
+/// The no-origin place ([`NO_ORIGIN`]), as a cover: where the letter of an
+/// entry kept with no trigger is kept.
+fn no_origin() -> Cover {
+    NO_ORIGIN.to_cover()
 }
 
 /// The origin an undecodable outbox entry's letter names: the stream and

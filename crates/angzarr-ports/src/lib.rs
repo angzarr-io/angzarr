@@ -34,7 +34,7 @@
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
 //! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
 //! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`EventStore::runtime_store`] | opt-in |
-//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and counted per component for its readiness ([`LetterCounts`]) | opt-in |
+//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), listed store-wide and read by their [`LetterId`], their replays recorded, and counted per component for its readiness ([`LetterCounts`]) | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |
 //! | [`Export`] | every row the store keeps, as stored, at one moment: for carrying a store across a proto generation | opt-in |
@@ -128,9 +128,9 @@ pub use store::Purge;
 pub use store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
     DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, Import,
-    ImportRow, Imported, ListStreams, Mark, Outbox, OutboxEntry, PositionStore, Processed,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Store, Watch, Write,
-    Written,
+    ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry,
+    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
+    ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use wire::{Shape, WireStamp, WireVersion};

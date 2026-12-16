@@ -47,19 +47,34 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0011 | An import's bulk-load mark. |
 | 0012 | An outbox entry's trigger. |
 | 0013 | The runtime's operational state (`runtime_state`): suspensions. |
+| 0014 | A dead letter's id and its replays (`dead_letter_replays`). |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in
 `src/statements.rs`). 0006's comment says such a letter replaces the kept
 one; the table it makes holds either, and the store keeps the first.
 
+Migration 0014 makes `dead_letters` again with `id`, an `AUTOINCREMENT` row
+number, so a letter is addressed by an id never given twice (angzarr-ports'
+`LetterId`; the DLQ admin's `StoredDeadLetter.id`), its key still unique: a
+letter raised again under it is that letter, under its id. The letters kept
+before it are copied in key order and numbered from 1. A letter about no
+stream (an outbox entry whose message does not decode, owed from before
+0012 with no trigger on record) is kept at the empty aggregate and edition
+and the nil root, at the entry's id. `dead_letter_replays` keeps each
+replay of a letter beside it, oldest first: when requested and decided
+(encoded `Timestamp`s), the outcome by its name (`REPLAY_OUTCOME_APPLIED`)
+and the failure it came to (`why_kind`, `why`); a trigger removes a
+letter's replays with it, however it is removed. A letter one of whose
+replays landed (APPLIED or DUPLICATE) is no longer counted.
+
 Migration 0012 adds the outbox's `trigger` column, the io.angzarr.v1.EventRef
 its writer's step ran on, where a letter about an entry whose message does
 not decode is placed (decision 14.160). An entry pending from before it has
 none on record, `x''`, the empty EventRef: it relays as any entry does (a
 relay reads its trigger from the message), and one whose message does not
-decode is lettered with no origin, so the letter names no stream to be kept
-on and only the dead-letter log has it.
+decode is lettered with no origin and kept at the no-origin place
+(migration 0014).
 
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row

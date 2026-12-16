@@ -111,7 +111,7 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// applied it records this checksum and refuses a build whose file differs
 /// (`angzarr-ports-store-migration-changed`). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 13] = [
+const PINNED: [(&str, &str); 14] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -163,6 +163,10 @@ const PINNED: [(&str, &str); 13] = [
     (
         "0013_runtime_state.sql",
         "96ca37c8657a50eea0e647d66482db379fcf187fd49a8e04f61ed324e16f41d4812b83022fa28cbdfcee9f8e96134d79",
+    ),
+    (
+        "0014_dead_letter_ids.sql",
+        "90019f1e3ee57a723037f0ce15094c76b272afe21f0b42870bd2ae5b6197d557170619bfed65b2b82717cf5e208131dc",
     ),
 ];
 
@@ -246,32 +250,9 @@ async fn a_database_the_shipped_migrations_made_opens_and_keeps_its_owed_entries
     use angzarr_ports::contract::entry;
     use angzarr_ports::{Outbox, OutboxEntry, Write};
     use prost::Message;
-    use sqlx::{ConnectOptions, Connection};
+    use sqlx::Connection;
     let path = database();
-    let shipped = sqlx::migrate::Migrator {
-        migrations: std::borrow::Cow::Owned(
-            (crate::sqlite::MIGRATOR.iter())
-                .filter(|m| m.version as u64 <= BEFORE_THE_TRIGGER)
-                .map(|m| sqlx::migrate::Migration {
-                    checksum: std::borrow::Cow::Owned(unhex(pinned(&file_name(m)))),
-                    ..m.clone()
-                })
-                .collect(),
-        ),
-        ..sqlx::migrate::Migrator::DEFAULT
-    };
-    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
-        .filename(&*path)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .unwrap();
-    crate::sqlite::into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
-        .await
-        .unwrap();
-    super::run_to(&mut conn, None, &shipped, BEFORE_THE_TRIGGER)
-        .await
-        .unwrap();
+    let mut conn = shipped_to(&path, BEFORE_THE_TRIGGER).await;
     let owed = [entry(3, "a", 1), entry(1, "b", 2)];
     for (sequence, owed) in owed.iter().enumerate() {
         sqlx::query(
@@ -306,6 +287,104 @@ async fn a_database_the_shipped_migrations_made_opens_and_keeps_its_owed_entries
         .unwrap();
     let pending = store.pending(10).await.unwrap();
     assert!(pending.contains(&written), "its trigger kept: {pending:?}");
+}
+
+/// The last migration before the dead letters' ids (migration 0014).
+const BEFORE_LETTER_IDS: u64 = 13;
+
+/// A connection to a new database at `path` the shipped migrations to
+/// `level` made, as a shipped build made it, its ledger holding their
+/// pinned checksums.
+async fn shipped_to(path: &std::path::Path, level: u64) -> sqlx::SqliteConnection {
+    use sqlx::ConnectOptions;
+    let shipped = sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(
+            (crate::sqlite::MIGRATOR.iter())
+                .filter(|m| m.version as u64 <= level)
+                .map(|m| sqlx::migrate::Migration {
+                    checksum: std::borrow::Cow::Owned(unhex(pinned(&file_name(m)))),
+                    ..m.clone()
+                })
+                .collect(),
+        ),
+        ..sqlx::migrate::Migrator::DEFAULT
+    };
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    crate::sqlite::into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
+        .await
+        .unwrap();
+    super::run_to(&mut conn, None, &shipped, level)
+        .await
+        .unwrap();
+    conn
+}
+
+/// Why: letters a shipped build kept, before a letter had an id (migration
+/// 0014), are what an operator must clear to lift a halt (decision
+/// 14.165): they survive 0014, each given an id in its key's order, read
+/// back whole and recorded against, and a letter kept after is given the
+/// next id. A 0014 that dropped them, or numbered none, would leave a
+/// halted handler with nothing to clear.
+#[tokio::test]
+async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
+    use angzarr_ports::contract::dead_letter;
+    use angzarr_ports::{
+        DeadLetterAt, DeadLetterStore, LetterId, Replay, ReplayOutcome, StreamRef, Write,
+    };
+    use prost::Message;
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, BEFORE_LETTER_IDS).await;
+    let s = StreamRef::main("order", angzarr_ports::Uuid::from_bytes([1; 16]));
+    let letters = [
+        dead_letter(s, DeadLetterAt::Sequence(2), "summary", 1),
+        dead_letter(s, DeadLetterAt::Sequence(1), "summary", 2),
+    ];
+    for letter in &letters {
+        let DeadLetterAt::Sequence(at) = letter.at else {
+            unreachable!()
+        };
+        sqlx::query(
+            "INSERT INTO dead_letters (domain, edition, root, at_kind, at, component, letter) \
+             VALUES ('order', '', ?, 0, ?, 'summary', ?)",
+        )
+        .bind(s.root.as_bytes().to_vec())
+        .bind(at.to_be_bytes().to_vec())
+        .bind(letter.letter.encode_to_vec())
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    let kept = store.kept_letters(None, 10).await.unwrap();
+    let ids: Vec<LetterId> = kept.iter().map(|kept| kept.id).collect();
+    assert_eq!(ids, [LetterId(1), LetterId(2)], "numbered in key order");
+    assert_eq!(kept[0].letter, letters[1], "the letter at 1 first, whole");
+    assert_eq!(kept[1].letter, letters[0]);
+    let replay = Replay {
+        replayed_at: prost_types::Timestamp::default(),
+        outcome: ReplayOutcome::Applied,
+        outcome_at: None,
+        why: None,
+    };
+    assert_eq!(store.record_replay(LetterId(2), &replay).await, Ok(true));
+    let after = dead_letter(s, DeadLetterAt::Sequence(3), "summary", 3);
+    let write = Write {
+        dead_letters: std::slice::from_ref(&after),
+        ..Write::by("summary")
+    };
+    angzarr_ports::EventStore::write(&store, write)
+        .await
+        .unwrap();
+    let kept = store.kept_letters(Some(LetterId(1)), 10).await.unwrap();
+    assert_eq!(kept[0].replays, [replay], "recorded against the old letter");
+    assert_eq!(kept[1].id, LetterId(3), "the next id");
 }
 
 /// The pinned checksum of `name`, which must be pinned.

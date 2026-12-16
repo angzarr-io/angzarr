@@ -16,6 +16,7 @@ connection-lost = a connection the store held was lost, and the store opens no o
 migrations-pending = the store has migrations pending (applied to { $applied }, the build's latest { $latest }), and the open was told not to apply them
 bad-root = a stored root of { $length } bytes, not a UUID's 16
 bad-dead-letter-place = a dead letter's stored place of kind { $kind } and { $length } bytes is neither a sequence nor a command id
+bad-replay-outcome = a dead letter's stored replay outcome { $outcome } is no replay outcome
 damaged =
     the database file is damaged: { $first }{ $more ->
         [0] {""}

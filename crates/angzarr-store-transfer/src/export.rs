@@ -2,9 +2,12 @@
 
 use std::io::Write;
 
-use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, EventPage, Snapshot, Uuid};
+use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
+use angzarr_ports::angzarr_proto::v1::{
+    AngzarrDeadLetter, Cover, Diagnostic, EventPage, Snapshot, Uuid,
+};
 use angzarr_ports::{
-    AppliedMigration, DeadLetterAt, Export, ExportRow, Migration, Migrations, StreamRef,
+    AppliedMigration, DeadLetterAt, Export, ExportRow, Migration, Migrations, Replay, StreamRef,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
@@ -12,7 +15,7 @@ use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMe
 use crate::error::{ExportError, RowAt};
 use crate::record::{
     At, Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, Header, PageRecord,
-    PositionRecord, Record, SnapshotRecord, StreamCount, SuspensionRecord,
+    PositionRecord, Record, ReplayRecord, SnapshotRecord, StreamCount, SuspensionRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -205,6 +208,9 @@ fn row_at(row: &ExportRow) -> RowAt {
 /// The type URL of `google.protobuf.Any`'s message, and its fields.
 const ANY: &str = "google.protobuf.Any";
 
+/// The well-known `Timestamp`'s message: proto3 JSON writes it as RFC 3339.
+pub(crate) const TIMESTAMP: &str = "google.protobuf.Timestamp";
+
 /// Writes rows as records through one pool: the framework messages'
 /// descriptors, looked up once.
 struct Writer<'p> {
@@ -215,6 +221,8 @@ struct Writer<'p> {
     letter: MessageDescriptor,
     uuid: MessageDescriptor,
     any: MessageDescriptor,
+    timestamp: MessageDescriptor,
+    diagnostic: MessageDescriptor,
 }
 
 impl<'p> Writer<'p> {
@@ -231,6 +239,8 @@ impl<'p> Writer<'p> {
             letter: get(AngzarrDeadLetter::full_name())?,
             uuid: get(Uuid::full_name())?,
             any: get(ANY.to_string())?,
+            timestamp: get(TIMESTAMP.to_string())?,
+            diagnostic: get(Diagnostic::full_name())?,
         })
     }
 
@@ -259,6 +269,8 @@ impl<'p> Writer<'p> {
                 stream,
                 at: place,
                 stored,
+                id,
+                replays,
                 ..
             } => Record::DeadLetter(DeadLetterRecord {
                 cover: self.cover(stream, &at)?,
@@ -270,6 +282,10 @@ impl<'p> Writer<'p> {
                     }
                 },
                 letter: self.stored::<AngzarrDeadLetter>(&self.letter, stored, &at)?,
+                id: Count(id.0),
+                replays: (replays.iter())
+                    .map(|replay| self.replay(replay, &at))
+                    .collect::<Result<_, _>>()?,
             }),
             ExportRow::Suspension(suspension) => Record::Suspension(SuspensionRecord {
                 aggregate: suspension.aggregate.clone(),
@@ -286,6 +302,33 @@ impl<'p> Writer<'p> {
                 unreachable!("an export with a pending outbox is refused first")
             }
         })
+    }
+
+    /// A letter's replay: its times as proto3 JSON `Timestamp`s, its
+    /// outcome by name, its why through the pool.
+    fn replay(&self, replay: &Replay, at: &dyn Fn() -> RowAt) -> Result<ReplayRecord, ExportError> {
+        let time = |t: &prost_types::Timestamp| self.json(&self.timestamp, &t.encode_to_vec(), at);
+        let mut record = ReplayRecord {
+            replayed_at: time(&replay.replayed_at)?,
+            outcome: replay.outcome.name().to_string(),
+            outcome_at: replay.outcome_at.as_ref().map(time).transpose()?,
+            reason: None,
+            refusal: None,
+            transport: None,
+        };
+        match &replay.why {
+            Some(Why::Reason(reason)) => {
+                record.reason = Some(self.json(&self.diagnostic, &reason.encode_to_vec(), at)?);
+            }
+            Some(Why::Refusal(any)) => {
+                record.refusal = Some(self.json(&self.any, &any.encode_to_vec(), at)?);
+            }
+            Some(Why::Transport(any)) => {
+                record.transport = Some(self.json(&self.any, &any.encode_to_vec(), at)?);
+            }
+            None => {}
+        }
+        Ok(record)
     }
 
     /// A cover, as proto3 JSON.

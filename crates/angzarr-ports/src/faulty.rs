@@ -657,6 +657,29 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     async fn letter_counts(&self) -> Result<crate::LetterCounts, StoreError> {
         self.inner.letter_counts().await
     }
+
+    async fn kept_letters(
+        &self,
+        after: Option<crate::LetterId>,
+        limit: usize,
+    ) -> Result<Vec<crate::KeptLetter>, StoreError> {
+        self.inner.kept_letters(after, limit).await
+    }
+
+    async fn kept_letter(
+        &self,
+        id: crate::LetterId,
+    ) -> Result<Option<crate::KeptLetter>, StoreError> {
+        self.inner.kept_letter(id).await
+    }
+
+    async fn record_replay(
+        &self,
+        id: crate::LetterId,
+        replay: &crate::Replay,
+    ) -> Result<bool, StoreError> {
+        self.inner.record_replay(id, replay).await
+    }
 }
 
 /// A read unit over a [`FaultyStore`]: as hollow as the store is, its

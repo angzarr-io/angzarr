@@ -16,8 +16,8 @@ use angzarr_ports::angzarr_proto::v1::{
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    DeadLetter, DeadLetterKey, Mark, OutboxEntry, PositionKey, StoreError, StreamRef, Suspension,
-    Uuid, WireVersion,
+    DeadLetter, DeadLetterKey, KeptLetter, LetterId, Mark, OutboxEntry, PositionKey, Replay,
+    ReplayOutcome, StoreError, StreamRef, Suspension, Uuid, WireVersion,
 };
 use prost::Message;
 #[cfg(feature = "purge")]
@@ -33,9 +33,9 @@ use sea_query_binder::{SqlxBinder, SqlxValues};
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, Chain, Changes, DeadLetters, Events, Feed, Keyed, Outbox, Positions,
-    PragmaDataVersion, PragmaIntegrityCheck, RuntimeState, Snapshots, SqliteMaster, SqlxMigrations,
-    WireStamp,
+    Backfills, BulkLoad, Chain, Changes, DeadLetterReplays, DeadLetters, Events, Feed, Keyed,
+    Outbox, Positions, PragmaDataVersion, PragmaIntegrityCheck, RuntimeState, Snapshots,
+    SqliteMaster, SqlxMigrations, WireStamp,
 };
 use crate::Dialect;
 
@@ -581,18 +581,163 @@ pub(crate) fn export_positions() -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root, at_kind, at, component, letter)`: every
-/// dead letter, by stream and then key (place, component): an export's,
-/// and what the letters are counted from.
-pub(crate) fn export_dead_letters() -> SelectStatement {
+/// The columns a whole letter is read from: `(domain, edition, root,
+/// at_kind, at, component, letter, id)`.
+fn letter_columns() -> SelectStatement {
     let place = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
     Query::select()
         .columns(DeadLetters::KEY)
         .columns(place)
         .column(DeadLetters::Letter)
+        .column(DeadLetters::Id)
         .from(DeadLetters::Table)
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, at_kind, at, component, letter, id)`:
+/// every dead letter, by stream and then key (place, component): an
+/// export's.
+pub(crate) fn export_dead_letters() -> SelectStatement {
+    let place = [DeadLetters::AtKind, DeadLetters::At, DeadLetters::Component];
+    letter_columns()
         .order_by_columns(ascending(DeadLetters::KEY))
         .order_by_columns(ascending(place))
+        .to_owned()
+}
+
+/// The outcomes of a replay that landed (decision 14.165), by name.
+fn landed_outcomes() -> Vec<&'static str> {
+    (ReplayOutcome::ALL.into_iter())
+        .filter(|outcome| outcome.landed())
+        .map(ReplayOutcome::name)
+        .collect()
+}
+
+/// Rows `(domain, edition, root, at_kind, at, component, letter, id)`:
+/// every letter no replay of has landed, what the letters are counted
+/// from (decision 14.165).
+pub(crate) fn unreplayed_letters() -> SelectStatement {
+    let landed = Query::select()
+        .expr(literal(1))
+        .from(DeadLetterReplays::Table)
+        .cond_where(
+            Cond::all()
+                .add(
+                    Expr::col((DeadLetterReplays::Table, DeadLetterReplays::Letter))
+                        .equals((DeadLetters::Table, DeadLetters::Id)),
+                )
+                .add(Expr::col(DeadLetterReplays::Outcome).is_in(landed_outcomes())),
+        )
+        .to_owned();
+    letter_columns()
+        .cond_where(Expr::exists(landed).not())
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, at_kind, at, component, letter, id)`:
+/// the letters after `after` (from the first with none), at most `count`,
+/// in id order: the store-wide listing.
+pub(crate) fn kept_letters(after: Option<LetterId>, count: usize) -> SelectStatement {
+    let after = after.map_or(0, |id| i64::try_from(id.0).unwrap_or(i64::MAX));
+    letter_columns()
+        .cond_where(Expr::col(DeadLetters::Id).gt(after))
+        .order_by(DeadLetters::Id, Order::Asc)
+        .limit(limit(count))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, at_kind, at, component, letter, id)`: the
+/// letter of id `id`.
+pub(crate) fn kept_letter(id: LetterId) -> SelectStatement {
+    letter_columns()
+        .cond_where(Expr::col(DeadLetters::Id).eq(stored_id(id)))
+        .to_owned()
+}
+
+/// `id` as its column holds it.
+fn stored_id(id: LetterId) -> i64 {
+    i64::try_from(id.0).unwrap_or(i64::MAX)
+}
+
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
+/// the replays of the letters of `ids`, each letter's oldest first.
+pub(crate) fn replays_of(ids: &[LetterId]) -> SelectStatement {
+    let ids: Vec<i64> = ids.iter().map(|id| stored_id(*id)).collect();
+    replay_rows()
+        .and_where(Expr::col(DeadLetterReplays::Letter).is_in(ids))
+        .to_owned()
+}
+
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
+/// every replay, each letter's oldest first. An export's.
+pub(crate) fn export_replays() -> SelectStatement {
+    replay_rows()
+}
+
+fn replay_rows() -> SelectStatement {
+    Query::select()
+        .columns([
+            DeadLetterReplays::Letter,
+            DeadLetterReplays::N,
+            DeadLetterReplays::ReplayedAt,
+            DeadLetterReplays::Outcome,
+            DeadLetterReplays::OutcomeAt,
+            DeadLetterReplays::WhyKind,
+            DeadLetterReplays::Why,
+        ])
+        .from(DeadLetterReplays::Table)
+        .order_by(DeadLetterReplays::Letter, Order::Asc)
+        .order_by(DeadLetterReplays::N, Order::Asc)
+        .to_owned()
+}
+
+/// Record `replay` as the letter of id `id`'s replay at place `n`.
+pub(crate) fn put_replay(
+    id: LetterId,
+    n: u64,
+    replay: &Replay,
+) -> Result<InsertStatement, StoreError> {
+    let (why_kind, why) = rows::stored_why(replay.why.as_ref());
+    Ok(Query::insert()
+        .into_table(DeadLetterReplays::Table)
+        .columns([
+            DeadLetterReplays::Letter,
+            DeadLetterReplays::N,
+            DeadLetterReplays::ReplayedAt,
+            DeadLetterReplays::Outcome,
+            DeadLetterReplays::OutcomeAt,
+            DeadLetterReplays::WhyKind,
+            DeadLetterReplays::Why,
+        ])
+        .values([
+            stored_id(id).into(),
+            i64::try_from(n).unwrap_or(i64::MAX).into(),
+            replay.replayed_at.encode_to_vec().into(),
+            replay.outcome.name().into(),
+            replay.outcome_at.map(|at| at.encode_to_vec()).into(),
+            why_kind.into(),
+            why.into(),
+        ])
+        .map_err(unavailable)?
+        .to_owned())
+}
+
+/// Row `(count(*))`: how many replays the letter of id `id` has, the place
+/// its next takes.
+pub(crate) fn replays_counted(id: LetterId) -> SelectStatement {
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from(DeadLetterReplays::Table)
+        .cond_where(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
+        .to_owned()
+}
+
+/// Delete `owner`'s letter of id `id`; another's is left.
+pub(crate) fn remove_letter_by_id(id: LetterId, owner: &str) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetters::Table)
+        .cond_where(Expr::col(DeadLetters::Id).eq(stored_id(id)))
+        .cond_where(Expr::col(DeadLetters::Component).eq(owner))
         .to_owned()
 }
 
@@ -676,31 +821,48 @@ fn letter_of(key: DeadLetterKey<'_>) -> Condition {
 }
 
 /// Keep `letter`, unless a letter is kept under its key already: keep-first
-/// (decision 14.162), the kept letter unchanged.
+/// (decision 14.162), the kept letter unchanged. A new one takes the next
+/// id.
 pub(crate) fn put_dead_letter(letter: &DeadLetter) -> Result<InsertStatement, StoreError> {
+    insert_letter(letter, None)
+}
+
+/// Keep the imported `kept` under its own id.
+pub(crate) fn import_dead_letter(kept: &KeptLetter) -> Result<InsertStatement, StoreError> {
+    insert_letter(&kept.letter, Some(kept.id))
+}
+
+/// Keep `letter`, under `id` when given, else the next; keep-first.
+fn insert_letter(letter: &DeadLetter, id: Option<LetterId>) -> Result<InsertStatement, StoreError> {
     let key = letter.key()?;
     let (aggregate, edition, root) = stream_key(key.stream);
     let (kind, at) = rows::place(key.at);
+    let mut columns = vec![
+        DeadLetters::Domain,
+        DeadLetters::Edition,
+        DeadLetters::Root,
+        DeadLetters::AtKind,
+        DeadLetters::At,
+        DeadLetters::Component,
+        DeadLetters::Letter,
+    ];
+    let mut values: Vec<SimpleExpr> = vec![
+        aggregate.into(),
+        edition.into(),
+        root.into(),
+        kind.into(),
+        at.into(),
+        key.component.into(),
+        letter.letter.encode_to_vec().into(),
+    ];
+    if let Some(id) = id {
+        columns.push(DeadLetters::Id);
+        values.push(stored_id(id).into());
+    }
     Ok(Query::insert()
         .into_table(DeadLetters::Table)
-        .columns([
-            DeadLetters::Domain,
-            DeadLetters::Edition,
-            DeadLetters::Root,
-            DeadLetters::AtKind,
-            DeadLetters::At,
-            DeadLetters::Component,
-            DeadLetters::Letter,
-        ])
-        .values([
-            aggregate.into(),
-            edition.into(),
-            root.into(),
-            kind.into(),
-            at.into(),
-            key.component.into(),
-            letter.letter.encode_to_vec().into(),
-        ])
+        .columns(columns)
+        .values(values)
         .map_err(unavailable)?
         .on_conflict(
             OnConflict::columns([

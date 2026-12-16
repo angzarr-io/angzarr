@@ -34,9 +34,10 @@ use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
-    Import, ImportRow, Imported, LetterCounts, ListStreams, Mark, Outbox, OutboxEntry, PositionKey,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Slice,
-    SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch, Write, Written,
+    Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
+    OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, Replay, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch,
+    Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -347,6 +348,21 @@ enum Bug {
     CountsBySource,
     /// It counts main's letters only, not an edition's.
     CountsMainOnly,
+    /// The store-wide listing ignores the id it is to list after.
+    KeptLettersIgnoreAfter,
+    /// A letter's id is its place in the listing, so a removed letter's id
+    /// is given to the next.
+    IdsArePositions,
+    /// A write removes the letters of its ids whoever's they are.
+    RemovalByIdIgnoresOwner,
+    /// A write's removals land even when the write is refused.
+    RemovalByIdUnconditional,
+    /// A replayed letter still counts.
+    CountsReplayed,
+    /// A replay recorded is answered, and dropped.
+    ReplayDropped,
+    /// An import drops each letter's replays.
+    ImportDropsReplays,
     /// A letter removed or drained still counts.
     CountsRemoved,
     // ---- export
@@ -547,6 +563,48 @@ impl Broken {
         Ok(letters)
     }
 
+    /// A write's letter removals, as the bug bends them: removed at once,
+    /// before the write is judged, those of `owner`'s or, with
+    /// [`Bug::RemovalByIdIgnoresOwner`], those of others too.
+    async fn bent_removed(
+        &self,
+        owner: &str,
+        ids: &[LetterId],
+    ) -> Result<Vec<LetterId>, StoreError> {
+        let early = match self.bug {
+            Bug::RemovalByIdUnconditional => true,
+            Bug::RemovalByIdIgnoresOwner => false,
+            _ => return Ok(ids.to_vec()),
+        };
+        for id in ids {
+            let Some(kept) = self.inner.kept_letter(*id).await? else {
+                continue;
+            };
+            let of = kept.letter.letter.source_component.as_str();
+            if early || of != owner {
+                let one = [*id];
+                let write = Write {
+                    removed_letters: &one,
+                    ..Write::by(of)
+                };
+                self.inner.write(write).await?;
+            }
+        }
+        Ok(ids.to_vec())
+    }
+
+    /// Every letter kept, with [`Bug::IdsArePositions`] each numbered by
+    /// its place in the listing.
+    async fn listed(&self) -> Result<Vec<KeptLetter>, StoreError> {
+        let mut kept = self.inner.kept_letters(None, usize::MAX).await?;
+        if self.is(Bug::IdsArePositions) {
+            for (place, kept) in kept.iter_mut().enumerate() {
+                kept.id = LetterId(place as u64 + 1);
+            }
+        }
+        Ok(kept)
+    }
+
     /// The letters about `stream`, as a purge must leave them:
     /// read before it, to put back after it.
     #[cfg(feature = "purge")]
@@ -607,6 +665,7 @@ struct Bent<'a> {
     outbox: Vec<OutboxEntry>,
     cleared: Vec<angzarr_ports::Uuid>,
     letters: Vec<DeadLetter>,
+    removed: Vec<LetterId>,
 }
 
 impl Bent<'_> {
@@ -623,6 +682,7 @@ impl Bent<'_> {
             outbox: &self.outbox,
             cleared: &self.cleared,
             dead_letters: &self.letters,
+            removed_letters: &self.removed,
         }
     }
 
@@ -984,6 +1044,9 @@ impl EventStore for Broken {
                 _ => write.cleared.to_vec(),
             },
             letters,
+            removed: self
+                .bent_removed(write.owner, write.removed_letters)
+                .await?,
         };
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
             return Ok(Written::default());
@@ -1895,7 +1958,35 @@ impl DeadLetterStore for Broken {
         }
     }
 
+    async fn kept_letters(
+        &self,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<KeptLetter>, StoreError> {
+        let after = after.filter(|_| !self.is(Bug::KeptLettersIgnoreAfter));
+        let listed = self.listed().await?.into_iter();
+        Ok(listed
+            .filter(|kept| after.is_none_or(|after| kept.id > after))
+            .take(limit)
+            .collect())
+    }
+
+    async fn kept_letter(&self, id: LetterId) -> Result<Option<KeptLetter>, StoreError> {
+        Ok(self.listed().await?.into_iter().find(|kept| kept.id == id))
+    }
+
+    async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
+        if self.is(Bug::ReplayDropped) {
+            return Ok(self.inner.kept_letter(id).await?.is_some());
+        }
+        self.inner.record_replay(id, replay).await
+    }
+
     async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
+        if self.is(Bug::CountsReplayed) {
+            let kept = self.inner.kept_letters(None, usize::MAX).await?;
+            return Ok(LetterCounts::tally(kept.iter().map(|k| &k.letter.letter)));
+        }
         let bent = [Bug::CountsBySource, Bug::CountsMainOnly, Bug::CountsRemoved];
         if !bent.contains(&self.bug) {
             return self.inner.letter_counts().await;
@@ -2220,11 +2311,19 @@ fn holed(rows: &[ImportRow]) -> Option<(Cover, u64, u64)> {
     })
 }
 
+/// `row` with no replay, if it is a letter: what ImportDropsReplays lands.
+fn replays_dropped(row: &mut ImportRow) {
+    if let ImportRow::DeadLetter(kept) = row {
+        kept.replays.clear();
+    }
+}
+
 impl Broken {
     /// The rows as the import bug bends them, or the bug's own refusal.
     fn bent_import(&self, rows: &[ImportRow]) -> Result<Vec<ImportRow>, StoreError> {
         let mut rows = rows.to_vec();
         match self.bug {
+            Bug::ImportDropsReplays => rows.iter_mut().for_each(replays_dropped),
             Bug::ImportAcceptsAGap => {
                 rows = renumbered(rows, |pages| {
                     if pages.iter().any(|p| angzarr_ports::tombstone::is(p)) {
@@ -2336,7 +2435,7 @@ fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
         } => Some(format!("p{stream:?}{handler}")),
         ImportRow::DeadLetter(l) => Some(format!(
             "d{:?}{:?}{}",
-            l.stream, l.at, l.letter.source_component
+            l.letter.stream, l.letter.at, l.letter.letter.source_component
         )),
         ImportRow::Suspension(s) => Some(format!("u{s:?}")),
         ImportRow::Page { .. } => None,
@@ -3145,6 +3244,11 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         letter_counts_tally_every_kept_letter_by_receiver_and_sender,
         a_letter_removed_drained_or_raised_again_counts_as_kept,
         dead_letters_written_drained_and_removed_change_the_change_token,
+        kept_letters_are_listed_store_wide_in_id_order_and_read_by_id,
+        a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
+        a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
+        a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
+        an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
     );
 }
 
@@ -4029,6 +4133,43 @@ fn a_dead_letter_is_read_by_its_key_catches_a_key_without_its_component() {
         a_dead_letter_is_read_by_its_key,
         broken,
         LetterKeyIgnoresComponent
+    );
+}
+
+/// Why: the DLQ admin's checks (decision 14.162) each catch the store
+/// that gets their part wrong: a listing that ignores its page, ids that
+/// are places in a listing (a removed letter's id given again), a removal
+/// by id that takes another's letter or lands with a refused write, a
+/// replayed letter still counted or its replay dropped, and an import that
+/// drops replays.
+#[test]
+fn the_letter_id_and_replay_checks_catch_their_bugs() {
+    catches!(
+        kept_letters_are_listed_store_wide_in_id_order_and_read_by_id,
+        broken,
+        KeptLettersIgnoreAfter,
+    );
+    catches!(
+        a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
+        broken,
+        IdsArePositions,
+    );
+    catches!(
+        a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
+        broken,
+        RemovalByIdIgnoresOwner,
+        RemovalByIdUnconditional,
+    );
+    catches!(
+        a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
+        broken,
+        CountsReplayed,
+        ReplayDropped,
+    );
+    catches!(
+        an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
+        broken,
+        ImportDropsReplays,
     );
 }
 

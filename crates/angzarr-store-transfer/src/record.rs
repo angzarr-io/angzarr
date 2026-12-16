@@ -69,13 +69,36 @@ pub struct PositionRecord {
     pub next: Count,
 }
 
-/// A dead letter (`AngzarrDeadLetter`), its stream and where on it.
+/// A dead letter (`AngzarrDeadLetter`), its stream and where on it, its
+/// store-assigned id, and its replays, oldest first, absent with none.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeadLetterRecord {
     pub cover: Value,
     pub at: At,
     pub letter: Value,
+    pub id: Count,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replays: Vec<ReplayRecord>,
+}
+
+/// One replay of a dead letter (`DeadLetterReplay`): when it was requested
+/// (a `Timestamp`), its outcome by name (`REPLAY_OUTCOME_APPLIED`), when
+/// the outcome left pending, and why: at most one of `reason` (a
+/// `Diagnostic`), `refusal` and `transport` (each an `Any`, expanded).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReplayRecord {
+    pub replayed_at: Value,
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_at: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<Value>,
 }
 
 /// A suspension: its aggregate, its root (a `UUID` in proto3 JSON) unless

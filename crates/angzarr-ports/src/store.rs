@@ -21,6 +21,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
+use angzarr_proto::v1::angzarr_dead_letter;
 use angzarr_proto::v1::{
     event_page, meta_event, AngzarrDeadLetter, Cover, EditionEnded, EditionSummary, EventBook,
     EventMeta, EventPage, EventRef, MetaEvent, Sequence, Snapshot,
@@ -84,6 +85,13 @@ pub struct Write<'a> {
     /// A store that keeps no dead letters (no [`DeadLetterStore`]) lands the
     /// rest of the write and drops them: the writer has them already.
     pub dead_letters: &'a [DeadLetter],
+    /// The owner's kept letters the step removes, by id, before its own
+    /// letters are kept: what the DLQ admin's delete writes with the
+    /// owner's position moved past the letter's event (decision 14.163), in
+    /// one write. An id not kept, or kept as another component's letter
+    /// (its `source_component`), is left as it is. A store that keeps no
+    /// dead letters has none to remove.
+    pub removed_letters: &'a [LetterId],
 }
 
 /// One stream's pages at the length the writer expects it to have.
@@ -115,6 +123,7 @@ impl<'a> Write<'a> {
             outbox: &[],
             cleared: &[],
             dead_letters: &[],
+            removed_letters: &[],
         }
     }
 
@@ -794,6 +803,104 @@ impl DeadLetter {
     }
 }
 
+/// Where a letter about no stream is kept: an outbox entry whose message
+/// does not decode, written with no trigger on record (decision 14.160),
+/// has no stream of its own and none to be placed on. It is kept here, at
+/// the entry's id ([`DeadLetterAt::Command`]), under its producer: its
+/// failure's identity, the no-origin form of a letter's key. No aggregate
+/// is named `""`, so no stream's letters are ever these.
+pub const NO_ORIGIN: StreamRef<'static> = StreamRef::main("", Uuid::nil());
+
+/// A kept letter's id, given by the store when it first keeps the letter
+/// and never given to another, a deleted one's included: what the DLQ
+/// admin addresses a letter by (decision 14.162: `StoredDeadLetter.id`, a
+/// store-assigned row number). It follows its failure's identity, its
+/// [`DeadLetterKey`]: a letter raised again under a key already kept is
+/// that letter, its id unchanged (keep-first), and a letter kept anew
+/// after a delete is a new one, under a new id. Ids grow in the order
+/// letters are first kept.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct LetterId(pub u64);
+
+/// What a replay of a letter came to (`dlq-admin.md` §4): the distributed
+/// transport's `ReplayOutcome`, as a store keeps it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReplayOutcome {
+    /// Requested, not yet decided.
+    Pending,
+    /// The replay was handled: the component took it.
+    Applied,
+    /// The original had landed after all: deduplication answered it.
+    Duplicate,
+    /// The replay failed; its why says why.
+    Failed,
+}
+
+impl ReplayOutcome {
+    /// Whether a replay that came to this released what its letter held
+    /// (decisions 14.163 and 14.165): APPLIED or DUPLICATE. A letter
+    /// replayed so no longer counts against its component.
+    pub fn landed(self) -> bool {
+        matches!(self, ReplayOutcome::Applied | ReplayOutcome::Duplicate)
+    }
+
+    /// Every outcome.
+    pub const ALL: [ReplayOutcome; 4] = [
+        ReplayOutcome::Pending,
+        ReplayOutcome::Applied,
+        ReplayOutcome::Duplicate,
+        ReplayOutcome::Failed,
+    ];
+
+    /// Its name, the distributed transport's enum value's
+    /// (`REPLAY_OUTCOME_APPLIED`): how a store or a file spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReplayOutcome::Pending => "REPLAY_OUTCOME_PENDING",
+            ReplayOutcome::Applied => "REPLAY_OUTCOME_APPLIED",
+            ReplayOutcome::Duplicate => "REPLAY_OUTCOME_DUPLICATE",
+            ReplayOutcome::Failed => "REPLAY_OUTCOME_FAILED",
+        }
+    }
+
+    /// The outcome named `name` ([`ReplayOutcome::name`]).
+    pub fn named(name: &str) -> Option<ReplayOutcome> {
+        ReplayOutcome::ALL.into_iter().find(|o| o.name() == name)
+    }
+}
+
+/// One replay of a kept letter, recorded beside it (`dlq-admin.md` §2:
+/// the letter itself never changes). Who asked for it is the security
+/// log's, not the store's.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Replay {
+    /// When the replay was requested.
+    pub replayed_at: Timestamp,
+    pub outcome: ReplayOutcome,
+    /// When the outcome left [`ReplayOutcome::Pending`].
+    pub outcome_at: Option<Timestamp>,
+    /// Why a failed replay failed: the replayed delivery's own failure, a
+    /// reason or a refusal.
+    pub why: Option<angzarr_dead_letter::Why>,
+}
+
+/// A letter as the store keeps it: its id, the letter, and its replays,
+/// oldest first.
+#[derive(Clone, PartialEq, Debug)]
+pub struct KeptLetter {
+    pub id: LetterId,
+    pub letter: DeadLetter,
+    pub replays: Vec<Replay>,
+}
+
+impl KeptLetter {
+    /// Whether a replay of it landed ([`ReplayOutcome::landed`]): it no
+    /// longer counts against its component (decision 14.165).
+    pub fn replayed(&self) -> bool {
+        self.replays.iter().any(|replay| replay.outcome.landed())
+    }
+}
+
 /// Opt-in: dead letters kept, durably where the store is: written only in
 /// a [`Write`], with the step that gave up on them, then read and drained
 /// per stream or by key. Ordering is per stream only: a stream's letters
@@ -839,11 +946,39 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
     /// stream and edition, at one moment: each a receiver's (its
     /// `source_component`) or a sender's (its page's `produced` provenance),
     /// as [`CountsAgainst`](crate::CountsAgainst) says; one that is no
-    /// component's is not counted. A letter counts while it is kept: a
-    /// store keeps no record of a replay, so a letter stops counting once
-    /// it is removed, drained or purged. What a component's readiness
-    /// reports as DEGRADED and UNDELIVERED (decision 14.159).
+    /// component's is not counted. A letter counts while it is kept and
+    /// unreplayed: it stops counting once a replay of it lands
+    /// ([`KeptLetter::replayed`]; decision 14.165), or once it is removed,
+    /// drained or purged. A letter whose bytes no longer decode is counted
+    /// against the component it is kept under, as the receiver: one such
+    /// letter never fails the count. What a component's readiness reports
+    /// as DEGRADED and UNDELIVERED (decision 14.159).
     fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend;
+
+    /// Every letter kept, on every stream and edition and the no-origin
+    /// place ([`NO_ORIGIN`]), in id order: those after `after` (from the
+    /// first with none), at most `limit`. The store-wide listing the DLQ
+    /// admin pages through (`ListDeadLetters`).
+    fn kept_letters(
+        &self,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<KeptLetter>, StoreError>> + MaybeSend;
+
+    /// The letter of id `id`, with its replays, if one is kept.
+    fn kept_letter(
+        &self,
+        id: LetterId,
+    ) -> impl Future<Output = Result<Option<KeptLetter>, StoreError>> + MaybeSend;
+
+    /// Record `replay` as the latest replay of the letter of id `id`: a
+    /// commit. `false`, and nothing recorded, when no letter of that id is
+    /// kept. The letter itself is never changed (keep-first).
+    fn record_replay(
+        &self,
+        id: LetterId,
+        replay: &Replay,
+    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -873,12 +1008,15 @@ pub enum ExportRow {
         next: u64,
     },
     /// A dead letter about the stream, where on it, and its component: an
-    /// encoded `AngzarrDeadLetter`.
+    /// encoded `AngzarrDeadLetter`, with its id and its replays, oldest
+    /// first. A letter about no stream is [`NO_ORIGIN`]'s.
     DeadLetter {
         stream: Cover,
         at: DeadLetterAt,
         component: String,
         stored: Vec<u8>,
+        id: LetterId,
+        replays: Vec<Replay>,
     },
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
@@ -939,8 +1077,10 @@ pub enum ImportRow {
         handler: String,
         next: u64,
     },
-    /// A dead letter, under its own key ([`DeadLetter::key`]).
-    DeadLetter(DeadLetter),
+    /// A dead letter, under its own key ([`DeadLetter::key`]) and its own
+    /// id, with its replays: a letter kept after the import is given an id
+    /// above every imported one.
+    DeadLetter(KeptLetter),
     /// A suspension, put in place as it was: landed only by a store that
     /// keeps the runtime's operational state
     /// ([`RuntimeStore`](crate::RuntimeStore)), refused
@@ -980,8 +1120,8 @@ pub struct Imported {
 ///   imported, ended last), whatever order its rows come in; parent
 ///   editions land before the streams forked from them. A second row of
 ///   one snapshot, position or dead letter is a bad file, refused
-///   [`StoreError::ImportDuplicateRow`], as is a second of one
-///   suspension; a snapshot at or past its stream's head,
+///   [`StoreError::ImportDuplicateRow`], as is a second letter of one id
+///   or a second of one suspension; a snapshot at or past its stream's head,
 ///   [`StoreError::ImportSnapshotPastHead`].
 /// - **Nothing lost.** A suspension into a store that keeps no runtime
 ///   state ([`EventStore::runtime_store`] none) is refused
@@ -1162,6 +1302,29 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
 
     fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend {
         (**self).letter_counts()
+    }
+
+    fn kept_letters(
+        &self,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<KeptLetter>, StoreError>> + MaybeSend {
+        (**self).kept_letters(after, limit)
+    }
+
+    fn kept_letter(
+        &self,
+        id: LetterId,
+    ) -> impl Future<Output = Result<Option<KeptLetter>, StoreError>> + MaybeSend {
+        (**self).kept_letter(id)
+    }
+
+    fn record_replay(
+        &self,
+        id: LetterId,
+        replay: &Replay,
+    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
+        (**self).record_replay(id, replay)
     }
 }
 

@@ -221,6 +221,7 @@ pub use failures::{
     FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
+pub use handle::dlq_admin::{Deleted, DlqAdminError, Released, Replayed};
 pub use handle::{
     hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
     DEFAULT_WINDOW_CAP,
@@ -308,6 +309,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(misconfigured_samples()));
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(failure_samples()));
+    samples.extend(boxed(handle::dlq_admin::dlq_admin_samples()));
     samples.push(Box::new(markup::UnderivedRoot {
         input_type: "toy.wallet.v1.Hold".to_string(),
         ext_err_txt: "an aggregate never contains ':'".to_string(),

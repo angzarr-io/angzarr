@@ -20,14 +20,14 @@ fn v1_file(lines: &[Value]) -> v1::Export {
 }
 
 /// `file`, carried to the current version.
-fn current(file: v1::Export) -> Migrated<v4::Export> {
+fn current(file: v1::Export) -> Migrated<v5::Export> {
     registry()
         .migrate_from(file, 1)
         .expect("version 1 migrates")
 }
 
 /// The current records as JSON.
-fn json_of(export: &v4::Export) -> Vec<Value> {
+fn json_of(export: &v5::Export) -> Vec<Value> {
     (export.records.iter())
         .map(|r| serde_json::to_value(&r.record).unwrap())
         .collect()
@@ -52,7 +52,7 @@ fn the_registry_runs_from_one_to_the_current_version_in_contiguous_steps() {
     let registry = registry();
     assert_eq!(registry.oldest(), 1);
     assert_eq!(registry.current(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 4);
+    assert_eq!(SCHEMA_VERSION, 5);
 }
 
 /// WHY: the files written before `schema_version` say their version by
@@ -102,10 +102,10 @@ fn a_schema_version_is_an_integer_and_a_newer_one_is_refused() {
         );
     }
     assert_eq!(
-        registry().readable(5),
+        registry().readable(6),
         Err(MigrateError::TooNew {
-            found: 5,
-            current: 4
+            found: 6,
+            current: 5
         })
     );
 }
@@ -121,7 +121,7 @@ fn a_page_and_snapshot_at_zero_get_a_present_sequence() {
         json!({"snapshot": {"cover": v1_cover(), "snapshot": {"state": {"@type": "/app.S"}}}}),
     ]);
     let migrated = current(file);
-    assert_eq!(migrated.applied, [1, 2, 3]);
+    assert_eq!(migrated.applied, [1, 2, 3, 4]);
     let records = json_of(&migrated.object);
     assert_eq!(records[0]["page"]["page"]["sequence"], json!({}));
     assert_eq!(
@@ -361,10 +361,11 @@ fn v3_file(lines: &[Value]) -> v3::Export {
 }
 
 /// WHY: version 4 adds the suspension record (decision 14.165) and
-/// changes nothing else: a version 3 file steps to it record for record,
-/// each at its own line, byte for byte as JSON.
+/// changes nothing else, and version 5 changes dead letters alone: a
+/// version 3 file holding none steps to the current version record for
+/// record, each at its own line, byte for byte as JSON.
 #[test]
-fn version_3_steps_to_4_unchanged() {
+fn version_3_steps_to_the_current_version_unchanged() {
     let cover = json!({"aggregate": "tasks", "root": uuid(1)});
     let given = [
         json!({"page": {"cover": cover, "page": {"event": {"@type": "/app.E"}, "sequence": {}}}}),
@@ -375,7 +376,7 @@ fn version_3_steps_to_4_unchanged() {
     let migrated = registry()
         .migrate_from(v3_file(&given), 3)
         .expect("version 3 migrates");
-    assert_eq!(migrated.applied, [3]);
+    assert_eq!(migrated.applied, [3, 4]);
     assert_eq!(json_of(&migrated.object), given);
     let lines: Vec<u64> = (migrated.object.records.iter()).map(|r| r.line).collect();
     assert_eq!(lines, [2, 3, 4]);
@@ -396,5 +397,87 @@ fn a_suspension_in_a_version_3_file_is_refused() {
             root: None,
             component: None,
         })
+    );
+}
+
+/// `lines`, records of version 4, each at line 2 on.
+fn v4_file(lines: &[Value]) -> v4::Export {
+    v4::Export {
+        records: (2u64..)
+            .zip(lines)
+            .map(|(line, record)| Lined {
+                line,
+                record: serde_json::from_value(record.clone()).expect("a version 4 record"),
+            })
+            .collect(),
+        left_out: Vec::new(),
+    }
+}
+
+/// WHY: version 4 holds no letter id (decision 14.162 gives each letter
+/// one): its step gives each dead letter the next id in the order the
+/// file lists them, from 1, and no replay, leaving every other record and
+/// each letter's own fields as they were; a numbering that skipped, began
+/// at 0 or followed the streams' order would name letters otherwise than
+/// the file does.
+#[test]
+fn version_4_steps_to_5_giving_each_letter_an_id_in_file_order() {
+    let cover = json!({"aggregate": "tasks", "root": uuid(1)});
+    let other = json!({"aggregate": "alpha", "root": uuid(2)});
+    let letter = |cover: &Value, n: &str| {
+        json!({"deadLetter": {"cover": cover, "at": {"sequence": n},
+            "letter": {"reason": {"code": "X"}, "sourceComponent": "c"}}})
+    };
+    let given = [
+        json!({"page": {"cover": cover, "page": {"event": {"@type": "/app.E"}, "sequence": {}}}}),
+        letter(&cover, "0"),
+        letter(&other, "3"),
+        json!({"suspension": {"aggregate": "tasks"}}),
+        letter(&cover, "1"),
+    ];
+    let migrated = registry()
+        .migrate_from(v4_file(&given), 4)
+        .expect("version 4 migrates");
+    assert_eq!(migrated.applied, [4]);
+    let mut expected = given.to_vec();
+    for (index, id) in [(1, "1"), (2, "2"), (4, "3")] {
+        expected[index]["deadLetter"]["id"] = json!(id);
+    }
+    assert_eq!(json_of(&migrated.object), expected);
+}
+
+/// WHY: version 4 never wrote a letter's id: one in a file that says it is
+/// version 4 is refused as a key that version did not write, never taken
+/// as the store's id on a guess.
+#[test]
+fn an_id_in_a_version_4_file_is_refused() {
+    let record = json!({"deadLetter": {"cover": {"aggregate": "tasks"},
+        "at": {"sequence": "1"}, "letter": {"sourceComponent": "c"}, "id": "1"}});
+    assert!(serde_json::from_value::<v4::Record>(record.clone()).is_err());
+    assert!(serde_json::from_value::<v5::Record>(record).is_ok());
+}
+
+/// WHY: a replay's why is one of a reason, a refusal and a transport's
+/// (`DeadLetterReplay.why`, a oneof): a replay naming two is no record of
+/// version 5, refused, never read as one of them on a guess; an unknown
+/// outcome name is refused alike.
+#[test]
+fn a_replay_with_two_whys_or_an_unknown_outcome_is_refused() {
+    let replay = |extra: Value| {
+        let mut replay = json!({"replayedAt": "1970-01-01T00:00:01Z",
+            "outcome": "REPLAY_OUTCOME_FAILED"});
+        for (k, v) in extra.as_object().unwrap() {
+            replay[k] = v.clone();
+        }
+        serde_json::from_value::<v5::Replay>(replay)
+    };
+    let one = replay(json!({"reason": {"code": "X"}})).expect("one why");
+    assert_eq!(one.why, Some(v5::Why::Reason(json!({"code": "X"}))));
+    assert_eq!(one.outcome, v5::Outcome::Failed);
+    assert!(replay(json!({"reason": {"code": "X"}, "transport": {"@type": "/a.B"}})).is_err());
+    assert!(replay(json!({"outcome": "REPLAY_OUTCOME_SOMETIMES"})).is_err());
+    assert!(
+        replay(json!({"who": "an operator"})).is_err(),
+        "unknown key"
     );
 }

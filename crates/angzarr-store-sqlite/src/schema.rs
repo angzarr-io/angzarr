@@ -57,9 +57,12 @@ pub(crate) enum Outbox {
     Trigger,
 }
 
+/// Dead letters (migrations 0006 and 0014): `id` the store's row number,
+/// the rest the letter's key and its bytes.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum DeadLetters {
     Table,
+    Id,
     Domain,
     Edition,
     Root,
@@ -67,6 +70,20 @@ pub(crate) enum DeadLetters {
     At,
     Component,
     Letter,
+}
+
+/// Each replay of a dead letter (migration 0014), `n` its place among the
+/// letter's.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum DeadLetterReplays {
+    Table,
+    Letter,
+    N,
+    ReplayedAt,
+    Outcome,
+    OutcomeAt,
+    WhyKind,
+    Why,
 }
 
 /// The runtime's operational state (migration 0013): a row per record,

@@ -96,12 +96,22 @@ const NO_CORRELATION_READS: Tag = Tag {
     why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
 };
 
-/// No dead letter administration. Dead letters are written to the store's
-/// dead letter table; the administration RPCs (list, replay, discard) are
-/// the distributed transport's, and angzarr-embedded serves none.
-const NO_DLQ_ADMIN: Tag = Tag {
-    name: "unsupported_dlq_admin",
-    why: "the dead letter administration RPCs are the distributed transport's: angzarr-embedded serves none",
+/// The DLQ admin in process: angzarr-embedded answers its calls as the
+/// kernel's (`Kernel::list_dead_letters`, `dead_letter`,
+/// `delete_dead_letter`, `replay_dead_letter`), not as DlqAdminService, so
+/// it has no caller to deny, keeps no publisher's DeadLetterEnvelope, and
+/// pages by id with no filter or page token to parse.
+const DLQ_ADMIN_IN_PROCESS: Tag = Tag {
+    name: "divergence_dlq_admin_in_process",
+    why: "the DLQ admin is the kernel's, in process, not DlqAdminService: no caller to deny, no DeadLetterEnvelope, no filter or page token (it pages by id)",
+};
+
+/// A replay reaches an event handler the registry runs; a handler a bus
+/// serves is no receiver the in-process replay knows, so its letter's
+/// replay is recorded FAILED, receiver unknown.
+const NO_BUS_REPLAY: Tag = Tag {
+    name: "unsupported_bus_replay",
+    why: "a replay reaches a handler the registry runs; a bus-served handler is no receiver of the in-process replay",
 };
 
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
@@ -257,12 +267,13 @@ const UNBOUND_FAILURE_SETTING: Tag = Tag {
     why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for every event handler; this scenario's outbox relay or destination decode failure is not bound yet",
 };
 
-/// The DLQ admin every runtime that keeps dead letters serves (decisions
-/// 14.132 and 14.162): letter ids, replay and its recorded outcome, a
-/// store-wide listing, the admin's denial. Built in its own unit of work.
+/// The DLQ admin (decisions 14.132 and 14.162), served in process and
+/// held by angzarr-embedded's own tests (`dlq_admin.test.rs`), not yet
+/// bound to this scenario: its admin store is set up as a distributed
+/// deployment's, by id rows, or its redrive is a step not bound yet.
 const UNBOUND_DLQ_ADMIN: Tag = Tag {
     name: "unbound_dlq_admin",
-    why: "the DLQ admin's replay, store-wide listing and denial (decisions 14.132 and 14.162) are their own unit of work",
+    why: "the in-process DLQ admin (decisions 14.132 and 14.162) is held by angzarr-embedded's dlq_admin tests; this scenario's admin store by id rows, or its redrive step, is not bound yet",
 };
 
 /// A runtime's own liveness and readiness (decision 14.164): the named
@@ -325,18 +336,18 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0732", IN_PROCESS_CHAIN),
     ("C-0733", IN_PROCESS_CHAIN),
     // dlq_admin.feature
-    ("C-0802", NO_DLQ_ADMIN),
-    ("C-1029", NO_DLQ_ADMIN),
-    ("C-0804", NO_DLQ_ADMIN),
-    ("C-1030", NO_DLQ_ADMIN),
-    ("C-1031", NO_DLQ_ADMIN),
-    ("C-1032", NO_DLQ_ADMIN),
+    ("C-0802", DLQ_ADMIN_IN_PROCESS),
+    ("C-1029", UNBOUND_DLQ_ADMIN),
+    ("C-0804", UNBOUND_DLQ_ADMIN),
+    ("C-1030", DLQ_ADMIN_IN_PROCESS),
+    ("C-1031", UNBOUND_DLQ_ADMIN),
+    ("C-1032", DLQ_ADMIN_IN_PROCESS),
     ("C-1142", UNBOUND_DLQ_ADMIN),
     ("C-1153", UNBOUND_DLQ_ADMIN),
-    ("C-1154#1", UNBOUND_DLQ_ADMIN),
-    ("C-1154#2", UNBOUND_DLQ_ADMIN),
-    ("C-1154#3", UNBOUND_DLQ_ADMIN),
-    ("C-1154#4", UNBOUND_DLQ_ADMIN),
+    ("C-1154#1", DLQ_ADMIN_IN_PROCESS),
+    ("C-1154#2", DLQ_ADMIN_IN_PROCESS),
+    ("C-1154#3", DLQ_ADMIN_IN_PROCESS),
+    ("C-1154#4", DLQ_ADMIN_IN_PROCESS),
     ("C-1155", UNBOUND_DLQ_ADMIN),
     // edition_forks.feature
     ("C-1051", SLICE_7D_FACT_STALL),
@@ -350,12 +361,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // edition_propagation.feature
     // fact_flow.feature
     // handler_failure.feature
-    ("C-1159", UNBOUND_DLQ_ADMIN),
-    ("C-1160#1", UNBOUND_DLQ_ADMIN),
-    ("C-1160#2", UNBOUND_DLQ_ADMIN),
-    ("C-1162#1", UNBOUND_DLQ_ADMIN),
-    ("C-1162#2", UNBOUND_DLQ_ADMIN),
-    ("C-1162#3", UNBOUND_DLQ_ADMIN),
+    ("C-1160#1", SPACED_PLACEHOLDER),
+    ("C-1160#2", SPACED_PLACEHOLDER),
     ("C-1166#1", SPACED_PLACEHOLDER),
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
@@ -379,7 +386,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_addressing.feature
     // policy_facts.feature
     ("C-0977", SLICE_7D_FACT_STALL),
-    ("C-1097", NO_DLQ_ADMIN),
+    ("C-1097", UNBOUND_DLQ_ADMIN),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),
     ("C-1145#1", UNBOUND),
@@ -397,8 +404,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // readiness.feature
     // A replay recorded applied or failed is the DLQ admin's; deleting a
     // letter from the store is bound (C-1131).
-    ("C-1130", NO_DLQ_ADMIN),
-    ("C-1132", NO_DLQ_ADMIN),
+    ("C-1130", NO_BUS_REPLAY),
+    ("C-1132", NO_BUS_REPLAY),
     ("C-1184", UNBOUND_SUSPENSION),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),

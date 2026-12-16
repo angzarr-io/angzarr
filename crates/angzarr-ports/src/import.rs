@@ -9,7 +9,10 @@ use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 
 use crate::error::StoreError;
 use crate::runtime_store::Suspension;
-use crate::store::{is_ended, is_fork, parent_of, DeadLetter, DeadLetterAt, ImportRow, Imported};
+use crate::store::{
+    is_ended, is_fork, parent_of, DeadLetterAt, ImportRow, Imported, KeptLetter, LetterId,
+    NO_ORIGIN,
+};
 use crate::stream::{cover, key, Key, StreamRef};
 use crate::tombstone;
 
@@ -29,7 +32,7 @@ pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
     pub snapshots: Vec<(Cover, Snapshot)>,
     pub positions: Vec<(Cover, String, u64)>,
-    pub dead_letters: Vec<DeadLetter>,
+    pub dead_letters: Vec<KeptLetter>,
     pub suspensions: Vec<Suspension>,
     pub imported: Imported,
 }
@@ -59,7 +62,8 @@ impl ImportPlan {
 ///   is refused [`StoreError::EditionNotFound`];
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position on it, a dead
-///   letter's key one letter, a suspension one row: a second is a bad file
+///   letter's key one letter, a letter's id one letter, a suspension one
+///   row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]).
 pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
@@ -69,6 +73,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         mut positions,
         letters,
         suspensions,
+        ids: _,
     } = Gathered::of(rows)?;
     for (k, run) in &mut pages {
         run.sort_by_key(EventPage::plain_sequence);
@@ -87,7 +92,9 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
     streams.extend(snapshots.keys());
     streams.extend(positions.keys().map(|(k, _)| k));
-    streams.extend(letters.keys().map(|(k, ..)| k));
+    // The no-origin place is no stream (`NO_ORIGIN`).
+    let nowhere = key(NO_ORIGIN);
+    streams.extend(letters.keys().map(|(k, ..)| k).filter(|k| **k != nowhere));
     let imported = Imported {
         streams: streams.len() as u64,
         pages: pages.values().map(|run| run.len() as u64).sum(),
@@ -123,8 +130,9 @@ struct Gathered {
     pages: BTreeMap<Key, Vec<EventPage>>,
     snapshots: BTreeMap<Key, Snapshot>,
     positions: BTreeMap<(Key, String), u64>,
-    letters: BTreeMap<LetterPlace, DeadLetter>,
+    letters: BTreeMap<LetterPlace, KeptLetter>,
     suspensions: BTreeSet<Suspension>,
+    ids: BTreeSet<LetterId>,
 }
 
 impl Gathered {
@@ -137,6 +145,7 @@ impl Gathered {
             positions: BTreeMap::new(),
             letters: BTreeMap::new(),
             suspensions: BTreeSet::new(),
+            ids: BTreeSet::new(),
         };
         for row in rows {
             gathered.add(row)?;
@@ -178,10 +187,14 @@ impl Gathered {
                     return twice(stream, "position", handler);
                 }
             }
-            ImportRow::DeadLetter(letter) => {
+            ImportRow::DeadLetter(kept) => {
+                let letter = &kept.letter;
                 let k = letter.key()?;
+                if !self.ids.insert(kept.id) {
+                    return twice(&letter.stream, "dead-letter-id", &kept.id.0.to_string());
+                }
                 let place = (key(k.stream), k.at, k.component.to_string());
-                if self.letters.insert(place, letter.clone()).is_some() {
+                if self.letters.insert(place, kept.clone()).is_some() {
                     let at = match k.at {
                         DeadLetterAt::Sequence(n) => n.to_string(),
                         DeadLetterAt::Command(id) => id.to_string(),

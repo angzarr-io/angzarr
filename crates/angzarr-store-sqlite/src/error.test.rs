@@ -183,6 +183,7 @@ fn every_cause_has_this_crates_code_once() {
             code!("migrations-pending"),
             code!("bad-root"),
             code!("bad-dead-letter-place"),
+            code!("bad-replay-outcome"),
         ]
     );
     assert_eq!(

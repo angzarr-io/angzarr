@@ -893,6 +893,9 @@ fn an_owed_entry_that_does_not_decode_is_dead_lettered_and_cleared() {
     let [kept] = kept.as_slice() else {
         panic!("one letter kept on the origin's stream: {kept:?}");
     };
+    // Keyed by its failure's identity, the entry's id (owner's ruling):
+    // two entries of one trigger that do not decode are two letters.
+    assert_eq!(kept.at, angzarr_ports::DeadLetterAt::Command(entry.id));
     let letter = &kept.letter;
     let Some(Letter::Undecodable(undecodable)) = &letter.payload else {
         panic!("the undecodable arm: {letter:?}");
@@ -919,9 +922,12 @@ fn an_owed_entry_that_does_not_decode_is_dead_lettered_and_cleared() {
 /// Decision 14.160 for an entry owed from before the store kept a
 /// trigger (SQLite's migration 0012 reads it as the empty EventRef): its
 /// letter has no origin to be placed on, yet a resume must still letter it
-/// (alerted, its bytes and producer in the letter) and clear it, never
-/// relay or retry it. A store that answered an empty trigger with an error
-/// or left the entry owed would retry bytes that never decode, for ever.
+/// (alerted, its bytes and producer in the letter), keep it at the
+/// no-origin place under the entry's id (the owner's ruling: an operator
+/// must be able to find and clear it, and a letter only logged cannot be),
+/// and clear the entry, never relay or retry it. A store that answered an
+/// empty trigger with an error or left the entry owed would retry bytes
+/// that never decode, for ever.
 #[test]
 fn an_owed_entry_with_no_trigger_on_record_that_does_not_decode_is_lettered_and_cleared() {
     use crate::v1::angzarr_dead_letter::Payload as Letter;
@@ -960,6 +966,14 @@ fn an_owed_entry_with_no_trigger_on_record_that_does_not_decode_is_lettered_and_
     assert_eq!(undecodable.origin, Some(Default::default()), "no origin");
     assert_eq!(undecodable.component, NAME);
     assert_eq!(letter.source_component, NAME);
+    let kept = crate::DeadLetterStore::dead_letters(&store, angzarr_ports::NO_ORIGIN)
+        .ready()
+        .unwrap();
+    let [kept] = kept.as_slice() else {
+        panic!("one letter kept at the no-origin place: {kept:?}");
+    };
+    assert_eq!(kept.at, angzarr_ports::DeadLetterAt::Command(corrupt.id));
+    assert_eq!(&kept.letter, letter, "the letter alerted, kept");
     kernel.resume(&store, &at(2)).ready().unwrap();
     assert_eq!(log.letters().len(), 1, "never retried");
 }

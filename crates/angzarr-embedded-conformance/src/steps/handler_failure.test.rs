@@ -7,15 +7,15 @@
 //! A halt is read as a host reads it: the streams its letters hold,
 //! counted from the store, against the runtime's memory
 //! (`Kernel::halted`; decision 14.165). A restart is a fresh memory and a
-//! resume, as a host's start runs one. A letter cleared is cleared as the
-//! DLQ admin's delete clears it: the position moved past its event, then
-//! the letter removed.
+//! resume, as a host's start runs one. A letter is cleared and replayed
+//! through the kernel's DLQ admin (`Kernel::delete_dead_letter`,
+//! `Kernel::replay_dead_letter`), as an operator's call reaches it.
 
 use std::num::NonZeroU32;
 
 use cucumber::{given, then, when};
 
-use angzarr_embedded::angzarr_ports::{EventStore, Mark, Write};
+use angzarr_embedded::angzarr_ports::{EventStore, ReplayOutcome};
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{event_page, Cover, EventMeta, EventPage, Sequence};
@@ -117,35 +117,73 @@ async fn kept(w: &Coordinator, name: &str, cover: &Cover) -> Vec<angzarr_embedde
         .collect()
 }
 
-/// `name`'s letters about `cover`'s stream cleared as the DLQ admin's
-/// delete clears them: the position moved past each one's event, then the
-/// letters removed.
-async fn cleared(w: &Coordinator, name: &str, cover: &Cover) {
-    let letters = kept(w, name, cover).await;
-    let past = (letters.iter())
-        .filter_map(|letter| match &letter.letter.payload {
-            Some(Payload::RejectedEvents(book)) => {
-                book.pages.last().map(|p| p.plain_sequence() + 1)
-            }
-            _ => None,
-        })
-        .max();
-    if let Some(next) = past {
-        let stream = StreamRef::try_from(cover).expect("a stream");
-        let mark = Mark {
-            stream,
-            expected: w.position(name, cover),
-            next,
-        };
-        let marks = [mark];
-        let write = Write {
-            marks: &marks,
-            ..Write::by(name)
-        };
-        w.store.write(write).await.expect("the position moves past");
+/// `name`'s letters about `cover`'s stream deleted through the DLQ admin.
+async fn cleared(w: &mut Coordinator, name: &str, cover: &Cover) {
+    deleted(w, name, Some(std::slice::from_ref(cover))).await;
+}
+
+/// `name`'s letters about `streams` (every stream, with none) deleted
+/// through the DLQ admin (`Kernel::delete_dead_letter`), as an operator's
+/// call deletes one: each one's position moved past its event, the
+/// letter removed, and what it held released. How many it removed.
+pub(crate) async fn deleted(w: &mut Coordinator, name: &str, streams: Option<&[Cover]>) -> usize {
+    let registry = w.registry();
+    let mut removed = 0;
+    for letter in kept_ids(w, name, streams).await {
+        let sampled = w.next_sample();
+        let kernel = w.kernel(&registry);
+        let deleted = kernel.delete_dead_letter(&w.store, letter, &sampled);
+        let deleted = w.logged.during(deleted).await.expect("deleted");
+        assert_eq!(deleted.answer, angzarr_embedded::Deleted::Removed);
+        removed += 1;
     }
-    let keys: Vec<_> = (letters.iter()).map(|l| l.key().expect("a key")).collect();
-    w.store.remove_dead_letters(&keys).await.expect("removed");
+    removed
+}
+
+/// The ids of the letters `name` keeps about `streams` (every stream,
+/// with none), as the DLQ admin lists them.
+async fn kept_ids(
+    w: &Coordinator,
+    name: &str,
+    streams: Option<&[Cover]>,
+) -> Vec<angzarr_embedded::angzarr_ports::LetterId> {
+    let registry = w.registry();
+    let kernel = w.kernel(&registry);
+    let listed = kernel.list_dead_letters(&w.store, None, usize::MAX);
+    let about = |stream: &Cover| streams.is_none_or(|streams| streams.contains(stream));
+    (listed.await.expect("listed").into_iter())
+        .filter(|kept| about(&kept.letter.stream) && kept.letter.letter.source_component == name)
+        .map(|kept| kept.id)
+        .collect()
+}
+
+/// `name`'s letters about `cover`'s stream replayed through the DLQ admin,
+/// each replay's outcome.
+async fn replayed(w: &mut Coordinator, name: &str, cover: &Cover) -> Vec<ReplayOutcome> {
+    let registry = w.registry();
+    let mut outcomes = Vec::new();
+    for letter in kept_ids(w, name, Some(std::slice::from_ref(cover))).await {
+        let sampled = w.next_sample();
+        let kernel = w.kernel(&registry);
+        let replayed = kernel.replay_dead_letter(&w.store, letter, &sampled);
+        let replayed = w.logged.during(replayed).await.expect("replayed");
+        outcomes.push(replayed.answer.replay.outcome);
+    }
+    outcomes
+}
+
+/// `name` fails no more on `order`'s events (on every order's, with
+/// none): its business code fixed.
+fn mended(w: &Coordinator, name: &str, order: Option<&str>) {
+    let cover = order.map(|order| w.cover("order", order));
+    let keeps = |(stream, _): &(Cover, String)| cover.as_ref().is_some_and(|c| c != stream);
+    if let Some(projector) = inline_named(w, name) {
+        projector.fails_on.lock().unwrap().retain(keeps);
+        return;
+    }
+    let def = (w.policies.iter()).find(|def| def.name == name);
+    let script = &def.unwrap_or_else(|| panic!("a policy {name}")).script;
+    locked(script).fails_on.retain(keeps);
 }
 
 /// `name` made to fail with its bug on `event` of order `order`.
@@ -317,7 +355,126 @@ fn handler_answers_status(
     });
 }
 
+/// Run inline under the default setting (PARK), failing on `event` of
+/// `order`, which it was handed: its stream parked there by one letter,
+/// none of its replays recorded.
+#[given(
+    regex = r#"^a projector "(\w+)" of aggregate "([\w-]+)" whose stream order "([\w-]+)" is parked at its (\w+) event, its letter unreplayed$"#
+)]
+async fn projector_parked(
+    w: &mut Coordinator,
+    name: String,
+    source: String,
+    order: String,
+    event: String,
+) {
+    run_inline(w, &name, &source);
+    fails_on(w, &name, &event, &order);
+    records(w, &order, &event).await;
+    let cover = w.cover("order", &order);
+    assert_eq!(
+        kept_ids(w, &name, Some(std::slice::from_ref(&cover)))
+            .await
+            .len(),
+        1,
+        "parked by one letter"
+    );
+}
+
+#[given(regex = r#"^order "([\w-]+)" recorded (\w+)(?: and then (\w+))? after (\w+)$"#)]
+async fn recorded_after(
+    w: &mut Coordinator,
+    order: String,
+    first: String,
+    then: String,
+    _after: String,
+) {
+    records(w, &order, &first).await;
+    if !then.is_empty() {
+        records(w, &order, &then).await;
+    }
+}
+
+#[given(regex = r#"^"(\w+)"'s business code was fixed$"#)]
+fn business_fixed(w: &mut Coordinator, name: String) {
+    mended(w, &name, None);
+}
+
+#[given(
+    regex = r#"^a policy "(\w+)" whose failure setting is (SKIP|PARK|HALT) and whose park bound is (\d+), its stream order "([\w-]+)" parked by a letter$"#
+)]
+async fn bounded_policy_parked(
+    w: &mut Coordinator,
+    name: String,
+    said: String,
+    bound: u32,
+    order: String,
+) {
+    bounded_policy(w, name.clone(), said, bound);
+    fails_on(w, &name, "OrderPlaced", &order);
+    records(w, &order, "OrderPlaced").await;
+    let cover = w.cover("order", &order);
+    assert_eq!(
+        kept_ids(w, &name, Some(std::slice::from_ref(&cover)))
+            .await
+            .len(),
+        1,
+        "parked by one letter"
+    );
+}
+
+#[given(
+    regex = r#"^"(\w+)" was halted by a failure on order "([\w-]+)" past its park bound, kept as a letter$"#
+)]
+async fn halted_past_bound(w: &mut Coordinator, name: String, order: String) {
+    fails_on(w, &name, "OrderPlaced", &order);
+    records(w, &order, "OrderPlaced").await;
+    assert!(halted(w, &name).await, "{name} halted past its bound");
+}
+
 // ------------------------------------------------------------------- whens
+
+/// The scenario's handler's letter on order-1 replayed through the DLQ
+/// admin (its delete is readiness's step, which deletes through it too).
+#[when(regex = r"^the letter is replayed and the replay is recorded (applied|failed)$")]
+async fn the_letter(w: &mut Coordinator, outcome: String) {
+    let name = the_handler(w);
+    let cover = w.cover("order", "order-1");
+    let expected = match outcome.as_str() {
+        "applied" => ReplayOutcome::Applied,
+        _ => ReplayOutcome::Failed,
+    };
+    assert_eq!(replayed(w, &name, &cover).await, [expected]);
+}
+
+/// A replay recorded applied: the handler lands it, its business code
+/// fixed for that order.
+#[when(
+    regex = r#"^the letter for order "([\w-]+)" is replayed and the replay is recorded applied$"#
+)]
+async fn one_letter_replayed(w: &mut Coordinator, order: String) {
+    let name = the_handler(w);
+    mended(w, &name, Some(&order));
+    let cover = w.cover("order", &order);
+    assert_eq!(replayed(w, &name, &cover).await, [ReplayOutcome::Applied]);
+}
+
+/// Every letter of the handler's, each replayed (landing, its business
+/// code fixed) or deleted.
+#[when(regex = r"^both letters are (replayed and each replay is recorded applied|deleted)$")]
+async fn both_letters(w: &mut Coordinator, action: String) {
+    let name = the_handler(w);
+    let orders = ["order-1", "order-3"];
+    for order in orders {
+        let cover = w.cover("order", order);
+        if action == "deleted" {
+            cleared(w, &name, &cover).await;
+            continue;
+        }
+        mended(w, &name, Some(order));
+        assert_eq!(replayed(w, &name, &cover).await, [ReplayOutcome::Applied]);
+    }
+}
 
 #[when(regex = r#"^"(\w+)" is handed the events of orders? "([\w-]+)"(?: and "([\w-]+)")?$"#)]
 async fn handed_the_events(w: &mut Coordinator, _name: String, _first: String, _second: String) {
@@ -477,6 +634,42 @@ async fn stays_parked(w: &mut Coordinator, order: String) {
     );
 }
 
+#[then(regex = r#"^"(\w+)" projects (\w+), (\w+) and (\w+) of order "([\w-]+)", in that order$"#)]
+fn projects_in_order(
+    w: &mut Coordinator,
+    name: String,
+    a: String,
+    b: String,
+    c: String,
+    order: String,
+) {
+    let cover = w.cover("order", &order);
+    let handed: Vec<String> = (handed(w, &name).into_iter())
+        .filter(|(s, _)| *s == cover)
+        .map(|(_, event)| event)
+        .collect();
+    assert_eq!(handed, [a, b, c]);
+}
+
+#[then(regex = r#"^"(\w+)"'s position on order "([\w-]+)" passes the (\w+) event$"#)]
+fn position_passes(w: &mut Coordinator, name: String, order: String, event: String) {
+    let cover = w.cover("order", &order);
+    let at = sequence_of(w, &cover, &event);
+    assert!(w.position(&name, &cover) > at, "past {event}");
+}
+
+#[then(
+    regex = r#"^"(\w+)" stays halted, and the (\w+) event of order "([\w-]+)" is not handed to it$"#
+)]
+async fn stays_halted(w: &mut Coordinator, name: String, event: String, order: String) {
+    halted_not_handed(w, name, event, order).await;
+}
+
+#[then(regex = r#"^"(\w+)" runs again, and it is handed the (\w+) event of order "([\w-]+)"$"#)]
+async fn runs_again(w: &mut Coordinator, name: String, event: String, order: String) {
+    not_halted_handed(w, name, event, order).await;
+}
+
 #[then(regex = r#"^the configuration is refused, and "(\w+)" does not start$"#)]
 fn config_refused(w: &mut Coordinator, _name: String) {
     let loaded = w.row.get("configured").cloned().unwrap_or_default();
@@ -546,7 +739,7 @@ fn cause_args(w: &mut Coordinator, cause: String, arg: String, value: String, st
 // ------------------------------------------- a trigger that does not decode
 
 /// The scenario's one handler: its inline projector, or else its policy.
-fn the_handler(w: &Coordinator) -> String {
+pub(crate) fn the_handler(w: &Coordinator) -> String {
     match w.readied.inline.first() {
         Some(projector) => projector.name.clone(),
         None => w.policies.last().expect("a handler").name.clone(),
