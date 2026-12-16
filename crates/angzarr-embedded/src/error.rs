@@ -234,8 +234,9 @@ pub enum KernelError {
     /// process is not running, or whose transport failed: its
     /// `ANGZARR_REASON_HANDLER_UNAVAILABLE`, UNAVAILABLE). Nothing ran
     /// and nothing was written:
-    /// run it again, as [`Kernel::resume`](super::Kernel::resume) does for
-    /// a policy's step.
+    /// run it again, as a catch-up
+    /// ([`Kernel::catch_up`](super::Kernel::catch_up)) does for a policy's
+    /// step.
     HandlerUnavailable {
         stream: Box<Cover>,
         cause: String,

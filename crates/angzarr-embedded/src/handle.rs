@@ -42,8 +42,9 @@
 //!   trigger (policies.md §4). With retrying off, for a policy's fact, for a
 //!   store failure no retry mends, and for one in the policy's own reads
 //!   and writes (its position, its source, its mark), the position holds,
-//!   so [`Kernel::resume`] runs the step again, deduplicated by its derived
-//!   command id.
+//!   so the step runs again when its stream's next event arrives, or at a
+//!   catch-up an operator triggers ([`Kernel::catch_up`]), deduplicated by
+//!   its derived command id.
 //! - **Dead letters are durable** (owner ruling Q5): a step with no caller
 //!   left keeps each letter it raises in the store, in its component's
 //!   write: a policy's in the same write as the position it moves past (or
@@ -84,8 +85,9 @@
 //!   between, read from the store (another process's commit, history from
 //!   before it was registered); its mark moves past what it was handed,
 //!   or past a book it failed together with that book's dead letter, in
-//!   one conditional write. [`Kernel::resume`] catches every one up from
-//!   its mark. Delivery is at least once. A projector caught up from the
+//!   one conditional write. A stream no event arrives on is caught up
+//!   from its mark at a catch-up an operator triggers
+//!   ([`Kernel::catch_up`]). Delivery is at least once. A projector caught up from the
 //!   store on the application's own schedule is a
 //!   [`CatchUp`](super::CatchUp)'s.
 //! - **A SIMPLE call** ([`Kernel::handle_sync`], [`super::sync`]) is this
@@ -1319,27 +1321,22 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// Run every policy and process manager step still owed, by position:
-    /// for each stream of each one's source aggregate, the events from the
-    /// lowest of their positions on, each for each event it has yet to
-    /// handle, each step as [`Kernel::handle`] runs them (deduplicated, so
-    /// a step that landed before a crash is not repeated; one write each,
-    /// its position in its own write). First, each output a process
-    /// manager's write left in the outbox is sent, its entry cleared
-    /// (decision 14.118). Of the failures, those sending the owed outputs,
-    /// the steps' after them and the projectors' catch-up's below, a store
-    /// failure is answered whatever failed before it, else the first
-    /// (owner's rulings, 2026-12-12).
-    /// What an application runs at start, after a
-    /// crash, or after adding a policy to an aggregate with history. Over a
-    /// store that keeps no outbox, a registry holding a process manager is
-    /// refused ([`KernelError::ProcessManagerWithoutOutbox`]).
-    /// A purged stream is resumed like any: its tombstone is no event a
-    /// policy is called for, and its position moves past it with the next.
-    /// Then every registered projector is caught up on every stream of its
-    /// sources from its own position, what the steps wrote included: a
-    /// failure is [`Failure::Projection`], as a commit's is.
-    /// Returns what the steps recorded, and the dead letters they wrote.
+    /// Send each output a process manager's write left in the outbox
+    /// unsent (a crash between the write and the send, or a send that
+    /// failed), its entry cleared (decision 14.118): the one thing a start
+    /// does (decision 14.166). It reads those entries and each one's
+    /// trigger, never a stream's history, lists no stream and compares no
+    /// head: what a crash left owed elsewhere (a step, a projection, a
+    /// lost publish) is run when an event of its stream next arrives
+    /// ([`Kernel::handle`]'s chain catches the written stream up first),
+    /// or at a catch-up an operator triggers ([`Kernel::catch_up`]). What
+    /// the sends write is settled as a chain settles it: the targets'
+    /// policies and process managers, then the projectors over what was
+    /// written. Of the failures, a store failure is answered whatever
+    /// failed before it, else the first (owner's rulings, 2026-12-12).
+    /// Over a store that keeps no outbox, a registry holding a process
+    /// manager is refused ([`KernelError::ProcessManagerWithoutOutbox`]).
+    /// Returns what the sends recorded, and the dead letters they wrote.
     pub async fn resume<S: Store>(
         &self,
         store: &S,
@@ -1449,109 +1446,17 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let mut run = Run::new(self, sampled, letters);
-        let mut sources: Vec<&str> = Vec::new();
-        let managed = (self.registry.all_managers()).flat_map(|manager| manager.sources.iter());
-        for source in (self.registry.all_policies())
-            .flat_map(PolicyEntry::sources)
-            .chain(managed)
-        {
-            if !sources.contains(&source.as_str()) {
-                sources.push(source);
-            }
-        }
-        for source in sources {
-            let covers = port
-                .covers(source)
-                .await
-                .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-            for cover in covers {
-                run.queue.push_back((cover, Vec::new()));
-            }
-        }
         let mut failed = run.relay_owed(port).await.err();
         if let Err(met) = run.settle(port).await {
             failed = Some(keep_failure(failed, met));
         }
-        let settled = failed.map_or(Ok(()), Err).map_err(downstream);
+        failed.map_or(Ok(()), Err).map_err(downstream)?;
         let recorded = run.recorded;
-        // Every projector from its position on, what the steps wrote
-        // included: they are in the store.
-        let caught = self.catch_up_projectors(port, letters).await;
-        let failures = match caught {
-            Ok(failures) => settled.map(|()| failures)?,
-            Err(e) => {
-                let unread = Failure::Kernel(KernelError::Store(e));
-                return Err(keep_failure(settled.err(), unread));
-            }
-        };
-        if failures.is_empty() {
-            return Ok(recorded);
+        let projected = self.finish(Handled::Applied(recorded), port, letters, None);
+        match projected.await? {
+            Handled::Applied(recorded) => Ok(recorded),
+            Handled::Duplicate(..) => unreachable!("a resume answers what it recorded"),
         }
-        let _unkept = port.write_letters(None).await;
-        Err(Failure::Projection {
-            committed: recorded.books,
-            failures,
-            dead_letters: Vec::new(),
-        })
-    }
-
-    /// Every registered projector caught up on every stream of its
-    /// sources, from its position on ([`Self::caught_up`]): what a resume
-    /// hands, so what a crash, another process's commit or a projector
-    /// registered after the history left owed is handed at least once. A
-    /// projector stops at its first failure that holds a stream, the others
-    /// go on; one it passed (SKIP, or an input that does not decode) lets
-    /// its other streams flow at once (decision 14.163). The
-    /// failures, by projector; a store that cannot list a source's streams
-    /// or read a position or a stream is the error. A mark the store
-    /// refuses or fails to write is neither ([`Self::hand`]): the events
-    /// stay owed below it, handed again from it by the stream's next
-    /// commit or resume.
-    async fn catch_up_projectors<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        letters: &CallLetters<'_>,
-    ) -> Result<Vec<(String, Report)>, StoreError> {
-        let mut failures = Vec::new();
-        for entry in self.registry.projectors() {
-            if let Err(error) = self.catch_up_projector(port, entry, letters).await? {
-                failures.push((entry.name.clone(), error));
-            }
-        }
-        Ok(failures)
-    }
-
-    /// `entry` caught up on every stream of its sources from its position
-    /// on: its failure, inside the store's.
-    async fn catch_up_projector<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        letters: &CallLetters<'_>,
-    ) -> Result<Result<(), Report>, StoreError> {
-        let mut failed = None;
-        for source in &entry.sources {
-            for cover in port.covers(source).await? {
-                let held = port.position(&entry.name, &cover).await?;
-                if self.projector_stopped(port, entry, (&cover, held)).await {
-                    continue;
-                }
-                let pages = port.read_from(&cover, held).await?.pages;
-                let end = pages.last().map_or(held, |page| page.plain_sequence() + 1);
-                let mut via = Via::Inline;
-                let caught = self.caught_up(port, entry, (&cover, held), pages, letters, &mut via);
-                let Err(error) = caught.await else {
-                    continue;
-                };
-                // Passed (SKIP, or a run that does not decode): its other
-                // streams flow at once (decision 14.163).
-                if !self.projector_past(port, entry, (&cover, end)).await {
-                    return Ok(Err(error));
-                }
-                failed.get_or_insert(error);
-            }
-        }
-        Ok(failed.map_or(Ok(()), Err))
     }
 
     /// Whether projector `entry`'s position on `cover`'s stream is at
@@ -2662,8 +2567,8 @@ impl<'k> Run<'k> {
     /// stream a step writes to is queued in its turn.
     async fn settle<S: Store>(&mut self, port: &mut StorePort<'_, S>) -> Result<(), Failed> {
         while let Some((source, path)) = self.queue.pop_front() {
-            self.settle_stream(port, &source, &path).await?;
-            self.settle_managers(port, &source, &path).await?;
+            self.settle_stream(port, &source, &path, None).await?;
+            self.settle_managers(port, &source, &path, None).await?;
         }
         Ok(())
     }
@@ -2676,19 +2581,26 @@ impl<'k> Run<'k> {
     /// event has handled it. Every stream is settled, an edition's as main's: the
     /// policies of its source aggregate react in the edition (decision
     /// 14.107), from its fork on, never to the parent's events below it. A framework meta-event (an edition's fork) is never a
-    /// trigger: no policy is called for it (decision 14.106). Only an event
+    /// trigger: no policy is called for it (decision 14.106), nor for a
+    /// tombstone, whose position moves past it alone
+    /// ([`Run::pass_tombstone`]). Only an event
     /// a policy is handed is upcast ([`Run::parts`]), one stored event at a
     /// time: the parent's below an edition's fork, read with it, never is.
     /// A failure dead-lettered and passed lets the run go on at once; one
-    /// that holds the position ends it ([`Run::went_on`]).
-    async fn settle_stream<S: Store>(
+    /// that holds the position ends it ([`Run::went_on`]). `only`, when
+    /// set, names the one policy run (a catch-up of it,
+    /// [`Kernel::catch_up`]); the others are left as they are.
+    pub(super) async fn settle_stream<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         source: &Cover,
         path: &[Step],
+        only: Option<&str>,
     ) -> Result<(), Failed> {
         let registry = self.registry;
-        let policies: Vec<_> = registry.policies(&source.aggregate).collect();
+        let policies: Vec<_> = (registry.policies(&source.aggregate))
+            .filter(|policy| only.is_none_or(|name| policy.name() == name))
+            .collect();
         if policies.is_empty() {
             return Ok(());
         }
@@ -2716,10 +2628,15 @@ impl<'k> Run<'k> {
             .max()
             .unwrap_or_default();
         for page in &slice.pages {
-            if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
+            if tombstone::is(page) {
+                for k in (0..policies.len()).filter(|k| !stopped[*k]) {
+                    let at = (source, page, fork);
+                    let name = policies[k].name();
+                    positions[k] = Self::pass_tombstone(port, name, at, positions[k]).await?;
+                }
                 continue;
             }
-            if !owed_by(page, &positions, fork) {
+            if angzarr_router::page_event(page).is_none() || !owed_by(page, &positions, fork) {
                 continue;
             }
             let parts = self.parts(source, page, path).await?;
@@ -2737,6 +2654,31 @@ impl<'k> Run<'k> {
             }
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// `handler`'s position past the tombstone `page` of `source`, if it
+    /// is owed it: a tombstone is no event a policy is called for, so its
+    /// position moves past it alone (as the bus moves a served policy's),
+    /// whether or not an event follows it. Returns the position after.
+    async fn pass_tombstone<S: Store>(
+        port: &mut StorePort<'_, S>,
+        handler: &str,
+        (source, page, fork): (&Cover, &EventPage, u64),
+        held: u64,
+    ) -> Result<u64, Failed> {
+        if !owed_by(page, &[held], fork) {
+            return Ok(held);
+        }
+        let next = page.plain_sequence() + 1;
+        let advance = Advance {
+            handler,
+            stream: source,
+            held,
+            next,
+        };
+        let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
+        port.pass(&advance).await.map_err(store)?;
+        Ok(next)
     }
 
     /// Where `handler`'s run over `source` goes after its step on `page`
@@ -3877,6 +3819,10 @@ impl Recorded {
 // served policy's step through the outbox.
 #[path = "served.rs"]
 mod served;
+
+// The behind diagnostic and the triggered catch-up (decision 14.166).
+#[path = "catch_up.rs"]
+pub(crate) mod catch_up;
 
 // The dead-letter admin: letters listed, read, deleted and replayed.
 #[path = "dlq_admin.rs"]

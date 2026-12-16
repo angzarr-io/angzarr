@@ -131,8 +131,6 @@ pub(crate) struct Coordinator {
     pub(crate) clock: Option<Timestamp>,
     /// The edition the scenario's inputs are sent in, if not main.
     pub(crate) edition: Option<String>,
-    /// What each catch-up of the owed policy steps came to.
-    pub(crate) resumed: Vec<Result<Recorded, Failure<Infallible>>>,
     /// Each catch-up projector a scenario declares, by name: its source
     /// aggregate and every book it was handed (processed_state.feature).
     pub(crate) projectors: BTreeMap<String, crate::tests::processed::Projected>,
@@ -184,6 +182,9 @@ pub(crate) struct Coordinator {
     pub(crate) started: crate::tests::runtime_health::Started,
     /// The bus-served projector a lost store meets, and its event.
     pub(crate) lost: crate::tests::store_lost::Lost,
+    /// What catch_up.feature's arrivals, start and operator calls came to
+    /// (decision 14.166).
+    pub(crate) caught: crate::tests::catch_up::Caught,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -324,7 +325,6 @@ impl Coordinator {
             failures: angzarr_embedded::HandlerFailures::new(),
             names: BTreeMap::new(),
             order_correlation: None,
-            resumed: Vec::new(),
             projectors: BTreeMap::new(),
             edition: None,
             sidecars: BTreeMap::new(),
@@ -350,6 +350,7 @@ impl Coordinator {
             readied: Default::default(),
             started: Default::default(),
             lost: Default::default(),
+            caught: Default::default(),
         }
     }
 
@@ -707,6 +708,9 @@ impl Coordinator {
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         self.readied.register_inline(&mut registry);
+        if self.caught.inline {
+            self.register_projectors(&mut registry);
+        }
         for def in &self.policies {
             if self.readied.on_bus(&def.name) {
                 continue;
@@ -879,18 +883,7 @@ impl Coordinator {
     pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
         let input = input.into();
         let mut registry = self.registry();
-        for (name, projected) in &self.projectors {
-            let descriptor = ComponentDescriptor {
-                name: name.clone(),
-                rules_version: "conformance".to_string(),
-                kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-                    input_aggregates: projected.aggregates.clone(),
-                })),
-            };
-            registry
-                .described_projector(descriptor, projected.recording(name))
-                .unwrap_or_else(|e| panic!("{name} registers: {e}"));
-        }
+        self.register_projectors(&mut registry);
         let sampled = self.samples.next_sample();
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
@@ -916,6 +909,23 @@ impl Coordinator {
         };
         self.projections = projections;
         self.handled.push((input, result));
+    }
+
+    /// The scenario's recording projectors registered in `registry`, run
+    /// inline: in the chain of each commit to their sources.
+    pub(crate) fn register_projectors(&self, registry: &mut Registry) {
+        for (name, projected) in &self.projectors {
+            let descriptor = ComponentDescriptor {
+                name: name.clone(),
+                rules_version: "conformance".to_string(),
+                kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+                    input_aggregates: projected.aggregates.clone(),
+                })),
+            };
+            registry
+                .described_projector(descriptor, projected.recording(name))
+                .unwrap_or_else(|e| panic!("{name} registers: {e}"));
+        }
     }
 
     /// The kernel over `registry`, as the scenario configures it.
@@ -956,13 +966,43 @@ impl Coordinator {
         self.ended.push(ended);
     }
 
-    /// Every policy step still owed, run by position.
-    pub(crate) async fn resume(&mut self) -> Result<Recorded, Failure<Infallible>> {
+    /// Every event handler the registry runs, caught up on every stream
+    /// it is behind on, as an operator triggers it (decision 14.166): how
+    /// a scenario hands an event it wrote past the kernel (stored as is,
+    /// by another writer), for no start hands it. Each stream's answer,
+    /// handler by handler.
+    pub(crate) async fn catch_up_all(&mut self) -> Vec<angzarr_embedded::StreamCaughtUp> {
         let registry = self.registry();
+        let names: Vec<String> = (self.policies.iter())
+            .map(|def| def.name.clone())
+            .filter(|name| !self.readied.on_bus(name))
+            .chain(self.managers.iter().map(|def| def.name.clone()))
+            .chain(self.readied.inline.iter().map(|p| p.name.clone()))
+            .collect();
         let sampled = self.samples.next_sample();
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
-        self.logged.during(kernel.resume(&store, &sampled)).await
+        let mut caught = Vec::new();
+        for name in names {
+            let behind = angzarr_embedded::CatchUpScope::Behind(None);
+            let answered = self
+                .logged
+                .during(kernel.catch_up(&store, &name, behind, &sampled));
+            caught.extend(answered.await.unwrap_or_default());
+        }
+        caught
+    }
+
+    /// The start: the outbox entries a crash left unsent, sent
+    /// ([`Kernel::resume`]); no stream is caught up.
+    pub(crate) async fn resume(&mut self) -> Result<Recorded, Failure<Infallible>> {
+        let registry = self.registry();
+        let sampled = self.samples.next_sample();
+        let store = crate::tests::catch_up::Counted::over(self.store.clone());
+        let kernel = self.kernel(&registry);
+        let resumed = self.logged.during(kernel.resume(&store, &sampled)).await;
+        self.caught.start = Some(store.counts());
+        resumed
     }
 
     /// An event of the type `event` recorded on `cover`, by a command of

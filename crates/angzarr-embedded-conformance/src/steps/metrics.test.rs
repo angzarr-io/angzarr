@@ -81,7 +81,8 @@ fn recorded_at_depth(w: &mut Coordinator, event: String, order: String, depth: u
 
 async fn reacts_to_that(w: &mut Coordinator, _event: String) {
     w.begin();
-    w.resume().await.expect("the policy reacts");
+    let caught = w.catch_up_all().await;
+    assert!(!caught.is_empty(), "the policy reacts");
 }
 
 /// Every event `command` recorded, of any stream of any aggregate: its

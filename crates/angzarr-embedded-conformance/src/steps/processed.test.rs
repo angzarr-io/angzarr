@@ -1,8 +1,9 @@
 //! processed_state.feature: the record a projector's or a policy's driver
 //! keeps of what its handler processed (angzarr-ports' `Processed`, its
 //! positions), which a purge never touches (decision 14.68). A projector
-//! here is a recording one, caught up stored; a policy is caught up by the
-//! kernel's resume, which first tells it of the streams gone.
+//! here is a recording one, caught up stored, or run inline when an event
+//! of its stream arrives; a policy is caught up by a catch-up the operator
+//! triggers (`Kernel::catch_up`), which passes a purged stream's tombstone.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -29,6 +30,8 @@ pub(crate) struct Projected {
     pub(crate) fails: Arc<Mutex<Option<CodedError>>>,
     /// The event type every run holding one fails on, if any.
     pub(crate) fails_on: Option<String>,
+    /// The sequence every run holding it fails on, if any.
+    pub(crate) fails_at: Option<u64>,
 }
 
 impl Projected {
@@ -39,6 +42,7 @@ impl Projected {
             books: Arc::clone(&self.books),
             fails: Arc::clone(&self.fails),
             fails_on: self.fails_on.clone(),
+            fails_at: self.fails_at,
         }
     }
 }
@@ -49,6 +53,7 @@ pub(crate) struct Recording {
     books: Arc<Mutex<Vec<EventBook>>>,
     fails: Arc<Mutex<Option<CodedError>>>,
     fails_on: Option<String>,
+    fails_at: Option<u64>,
 }
 
 impl angzarr_embedded::ProjectorHandler for Recording {
@@ -73,6 +78,13 @@ impl angzarr_embedded::ProjectorHandler for Recording {
                 .filter_map(angzarr_embedded::angzarr_router::page_event)
                 .any(|event| crate::tests::policy::bare(event) == *name)
         };
+        let at = |sequence: &u64| (book.pages.iter()).any(|p| p.plain_sequence() == *sequence);
+        if let Some(sequence) = self.fails_at.as_ref().filter(|s| at(s)) {
+            return Err(CodedError::bug(
+                "VIEW_CANNOT_PROJECT",
+                [("sequence".to_string(), sequence.to_string())],
+            ));
+        }
         if let Some(name) = self.fails_on.as_ref().filter(|name| holds(name)) {
             return Err(CodedError::bug(
                 "VIEW_CANNOT_PROJECT",
@@ -125,6 +137,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"(\w+)" is handed the tombstone of order "([\w-]+)" at sequence (\d+)(, and answers nothing)?$"#,
         |w, c| {
             handed_tombstone(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed the tombstone of order "([\w-]+)" at sequence (\d+), then the event at sequence (\d+)$"#,
+        |w, c| {
+            handed_tombstone_then(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
@@ -341,8 +360,7 @@ pub(crate) async fn catches_up(w: &mut Coordinator, name: String) {
     match w.projectors.get(&name).cloned() {
         Some(projected) => catch_up(w, &name, &projected).await,
         None => {
-            let resumed = w.resume().await;
-            w.resumed.push(resumed);
+            w.catch_up_all().await;
         }
     }
 }
@@ -363,11 +381,14 @@ async fn catch_up(w: &Coordinator, name: &str, projected: &Projected) {
         .expect("the catch-up steps");
 }
 
-/// The books `name`, a projector or a policy, was handed of `cover`.
-fn handed(w: &Coordinator, name: &str, cover: &Cover) -> Vec<EventBook> {
-    let books = match w.projectors.get(name) {
-        Some(projected) => projected.books.lock().unwrap().clone(),
-        None => {
+/// The books `name`, a projector, a process manager or a policy, was
+/// handed of `cover`.
+pub(crate) fn handed(w: &Coordinator, name: &str, cover: &Cover) -> Vec<EventBook> {
+    let managed = crate::tests::pm_events::manager_books(w, name);
+    let books = match (w.projectors.get(name), managed) {
+        (Some(projected), _) => projected.books.lock().unwrap().clone(),
+        (None, Some(books)) => books,
+        (None, None) => {
             let def = w
                 .policies
                 .iter()
@@ -402,6 +423,18 @@ fn handed_tombstone(w: &mut Coordinator, name: String, order: String, n: u64, no
             assert!(w.business(&aggregate).delivered().is_empty(), "{aggregate}");
         }
     }
+}
+
+/// The tombstone first, then the event after it, as one stream's
+/// catch-up hands them.
+fn handed_tombstone_then(w: &mut Coordinator, name: String, order: String, n: u64, next: u64) {
+    let cover = w.cover("order", &order);
+    let pages: Vec<_> = (handed(w, &name, &cover).into_iter())
+        .flat_map(|book| book.pages)
+        .collect();
+    let sequences: Vec<u64> = pages.iter().map(|p| p.plain_sequence()).collect();
+    assert_eq!(sequences, [n, next], "the tombstone, then the event");
+    assert!(angzarr_embedded::angzarr_ports::tombstone::is(&pages[0]));
 }
 
 fn handed_nothing(w: &mut Coordinator, name: String, order: String) {

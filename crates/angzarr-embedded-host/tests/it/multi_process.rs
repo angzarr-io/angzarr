@@ -40,8 +40,8 @@ use angzarr_embedded::v1::{
     Uuid,
 };
 use angzarr_embedded::{
-    ids, Answer, Any, Bus, BusPolicy, Handled, Host, Outbox, PositionKey, PositionStore, Registry,
-    Sampled, StreamRef, Timestamp, Wait,
+    ids, Answer, Any, Bus, BusPolicy, CatchUpScope, Handled, Host, Outbox, PositionKey,
+    PositionStore, Registry, Sampled, StreamRef, Timestamp, Wait,
 };
 use angzarr_embedded_host::{App, BusSubscription, OneStore};
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -1029,9 +1029,9 @@ async fn a_bus_from_the_store_delivers_what_another_process_commits() {
 // ------------------------------------------------- e. inline components
 
 /// Why: a policy registered inline runs in the process that committed its
-/// trigger, and another process's resume runs what the store owes it: two
-/// processes may react to one event. A commits a Seated and its inline
-/// step reacts and stops before relaying; B resumes, steps the same event
+/// trigger, and another process's catch-up runs what the store owes it:
+/// two processes may react to one event. A commits a Seated and its inline
+/// step reacts and stops before relaying; B catches up, steps the same event
 /// (the player sat down, the position past it). A's SitDown, its id
 /// derived from the trigger as B's was, is then found on the player's
 /// stream (a duplicate, after its append loses the race), and its
@@ -1057,14 +1057,14 @@ async fn an_inline_policy_in_two_processes_lands_its_command_once() {
     let (_, resume_at) = send("table", SEAT, 9);
     let (answer_a, resumed_b) = tokio::join!(
         a.handle(book, &sampled),
-        held.while_held(b.resume_in(&(), &resume_at)),
+        held.while_held(b.catch_up(&(), POLICY, CatchUpScope::Behind(None), &resume_at)),
     );
     let answer_a = answer_a.expect("A's call is answered, not failed");
     assert!(
         matches!(answer_a, Answer::Accepted(Handled::Applied(_))),
         "{answer_a:?}"
     );
-    resumed_b.expect("B's resume stepped the event");
+    resumed_b.expect("B's catch-up stepped the event");
     assert_eq!(seating_a.reacted.load(Ordering::SeqCst), 1);
     assert_eq!(seating_b.reacted.load(Ordering::SeqCst), 1);
 
@@ -1077,7 +1077,7 @@ async fn an_inline_policy_in_two_processes_lands_its_command_once() {
 /// every event at least once, an inline
 /// projector too: B's Seated, committed by the other process, is handed
 /// to A's projector before A's own next commit on the stream, in stream
-/// order; and what B commits after is handed by A's resume, from the
+/// order; and what B commits after is handed by A's catch-up, from the
 /// projector's mark, nothing below it again.
 #[tokio::test]
 async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark() {
@@ -1103,7 +1103,9 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
 
     seat(&b, 3).await;
     let (_, resume_at) = send("table", SEAT, 9);
-    a.resume_in(&(), &resume_at).await.expect("A resumed");
-    assert_eq!(seen.handed(), [0, 1, 2], "B's next by A's resume, once");
+    let behind = CatchUpScope::Behind(None);
+    let caught = a.catch_up(&(), PROJECTOR, behind, &resume_at).await;
+    caught.expect("A caught up");
+    assert_eq!(seen.handed(), [0, 1, 2], "B's next by A's catch-up, once");
     assert_eq!(position(&a, PROJECTOR).await, 3);
 }

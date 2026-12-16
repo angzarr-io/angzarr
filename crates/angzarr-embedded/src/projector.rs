@@ -14,8 +14,9 @@
 //!   ([`Kernel::handle`](super::Kernel::handle)), from the position it
 //!   records per stream in the store, as a policy does: what it was not
 //!   handed below a commit (another process's, or history from before it
-//!   was registered) first, and all it is owed by
-//!   [`Kernel::resume`](super::Kernel::resume);
+//!   was registered) first; a stream no event arrives on is caught up
+//!   only when an operator triggers it
+//!   ([`Kernel::catch_up`](super::Kernel::catch_up), decision 14.166);
 //! - **catch-up**, a [`CatchUp`] the application runs, a step at a time
 //!   ([`CatchUp::step`], [`CatchUp::step_if_changed`]) or as a loop
 //!   ([`CatchUp::follow`]), on its own runtime: no thread of its own,

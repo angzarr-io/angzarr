@@ -1722,8 +1722,11 @@ mod resume {
         assert!(id[7] == 0 && id[9..].iter().all(|b| *b == 0), "{id:?}");
     }
 
+    /// Why: a start's cost must not grow with the store (decision
+    /// 14.166), so policy work a crash left owed is not run at start: it
+    /// waits, and a catch-up the host triggers in process runs it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn policy_work_owed_at_a_crash_is_resumed_at_start() {
+    async fn policy_work_owed_at_a_crash_waits_for_a_catch_up() {
         let dir = TestDir::new("angzarr-host-app");
         let db = dir.join("app.db");
 
@@ -1774,14 +1777,17 @@ mod resume {
         })
         .await
         .expect("the app runs");
-        let right: Vec<_> = app
-            .events(&cover("right", 1))
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|p| angzarr_embedded::angzarr_router::page_event(&p).cloned())
-            .collect();
-        assert_eq!(right, [Some(any(MET))], "resumed before any command");
+        let right = async || -> Vec<_> {
+            (app.events(&cover("right", 1)).await.unwrap().into_iter())
+                .map(|p| angzarr_embedded::angzarr_router::page_event(&p).cloned())
+                .collect()
+        };
+        assert_eq!(right().await, [], "a start runs no owed step");
+        let behind = angzarr_embedded::CatchUpScope::Behind(None);
+        let caught = app.catch_up(&(), "left-right", behind, &sampled(2)).await;
+        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome).collect();
+        assert_eq!(outcomes, [angzarr_embedded::CatchUpOutcome::CaughtUp]);
+        assert_eq!(right().await, [Some(any(MET))], "run once caught up");
         drop(app);
     }
 }
@@ -2116,7 +2122,7 @@ mod parts {
     /// records (decision 14.165): a host waiting on the projector's
     /// readiness must still be woken by the hold, never left waiting on a
     /// store that did not change. Here the event is stored by another
-    /// writer, the wait armed, and a resume holds the stream writing
+    /// writer, the wait armed, and a catch-up holds the stream writing
     /// nothing.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_host_waiting_on_readiness_is_woken_by_an_inline_transient_hold() {
@@ -2154,8 +2160,14 @@ mod parts {
             std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
         });
         assert!(waiting.await, "unchanged: it waits");
-        let resumed = app.resume_in(&(), &sampled(2)).await;
-        assert!(resumed.is_err(), "the projector's transient");
+        let behind = angzarr_embedded::CatchUpScope::Behind(None);
+        let caught = app.catch_up(&(), "left-view", behind, &sampled(2)).await;
+        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome).collect();
+        assert_eq!(
+            outcomes,
+            [angzarr_embedded::CatchUpOutcome::Held],
+            "transient"
+        );
         let woken = tokio::time::timeout(std::time::Duration::from_secs(5), changed).await;
         let held = woken
             .expect("woken by the hold")
@@ -2320,12 +2332,13 @@ mod parts {
         assert!(app.events(&cover("left", 2)).await.unwrap().is_empty());
     }
 
-    /// At start, each store the resolver names is resumed: the policy work
-    /// it owes is run, and a resume that fails is the application's to
-    /// read, by its store's key, the start going on. The crash is forced:
-    /// each store's `left` event is committed by a kernel with no policy.
+    /// At start, no store the resolver names is caught up (decision
+    /// 14.166): the policy work each owes waits, and the host catches a
+    /// handler up in each store by its key, a step's failure answered as
+    /// that stream's outcome. The crash is forced: each store's `left`
+    /// event is committed by a kernel with no policy.
     #[tokio::test(flavor = "multi_thread")]
-    async fn each_store_named_at_start_is_resumed_and_its_failure_kept() {
+    async fn each_stores_owed_work_waits_for_a_catch_up_by_its_key() {
         let projects = Projects::default();
         for (key, root) in [("ok", 1), ("broken", 2)] {
             let store = projects.store(&key.to_string()).await.unwrap();
@@ -2367,15 +2380,23 @@ mod parts {
             .start()
             .await
             .expect("the app starts");
-        let ok = app.events_in(&"ok".to_string(), &cover("right", 1)).await;
-        assert_eq!(ok.unwrap().len(), 1, "resumed before any command");
-        let resumed: Vec<&String> = app.resumed().iter().map(|(key, _)| key).collect();
-        assert_eq!(resumed, ["broken"], "{:?}", app.resumed());
-        assert_eq!(
-            app.resumed()[0].1.dead_letters().len(),
-            1,
-            "its letter answered"
-        );
+        let right = async |key: &str| {
+            let events = app.events_in(&key.to_string(), &cover("right", 1)).await;
+            events.unwrap().len()
+        };
+        assert_eq!((right("ok").await, right("broken").await), (0, 0), "waits");
+        assert!(app.resumed().is_empty(), "{:?}", app.resumed());
+        let mut answered = Vec::new();
+        for key in ["ok", "broken"] {
+            let behind = angzarr_embedded::CatchUpScope::Behind(None);
+            let (key_of, at) = (key.to_string(), sampled(2));
+            let caught = app.catch_up(&key_of, "left-right", behind, &at).await;
+            let caught = caught.expect("answered");
+            answered.extend(caught.iter().map(|c| (key, c.outcome, c.dead_lettered)));
+        }
+        use angzarr_embedded::CatchUpOutcome::{CaughtUp, Held};
+        assert_eq!(answered, [("ok", CaughtUp, 0), ("broken", Held, 1)]);
+        assert_eq!(right("ok").await, 1, "caught up");
     }
 }
 

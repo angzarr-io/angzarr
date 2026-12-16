@@ -84,6 +84,7 @@ use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
+use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, StreamCaughtUp};
 use angzarr_embedded::{
     CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
     HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
@@ -695,13 +696,15 @@ impl<R: Stores> AppBuilder<R> {
     /// may not open: any [`StoreError`]) fails the start with
     /// [`Misconfigured::StoreRefused`], carrying the refusal, never
     /// retried, the host's children stopped and its stores closed again
-    /// first (decision 14.164, C-1194). Then the policy work each
-    /// store [`Stores::at_start`] names still owes is resumed
-    /// ([`Kernel::resume`]: what a crash left between a commit and its
-    /// policies' steps) at [`started_at`]. A resume that fails does not
-    /// stop the start: the work stays the store's to owe, its step
-    /// dead-lettered and its position where `on_handler_failure` leaves it, and
-    /// the failure is the application's to read ([`App::resumed`]).
+    /// first (decision 14.164, C-1194). Then the outbox entries a crash
+    /// left unsent in each store [`Stores::at_start`] names are sent
+    /// ([`Kernel::resume`]) at [`started_at`]: the one thing a start does,
+    /// listing no stream and reading no history (decision 14.166). What
+    /// else a crash left owed is run when an event of its stream next
+    /// arrives, or at a catch-up an operator triggers
+    /// ([`App::catch_up`]). A send that fails does not stop the start: the
+    /// entry stays owed, and the failure is the application's to read
+    /// ([`App::resumed`]).
     ///
     /// Then its bus, if it hosts one ([`AppBuilder::bus_over`],
     /// [`AppBuilder::bus_from_store`]), is built, its subscriptions
@@ -1188,7 +1191,12 @@ impl<R: Stores> App<R> {
     /// The store of `key`, observed: every write and read the kernel makes
     /// on it sets and clears the runtime's conditions ([`Observed`]).
     async fn observed_of(&self, key: &R::Key) -> Result<Observed<R::Store>, KernelError> {
-        let (store, watch) = self.watched_store(key).await.map_err(KernelError::Store)?;
+        self.observed_store(key).await.map_err(KernelError::Store)
+    }
+
+    /// [`App::observed_of`], its store's failure as the store answered it.
+    async fn observed_store(&self, key: &R::Key) -> Result<Observed<R::Store>, StoreError> {
+        let (store, watch) = self.watched_store(key).await?;
         Ok(Observed::new(store, self.conditions.clone()).watched(watch))
     }
 
@@ -1244,10 +1252,11 @@ impl<R: Stores> App<R> {
         self.conditions.readiness()
     }
 
-    /// Runs the policy work the store of `key` still owes, by position
-    /// ([`Kernel::resume`]), at `sampled`: what the application runs for
-    /// a store it opens after start. What the steps recorded, and the dead
-    /// letters they wrote.
+    /// Sends the outbox entries a crash left unsent in the store of `key`
+    /// ([`Kernel::resume`]), at `sampled`: what the application runs for a
+    /// store it opens after start. It lists no stream and reads no history
+    /// (decision 14.166). What the sends recorded, and the dead letters
+    /// they wrote.
     pub async fn resume_in(
         &self,
         key: &R::Key,
@@ -1256,6 +1265,41 @@ impl<R: Stores> App<R> {
         let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
+    }
+
+    /// ListBehindStreams, in process (decision 14.167): each stream of
+    /// event handler `component`'s sources in the store of `key` (only
+    /// `aggregate`'s, when named) whose head is past its position
+    /// ([`Kernel::behind_streams`]). Only when asked: no start, serve or
+    /// readiness runs it.
+    pub async fn behind_streams(
+        &self,
+        key: &R::Key,
+        component: &str,
+        aggregate: Option<&str>,
+    ) -> Result<Vec<BehindStream>, CatchUpError> {
+        let store = self.observed_store(key).await;
+        let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
+        let kernel = self.kernel_in(key);
+        let behind = kernel.behind_streams(&store, component, aggregate);
+        off_worker(self.core.seams.may_block, behind).await
+    }
+
+    /// CatchUp, in process (decision 14.167): event handler `component`
+    /// handed `scope`'s streams in the store of `key` from its positions,
+    /// at `sampled` ([`Kernel::catch_up`]). Only when asked.
+    pub async fn catch_up(
+        &self,
+        key: &R::Key,
+        component: &str,
+        scope: CatchUpScope,
+        sampled: &Sampled,
+    ) -> Result<Vec<StreamCaughtUp>, CatchUpError> {
+        let store = self.observed_store(key).await;
+        let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
+        let kernel = self.kernel_in(key);
+        let caught = kernel.catch_up(&store, component, scope, sampled);
+        off_worker(self.core.seams.may_block, caught).await
     }
 
     /// The resumes at start that failed, by the key of their store

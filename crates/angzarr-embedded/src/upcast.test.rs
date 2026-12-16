@@ -934,7 +934,7 @@ fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
 
     let log = crate::MemoryDeadLetters::new();
     let kernel = crate::Kernel::new(&registry).log_with(&log);
-    kernel.resume(&store, &at(30)).ready().unwrap();
+    crate::toys::triggered(&kernel, &store, "bookkeeping", &at(30));
 
     let ledger_cover = crate::v1::Cover {
         aggregate: "ledger".to_string(),

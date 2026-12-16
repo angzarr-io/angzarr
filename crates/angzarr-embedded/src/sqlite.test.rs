@@ -462,9 +462,10 @@ async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
 }
 
 /// On a file: what a crash leaves owed (the command committed, its policy
-/// step never ran) is run by `resume` after reopening, once.
+/// step never ran) is run by no start after reopening (decision 14.166),
+/// and by a catch-up an operator triggers, once.
 #[tokio::test]
-async fn resume_after_reopening_runs_what_a_crash_left_owed() {
+async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let path = database();
@@ -477,11 +478,16 @@ async fn resume_after_reopening_runs_what_a_crash_left_owed() {
     }
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(&registry).log_with(&log);
-    for (round, expected) in [(0, 2), (1, 0)] {
+    let store = open(&path).await.unwrap();
+    let resumed = kernel.resume(&store, &sampled(20)).await.unwrap();
+    assert!(resumed.books().is_empty(), "a start runs nothing owed");
+    for (round, expected) in [(0, Some(2)), (1, None)] {
         let store = open(&path).await.unwrap();
-        let resumed = kernel.resume(&store, &sampled(20 + round)).await.unwrap();
-        let landed: usize = resumed.books().iter().map(|b| b.pages.len()).sum();
-        assert_eq!(landed, expected, "round {round}");
+        let behind = crate::CatchUpScope::Behind(None);
+        let at = sampled(21 + round);
+        let caught = kernel.catch_up(&store, "bookkeeping", behind, &at).await;
+        let positions: Vec<_> = (caught.unwrap().iter()).map(|c| c.position).collect();
+        assert_eq!(positions, Vec::from_iter(expected), "round {round}");
     }
     let store = open(&path).await.unwrap();
     let book = crate::v1::EventBook {
@@ -657,16 +663,15 @@ async fn a_caught_up_catch_up_reads_each_stream_once() {
     assert_eq!(ten - five, 5, "one read for each stream more: {spent:?}");
 }
 
-// ------------------------------------------------------ a resume's cost
+// ------------------------------------------------------ a start's cost
 
-/// A resume over settled streams costs the same statements for each: its
-/// round trips over 2N streams are twice its round trips over N, plus the
-/// same fixed few (the listings), so nothing it does per stream looks at
-/// every other stream. (That the statements themselves search one stream,
-/// not its whole aggregate, is angzarr-store-sqlite's
-/// `a_read_of_one_stream_searches_that_stream_alone`.)
+/// A start's cost does not grow with the store (decision 14.166: an
+/// application over about 740,000 events outlasted its supervisor's start
+/// limit): over 0, 20 and 40 streams owing nothing, `resume` spends the
+/// same round trips, for it lists no stream and reads no event, only the
+/// outbox entries a crash left unsent.
 #[tokio::test]
-async fn a_resumes_round_trips_grow_with_its_streams_linearly() {
+async fn a_starts_round_trips_do_not_grow_with_the_store() {
     let mut registry = toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let store = open_in_memory().await.unwrap();
@@ -694,8 +699,44 @@ async fn a_resumes_round_trips_grow_with_its_streams_linearly() {
     let [none, twenty, forty] = spent[..] else {
         unreachable!()
     };
-    assert!(twenty > none, "each stream is read: {spent:?}");
-    assert_eq!(forty - none, 2 * (twenty - none), "{spent:?}");
+    assert_eq!((none, none), (twenty, forty), "{spent:?}");
+}
+
+/// The behind diagnostic's cost is per stream, never per event (decision
+/// 14.166): over 20 and 40 streams of the same length its round trips
+/// grow with the streams alone, and doubling every stream's events
+/// changes nothing.
+#[tokio::test]
+async fn the_behind_diagnostics_round_trips_grow_with_its_streams_not_their_events() {
+    let mut registry = toys::registry();
+    registry.declared_policy(Bookkeeping).unwrap();
+    let plain = toys::registry();
+    let store = open_in_memory().await.unwrap();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let behind = async |store: &SqliteStore| {
+        let before = store.round_trips();
+        let answered = kernel.behind_streams(store, "bookkeeping", None).await;
+        (answered.unwrap().len(), store.round_trips() - before)
+    };
+    let opened = async |from: u128, to: u128| {
+        for n in from..to {
+            let book = toys::command(cover("account", n + 1), AccountCmd::Open.to_any()).id(1);
+            handle::<toys::Account>(&store, &plain, book).await.unwrap();
+        }
+    };
+    opened(0, 20).await;
+    let (twenty, at_twenty) = behind(&store).await;
+    opened(20, 40).await;
+    let (forty, at_forty) = behind(&store).await;
+    for n in 0..40u128 {
+        let book = toys::command(cover("account", n + 1), AccountCmd::Deposit(1).to_any()).id(2);
+        handle::<toys::Account>(&store, &plain, book).await.unwrap();
+    }
+    let (longer, at_longer) = behind(&store).await;
+    assert_eq!((twenty, forty, longer), (20, 40, 40));
+    assert!(at_forty > at_twenty, "per stream: {at_twenty}, {at_forty}");
+    assert_eq!(at_longer, at_forty, "never per event");
 }
 
 #[cfg(feature = "purge")]

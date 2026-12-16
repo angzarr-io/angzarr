@@ -243,8 +243,9 @@ fn a_run_that_does_not_decode_moves_past_under_every_setting() {
 /// Decision 14.165 (C-1147, C-1208): an inline projector's retryable
 /// failure with retrying off writes no letter; the stream is held in the
 /// runtime's memory, named until a later run on it lands, and a restart
-/// (a fresh memory) holds nothing: the stream is work owed, run by a
-/// resume. Guards a transient dead-lettered, or a hold nobody can see.
+/// (a fresh memory) holds nothing: the stream is work owed, run when the
+/// stream's next event arrives (decision 14.166). Guards a transient
+/// dead-lettered, or a hold nobody can see.
 #[test]
 fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
     let projector = Fails::on(&[cover("account", 1)], How::Retryable);
@@ -272,13 +273,23 @@ fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
     let restarted = kernel();
     assert!(restarted.held_in_memory("summary").is_empty(), "memory");
     projector.mended();
-    let resumed = running.resume(&store, &at(30)).ready();
+    let resumed = restarted.resume(&store, &at(30)).ready();
     assert!(resumed.is_ok(), "{:?}", resumed.err());
-    assert_eq!(projector.seen_on(&cover("account", 1)), [0, 1, 2], "owed");
+    let seen = projector.seen_on(&cover("account", 1));
+    assert!(seen.is_empty(), "a start hands nothing: {seen:?}");
+    let next = restarted
+        .handle::<Account, _>(&store, deposit(1, 7, 4), &at(31))
+        .ready();
+    assert!(next.is_ok(), "the next event lands");
+    assert_eq!(
+        projector.seen_on(&cover("account", 1)),
+        [0, 1, 2, 3],
+        "the owed events, then the new one, in order"
+    );
     assert!(log.letters().is_empty());
     assert!(
-        running.held_in_memory("summary").is_empty(),
-        "a run that lands releases the hold"
+        restarted.held_in_memory("summary").is_empty(),
+        "a run that lands holds nothing"
     );
 }
 
@@ -326,8 +337,13 @@ fn under_skip_one_call_projects_what_follows_a_failure() {
     let plain = registry_without();
     opened(&store, &plain, 1, 0);
     opened(&store, &plain, 2, 0);
-    let resumed = kernel.resume(&store, &at(30)).ready();
-    assert!(resumed.is_err(), "the failure is the call's answer");
+    let caught = crate::toys::triggered(&kernel, &store, "summary", &at(30));
+    let outcomes: Vec<_> = caught
+        .iter()
+        .map(|c| (c.outcome, c.dead_lettered))
+        .collect();
+    let caught_up = crate::CatchUpOutcome::CaughtUp;
+    assert_eq!(outcomes, [(caught_up, 1), (caught_up, 0)], "one call, both");
     assert_eq!(log.letters().len(), 1);
     assert_eq!(position(&store, "summary", &cover("account", 1)), 2);
     assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1], "same call");

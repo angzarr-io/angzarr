@@ -164,21 +164,24 @@ fn nth(n: u128) -> CommandBook {
 }
 
 /// Why: a projector registered after its source has history has no
-/// position, so it starts each stream at 0: the
-/// application's resume hands it the whole history, and marks it past,
-/// or a projection added to a running system would never see what came
-/// before it.
+/// position, so it starts each stream at 0: a start hands it nothing
+/// (decision 14.166), and the stream's next event hands it the whole
+/// history first, then the event, and marks it past, or a projection
+/// added to a running system would never see what came before it.
 #[test]
-fn a_projector_registered_after_history_is_handed_it_on_resume() {
+fn a_projector_registered_after_history_is_handed_it_with_the_next_event() {
     let store = MemoryStore::new();
     let without = registry();
     handled(&store, &without, nth(1), 1).unwrap();
     handled(&store, &without, nth(2), 2).unwrap();
 
     let seen = Sequences::default();
-    resumed(&store, &projecting(&seen)).expect("resumed");
-    assert_eq!(seen.books(), [vec![0, 1]], "the history, from 0");
-    assert_eq!(position(&store, SEEN, &cover("account", 1)), 2);
+    let ours = projecting(&seen);
+    resumed(&store, &ours).expect("resumed");
+    assert!(seen.books().is_empty(), "a start hands nothing");
+    handled(&store, &ours, nth(3), 3).unwrap();
+    assert_eq!(seen.books(), [vec![0, 1], vec![2]], "the history, from 0");
+    assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
 }
 
 /// Why: a restart is a new process holding nothing in memory: it must
@@ -705,55 +708,6 @@ fn a_store_failure_after_a_named_projectors_own_is_a_simple_calls_answer() {
     let stored = coded_diagnostic::Report::of(&KernelError::Store(injected()));
     assert_eq!(cause, &stored, "the store's");
     assert!(seen.books().is_empty(), "nothing handed");
-}
-
-/// Why: of what a resume meets, a store failure is its answer, whatever
-/// failed before it (owner's ruling "store wins everywhere", 2026-12-12):
-/// here a policy's step fails on its own (its bug, dead-lettered), then
-/// the store cannot say where a projector is, catching it up. Guards the
-/// store's failure lost behind the step's own: the caller told a policy
-/// failed, never that the projectors were not caught up.
-#[test]
-fn a_store_failure_catching_up_after_a_steps_own_is_resumes_answer() {
-    use crate::toys::Declares as _;
-    let store = Faulted::default();
-    crate::toys::opened(store.memory(), &registry(), 1, 13);
-    let seen = Sequences::default();
-    let mut ours = projecting(&seen);
-    ours.declared_policy(crate::toys::Unlucky).unwrap();
-    store.at_seen(AtSeen::Fails);
-    let kernel = Kernel::new(&ours).on_retryable(no_retries());
-    let resumed = kernel.resume(&store, &at(20)).ready();
-    assert!(
-        matches!(&resumed, Err(Failure::Kernel(KernelError::Store(_)))),
-        "the store's: {:?}",
-        resumed.err()
-    );
-    assert!(seen.books().is_empty(), "nothing handed");
-}
-
-/// Why: of two store failures a resume meets, the first stands, as
-/// everywhere a store failure is kept: here a policy's step cannot be
-/// written, then the store cannot say where a projector is. Guards the
-/// catch-up's store failure displacing the step's, the caller told of the
-/// catch-up when the step it must run again failed first.
-#[test]
-fn a_store_failure_settling_stands_over_the_catch_ups() {
-    use crate::toys::Declares as _;
-    let store = Faulted::default();
-    crate::toys::opened(store.memory(), &registry(), 1, 5);
-    let seen = Sequences::default();
-    let mut ours = projecting(&seen);
-    ours.declared_policy(crate::toys::Unlucky).unwrap();
-    store.inner.fail([Fault::Unavailable]);
-    store.at_seen(AtSeen::Fails);
-    let kernel = Kernel::new(&ours).on_retryable(no_retries());
-    let resumed = kernel.resume(&store, &at(20)).ready();
-    assert!(
-        matches!(&resumed, Err(Failure::Downstream(downstream)) if matches!(downstream.error, crate::StepError::Kernel(KernelError::Store(_)))),
-        "the step's: {:?}",
-        resumed.err()
-    );
 }
 
 /// Why: a named projector's mark the store refuses leaves the call's

@@ -337,6 +337,26 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"(\w+)" failed with a retryable status on an event of order "([\w-]+)", and its position stayed$"#,
         |w, c| Box::pin(async move { failed_retryable(w, c.arg(0), c.arg(1)).await }),
     ),
+    given(r"^the runtime has restarted$", |w, _| {
+        Box::pin(crate::tests::handler_failure::restarts(w))
+    }),
+    when(
+        r#"^a command to order "([\w-]+)" writes its next event$"#,
+        |w, c| {
+            Box::pin(async move {
+                let cover = w.cover("order", &c.arg::<String>(0));
+                w.begin();
+                w.record(&cover, EVENT, None).await;
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" projects the event it failed on, then the new event, in sequence order$"#,
+        |w, c| {
+            projects_both(w, c.arg(0));
+            done()
+        },
+    ),
     given(r#"^"(\w+)"'s business code no longer fails$"#, |w, c| {
         no_longer_fails(w, c.arg(0));
         done()
@@ -687,6 +707,27 @@ async fn failed_retryable(w: &mut Coordinator, name: String, order: String) {
     w.readied.held.push(cover);
 }
 
+/// The event the projector failed on, owed after the restart (the hold
+/// was the runtime's memory), handed in the new event's catch-up, first.
+fn projects_both(w: &mut Coordinator, name: String) {
+    let inline = inline_named(w, &name).expect("the projector");
+    let held = w
+        .readied
+        .held
+        .first()
+        .expect("the stream it failed on")
+        .clone();
+    let projected: Vec<_> = (inline.projected.lock().unwrap().iter())
+        .filter(|(stream, _)| *stream == held)
+        .map(|(_, event)| event.clone())
+        .collect();
+    assert_eq!(
+        projected,
+        [EVENT, EVENT],
+        "the held event, then the new one"
+    );
+}
+
 fn no_longer_fails(w: &mut Coordinator, name: String) {
     let inline = inline_named(w, &name).expect("the projector");
     inline.failing.lock().unwrap().clear();
@@ -769,7 +810,7 @@ fn parking_policy(w: &mut Coordinator, name: String) {
 }
 
 /// The letters `name` keeps about order `order`, as the store keeps them.
-fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLetter> {
+pub(crate) fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLetter> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -785,8 +826,8 @@ fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLetter> {
 /// The held trigger handed again, as a broker's redelivery hands it: it
 /// fails again, under the key of the letter kept first. The runtime never
 /// hands a parked trigger again itself (decision 14.163), so the
-/// redelivery is a resume by a kernel that does not read the park (SKIP),
-/// its letter placed at the same trigger.
+/// redelivery is a catch-up by a kernel that does not read the park
+/// (SKIP), its letter placed at the same trigger.
 async fn delivered_again(w: &mut Coordinator, name: String) {
     let order = w.order();
     let first = kept_for(w, &name, &order);
@@ -794,7 +835,7 @@ async fn delivered_again(w: &mut Coordinator, name: String) {
     w.readied.first_kept = first.into_iter().next();
     let raised = w.log.letters().len();
     let parking = std::mem::replace(&mut w.failure_setting, OnHandlerFailure::Skip);
-    let _resumed = w.resume().await;
+    w.catch_up_all().await;
     w.failure_setting = parking;
     assert!(w.log.letters().len() > raised, "it failed again");
 }
@@ -1022,9 +1063,23 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
     if !subscriptions.is_empty() {
         builder = builder.bus_from_store(EVERY, subscriptions);
     }
+    // An inline projector failing still holds its stream in the memory
+    // of the runtime that ran it (decision 14.165), which a start never
+    // rebuilds (decision 14.166): the App catches it up, as an operator
+    // triggers it, so its own memory holds what the Givens' runtime did.
+    let failing: Vec<String> = (w.readied.inline.iter())
+        .filter(|p| !p.failing.lock().unwrap().is_empty())
+        .map(|p| p.name.clone())
+        .collect();
+    let sampled = w.next_sample();
     let readied = &w.readied;
     let read = runtime.block_on(async {
         let app = builder.start().await.expect("the app starts");
+        for name in &failing {
+            let behind = angzarr_embedded::CatchUpScope::Behind(None);
+            let caught = app.catch_up(&(), name, behind, &sampled).await;
+            caught.expect("the catch-up is answered");
+        }
         let read = tokio::time::timeout(PATIENCE, async {
             let mut now = app
                 .readiness(name)

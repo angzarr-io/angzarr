@@ -1129,7 +1129,8 @@ fn sends_one_for_each(
 async fn policy_reacts_to_stream(w: &mut Coordinator, order: String) {
     w.speak_of(&order);
     w.begin();
-    w.resume().await.expect("the policy reacts");
+    let caught = w.catch_up_all().await;
+    assert!(!caught.is_empty(), "the policy reacts");
 }
 
 /// The produced provenance of each `command` `aggregate`'s `root` handled.

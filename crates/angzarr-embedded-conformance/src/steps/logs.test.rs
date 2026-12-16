@@ -263,7 +263,7 @@ fn record_answered(
 async fn logs_and_retries(w: &mut Coordinator) {
     let before = w.logged.of(log::FACT).len();
     assert!(before > 0, "the failure is logged");
-    let _ = w.resume().await;
+    w.catch_up_all().await;
     assert!(
         w.logged.of(log::FACT).len() > before,
         "sent again, and logged again"
@@ -274,7 +274,7 @@ async fn logs_and_retries(w: &mut Coordinator) {
 /// Q4): a catch-up owes nothing, and sends nothing again.
 async fn logs_and_skips(w: &mut Coordinator) {
     let skipped = one(w, log::FACT);
-    let _ = w.resume().await;
+    w.catch_up_all().await;
     assert_eq!(w.logged.of(log::FACT).len(), 1, "not sent again");
     let fact_type = field(&skipped, log::FACT_TYPE);
     let letters = format!("{:?}", w.log.letters());
@@ -330,11 +330,12 @@ async fn sent_until_recorded(w: &mut Coordinator, fact: String) {
     let (held, at) = position_at(w, &name, &trigger);
     assert!(held <= at, "held at its trigger while the fact fails");
     let failed = facts_logged(w, &fact).len();
-    let _ = w.resume().await;
+    w.catch_up_all().await;
     assert!(facts_logged(w, &fact).len() > failed, "sent again");
     w.business(&output).every(|a| a.refuse = None);
-    let resumed = w.resume().await;
-    assert!(resumed.is_ok(), "{:?}", resumed.err());
+    let caught = w.catch_up_all().await;
+    let outcome = angzarr_embedded::CatchUpOutcome::CaughtUp;
+    assert!(caught.iter().all(|c| c.outcome == outcome), "{caught:?}");
 }
 
 fn unlettered_and_logged(w: &mut Coordinator) {

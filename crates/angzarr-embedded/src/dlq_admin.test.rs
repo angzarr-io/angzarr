@@ -180,7 +180,7 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
     .ready()
     .unwrap();
     assert_eq!(deleted.answer, Deleted::Removed);
-    assert!(matches!(deleted.resumed, Some(Ok(_))), "{deleted:?}");
+    assert!(matches!(deleted.caught_up, Some(Ok(_))), "{deleted:?}");
     assert!(parked.kept().is_empty(), "the letter is gone");
     let past = letter_past(&letter);
     assert_eq!(
@@ -195,7 +195,7 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
     .ready()
     .unwrap();
     assert_eq!(again.answer, Deleted::NoEntry);
-    assert!(again.resumed.is_none(), "nothing released");
+    assert!(again.caught_up.is_none(), "nothing released");
 }
 
 /// `diagnostic`'s args, each by name, its value as text.
@@ -240,7 +240,7 @@ fn a_replay_that_lands_hands_the_letter_and_what_waited_in_order() {
     .unwrap();
     assert_eq!(replayed.answer.replay.outcome, ReplayOutcome::Applied);
     assert_eq!(replayed.answer.replay.replayed_at, at(30).now);
-    assert!(matches!(replayed.resumed, Some(Ok(_))), "{replayed:?}");
+    assert!(matches!(replayed.caught_up, Some(Ok(_))), "{replayed:?}");
     assert_eq!(
         parked.projector.seen_on(&cover("account", 1)),
         [0, 1, 2, 3],
@@ -288,7 +288,7 @@ fn a_replay_that_fails_again_is_recorded_failed_and_the_letter_stays_as_kept() {
         "the new failure"
     );
     assert_eq!(cause(&letter.letter.letter.why), unhandled("toy-view-down"));
-    assert!(replayed.resumed.is_none(), "nothing released");
+    assert!(replayed.caught_up.is_none(), "nothing released");
     let kept = parked.letter();
     assert_eq!(kept.letter, letter.letter, "keep-first: unchanged");
     assert_eq!(kept.id, letter.id);
@@ -324,6 +324,11 @@ fn clearing_the_last_holding_letter_lifts_the_halt_and_wakes_the_memory() {
     assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()), "woken");
     assert!(!parked.kernel().halted("summary", 0));
     assert_eq!(parked.projector.seen_on(&cover("account", 2)), [0, 1, 2]);
+    let caught = deleted.caught_up.expect("released").expect("caught up");
+    assert!(
+        (caught.iter()).any(|c| c.cover == cover("account", 2)),
+        "every stream it is behind on, the halt lifted: {caught:?}"
+    );
 }
 
 /// C-1029: a get or a replay of an id with no letter is NOT_FOUND under

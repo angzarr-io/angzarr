@@ -13,19 +13,20 @@
 //! position left past it; a refusal callback's letter runs that callback
 //! again, handed the refused command as it was. A halt is the runtime's
 //! memory ([`RuntimeMemory`]): re-derived once a letter is released, it
-//! lifts when no letter holds the handler any more, and what was owed
-//! then runs ([`Kernel::resume`]).
+//! lifts when no letter holds the handler any more, and the handler is
+//! then caught up on the released letter's stream ([`Released`]).
 
 use std::fmt;
 
 use angzarr_ports::{
-    Against, CountsAgainst, DeadLetterAt, DeadLetterStore, KeptLetter, LetterId, Mark, Replay,
-    ReplayOutcome, Write,
+    Against, CountsAgainst, DeadLetterAt, DeadLetterStore, KeptLetter, LetterId, ListStreams, Mark,
+    Processed, Replay, ReplayOutcome, Write,
 };
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, ComponentKind};
 use coded_diagnostic::{code, Arg, Diagnostic};
 
+use super::catch_up::{CatchUpError, CatchUpScope, StreamCaughtUp};
 use super::*;
 use crate::diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 
@@ -49,22 +50,17 @@ pub struct Replayed {
 }
 
 /// An admin call's answer, and what ran because of it: a letter that held
-/// its handler released, what its handler was owed is run at once
-/// ([`Kernel::resume`]), its outcome in `resumed`; `None` when the call
-/// released nothing, or its handler is halted still.
+/// its handler released, the handler is caught up at once
+/// ([`Kernel::catch_up`]), its waiting events handed in order: on the
+/// letter's stream, or, when the release lifted its halt, on every stream
+/// it is behind on (an event of each may have arrived while it was
+/// halted). Each stream's answer in `caught_up`; `None` when the call
+/// released nothing, its handler is halted still, or a bus serves it (the
+/// bus hands a stream when an event of it next arrives).
+#[derive(Debug)]
 pub struct Released<T> {
     pub answer: T,
-    pub resumed: Option<Result<Recorded, Failure<Infallible>>>,
-}
-
-impl<T: fmt::Debug> fmt::Debug for Released<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let resumed = (self.resumed.as_ref()).map(|resumed| resumed.as_ref().map(drop));
-        f.debug_struct("Released")
-            .field("answer", &self.answer)
-            .field("resumed", &resumed)
-            .finish()
-    }
+    pub caught_up: Option<Result<Vec<StreamCaughtUp>, CatchUpError>>,
 }
 
 /// Why an admin call failed, under the spec's keys (dlq-admin.md).
@@ -179,7 +175,7 @@ impl<'k> Kernel<'k> {
     /// never handing them (dlq-admin.md: the parked stream moves past
     /// without the event). Then what it held is released ([`Released`]).
     /// Idempotent: an id with no letter is [`Deleted::NoEntry`].
-    pub async fn delete_dead_letter<S: Store + DeadLetterStore>(
+    pub async fn delete_dead_letter<S: Store + DeadLetterStore + ListStreams + Processed>(
         &self,
         store: &S,
         id: LetterId,
@@ -188,7 +184,7 @@ impl<'k> Kernel<'k> {
         let Some(kept) = store.kept_letter(id).await.map_err(unavailable)? else {
             return Ok(Released {
                 answer: Deleted::NoEntry,
-                resumed: None,
+                caught_up: None,
             });
         };
         let handler = kept.letter.letter.source_component.as_str();
@@ -207,13 +203,16 @@ impl<'k> Kernel<'k> {
             ..Write::by(handler)
         };
         store.write(write).await.map_err(unavailable)?;
-        let resumed = match held {
-            Some(_) => self.released(store, handler, sampled).await,
+        let caught_up = match held {
+            Some(_) => {
+                self.released(store, handler, &kept.letter.stream, sampled)
+                    .await
+            }
             None => None,
         };
         Ok(Released {
             answer: Deleted::Removed,
-            resumed,
+            caught_up,
         })
     }
 
@@ -234,7 +233,7 @@ impl<'k> Kernel<'k> {
     /// `ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN`, and the call
     /// succeeds. A replay that lands releases what the letter held
     /// ([`Released`]).
-    pub async fn replay_dead_letter<S: Store + DeadLetterStore>(
+    pub async fn replay_dead_letter<S: Store + DeadLetterStore + ListStreams + Processed>(
         &self,
         store: &S,
         id: LetterId,
@@ -254,15 +253,18 @@ impl<'k> Kernel<'k> {
         if !recorded.map_err(unavailable)? {
             return Err(DlqAdminError::NotFound { id });
         }
-        let resumed = match replay.outcome.landed() {
-            true => self.released(store, handler, sampled).await,
+        let caught_up = match replay.outcome.landed() {
+            true => {
+                self.released(store, handler, &kept.letter.stream, sampled)
+                    .await
+            }
             false => None,
         };
         let answer = Replayed {
             correlation_id: correlation_of(letter),
             replay,
         };
-        Ok(Released { answer, resumed })
+        Ok(Released { answer, caught_up })
     }
 
     /// `kept` redelivered, by its payload: the replay it came to.
@@ -481,28 +483,38 @@ impl<'k> Kernel<'k> {
         kept.map_err(|e| Report::of(&e))
     }
 
-    /// What a letter of `handler`'s released: its halt re-derived from the
-    /// letters still holding it (decision 14.165; lifted at none, the
-    /// memory's waiters woken), then, unless it is halted still, what was
-    /// owed run ([`Kernel::resume`]).
-    async fn released<S: Store>(
+    /// What a letter of `handler`'s on `stream` released: its halt
+    /// re-derived from the letters still holding it (decision 14.165;
+    /// lifted at none, the memory's waiters woken), then, unless it is
+    /// halted still, `handler` caught up: on `stream`, the events that
+    /// waited behind the letter handed in order, or, when its halt lifted,
+    /// on every stream it is behind on. A handler the registry does not
+    /// run (a bus serves it) is left to its bus.
+    async fn released<S: Store + ListStreams + Processed>(
         &self,
         store: &S,
         handler: &str,
+        stream: &Cover,
         sampled: &Sampled,
-    ) -> Option<Result<Recorded, Failure<Infallible>>> {
+    ) -> Option<Result<Vec<StreamCaughtUp>, CatchUpError>> {
         let letters = CallLetters::new(self.dead_letters, None);
         let mut port = StorePort::new(store, &letters, self.publishing());
         let sources = self.registry.sources_of(handler);
         let held = match port.held_streams(handler, &sources).await {
             Ok(held) => held,
-            Err(e) => return Some(Err(Failure::Kernel(KernelError::Store(e)))),
+            Err(cause) => return Some(Err(CatchUpError::StoreUnavailable { cause })),
         };
         let setting = self.failure_setting(handler);
+        let was_halted = self.memory.is_halted(handler);
         if (self.memory).halted(handler, (setting, held.len()), self.metrics) {
             return None;
         }
-        Some(self.resume(store, sampled).await)
+        self.handler_named(handler).ok()?;
+        let scope = match was_halted {
+            true => CatchUpScope::Behind(None),
+            false => CatchUpScope::Stream(stream.clone()),
+        };
+        Some(self.catch_up(store, handler, scope, sampled).await)
     }
 }
 

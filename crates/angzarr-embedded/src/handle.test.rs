@@ -2,8 +2,9 @@
 //! handling step, never a chain. A command commits on its own stream; each
 //! policy step after it is one atomic write to one stream, committed with
 //! the policy's position on its source; a step that fails keeps every commit before it, and a step left
-//! undone (a crash, a failed store) is resumed by position, deduplicated by
-//! its derived command id. The call waits for the chain to settle.
+//! undone (a crash, a failed store) is run by position when its stream's
+//! next event arrives or at a triggered catch-up, deduplicated by its
+//! derived command id. The call waits for the chain to settle.
 
 use crate::toys::Declares as _;
 use angzarr_ports::faulty::{Fault, FaultyStore};
@@ -23,8 +24,8 @@ use crate::{
 
 use crate::toys::{
     accepted, at, command, cover, cover_in, ledger, ledger_root, opened, payloads, registry,
-    two_ledgers, two_ledgers_root, Account, AccountCmd, Bookkeeping, Edit, Ledger, TwoLedgers,
-    Undecodable, Unlucky, LEDGER_LIMIT,
+    stored, triggered, two_ledgers, two_ledgers_root, Account, AccountCmd, Bookkeeping, Edit,
+    Ledger, TwoLedgers, Undecodable, Unlucky, LEDGER_LIMIT,
 };
 
 /// Event `sequence` of `stream`, as a cause names it.
@@ -554,10 +555,8 @@ fn an_editions_settle_upcasts_only_the_events_a_policy_is_handed() {
     registry.declared_policy(Bookkeeping).unwrap();
     crate::toys::caught_up(&store, &registry, &main);
     let before = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst);
-    Kernel::new(&registry)
-        .resume(&store, &at(40))
-        .ready()
-        .unwrap();
+    let caught = triggered(&Kernel::new(&registry), &store, "bookkeeping", &at(40));
+    assert!(!caught.is_empty(), "the edition's stream is owed");
     let upcast = CREDITED_UPCAST.load(std::sync::atomic::Ordering::SeqCst) - before;
     assert_eq!(upcast, 0, "main's events below the fork are no policy's");
     let recorded: Vec<i64> = (pages(&store, &ledger).iter())
@@ -1422,8 +1421,13 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
     assert!(!kernel().halted("unlucky", 1), "a restart lifts it early");
 
     delete_letters(&store, &registry, &cover("account", 2));
-    let resumed = running.resume(&store, &at(32)).ready();
-    assert!(resumed.is_ok(), "{:?}", resumed.err());
+    let caught = triggered(&running, &store, "unlucky", &at(32));
+    assert!(
+        caught
+            .iter()
+            .all(|c| c.outcome == crate::CatchUpOutcome::CaughtUp),
+        "{caught:?}"
+    );
     assert!(
         position(&store, "unlucky", &cover("account", 3)) > lucky_at,
         "no letter holds it: it runs again"
@@ -1434,9 +1438,9 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
 /// flowing at once" (handler_failure.feature, C-1157): one call handing a
 /// policy several owed events of a stream, the one it fails on is
 /// dead-lettered and passed, and the events after it are handed in the
-/// same call, the failure still the call's answer. Guards an inline run
-/// that stops at the first failure, leaving later events owed until the
-/// next commit or resume.
+/// same call, its letter counted in the call's answer. Guards an inline
+/// run that stops at the first failure, leaving later events owed until
+/// the next commit or catch-up.
 #[test]
 fn under_skip_one_call_hands_the_events_after_a_failure() {
     let plain = registry();
@@ -1449,8 +1453,12 @@ fn under_skip_one_call_hands_the_events_after_a_failure() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_handler_failure(OnHandlerFailure::Skip);
-    let resumed = kernel.resume(&store, &at(30)).ready();
-    assert!(resumed.is_err(), "the failure is the call's answer");
+    let caught = triggered(&kernel, &store, "unlucky", &at(30));
+    assert_eq!(
+        (caught.len(), caught[0].outcome, caught[0].dead_lettered),
+        (1, crate::CatchUpOutcome::CaughtUp, 1),
+        "{caught:?}"
+    );
     assert_eq!(log.letters().len(), 1, "the unlucky deposit, lettered");
     assert_eq!(
         position(&store, "unlucky", &cover("account", 1)),
@@ -1525,7 +1533,7 @@ fn under_skip_a_stream_parked_under_park_moves_past() {
     let skipping = Kernel::new(&registry)
         .log_with(&log)
         .on_handler_failure(OnHandlerFailure::Skip);
-    let _again = skipping.resume(&store, &at(31)).ready();
+    let _again = triggered(&skipping, &store, "unlucky", &at(31));
     assert_eq!(log.lines().len(), 2, "handed again, and failed again");
     assert_eq!(
         position(&store, "unlucky", &cover("account", 1)),
@@ -2007,11 +2015,11 @@ fn a_policy_step_moves_its_position_in_its_own_write_after_its_events() {
 /// and writes nothing more: its policy's position stays where the last
 /// committed step put it. The account is opened with the policy registered,
 /// so the position past the opening is an ordinary step's. The call fails
-/// with the store's error, to be retried; `Kernel::resume` runs what is
-/// owed from each policy's position, and running it again finds nothing
-/// more.
+/// with the store's error, to be retried. A start runs nothing of it
+/// (decision 14.166): the stream's next commit catches the policy up from
+/// its position first, the owed step, then the new event's.
 #[test]
-fn a_step_the_store_failed_is_resumed_by_position() {
+fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
@@ -2063,17 +2071,28 @@ fn a_step_the_store_failed_is_resumed_by_position() {
     assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
 
     let resumed = kernel.resume(&store, &at(31)).ready().unwrap();
+    assert!(resumed.books().is_empty(), "a start runs no owed step");
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 2);
+    (kernel
+        .handle::<Account, _>(&store, deposit(4, 5), &at(32))
+        .ready())
+    .unwrap();
+    let ledger = stored(store.inner(), &ledger_cover());
     assert_eq!(
-        payloads::<ledger::Recorded>(resumed.books()),
-        [ledger::Recorded {
-            source_sequence: 2,
-            cents: 25
-        }]
+        payloads::<ledger::Recorded>(&[ledger])[2..],
+        [
+            ledger::Recorded {
+                source_sequence: 2,
+                cents: 25
+            },
+            ledger::Recorded {
+                source_sequence: 3,
+                cents: 5
+            }
+        ],
+        "the owed step first, then the new event's, in stream order"
     );
-    assert_eq!(position(store.inner(), "bookkeeping", &account), 3);
-    let again = kernel.resume(&store, &at(32)).ready().unwrap();
-    assert!(again.books().is_empty(), "nothing more owed");
-    assert_eq!(pages(store.inner(), &ledger_cover()).len(), 3);
+    assert_eq!(position(store.inner(), "bookkeeping", &account), 4);
 }
 
 /// Account events → a sweep of account 9, which holds nothing: a policy
@@ -2590,10 +2609,13 @@ fn a_step_whose_answer_was_lost_is_found_applied_and_finishes_the_chain() {
     a_step_found_applied_on_its_retry_finishes_the_chain(failing(1, Fault::LandsThenFails));
 }
 
-/// A policy added to an aggregate with history owes it everything: `resume`
-/// runs it from the start (position 0), one step per event.
+/// A policy added to an aggregate with history owes it everything, and a
+/// start runs none of it (decision 14.166): a catch-up an operator
+/// triggers runs it from the start (position 0), one step per event,
+/// stream by stream, each answered caught up from no position. Guards a
+/// start that walks the store, and a catch-up that skips history.
 #[test]
-fn resume_runs_a_new_policy_over_its_sources_history() {
+fn a_catch_up_runs_a_new_policy_over_its_sources_history() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
@@ -2602,9 +2624,19 @@ fn resume_runs_a_new_policy_over_its_sources_history() {
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 7);
     opened(&store, &plain, 2, 9);
-    let resumed = kernel.resume(&store, &at(40)).ready().unwrap();
+    let resumed = kernel.resume(&store, &at(39)).ready().unwrap();
+    assert!(resumed.books().is_empty(), "a start runs nothing owed");
+    let caught = triggered(&kernel, &store, "bookkeeping", &at(40));
+    let answered: Vec<_> = (caught.iter())
+        .map(|c| (c.from_position, c.position, c.outcome, c.done, c.total))
+        .collect();
+    let caught_up = crate::CatchUpOutcome::CaughtUp;
     assert_eq!(
-        payloads::<ledger::Recorded>(resumed.books())
+        answered,
+        [(None, 2, caught_up, 1, 2), (None, 2, caught_up, 2, 2)]
+    );
+    assert_eq!(
+        payloads::<ledger::Recorded>(&[stored(&store, &ledger_cover())])
             .iter()
             .map(|r| (r.source_sequence, r.cents))
             .collect::<Vec<_>>(),
@@ -2620,7 +2652,7 @@ fn resume_runs_a_new_policy_over_its_sources_history() {
 /// is run again from the position and deduplicated by its derived command
 /// id: nothing lands twice.
 #[test]
-fn a_resumed_step_that_already_landed_is_a_duplicate() {
+fn a_caught_up_step_that_already_landed_is_a_duplicate() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
@@ -2628,13 +2660,13 @@ fn a_resumed_step_that_already_landed_is_a_duplicate() {
     let kernel = Kernel::new(&registry).log_with(&log);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
-    kernel.resume(&store, &at(30)).ready().unwrap();
+    triggered(&kernel, &store, "bookkeeping", &at(30));
     let account = cover("account", 1);
     crate::testing::mark(&store, "bookkeeping", sref(&account), 0)
         .ready()
         .unwrap();
-    let resumed = kernel.resume(&store, &at(31)).ready().unwrap();
-    assert!(resumed.books().iter().all(|b| b.pages.is_empty()));
+    let caught = triggered(&kernel, &store, "bookkeeping", &at(31));
+    assert_eq!(caught.len(), 1, "{caught:?}");
     assert_eq!(pages(&store, &ledger_cover()).len(), 2, "nothing twice");
     assert_eq!(position(&store, "bookkeeping", &account), 2);
 }
@@ -4018,9 +4050,9 @@ fn a_refusal_has_no_class_to_run_again() {
 /// A position is the policy's record of what it has settled: it must
 /// never move past an event the policy has not settled. Under
 /// [`OnHandlerFailure::Park`] a policy's bug holds its position at the
-/// trigger so `Kernel::resume` runs the step again; a later command's
-/// chain on the same stream must not move it past that trigger, or the
-/// held step is lost for good (no resume runs it, no letter says so).
+/// trigger so a catch-up runs the step again; a later command's chain on
+/// the same stream must not move it past that trigger, or the held step
+/// is lost for good (no catch-up runs it, no letter says so).
 #[test]
 fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let mut registry = registry();
@@ -4049,9 +4081,9 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     );
 }
 
-/// A store failure holds a policy's position, so `Kernel::resume` runs
-/// the step again (the module's contract). A later command on the same
-/// stream, whose chain runs before that resume (as a concurrent command's
+/// A store failure holds a policy's position, so a catch-up runs the
+/// step again (the module's contract). A later command on the same
+/// stream, whose chain runs before that catch-up (as a concurrent command's
 /// may, while the failed chain has not settled), must leave the failed
 /// step owed: once resumed, every event of the stream is booked, each
 /// once.
@@ -4401,7 +4433,7 @@ fn a_destinations_bug_moves_the_sender_past_whatever_its_setting() {
 /// A failure that holds the position (the store's, with retries off) on
 /// one output holds it for the whole reaction: the outputs after it are
 /// still delivered, and no later output's write carries the position past
-/// the trigger, so `Kernel::resume` runs the reaction again (the outputs
+/// the trigger, so a catch-up runs the reaction again (the outputs
 /// that landed deduplicated).
 #[test]
 fn a_held_output_holds_the_position_and_the_rest_are_delivered() {
@@ -4640,7 +4672,7 @@ impl crate::angzarr_router::router::PolicyComponent for PaymentToTwo {
 
 /// Accounts 1 and 2 opened on main and forked into `what-if`, account 1
 /// deposited into there by a kernel without [`PaymentToTwo`]: what a
-/// resume with it owes, and the trigger's sequence.
+/// catch-up of it owes, and the trigger's sequence.
 fn owed_in_what_if(store: &MemoryStore) -> u64 {
     let plain = registry();
     opened(store, &plain, 1, 0);
@@ -4656,16 +4688,16 @@ fn owed_in_what_if(store: &MemoryStore) -> u64 {
     slice(store, &one).next_sequence - 1
 }
 
-/// A kernel with [`PaymentToTwo`] resuming over `store`.
-fn resume_paying(store: &impl crate::Store) {
+/// A kernel with [`PaymentToTwo`] catching it up over `store`, as an
+/// operator triggers it.
+fn resume_paying(store: &MemoryStore) {
     let mut registry = registry();
     registry.component_policy(PaymentToTwo, "account").unwrap();
     let log = MemoryDeadLetters::new();
-    let _resumed = Kernel::new(&registry)
+    let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .on_retryable(crate::toys::no_retries())
-        .resume(store, &at(31))
-        .ready();
+        .on_retryable(crate::toys::no_retries());
+    let _caught = triggered(&kernel, store, "payment-to-two", &at(31));
 }
 
 /// A policy's fact to a stream whose edition has ended is skipped, its

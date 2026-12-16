@@ -1091,31 +1091,18 @@ async fn reaction_arrives(w: &mut Coordinator, aggregate: &str, name: &str, edit
     w.fork(&source);
     w.write(&source, &["PaymentReceived"]);
     w.begin();
-    let resumed = w.resume().await;
-    w.resumed.push(resumed);
+    w.catch_up_all().await;
 }
 
-/// The failure the last catch-up came to.
-fn resumed_failure(w: &Coordinator) -> Answered {
-    match w.resumed.last().expect("a catch-up ran") {
-        Err(Failure::Downstream(downstream)) => Answered::of_step(&downstream.error),
-        Err(other) => panic!("a failure down the chain, not {other:?}"),
-        Ok(_) => panic!("a failure, not a catch-up that recorded"),
-    }
-}
-
-/// The answer the last input or catch-up came to, as its failure: a step's
-/// when a catch-up ran.
+/// The answer the last input came to, as its failure: a step's letter
+/// when a catch-up handed the step.
 fn refusal(w: &Coordinator) -> Answered {
     if let Some(letter) = reaction_letter(w) {
         return letter;
     }
-    match w.resumed.is_empty() {
-        true => match w.handled.last().map(|(_, r)| r) {
-            Some(Err(Failure::Downstream(downstream))) => Answered::of_step(&downstream.error),
-            _ => w.answer(),
-        },
-        false => resumed_failure(w),
+    match w.handled.last().map(|(_, r)| r) {
+        Some(Err(Failure::Downstream(downstream))) => Answered::of_step(&downstream.error),
+        _ => w.answer(),
     }
 }
 

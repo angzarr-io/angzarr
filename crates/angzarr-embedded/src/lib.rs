@@ -91,8 +91,9 @@
 //! a step of its own in its target, with the policy's position written
 //! with it; a step that
 //! fails keeps every write before it ([`Failure`], with the path to the
-//! failing [`Step`]), and what is owed is resumed by position
-//! ([`Kernel::resume`]). Projectors run on written events only, inline
+//! failing [`Step`]), and what is owed is run by position when its stream's
+//! next event arrives, or by a catch-up an operator triggers
+//! ([`Kernel::catch_up`], decision 14.166). Projectors run on written events only, inline
 //! ([`Registry::described_projector`]), caught up from the store
 //! ([`CatchUp`]), or served from it an event at a time by a pool of
 //! instances ([`Bus`]); a policy or a process manager may be served by a
@@ -224,6 +225,9 @@ pub use failures::{
     FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
+pub use handle::catch_up::{
+    BehindStream, CatchUpError, CatchUpOutcome, CatchUpScope, StreamCaughtUp,
+};
 pub use handle::dlq_admin::{Deleted, DlqAdminError, Released, Replayed};
 pub use handle::{
     hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
@@ -319,6 +323,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(upcast_samples()));
     samples.extend(boxed(failure_samples()));
     samples.extend(boxed(handle::dlq_admin::dlq_admin_samples()));
+    samples.extend(boxed(handle::catch_up::catch_up_samples()));
     samples.push(Box::new(markup::UnderivedRoot {
         input_type: "toy.wallet.v1.Hold".to_string(),
         ext_err_txt: "an aggregate never contains ':'".to_string(),

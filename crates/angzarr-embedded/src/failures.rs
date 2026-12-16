@@ -135,8 +135,9 @@ impl HandlerFailures {
 ///   retryable failure it did not retry (retrying off): a transient is
 ///   never dead-lettered, so no letter records the hold. Readiness names it
 ///   (DEGRADED, 0 letters); the handler's next step that succeeds on the
-///   stream releases it; after a restart the stream is work owed, run by
-///   [`Kernel::resume`](crate::Kernel::resume).
+///   stream releases it; after a restart the stream is work owed, run
+///   when the stream's next event arrives or by a catch-up an operator
+///   triggers ([`Kernel::catch_up`](crate::Kernel::catch_up)).
 ///
 /// One per store: a handler's letters, and so its halt, are its store's.
 /// Shared by every kernel the application builds over that store
@@ -215,6 +216,12 @@ impl RuntimeMemory {
         }
         self.moved(moved);
         halted
+    }
+
+    /// Whether `handler` is halted now, as the memory last had it: no
+    /// letter is read.
+    pub(crate) fn is_halted(&self, handler: &str) -> bool {
+        self.lock().halted.contains(handler)
     }
 
     /// `handler`, run inline, holds `stream` at a retryable failure it did

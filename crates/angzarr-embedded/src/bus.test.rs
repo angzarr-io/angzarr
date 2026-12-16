@@ -5,7 +5,7 @@
 //! on, a purged stream's tombstone handed to a new bus too, and policies served
 //! as the kernel's chain steps them: never both inline and on the bus, a
 //! remote source refused, a policy moved from inline keeping its place, and
-//! `Kernel::resume` leaving it alone.
+//! the registry's settling leaving it alone.
 
 use crate::handle::OutboxOwner;
 use crate::toys::Declares as _;
@@ -760,7 +760,7 @@ fn a_bus_refuses_a_policy_run_inline_or_of_a_remote_source() {
 /// A policy on the bus is a chain's step: its outputs land with the ids an
 /// inline policy's would have, the inline projectors are run on what they
 /// wrote, its position is an inline policy's, and `Kernel::resume`, which
-/// runs the registry's policies, owes it nothing.
+/// settles what it sends as the registry's policies, owes it nothing.
 #[tokio::test]
 async fn a_policy_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone() {
     let store = MemoryStore::new();
@@ -2920,7 +2920,7 @@ fn onboarding_instance(store: &MemoryStore) -> Cover {
 /// event on its instance's stream, its output sent to the ledger through
 /// the outbox (empty after), its position past each event, and an event
 /// that starts no instance where none is skipped; `Kernel::resume`, which
-/// runs the registry's process managers, owes it nothing.
+/// sends the registry's process managers' outbox, owes it nothing.
 #[tokio::test]
 async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone() {
     let store = MemoryStore::new();

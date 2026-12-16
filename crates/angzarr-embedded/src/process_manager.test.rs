@@ -979,10 +979,11 @@ fn an_owed_entry_with_no_trigger_on_record_that_does_not_decode_is_lettered_and_
 }
 
 /// A process manager's step owed by position (its write never landed: a
-/// crash before it) is run by a resume, as a policy's is: the account's
-/// stream is resumed for the process manager alone.
+/// crash before it) is run by no start (decision 14.166): a catch-up an
+/// operator triggers runs it, as a policy's is, the account's stream
+/// caught up for the process manager alone.
 #[test]
-fn a_resume_runs_a_step_owed_by_position() {
+fn a_catch_up_runs_a_step_owed_by_position() {
     let (registry, handed) = registered(OPENED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let bare = crate::toys::registry();
@@ -995,17 +996,20 @@ fn a_resume_runs_a_step_owed_by_position() {
         .log_with(&log)
         .on_retryable(no_retries());
     kernel.resume(&store, &at(2)).ready().unwrap();
+    assert!(handed.lock().unwrap().is_empty(), "a start runs no step");
+    let caught = crate::toys::triggered(&kernel, &store, NAME, &at(3));
+    assert_eq!(caught.len(), 1, "{caught:?}");
     assert_eq!(handed.lock().unwrap().len(), 1, "the owed step ran");
     assert_eq!(pages(&store, &instance(None)).len(), 1);
     assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
 }
 
-/// Two steps owed by position on one stream are run by one resume, in
+/// Two steps owed by position on one stream are run by one catch-up, in
 /// order: each step's write is conditional on the position the one before
 /// it left (one past its trigger), so a run that held any other position
 /// would have its second write refused and the step left owed.
 #[test]
-fn a_resume_runs_every_step_owed_on_a_stream() {
+fn a_catch_up_runs_every_step_owed_on_a_stream() {
     let (registry, handed) = registered(OPENED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let bare = crate::toys::registry();
@@ -1018,7 +1022,11 @@ fn a_resume_runs_every_step_owed_on_a_stream() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(no_retries());
-    kernel.resume(&store, &at(3)).ready().unwrap();
+    let caught = crate::toys::triggered(&kernel, &store, NAME, &at(3));
+    assert_eq!(
+        (caught.len(), caught[0].outcome, caught[0].position),
+        (1, crate::CatchUpOutcome::CaughtUp, 2)
+    );
     assert_eq!(handed.lock().unwrap().len(), 2, "both owed steps ran");
     assert_eq!(pages(&store, &instance(None)).len(), 2);
     assert_eq!(position(&store, NAME, &cover("account", 1)), 2);
@@ -1471,10 +1479,9 @@ mod failing_destinations {
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
-        // A resume: `onboarding`'s send failing again, then `welcoming`'s
-        // write, its send failing.
-        store.fail([Fault::Unavailable, Fault::Sound, Fault::Unavailable]);
-        let _resumed = kernel.resume(&store, &at(2)).ready();
+        // A catch-up of `welcoming`: its write, its send failing.
+        store.fail([Fault::Sound, Fault::Unavailable]);
+        let _caught = crate::toys::triggered(&kernel, &store, "welcoming", &at(2));
         let owed = |store: &MemoryStore| {
             let owed = crate::Outbox::pending(store, usize::MAX).ready().unwrap();
             owed.len()
@@ -1576,39 +1583,6 @@ mod failing_destinations {
         assert_eq!(owed(store.inner()), 2, "both owed");
         let landed = pages(store.inner(), &ledger_cover());
         assert_eq!(landed.len(), 1, "the second landed");
-    }
-
-    /// A resume answers a store failure met settling the streams whatever
-    /// failed sending the owed outputs before it (owner's ruling "store
-    /// wins everywhere", 2026-12-12): here the owed `Record` fails on its
-    /// own (the ledger down, retries off) and `bookkeeping`'s step, owed by
-    /// its position, then meets the store's failure writing. Guards the
-    /// store's failure lost behind the owed output's. The output stays
-    /// owed, and the policy's position at its trigger.
-    #[test]
-    fn a_store_failure_settling_after_an_owed_outputs_own_failure_is_resumes_answer() {
-        use angzarr_ports::faulty::{Fault, FaultyStore};
-        let (registry, _handed) = registered(OPENED, Answers::default());
-        let store = FaultyStore::new(MemoryStore::new());
-        // The account's write, `onboarding`'s write, its send failing.
-        store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
-        let kernel = Kernel::new(&registry).on_retryable(no_retries());
-        let _answered = kernel
-            .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
-            .ready();
-        assert_eq!(owed(store.inner()), 1, "{:?}", store.writes());
-        let mut down_once = crate::toys::ledger_failing_first(down);
-        down_once.declared_policy(crate::toys::Bookkeeping).unwrap();
-        let (down_once, _handed) = registered_as(down_once, NAME, OPENED, Answers::default());
-        let kernel = Kernel::new(&down_once).on_retryable(no_retries());
-        // The owed output fails before writing; `bookkeeping`'s write fails.
-        store.fail([Fault::Unavailable]);
-        let failure = kernel.resume(&store, &at(2)).ready().err();
-        assert!(store_failed(failure.as_ref()), "the store's: {failure:?}");
-        assert_eq!(owed(store.inner()), 1, "still owed");
-        let account = cover("account", 1);
-        assert_eq!(position(store.inner(), "bookkeeping", &account), 0, "held");
-        assert_eq!(pages(store.inner(), &ledger_cover()), [], "nothing landed");
     }
 
     /// A command the process manager sent whose destination's handler
@@ -1786,7 +1760,7 @@ mod failing_destinations {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries());
-        let _owed = kernel.resume(&store, &at(2)).ready();
+        let _owed = crate::toys::triggered(&kernel, &store, NAME, &at(2));
         assert_eq!(owed(&store), 1, "its Record is owed: {:?}", log.letters());
         let resumed = kernel.resume(&store, &at(3)).ready();
         assert!(resumed.is_ok(), "{:?}", resumed.err());

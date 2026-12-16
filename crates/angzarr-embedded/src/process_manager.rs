@@ -89,7 +89,7 @@ impl Run<'_> {
             };
             let source = order.trigger().stream.clone().unwrap_or_default();
             let at = order.trigger().sequence.unwrap_or_default().sequence;
-            let slice = port.read_from(&source, at).await.map_err(store)?;
+            let slice = port.read_one(&source, at).await.map_err(store)?;
             let Some(page) = slice.pages.into_iter().next() else {
                 continue;
             };
@@ -152,17 +152,21 @@ impl Run<'_> {
     /// that fails moves or holds the position, and goes on or ends the
     /// run, as a policy's does ([`Run::went_on`]); one
     /// parked on the stream, or halted, is handed nothing (decision
-    /// 14.163).
+    /// 14.163). `only`, when set, names the one process manager run (a
+    /// catch-up of it, [`Kernel::catch_up`]).
     pub(super) async fn settle_managers<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         source: &Cover,
         path: &[Step],
+        only: Option<&str>,
     ) -> Result<(), Failed> {
         let registry = self.registry;
         let store = |e| (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
         let mut failed = None;
-        for manager in registry.process_managers(&source.aggregate) {
+        let managers = (registry.process_managers(&source.aggregate))
+            .filter(|manager| only.is_none_or(|name| manager.name == name));
+        for manager in managers {
             let mut held = port.position(&manager.name, source).await.map_err(store)?;
             // Parked on this stream, or halted: handed nothing (decision
             // 14.163).

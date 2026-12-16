@@ -762,6 +762,18 @@ fn not_handed_again(w: &mut Coordinator, name: String, _event: String) {
 
 /// Whether `name` is a process manager the scenario defines, and if so
 /// whether it was handed nothing.
+/// Every book the process manager `name` was handed, if it is one.
+pub(crate) fn manager_books(w: &Coordinator, name: &str) -> Option<Vec<EventBook>> {
+    let def = w.managers.iter().find(|def| def.name == name)?;
+    let handed = locked(&def.script).handed.clone();
+    Some(
+        handed
+            .into_iter()
+            .filter_map(|request| request.events)
+            .collect(),
+    )
+}
+
 pub(crate) fn manager_handed_nothing(w: &Coordinator, name: &str) -> Option<bool> {
     let def = w.managers.iter().find(|def| def.name == name)?;
     Some(locked(&def.script).handed.is_empty())
@@ -1278,8 +1290,6 @@ fn payment_holds(w: &mut Coordinator, payment: String) {
 
 async fn starts_with_no_position(w: &mut Coordinator, name: String) {
     manager(w, &name);
-    let resumed = w.resume().await;
-    w.resumed.push(resumed);
 }
 
 /// The sequences of each book `name` was handed of `cover`, in the order
@@ -1352,8 +1362,8 @@ fn starting_event(w: &mut Coordinator, name: String, event: String, source: Stri
 
 /// The stored event (the feature's Background stores it, under its
 /// stream's root as correlation, which no instance holds) is delivered as
-/// the coordinator delivers any stored event a handler has not processed:
-/// on its resume.
+/// the coordinator delivers a stored event no new event follows: by a
+/// catch-up an operator triggers (decision 14.166).
 async fn holds_old_type(w: &mut Coordinator, order: String, event: String) {
     let cover = w.cover("order", &order);
     let stored: Vec<String> = (w.pages(&cover).iter())
@@ -1361,8 +1371,7 @@ async fn holds_old_type(w: &mut Coordinator, order: String, event: String) {
         .map(bare)
         .collect();
     assert_eq!(stored, [event], "the stream holds the old type only");
-    let resumed = w.resume().await;
-    w.resumed.push(resumed);
+    w.catch_up_all().await;
 }
 
 /// An instance started: the process manager's answer to the trigger is its

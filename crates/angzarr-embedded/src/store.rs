@@ -293,6 +293,21 @@ impl<S: Store> StorePort<'_, S> {
             .await
     }
 
+    /// The one page of `stream` at `at`, if it holds one: a read bounded
+    /// to it, never the stream's rest.
+    pub(crate) async fn read_one(&mut self, stream: &Cover, at: u64) -> Result<Slice, StoreError> {
+        let to = at.saturating_add(1);
+        self.store
+            .read(StreamRef::try_from(stream)?, at, Some(to))
+            .await
+    }
+
+    /// `stream`'s head: its next sequence.
+    pub(crate) async fn head(&mut self, stream: &Cover) -> Result<u64, StoreError> {
+        let head = self.store.head(StreamRef::try_from(stream)?).await?;
+        Ok(head.next_sequence)
+    }
+
     pub(crate) async fn find_command(
         &mut self,
         stream: &Cover,
@@ -367,6 +382,13 @@ impl<S: Store> StorePort<'_, S> {
         write_owned_letters(self.store, &letters).await
     }
 
+    /// A reader's position past an event it is never called for (a
+    /// tombstone), `advance`'s mark alone ([`step_mark`]): landed, or
+    /// covered by another instance's.
+    pub(crate) async fn pass(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
+        step_mark(self.store, advance).await.map(|_stepped| ())
+    }
+
     /// A projector's position moved past the events it was handed:
     /// `advance`'s mark, conditional on the position it read
     /// ([`Advance::held`]), with the dead letters its handing raised, in
@@ -407,11 +429,6 @@ impl<S: Store> StorePort<'_, S> {
     ) -> Result<(), StoreError> {
         let letters = self.letters.place(trigger);
         write_owned_letters(self.store, &letters).await
-    }
-
-    /// Every stream of `aggregate` holding an event.
-    pub(crate) async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.store.covers(aggregate).await
     }
 
     /// Whether `handler`'s stream `stream` is parked at `position`: a

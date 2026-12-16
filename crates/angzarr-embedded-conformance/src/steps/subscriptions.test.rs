@@ -1436,8 +1436,12 @@ fn entry_has_head(w: &mut World, aggregate: String, root: String, head: u64) {
 }
 
 /// C-1220: the listing read no event: its heads are the store's.
+/// No event read: by ListStreams' caller, or by the behind diagnostic
+/// (catch_up.feature) when no caller listed.
 fn no_event_read(w: &mut World) {
-    let listing = w.listing.as_ref().expect("a caller");
+    let Some(listing) = w.listing.as_ref() else {
+        return crate::tests::catch_up::read_no_event(w);
+    };
     assert!(listing.answered.as_ref().is_some_and(Result::is_ok));
     assert_eq!(listing.read.load(Ordering::SeqCst), 0, "no event read");
 }

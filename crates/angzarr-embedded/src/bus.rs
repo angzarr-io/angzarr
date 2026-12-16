@@ -37,7 +37,8 @@
 //!   is next served.
 //! - **A policy or process manager on the bus** ([`BusPolicy`]) is one the
 //!   registry does not hold, never both: no chain runs it, and
-//!   [`Kernel::resume`](super::Kernel::resume) never touches it. Its
+//!   neither [`Kernel::resume`](super::Kernel::resume) nor
+//!   [`Kernel::catch_up`](super::Kernel::catch_up) touches it. Its
 //!   position is an inline one's (the next sequence, under its name), so
 //!   one moved between the two keeps its place.
 

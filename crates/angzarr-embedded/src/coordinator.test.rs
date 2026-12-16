@@ -1463,12 +1463,10 @@ mod upcasting {
         let store = MemoryStore::new();
         old_history(&store);
         let log = crate::MemoryDeadLetters::new();
-        crate::Kernel::new(&registry)
+        let kernel = crate::Kernel::new(&registry)
             .log_with(&log)
-            .on_retryable(no_retries())
-            .resume(&store, &at(30))
-            .ready()
-            .unwrap();
+            .on_retryable(no_retries());
+        crate::toys::triggered(&kernel, &store, "bookkeeping", &at(30));
         let ledger = crate::v1::Cover {
             aggregate: "ledger".to_string(),
             root: Some(ledger_root()),

@@ -43,8 +43,8 @@ pub trait Stores: Send + Sync {
     fn named(&self, key: &Self::Key) -> String;
 
     /// The keys whose stores the application resumes at start
-    /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)): the policy
-    /// work each still owes. A store opened later is resumed by the
+    /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)): the outbox
+    /// entries each left unsent. A store opened later is resumed by the
     /// application ([`App::resume_in`](crate::App::resume_in)).
     fn at_start(&self) -> Vec<Self::Key>;
 

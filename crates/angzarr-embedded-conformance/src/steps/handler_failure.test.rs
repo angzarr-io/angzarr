@@ -28,7 +28,7 @@ use crate::tests::readiness::{event_names, inline_named, run_inline};
 use crate::tests::world::Coordinator;
 
 /// `said`, SKIP, PARK or HALT, as a mode.
-fn mode(said: &str) -> OnHandlerFailure {
+pub(crate) fn mode(said: &str) -> OnHandlerFailure {
     match said {
         "SKIP" => OnHandlerFailure::Skip,
         "PARK" => OnHandlerFailure::Park,
@@ -39,7 +39,7 @@ fn mode(said: &str) -> OnHandlerFailure {
 
 /// `name` given its own failure setting: `mode`, and `bound` streams
 /// parked at most (the default when none is said).
-fn own(w: &mut Coordinator, name: &str, mode: OnHandlerFailure, bound: Option<u32>) {
+pub(crate) fn own(w: &mut Coordinator, name: &str, mode: OnHandlerFailure, bound: Option<u32>) {
     let park_bound = bound.map_or(FailureSetting::default().park_bound, |bound| {
         NonZeroU32::new(bound).expect("a bound above 0")
     });
@@ -759,7 +759,7 @@ async fn both_letters(w: &mut Coordinator, action: String) {
 
 async fn handed_the_events(w: &mut Coordinator, _name: String, _first: String, _second: String) {
     w.begin();
-    let _resumed = w.resume().await;
+    w.catch_up_all().await;
 }
 
 /// The event recorded, unless a Given did: then what is owed is handed.
@@ -772,10 +772,10 @@ async fn handed_the_event(w: &mut Coordinator, _name: String, event: String, ord
         return records(w, &order, &event).await;
     }
     w.begin();
-    let _resumed = w.resume().await;
+    w.catch_up_all().await;
 }
 
-async fn restarts(w: &mut Coordinator) {
+pub(crate) async fn restarts(w: &mut Coordinator) {
     w.memory = std::sync::Arc::default();
     w.begin();
     let _resumed = w.resume().await;
@@ -853,7 +853,7 @@ async fn halted_alerted(w: &mut Coordinator, name: String) {
 async fn nothing_handed(w: &mut Coordinator, name: String) {
     let before = handed(w, &name);
     records(w, "order-4", "OrderPlaced").await;
-    let _resumed = w.resume().await;
+    w.catch_up_all().await;
     assert_eq!(handed(w, &name), before, "nothing more handed");
 }
 
@@ -877,14 +877,14 @@ async fn not_halted_handed(w: &mut Coordinator, name: String, event: String, ord
     );
 }
 
-/// Still parked: the position at the letter's event, and a resume hands
-/// it nothing there.
+/// Still parked: the position at the letter's event, and a catch-up
+/// hands it nothing there.
 async fn stays_parked(w: &mut Coordinator, order: String) {
     let name = w.policies.last().expect("a policy").name.clone();
     let cover = w.cover("order", &order);
     assert_eq!(kept(w, &name, &cover).await.len(), 1, "its letter stands");
     let before = handed(w, &name);
-    let _resumed = w.resume().await;
+    w.catch_up_all().await;
     assert_eq!(handed(w, &name), before, "nothing handed while parked");
     assert_eq!(
         w.position(&name, &cover),
@@ -1012,7 +1012,7 @@ fn subscribed_with(
     };
 }
 
-/// Written whole, its bytes not its type's, then handed by a resume.
+/// Written whole, its bytes not its type's, then handed by a catch-up.
 async fn undecodable_delivered(w: &mut Coordinator, event: String, order: String) {
     w.speak_of(&order);
     let cover = w.cover("order", &order);
@@ -1029,7 +1029,7 @@ async fn undecodable_delivered(w: &mut Coordinator, event: String, order: String
     };
     w.append_pages(&cover, &[page]);
     w.begin();
-    let _resumed = w.resume().await;
+    w.catch_up_all().await;
 }
 
 fn attempted_once(w: &mut Coordinator) {

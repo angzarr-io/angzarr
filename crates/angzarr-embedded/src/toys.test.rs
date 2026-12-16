@@ -1829,6 +1829,29 @@ pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u6
         .unwrap()
 }
 
+/// `handler` caught up on every stream it is behind on, as an operator
+/// triggers it (decision 14.166): a start catches nothing up, and a test
+/// that wants a handler's owed work run asks for it. Each stream's answer.
+pub fn triggered<S: Store + angzarr_ports::ListStreams + angzarr_ports::Processed>(
+    kernel: &crate::Kernel<'_>,
+    store: &S,
+    handler: &str,
+    sampled: &Sampled,
+) -> Vec<crate::StreamCaughtUp> {
+    let scope = crate::CatchUpScope::Behind(None);
+    let caught = kernel.catch_up(store, handler, scope, sampled).ready();
+    caught.expect("the catch-up is answered")
+}
+
+/// `stream` as stored, a book of its pages.
+pub fn stored(store: &impl EventStore, stream: &Cover) -> crate::v1::EventBook {
+    crate::v1::EventBook {
+        cover: Some(stream.clone()),
+        pages: pages(store, stream),
+        ..Default::default()
+    }
+}
+
 /// Every payload in `books`, decoded as `E`, in order.
 pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
     books

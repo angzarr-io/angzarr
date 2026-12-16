@@ -32,8 +32,9 @@ pub(crate) use angzarr_scenario_tags::{id, key, stale, values, Ended, Ending, Ta
 /// mode chooses how much of the chain a caller waits for: every caller
 /// waits for all of it, a SIMPLE call (`Kernel::handle_sync`, whose named
 /// projectors' projections it answers too) as a DECISION call. A step left
-/// undone (a crash, a failed store) is resumed by position
-/// (`Kernel::resume`) and deduplicated by its derived command id. angzarr
+/// undone (a crash, a failed store) is run by position when its stream's
+/// next event arrives, or at a catch-up an operator triggers
+/// (`Kernel::catch_up`), and deduplicated by its derived command id. angzarr
 /// runs the same steps asynchronously, from a queue of commands.
 ///
 /// The bus (`Bus`, in `bus.rs`) is the other path and is not this
@@ -330,12 +331,37 @@ const UNBOUND_READINESS_ADMIN: Tag = Tag {
     why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
 };
 
-/// Decision 14.166 (catch-up on an arriving event, none at a start; the
-/// behind diagnostic and the triggered catch-up on request), not
-/// implemented yet.
-const PENDING_14_166: Tag = Tag {
-    name: "unbound_decision_14_166",
-    why: "decision 14.166 not implemented yet",
+/// A start sends the outbox entries a crash left unsent (decision
+/// 14.166), and lists no stream; but the relay reads each entry's trigger
+/// event, one event by its sequence, to build the trigger book a refused
+/// output's letter and its causation are placed by.
+const DIVERGENCE_RELAY_READS_TRIGGER: Tag = Tag {
+    name: "divergence_relay_reads_trigger",
+    why: "the start's relay reads each unsent entry's one trigger event, by its sequence, to place a refused output's letter; it lists no stream",
+};
+
+/// C-1207's Then has a restart hand an event that arrived while the
+/// handler was halted; decision 14.166 rules that a restart hands nothing
+/// (the event waits for its stream's next event or a triggered catch-up).
+/// The scenario predates the ruling and awaits the owner's rewording.
+const RESTART_HANDS_NOTHING: Tag = Tag {
+    name: "unbound_c1207_restart_hands_nothing",
+    why: "C-1207 expects a restart to hand order-9's event; decision 14.166 rules a restart hands nothing",
+};
+
+/// The kernel hands a projector a stream's owed events as one book; a
+/// failure of the book holds the stream at the book's first event, not at
+/// the event inside it the business code failed on.
+const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
+    name: "divergence_projector_book_held_at_its_start",
+    why: "a projector is handed a stream's owed events as one book, and a failure holds the stream at the book's first event, not at the event that failed inside it",
+};
+
+/// A served handler catching a stream up when an event of it arrives
+/// (bus-interface.md §16.4) is the bus's own unit of work.
+const UNBOUND_SERVED_CATCH_UP: Tag = Tag {
+    name: "unbound_served_catch_up",
+    why: "a served handler's catch-up on an arriving event is the bus's unit of work (decision 14.166)",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
@@ -363,22 +389,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
-    ("C-0958", PENDING_14_166),
-    ("C-0961", PENDING_14_166),
-    ("C-1211", PENDING_14_166),
-    ("C-1212", PENDING_14_166),
-    ("C-1213", PENDING_14_166),
-    ("C-1214", PENDING_14_166),
-    ("C-1215", PENDING_14_166),
-    ("C-1216", PENDING_14_166),
-    ("C-1217#1", PENDING_14_166),
-    ("C-1217#2", PENDING_14_166),
-    ("C-1217#3", PENDING_14_166),
-    ("C-1218", PENDING_14_166),
-    ("C-1219#1", PENDING_14_166),
-    ("C-1219#2", PENDING_14_166),
-    ("C-1219#3", PENDING_14_166),
-    ("C-1219#4", PENDING_14_166),
+    ("C-1217#2", DIVERGENCE_BOOK_HELD_AT_START),
+    ("C-1217#3", DIVERGENCE_BOOK_HELD_AT_START),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
     ("C-0460", UNBOUND),
@@ -417,6 +429,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // handler_failure.feature
     ("C-1160#1", SPACED_PLACEHOLDER),
     ("C-1160#2", SPACED_PLACEHOLDER),
+    ("C-1207", RESTART_HANDS_NOTHING),
     ("C-1166#1", SPACED_PLACEHOLDER),
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
@@ -449,12 +462,9 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
     // process_manager_delivery.feature
-    ("C-1000", PENDING_14_166),
+    ("C-1000", DIVERGENCE_RELAY_READS_TRIGGER),
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
     // processed_state.feature
-    ("C-0772", PENDING_14_166),
-    ("C-0773", PENDING_14_166),
-    ("C-0774", PENDING_14_166),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
@@ -464,9 +474,8 @@ const TAGGED: &[(&str, Tag)] = &[
     // letter from the store is bound (C-1131).
     ("C-1130", NO_BUS_REPLAY),
     ("C-1132", NO_BUS_REPLAY),
-    ("C-1208", PENDING_14_166),
     ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1221", PENDING_14_166),
+    ("C-1221", UNBOUND_SERVED_CATCH_UP),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
     ("C-1150", UNBOUND_READINESS_ADMIN),

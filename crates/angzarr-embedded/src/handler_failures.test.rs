@@ -340,7 +340,7 @@ fn open_then_deposit(
 /// An unreachable remote handler is a retryable failure, never a
 /// rejection. With retrying off, at the origin the caller retries; as a
 /// policy's step the position holds, nothing is dead-lettered, and a
-/// resume runs the step again once the handler is reachable.
+/// catch-up runs the step again once the handler is reachable.
 #[test]
 fn an_unreachable_remote_handler_is_retried_by_position() {
     let up = Arc::new(AtomicBool::new(false));
@@ -375,11 +375,11 @@ fn an_unreachable_remote_handler_is_retried_by_position() {
     assert!(pages(&store, &ledger_cover()).is_empty());
 
     up.store(true, SeqCst);
-    kernel.resume(&store, &at(9)).ready().unwrap();
+    crate::toys::triggered(&kernel, &store, "account-ledger", &at(9));
     assert_eq!(
         pages(&store, &ledger_cover()).len(),
         1,
-        "resumed by position once reachable"
+        "run from its position once reachable"
     );
 }
 
@@ -1218,7 +1218,7 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
 /// A refusal fact its source fails on with a retryable bug is retried to
 /// the cap within the call, then held, never dead-lettered (decision
 /// 14.120): the call is answered the source's failure as last answered,
-/// and a resume sends the fact again.
+/// and a catch-up sends the fact again, the stream held there still.
 #[test]
 fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let (registry, store) = refused_into(CodedError {
@@ -1244,12 +1244,16 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(no_retries());
-    let resumed = kernel
-        .resume(&store, &at(9))
-        .ready()
-        .err()
-        .expect("the position held the trigger: the fact is sent again");
-    assert_eq!(source_failed(resumed), "TOY_ACCOUNT_BUSY ");
+    let caught = crate::toys::triggered(&kernel, &store, "account-ledger", &at(9));
+    let outcomes: Vec<_> = caught
+        .iter()
+        .map(|c| (c.outcome, c.dead_lettered))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [(crate::CatchUpOutcome::Held, 0)],
+        "the position held the trigger: the fact sent again, held again"
+    );
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
