@@ -1063,3 +1063,51 @@ async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
     app.shutdown().await;
     writer.shutdown().await;
 }
+
+/// Decision 14.164 (`health.md` §4): UNWRITABLE is over this process's
+/// writes, the bus's own included. A bus-run policy's step writes its
+/// outputs and its position on the App's store; a medium that refuses
+/// that write set no condition while the bus was served on the store
+/// unobserved, so a runtime whose every write the medium refused still
+/// reported ready. Forced by scripting every write of the App's store to
+/// fail unwritable once the App has started, then committing the event
+/// through another writer: the only write the App then makes is the bus's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
+    use angzarr_embedded::angzarr_ports::Cause;
+    use angzarr_embedded::v1::RuntimeCondition;
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let policy = BusPolicy::described(seating_descriptor(), seating()).unwrap();
+    let app = App::builder(OneStore::new(faulty.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .bus_over(
+            Flaky::over(&store, 0),
+            [Subscription::policy(one(), policy)],
+        )
+        .start()
+        .await
+        .expect("the bus serves");
+    assert!(app.runtime_readiness().conditions.is_empty());
+    let full = angzarr_embedded::StoreError::unwritable(Cause::new("x-disk-full", []));
+    faulty.fail(std::iter::repeat_n(Fault::Error(full), 64));
+    let writer = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the writer starts");
+    writer
+        .handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("committed by another writer");
+
+    let conditions = app.runtime_conditions();
+    until(|| conditions.holds(RuntimeCondition::Unwritable)).await;
+    assert!(
+        pages(&store, &cover("player")).is_empty(),
+        "nothing written"
+    );
+    app.shutdown().await;
+    writer.shutdown().await;
+}

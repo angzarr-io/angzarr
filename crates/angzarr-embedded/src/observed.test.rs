@@ -136,3 +136,187 @@ async fn a_watched_store_tells_its_watch_of_contention_and_commits() {
     append(&store).await.expect("the other process let go");
     assert!(!conditions.holds(RuntimeCondition::StoreLocked));
 }
+
+/// A memory store whose calls on the ports a bus is served on answer
+/// `refusal` while it holds one, and the store's answer otherwise.
+#[derive(Default)]
+struct Refusing {
+    store: MemoryStore,
+    refusal: std::sync::Mutex<Option<StoreError>>,
+}
+
+impl Refusing {
+    fn refuse(&self, refusal: Option<StoreError>) {
+        *self.refusal.lock().unwrap() = refusal;
+    }
+
+    fn refused(&self) -> Result<(), StoreError> {
+        self.refusal.lock().unwrap().clone().map_or(Ok(()), Err)
+    }
+}
+
+impl angzarr_ports::Outbox for Refusing {
+    async fn pending(&self, limit: usize) -> Result<Vec<angzarr_ports::OutboxEntry>, StoreError> {
+        self.refused()?;
+        self.store.pending(limit).await
+    }
+
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
+        self.refused()?;
+        self.store.clear(owner, ids).await
+    }
+}
+
+impl angzarr_ports::ReadStore for Refusing {
+    type Reads<'s> = <MemoryStore as angzarr_ports::ReadStore>::Reads<'s>;
+
+    async fn begin_read(&self) -> Result<Self::Reads<'_>, StoreError> {
+        self.refused()?;
+        self.store.begin_read().await
+    }
+}
+
+impl angzarr_ports::Watch for Refusing {
+    async fn change_token(&self) -> Result<angzarr_ports::ChangeToken, StoreError> {
+        self.refused()?;
+        self.store.change_token().await
+    }
+}
+
+impl angzarr_ports::Changes for Refusing {
+    async fn changes_cursor(&self) -> Result<angzarr_ports::ChangeCursor, StoreError> {
+        self.refused()?;
+        self.store.changes_cursor().await
+    }
+
+    async fn changed_since(
+        &self,
+        since: &angzarr_ports::ChangeCursor,
+        limit: usize,
+    ) -> Result<angzarr_ports::Changed, StoreError> {
+        self.refused()?;
+        self.store.changed_since(since, limit).await
+    }
+}
+
+impl angzarr_ports::CommitNotify for Refusing {
+    fn next_commit(&self) -> angzarr_ports::CommitWait {
+        self.store.next_commit()
+    }
+}
+
+/// `Refusing`, shared as a bus holds its store, observed.
+fn observed_shared() -> (Observed<std::sync::Arc<Refusing>>, RuntimeConditions) {
+    let conditions = RuntimeConditions::new();
+    let store = Observed::new(std::sync::Arc::new(Refusing::default()), conditions.clone());
+    (store, conditions)
+}
+
+/// The reads a bus makes of its store beside the base ports'.
+#[derive(Clone, Copy, Debug)]
+enum BusRead {
+    Pending,
+    BeginRead,
+    ChangeToken,
+    ChangesCursor,
+    ChangedSince,
+}
+
+/// `read` made on `store`: whether it was answered.
+async fn bus_read(store: &Observed<std::sync::Arc<Refusing>>, read: BusRead) -> bool {
+    use angzarr_ports::{Changes, Outbox, ReadStore, Watch};
+    match read {
+        BusRead::Pending => store.pending(8).await.is_ok(),
+        BusRead::BeginRead => store.begin_read().await.is_ok(),
+        BusRead::ChangeToken => store.change_token().await.is_ok(),
+        BusRead::ChangesCursor => store.changes_cursor().await.is_ok(),
+        BusRead::ChangedSince => {
+            let since = store.inner().store.changes_cursor().await.unwrap();
+            store.changed_since(&since, 8).await.is_ok()
+        }
+    }
+}
+
+/// Decision 14.164 (`health.md` §4): a bus is served on its store
+/// observed, so the reads it makes beyond the base ports (the outbox's
+/// pending entries, a one-moment read's start, the change token and the
+/// change feed) set STORE_UNREADABLE when the medium refuses them and
+/// clear it when answered, as a call's reads do. Unobserved, a runtime
+/// whose bus could not read its store would report ready.
+#[tokio::test]
+async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
+    let reads = [
+        BusRead::Pending,
+        BusRead::BeginRead,
+        BusRead::ChangeToken,
+        BusRead::ChangesCursor,
+        BusRead::ChangedSince,
+    ];
+    for read in reads {
+        let (store, conditions) = observed_shared();
+        let refusal = StoreError::unwritable(cause());
+        store.inner().refuse(Some(refusal.clone()));
+        assert!(!bus_read(&store, read).await, "{read:?} refused");
+        assert_eq!(
+            conditions.readiness().conditions,
+            vec![RuntimeCondition::StoreUnreadable as i32],
+            "{read:?}"
+        );
+        assert_eq!(
+            conditions.readiness().failures[0].cause,
+            Some(refusal.to_wire()),
+            "{read:?} carries its failure"
+        );
+        store.inner().refuse(None);
+        assert!(bus_read(&store, read).await, "{read:?} answered");
+        assert!(conditions.readiness().conditions.is_empty(), "{read:?}");
+    }
+}
+
+/// Decision 14.164 (`health.md` §4): the relay's clear of what it
+/// delivered is a write of this process's, so the medium refusing it sets
+/// UNWRITABLE, and a clear that commits clears it; the watch is told each
+/// outcome, so a clear that commits ends a run of contention.
+#[tokio::test]
+async fn an_outbox_clear_the_medium_refuses_sets_unwritable_until_one_commits() {
+    use angzarr_ports::Outbox;
+    let (store, conditions) = observed_shared();
+    let watch = std::sync::Arc::new(crate::WriteWatch::new(conditions.clone()));
+    let store = store.watched(std::sync::Arc::clone(&watch));
+    store.inner().refuse(Some(StoreError::unwritable(cause())));
+    assert!(store.clear("saga", &[]).await.is_err());
+    assert_eq!(
+        conditions.readiness().conditions,
+        vec![RuntimeCondition::Unwritable as i32]
+    );
+    store.inner().refuse(Some(StoreError::transient(cause())));
+    assert!(store.clear("saga", &[]).await.is_err());
+    watch.tick();
+    assert!(store.clear("saga", &[]).await.is_err());
+    watch.tick();
+    assert!(conditions.holds(RuntimeCondition::StoreLocked));
+    store.inner().refuse(None);
+    assert_eq!(store.clear("saga", &[]).await, Ok(0));
+    assert!(conditions.readiness().conditions.is_empty());
+}
+
+/// A bus is woken by its store's commits through the observed store: a
+/// wait armed on it is the store's own, resolved by the next commit made
+/// through any handle.
+#[tokio::test]
+async fn a_wait_armed_on_the_observed_store_is_resolved_by_its_next_commit() {
+    use angzarr_ports::CommitNotify;
+    let (store, _) = observed_shared();
+    let mut wait = std::pin::pin!(store.next_commit());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(std::future::Future::poll(wait.as_mut(), &mut cx).is_pending());
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    let event = crate::v1::EventPage {
+        body: Some(crate::v1::event_page::Body::Event(crate::Any::default())),
+        ..crate::toys::fork_page(0)
+    };
+    let pages = std::slice::from_ref(&event);
+    let write = Write::append("order", stream, 0, pages);
+    store.inner().store.write(write).await.unwrap();
+    assert!(std::future::Future::poll(wait.as_mut(), &mut cx).is_ready());
+}

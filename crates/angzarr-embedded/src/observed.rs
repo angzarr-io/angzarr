@@ -28,16 +28,30 @@
 //! past the bound, none of this process's holding the lock, set
 //! STORE_LOCKED, which a write that commits clears.
 //!
+//! The ports a bus is served on pass through, observed as the base ports
+//! are, so the bus's own writes and reads set and clear the conditions as
+//! a call's do: the relay's side of the outbox ([`Outbox`]: `pending` a
+//! read, `clear` a write), a one-moment read's start
+//! ([`ReadStore::begin_read`]), the change token ([`Watch`]) and the change
+//! feed ([`Changes`]), each a read; the commit push ([`CommitNotify`])
+//! passes through as it is. [`Outbox`], [`ReadStore`] and [`Changes`] are
+//! reached through the store's handle ([`Deref`]), so an `Observed` over a
+//! shared store (an `Arc`, as a bus is served on) has them where the store
+//! underneath does.
+//!
 //! The outbox, the letter reads and the runtime state a store hands out
 //! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner
-//! store's, unobserved.
+//! store's, unobserved, as are the reads within a one-moment read unit.
 
+use std::ops::Deref;
 use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    EventStore, Head, ListStreams, PositionKey, PositionStore, Processed, Slice, SnapshotStore,
-    StoreError, StreamRef, Unavailability, Uuid, Write, Written,
+    ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, Head,
+    ListStreams, MaybeSend, MaybeSync, Outbox, OutboxEntry, PositionKey, PositionStore, Processed,
+    ReadStore, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write,
+    Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -211,6 +225,65 @@ impl<S: ListStreams> ListStreams for Observed<S> {
 impl<S: Processed> Processed for Observed<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.answered(self.store.processed(handler).await)
+    }
+}
+
+impl<S> Outbox for Observed<S>
+where
+    S: Deref + MaybeSend + MaybeSync,
+    S::Target: Outbox,
+{
+    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
+        self.answered(self.store.pending(limit).await)
+    }
+
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
+        self.wrote(self.store.clear(owner, ids).await)
+    }
+}
+
+impl<S> ReadStore for Observed<S>
+where
+    S: Deref + MaybeSend + MaybeSync,
+    S::Target: ReadStore,
+{
+    type Reads<'s>
+        = <S::Target as ReadStore>::Reads<'s>
+    where
+        Self: 's;
+
+    async fn begin_read(&self) -> Result<Self::Reads<'_>, StoreError> {
+        self.answered(self.store.begin_read().await)
+    }
+}
+
+impl<S: Watch> Watch for Observed<S> {
+    async fn change_token(&self) -> Result<ChangeToken, StoreError> {
+        self.answered(self.store.change_token().await)
+    }
+}
+
+impl<S: CommitNotify> CommitNotify for Observed<S> {
+    fn next_commit(&self) -> CommitWait {
+        self.store.next_commit()
+    }
+}
+
+impl<S> Changes for Observed<S>
+where
+    S: Deref + MaybeSend + MaybeSync,
+    S::Target: Changes,
+{
+    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
+        self.answered(self.store.changes_cursor().await)
+    }
+
+    async fn changed_since(
+        &self,
+        since: &ChangeCursor,
+        limit: usize,
+    ) -> Result<Changed, StoreError> {
+        self.answered(self.store.changed_since(since, limit).await)
     }
 }
 

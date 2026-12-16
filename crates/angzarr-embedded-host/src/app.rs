@@ -713,6 +713,7 @@ impl<R: Stores> AppBuilder<R> {
             retry: self.retry,
             snapshots: self.snapshots,
             conditions: self.conditions.clone(),
+            watch: Arc::new(WriteWatch::new(self.conditions.clone())),
         });
         let mut app = App {
             host: self.host,
@@ -722,7 +723,6 @@ impl<R: Stores> AppBuilder<R> {
             exposed: self.exposed,
             resumed: Vec::new(),
             memories: Mutex::new(Vec::new()),
-            watch: Arc::new(WriteWatch::new(self.conditions.clone())),
             conditions: self.conditions,
             watching: None,
             retentions: Mutex::new(Vec::new()),
@@ -889,9 +889,6 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
     /// The runtime's own conditions ([`App::runtime_conditions`]).
     conditions: RuntimeConditions,
-    /// The hook every write of its calls is made with: the wedge bound's
-    /// watch ([`crate::wedged`]).
-    watch: Arc<WriteWatch>,
     /// The watch ticking, while its store has a write lock to wedge.
     watching: Option<crate::wedged::Watching>,
     /// The writes each store's medium refused, kept for their retry
@@ -1044,6 +1041,9 @@ pub(crate) struct Core {
     /// The runtime's own conditions ([`App::runtime_conditions`]): what its
     /// bus's serve pauses on.
     conditions: RuntimeConditions,
+    /// The hook every write of its calls and its bus's serve is made
+    /// with: the wedge bound's watch ([`crate::wedged`]).
+    watch: Arc<WriteWatch>,
 }
 
 impl Core {
@@ -1082,6 +1082,11 @@ impl Core {
         self.conditions.clone()
     }
 
+    /// The wedge bound's watch every write is made with, shared.
+    pub(crate) fn watch(&self) -> Arc<WriteWatch> {
+        Arc::clone(&self.watch)
+    }
+
     /// The wait the kernel's retries take.
     pub(crate) fn wait(&self) -> &dyn Wait {
         &*self.seams.wait
@@ -1110,7 +1115,7 @@ impl<R: Stores> App<R> {
     /// on it sets and clears the runtime's conditions ([`Observed`]).
     async fn observed_of(&self, key: &R::Key) -> Result<Observed<R::Store>, KernelError> {
         let store = self.store_of(key).await?;
-        Ok(Observed::new(store, self.conditions.clone()).watched(Arc::clone(&self.watch)))
+        Ok(Observed::new(store, self.conditions.clone()).watched(self.core.watch()))
     }
 
     /// The writes the medium of the store of `key` refused, kept for
@@ -1158,12 +1163,7 @@ impl<R: Stores> App<R> {
         let lock_wait = self.store_of(&key).await.ok()?.lock_wait()?;
         let bound = angzarr_embedded::wedge_bound(lock_wait, factor);
         let wait = Arc::clone(&self.core.seams.wait);
-        Some(crate::wedged::start(
-            Arc::clone(&self.watch),
-            wait,
-            bound,
-            spawn,
-        ))
+        Some(crate::wedged::start(self.core.watch(), wait, bound, spawn))
     }
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),

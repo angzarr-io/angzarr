@@ -50,6 +50,13 @@
 //! in-place retry. Once UNWRITABLE clears, the feed is asked again, and
 //! hands what is owed from the subscriptions' positions.
 //!
+//! **Observed.** The bus is served on the App's store observed
+//! (`angzarr_embedded::Observed`), each write made with the wedge bound's
+//! watch: its own writes and reads set and clear the runtime's conditions
+//! (UNWRITABLE, STORE_UNREADABLE, STORE_LOST, STORE_DAMAGED, STORE_LOCKED,
+//! WRITER_WEDGED) as a call's do (decision 14.164; angzarr-project's
+//! `health.md` §3 to §5).
+//!
 //! A transport's failure is the store's `Unavailable` as the bus sees it,
 //! its cause `angzarr-embedded-host-bus-transport`: the transport's code
 //! and its own text as data.
@@ -71,8 +78,8 @@ use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::{ComponentKind, RuntimeCondition};
 use angzarr_embedded::{
-    Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Outbox, Processed,
-    ReadStore, RuntimeMemory, Spawn, Store, StoreError, Timestamp, Wait, Watch,
+    Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox,
+    Processed, ReadStore, RuntimeMemory, Spawn, Store, StoreError, Timestamp, Wait, Watch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
@@ -394,6 +401,16 @@ impl Rejoin<'_> {
     }
 }
 
+/// `store` as the bus is served on it: observed, so the bus's own writes
+/// and reads set and clear the runtime's conditions as a call's do, and
+/// each write made with the wedge bound's watch (decision 14.164;
+/// angzarr-project's `health.md` §3 to §5; [`Observed`]). A write the
+/// medium refuses is not kept for a retry: the bus holds the delivery and
+/// retries it in place.
+fn observed<S>(store: Arc<S>, core: &Core) -> Observed<Arc<S>> {
+    Observed::new(store, core.conditions()).watched(core.watch())
+}
+
 /// The serve of a bus over `transport`, on `store`.
 pub(crate) fn over<S, P>(store: Arc<S>, transport: P) -> Launch
 where
@@ -403,10 +420,11 @@ where
 {
     Box::new(move |core, memory, subscriptions, stop, told| {
         Box::pin(async move {
+            let store = observed(store, &core);
             let kernel = core.kernel(memory);
             let clock = wall_clock;
             let host = BusHost::new(
-                &*store,
+                &store,
                 &kernel,
                 &clock,
                 core.wait(),
@@ -443,18 +461,19 @@ where
 {
     Box::new(move |core, memory, subscriptions, stop, told| {
         Box::pin(async move {
+            let store = observed(store, &core);
             let kernel = core.kernel(memory);
             let clock = wall_clock;
             let host = BusHost::new(
-                &*store,
+                &store,
                 &kernel,
                 &clock,
                 core.wait(),
                 every,
-                Following::Changes(&*store),
+                Following::Changes(&store),
             );
-            let own = StoreTransport::new(&*store, core.wait(), every, Following::Changes(&*store))
-                .pushed_by(&*store);
+            let own = StoreTransport::new(&store, core.wait(), every, Following::Changes(&store))
+                .pushed_by(&store);
             let paused = Paused {
                 transport: own,
                 conditions: core.conditions(),
