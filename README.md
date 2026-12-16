@@ -49,6 +49,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-reads` | the coordinators' read engine |
 | `angzarr-store-sqlite` | SQLite adapter of the storage ports |
 | `angzarr-store-sql` | the SQL stores' schema identifiers, statements and row decoding, shared by the SQLite and Postgres adapters |
+| `angzarr-store-postgres` | Postgres adapter of the storage ports, the distributed runtime's event store |
 | `sqlite-store-opener` | places and opens a project's SQLite event store under a caller-chosen file name |
 | `angzarr-embedded` | the in-process runtime (kernel) |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |

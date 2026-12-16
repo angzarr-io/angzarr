@@ -1,0 +1,61 @@
+//! The build's migration set and its ledger, as the port has them.
+
+use super::{applied, build, MIGRATOR};
+
+/// Each migration shipped, pinned at its bytes: one edited after it
+/// shipped breaks every database that applied it, which then refuses to
+/// open (`angzarr-ports-store-migration-changed`). A file added without a
+/// pin fails too, so a new migration's pin is written with it, and a
+/// pinned file gone from the build fails, since databases have applied it.
+#[test]
+fn every_shipped_migration_is_pinned_at_its_bytes() {
+    let built: Vec<(String, String)> = MIGRATOR
+        .iter()
+        .map(|m| {
+            let name = format!("{:04}_{}.sql", m.version, m.description.replace(' ', "_"));
+            (
+                name,
+                m.checksum.iter().map(|b| format!("{b:02x}")).collect(),
+            )
+        })
+        .collect();
+    let pinned: Vec<(String, String)> = PINNED
+        .iter()
+        .map(|(name, sum)| (name.to_string(), sum.to_string()))
+        .collect();
+    assert_eq!(
+        built, pinned,
+        "a shipped migration is never edited: write the change as a new migration after \
+         the last, and pin it here (its checksum is `sha384sum`'s)"
+    );
+}
+
+/// Every migration shipped, with its sha384 checksum.
+const PINNED: &[(&str, &str)] = &[("0001_schema.sql", "2fb72da6de8377908f58491ea8b6f93ded3d7563f8f40dc28c47a6739ab6927eb8ec596f40ebe05ea16be2698b127543")];
+
+/// No migration has a down: an undo is refused as irreversible, never
+/// attempted.
+#[test]
+fn no_migration_is_reversible() {
+    assert!(build().iter().all(|m| !m.reversible));
+    assert!(!build().is_empty());
+}
+
+/// The ledger's install time, stored as microseconds since the epoch,
+/// reaches the port as a timestamp of the same instant, before the epoch
+/// included.
+#[test]
+fn a_ledger_rows_install_time_is_its_instant() {
+    let row = applied((1, "schema".to_string(), 1_500_001, true, vec![1], 7));
+    assert_eq!(
+        (row.installed_on.seconds, row.installed_on.nanos),
+        (1, 500_001_000)
+    );
+    assert_eq!(row.execution_time.as_nanos(), 7);
+    let before = applied((1, "schema".to_string(), -1, true, vec![1], -5));
+    assert_eq!(
+        (before.installed_on.seconds, before.installed_on.nanos),
+        (-1, 999_999_000)
+    );
+    assert_eq!(before.execution_time.as_nanos(), 0);
+}

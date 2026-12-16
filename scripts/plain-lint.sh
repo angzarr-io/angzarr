@@ -34,7 +34,7 @@ cd "$root"
 # `purge` everywhere, angzarr-embedded's `opentelemetry` and
 # angzarr-coordinator-grpc's `tls`.
 groups=(
-    "angzarr-ports angzarr-store-sqlite angzarr-embedded angzarr-embedded-host angzarr-coordinator-grpc|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory,angzarr-coordinator-grpc/default"
+    "angzarr-ports angzarr-store-sqlite angzarr-store-postgres angzarr-embedded angzarr-embedded-host angzarr-coordinator-grpc|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory,angzarr-coordinator-grpc/default"
 )
 
 format=json-diagnostic-short

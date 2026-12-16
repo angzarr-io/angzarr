@@ -321,7 +321,7 @@ fn none_below(w: &mut Coordinator, below: u64) {
             .flat_map(|book| book.pages.iter().map(EventPage::plain_sequence))
             .filter(|sequence| *sequence < below)
             .collect();
-        assert_eq!(low, [], "{name}");
+        assert_eq!(low, Vec::<u64>::new(), "{name}");
     }
 }
 
@@ -837,7 +837,7 @@ fn handed_nothing_at_all(w: &mut Coordinator, name: String) {
 fn handed_nothing_of(w: &mut Coordinator, name: String, order: String) {
     assert_eq!(
         sequences(w, &name, &stream(w, "order", &order)),
-        [],
+        Vec::<u64>::new(),
         "{name}"
     );
 }
