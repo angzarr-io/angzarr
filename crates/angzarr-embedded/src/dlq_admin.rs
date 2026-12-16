@@ -228,7 +228,9 @@ impl<'k> Kernel<'k> {
     /// (its outputs' ids the refused command's, so nothing is sent twice);
     /// a command or a fact is sent to its stream again (DUPLICATE when its
     /// id is there already). A component that is not running is no
-    /// receiver: the replay is recorded FAILED,
+    /// receiver, nor, for events or a refusal, one running as another
+    /// kind than the letter records ([`receiver`]): the replay is
+    /// recorded FAILED,
     /// `ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN`, and the call
     /// succeeds. A replay that lands releases what the letter held
     /// ([`Released`]).
@@ -277,10 +279,13 @@ impl<'k> Kernel<'k> {
         };
         match &letter.payload {
             Some(Payload::RejectedEvents(book)) => {
+                let Some(receiver) = receiver(self.registry, letter) else {
+                    return Ok(receiver_unknown(letter, sampled));
+                };
                 match held_at(store, kept).await.map_err(unavailable)? {
                     Some(held) => self.rehand(store, kept, &held, sampled).await,
                     None => {
-                        let again = Again::Events(book);
+                        let again = Again::Events(book, receiver);
                         self.hand_again(store, kept, again, sampled).await
                     }
                 }
@@ -294,7 +299,11 @@ impl<'k> Kernel<'k> {
                 Ok(resent_as(resent, sampled))
             }
             Some(Payload::RejectedRefusal(request)) => {
-                let again = Again::Refusal(request);
+                let Some(callback) = receiver(self.registry, letter).and_then(Receiver::callback)
+                else {
+                    return Ok(receiver_unknown(letter, sampled));
+                };
+                let again = Again::Refusal(request, callback);
                 self.hand_again(store, kept, again, sampled).await
             }
             Some(Payload::Undecodable(_)) | None => Err(not_replayable("none")),
@@ -360,7 +369,7 @@ impl<'k> Kernel<'k> {
             stream: at,
         };
         let position = store.position(key).await.map_err(unavailable)?;
-        let stays = matches!(again, Again::Refusal(_)) && position == first;
+        let stays = matches!(again, Again::Refusal(..)) && position == first;
         if position < past && !stays {
             return Err(DlqAdminError::NotReplayable {
                 id: kept.id,
@@ -377,13 +386,14 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = StorePort::new(store, &letters, self.publishing());
         let mut run = Run::new(self, sampled, &letters);
-        let letter = &kept.letter.letter;
         let ran = match again {
-            Again::Events(book) => {
+            Again::Events(book, receiver) => {
                 let run = (&mut run, &letters);
-                self.events_again(&mut port, run, letter, book).await
+                self.events_again(&mut port, run, receiver, book).await
             }
-            Again::Refusal(request) => run.refusal_again(&mut port, letter, request, moved).await,
+            Again::Refusal(request, callback) => {
+                run.refusal_again(&mut port, callback, request, moved).await
+            }
         };
         let settled = run.settle(&mut port).await.map_err(|(_, e)| Report::of(&e));
         let written = port.write_letters(Some((stream, first))).await;
@@ -397,38 +407,31 @@ impl<'k> Kernel<'k> {
         })
     }
 
-    /// `book` handed once more to `letter`'s source component, its
-    /// position not moved: a projector's projection
-    /// ([`Kernel::project_book`]), a policy's reaction ([`Run::react_at`])
-    /// or a process manager's step ([`Run::manage_at`]); no event handler
-    /// of its name is no receiver ([`unknown_receiver`]). Its failure, as
-    /// a report.
+    /// `book` handed once more to `receiver`, its position not moved: a
+    /// projector's projection ([`Kernel::project_book`]), a policy's
+    /// reaction ([`Run::react_at`]) or a process manager's step
+    /// ([`Run::manage_at`]). Its failure, as a report.
     async fn events_again<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         (run, letters): (&mut Run<'_>, &CallLetters<'_>),
-        letter: &AngzarrDeadLetter,
+        receiver: Receiver<'_>,
         book: &EventBook,
     ) -> Result<(), Report> {
-        let handler = letter.source_component.as_str();
-        let registry = self.registry;
         let failed = |(_, error): Failed| Report::of(&error);
-        if let Some(entry) = (registry.projectors().iter()).find(|e| e.name == handler) {
-            return (self.project_book(&entry.name, &*entry.handler, book, letters)).await;
+        match receiver {
+            Receiver::Projector(entry) => {
+                (self.project_book(&entry.name, &*entry.handler, book, letters)).await
+            }
+            Receiver::Policy(policy) => {
+                (run.react_at(port, policy, book, &[], &[]).await).map_err(failed)
+            }
+            Receiver::Manager(manager) => {
+                let source = book.cover.clone().unwrap_or_default();
+                let parts = (&source, book.pages.as_slice());
+                (run.manage_at(port, manager, parts, &[], &[]).await).map_err(failed)
+            }
         }
-        if let Some(policy) = registry.all_policies().find(|p| p.name() == handler) {
-            return run
-                .react_at(port, policy, book, &[], &[])
-                .await
-                .map_err(failed);
-        }
-        let manager = registry.all_managers().find(|m| m.name == handler);
-        let manager = manager.ok_or_else(|| unknown_receiver(letter))?;
-        let source = book.cover.clone().unwrap_or_default();
-        let parts = (&source, book.pages.as_slice());
-        run.manage_at(port, manager, parts, &[], &[])
-            .await
-            .map_err(failed)
     }
 
     /// This kernel, its run re-delivering `replaying`'s letter.
@@ -503,75 +506,123 @@ impl<'k> Kernel<'k> {
     }
 }
 
-/// What a replay hands its handler again when the letter holds no
+/// The running event handler a letter of events or of a refusal is
+/// redelivered to: the component it names, running as the kind it
+/// records (dlq-admin.md §4; decision 14.162).
+#[derive(Clone, Copy)]
+enum Receiver<'r> {
+    Projector(&'r ProjectorEntry),
+    Policy(&'r PolicyEntry),
+    Manager(&'r ProcessManagerEntry),
+}
+
+impl<'r> Receiver<'r> {
+    /// It, as the refusal callback it runs: none for a projector, which
+    /// has none.
+    fn callback(self) -> Option<Callback<'r>> {
+        match self {
+            Receiver::Projector(_) => None,
+            Receiver::Policy(policy) => Some(Callback::Policy(policy)),
+            Receiver::Manager(manager) => Some(Callback::Manager(manager)),
+        }
+    }
+}
+
+/// The running policy or process manager a refusal letter's request is
+/// handed to again.
+#[derive(Clone, Copy)]
+enum Callback<'r> {
+    Policy(&'r PolicyEntry),
+    Manager(&'r ProcessManagerEntry),
+}
+
+/// `letter`'s receiver in `registry`: the event handler of its
+/// source_component's name and its source_component_kind; none when no
+/// running component is both (a component removed or renamed since the
+/// letter was kept).
+fn receiver<'r>(registry: &'r Registry, letter: &AngzarrDeadLetter) -> Option<Receiver<'r>> {
+    let name = letter.source_component.as_str();
+    match ComponentKind::try_from(letter.source_component_kind).ok()? {
+        ComponentKind::Projector => (registry.projectors().iter())
+            .find(|entry| entry.name == name)
+            .map(Receiver::Projector),
+        ComponentKind::Policy => (registry.all_policies())
+            .find(|policy| policy.name() == name)
+            .map(Receiver::Policy),
+        ComponentKind::ProcessManager => (registry.all_managers())
+            .find(|manager| manager.name == name)
+            .map(Receiver::Manager),
+        _ => None,
+    }
+}
+
+/// What a replay hands its receiver again when the letter holds no
 /// position: its events, or a refusal callback's request.
 #[derive(Clone, Copy)]
 enum Again<'a> {
-    Events(&'a EventBook),
-    Refusal(&'a angzarr_router::pb::RefusedCommand),
+    Events(&'a EventBook, Receiver<'a>),
+    Refusal(&'a angzarr_router::pb::RefusedCommand, Callback<'a>),
 }
 
 impl Again<'_> {
     /// The events it is about: its own, or the refused command's trigger.
     fn book(&self) -> Option<&EventBook> {
         match self {
-            Again::Events(book) => Some(book),
-            Again::Refusal(request) => request.trigger.as_ref(),
+            Again::Events(book, _) => Some(book),
+            Again::Refusal(request, _) => request.trigger.as_ref(),
         }
     }
 
     /// The letter's arm, as a refusal names it.
     fn arm(&self) -> &'static str {
         match self {
-            Again::Events(_) => "rejected_events",
-            Again::Refusal(_) => "rejected_refusal",
+            Again::Events(..) => "rejected_events",
+            Again::Refusal(..) => "rejected_refusal",
         }
     }
 }
 
 impl Run<'_> {
-    /// `request`, the request `letter`'s refusal callback failed on,
-    /// handed to it once more as it was (dlq-admin.md §4, refusal
-    /// entries; decision 14.151): a policy's ReactToRefusal, its answer
-    /// delivered as any is ([`Run::deliver`]), `moved` written with it; a
-    /// process manager's, its instance's history loaded afresh
-    /// ([`Run::refused_managed`]). No policy or process manager of its
-    /// name is no receiver ([`unknown_receiver`]). Its failure, as a
-    /// report: one raised again is dead-lettered under the letter's key.
+    /// `request`, the request a refusal callback failed on, handed to
+    /// `callback` once more as it was (dlq-admin.md §4, refusal entries;
+    /// decision 14.151): a policy's ReactToRefusal, its answer delivered
+    /// as any is ([`Run::deliver`]), `moved` written with it; a process
+    /// manager's, its instance's history loaded afresh
+    /// ([`Run::refused_managed`]). Its failure, as a report: one raised
+    /// again is dead-lettered under the letter's key.
     async fn refusal_again<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
-        letter: &AngzarrDeadLetter,
+        callback: Callback<'_>,
         request: &angzarr_router::pb::RefusedCommand,
         moved: &[Advance<'_>],
     ) -> Result<(), Report> {
-        let handler = letter.source_component.as_str();
         let trigger = request.trigger.clone().unwrap_or_default();
         let refusal = request.refusal.clone().unwrap_or_default();
         let command = request.command.clone().unwrap_or_default();
         let checked = check(command, self.registry.catalog());
         let checked = checked.map_err(|m| Report::of(&KernelError::Malformed(m)))?;
         let refused = (&refusal, &checked.identify(self.sampled));
-        let registry = self.registry;
-        if let Some(policy) = registry.all_policies().find(|p| p.name() == handler) {
-            let orders = self.react_to_refusal(policy, &trigger, refused).await;
-            let orders = orders.map_err(|e| Report::of(&e))?;
-            let delivered = self.deliver(port, (policy, &trigger), orders, moved, &[]);
-            return Box::pin(delivered)
-                .await
-                .map_err(|((_, e), _)| Report::of(&e));
+        match callback {
+            Callback::Policy(policy) => {
+                let orders = self.react_to_refusal(policy, &trigger, refused).await;
+                let orders = orders.map_err(|e| Report::of(&e))?;
+                let delivered = self.deliver(port, (policy, &trigger), orders, moved, &[]);
+                (Box::pin(delivered).await).map_err(|((_, e), _)| Report::of(&e))
+            }
+            Callback::Manager(manager) => {
+                let (_, failed) = self.refused_managed(port, manager, &trigger, refused).await;
+                failed.map_or(Ok(()), |e| Err(Report::of(&e)))
+            }
         }
-        let manager = registry.all_managers().find(|m| m.name == handler);
-        let manager = manager.ok_or_else(|| unknown_receiver(letter))?;
-        let (_, failed) = self.refused_managed(port, manager, &trigger, refused).await;
-        failed.map_or(Ok(()), |e| Err(Report::of(&e)))
     }
 }
 
-/// The first sequence of `book` and the one past its last.
+/// The first sequence of `book` and the one past its last: an empty span
+/// at 0 for a book of no event.
 fn span(book: &EventBook) -> (u64, u64) {
     let first = book.pages.first().map_or(0, EventPage::plain_sequence);
-    let past = book.pages.last().map_or(first, EventPage::plain_sequence) + 1;
+    let past = (book.pages.last()).map_or(first, |last| last.plain_sequence() + 1);
     (first, past)
 }
 
@@ -592,7 +643,7 @@ fn why_again(letters: &CallLetters<'_>, kept: &KeptLetter, failure: Option<Repor
     }
 }
 
-/// No running event handler is `letter`'s source component:
+/// No running component is `letter`'s source component, of its kind:
 /// `ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN`, naming the component
 /// and its kind as the letter records them.
 fn unknown_receiver(letter: &AngzarrDeadLetter) -> Report {

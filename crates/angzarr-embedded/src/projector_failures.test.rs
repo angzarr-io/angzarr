@@ -161,17 +161,56 @@ fn under_park_a_projectors_failure_parks_its_stream() {
     assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2], "flows");
 }
 
-/// Decision 14.163, SKIP: the projector moves past the run it
-/// dead-lettered, and is handed the stream's later event. Guards SKIP
-/// taken as PARK.
+/// Decision 14.163, SKIP (C-1157): a call whose projector first catches
+/// up on events it was never handed (it was registered after them), fails
+/// on them and is moved past them, is handed the call's own book in that
+/// same call: the stream goes on. Guards the committed book left owed
+/// behind a passed catch-up, handed only by the stream's next commit or
+/// a resume.
+#[test]
+fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
+    let projector = Fails::on(&[cover("account", 1)], How::Bug);
+    let registry = with(&projector);
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries())
+        .on_handler_failure(OnHandlerFailure::Skip);
+    let store = MemoryStore::new();
+    opened(&store, &registry_without(), 1, 0);
+    let failed = kernel
+        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
+        .ready();
+    assert!(failed.is_err(), "the projection's failure is the call's");
+    let lettered: Vec<Vec<u64>> = (log.letters().iter())
+        .map(|letter| match &letter.payload {
+            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) => book
+                .pages
+                .iter()
+                .map(|page| page.plain_sequence())
+                .collect(),
+            other => panic!("events: {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        lettered,
+        [vec![0, 1], vec![2]],
+        "the catch-up, then the call's own book"
+    );
+    assert_eq!(position(&store, "summary", &cover("account", 1)), 3);
+}
+
+/// Decision 14.163, SKIP: the projector moves past each run it
+/// dead-lettered, and is handed the stream's later events, to the
+/// stream's head. Guards SKIP taken as PARK.
 #[test]
 fn under_skip_a_projector_moves_past_its_failure() {
     let (_, store, letters) = after_account_1_fails(OnHandlerFailure::Skip, How::Bug);
     assert_eq!(
-        letters, 2,
-        "each failing run dead-lettered, each moved past"
+        letters, 3,
+        "the catch-up and each deposit dead-lettered, each moved past"
     );
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 3);
+    assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
 }
 
 /// Decision 14.163, HALT: the projector's first failure stops it on every
@@ -195,8 +234,8 @@ fn under_halt_a_projectors_failure_stops_it_on_every_stream() {
 fn a_run_that_does_not_decode_moves_past_under_every_setting() {
     for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let (projector, store, letters) = after_account_1_fails(setting, How::Undecodable);
-        assert_eq!(letters, 2, "{setting:?}: each run dead-lettered");
-        assert_eq!(position(&store, "summary", &cover("account", 1)), 3);
+        assert_eq!(letters, 3, "{setting:?}: each run dead-lettered");
+        assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
         assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2]);
     }
 }

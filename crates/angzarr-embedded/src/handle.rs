@@ -1762,7 +1762,13 @@ impl<'k> Kernel<'k> {
                         .filter(|page| page.plain_sequence() < first)
                         .collect();
                     let caught = self.caught_up(port, entry, (cover, held), missed, letters, via);
-                    caught.await?
+                    match caught.await {
+                        Ok(next) => next,
+                        Err(failure) => {
+                            let failed = (book, failure);
+                            return self.past_catch_up(port, entry, failed, letters, via).await;
+                        }
+                    }
                 }
                 Err(owed) => return via.owed((entry, book), owed),
             },
@@ -1771,6 +1777,30 @@ impl<'k> Kernel<'k> {
         };
         self.hand(port, entry, (cover, held, end), book, letters, via)
             .await
+    }
+
+    /// `book`, behind which `entry`'s catch-up failed with `failure`:
+    /// handed all the same when the catch-up's events were passed (SKIP,
+    /// or events that do not decode; decision 14.163), the stream going
+    /// on, else left owed behind them. The catch-up's failure, the first.
+    async fn past_catch_up<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        entry: &ProjectorEntry,
+        (book, failure): (&EventBook, Report),
+        letters: &CallLetters<'_>,
+        via: &mut Via<'_, '_>,
+    ) -> Result<(), Report> {
+        let (Some(cover), Some(first), Some(last)) =
+            (book.cover.as_ref(), book.pages.first(), book.pages.last())
+        else {
+            return Err(failure);
+        };
+        let (first, end) = (first.plain_sequence(), last.plain_sequence() + 1);
+        if self.projector_past(port, entry, (cover, first)).await {
+            let _lettered = (self.hand(port, entry, (cover, first, end), book, letters, via)).await;
+        }
+        Err(failure)
     }
 
     /// Whether projector `entry`, at `held` on `cover`'s stream, is

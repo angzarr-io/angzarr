@@ -607,6 +607,7 @@ fn a_letter_its_handler_has_not_reached_is_not_replayable_and_records_nothing() 
         at: DeadLetterAt::Sequence(ahead),
         letter: AngzarrDeadLetter {
             source_component: "summary".to_string(),
+            source_component_kind: ComponentKind::Projector as i32,
             payload: Some(Letter::RejectedEvents(EventBook {
                 cover: Some(stream),
                 pages: vec![page],
@@ -711,6 +712,8 @@ fn first_page(book: &EventBook) -> crate::v1::Sequence {
 struct Keeper {
     failing: Arc<AtomicBool>,
     translating_fails: Arc<AtomicBool>,
+    /// Its refusal callback answers nothing: the refusal accepted.
+    accepting: Arc<AtomicBool>,
     /// How many times React was called.
     reacts: Arc<AtomicUsize>,
     /// How many times its refusal callback was called.
@@ -762,6 +765,9 @@ impl crate::angzarr_router::router::PolicyComponent for Keeper {
         self.translations.fetch_add(1, SeqCst);
         if self.translating_fails.load(SeqCst) {
             return Err(CodedError::bug("toy-keeper-translates-nothing", []));
+        }
+        if self.accepting.load(SeqCst) {
+            return Ok(cpb::ReactResponse::default());
         }
         let record = crate::pack(&crate::toys::ledger::Record {
             source_sequence: TRANSLATED,
@@ -993,4 +999,179 @@ fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lan
         "the trigger not reacted to again"
     );
     assert_eq!(keeping.recorded(), [TRANSLATED, trigger + 1]);
+}
+
+/// Keeping's refusal letter (its callback failing on account 1's refused
+/// deposit), deleted and kept again with `edit` made to it: the letter
+/// the scenario replays.
+fn refusal_letter_edited(keeping: &Keeping, edit: impl FnOnce(&mut DeadLetter)) -> LetterId {
+    keeping.keeper.translating_fails.store(true, SeqCst);
+    let kernel = keeping.kernel();
+    let refused = deposit(1, crate::toys::LEDGER_LIMIT + 1, 3);
+    let _failed = (kernel.handle::<Account, _>(&keeping.store, refused, &at(20))).ready();
+    let kept = keeping.letter();
+    let deleted = (kernel.delete_dead_letter(&keeping.store, kept.id, &at(21))).ready();
+    assert_eq!(deleted.unwrap().answer, Deleted::Removed);
+    keeping.keeper.translating_fails.store(false, SeqCst);
+    let mut letter = kept.letter;
+    edit(&mut letter);
+    let owner = letter.letter.source_component.clone();
+    let letters = [letter];
+    let write = Write {
+        dead_letters: &letters,
+        ..Write::by(&owner)
+    };
+    EventStore::write(&keeping.store, write).ready().unwrap();
+    keeping.letter().id
+}
+
+/// dlq-admin.md §4, refusal entries: a refusal letter whose RefusedCommand
+/// carries no trigger (one imported from a runtime that kept none) is
+/// handed to its callback again all the same, never refused as ahead of
+/// its handler, and its answer checked as any is: one citing a cause is
+/// FAILED, ANGZARR_REASON_CAUSE_NOT_IN_BOOK, there being no trigger to
+/// cite; one answering nothing lands, APPLIED. Neither moves a position,
+/// there being no trigger to move past. Guards a replay that takes the
+/// missing trigger for an event at sequence 0 and moves its policy's
+/// position past it.
+#[test]
+fn a_refusal_letter_with_no_trigger_runs_its_callback_and_moves_nothing() {
+    let keeping = Keeping::new();
+    let id = refusal_letter_edited(&keeping, |letter| {
+        letter.stream = NO_ORIGIN.to_cover();
+        let Some(Letter::RejectedRefusal(request)) = &mut letter.letter.payload else {
+            panic!("a refusal letter: {letter:?}");
+        };
+        request.trigger = None;
+    });
+    let account = cover("account", 1);
+    let passed = position(&keeping.store, "keeper", &account);
+    let translations = keeping.keeper.translations.load(SeqCst);
+    let cited = keeping.replay(id, 30);
+    assert_eq!(cited.replay.outcome, ReplayOutcome::Failed, "{cited:?}");
+    let Some(Why::Reason(reason)) = &cited.replay.why else {
+        panic!("a reason: {cited:?}");
+    };
+    assert_eq!(reason.code, "ANGZARR_REASON_CAUSE_NOT_IN_BOOK");
+    assert!(keeping.recorded().is_empty(), "nothing booked");
+    keeping.keeper.accepting.store(true, SeqCst);
+    let accepted = keeping.replay(id, 31);
+    assert_eq!(
+        accepted.replay.outcome,
+        ReplayOutcome::Applied,
+        "{accepted:?}"
+    );
+    assert_eq!(
+        keeping.keeper.translations.load(SeqCst),
+        translations + 2,
+        "run again, each replay"
+    );
+    assert_eq!(position(&keeping.store, "keeper", &account), passed);
+    assert_eq!(
+        position(&keeping.store, "keeper", &NO_ORIGIN.to_cover()),
+        0,
+        "no position moved where there was no trigger"
+    );
+}
+
+/// A letter of account 1's first two events (the opening), from
+/// `component` of `kind` as their receiver, at sequence 0.
+fn opening_letter(store: &MemoryStore, component: &str, kind: ComponentKind) -> DeadLetter {
+    let account = cover("account", 1);
+    DeadLetter {
+        stream: account.clone(),
+        at: DeadLetterAt::Sequence(0),
+        letter: AngzarrDeadLetter {
+            source_component: component.to_string(),
+            source_component_kind: kind as i32,
+            payload: Some(Letter::RejectedEvents(EventBook {
+                cover: Some(account.clone()),
+                pages: pages(store, &account)[..2].to_vec(),
+                ..EventBook::default()
+            })),
+            ..AngzarrDeadLetter::default()
+        },
+    }
+}
+
+/// C-1153, decision 14.162: a letter is redelivered only to the component
+/// it names running as the kind it records. One whose name another kind
+/// of component now has (the component removed or renamed since) is
+/// replayed to nowhere: the call succeeds, the replay FAILED
+/// ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN naming the letter's
+/// component and kind, and nothing is delivered: events of a projector
+/// "keeper" with a policy "keeper" running, events of a projector
+/// "account" with an aggregate "account", and a refusal of a policy
+/// "summary" with a projector "summary". Guards a letter handed to a
+/// component that never failed on it, or refused as ahead of a position
+/// that was never its handler's.
+#[test]
+fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unknown() {
+    let keeping = Keeping::new();
+    refusal_letter_edited(&keeping, |letter| {
+        letter.letter.source_component = "summary".to_string();
+        letter.letter.source_component_kind = ComponentKind::Policy as i32;
+    });
+    let letters = [
+        opening_letter(&keeping.store, "keeper", ComponentKind::Projector),
+        opening_letter(&keeping.store, "account", ComponentKind::Projector),
+    ];
+    for letter in &letters {
+        let write = Write {
+            dead_letters: std::slice::from_ref(letter),
+            ..Write::by(&letter.letter.source_component)
+        };
+        EventStore::write(&keeping.store, write).ready().unwrap();
+    }
+    let projector = Fails::default();
+    let mut beside = registry();
+    beside
+        .component_policy(keeping.keeper.clone(), "ledger")
+        .unwrap();
+    beside
+        .handler_projector(&["account"], projector.clone())
+        .unwrap();
+    let kernel = Kernel::new(&beside).on_retryable(no_retries());
+    let account = cover("account", 1);
+    let keeper_at = position(&keeping.store, "keeper", &account);
+    let kept = kernel
+        .list_dead_letters(&keeping.store, None, usize::MAX)
+        .ready()
+        .unwrap();
+    assert_eq!(kept.len(), 3, "{kept:?}");
+    let (reacts, translations) = (
+        keeping.keeper.reacts.load(SeqCst),
+        keeping.keeper.translations.load(SeqCst),
+    );
+    for letter in &kept {
+        let named = &letter.letter.letter;
+        let replayed = kernel
+            .replay_dead_letter(&keeping.store, letter.id, &at(30))
+            .ready();
+        let replay = match replayed {
+            Ok(replayed) => replayed.answer.replay,
+            Err(error) => panic!("{}: the call succeeds: {error:?}", named.source_component),
+        };
+        assert_eq!(replay.outcome, ReplayOutcome::Failed, "{named:?}");
+        let Some(Why::Reason(reason)) = &replay.why else {
+            panic!("a reason: {replay:?}");
+        };
+        let report = reason.to_report();
+        assert_eq!(report.code(), "ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN");
+        let kind = ComponentKind::try_from(named.source_component_kind).unwrap();
+        assert_eq!(
+            texts(&report),
+            [
+                ("component".to_string(), named.source_component.clone()),
+                ("component_kind".to_string(), kind.as_str_name().to_string()),
+            ]
+        );
+    }
+    assert_eq!(keeping.keeper.reacts.load(SeqCst), reacts, "never reacted");
+    assert_eq!(keeping.keeper.translations.load(SeqCst), translations);
+    assert!(keeping.recorded().is_empty(), "nothing booked");
+    assert!(projector.seen_on(&account).is_empty(), "nothing projected");
+    assert_eq!(position(&keeping.store, "keeper", &account), keeper_at);
+    assert_eq!(position(&keeping.store, "summary", &account), 0);
+    assert_eq!(position(&keeping.store, "account", &account), 0);
 }
