@@ -19,7 +19,6 @@ use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Timestamp, 
 
 use super::TokioWait;
 use crate::described::Described as _;
-use crate::stores::OneStore;
 use crate::App;
 
 /// The threads this process runs now, as the kernel sees them
@@ -238,7 +237,7 @@ fn an_apps_simple_call_timed() {
             .command_handler("meeting", Meeting, meeting_descriptor())
             .unwrap();
         registry.handler_projector(&["meeting"], Silent).unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .start()
             .await

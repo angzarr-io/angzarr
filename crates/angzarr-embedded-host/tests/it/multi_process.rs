@@ -43,7 +43,7 @@ use angzarr_embedded::{
     ids, Answer, Any, Bus, BusPolicy, CatchUpScope, Handled, Host, Outbox, PositionKey,
     PositionStore, Registry, Sampled, StreamRef, Timestamp, Wait,
 };
-use angzarr_embedded_host::{App, BusSubscription, OneStore};
+use angzarr_embedded_host::{App, BusSubscription};
 use angzarr_store_sqlite::{connect, SqliteStore};
 use test_dir::TestDir;
 use tokio::sync::oneshot;
@@ -524,12 +524,12 @@ fn shared_file() -> TestDir {
 
 /// One process: its own connections to `dir`'s database, and its App on
 /// `registry`, its kernel's backoff waited at once.
-async fn process(dir: &TestDir, registry: Registry) -> App<OneStore<SqliteStore>> {
+async fn process(dir: &TestDir, registry: Registry) -> App<Arc<SqliteStore>> {
     let path = dir.join("state.db");
     let connections = connect::to_write(&path, &Default::default())
         .await
         .expect("the process opens the shared file");
-    App::builder(OneStore::new(SqliteStore::over(connections)), registry)
+    App::builder(Arc::new(SqliteStore::over(connections)), registry)
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
         .wait_with(Arc::new(AtOnce))
         .start()
@@ -546,12 +546,12 @@ async fn serving(
     registry: Registry,
     subscription: BusSubscription,
     ticks: Ticks,
-) -> App<OneStore<SqliteStore>> {
+) -> App<Arc<SqliteStore>> {
     let path = dir.join("state.db");
     let connections = connect::to_write(&path, &Default::default())
         .await
         .expect("the process opens the shared file");
-    App::builder(OneStore::new(SqliteStore::over(connections)), registry)
+    App::builder(Arc::new(SqliteStore::over(connections)), registry)
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
         .wait_with(Arc::new(ticks))
         .bus_from_store(Duration::from_secs(3600), [subscription])
@@ -563,8 +563,8 @@ async fn serving(
 /// `app`'s bus, a host's own over the App's store and kernel, serving
 /// `subscription` (named `name`), drained: everything the store held for
 /// it when the drain began is served, and then it stops. What it served.
-async fn drain(app: &App<OneStore<SqliteStore>>, (name, subscription): Named) -> Served {
-    let store = app.stores().get();
+async fn drain(app: &App<Arc<SqliteStore>>, (name, subscription): Named) -> Served {
+    let store = app.store();
     let kernel = app.kernel();
     let clock: &angzarr_embedded::Clock = &clock;
     let host = Host::new(
@@ -649,7 +649,7 @@ fn send(aggregate: &str, type_name: &str, n: u8) -> (CommandBook, Sampled) {
 }
 
 /// Seat `n` at the table, through `app`: applied.
-async fn seat(app: &App<OneStore<SqliteStore>>, n: u8) {
+async fn seat(app: &App<Arc<SqliteStore>>, n: u8) {
     let (book, sampled) = send("table", SEAT, n);
     let answer = app.handle(book, &sampled).await.expect("handled");
     assert!(
@@ -661,7 +661,7 @@ async fn seat(app: &App<OneStore<SqliteStore>>, n: u8) {
 // ------------------------------------------------------------ the reads
 
 /// `stream`'s pages, as `app`'s store holds them.
-async fn pages(app: &App<OneStore<SqliteStore>>, stream: &Cover) -> Vec<EventPage> {
+async fn pages(app: &App<Arc<SqliteStore>>, stream: &Cover) -> Vec<EventPage> {
     app.events(stream).await.expect("the stream is read")
 }
 
@@ -675,18 +675,18 @@ fn causes(pages: &[EventPage]) -> Vec<Uuid> {
 }
 
 /// `handler`'s position on the table stream.
-async fn position(app: &App<OneStore<SqliteStore>>, handler: &str) -> u64 {
+async fn position(app: &App<Arc<SqliteStore>>, handler: &str) -> u64 {
     let table = cover("table");
     let key = PositionKey {
         handler,
         stream: StreamRef::try_from(&table).unwrap(),
     };
-    app.stores().get().position(key).await.expect("read")
+    app.store().position(key).await.expect("read")
 }
 
 /// Every outbox entry not yet cleared.
-async fn pending(app: &App<OneStore<SqliteStore>>) -> usize {
-    let pending = Outbox::pending(app.stores().get(), usize::MAX).await;
+async fn pending(app: &App<Arc<SqliteStore>>) -> usize {
+    let pending = Outbox::pending(app.store(), usize::MAX).await;
     pending.expect("the outbox is read").len()
 }
 
@@ -863,7 +863,7 @@ async fn a_pending_outbox_entry_relayed_by_both_processes_lands_once() {
 
 /// The manager's instance stream for the table's first event: keyed by
 /// its correlation.
-async fn instance(app: &App<OneStore<SqliteStore>>) -> Cover {
+async fn instance(app: &App<Arc<SqliteStore>>) -> Cover {
     let table = pages(app, &cover("table")).await;
     let meta = table[0].meta.clone().unwrap_or_default();
     Cover {

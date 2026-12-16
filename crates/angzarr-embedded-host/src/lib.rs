@@ -68,7 +68,7 @@
 //! ```ignore
 //! let nats = angzarr_bus_nats::NatsTransport::new(client, Settings::default());
 //! nats.ensure_stream().await?;
-//! let app = App::builder(OneStore::new(store), registry)
+//! let app = App::builder(Arc::new(store), registry)
 //!     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
 //!     .bus_over(nats, subscriptions) // publishes each commit, pulls each feed
 //!     .start()
@@ -107,7 +107,7 @@ mod without_unix;
 
 /// The host config's schema crate, whose types [`config`] re-exports.
 pub use angzarr_embedded_host_config;
-pub use app::{run, run_with, run_with_languages, App, AppBuilder, Configured, Shutdown};
+pub use app::{run, run_with, run_with_languages, App, AppBuilder, Configured, RunApp, Shutdown};
 pub use bus::BusSubscription;
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
@@ -124,7 +124,7 @@ pub use remote::{
     RemoteProjectorHandler, RemoteUpcaster,
 };
 pub use spawn::TokioSpawn;
-pub use stores::{OneStore, Stores, ONE_STORE};
+pub use stores::Stores;
 pub use wait::{Draw, TokioWait};
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent

@@ -340,7 +340,19 @@ pub trait EventStore: MaybeSend + MaybeSync {
     fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
         None
     }
+
+    /// What the runtime's readiness names this store by: the store a
+    /// `WRITER_WEDGED` or `STORE_LOCKED` failure is about
+    /// (`RuntimeFailure.store`, decision 14.164), so an operator can find
+    /// it. An adapter over a file answers its path, an in-memory one a
+    /// fixed name; by default [`UNNAMED_STORE`].
+    fn name(&self) -> &str {
+        UNNAMED_STORE
+    }
 }
+
+/// What a store that names itself nothing is named ([`EventStore::name`]).
+pub const UNNAMED_STORE: &str = "store";
 
 /// The aggregate of the stream [`EventStore::health`] reads by default. A
 /// read of an absent stream is empty, so the probe creates nothing.
@@ -1226,6 +1238,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
         (**self).runtime_store()
+    }
+    fn name(&self) -> &str {
+        (**self).name()
     }
 }
 

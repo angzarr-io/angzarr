@@ -862,10 +862,19 @@ impl MemoryStore {
     }
 }
 
+/// What a [`MemoryStore`] is named in the runtime's readiness
+/// ([`EventStore::name`]).
+pub const MEMORY_STORE: &str = "memory";
+
 impl EventStore for MemoryStore {
     /// It keeps an outbox ([`Outbox`]), and offers it.
     fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
         Some(self)
+    }
+
+    /// [`MEMORY_STORE`]: it has no file to be found by.
+    fn name(&self) -> &str {
+        MEMORY_STORE
     }
 
     /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.

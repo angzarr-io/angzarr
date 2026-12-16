@@ -12,10 +12,10 @@
 //!     let sockets = angzarr_embedded_host::runtime_socket_dir(xdg).unwrap_or_else(|| "/tmp".into());
 //!     // The host's executor: every task angzarr starts is handed to it.
 //!     let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
-//!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", sockets, spawn, register).await?);
+//!     let app = angzarr_embedded_host::run("angzarr.yaml", sockets, spawn, register).await?;
 //!     // app.handle(book, &sampled).await from any task, concurrently;
 //!     // app.events(&cover).await, app.kernel(), ...
-//!     app.shutdown().await; // or drop it: the children are told to stop
+//!     app.shutdown().await; // the App, then the store run opened; or drop it
 //!     Ok(())
 //! }
 //!
@@ -26,17 +26,19 @@
 //!     .output(Arc::new(MyLog))                  // its children's output
 //!     .start()
 //!     .await?;
+//! let store = Arc::new(SqliteStore::over(connections)); // the host's, and its to close
 //! let app = App::from_config(&config, &languages, host, register)
 //!     .await?                                   // listed, exposable
-//!     .stores(OneStore::closing(store, |s: SqliteStore| s.close()))
+//!     .stores(Arc::clone(&store))
 //!     .spawn_on(spawn)                          // required: its executor
 //!     .publish_to(bus)
 //!     .metrics(meter)
 //!     .wait_with(timer)
 //!     .start()
-//!     .await?;                                  // each store at_start names, resumed; a bus refused fails it
+//!     .await?;                                  // the store resumed; a bus refused fails it
 //! app.handle(book, &sampled).await;
-//! let stopped = app.shutdown().await;           // children, then the store
+//! let stopped = app.shutdown().await;           // bus, children: never the host's store
+//! store.close().await?;                         // the host closes what it opened
 //! ```
 //!
 //! The [`App`] is `Send + Sync` and its methods are async, on the caller's
@@ -65,8 +67,10 @@
 //! host was started with ([`crate::Launcher::spawn_on`]); its calls are
 //! awaited on the caller's runtime, which is tokio's, with its timer.
 //! [`App::shutdown`] drains the bus, stops the children, then closes the
-//! stores, each awaited; dropping the App tells the bus and the children
-//! to stop and drops the stores.
+//! stores its [`Stores`] opened itself, each awaited, and never a store the
+//! host handed it: the host closes that after the shutdown. Dropping the
+//! App tells the bus and the children to stop and drops its handles of
+//! the stores.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -103,7 +107,7 @@ use crate::config::{
 use crate::error::HostError;
 use crate::exposure::{Arrival, NotExposed, Unserved};
 use crate::host::{ChildExit, Host};
-use crate::stores::{OneStore, Stores};
+use crate::stores::Stores;
 use crate::wait::TokioWait;
 
 /// Runs the application the config at `config` describes: reads it
@@ -140,7 +144,7 @@ pub async fn run(
     socket_dir: impl Into<PathBuf>,
     spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
+) -> Result<RunApp, HostError> {
     run_with_languages(config, socket_dir, Languages::builtin(), spawn, register).await
 }
 
@@ -156,7 +160,7 @@ pub async fn run_with_languages(
     languages: Languages,
     spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
+) -> Result<RunApp, HostError> {
     let path = config.as_ref().to_path_buf();
     let config = blocking(&*spawn, move || crate::config::read(&path)).await??;
     run_with(config, socket_dir, languages, spawn, register).await
@@ -170,13 +174,16 @@ pub async fn run_with_languages(
 /// host's spawner, its host's other settings its defaults, and its store
 /// is opened after the config's checks pass ([`App::from_config`]): a host
 /// that brings its own store or children's output calls those itself.
+/// `run` is the host of the store it opens, so the [`RunApp`]'s shutdown
+/// closes it after the App's, and a refused start closes it before the
+/// refusal returns.
 pub async fn run_with(
     config: HostConfig,
     socket_dir: impl Into<PathBuf>,
     languages: Languages,
     spawn: Arc<dyn Spawn>,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
+) -> Result<RunApp, HostError> {
     let host = Host::launcher(config.clone(), socket_dir)
         .languages(languages.clone())
         .spawn_on(spawn.clone())
@@ -200,19 +207,52 @@ pub async fn run_with(
             return Err(error);
         }
     };
-    // Named in its readiness by the file it is (decision 14.164).
-    let name = match config.store.in_memory {
-        true => ":memory:".to_string(),
-        false => config.store.path.display().to_string(),
-    };
-    let stores = OneStore::closing(store, |store: SqliteStore| store.close()).named(name);
-    // It hosts no bus, so nothing of it is refused at start; a refusal
-    // would be a registration's, as the kernel's own are.
-    let refused = |e: Misconfigured| HostError::Register {
-        cause: Report::of(&e),
-    };
-    let builder = configured.stores(stores).spawn_on(spawn);
-    builder.start().await.map_err(refused)
+    // Named in its readiness by the file it is (decision 14.164): the
+    // store's own name.
+    let store = Arc::new(store);
+    let builder = configured.stores(Arc::clone(&store)).spawn_on(spawn);
+    match builder.start().await {
+        Ok(app) => Ok(RunApp { app, store }),
+        // It hosts no bus, so nothing of it is refused at start; a refusal
+        // would be a registration's, as the kernel's own are.
+        Err(e) => {
+            let _ = store.close().await;
+            Err(HostError::Register {
+                cause: Report::of(&e),
+            })
+        }
+    }
+}
+
+/// The [`App`] [`run`] started, with the SQLite store it opened for it:
+/// `run` is that store's host, so [`RunApp::shutdown`] closes it once the
+/// App has shut down, its write-ahead log checkpointed. It is the App
+/// otherwise (it dereferences to it). Dropped instead, the store's
+/// connections close as their last handle goes, unawaited.
+pub struct RunApp {
+    app: App,
+    store: Arc<SqliteStore>,
+}
+
+impl RunApp {
+    /// [`App::shutdown`], then the store `run` opened closed and awaited
+    /// (`SqliteStore::close`): the shutdown's `stores` is that close's
+    /// outcome.
+    pub async fn shutdown(self) -> Shutdown {
+        let RunApp { app, store } = self;
+        let mut shutdown = app.shutdown().await;
+        let closed = store.close().await;
+        shutdown.stores = shutdown.stores.and(closed);
+        shutdown
+    }
+}
+
+impl std::ops::Deref for RunApp {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        &self.app
+    }
 }
 
 /// An application's parts its config gives, held to it ([`App::from_config`]):
@@ -485,6 +525,10 @@ pub struct AppBuilder<R: Stores> {
     /// The wedge bound's multiple of the store's lock wait
     /// ([`AppBuilder::wedged_write_factor`]).
     wedged_write_factor: u32,
+    /// The keys whose stores the start opens and resumes
+    /// ([`AppBuilder::resume_at_start`]): `None`, those its [`Stores`]
+    /// names ([`Stores::at_start`]).
+    at_start: Option<Vec<R::Key>>,
 }
 
 /// The kernel's ports and settings an [`App`] passes it, each the kernel's
@@ -703,17 +747,29 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// The keys whose stores [`AppBuilder::start`] opens and resumes, in
+    /// their order: by default those its [`Stores`] names
+    /// ([`Stores::at_start`]: an `Arc` of one store, its `()`). None
+    /// (`[]`) for a host that resumes nothing at start, a one-shot command
+    /// line, say: its start then opens and reads no store, and what a crash
+    /// left owed waits for [`App::resume_in`] or a later start.
+    pub fn resume_at_start(mut self, keys: impl IntoIterator<Item = R::Key>) -> AppBuilder<R> {
+        self.at_start = Some(keys.into_iter().collect());
+        self
+    }
+
     /// The application, started. Refused ([`Misconfigured::NoSpawner`])
     /// when it was given no spawner ([`AppBuilder::spawn_on`]), before
     /// anything of it runs: its host's children stopped and its stores
-    /// closed again first ([`App::shutdown`]). Then each store
-    /// [`Stores::at_start`] names is opened: one that refuses its open
+    /// closed again first ([`App::shutdown`]). Then each store it resumes
+    /// at start ([`AppBuilder::resume_at_start`], by default those
+    /// [`Stores::at_start`] names) is opened: one that refuses its open
     /// (migrations pending, a backup it cannot create, damage, a file it
     /// may not open: any [`StoreError`]) fails the start with
     /// [`Misconfigured::StoreRefused`], carrying the refusal, never
     /// retried, the host's children stopped and its stores closed again
     /// first (decision 14.164, C-1194). Then the outbox entries a crash
-    /// left unsent in each store [`Stores::at_start`] names are sent
+    /// left unsent in each of those stores are sent
     /// ([`Kernel::resume`]) at [`started_at`]: the one thing a start does,
     /// listing no stream and reading no history (decision 14.166). What
     /// else a crash left owed is run when an event of its stream next
@@ -736,6 +792,10 @@ impl<R: Stores> AppBuilder<R> {
     /// STARTING until all of that is done, and are cleared of it only
     /// then: an application refused at start never reports ready.
     pub async fn start(self) -> Result<App<R>, Misconfigured> {
+        let at_start = match self.at_start {
+            Some(keys) => keys,
+            None => self.stores.at_start(),
+        };
         let core = Arc::new(Core {
             registry: self.registry,
             seams: self.seams,
@@ -765,13 +825,13 @@ impl<R: Stores> AppBuilder<R> {
             app.shutdown().await;
             return Err(Misconfigured::NoSpawner);
         };
-        if let Err(cause) = app.opened_at_start().await {
+        if let Err(cause) = app.opened_at_start(&at_start).await {
             app.shutdown().await;
             return Err(Misconfigured::StoreRefused { cause });
         }
         let sampled = started_at();
         let mut failed = Vec::new();
-        for key in app.stores.at_start() {
+        for key in at_start {
             if let Err(failure) = app.resume_in(&key, &sampled).await {
                 failed.push((key, failure));
             }
@@ -802,7 +862,7 @@ impl<R: Stores> AppBuilder<R> {
 /// The application's own bus, over its one store: the host hands the
 /// transport and the subscriptions, and the App builds the bus and serves
 /// it from [`AppBuilder::start`] to [`App::shutdown`] ([`crate::bus`]).
-impl<S> AppBuilder<OneStore<S>>
+impl<S> AppBuilder<Arc<S>>
 where
     S: angzarr_embedded::Store
         + angzarr_embedded::Outbox
@@ -832,7 +892,7 @@ where
     /// ```ignore
     /// let nats = NatsTransport::new(client, Settings::default()); // angzarr-bus-nats
     /// nats.ensure_stream().await?;
-    /// let app = App::builder(OneStore::new(store), registry)
+    /// let app = App::builder(Arc::new(store), registry)
     ///     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
     ///     .bus_over(nats, [
     ///         Subscription::projector(Scope::aggregate("order"), credit, Box::new(summary)),
@@ -846,7 +906,7 @@ where
         mut self,
         transport: P,
         subscriptions: impl IntoIterator<Item = BusSubscription>,
-    ) -> AppBuilder<OneStore<S>>
+    ) -> AppBuilder<Arc<S>>
     where
         P: PullTransport + Publish + Clone + Send + Sync + 'static,
         <P as PullTransport>::Error: coded_diagnostic::Diagnostic,
@@ -854,7 +914,7 @@ where
     {
         self.seams.publish = Some(Arc::new(transport.clone()));
         let planned = crate::bus::Planned {
-            launch: crate::bus::over(self.stores.shared(), transport),
+            launch: crate::bus::over(Arc::clone(&self.stores), transport),
             subscriptions: subscriptions.into_iter().collect(),
         };
         self.bus = Some(((), planned));
@@ -870,14 +930,14 @@ where
         mut self,
         every: Duration,
         subscriptions: impl IntoIterator<Item = BusSubscription>,
-    ) -> AppBuilder<OneStore<S>>
+    ) -> AppBuilder<Arc<S>>
     where
         S: angzarr_embedded::Watch
             + angzarr_embedded::angzarr_ports::CommitNotify
             + angzarr_embedded::angzarr_ports::Changes,
     {
         let planned = crate::bus::Planned {
-            launch: crate::bus::from_store(self.stores.shared(), every),
+            launch: crate::bus::from_store(Arc::clone(&self.stores), every),
             subscriptions: subscriptions.into_iter().collect(),
         };
         self.bus = Some(((), planned));
@@ -912,8 +972,8 @@ impl<R: Stores> AppBuilder<R> {
 /// A running application: its registry, its stores, its kernel's settings
 /// and its remote components. `Send + Sync`: shared (an `Arc`) by every
 /// task that sends it commands, and by the host's listener. `App` alone
-/// is [`run`]'s: one SQLite store.
-pub struct App<R: Stores = OneStore<SqliteStore>> {
+/// is [`run`]'s: one SQLite store, the host's.
+pub struct App<R: Stores = Arc<SqliteStore>> {
     // Dropped in this order: the children stopped first, the bus told to
     // stop.
     host: Host,
@@ -1042,6 +1102,7 @@ impl<R: Stores> App<R> {
             spawn: None,
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
+            at_start: None,
         }
     }
 
@@ -1227,14 +1288,14 @@ impl<R: Stores> App<R> {
         Ok((store, watch))
     }
 
-    /// Every store [`Stores::at_start`] names, opened, in its order: the
-    /// first refusal, whatever its class (decision 14.164; `health.md` §5:
-    /// refused at open, the start fails). A refusal here is never retried,
-    /// so it never sets UNWRITABLE: a file the store may not open is the
-    /// operator's to fix, as migrations pending are.
-    async fn opened_at_start(&self) -> Result<(), StoreError> {
-        for key in self.stores.at_start() {
-            self.opened(&key).await?;
+    /// Every store of `keys` (those the start resumes), opened, in their
+    /// order: the first refusal, whatever its class (decision 14.164;
+    /// `health.md` §5: refused at open, the start fails). A refusal here is
+    /// never retried, so it never sets UNWRITABLE: a file the store may not
+    /// open is the operator's to fix, as migrations pending are.
+    async fn opened_at_start(&self, keys: &[R::Key]) -> Result<(), StoreError> {
+        for key in keys {
+            self.opened(key).await?;
         }
         Ok(())
     }
@@ -1665,11 +1726,13 @@ impl<R: Stores> App<R> {
     /// Stops the application in order: its bus first, if it serves one
     /// (told to stop, and its drain awaited: what is in flight settled,
     /// positions recorded, its transport closed), then the remote
-    /// components' children ([`Host::shutdown`], each awaited), then its
-    /// stores, closed and awaited ([`Stores::close`]), so a caller that
-    /// goes on (to checkpoint the database, stop its broker) finds all
-    /// done. What the bus served, how each child ended, and whether the
-    /// stores closed.
+    /// components' children ([`Host::shutdown`], each awaited), then the
+    /// stores its [`Stores`] opened itself, closed and awaited
+    /// ([`Stores::close_opened`]), so a caller that goes on (to close its own
+    /// store, stop its broker) finds all done. A store the host handed it
+    /// (an `Arc` of one store) is never closed here: the host closes it
+    /// after this returns. What the bus served, how each child ended, and
+    /// whether the stores closed.
     pub async fn shutdown(self) -> Shutdown {
         self.conditions.set(RuntimeCondition::Stopping, None);
         let App {
@@ -1688,7 +1751,7 @@ impl<R: Stores> App<R> {
             ticking.stopped().await;
         }
         let children = host.shutdown().await;
-        let stores = stores.close().await;
+        let stores = stores.close_opened().await;
         Shutdown {
             bus,
             children,
@@ -1799,7 +1862,7 @@ impl<R: Stores<Key = ()>> App<R> {
     }
 }
 
-impl<S> App<OneStore<S>>
+impl<S> App<Arc<S>>
 where
     S: angzarr_embedded::Store
         + angzarr_embedded::Processed
@@ -1808,9 +1871,9 @@ where
         + Sync
         + 'static,
 {
-    /// The application's one store.
+    /// The application's one store, the host's.
     pub fn store(&self) -> &S {
-        self.stores.get()
+        &self.stores
     }
 }
 

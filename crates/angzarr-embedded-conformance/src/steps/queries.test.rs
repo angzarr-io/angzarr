@@ -20,7 +20,7 @@ use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{Registry, Timestamp};
-use angzarr_embedded_host::{App, OneStore, TokioSpawn};
+use angzarr_embedded_host::{App, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
@@ -54,7 +54,7 @@ pub(crate) struct Queried {
 
 /// The application the world's store and registry make, as an embedded
 /// application serving its reads runs it.
-pub(crate) type Served = App<OneStore<MemoryStore>>;
+pub(crate) type Served = App<Arc<MemoryStore>>;
 
 /// A runtime for served calls.
 pub(crate) fn runtime() -> Runtime {
@@ -69,7 +69,7 @@ pub(crate) fn runtime() -> Runtime {
 pub(crate) fn app_of(runtime: &Runtime, store: &MemoryStore, registry: Registry) -> Arc<Served> {
     let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
     let started = runtime.block_on(async {
-        App::builder(OneStore::new(store.clone()), registry)
+        App::builder(Arc::new(store.clone()), registry)
             .spawn_on(spawn)
             .start()
             .await

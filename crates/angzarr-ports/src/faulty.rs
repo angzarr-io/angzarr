@@ -541,6 +541,11 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
     fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
         self.inner.runtime_store()
     }
+
+    /// The name of the store underneath.
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {

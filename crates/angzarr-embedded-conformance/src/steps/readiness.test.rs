@@ -36,7 +36,7 @@ use angzarr_embedded::{
     BusPolicy, DeadLetterLog, DeadLetterStore, FailureSetting, OnHandlerFailure, OnRetryable,
     StreamRef,
 };
-use angzarr_embedded_host::{App, BusSubscription, OneStore, TokioSpawn};
+use angzarr_embedded_host::{App, BusSubscription, TokioSpawn};
 use prost::{Message as _, Name as _};
 use tokio::sync::Notify;
 
@@ -1051,7 +1051,7 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
         .build()
         .expect("a runtime");
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
-    let mut builder = App::builder(OneStore::new(w.store.clone()), w.registry())
+    let mut builder = App::builder(Arc::new(w.store.clone()), w.registry())
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
         .on_retryable(w.retry);

@@ -611,7 +611,7 @@ async fn close_closes_nothing_while_a_connection_is_still_out() {
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     let pool = store.conn().connections().held().calls.clone();
     let out = store.connection().await.unwrap();
-    let closing = tokio::spawn(store.close());
+    let closing = tokio::spawn(async move { store.close().await });
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
@@ -650,6 +650,35 @@ async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
         "the file alone holds both"
     );
     reopened.close().await.unwrap();
+}
+
+/// Why: a host hands an application an `Arc` of its store and keeps one
+/// (the owner's ruling, 2026-12-16: the host closes what it opened). Its
+/// close works through its shared handle, whoever else still holds one,
+/// and checkpoints the WAL as a close of the only handle does.
+#[tokio::test]
+async fn a_shared_store_closes_through_any_handle() {
+    let path = database();
+    let store = std::sync::Arc::new(open(&path).await.unwrap());
+    let elsewhere = std::sync::Arc::clone(&store);
+    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    assert!(beside(&path, "-wal") > 0, "the commit is in the WAL");
+    store.close().await.unwrap();
+    assert_eq!(beside(&path, "-wal"), 0, "checkpointed and removed");
+    drop(elsewhere);
+}
+
+/// Why: readiness names the store a wedged write is about by the store's
+/// own name (decision 14.164), so an operator finds the file: a store on
+/// a file is named by its path, one in memory `:memory:`.
+#[tokio::test]
+async fn a_store_is_named_by_its_file_or_as_in_memory() {
+    let path = database();
+    let store = open(&path).await.unwrap();
+    assert_eq!(store.name(), path.display().to_string());
+    store.close().await.unwrap();
+    let memory = open_in_memory().await.unwrap();
+    assert_eq!(memory.name(), crate::IN_MEMORY);
 }
 
 /// Why: a store in memory closes too, and a closed file can be opened

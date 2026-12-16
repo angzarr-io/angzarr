@@ -18,17 +18,19 @@ use tonic::transport::Channel;
 use crate::served::{
     any, cover, nowhere, serve, table_registry, AGGREGATE, ARRIVE, ARRIVED, SEAT, SEATED, TOKEN,
 };
-use crate::{App, OneStore, RemoteCoordinator};
+use std::sync::Arc;
+
+use crate::{App, RemoteCoordinator};
 
 /// The runner: every aggregate it sends to is the coordinator's on
 /// `channel`, over a store of its own; a retryable failure is retried once, at once.
-async fn runner(channel: Channel) -> App<OneStore<MemoryStore>> {
+async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     let mut registry = Registry::new();
     let port = RemoteCoordinator::new(channel)
         .presenting(TOKEN)
         .expect("a visible-ASCII token");
     registry.remote(AGGREGATE, port).expect("routes");
-    App::builder(OneStore::new(MemoryStore::new()), registry)
+    App::builder(Arc::new(MemoryStore::new()), registry)
         .spawn_on(crate::counted::current())
         .on_retryable(OnRetryable {
             max_retries: 1,
@@ -193,7 +195,7 @@ async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_
 async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike() {
     let served = serve().await;
     let remote = runner(served.channel().await).await;
-    let local = App::builder(OneStore::new(MemoryStore::new()), table_registry())
+    let local = App::builder(Arc::new(MemoryStore::new()), table_registry())
         .spawn_on(crate::counted::current())
         .start()
         .await

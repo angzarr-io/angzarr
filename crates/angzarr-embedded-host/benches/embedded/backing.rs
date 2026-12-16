@@ -12,11 +12,11 @@
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use angzarr_embedded::{Answer, Failure, Kernel, Registry, SnapshotPolicy};
-use angzarr_embedded_host::{App, OneStore};
+use angzarr_embedded_host::App;
 use angzarr_store_sqlite::SqliteStore;
 use test_dir::{OnPanic, TestDir};
 
@@ -129,7 +129,7 @@ impl Via {
 /// A store at `path` and the way commands are sent to it, each boxed: the
 /// two differ in size by more than an enum should carry.
 pub enum Entry {
-    App(Box<App<OneStore<SqliteStore>>>),
+    App(Box<App<Arc<SqliteStore>>>),
     Kernel(Box<Direct>),
 }
 
@@ -148,7 +148,7 @@ impl Entry {
             .expect("the store opens");
         match via {
             Via::App => Entry::App(Box::new(
-                App::builder(OneStore::new(store), aggregate::registry())
+                App::builder(Arc::new(store), aggregate::registry())
                     .spawn_on(std::sync::Arc::new(
                         angzarr_embedded_host::TokioSpawn::current(),
                     ))

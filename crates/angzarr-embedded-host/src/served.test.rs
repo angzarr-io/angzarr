@@ -132,7 +132,7 @@ fn table_descriptor() -> ComponentDescriptor {
 }
 
 /// The application served: the table on a memory store.
-pub type TableApp = served_host::App<served_host::OneStore<MemoryStore>>;
+pub type TableApp = served_host::App<std::sync::Arc<MemoryStore>>;
 
 /// The moment and a fresh command id for request `n` (from 1).
 fn sampled(n: u64) -> Sampled {
@@ -215,9 +215,9 @@ pub fn table_registry() -> Registry {
 /// The table, served on a loopback TCP port behind the bearer gate, as
 /// angzarr-embedded-serve serves an embedded application.
 pub async fn serve() -> Coordinated {
-    use served_host::{App, Expose, OneStore};
+    use served_host::{App, Expose};
     let store = MemoryStore::new();
-    let app = App::builder(OneStore::new(store.clone()), table_registry())
+    let app = App::builder(Arc::new(store.clone()), table_registry())
         .spawn_on(crate::counted::current())
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()

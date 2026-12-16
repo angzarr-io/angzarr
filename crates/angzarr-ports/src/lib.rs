@@ -139,7 +139,7 @@ pub use store::{
     DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, Import,
     ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry,
     PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN,
+    ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use wire::{Shape, WireStamp, WireVersion};

@@ -191,6 +191,10 @@ impl<S: EventStore> EventStore for Observed<S> {
     fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
         self.store.runtime_store()
     }
+
+    fn name(&self) -> &str {
+        self.store.name()
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for Observed<S> {
