@@ -27,10 +27,18 @@
 //! timer may let its time pass at once, and the write it watches must
 //! still run to its end. Nothing here reads a clock: the host's timer is
 //! the only one.
+//!
+//! Every store has a watch of its own, its writes' alone, made of the
+//! runtime's [`WriteWatches`] by the store's name (the owner's ruling of
+//! 2026-12-16): WRITER_WEDGED holds while a write of any store is wedged,
+//! its failure [`WriterWedged`] naming the store, and STORE_LOCKED while
+//! any store is locked by another process; one store's writes never clear
+//! another's.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -95,22 +103,136 @@ impl Held {
     }
 }
 
-/// A runtime's watch of its writes holding the store's write lock: the
-/// hook its store is written with, told each write's outcome, setting and
-/// clearing `WRITER_WEDGED` and `STORE_LOCKED` on its conditions.
-pub struct WriteWatch {
+/// `WRITER_WEDGED`'s failure: a write of this process to `store` has held
+/// its write lock past the wedge bound (decision 14.164). What readiness
+/// names the wedged store by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WriterWedged {
+    /// The store's name, as its runtime names it.
+    pub store: String,
+}
+
+impl std::fmt::Display for WriterWedged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for WriterWedged {}
+
+impl coded_diagnostic::Diagnostic for WriterWedged {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("writer-wedged")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("store", self.store.as_str().into())]
+    }
+}
+
+/// Which of a runtime's stores are wedged and which locked, by name.
+#[derive(Default)]
+struct Judged {
+    wedged: BTreeSet<String>,
+    /// Each locked store's last contention, as the wire carries it.
+    locked: BTreeMap<String, Diagnostic>,
+}
+
+/// A runtime's watches of its stores' writes, one per store
+/// ([`WriteWatches::watch_of`]), setting and clearing `WRITER_WEDGED` and
+/// `STORE_LOCKED` on its conditions: each holds while any store's watch
+/// says so, `WRITER_WEDGED`'s failure naming a wedged store
+/// ([`WriterWedged`]), `STORE_LOCKED`'s a locked store's last contention.
+pub struct WriteWatches {
     conditions: RuntimeConditions,
+    judged: Mutex<Judged>,
+}
+
+impl WriteWatches {
+    /// The watches of a runtime whose conditions are `conditions`: no
+    /// store wedged or locked.
+    pub fn new(conditions: RuntimeConditions) -> Arc<WriteWatches> {
+        Arc::new(WriteWatches {
+            conditions,
+            judged: Mutex::default(),
+        })
+    }
+
+    /// A watch of the writes of the store named `store`, no write in
+    /// flight and no contention.
+    pub fn watch_of(self: &Arc<Self>, store: impl Into<String>) -> Arc<WriteWatch> {
+        Arc::new(WriteWatch {
+            watches: Arc::clone(self),
+            store: store.into(),
+            held: Mutex::default(),
+        })
+    }
+
+    fn judged(&self) -> MutexGuard<'_, Judged> {
+        self.judged.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `store` wedged (or no longer): `WRITER_WEDGED` set naming the
+    /// first store wedged, by name, or cleared once none is.
+    fn wedged(&self, store: &str, wedged: bool) {
+        let mut judged = self.judged();
+        match wedged {
+            true => judged.wedged.insert(store.to_string()),
+            false => judged.wedged.remove(store),
+        };
+        match judged.wedged.first() {
+            Some(first) => {
+                let failure = WriterWedged {
+                    store: first.clone(),
+                };
+                (self.conditions).set(RuntimeCondition::WriterWedged, Some(failure.to_wire()));
+            }
+            None => self.conditions.clear(RuntimeCondition::WriterWedged),
+        }
+    }
+
+    /// `store` locked by another process, `last` its last contention, or
+    /// no longer (`None`): `STORE_LOCKED` set with the contention just
+    /// seen, or a store still locked, or cleared once none is.
+    fn locked(&self, store: &str, last: Option<Diagnostic>) {
+        let mut judged = self.judged();
+        let failure = match last {
+            Some(last) => {
+                judged.locked.insert(store.to_string(), last.clone());
+                Some(last)
+            }
+            None => {
+                judged.locked.remove(store);
+                judged.locked.values().next().cloned()
+            }
+        };
+        match failure {
+            Some(failure) => (self.conditions).set(RuntimeCondition::StoreLocked, Some(failure)),
+            None => self.conditions.clear(RuntimeCondition::StoreLocked),
+        }
+    }
+}
+
+/// A runtime's watch of one store's writes holding its write lock: the
+/// hook the store is written with, told each write's outcome, judging
+/// that store wedged or locked for its runtime's [`WriteWatches`].
+pub struct WriteWatch {
+    watches: Arc<WriteWatches>,
+    store: String,
     held: Mutex<Held>,
 }
 
 impl WriteWatch {
-    /// A watch setting `WRITER_WEDGED` and `STORE_LOCKED` on `conditions`,
-    /// no write in flight and no contention.
-    pub fn new(conditions: RuntimeConditions) -> WriteWatch {
-        WriteWatch {
-            conditions,
-            held: Mutex::default(),
-        }
+    /// The watch of the one store named `store` of a runtime whose
+    /// conditions are `conditions`: [`WriteWatches::watch_of`] of watches
+    /// of its own.
+    pub fn new(conditions: RuntimeConditions, store: impl Into<String>) -> Arc<WriteWatch> {
+        WriteWatches::new(conditions).watch_of(store)
+    }
+
+    /// The name of the store it watches.
+    pub fn store(&self) -> &str {
+        &self.store
     }
 
     fn held(&self) -> MutexGuard<'_, Held> {
@@ -119,7 +241,7 @@ impl WriteWatch {
 
     /// One bound has passed on the host's timer: a write in flight at the
     /// tick before this one as well has held the lock past the bound, and
-    /// sets `WRITER_WEDGED`; contention lasting since the tick before this
+    /// sets `WRITER_WEDGED`, naming its store; contention lasting since the tick before this
     /// one as well, with no write of this process holding the lock, sets
     /// `STORE_LOCKED`, the last contention its failure.
     pub fn tick(&self) {
@@ -129,11 +251,10 @@ impl WriteWatch {
             (held.wedged(), held.locked().cloned())
         };
         if wedged {
-            self.conditions.set(RuntimeCondition::WriterWedged, None);
+            self.watches.wedged(&self.store, true);
         }
         if let Some(last) = locked {
-            self.conditions
-                .set(RuntimeCondition::StoreLocked, Some(last));
+            self.watches.locked(&self.store, Some(last));
         }
     }
 
@@ -158,7 +279,7 @@ impl WriteWatch {
     /// broken, and `STORE_LOCKED` cleared.
     pub(crate) fn committed(&self) {
         self.answered();
-        self.conditions.clear(RuntimeCondition::StoreLocked);
+        self.watches.locked(&self.store, None);
     }
 
     /// A write of this process was answered other than by contention: the
@@ -236,7 +357,7 @@ impl WriteLockHook for WriteWatch {
             held.wedged()
         };
         if !wedged {
-            self.conditions.clear(RuntimeCondition::WriterWedged);
+            self.watches.wedged(&self.store, false);
         }
     }
 }

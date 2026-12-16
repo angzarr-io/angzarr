@@ -120,7 +120,7 @@ fn a_read_sets_unreadable_and_a_lost_or_damaged_store_stays_so() {
 #[tokio::test]
 async fn a_watched_store_tells_its_watch_of_contention_and_commits() {
     let conditions = RuntimeConditions::new();
-    let watch = std::sync::Arc::new(crate::WriteWatch::new(conditions.clone()));
+    let watch = crate::WriteWatch::new(conditions.clone(), "store");
     let store = Observed::new(FaultyStore::new(MemoryStore::new()), conditions.clone())
         .watched(std::sync::Arc::clone(&watch));
     store.inner().fail([Fault::Unavailable, Fault::Unavailable]);
@@ -281,7 +281,7 @@ async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
 async fn an_outbox_clear_the_medium_refuses_sets_unwritable_until_one_commits() {
     use angzarr_ports::Outbox;
     let (store, conditions) = observed_shared();
-    let watch = std::sync::Arc::new(crate::WriteWatch::new(conditions.clone()));
+    let watch = crate::WriteWatch::new(conditions.clone(), "store");
     let store = store.watched(std::sync::Arc::clone(&watch));
     store.inner().refuse(Some(StoreError::unwritable(cause())));
     assert!(store.clear("saga", &[]).await.is_err());

@@ -88,7 +88,7 @@ use angzarr_embedded::{
     CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
     HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
     Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StoreError, StreamRef, Wait,
-    WriteWatch,
+    WriteWatch, WriteWatches,
 };
 use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
@@ -199,7 +199,12 @@ pub async fn run_with(
             return Err(error);
         }
     };
-    let stores = OneStore::closing(store, |store: SqliteStore| store.close());
+    // Named in its readiness by the file it is (decision 14.164).
+    let name = match config.store.in_memory {
+        true => ":memory:".to_string(),
+        false => config.store.path.display().to_string(),
+    };
+    let stores = OneStore::closing(store, |store: SqliteStore| store.close()).named(name);
     // It hosts no bus, so nothing of it is refused at start; a refusal
     // would be a registration's, as the kernel's own are.
     let refused = |e: Misconfigured| HostError::Register {
@@ -564,10 +569,11 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// The wedge bound, as a multiple of the store's lock wait (decision
-    /// 14.164; angzarr-project's `health.md` §4): a write of this
-    /// application holding the store's write lock for `factor` lock waits
-    /// sets WRITER_WEDGED, taking liveness down, and its writes answering
+    /// The wedge bound, as a multiple of a store's lock wait (decision
+    /// 14.164; angzarr-project's `health.md` §4), each store's own: a write
+    /// of this application holding a store's write lock for `factor` of its
+    /// lock waits sets WRITER_WEDGED, naming the store, taking liveness
+    /// down, and its writes answering
     /// contention for as long, none of them holding the lock, set
     /// STORE_LOCKED, draining it ([`crate::wedged`]). 3 until
     /// given; a host's config refuses one below 2 when it is loaded
@@ -683,7 +689,13 @@ impl<R: Stores> AppBuilder<R> {
     /// The application, started. Refused ([`Misconfigured::NoSpawner`])
     /// when it was given no spawner ([`AppBuilder::spawn_on`]), before
     /// anything of it runs: its host's children stopped and its stores
-    /// closed again first ([`App::shutdown`]). Then the policy work each
+    /// closed again first ([`App::shutdown`]). Then each store
+    /// [`Stores::at_start`] names is opened: one that refuses its open
+    /// (migrations pending, a backup it cannot create, damage, a file it
+    /// may not open: any [`StoreError`]) fails the start with
+    /// [`Misconfigured::StoreRefused`], carrying the refusal, never
+    /// retried, the host's children stopped and its stores closed again
+    /// first (decision 14.164, C-1194). Then the policy work each
     /// store [`Stores::at_start`] names still owes is resumed
     /// ([`Kernel::resume`]: what a crash left between a commit and its
     /// policies' steps) at [`started_at`]. A resume that fails does not
@@ -713,7 +725,7 @@ impl<R: Stores> AppBuilder<R> {
             retry: self.retry,
             snapshots: self.snapshots,
             conditions: self.conditions.clone(),
-            watch: Arc::new(WriteWatch::new(self.conditions.clone())),
+            watches: WriteWatches::new(self.conditions.clone()),
         });
         let mut app = App {
             host: self.host,
@@ -724,7 +736,8 @@ impl<R: Stores> AppBuilder<R> {
             resumed: Vec::new(),
             memories: Mutex::new(Vec::new()),
             conditions: self.conditions,
-            watching: None,
+            watched: Mutex::new(Vec::new()),
+            factor: self.wedged_write_factor,
             retentions: Mutex::new(Vec::new()),
             spawn: self.spawn.clone(),
         };
@@ -732,6 +745,10 @@ impl<R: Stores> AppBuilder<R> {
             app.shutdown().await;
             return Err(Misconfigured::NoSpawner);
         };
+        if let Err(cause) = app.opened_at_start().await {
+            app.shutdown().await;
+            return Err(Misconfigured::StoreRefused { cause });
+        }
         let sampled = started_at();
         let mut failed = Vec::new();
         for key in app.stores.at_start() {
@@ -740,10 +757,16 @@ impl<R: Stores> AppBuilder<R> {
             }
         }
         app.resumed = failed;
-        app.watching = app.watching(self.wedged_write_factor, &*spawn).await;
         if let Some((key, planned)) = self.bus {
             let memory = app.memory_of(&key);
-            match crate::bus::start(planned, app.core.clone(), memory, &*spawn).await {
+            let watch = match app.watched_store(&key).await {
+                Ok((_, watch)) => watch,
+                Err(cause) => {
+                    app.shutdown().await;
+                    return Err(Misconfigured::StoreRefused { cause });
+                }
+            };
+            match crate::bus::start(planned, app.core.clone(), memory, watch, &*spawn).await {
                 crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
                 crate::bus::Started::Refused(refused) => {
                     app.shutdown().await;
@@ -889,8 +912,12 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
     /// The runtime's own conditions ([`App::runtime_conditions`]).
     conditions: RuntimeConditions,
-    /// The watch ticking, while its store has a write lock to wedge.
-    watching: Option<crate::wedged::Watching>,
+    /// Each store's wedge watch, by its key, from when the App first opens
+    /// it ([`App::watched_store`]), ticking while its store has a write
+    /// lock to wedge.
+    watched: Mutex<Vec<Watched<R::Key>>>,
+    /// The wedge bound's multiple of each store's lock wait.
+    factor: u32,
     /// The writes each store's medium refused, kept for their retry
     /// ([`Retention`]), by the store's key.
     retentions: Mutex<Vec<(R::Key, Arc<Retention>)>>,
@@ -1041,9 +1068,17 @@ pub(crate) struct Core {
     /// The runtime's own conditions ([`App::runtime_conditions`]): what its
     /// bus's serve pauses on.
     conditions: RuntimeConditions,
-    /// The hook every write of its calls and its bus's serve is made
-    /// with: the wedge bound's watch ([`crate::wedged`]).
+    /// The runtime's watches of its stores' writes, one per store
+    /// ([`App::watched_store`], [`crate::wedged`]).
+    watches: Arc<WriteWatches>,
+}
+
+/// One store's wedge watch: the hook every write to it is made with, and
+/// its ticking, while the store has a write lock of this process's.
+struct Watched<K> {
+    key: K,
     watch: Arc<WriteWatch>,
+    ticking: Option<crate::wedged::Watching>,
 }
 
 impl Core {
@@ -1082,11 +1117,6 @@ impl Core {
         self.conditions.clone()
     }
 
-    /// The wedge bound's watch every write is made with, shared.
-    pub(crate) fn watch(&self) -> Arc<WriteWatch> {
-        Arc::clone(&self.watch)
-    }
-
     /// The wait the kernel's retries take.
     pub(crate) fn wait(&self) -> &dyn Wait {
         &*self.seams.wait
@@ -1105,17 +1135,61 @@ impl Core {
 }
 
 impl<R: Stores> App<R> {
-    /// The store of `key`, as [`Stores::store`] opens it; refused, the
-    /// kernel's store failure.
-    async fn store_of(&self, key: &R::Key) -> Result<R::Store, KernelError> {
-        self.stores.store(key).await.map_err(KernelError::Store)
+    /// The store of `key`, as [`Stores::store`] opens it, watched from
+    /// then on ([`App::watched_store`]).
+    async fn opened(&self, key: &R::Key) -> Result<R::Store, StoreError> {
+        Ok(self.watched_store(key).await?.0)
+    }
+
+    /// The store of `key`, as [`Stores::store`] opens it, and its wedge
+    /// watch (decision 14.164; the owner's ruling of 2026-12-16): every
+    /// store has its own, named by [`Stores::named`], begun the first time
+    /// the App opens it, at start or lazily on a call, and ticking every
+    /// `wedged_write_factor` of its lock waits on the host's timer, on a
+    /// task of the host's spawner, until [`App::shutdown`]. A store with no
+    /// write lock of this process's
+    /// ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
+    /// `None`) is watched but never ticks: nothing of it can wedge.
+    async fn watched_store(&self, key: &R::Key) -> Result<(R::Store, Arc<WriteWatch>), StoreError> {
+        let store = self.stores.store(key).await?;
+        let mut watched = (self.watched.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some(found) = watched.iter().find(|w| &w.key == key) {
+            return Ok((store, Arc::clone(&found.watch)));
+        }
+        let watch = self.core.watches.watch_of(self.stores.named(key));
+        let ticking = store
+            .lock_wait()
+            .zip(self.spawn.as_ref())
+            .map(|(lock_wait, spawn)| {
+                let bound = angzarr_embedded::wedge_bound(lock_wait, self.factor);
+                let wait = Arc::clone(&self.core.seams.wait);
+                crate::wedged::start(Arc::clone(&watch), wait, bound, &**spawn)
+            });
+        watched.push(Watched {
+            key: key.clone(),
+            watch: Arc::clone(&watch),
+            ticking,
+        });
+        Ok((store, watch))
+    }
+
+    /// Every store [`Stores::at_start`] names, opened, in its order: the
+    /// first refusal, whatever its class (decision 14.164; `health.md` §5:
+    /// refused at open, the start fails). A refusal here is never retried,
+    /// so it never sets UNWRITABLE: a file the store may not open is the
+    /// operator's to fix, as migrations pending are.
+    async fn opened_at_start(&self) -> Result<(), StoreError> {
+        for key in self.stores.at_start() {
+            self.opened(&key).await?;
+        }
+        Ok(())
     }
 
     /// The store of `key`, observed: every write and read the kernel makes
     /// on it sets and clears the runtime's conditions ([`Observed`]).
     async fn observed_of(&self, key: &R::Key) -> Result<Observed<R::Store>, KernelError> {
-        let store = self.store_of(key).await?;
-        Ok(Observed::new(store, self.conditions.clone()).watched(self.core.watch()))
+        let (store, watch) = self.watched_store(key).await.map_err(KernelError::Store)?;
+        Ok(Observed::new(store, self.conditions.clone()).watched(watch))
     }
 
     /// The writes the medium of the store of `key` refused, kept for
@@ -1154,23 +1228,11 @@ impl<R: Stores> App<R> {
         }));
     }
 
-    /// The wedge bound's watch started on `spawn`, ticking every `factor`
-    /// lock waits of the first store resumed at start: none when there is
-    /// none, or it has no write lock of this process's
-    /// ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)).
-    async fn watching(&self, factor: u32, spawn: &dyn Spawn) -> Option<crate::wedged::Watching> {
-        let key = self.stores.at_start().into_iter().next()?;
-        let lock_wait = self.store_of(&key).await.ok()?.lock_wait()?;
-        let bound = angzarr_embedded::wedge_bound(lock_wait, factor);
-        let wait = Arc::clone(&self.core.seams.wait);
-        Some(crate::wedged::start(self.core.watch(), wait, bound, spawn))
-    }
-
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
     /// shared, as [`AppBuilder::runtime_conditions`] handed them: STOPPING
     /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST,
     /// STORE_DAMAGED and STORE_LOCKED as its calls' store outcomes say
-    /// ([`Observed`]); WRITER_WEDGED by the wedge bound's watch. A
+    /// ([`Observed`]); WRITER_WEDGED by each store's wedge watch, naming the store. A
     /// component's conditions are never here ([`App::readiness`]).
     pub fn runtime_conditions(&self) -> RuntimeConditions {
         self.conditions.clone()
@@ -1354,7 +1416,7 @@ impl<R: Stores> App<R> {
     {
         let stream =
             StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let store = (self.opened(key).await).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
         let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
@@ -1396,7 +1458,7 @@ impl<R: Stores> App<R> {
     where
         R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
     {
-        let store = self.stores.store(key).await?;
+        let store = self.opened(key).await?;
         let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
@@ -1430,7 +1492,7 @@ impl<R: Stores> App<R> {
         from: u64,
     ) -> Result<Vec<EventPage>, KernelError> {
         let stream = StreamRef::try_from(cover)?;
-        let store = self.stores.store(key).await?;
+        let store = self.opened(key).await?;
         let pages = store.read(stream, from, None).await?.pages;
         self.core
             .registry
@@ -1519,15 +1581,16 @@ impl<R: Stores> App<R> {
             host,
             stores,
             bus,
-            watching,
+            watched,
             ..
         } = self;
         let bus = match bus {
             Some(bus) => Some(bus.stopped().await),
             None => None,
         };
-        if let Some(watching) = watching {
-            watching.stopped().await;
+        let watched = watched.into_inner().unwrap_or_else(PoisonError::into_inner);
+        for ticking in watched.into_iter().filter_map(|w| w.ticking) {
+            ticking.stopped().await;
         }
         let children = host.shutdown().await;
         let stores = stores.close().await;
@@ -1691,7 +1754,7 @@ where
         else {
             return Ok(None);
         };
-        let store = self.stores.store(key).await?;
+        let store = self.opened(key).await?;
         let letters = store.letter_counts().await?.of(component);
         // The streams its letters hold, a parked stream among them, and so
         // whether its failure setting halts it (decision 14.163).
@@ -1732,7 +1795,7 @@ where
     where
         R::Store: CommitNotify,
     {
-        let store = self.stores.store(key).await?;
+        let store = self.opened(key).await?;
         loop {
             // Armed before the read: a change after it ends the wait.
             let committed = store.next_commit();

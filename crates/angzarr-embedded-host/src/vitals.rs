@@ -9,10 +9,11 @@
 //! within a deadline ([`asked`]), beside the health watches it holds from
 //! when it was first ready on: a child wedged with its watch still SERVING
 //! answers no check. Each time it sees the child's liveness, by a check or
-//! its watch, it asks [`Vitals::seen`] what to do: keep it (up), withdraw
-//! it (down: unhealthy, its calls failing retryably), restart it
-//! (unhealthy for its whole grace, unbroken), or give it up (so, past its
-//! component's restart limit: it stays down). A child whose health answers
+//! its watch, it asks [`Vitals::seen`] what to do: keep it (up, a failure
+//! below the failure threshold included), withdraw it (down: unhealthy,
+//! its calls failing retryably), restart it (unhealthy for its whole
+//! grace, unbroken, after the restart backoff's delay, [`restart_delay`]),
+//! or give it up (so, past its component's restart limit: it stays down). A child whose health answers
 //! a name NOT_FOUND, or UNIMPLEMENTED, breaks the protocol ([`Answer::Unserved`]).
 //!
 //! The checks run on a [`Clock`]: tokio's, or in a test one the test moves
@@ -47,6 +48,10 @@ pub(crate) enum Verdict {
 pub(crate) struct Vitals {
     grace: Duration,
     limit: u32,
+    /// How many liveness failures in a row make the child down (C-1202).
+    threshold: u32,
+    /// The liveness failures in a row of the current child.
+    failures: u32,
     /// How long a child must be healthy, unbroken, for the count to clear
     /// (decision 14.67).
     reset: Duration,
@@ -66,6 +71,8 @@ impl Vitals {
         Vitals {
             grace: Duration::from_millis(supervision.unhealthy_grace_ms),
             limit: supervision.unhealthy_restart_limit,
+            threshold: supervision.liveness_failure_threshold.get(),
+            failures: 0,
             reset: Duration::from_millis(supervision.unhealthy_reset_ms),
             restarts: 0,
             unhealthy_since: None,
@@ -79,24 +86,39 @@ impl Vitals {
     pub(crate) fn launched(&mut self) {
         self.unhealthy_since = None;
         self.healthy_since = None;
+        self.failures = 0;
+    }
+
+    /// The restarts for liveness counted since the count last cleared:
+    /// the `n`th waits the restart backoff's delay `n - 1`
+    /// ([`restart_delay`]), so the delays grow until the count clears.
+    pub(crate) fn restarts(&self) -> u32 {
+        self.restarts
     }
 
     /// The current child's health seen `serving` (or not) at `now`: up,
     /// its component's restart count cleared once it has been seen healthy
-    /// for the whole reset window, unbroken; down; or, unhealthy since at
-    /// least the grace before `now`, restarted (each restart counted) or,
-    /// past the restart limit, given up.
+    /// for the whole reset window, unbroken; up still, a failure below the
+    /// failure threshold changing nothing (C-1202); down; or, unhealthy
+    /// since at least the grace before `now` (from the first failure of
+    /// the run), restarted (each restart counted) or, past the restart
+    /// limit, given up.
     pub(crate) fn seen(&mut self, serving: bool, now: Duration) -> Verdict {
         if serving {
             self.unhealthy_since = None;
+            self.failures = 0;
             let since = *self.healthy_since.get_or_insert(now);
             if now.saturating_sub(since) >= self.reset {
                 self.restarts = 0;
             }
             return Verdict::Up;
         }
-        self.healthy_since = None;
         let since = *self.unhealthy_since.get_or_insert(now);
+        self.failures = self.failures.saturating_add(1);
+        if self.failures < self.threshold {
+            return Verdict::Up;
+        }
+        self.healthy_since = None;
         if now.saturating_sub(since) < self.grace {
             return Verdict::Down;
         }
@@ -106,6 +128,25 @@ impl Vitals {
         self.restarts += 1;
         Verdict::Restart
     }
+}
+
+/// The restart backoff's delay `attempt` (0 the first), after gRPC's
+/// connection backoff (decision 14.164; `health.md` §8): `supervision`'s
+/// `initial_backoff_ms` times its `restart_backoff_multiplier` to the
+/// `attempt`, at most its `max_backoff_ms`, then more or less up to its
+/// `restart_backoff_jitter`'s fraction of that at random, `draw` uniform
+/// in `[0, 1)` (0 the least, 0.5 none), to the millisecond.
+pub(crate) fn restart_delay(supervision: &Supervision, attempt: u32, draw: f64) -> Duration {
+    let initial = supervision.initial_backoff_ms.get() as f64;
+    let max = supervision.max_backoff_ms.get() as f64;
+    let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
+    let multiplier = supervision.restart_backoff_multiplier.get();
+    let base = (initial * multiplier.powi(exponent)).min(max);
+    let jitter = supervision.restart_backoff_jitter.get();
+    let spread = 1.0 + jitter * (2.0 * draw.clamp(0.0, 1.0) - 1.0);
+    // In whole milliseconds, as every supervision time is; a cast from a
+    // float saturates, so no product overflows.
+    Duration::from_millis((base * spread).round() as u64)
 }
 
 /// What a supervisor's checks run on: tokio's clock, or in a test a clock

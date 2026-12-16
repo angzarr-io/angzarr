@@ -257,7 +257,10 @@ pub use sync::{DeadlinePassed, HandledSync, ProjectorPanicked, DEFAULT_SYNC_DEAD
 pub use target::{Answered, Coordinated, CoordinatorPort, Target};
 pub use upcast::{UpcastFn, UpcastPort, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
-pub use wedge::{wedge_bound, WriteWatch, DEFAULT_WEDGED_WRITE_FACTOR, LEAST_WEDGED_WRITE_FACTOR};
+pub use wedge::{
+    wedge_bound, WriteWatch, WriteWatches, WriterWedged, DEFAULT_WEDGED_WRITE_FACTOR,
+    LEAST_WEDGED_WRITE_FACTOR,
+};
 pub use wire::WireError;
 
 /// angzarr's id helpers: `Display`/`FromStr` for [`v1::Uuid`] (text only at
@@ -344,6 +347,14 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     // started without the host's spawner, neither a registration nor a
     // descriptor.
     samples.push(Box::new(Misconfigured::NoSpawner));
+    // A store refusing its open at start, which the spec keys no reason
+    // for (decision 14.164): angzarr-embedded's own code.
+    samples.push(Box::new(WriterWedged {
+        store: "tenants".to_string(),
+    }));
+    samples.push(Box::new(Misconfigured::StoreRefused {
+        cause: angzarr_ports::StoreError::MigrationsPending { pending: 2 },
+    }));
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),
     }));

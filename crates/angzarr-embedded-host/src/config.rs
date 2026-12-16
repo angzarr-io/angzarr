@@ -38,8 +38,8 @@ use angzarr_embedded::{
 };
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, ComponentScaffold,
-    Expose, HandlersConfig, HostConfig, OnFailure, RetryConfig, SnapshotsConfig, StoreConfig,
-    Supervision, CURRENT, FILE_NAME, FIXTURES, KEY, KIND,
+    Expose, Fraction, HandlersConfig, HostConfig, Multiplier, OnFailure, RetryConfig,
+    SnapshotsConfig, StoreConfig, Supervision, CURRENT, FILE_NAME, FIXTURES, KEY, KIND,
 };
 use coded_diagnostic::Report;
 

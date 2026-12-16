@@ -179,6 +179,9 @@ pub(crate) struct Coordinator {
     pub(crate) dropped: Vec<Input>,
     /// What a readiness scenario set up, and what its read came to.
     pub(crate) readied: crate::tests::readiness::Readied,
+    /// What a runtime-health scenario's store refuses, and what its start
+    /// came to.
+    pub(crate) started: crate::tests::runtime_health::Started,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -343,6 +346,7 @@ impl Coordinator {
             on_bus: Vec::new(),
             dropped: Vec::new(),
             readied: Default::default(),
+            started: Default::default(),
         }
     }
 

@@ -15,7 +15,7 @@ use super::*;
 #[test]
 fn a_write_held_across_two_ticks_is_wedged_until_it_ends() {
     let conditions = RuntimeConditions::new();
-    let watch = WriteWatch::new(conditions.clone());
+    let watch = WriteWatch::new(conditions.clone(), "store");
     let write = watch.taken();
     watch.tick();
     assert!(
@@ -39,7 +39,7 @@ fn a_write_held_across_two_ticks_is_wedged_until_it_ends() {
 #[test]
 fn only_a_write_still_held_keeps_the_runtime_wedged() {
     let conditions = RuntimeConditions::new();
-    let watch = WriteWatch::new(conditions.clone());
+    let watch = WriteWatch::new(conditions.clone(), "store");
     for _ in 0..3 {
         let quick = watch.taken();
         watch.tick();
@@ -98,7 +98,7 @@ async fn the_watch_waits_only_while_a_write_is_held_and_never_starves_its_thread
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
     let conditions = RuntimeConditions::new();
-    let watch = Arc::new(WriteWatch::new(conditions.clone()));
+    let watch = WriteWatch::new(conditions.clone(), "store");
     let timer = Arc::new(AtOnce(std::sync::atomic::AtomicUsize::new(0)));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let watching = tokio::spawn({
@@ -144,7 +144,7 @@ fn busy() -> angzarr_ports::StoreError {
 fn contention_across_two_ticks_with_no_write_held_is_store_locked_until_a_commit() {
     use crate::DiagnosticToWire;
     let conditions = RuntimeConditions::new();
-    let watch = WriteWatch::new(conditions.clone());
+    let watch = WriteWatch::new(conditions.clone(), "store");
     watch.contended(&busy());
     watch.tick();
     watch.contended(&busy());
@@ -179,7 +179,7 @@ fn contention_across_two_ticks_with_no_write_held_is_store_locked_until_a_commit
 #[test]
 fn contention_behind_a_write_of_this_process_or_broken_by_one_is_not_store_locked() {
     let conditions = RuntimeConditions::new();
-    let watch = WriteWatch::new(conditions.clone());
+    let watch = WriteWatch::new(conditions.clone(), "store");
     let held = watch.taken();
     watch.contended(&busy());
     watch.tick();
@@ -207,7 +207,7 @@ async fn the_watch_ticks_while_contention_lasts() {
     use std::sync::atomic::Ordering;
     use std::sync::Arc;
     let conditions = RuntimeConditions::new();
-    let watch = Arc::new(WriteWatch::new(conditions.clone()));
+    let watch = WriteWatch::new(conditions.clone(), "store");
     let timer = Arc::new(AtOnce(std::sync::atomic::AtomicUsize::new(0)));
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let watching = tokio::spawn({
@@ -239,4 +239,97 @@ async fn the_watch_ticks_while_contention_lasts() {
     assert!(!conditions.holds(RuntimeCondition::StoreLocked));
     let _ = stop.send(());
     watching.await.expect("the watch ends when stopped");
+}
+
+/// The failure WRITER_WEDGED holds in `conditions`: its code and the
+/// store it names.
+fn wedged_failure(conditions: &RuntimeConditions) -> Option<(String, Vec<String>)> {
+    let readiness = conditions.readiness();
+    let failure = (readiness.failures.iter())
+        .find(|f| f.condition == RuntimeCondition::WriterWedged as i32)?;
+    let cause = failure.cause.as_ref()?;
+    let named = (cause.typed_args.iter())
+        .filter(|arg| arg.name == "store")
+        .filter_map(|arg| match &arg.value {
+            Some(angzarr_proto::v1::diagnostic_arg::Value::Text(text)) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    Some((cause.code.clone(), named))
+}
+
+/// Why: the owner's ruling of 2026-12-16 (decision 14.164): every store
+/// has its own wedge watch, and readiness names the store whose write is
+/// wedged. Two stores' watches over one runtime's conditions: a write
+/// wedged in one sets WRITER_WEDGED naming that store; the other's writes
+/// coming and going never clear it; it clears when the wedged write ends.
+#[test]
+fn each_stores_watch_wedges_the_runtime_naming_its_store() {
+    let conditions = RuntimeConditions::new();
+    let watches = WriteWatches::new(conditions.clone());
+    let (tenants, billing) = (watches.watch_of("tenants"), watches.watch_of("billing"));
+    assert_eq!(billing.store(), "billing");
+    let stuck = billing.taken();
+    billing.tick();
+    tenants.tick();
+    billing.tick();
+    assert_eq!(
+        wedged_failure(&conditions),
+        Some((
+            "angzarr-embedded-writer-wedged".to_string(),
+            vec!["billing".to_string()]
+        ))
+    );
+    let quick = tenants.taken();
+    tenants.tick();
+    tenants.released(quick);
+    assert!(
+        conditions.holds(RuntimeCondition::WriterWedged),
+        "another store's write ending clears nothing"
+    );
+    billing.released(stuck);
+    assert!(!conditions.holds(RuntimeCondition::WriterWedged));
+}
+
+/// Why: with two stores wedged, the condition holds until both writes
+/// end, and names a store still wedged once the other's ends.
+#[test]
+fn the_runtime_stays_wedged_while_any_store_is() {
+    let conditions = RuntimeConditions::new();
+    let watches = WriteWatches::new(conditions.clone());
+    let (a, b) = (watches.watch_of("a"), watches.watch_of("b"));
+    let (held_a, held_b) = (a.taken(), b.taken());
+    for _ in 0..2 {
+        a.tick();
+        b.tick();
+    }
+    a.released(held_a);
+    assert_eq!(
+        wedged_failure(&conditions).map(|(_, named)| named),
+        Some(vec!["b".to_string()])
+    );
+    b.released(held_b);
+    assert!(!conditions.holds(RuntimeCondition::WriterWedged));
+}
+
+/// Why: STORE_LOCKED is judged per store too: one store's commit says
+/// nothing of another store's lock, so it clears only the committing
+/// store's.
+#[test]
+fn a_commit_clears_only_its_own_stores_lock() {
+    let conditions = RuntimeConditions::new();
+    let watches = WriteWatches::new(conditions.clone());
+    let (a, b) = (watches.watch_of("a"), watches.watch_of("b"));
+    let busy = StoreError::transient(angzarr_ports::Cause::new("x-busy", []));
+    a.contended(&busy);
+    a.tick();
+    a.tick();
+    assert!(conditions.holds(RuntimeCondition::StoreLocked));
+    b.committed();
+    assert!(
+        conditions.holds(RuntimeCondition::StoreLocked),
+        "b's commit is no word on a's lock"
+    );
+    a.committed();
+    assert!(!conditions.holds(RuntimeCondition::StoreLocked));
 }

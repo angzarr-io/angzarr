@@ -307,13 +307,12 @@ const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
-/// not built in angzarr-embedded yet: a start that fails when its store
-/// refuses the open (C-1194), and the distributed coordinator's own
+/// not built in angzarr-embedded yet: the distributed coordinator's own
 /// conditions (C-1197, C-1198: no embedded component answers Describe
 /// late, and no sidecar's reach is a runtime condition there).
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
-    why: "decision 14.164's start failing on a refused open and coordinator conditions are not built in angzarr-embedded yet",
+    why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
 /// An operator's suspension of a handler at one root or a whole aggregate
@@ -463,9 +462,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1191#3", UNBOUND_RUNTIME_HEALTH),
     ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1193", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1194#1", UNBUILT_RUNTIME_HEALTH),
-    ("C-1194#2", UNBUILT_RUNTIME_HEALTH),
-    ("C-1194#3", UNBUILT_RUNTIME_HEALTH),
     ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
     ("C-1196", UNBOUND_RUNTIME_HEALTH),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),

@@ -1,15 +1,18 @@
-//! The App's watch of its writes against the wedge bound (decision 14.164;
-//! angzarr-project's `health.md` §4: WRITER_WEDGED and STORE_LOCKED):
-//! every write the App's calls make is made with its [`WriteWatch`] as the
-//! store's write lock hook, the watch told its outcome
-//! ([`Observed::watched`](angzarr_embedded::Observed::watched)), and the
-//! watch ticks once every bound, `wedged_write_factor` times the store's
-//! lock wait ([`AppBuilder::wedged_write_factor`](crate::AppBuilder::wedged_write_factor)),
-//! on the host's timer, on one task handed to the host's spawner from
-//! [`AppBuilder::start`](crate::AppBuilder::start) to
-//! [`App::shutdown`](crate::App::shutdown). A store with no write lock of
-//! this process's ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
-//! `None`) is not watched: nothing of it can wedge.
+//! The App's watches of its writes against the wedge bound (decision
+//! 14.164; angzarr-project's `health.md` §4: WRITER_WEDGED and
+//! STORE_LOCKED): every store has its own [`WriteWatch`], named by
+//! [`Stores::named`](crate::Stores::named) and begun the first time the
+//! App opens the store, at start or lazily on a call (the owner's ruling
+//! of 2026-12-16). Every write to it, the App's calls' and its bus's, is
+//! made with that watch as the store's write lock hook, the watch told its
+//! outcome ([`Observed::watched`](angzarr_embedded::Observed::watched)),
+//! and the watch ticks once every bound, `wedged_write_factor` times the
+//! store's lock wait ([`AppBuilder::wedged_write_factor`](crate::AppBuilder::wedged_write_factor)),
+//! on the host's timer, on a task of its own handed to the host's spawner
+//! until [`App::shutdown`](crate::App::shutdown). A store with no write
+//! lock of this process's ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
+//! `None`) never ticks: nothing of it can wedge. WRITER_WEDGED's failure
+//! names the wedged store ([`angzarr_embedded::WriterWedged`]).
 
 use std::sync::Arc;
 use std::time::Duration;

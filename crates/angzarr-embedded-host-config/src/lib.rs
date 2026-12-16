@@ -54,8 +54,14 @@
 //!                                   # healthy this long, unbroken
 //!   start_poll_ms: 20               # a starting child checked this often
 //!                                   # until it is ready
-//!   restart_backoff_multiplier: 2   # each failed restart's wait this many
-//!                                   # times the last
+//!   liveness_failure_threshold: 3   # liveness failures in a row before a
+//!                                   # child is down
+//!   initial_backoff_ms: 1000        # a failed restart, or a restart for
+//!   max_backoff_ms: 120000          # liveness, waits this long first, at
+//!                                   # most this long,
+//!   restart_backoff_multiplier: 1.6 # each wait this many times the last,
+//!   restart_backoff_jitter: 0.2     # more or less up to this fraction of
+//!                                   # it at random
 //! store:
 //!   path: angzarr.db            # SQLite; `in_memory: true` for none on disk
 //!   snapshots:                  # the snapshot role's storage policy
@@ -172,7 +178,10 @@ pub const CURRENT: u32 = 7;
 ///   14.163: every event handler has its own), each left unset, so the
 ///   handler follows the `handlers` mapping as a version-6 file's did;
 ///   `store` gains `wedged_write_factor` (decision 14.164), left at its
-///   default.
+///   default; `supervision` gains `restart_backoff_jitter` and
+///   `liveness_failure_threshold` (decision 14.164), each left at its
+///   default, and its `restart_backoff_multiplier` is a decimal, a
+///   version-6 file's integer read as one.
 pub fn loader() -> Loader {
     Migrations::new(KIND, CURRENT)
         .step(0, same_shape)
@@ -675,19 +684,24 @@ impl ComponentKindConfig {
 
 /// How the host supervises its children. Every key has a default, so the
 /// `supervision` mapping, and any key in it, may be left out.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Supervision {
     /// How long a child has, from its start, to report SERVING on its
     /// socket's health service.
     pub handshake_timeout_ms: u64,
-    /// The wait after a restart that fails, before the next: a child that
-    /// exits is restarted at once, and each restart that fails multiplies
-    /// this by `restart_backoff_multiplier`, up to `max_backoff_ms`; a
-    /// child that comes up resets it. At least 1: no wait would relaunch a
-    /// failing child in a hot loop.
+    /// The first wait of the restart backoff (decision 14.164; gRPC's
+    /// connection backoff): a child that exits is restarted at once, but a
+    /// restart that fails waits this before the next, and a child
+    /// restarted for its liveness waits it before its first such restart;
+    /// each later wait is `restart_backoff_multiplier` times the last, up
+    /// to `max_backoff_ms`, jittered by `restart_backoff_jitter`. A child
+    /// that comes up resets the first; the second resets with the restart
+    /// count (`unhealthy_reset_ms`). 1 s by default; at least 1: no wait
+    /// would relaunch a failing child in a hot loop.
     pub initial_backoff_ms: NonZeroU64,
-    /// The longest wait between restarts, at least 1.
+    /// The longest wait between restarts before its jitter, at least 1:
+    /// 120 s by default.
     pub max_backoff_ms: NonZeroU64,
     /// How long a child has, once its stdin is closed at shutdown, to exit
     /// before it is sent SIGTERM.
@@ -734,18 +748,29 @@ pub struct Supervision {
     /// health checked, beside its check interval, until it is ready; at
     /// least 1.
     pub start_poll_ms: NonZeroU64,
-    /// What each restart that fails multiplies the wait before the next
-    /// by (`initial_backoff_ms`, up to `max_backoff_ms`); at least 1, as
-    /// none would take the wait to nothing.
-    pub restart_backoff_multiplier: NonZeroU32,
+    /// What each restart's wait is the last one's times
+    /// (`initial_backoff_ms`, up to `max_backoff_ms`): a restart that
+    /// fails, and a restart for liveness after the one before it; a
+    /// decimal, at least 1, as less would take the wait to nothing. 1.6 by
+    /// default, gRPC's connection backoff's (decision 14.164).
+    pub restart_backoff_multiplier: Multiplier,
+    /// How much of each restart's wait is added or taken off at random, as
+    /// a fraction of it, 0 to 1: 0.2 by default, gRPC's connection
+    /// backoff's, so children restarted together spread out.
+    pub restart_backoff_jitter: Fraction,
+    /// How many liveness checks (or health watch reports) in a row a
+    /// child fails before it is down: sent no call, its grace running.
+    /// Fewer change nothing (C-1202). At least 1; 3 by default, as a
+    /// Kubernetes probe's `failureThreshold`.
+    pub liveness_failure_threshold: NonZeroU32,
 }
 
 impl Default for Supervision {
     fn default() -> Self {
         Supervision {
             handshake_timeout_ms: 30_000,
-            initial_backoff_ms: ms(100),
-            max_backoff_ms: ms(5_000),
+            initial_backoff_ms: ms(1_000),
+            max_backoff_ms: ms(120_000),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
             call_timeout_ms: 30_000,
@@ -756,8 +781,81 @@ impl Default for Supervision {
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
             start_poll_ms: ms(20),
-            restart_backoff_multiplier: NonZeroU32::new(2).expect("2 is not 0"),
+            restart_backoff_multiplier: Multiplier::default(),
+            restart_backoff_jitter: Fraction::default(),
+            liveness_failure_threshold: NonZeroU32::new(3).expect("3 is not 0"),
         }
+    }
+}
+
+/// A backoff's multiplier: a finite decimal, at least 1, refused at its
+/// key otherwise when the config is read. 1.6 by default, gRPC's
+/// connection backoff's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Multiplier(f64);
+
+impl Multiplier {
+    /// `value`, when it is finite and at least 1.
+    pub fn new(value: f64) -> Option<Multiplier> {
+        (value.is_finite() && value >= 1.0).then_some(Multiplier(value))
+    }
+
+    /// Its value.
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl Default for Multiplier {
+    fn default() -> Self {
+        Multiplier(1.6)
+    }
+}
+
+impl<'de> Deserialize<'de> for Multiplier {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Multiplier::new(value).ok_or_else(|| {
+            serde::de::Error::invalid_value(
+                serde::de::Unexpected::Float(value),
+                &"a finite number at least 1",
+            )
+        })
+    }
+}
+
+/// A fraction, 0 to 1, refused at its key otherwise when the config is
+/// read: a backoff's jitter. 0.2 by default, gRPC's connection backoff's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fraction(f64);
+
+impl Fraction {
+    /// `value`, when it is from 0 to 1.
+    pub fn new(value: f64) -> Option<Fraction> {
+        (0.0..=1.0).contains(&value).then_some(Fraction(value))
+    }
+
+    /// Its value.
+    pub fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl Default for Fraction {
+    fn default() -> Self {
+        Fraction(0.2)
+    }
+}
+
+impl<'de> Deserialize<'de> for Fraction {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = f64::deserialize(deserializer)?;
+        Fraction::new(value).ok_or_else(|| {
+            serde::de::Error::invalid_value(
+                serde::de::Unexpected::Float(value),
+                &"a fraction from 0 to 1",
+            )
+        })
     }
 }
 

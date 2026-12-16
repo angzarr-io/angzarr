@@ -124,7 +124,7 @@ pub use remote::{
     RemoteProjectorHandler, RemoteUpcaster,
 };
 pub use spawn::TokioSpawn;
-pub use stores::{OneStore, Stores};
+pub use stores::{OneStore, Stores, ONE_STORE};
 pub use wait::{Draw, TokioWait};
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent

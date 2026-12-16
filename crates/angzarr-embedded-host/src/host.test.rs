@@ -350,22 +350,6 @@ fn a_hung_child_times_out_retryably() {
     host.shutdown_blocking();
 }
 
-/// A restart that fails waits its multiplier's times as long before the
-/// next, twice by default, up to the configured most (F25: the shape is
-/// the host's to set, not only its bounds).
-#[test]
-fn the_backoff_multiplies_up_to_its_most() {
-    let ms = Duration::from_millis;
-    let twice = Supervision::default().restart_backoff_multiplier.get();
-    assert_eq!(twice, 2);
-    assert_eq!(next_backoff(ms(100), twice, ms(5_000)), ms(200));
-    assert_eq!(next_backoff(ms(3_000), twice, ms(5_000)), ms(5_000));
-    assert_eq!(next_backoff(ms(5_000), twice, ms(5_000)), ms(5_000));
-    assert_eq!(next_backoff(ms(100), 3, ms(5_000)), ms(300));
-    assert_eq!(next_backoff(ms(100), 1, ms(5_000)), ms(100));
-    assert_eq!(next_backoff(Duration::MAX, 3, ms(5_000)), ms(5_000));
-}
-
 /// Stdout ending is not the child ending: it keeps serving, the same
 /// process. The fake closes stdout before it serves its first call, so the
 /// end is already there when the call is made.
@@ -1487,6 +1471,9 @@ struct OnTheClock {
     misconfigured: mpsc::Receiver<HostError>,
     /// Each time the supervisor published (`true`) or withdrew its child.
     applied: mpsc::Receiver<bool>,
+    /// The delay before each restart for liveness, as the supervisor
+    /// begins to wait it out.
+    delays: mpsc::Receiver<Duration>,
     sockets: TestDir,
 }
 
@@ -1527,18 +1514,26 @@ impl OnTheClock {
         config.supervision.health_check_deadline_ms = millis(DEADLINE);
         config.supervision.unhealthy_grace_ms = GRACE_MS;
         config.supervision.unhealthy_restart_limit = limit;
+        // The parity fixture names no failure threshold but where a
+        // scenario gives one (C-1202): one failure is down.
+        config.supervision.liveness_failure_threshold = std::num::NonZeroU32::MIN;
         adjusted(&mut config);
         let clock = crate::clock::ManualClock::new();
         let (judge, judged) = mpsc::channel();
         let (fail, relaunch_failed) = mpsc::channel();
         let (misconfigure, misconfigured) = mpsc::channel();
         let (apply, applied) = mpsc::channel();
+        let (delay, delays) = mpsc::channel();
         let hooks = Hooks {
             clock: Some(clock.clone()),
             judged: Some(judge),
             relaunch_failed: Some(fail),
             misconfigured: Some(misconfigure),
             applied: Some(apply),
+            restart_delayed: Some(delay),
+            // The middle of the jitter's range: each delay as the backoff
+            // has it, no more and no less.
+            draw: Some(0.5),
             ..more
         };
         let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
@@ -1549,8 +1544,19 @@ impl OnTheClock {
             relaunch_failed,
             misconfigured,
             applied,
+            delays,
             sockets,
         }
+    }
+
+    /// The supervisor's delay before its restart for liveness, waited out
+    /// on the clock: what it was.
+    fn restarted(&self) -> Duration {
+        let delay = (self.delays)
+            .recv_timeout(Duration::from_secs(20))
+            .expect("the supervisor waits before its restart");
+        self.clock.advance(delay);
+        delay
     }
 
     /// One check: the interval passes, and, for a child that does not
@@ -1666,6 +1672,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     assert_eq!(supervised.check(false), Verdict::Down, "2200 ms");
     assert_eq!(supervised.check(false), Verdict::Restart, "3300 ms");
     std::fs::remove_file(&wedge).unwrap();
+    supervised.restarted();
     supervised.came_up(2);
     let answered = supervised.sit().expect("the new child answers");
     assert_ne!(answered.rules_version, first, "a new child answered");
@@ -1694,6 +1701,7 @@ fn a_child_not_serving_past_its_grace_is_restarted() {
     assert_eq!(supervised.verdict(), Verdict::Down, "its watch, at 0 ms");
     assert_eq!(supervised.check(true), Verdict::Down, "1000 ms");
     assert_eq!(supervised.check(true), Verdict::Restart, "2000 ms");
+    supervised.restarted();
     supervised.came_up(2);
     let _ = std::fs::remove_file(&socket);
     assert_ne!(pid_of(&supervised.handler()), first);
@@ -1726,6 +1734,75 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
     supervised.host.shutdown_blocking();
 }
 
+/// C-1202, decision 14.164 (`health.md` §8): a child whose failure
+/// threshold is 3 and which answers one liveness check past its deadline,
+/// then SERVING, is never withdrawn: below the threshold a failure
+/// changes nothing, and the same child answers throughout.
+#[test]
+fn a_failed_liveness_check_below_the_failure_threshold_changes_nothing() {
+    use crate::vitals::Verdict;
+    let wedge = scratch("threshold");
+    let supervised = OnTheClock::configured(
+        with(
+            player(mode::SERVE),
+            &[(fake_child::CHECK_HANG_ENV, wedge.to_str().unwrap())],
+        ),
+        3,
+        |config| {
+            config.supervision.liveness_failure_threshold = std::num::NonZeroU32::new(3).unwrap();
+        },
+    );
+    std::fs::write(&wedge, "").unwrap();
+    let pid = pid_of(&supervised.handler());
+    assert_eq!(supervised.check(false), Verdict::Up, "one failure, 1100 ms");
+    let answered = supervised.sit().expect("still sent its calls");
+    assert_eq!(answered.rules_version, pid, "the same child");
+    std::fs::remove_file(&wedge).unwrap();
+    assert_eq!(supervised.check(true), Verdict::Up, "SERVING again");
+    let answered = supervised.sit().expect("the child answers");
+    assert_eq!(answered.rules_version, pid, "the same child");
+    supervised.host.shutdown_blocking();
+}
+
+/// C-1205, decision 14.164 (`health.md` §8): each restart for liveness
+/// waits on the restart backoff, on the host's clock, the second longer
+/// than the first (1 s, then 1.6 s by default), so a child that keeps
+/// failing is not relaunched in a hot loop.
+#[test]
+fn each_restart_for_liveness_waits_longer_than_the_one_before() {
+    use crate::vitals::Verdict;
+    let wedge = scratch("backoff");
+    let supervised = OnTheClock::configured(
+        with(
+            player(mode::SERVE),
+            &[(fake_child::CHECK_HANG_ENV, wedge.to_str().unwrap())],
+        ),
+        3,
+        |config| {
+            let defaults = crate::config::Supervision::default();
+            config.supervision.initial_backoff_ms = defaults.initial_backoff_ms;
+            config.supervision.max_backoff_ms = defaults.max_backoff_ms;
+        },
+    );
+    let mut delays = Vec::new();
+    for child in 1..=2 {
+        std::fs::write(&wedge, "").unwrap();
+        assert_eq!(supervised.check(false), Verdict::Down, "child {child}");
+        assert_eq!(supervised.check(false), Verdict::Down, "child {child}");
+        assert_eq!(supervised.check(false), Verdict::Restart, "child {child}");
+        // Unwedged for the new child's readying check.
+        std::fs::remove_file(&wedge).unwrap();
+        delays.push(supervised.restarted());
+        supervised.came_up(child + 1);
+    }
+    assert!(delays[1] > delays[0], "{delays:?}");
+    assert_eq!(
+        delays,
+        [Duration::from_millis(1_000), Duration::from_millis(1_600)]
+    );
+    supervised.host.shutdown_blocking();
+}
+
 /// A component restarted for its health as often as its limit stays down
 /// the next time: its child stopped and none launched, its calls failing
 /// retryably as a child not running does, until the host ends (C-0767).
@@ -1747,6 +1824,7 @@ fn past_its_restart_limit_a_child_stays_down() {
     assert_eq!(supervised.check(false), Verdict::Restart);
     // Unwedged for the new child's readying check, wedged once it is up.
     std::fs::remove_file(&wedge).unwrap();
+    supervised.restarted();
     supervised.came_up(2);
     std::fs::write(&wedge, "").unwrap();
     let second = pid_of(&supervised.handler());
@@ -1958,6 +2036,7 @@ fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
     std::fs::remove_file(&wedge).unwrap();
+    supervised.restarted();
     supervised.came_up(2);
     for _ in 0..4 {
         assert_eq!(supervised.check(true), Verdict::Up);
@@ -2016,6 +2095,7 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
         .expect_err("its child was stopped");
     assert!(is_retryable(&failed), "{failed:?}");
     std::fs::remove_file(&wedge).unwrap();
+    supervised.restarted();
     supervised.came_up(2);
     let second = pid_of(&supervised.handler());
     assert!(supervised.sit().is_ok());
@@ -2231,6 +2311,7 @@ fn a_restarted_child_describing_another_component_is_refused() {
     assert_eq!(supervised.verdict(), Verdict::Down, "its watch, at 0 ms");
     assert_eq!(supervised.check(true), Verdict::Down, "1000 ms");
     assert_eq!(supervised.check(true), Verdict::Restart, "2000 ms");
+    supervised.restarted();
     let refused = (supervised.relaunch_failed)
         .recv_timeout(Duration::from_secs(20))
         .expect("the new child is refused");

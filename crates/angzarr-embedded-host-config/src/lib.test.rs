@@ -146,7 +146,11 @@ fn a_current_file_loads() {
                 unhealthy_reset_ms: 300_000,
                 socket_dir: Some(PathBuf::from("/run/user/1000")),
                 start_poll_ms: ms(50),
-                restart_backoff_multiplier: NonZeroU32::new(3).unwrap(),
+                initial_backoff_ms: ms(500),
+                max_backoff_ms: ms(60_000),
+                restart_backoff_multiplier: Multiplier::new(1.5).unwrap(),
+                restart_backoff_jitter: Fraction::new(0.1).unwrap(),
+                liveness_failure_threshold: NonZeroU32::new(2).unwrap(),
                 ..Supervision::default()
             },
             store: StoreConfig {
@@ -221,8 +225,8 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
         Supervision::default(),
         Supervision {
             handshake_timeout_ms: 30_000,
-            initial_backoff_ms: ms(100),
-            max_backoff_ms: ms(5_000),
+            initial_backoff_ms: ms(1_000),
+            max_backoff_ms: ms(120_000),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
             call_timeout_ms: 30_000,
@@ -233,9 +237,67 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             unhealthy_reset_ms: 600_000,
             socket_dir: None,
             start_poll_ms: ms(20),
-            restart_backoff_multiplier: NonZeroU32::new(2).unwrap(),
+            restart_backoff_multiplier: Multiplier::new(1.6).unwrap(),
+            restart_backoff_jitter: Fraction::new(0.2).unwrap(),
+            liveness_failure_threshold: NonZeroU32::new(3).unwrap(),
         }
     );
+}
+
+/// The owner's ruling of 2026-12-16 (decision 14.164, C-1202 and C-1205;
+/// `health.md` §8): a child is restarted only past its liveness failure
+/// threshold, 3 by default, and its restarts wait on gRPC's connection
+/// backoff, 1 s first, 1.6 times the last, jittered by a fifth, at most
+/// 120 s. Those are only defaults: the host sets every one, the
+/// multiplier and the jitter as decimals.
+#[test]
+fn the_restart_backoff_and_the_failure_threshold_are_the_hosts_to_set() {
+    let config = read(
+        "supervision:\n  initial_backoff_ms: 250\n  max_backoff_ms: 30000\n  \
+         restart_backoff_multiplier: 2.5\n  restart_backoff_jitter: 0.35\n  \
+         liveness_failure_threshold: 5\n",
+    )
+    .unwrap();
+    let supervision = config.supervision;
+    assert_eq!(supervision.initial_backoff_ms, ms(250));
+    assert_eq!(supervision.max_backoff_ms, ms(30_000));
+    assert_eq!(supervision.restart_backoff_multiplier.get(), 2.5);
+    assert_eq!(supervision.restart_backoff_jitter.get(), 0.35);
+    assert_eq!(supervision.liveness_failure_threshold.get(), 5);
+    let whole = read("supervision:\n  restart_backoff_multiplier: 2\n").unwrap();
+    assert_eq!(whole.supervision.restart_backoff_multiplier.get(), 2.0);
+}
+
+/// A multiplier below 1 would shrink each restart's wait towards a hot
+/// loop, and one not finite has no wait at all; a jitter is a fraction of
+/// the wait, 0 to 1; a failure threshold of 0 would restart a child that
+/// never failed. Each is refused at its key, never run.
+#[test]
+fn a_restart_backoff_or_threshold_out_of_range_is_refused_at_its_key() {
+    for (key, value) in [
+        ("restart_backoff_multiplier", "0.5"),
+        ("restart_backoff_multiplier", ".nan"),
+        ("restart_backoff_multiplier", ".inf"),
+        ("restart_backoff_jitter", "-0.1"),
+        ("restart_backoff_jitter", "1.5"),
+        ("restart_backoff_jitter", ".nan"),
+        ("liveness_failure_threshold", "0"),
+    ] {
+        let (_, path) = refused_at(&format!("supervision:\n  {key}: {value}\n"));
+        assert!(
+            path.starts_with(&format!("supervision.{key}")),
+            "{key}: {value} refused at {path}"
+        );
+    }
+    for (key, value) in [
+        ("restart_backoff_multiplier", "1"),
+        ("restart_backoff_jitter", "0"),
+        ("restart_backoff_jitter", "1"),
+        ("liveness_failure_threshold", "1"),
+    ] {
+        let read = read(&format!("supervision:\n  {key}: {value}\n"));
+        assert!(read.is_ok(), "{key}: {value} is in range: {read:?}");
+    }
 }
 
 /// Why (review r4 F7): a supervision value of 0 where 0 has no sense
@@ -772,7 +834,7 @@ fn a_version_4_file_loads_with_its_children_inheriting_the_hosts_environment() {
         old.supervision,
         Supervision {
             start_poll_ms: ms(20),
-            restart_backoff_multiplier: NonZeroU32::new(2).unwrap(),
+            restart_backoff_multiplier: Multiplier::default(),
             ..new.supervision.clone()
         }
     );

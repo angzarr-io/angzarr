@@ -1930,6 +1930,10 @@ mod parts {
             Ok(Arc::clone(held.entry(key.clone()).or_default()))
         }
 
+        fn named(&self, key: &String) -> String {
+            key.clone()
+        }
+
         fn at_start(&self) -> Vec<String> {
             self.0.lock().unwrap().keys().cloned().collect()
         }
@@ -2591,6 +2595,24 @@ mod hosted {
         );
     }
 
+    /// Decision 14.164 (the owner's ruling of 2026-12-16): readiness names
+    /// a wedged store, so `run`'s one store is named by the file the
+    /// config gives it, which an operator can find.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn runs_store_is_named_by_its_file() {
+        use crate::stores::Stores as _;
+        let dir = TestDir::new("angzarr-host-app");
+        let mut config = player_config();
+        config.store.path = dir.join("named.db");
+        config.store.in_memory = false;
+        let app = run_config(&config, nothing).await.unwrap();
+        assert_eq!(
+            app.stores().named(&()),
+            dir.join("named.db").display().to_string()
+        );
+        app.shutdown().await;
+    }
+
     /// F18: `run`'s SQLite store is closed by the shutdown, not dropped:
     /// once it returns, the file is whole on its own, its write-ahead log
     /// checkpointed and gone, for a host that goes on to back it up.
@@ -2795,6 +2817,98 @@ mod wedge {
         handling.await.unwrap().expect("the write lands");
         assert!(!conditions.holds(RuntimeCondition::WriterWedged));
         assert!(conditions.statuses().liveness);
+    }
+
+    /// A [`Locked`] store per tenant, each opened on its first call: none
+    /// resumed at start, so none open when the App starts.
+    #[derive(Default)]
+    struct LockedTenants(Mutex<std::collections::BTreeMap<String, Locked>>);
+
+    impl crate::Stores for LockedTenants {
+        type Key = String;
+        type Store = Locked;
+
+        async fn store(&self, key: &String) -> Result<Locked, StoreError> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .entry(key.clone())
+                .or_default()
+                .clone())
+        }
+
+        fn at_start(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn named(&self, key: &String) -> String {
+            format!("tenant {key}")
+        }
+    }
+
+    /// The owner's ruling of 2026-12-16 (decision 14.164): every store has
+    /// its own wedge watch from the moment it opens, a store opened lazily
+    /// on its first call included, and readiness names the store wedged.
+    /// No store is open at start here, so a watch begun only at start would
+    /// watch nothing: a write held in tenant b's store, opened by that call,
+    /// still sets WRITER_WEDGED, its failure naming tenant b, with tenant
+    /// a's store open beside it; it clears when the write ends.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_opened_on_first_use_is_watched_and_named_when_wedged() {
+        let held = Held::default();
+        let mut registry = Registry::new();
+        parts_meeting(&mut registry);
+        let app = Arc::new(
+            App::builder(LockedTenants::default(), registry)
+                .spawn_on(crate::counted::current())
+                .wait_with(Arc::new(held.clone()))
+                .wedged_write_factor(4)
+                .start()
+                .await
+                .expect("the app starts"),
+        );
+        let (a, b) = ("a".to_string(), "b".to_string());
+        let in_b = app.stores().store(&b).await.unwrap();
+        app.events_in(&a, &cover("left", 1))
+            .await
+            .expect("a opened");
+        let handling = {
+            let app = Arc::clone(&app);
+            tokio::spawn(async move {
+                app.handle_in(
+                    &b,
+                    book("left", 1, 1, "/test.meet.v1.Meet"),
+                    &super::sampled(1),
+                )
+                .await
+            })
+        };
+        in_b.reached.notified().await;
+        let conditions = app.runtime_conditions();
+        while !conditions.holds(RuntimeCondition::WriterWedged) {
+            until(|| !held.waits.lock().unwrap().is_empty()).await;
+            held.waits.lock().unwrap().clear();
+            held.go.notify_one();
+            tokio::task::yield_now().await;
+        }
+        let readiness = app.runtime_readiness();
+        let failure = (readiness.failures.iter())
+            .find(|f| f.condition == RuntimeCondition::WriterWedged as i32)
+            .and_then(|f| f.cause.clone())
+            .expect("WRITER_WEDGED carries its store");
+        assert_eq!(failure.code, "angzarr-embedded-writer-wedged");
+        let named: Vec<String> = (failure.typed_args.iter())
+            .filter(|arg| arg.name == "store")
+            .filter_map(|arg| match &arg.value {
+                Some(angzarr_embedded::v1::diagnostic_arg::Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(named, ["tenant b"]);
+        in_b.release.notify_one();
+        handling.await.unwrap().expect("the write lands");
+        assert!(!conditions.holds(RuntimeCondition::WriterWedged));
     }
 
     /// C-1188, decision 14.164 (`health.md` §4): the failed write is the

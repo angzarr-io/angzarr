@@ -41,8 +41,9 @@ component:
 
 supervision:
   handshake_timeout_ms: 10000
-  initial_backoff_ms: 100
-  max_backoff_ms: 5000
+  initial_backoff_ms: 500         # a failed restart, or a restart for its
+  max_backoff_ms: 60000           # liveness, waits this long first, at
+                                  # most this long,
   shutdown_grace_ms: 5000
   terminate_grace_ms: 2000
   call_timeout_ms: 30000
@@ -56,8 +57,12 @@ supervision:
   socket_dir: /run/user/1000
   start_poll_ms: 50               # a starting child checked this often
                                   # until it is ready
-  restart_backoff_multiplier: 3   # each failed restart's wait this many
-                                  # times the last
+  restart_backoff_multiplier: 1.5 # each restart's wait this many times
+                                  # the last,
+  restart_backoff_jitter: 0.1     # more or less up to this fraction of it
+                                  # at random
+  liveness_failure_threshold: 2   # this many liveness failures in a row
+                                  # before a child is down
 
 store:
   path: angzarr.db            # SQLite; `in_memory: true` for none on disk

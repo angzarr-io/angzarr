@@ -125,6 +125,13 @@ pub enum Misconfigured {
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
     NoSpawner,
+    /// A store the application resumes at start refused its open, `cause`
+    /// the store's refusal, whatever its class: migrations pending, a
+    /// backup it cannot create, damage, or a file it may not open
+    /// (decision 14.164, `health.md` §5: refused at open, the start fails
+    /// and the runtime never reports ready). The spec keys no reason for
+    /// it, being no call's answer: `angzarr-embedded-store-refused`.
+    StoreRefused { cause: angzarr_ports::StoreError },
 }
 
 impl fmt::Display for Misconfigured {
@@ -139,6 +146,7 @@ impl Diagnostic for Misconfigured {
     fn code(&self) -> &str {
         use Misconfigured as M;
         let key = match self {
+            M::StoreRefused { .. } => return coded_diagnostic::code!("store-refused"),
             M::AlreadyRegistered { .. } | M::ComponentRegistered { .. } => {
                 AngzarrReason::DuplicateComponent
             }
@@ -245,6 +253,7 @@ impl Diagnostic for Misconfigured {
                 text(args::TO_TYPE, to_type),
             ],
             M::NoSpawner => Vec::new(),
+            M::StoreRefused { cause } => vec![("cause", Arg::nested(cause))],
         }
     }
 }

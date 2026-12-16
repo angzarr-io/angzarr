@@ -88,6 +88,8 @@ pub(crate) mod readiness;
 pub(crate) mod refusals;
 #[path = "steps/root_fields.test.rs"]
 mod root_fields;
+#[path = "steps/runtime_health.test.rs"]
+pub(crate) mod runtime_health;
 #[path = "steps/script.test.rs"]
 mod script;
 #[path = "steps/state_building.test.rs"]

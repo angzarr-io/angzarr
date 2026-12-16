@@ -37,6 +37,11 @@ pub trait Stores: Send + Sync {
         key: &Self::Key,
     ) -> impl Future<Output = Result<Self::Store, StoreError>> + Send;
 
+    /// The name of the store of `key`, as the runtime's readiness names
+    /// it: the store whose write is wedged (`WRITER_WEDGED`'s failure,
+    /// decision 14.164). A tenant's or a project's name, a file's path.
+    fn named(&self, key: &Self::Key) -> String;
+
     /// The keys whose stores the application resumes at start
     /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)): the policy
     /// work each still owes. A store opened later is resumed by the
@@ -64,7 +69,12 @@ type Closer<S> = Box<
 pub struct OneStore<S> {
     store: Arc<S>,
     close: Option<Closer<S>>,
+    name: String,
 }
+
+/// What a [`OneStore`] is named until it is named otherwise
+/// ([`OneStore::named`]).
+pub const ONE_STORE: &str = "store";
 
 impl<S> OneStore<S> {
     /// `store`, dropped when it is closed.
@@ -72,7 +82,15 @@ impl<S> OneStore<S> {
         OneStore {
             store: Arc::new(store),
             close: None,
+            name: ONE_STORE.to_string(),
         }
+    }
+
+    /// Named `name` in the runtime's readiness ([`Stores::named`]): its
+    /// file's path, say. [`ONE_STORE`] until then.
+    pub fn named(mut self, name: impl Into<String>) -> OneStore<S> {
+        self.name = name.into();
+        self
     }
 
     /// `store`, closed by `close` when it is closed ([`Stores::close`]):
@@ -87,6 +105,7 @@ impl<S> OneStore<S> {
         OneStore {
             store: Arc::new(store),
             close: Some(Box::new(move |store| Box::pin(close(store)))),
+            name: ONE_STORE.to_string(),
         }
     }
 
@@ -107,6 +126,10 @@ impl<S: Store + Processed + ListStreams + Send + Sync + 'static> Stores for OneS
 
     async fn store(&self, _key: &()) -> Result<Arc<S>, StoreError> {
         Ok(Arc::clone(&self.store))
+    }
+
+    fn named(&self, _key: &()) -> String {
+        self.name.clone()
     }
 
     fn at_start(&self) -> Vec<()> {

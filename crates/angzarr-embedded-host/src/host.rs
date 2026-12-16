@@ -8,8 +8,11 @@
 //! the application's registry beside its in-process ones. Then it
 //! supervises: a child that
 //! exits is restarted at once, then after a backoff that grows while
-//! restarts fail, and one unhealthy past its grace is restarted at once, up
-//! to its limit;
+//! restarts fail, and one unhealthy past its grace is restarted after the
+//! same backoff, growing with each restart for liveness its component has
+//! counted (decision 14.164, C-1205; [`crate::vitals::restart_delay`]: 1 s,
+//! times 1.6 each, jittered by a fifth, at most 120 s, each the config's to
+//! set), up to its limit;
 //! while it is down its handler's dispatch is retryable
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
 //! component registered by its new descriptor before it is published
@@ -25,7 +28,9 @@
 //! it and its readiness, `angzarr-readiness`, are watched from when it is
 //! ready on. A child is up while it is running and both, as last seen, are
 //! SERVING, and down (its calls retryable, cause `not-serving`) while
-//! either is not, a check unanswered within its deadline included; a watch
+//! either is not, a check unanswered within its deadline included, its
+//! liveness down only once it has failed `liveness_failure_threshold`
+//! times in a row (C-1202: fewer change nothing); a watch
 //! that ends reports nothing more. Only its liveness counts towards its
 //! grace: a child not ready is withdrawn and never restarted for it. A
 //! child the host is stopping is watched no more, so its liveness going
@@ -42,8 +47,8 @@
 //! sidecar is ready once it answers its health at all, and may come up
 //! down: it is described each time its health turns SERVING, and counts as
 //! unreachable until it is (decision 14.155). A child down for `unhealthy_grace_ms`, unbroken, is stopped
-//! at the first check (or watch report) past it and launched again at
-//! once, up to `unhealthy_restart_limit` times for its component, a count
+//! at the first check (or watch report) past it and launched again after
+//! the restart backoff's delay, up to `unhealthy_restart_limit` times for its component, a count
 //! that clears once its child has been healthy for `unhealthy_reset_ms`,
 //! unbroken (decision 14.67); past the limit, it is stopped and none
 //! launched, its calls retryable (cause `not-running`) until the host ends. A call in flight on a child that
@@ -102,7 +107,7 @@ use crate::remote::{
 #[cfg(unix)]
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
-use crate::vitals::{asked, Answer, Clock, Verdict, Vitals};
+use crate::vitals::{asked, restart_delay, Answer, Clock, Verdict, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
@@ -728,12 +733,6 @@ fn spawn(command: &mut Command) -> std::io::Result<Child> {
     command.spawn()
 }
 
-/// The wait after `backoff` when a restart fails again: `multiplier`
-/// times as long, up to `max`.
-fn next_backoff(backoff: Duration, multiplier: u32, max: Duration) -> Duration {
-    backoff.saturating_mul(multiplier).min(max)
-}
-
 /// The longest Unix socket path, in bytes: the portable minimum of
 /// `sun_path` (macOS and the BSDs' 104), less the NUL (the spec's 103, from
 /// its `(child_protocol)` option; decision 14.108).
@@ -1033,9 +1032,36 @@ pub(crate) struct Hooks {
     /// the protocol, once it has stopped it.
     #[cfg(test)]
     misconfigured: Option<std::sync::mpsc::Sender<HostError>>,
+    /// Told, by a supervisor, the delay before each restart for liveness,
+    /// as it begins to wait it out.
+    #[cfg(test)]
+    restart_delayed: Option<std::sync::mpsc::Sender<Duration>>,
+    /// The jitter's draw a supervisor takes, in `[0, 1)`; the kernel's
+    /// own ([`angzarr_embedded::hasher_draw`]) when unset.
+    #[cfg(test)]
+    draw: Option<f64>,
 }
 
 impl Hooks {
+    /// The jitter's draw for a restart's delay, uniform in `[0, 1)`.
+    fn draw(&self) -> f64 {
+        #[cfg(test)]
+        if let Some(draw) = self.draw {
+            return draw;
+        }
+        angzarr_embedded::hasher_draw()
+    }
+
+    /// A restart's `delay`, told to a test that listens for it.
+    fn restart_delayed(&self, delay: Duration) {
+        #[cfg(test)]
+        if let Some(told) = &self.restart_delayed {
+            let _ = told.send(delay);
+        }
+        #[cfg(not(test))]
+        let _ = delay;
+    }
+
     /// The clock the supervisor's health checks run on.
     fn clock(&self) -> Clock {
         #[cfg(test)]
@@ -1144,9 +1170,8 @@ impl Supervisor {
         up: oneshot::Sender<Result<pb::ComponentDescriptor, HostError>>,
     ) -> ChildExit {
         let mut up = Some(up);
-        let initial = Duration::from_millis(self.supervision.initial_backoff_ms.get());
-        let max = Duration::from_millis(self.supervision.max_backoff_ms.get());
-        let mut backoff = initial;
+        // The restarts that failed in a row: the restart backoff's attempt.
+        let mut failed: u32 = 0;
         let clock = self.hooks.clock();
         let mut vitals = Vitals::new(&self.supervision);
         loop {
@@ -1171,7 +1196,7 @@ impl Supervisor {
             };
             match started {
                 Ok(mut child) => {
-                    backoff = initial;
+                    failed = 0;
                     // Published before `start` hears the child is up, so
                     // the handler it hands back reaches the child at once.
                     self.serve(child.serving(), &child.channel).await;
@@ -1184,7 +1209,17 @@ impl Supervisor {
                         Ended::Stopped(exit) => return exit,
                         // Restarted at once (child-protocol.md §8): the
                         // backoff is for a child that fails to come up.
-                        Ended::Exited | Ended::Unhealthy => self.hooks.relaunching().await,
+                        Ended::Exited => self.hooks.relaunching().await,
+                        // Restarted after the restart backoff's delay, the
+                        // longer the more restarts for liveness are
+                        // counted (C-1205).
+                        Ended::Unhealthy => {
+                            self.hooks.relaunching().await;
+                            let attempt = vitals.restarts().saturating_sub(1);
+                            if !self.waited_out(attempt, &clock, &mut stop).await {
+                                return ChildExit::NotRunning;
+                            }
+                        }
                         Ended::GivenUp => {
                             drop(child);
                             let _ = (&mut stop).await;
@@ -1198,15 +1233,31 @@ impl Supervisor {
                         return ChildExit::NotRunning;
                     }
                     self.hooks.relaunch_failed(&error);
-                    let wait = backoff;
-                    let multiplier = self.supervision.restart_backoff_multiplier.get();
-                    backoff = next_backoff(backoff, multiplier, max);
+                    let wait = restart_delay(&self.supervision, failed, self.hooks.draw());
+                    failed = failed.saturating_add(1);
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
                         _ = &mut stop => return ChildExit::NotRunning,
                     }
                 }
             }
+        }
+    }
+
+    /// The restart backoff's delay `attempt` ([`restart_delay`]) waited
+    /// out on `clock`, the host's: `false` once `stop` is told instead.
+    async fn waited_out(
+        &self,
+        attempt: u32,
+        clock: &Clock,
+        stop: &mut oneshot::Receiver<()>,
+    ) -> bool {
+        let delay = restart_delay(&self.supervision, attempt, self.hooks.draw());
+        self.hooks.restart_delayed(delay);
+        tokio::select! {
+            biased;
+            _ = &mut *stop => false,
+            () = clock.sleep(delay) => true,
         }
     }
 
@@ -1249,8 +1300,11 @@ impl Supervisor {
                 }
                 Seen::Unserved(code) => return self.misconfigured(child, code).await,
                 Seen::Liveness(live) => {
-                    child.live = live;
-                    vitals.seen(live, clock.now())
+                    let verdict = vitals.seen(live, clock.now());
+                    // Live as judged: a failure below the threshold
+                    // changes nothing (C-1202).
+                    child.live = verdict == Verdict::Up;
+                    verdict
                 }
             };
             let ended = match verdict {

@@ -191,6 +191,75 @@ async fn an_app_refused_at_start_never_reports_ready() {
     assert!(!conditions.statuses().readiness);
 }
 
+/// A resolver whose one store, resumed at start, refuses its open with
+/// `refusal`, as a store that cannot be had answers [`Stores::store`].
+struct Refusing(StoreError);
+
+impl crate::Stores for Refusing {
+    type Key = ();
+    type Store = Arc<MemoryStore>;
+
+    async fn store(&self, _: &()) -> Result<Arc<MemoryStore>, StoreError> {
+        Err(self.0.clone())
+    }
+
+    fn named(&self, _: &()) -> String {
+        "refusing".to_string()
+    }
+
+    fn at_start(&self) -> Vec<()> {
+        vec![()]
+    }
+}
+
+/// The refusals a store answers its open with (`health.md` §5, refused at
+/// open and damaged at open), and a permission denied on its file, which
+/// the reference adapter answers in the unwritable class.
+fn refusals() -> Vec<StoreError> {
+    let cause = |code: &'static str| Cause::new(code, []);
+    vec![
+        StoreError::MigrationsPending { pending: 2 },
+        StoreError::BackupUncreatable {
+            target: "/srv/app/store.db.bak".to_string(),
+            cause: cause("x-backup-dir-read-only"),
+        },
+        StoreError::Damaged {
+            cause: cause("x-not-a-database"),
+        },
+        StoreError::unwritable(cause("x-permission-denied")),
+    ]
+}
+
+/// C-1194, the owner's ruling of 2026-12-16 (decision 14.164; `health.md`
+/// §5, refused at open): a store that refuses its open fails the start,
+/// the refusal carried whole, and the runtime never reports ready. A
+/// store whose open is refused (permission denied among them) is no
+/// running store whose medium refused a write: it is never retried, so
+/// it never sets UNWRITABLE, and the start does not go on without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_refuses_its_open_fails_the_start() {
+    for refusal in refusals() {
+        let builder = App::builder(Refusing(refusal.clone()), registry())
+            .spawn_on(crate::counted::current())
+            .wait_with(Arc::new(Instant));
+        let conditions = builder.runtime_conditions();
+        let refused = builder.start().await.err();
+        assert_eq!(
+            refused,
+            Some(Misconfigured::StoreRefused {
+                cause: refusal.clone()
+            }),
+            "{refusal:?}"
+        );
+        assert!(conditions.holds(RuntimeCondition::Starting), "{refusal:?}");
+        assert!(!conditions.statuses().readiness, "{refusal:?}");
+        assert!(
+            !conditions.holds(RuntimeCondition::Unwritable),
+            "never retried as unwritable: {refusal:?}"
+        );
+    }
+}
+
 /// C-1187 and C-1188 (`health.md` §4): a command whose write the store's
 /// medium refuses is answered UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE`
 /// and drains the application (UNWRITABLE, with the store's failure),
