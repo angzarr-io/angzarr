@@ -1332,14 +1332,14 @@ impl ReadByCorrelation for MemoryStore {
 }
 
 impl ListStreams for MemoryStore {
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
-        Ok(self
-            .lock()
-            .data
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
+        let state = self.lock();
+        let data = &state.data;
+        Ok(data
             .streams
             .iter()
             .filter(|(k, log)| !log.is_empty() && aggregate.is_none_or(|d| k.0 == d))
-            .map(|(k, _)| cover(k))
+            .map(|(k, _)| (cover(k), data.view(k).len() as u64))
             .collect())
     }
 }

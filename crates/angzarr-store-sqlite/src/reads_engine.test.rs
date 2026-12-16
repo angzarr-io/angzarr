@@ -170,14 +170,18 @@ async fn a_correlated_read_on_an_edition_reads_each_stream_as_the_edition_does()
 }
 
 /// Why: ListStreams names a stream once per timeline holding a row of its
-/// own: main's and each edition's.
+/// own: main's and each edition's, each with its head (decision 14.166):
+/// main's past its two events, the edition's past its fork at 2.
 #[tokio::test]
 async fn list_streams_names_each_edition_stream_beside_main() {
     let reads = player().await;
     fork(reads.store(), edition_stream("player", 1, "x")).await;
     assert_eq!(
         reads.list_streams(None).await.unwrap(),
-        [cover("player", 1, None), cover("player", 1, Some("x"))]
+        [
+            (cover("player", 1, None), 2),
+            (cover("player", 1, Some("x")), 3)
+        ]
     );
 }
 
@@ -192,10 +196,13 @@ async fn list_streams_for_a_domain_names_only_its_streams() {
     fork(reads.store(), edition_stream("player", 1, "x")).await;
     assert_eq!(
         reads.list_streams(Some("player")).await.unwrap(),
-        [cover("player", 1, None), cover("player", 1, Some("x"))]
+        [
+            (cover("player", 1, None), 2),
+            (cover("player", 1, Some("x")), 3)
+        ]
     );
     assert_eq!(
         reads.list_streams(Some("order")).await.unwrap(),
-        [cover("order", 1, None)]
+        [(cover("order", 1, None), 1)]
     );
 }

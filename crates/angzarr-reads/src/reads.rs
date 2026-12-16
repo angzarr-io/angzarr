@@ -127,8 +127,12 @@ impl<S: ReadPorts> Reads<S> {
     }
 
     /// ListStreams: one cover per stream, every edition's, of every
-    /// aggregate or of `aggregate` alone (decision 14.128).
-    pub async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, ReadError> {
+    /// aggregate or of `aggregate` alone (decision 14.128), each with its
+    /// head, the sequence its next event takes (decision 14.166).
+    pub async fn list_streams(
+        &self,
+        aggregate: Option<&str>,
+    ) -> Result<Vec<(Cover, u64)>, ReadError> {
         Ok(ListStreams::list_streams(&self.store, aggregate).await?)
     }
 

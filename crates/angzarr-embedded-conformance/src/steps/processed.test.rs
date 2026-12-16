@@ -462,7 +462,8 @@ fn destroyed(w: &mut Coordinator, order: String, n: u64) {
 
 fn still_listed(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
-    assert!(futures_ready(w.store.list_streams(None)).contains(&cover));
+    let listed = futures_ready(w.store.list_streams(None));
+    assert!(listed.iter().any(|(listed, _)| *listed == cover));
 }
 
 fn appended(w: &mut Coordinator, order: String) {

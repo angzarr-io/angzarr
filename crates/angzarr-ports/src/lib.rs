@@ -128,7 +128,7 @@ pub use migrate::{
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
 pub use readiness::{
     held_at_failure, held_by_letters, letter_holds, Against, CountsAgainst, Holds, LetterCount,
-    LetterCounts, Mode,
+    LetterCounts,
 };
 pub use runtime_store::{RuntimeStore, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};

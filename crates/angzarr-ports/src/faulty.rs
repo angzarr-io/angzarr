@@ -633,7 +633,7 @@ impl<S: Watch> Watch for FaultyStore<S> {
 }
 
 impl<S: ListStreams> ListStreams for FaultyStore<S> {
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.inner.list_streams(aggregate).await
     }
 }

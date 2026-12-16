@@ -611,7 +611,8 @@ fn list_streams_answers_one_cover_per_stream_of_every_edition() {
         &handle.store,
         contract::edition_stream("order", 2, "y"),
     ));
-    let mut listed = block_on(reads_over(&handle).list_streams(None)).unwrap();
+    let listed = block_on(reads_over(&handle).list_streams(None)).unwrap();
+    let mut listed: Vec<Cover> = listed.into_iter().map(|(cover, _)| cover).collect();
     let mut expected = vec![
         cover("player", 1),
         cover("order", 2),

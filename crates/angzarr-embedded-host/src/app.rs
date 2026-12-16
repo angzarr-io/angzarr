@@ -79,7 +79,7 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, RetryPolicy, Served};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, Mode};
+use angzarr_embedded::angzarr_ports::{held_at_failure, Holds};
 use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
@@ -1774,7 +1774,7 @@ where
                     streams: held,
                     halted,
                 };
-                letters.readiness(component, kind, Mode::Inline, holds)
+                letters.readiness(component, kind, holds)
             }
         }))
     }

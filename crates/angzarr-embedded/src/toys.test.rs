@@ -1816,7 +1816,8 @@ pub fn mismatch_of<R>(failure: &crate::Failure<R>) -> Option<(u64, u64)> {
 
 /// Every stream holding an event, in every aggregate, in the ports' order.
 pub fn streams(store: &MemoryStore) -> Vec<Cover> {
-    store.list_streams(None).ready().unwrap()
+    let listed = store.list_streams(None).ready().unwrap();
+    listed.into_iter().map(|(cover, _)| cover).collect()
 }
 
 /// `handler`'s position on `stream`.

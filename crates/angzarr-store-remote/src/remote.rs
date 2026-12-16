@@ -114,22 +114,23 @@ impl RemoteStore {
 impl ListStreams for RemoteStore {
     /// Every stream of `aggregate` (every aggregate when `None`) the bearer may
     /// see, every timeline's, in the store's order.
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         let request = self.presenting(ListStreamsRequest {
             aggregate: aggregate.map(str::to_string),
         });
-        let mut covers = EventQueryServiceClient::new(self.channel.clone())
+        let mut heads = EventQueryServiceClient::new(self.channel.clone())
             .list_streams(request)
             .await
             .map_err(|status| unavailable(&status))?
             .into_inner();
         let mut listed = Vec::new();
-        while let Some(cover) = covers
+        while let Some(head) = heads
             .message()
             .await
             .map_err(|status| unavailable(&status))?
         {
-            listed.push(cover);
+            let next = head.next_sequence.map_or(0, |at| at.sequence);
+            listed.push((head.cover.unwrap_or_default(), next));
         }
         Ok(listed)
     }
@@ -174,7 +175,8 @@ impl EventRead for RemoteStore {
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.list_streams(Some(aggregate)).await
+        let listed = self.list_streams(Some(aggregate)).await?;
+        Ok(listed.into_iter().map(|(cover, _)| cover).collect())
     }
 }
 

@@ -39,7 +39,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_ports::{CommitSignal, CommitWait, Holds, LetterCount, Mode};
+use angzarr_ports::{CommitSignal, CommitWait, Holds, LetterCount};
 use angzarr_proto::v1::{ComponentKind, ComponentReadiness, Cover};
 
 /// Where one subscription stands: its pass finished or not, and its held
@@ -98,10 +98,10 @@ impl CaughtUp {
     /// Subscription `name`'s readiness now, as component `kind`, its letters
     /// counted as `letters` (the store's,
     /// `angzarr_ports::LetterCounts::of`), `halted` as its runtime's
-    /// failure setting has it (decision 14.163): behind while its pass is
-    /// unfinished or a stream of its held, the held streams named, the
-    /// counts whatever the conditions, and halted besides when it is. A
-    /// name the hub does not serve is behind.
+    /// failure setting has it (decision 14.163): degraded while a stream
+    /// of its is held, the held streams named, the counts whatever the
+    /// conditions, and halted besides when it is. No condition says its
+    /// pass finished (decision 14.166).
     pub fn readiness(
         &self,
         name: &str,
@@ -109,12 +109,9 @@ impl CaughtUp {
         letters: LetterCount,
         halted: bool,
     ) -> ComponentReadiness {
-        let (caught, streams) = match self.lock().get(name) {
-            Some(standing) => (standing.caught, standing.held.clone()),
-            None => (false, Vec::new()),
-        };
+        let streams = self.held(name);
         let holds = Holds { streams, halted };
-        letters.readiness(name, kind, Mode::Served { behind: !caught }, holds)
+        letters.readiness(name, kind, holds)
     }
 
     /// A wait armed now, resolved at the next change of any subscription's

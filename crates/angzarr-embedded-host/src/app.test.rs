@@ -2737,7 +2737,10 @@ mod wedge {
     }
 
     impl ListStreams for Locked {
-        async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+        async fn list_streams(
+            &self,
+            aggregate: Option<&str>,
+        ) -> Result<Vec<(Cover, u64)>, StoreError> {
             self.store.list_streams(aggregate).await
         }
     }

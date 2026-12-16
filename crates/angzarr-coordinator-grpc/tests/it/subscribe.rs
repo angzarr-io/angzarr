@@ -76,7 +76,7 @@ impl<R: Queries> Queries for Unpushed<R> {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         self.0.streams(aggregate)
     }
 
@@ -115,7 +115,7 @@ impl<R: Queries> Queries for Failing<R> {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         self.reads.streams(aggregate)
     }
 
@@ -158,7 +158,7 @@ impl<R: Queries> Queries for Counting<R> {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         self.reads.streams(aggregate)
     }
 
@@ -201,7 +201,7 @@ impl<R: Queries> Queries for Signalled<R> {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         self.reads.streams(aggregate)
     }
 
@@ -690,7 +690,7 @@ impl<R: Queries> Queries for ForkingOnList<R> {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         Box::pin(async move {
             let listed = self.reads.streams(aggregate).await;
             let store = self.store.lock().unwrap().take();

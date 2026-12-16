@@ -5,7 +5,7 @@ use angzarr_proto::v1::{
     ReferenceBook, UndecodablePayload,
 };
 
-use super::{Against, CountsAgainst, Holds, LetterCount, LetterCounts, Mode};
+use super::{Against, CountsAgainst, Holds, LetterCount, LetterCounts};
 
 /// A letter holding `payload`, kept by `source`.
 fn letter(source: &str, payload: Payload) -> AngzarrDeadLetter {
@@ -137,29 +137,17 @@ fn conditions(readiness: &angzarr_proto::v1::ComponentReadiness) -> Vec<Readines
     readiness.conditions().collect()
 }
 
-/// A served handler, `behind` or not.
-fn served(behind: bool) -> Mode {
-    Mode::Served { behind }
-}
-
-/// Why: a condition belongs to the mode a handler runs in (decision
-/// 14.161). A handler run inline has no catch-up pass, so it is never
-/// BEHIND; a stream it holds at a failure is its error, DEGRADED, the
-/// stream named, and adds nothing to its letter count.
+/// Why: no condition says a handler is caught up, and a held stream is
+/// DEGRADED in every mode (decision 14.166): the stream named, adding
+/// nothing to its letter count.
 #[test]
-fn an_inline_handler_is_never_behind_and_its_held_stream_is_degraded() {
+fn a_held_stream_is_degraded_and_no_condition_is_none() {
     let none = LetterCount::default();
-    let caught = none.readiness(
-        "summary",
-        ComponentKind::Projector,
-        Mode::Inline,
-        Holds::default(),
-    );
-    assert_eq!(conditions(&caught), []);
+    let free = none.readiness("summary", ComponentKind::Projector, Holds::default());
+    assert_eq!(conditions(&free), []);
     let held = none.readiness(
         "summary",
         ComponentKind::Projector,
-        Mode::Inline,
         Holds::streams(vec![stream()]),
     );
     assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
@@ -172,30 +160,15 @@ fn an_inline_handler_is_never_behind_and_its_held_stream_is_degraded() {
     let both = lettered.readiness(
         "policy",
         ComponentKind::Policy,
-        Mode::Inline,
         Holds::streams(vec![stream()]),
     );
     assert_eq!(conditions(&both), [ReadinessCondition::Degraded], "once");
     assert_eq!(both.unreplayed_letters, 1, "letters only");
 }
 
-/// Why: a served handler is unchanged by decision 14.161: its held stream
-/// is BEHIND, and DEGRADED only for a letter it failed on.
-#[test]
-fn a_served_handlers_held_stream_is_behind_not_degraded() {
-    let none = LetterCount::default();
-    let held = none.readiness(
-        "summary",
-        ComponentKind::Projector,
-        served(false),
-        Holds::streams(vec![stream()]),
-    );
-    assert_eq!(conditions(&held), [ReadinessCondition::Behind]);
-}
-
-/// Why: no condition hides another (decision 14.159): behind and holding
-/// letters both ways, a handler reports all three, with its counts and its
-/// held streams.
+/// Why: no condition hides another (decision 14.159): holding letters
+/// both ways, a handler reports both, with its counts and its held
+/// streams.
 #[test]
 fn every_condition_that_holds_is_reported_with_the_counts_and_held_streams() {
     let count = LetterCount {
@@ -205,11 +178,10 @@ fn every_condition_that_holds_is_reported_with_the_counts_and_held_streams() {
     let readiness = count.readiness(
         "policy",
         ComponentKind::Policy,
-        served(true),
         Holds::streams(vec![stream()]),
     );
-    use ReadinessCondition::{Behind, Degraded, Undelivered};
-    assert_eq!(conditions(&readiness), [Behind, Degraded, Undelivered]);
+    use ReadinessCondition::{Degraded, Undelivered};
+    assert_eq!(conditions(&readiness), [Degraded, Undelivered]);
     assert_eq!(readiness.component, "policy");
     assert_eq!(readiness.component_kind(), ComponentKind::Policy);
     assert_eq!(
@@ -220,11 +192,10 @@ fn every_condition_that_holds_is_reported_with_the_counts_and_held_streams() {
 }
 
 /// Why: a halted handler is told from one with a parked stream by HALTED
-/// alone (decision 14.163): beside BEHIND when served and DEGRADED when
-/// inline (the error trumps behind, decision 14.161), its held streams
-/// named, its letters counted as before.
+/// alone (decision 14.163), beside DEGRADED in every mode (decision
+/// 14.166), its held streams named, its letters counted as before.
 #[test]
-fn a_halted_handler_reports_halted_beside_behind_served_and_degraded_inline() {
+fn a_halted_handler_reports_halted_beside_degraded() {
     let lettered = LetterCount {
         unreplayed_letters: 1,
         undelivered_outputs: 0,
@@ -233,29 +204,26 @@ fn a_halted_handler_reports_halted_beside_behind_served_and_degraded_inline() {
         streams: vec![stream()],
         halted: true,
     };
-    use ReadinessCondition::{Behind, Degraded, Halted};
-    let on_bus = lettered.readiness(
-        "summary",
-        ComponentKind::Projector,
-        served(false),
-        halted.clone(),
+    use ReadinessCondition::{Degraded, Halted};
+    let stopped = lettered.readiness("summary", ComponentKind::Projector, halted.clone());
+    assert_eq!(conditions(&stopped), [Degraded, Halted]);
+    assert_eq!(stopped.held_streams, [stream()]);
+    let unlettered = Holds {
+        streams: Vec::new(),
+        halted: true,
+    };
+    let alone = LetterCount::default().readiness("summary", ComponentKind::Projector, unlettered);
+    assert_eq!(
+        conditions(&alone),
+        [Degraded, Halted],
+        "a halt alone is degraded"
     );
-    assert_eq!(conditions(&on_bus), [Behind, Degraded, Halted]);
-    assert_eq!(on_bus.held_streams, [stream()]);
-    let inline =
-        LetterCount::default().readiness("summary", ComponentKind::Projector, Mode::Inline, halted);
-    assert_eq!(conditions(&inline), [Degraded, Halted]);
     let parked = lettered.readiness(
         "summary",
         ComponentKind::Projector,
-        served(false),
         Holds::streams(vec![stream()]),
     );
-    assert_eq!(
-        conditions(&parked),
-        [Behind, Degraded],
-        "parked, not halted"
-    );
+    assert_eq!(conditions(&parked), [Degraded], "parked, not halted");
 }
 
 /// Why: an aggregate is never halted: it is no event handler.
@@ -265,34 +233,8 @@ fn an_aggregate_is_never_halted() {
         streams: Vec::new(),
         halted: true,
     };
-    let readiness = LetterCount::default().readiness(
-        "inventory",
-        ComponentKind::Aggregate,
-        Mode::Inline,
-        halted,
-    );
+    let readiness = LetterCount::default().readiness("inventory", ComponentKind::Aggregate, halted);
     assert_eq!(conditions(&readiness), []);
-}
-
-/// Why: an empty set is caught up; a held stream alone makes a handler
-/// behind, though its pass finished.
-#[test]
-fn no_condition_is_caught_up_and_a_held_stream_is_behind() {
-    let none = LetterCount::default();
-    let caught = none.readiness(
-        "summary",
-        ComponentKind::Projector,
-        served(false),
-        Holds::default(),
-    );
-    assert_eq!(conditions(&caught), []);
-    let held = none.readiness(
-        "summary",
-        ComponentKind::Projector,
-        served(false),
-        Holds::streams(vec![stream()]),
-    );
-    assert_eq!(conditions(&held), [ReadinessCondition::Behind]);
 }
 
 /// Why: an aggregate reports no condition whatever letters name it: a
@@ -306,7 +248,6 @@ fn an_aggregate_reports_no_condition_and_no_count() {
     let readiness = count.readiness(
         "inventory",
         ComponentKind::Aggregate,
-        served(true),
         Holds::streams(vec![stream()]),
     );
     assert_eq!(conditions(&readiness), []);

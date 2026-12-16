@@ -2824,7 +2824,10 @@ where
         .unwrap();
     let mut every = store.covers("account").await.unwrap();
     every.extend(store.covers("ledger").await.unwrap());
-    assert_eq!(store.list_streams(None).await, Ok(every.clone()));
+    assert_eq!(
+        store.list_streams(None).await,
+        Ok(heads_of(&store, &every).await)
+    );
     assert_eq!(
         every,
         covers(&[
@@ -2832,6 +2835,66 @@ where
             main_stream("account", 2),
             edition_stream("account", 1, "a"),
             main_stream("ledger", 1),
+        ])
+    );
+}
+
+/// Each cover paired with its stream's head as [`EventStore::head`]
+/// answers it: what `list_streams` answers.
+async fn heads_of<S: Store>(store: &S, covers: &[Cover]) -> Vec<(Cover, u64)> {
+    let mut heads = Vec::new();
+    for cover in covers {
+        let stream = StreamRef::try_from(cover).unwrap();
+        heads.push((
+            cover.clone(),
+            store.head(stream).await.unwrap().next_sequence,
+        ));
+    }
+    heads
+}
+
+/// Decision 14.166, `StreamHead`: each listed stream carries its head, the
+/// sequence its next event takes, main's and an edition's alike (an
+/// edition stream's counting from the timeline it reads), so a coordinator
+/// tells how far behind a receiver is without reading a stream.
+pub async fn list_streams_answers_each_streams_head<S>(store: S)
+where
+    S: Store + ListStreams,
+{
+    let (one, three) = (main_stream("account", 1), main_stream("account", 2));
+    append(&store, one, 0, &[page(0, 1)]).await.unwrap();
+    append(&store, three, 0, &[page(0, 1), page(1, 1), page(2, 1)])
+        .await
+        .unwrap();
+    let forked = edition_stream("account", 2, "a");
+    let at = fork(&store, forked).await;
+    append(&store, forked, at + 1, &[page(at + 1, 2)])
+        .await
+        .unwrap();
+    append(
+        &store,
+        main_stream("ledger", 1),
+        0,
+        &[page(0, 1), page(1, 1)],
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        store.list_streams(Some("account")).await,
+        Ok(vec![
+            (one.to_cover(), 1),
+            (three.to_cover(), 3),
+            (forked.to_cover(), 5),
+        ]),
+        "each stream's own head: the edition's past its fork at 3"
+    );
+    assert_eq!(
+        store.list_streams(None).await,
+        Ok(vec![
+            (one.to_cover(), 1),
+            (three.to_cover(), 3),
+            (forked.to_cover(), 5),
+            (main_stream("ledger", 1).to_cover(), 2),
         ])
     );
 }
@@ -2850,17 +2913,16 @@ where
     for s in [main_stream("account", 2), main_stream("accounts", 1)] {
         append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     }
+    let account = covers(&[main_stream("account", 2), edition_stream("account", 1, "a")]);
     assert_eq!(
         store.list_streams(Some("account")).await,
-        Ok(covers(&[
-            main_stream("account", 2),
-            edition_stream("account", 1, "a"),
-        ])),
+        Ok(heads_of(&store, &account).await),
         "its own streams, of every edition, and not an aggregate it prefixes"
     );
+    let ledger = covers(&[main_stream("ledger", 1)]);
     assert_eq!(
         store.list_streams(Some("ledger")).await,
-        Ok(covers(&[main_stream("ledger", 1)]))
+        Ok(heads_of(&store, &ledger).await)
     );
     assert_eq!(store.list_streams(Some("order")).await, Ok(vec![]));
 }
@@ -2920,8 +2982,9 @@ where
     assert_eq!(store.processed("h").await, Ok(vec![(s.to_cover(), 2)]));
     assert_eq!(
         store.list_streams(None).await,
-        Ok(vec![s.to_cover()]),
-        "the store lists it still: a purged stream is destroyed, not gone"
+        Ok(vec![(s.to_cover(), 3)]),
+        "the store lists it still, its head past the tombstone: a purged \
+         stream is destroyed, not gone"
     );
     put(&store, key("h", s), 0).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![]), "forgotten");
@@ -5698,6 +5761,7 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             list_streams_is_every_aggregates_covers_in_order,
             list_streams_for_an_aggregate_is_that_aggregates_covers,
+            list_streams_answers_each_streams_head,
         );
     };
     (processed, $(#[$t:meta])+, $f:expr) => {

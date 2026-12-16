@@ -214,7 +214,7 @@ impl<S: PositionStore> PositionStore for Observed<S> {
 }
 
 impl<S: ListStreams> ListStreams for Observed<S> {
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.answered(self.store.list_streams(aggregate).await)
     }
 }

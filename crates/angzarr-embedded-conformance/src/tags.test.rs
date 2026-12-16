@@ -330,6 +330,14 @@ const UNBOUND_READINESS_ADMIN: Tag = Tag {
     why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
 };
 
+/// Decision 14.166 (catch-up on an arriving event, none at a start; the
+/// behind diagnostic and the triggered catch-up on request), not
+/// implemented yet.
+const PENDING_14_166: Tag = Tag {
+    name: "unbound_decision_14_166",
+    why: "decision 14.166 not implemented yet",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
@@ -355,6 +363,22 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
+    ("C-0958", PENDING_14_166),
+    ("C-0961", PENDING_14_166),
+    ("C-1211", PENDING_14_166),
+    ("C-1212", PENDING_14_166),
+    ("C-1213", PENDING_14_166),
+    ("C-1214", PENDING_14_166),
+    ("C-1215", PENDING_14_166),
+    ("C-1216", PENDING_14_166),
+    ("C-1217#1", PENDING_14_166),
+    ("C-1217#2", PENDING_14_166),
+    ("C-1217#3", PENDING_14_166),
+    ("C-1218", PENDING_14_166),
+    ("C-1219#1", PENDING_14_166),
+    ("C-1219#2", PENDING_14_166),
+    ("C-1219#3", PENDING_14_166),
+    ("C-1219#4", PENDING_14_166),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),
     ("C-0460", UNBOUND),
@@ -425,8 +449,12 @@ const TAGGED: &[(&str, Tag)] = &[
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
     // process_manager_delivery.feature
+    ("C-1000", PENDING_14_166),
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
     // processed_state.feature
+    ("C-0772", PENDING_14_166),
+    ("C-0773", PENDING_14_166),
+    ("C-0774", PENDING_14_166),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
@@ -436,7 +464,9 @@ const TAGGED: &[(&str, Tag)] = &[
     // letter from the store is bound (C-1131).
     ("C-1130", NO_BUS_REPLAY),
     ("C-1132", NO_BUS_REPLAY),
+    ("C-1208", PENDING_14_166),
     ("C-1184", UNBOUND_SUSPENSION),
+    ("C-1221", PENDING_14_166),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
     ("C-1150", UNBOUND_READINESS_ADMIN),

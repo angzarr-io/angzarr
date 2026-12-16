@@ -676,10 +676,10 @@ impl Queries for Paged {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         let covers = (self.streams.iter())
-            .map(|(cover, _)| cover.clone())
-            .filter(|cover| aggregate.is_none_or(|a| a == cover.aggregate))
+            .map(|(cover, held)| (cover.clone(), held.len() as u64))
+            .filter(|(cover, _)| aggregate.is_none_or(|a| a == cover.aggregate))
             .collect();
         Box::pin(async move { Ok(covers) })
     }

@@ -370,7 +370,7 @@ impl<S: PositionStore> PositionStore for Retained<'_, S> {
 }
 
 impl<S: ListStreams> ListStreams for Retained<'_, S> {
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.store.list_streams(aggregate).await
     }
 }

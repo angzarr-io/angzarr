@@ -361,14 +361,63 @@ pub(crate) fn covers(aggregate: &str) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(domain, edition, root)` of every stream holding a row, in order.
-pub(crate) fn all_streams() -> SelectStatement {
-    let stream = [Events::Domain, Events::Edition, Events::Root];
-    Query::select()
-        .distinct()
-        .columns(stream)
+/// Row `(domain, edition, root, next_sequence)` of the first stream after
+/// `after` (from the first when `None`), of `aggregate` when there is one,
+/// in the key's order: by aggregate, then main first, then edition and
+/// root. One seek of the key for the stream and one for its last sequence
+/// (SQLite's min/max optimization over the key's prefix), so listing every
+/// stream with its head, one such row at a time, costs per stream and never
+/// per event (decision 14.166). A stream's head is its own rows' (an
+/// edition stream holds its fork's row and every one after it).
+pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -> SelectStatement {
+    let listed = Alias::new("s");
+    let at = |column: Events| Expr::col((listed.clone(), column));
+    let last = Query::select()
+        .expr(Func::max(Expr::col((Events::Table, Events::Sequence))))
         .from(Events::Table)
-        .order_by_columns(ascending(stream))
+        .cond_where(
+            Cond::all()
+                .add(
+                    Expr::col((Events::Table, Events::Domain))
+                        .equals((listed.clone(), Events::Domain)),
+                )
+                .add(
+                    Expr::col((Events::Table, Events::Edition))
+                        .equals((listed.clone(), Events::Edition)),
+                )
+                .add(
+                    Expr::col((Events::Table, Events::Root)).equals((listed.clone(), Events::Root)),
+                ),
+        )
+        .to_owned();
+    let mut select = Query::select();
+    select
+        .expr(at(Events::Domain))
+        .expr(at(Events::Edition))
+        .expr(at(Events::Root))
+        .expr(scalar(last).add(1))
+        .from_as(Events::Table, listed.clone());
+    if let Some(aggregate) = aggregate {
+        select.and_where(at(Events::Domain).eq(aggregate));
+    }
+    if let Some((domain, edition, root)) = after {
+        let key = Expr::tuple([
+            at(Events::Domain).into(),
+            at(Events::Edition).into(),
+            at(Events::Root).into(),
+        ]);
+        let past = Expr::tuple([
+            Expr::val(domain.clone()).into(),
+            Expr::val(edition.clone()).into(),
+            Expr::val(root.clone()).into(),
+        ]);
+        select.and_where(key.gt(past));
+    }
+    select
+        .order_by((listed.clone(), Events::Domain), Order::Asc)
+        .order_by((listed.clone(), Events::Edition), Order::Asc)
+        .order_by((listed, Events::Root), Order::Asc)
+        .limit(1)
         .to_owned()
 }
 

@@ -19,8 +19,9 @@ use angzarr_ports::runtime_readiness::{
 };
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminService;
 use angzarr_proto_transport_distributed::v1::{
-    GetComponentReadinessRequest, GetRuntimeReadinessRequest, ListComponentReadinessRequest,
-    ListComponentReadinessResponse, WatchComponentReadinessRequest, WatchRuntimeReadinessRequest,
+    BehindStream, CatchUpRequest, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
+    ListBehindStreamsRequest, ListComponentReadinessRequest, ListComponentReadinessResponse,
+    StreamCatchUp, WatchComponentReadinessRequest, WatchRuntimeReadinessRequest,
 };
 use tokio::sync::watch;
 use tonic::{Request, Response, Status};
@@ -135,6 +136,14 @@ impl tokio_stream::Stream for Watched {
 /// call is UNIMPLEMENTED.
 type NoComponents = tokio_stream::Empty<Result<angzarr_proto::v1::ComponentReadiness, Status>>;
 
+/// The empty stream a receiver's behind streams are answered with: never,
+/// since the call is UNIMPLEMENTED here.
+type NoBehind = tokio_stream::Empty<Result<BehindStream, Status>>;
+
+/// The empty stream a receiver's catch-up is answered with: never, since
+/// the call is UNIMPLEMENTED here.
+type NoCatchUp = tokio_stream::Empty<Result<StreamCatchUp, Status>>;
+
 #[tonic::async_trait]
 impl ReadinessAdminService for RuntimeReadiness {
     async fn list_component_readiness(
@@ -165,6 +174,29 @@ impl ReadinessAdminService for RuntimeReadiness {
         _request: Request<GetRuntimeReadinessRequest>,
     ) -> Result<Response<angzarr_proto::v1::RuntimeReadiness>, Status> {
         Ok(Response::new(self.conditions.readiness()))
+    }
+
+    type ListBehindStreamsStream = NoBehind;
+
+    /// The runtime holds no event receiver's positions: the receiver's own
+    /// coordinator answers which of its streams are behind (decision
+    /// 14.166; angzarr-embedded's in process, `Kernel::behind_streams`).
+    async fn list_behind_streams(
+        &self,
+        _request: Request<ListBehindStreamsRequest>,
+    ) -> Result<Response<NoBehind>, Status> {
+        Err(unimplemented("list_behind_streams"))
+    }
+
+    type CatchUpStream = NoCatchUp;
+
+    /// As [`Self::list_behind_streams`]: a catch-up is the receiver's own
+    /// coordinator's (decision 14.166).
+    async fn catch_up(
+        &self,
+        _request: Request<CatchUpRequest>,
+    ) -> Result<Response<NoCatchUp>, Status> {
+        Err(unimplemented("catch_up"))
     }
 
     type WatchRuntimeReadinessStream = Watched;

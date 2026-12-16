@@ -179,7 +179,7 @@ impl ReadByCorrelation for Handle {
 }
 
 impl ListStreams for Handle {
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.call();
         ListStreams::list_streams(&self.store, aggregate).await
     }

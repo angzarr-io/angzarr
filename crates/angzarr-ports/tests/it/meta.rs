@@ -270,6 +270,9 @@ enum Bug {
     /// `list_streams` lists every aggregate's streams, whatever aggregate it is
     /// given.
     ListStreamsIgnoresAggregate,
+    /// `list_streams` answers a stream's last sequence as its head, not the
+    /// sequence its next event takes.
+    ListStreamsHeadIsLast,
     /// `processed` answers every handler's positions.
     ProcessedAnyHandler,
     /// `processed` answers a position put back to 0.
@@ -641,7 +644,7 @@ impl Broken {
     /// fork's sequence)`.
     async fn edition_streams(&self, name: &str) -> Vec<(Owned, u64)> {
         let mut found = Vec::new();
-        for cover in self.inner.list_streams(None).await.unwrap() {
+        for (cover, _) in self.inner.list_streams(None).await.unwrap() {
             if cover.edition.as_deref() != Some(name) {
                 continue;
             }
@@ -1783,11 +1786,15 @@ impl Broken {
 }
 
 impl ListStreams for Broken {
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         let aggregate = aggregate.filter(|_| !self.is(Bug::ListStreamsIgnoresAggregate));
         let mut all = self.inner.list_streams(aggregate).await?;
         if self.is(Bug::ListStreamsByRoot) {
-            all.sort_by_key(|c| c.root.clone().map(|r| r.value));
+            all.sort_by_key(|(c, _)| c.root.clone().map(|r| r.value));
+        }
+        if self.is(Bug::ListStreamsHeadIsLast) {
+            all.iter_mut()
+                .for_each(|(_, head)| *head = head.saturating_sub(1));
         }
         Ok(all)
     }
@@ -1884,7 +1891,7 @@ impl DeadLetterStore for Broken {
     async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         if self.is(Bug::DeadLetteredAnyAggregate) {
             let mut every = Vec::new();
-            for cover in self.inner.list_streams(None).await? {
+            for (cover, _) in self.inner.list_streams(None).await? {
                 every.extend(self.inner.dead_lettered(&cover.aggregate).await?);
             }
             for d in ["ledger", "order", "nothing"] {
@@ -3025,6 +3032,11 @@ fn the_core_read_checks_catch_a_wrong_bound_filter_or_order() {
         ListStreamsIgnoresAggregate
     );
     catches!(
+        list_streams_answers_each_streams_head,
+        broken,
+        ListStreamsHeadIsLast
+    );
+    catches!(
         processed_is_a_handlers_record_in_stream_order,
         broken,
         ProcessedAnyHandler,
@@ -3176,6 +3188,7 @@ fn an_honest_broken_store_passes_every_check() {
         read_by_correlation_gives_one_book_per_stream,
         list_streams_is_every_aggregates_covers_in_order,
         list_streams_for_an_aggregate_is_that_aggregates_covers,
+        list_streams_answers_each_streams_head,
         processed_is_a_handlers_record_in_stream_order,
         an_outbox_entry_lands_with_its_write_or_not_at_all,
         a_write_clears_outbox_entries_with_its_own,

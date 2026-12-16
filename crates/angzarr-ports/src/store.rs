@@ -702,18 +702,24 @@ pub trait ReadByCorrelation: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend;
 }
 
-/// Opt-in: every stream, or one aggregate's. REQUIRED of any backend serving
-/// `EventQueryService.ListStreams`, which lists every stream across all
-/// aggregates, or with its aggregate filter one aggregate's (decision 14.128). Not
-/// folded into [`EventStore::covers`]: that needs an aggregate, and the base
-/// contract has no list of aggregates. With no `aggregate` it answers exactly
-/// `covers(d)` over every aggregate `d` holding a stream, in aggregate order; with
-/// one, exactly `covers(aggregate)`.
+/// Opt-in: every stream, or one aggregate's, each with its head. REQUIRED
+/// of any backend serving `EventQueryService.ListStreams`, which lists every
+/// stream across all aggregates, or with its aggregate filter one
+/// aggregate's (decision 14.128), each with its head, `StreamHead` (decision
+/// 14.166): what a coordinator compares with its receiver's positions to
+/// answer which streams are behind. Not folded into [`EventStore::covers`]:
+/// that needs an aggregate, and the base contract has no list of
+/// aggregates. With no `aggregate` it answers exactly `covers(d)` over
+/// every aggregate `d` holding a stream, in aggregate order; with one,
+/// exactly `covers(aggregate)`; each cover paired with its stream's head as
+/// [`EventStore::head`] answers it (the sequence its next event takes).
+/// Answered without reading events: its cost is per stream, never per
+/// event; how is the backend's.
 pub trait ListStreams: MaybeSend + MaybeSync {
     fn list_streams(
         &self,
         aggregate: Option<&str>,
-    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
+    ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend;
 }
 
 /// Opt-in: a driver's record of what its handler (a projector, a policy:
@@ -1252,7 +1258,7 @@ impl<T: ListStreams + ?Sized> ListStreams for Arc<T> {
     fn list_streams(
         &self,
         aggregate: Option<&str>,
-    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
+    ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend {
         (**self).list_streams(aggregate)
     }
 }

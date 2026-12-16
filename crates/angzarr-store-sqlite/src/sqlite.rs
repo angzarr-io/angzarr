@@ -2006,22 +2006,30 @@ impl ReadByCorrelation for SqliteStore {
 }
 
 impl ListStreams for SqliteStore {
-    /// One aggregate's: its covers. Every aggregate's: one statement over every
-    /// stream.
-    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+    /// Every stream, or one aggregate's, each with its head, a stream at a
+    /// time ([`statements::stream_after`]): two seeks of the key per
+    /// stream, no event read, so the cost is per stream (decision 14.166).
+    /// Not one snapshot: a stream written while it lists is listed with
+    /// the head it had when reached.
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         let mut exec = self.conn.exec().await?;
-        if let Some(aggregate) = aggregate {
-            return exec.covers(aggregate).await;
-        }
-        let rows = exec.rows(statements::all_streams()).await?;
-        let mut covers = Vec::new();
-        for row in rows {
-            let aggregate: String = row.try_get(0).map_err(unavailable)?;
+        let mut heads = Vec::new();
+        let mut after = None;
+        loop {
+            let rows = exec
+                .rows(statements::stream_after(aggregate, after.as_ref()))
+                .await?;
+            let Some(row) = rows.first() else {
+                return Ok(heads);
+            };
+            let domain: String = row.try_get(0).map_err(unavailable)?;
             let edition: String = row.try_get(1).map_err(unavailable)?;
             let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            covers.push(rows::cover::<SqliteDialect>(&aggregate, edition, &root)?);
+            let head: i64 = row.try_get(3).map_err(unavailable)?;
+            let cover = rows::cover::<SqliteDialect>(&domain, edition.clone(), &root)?;
+            heads.push((cover, u64::try_from(head).unwrap_or_default()));
+            after = Some((domain, edition, root));
         }
-        Ok(covers)
     }
 }
 

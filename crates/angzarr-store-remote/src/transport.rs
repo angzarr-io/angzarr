@@ -19,7 +19,7 @@ use angzarr_bus::{
     Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, RetryPolicy,
     Settle, Sink, Start, Stop, Transport,
 };
-use angzarr_ports::{EventRead, ListStreams, StoreError, StreamRef};
+use angzarr_ports::{ListStreams, StoreError};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt, StreamMap};
@@ -180,16 +180,16 @@ impl PullTransport for Subscribed {
 
 impl Subscribed {
     /// Each stream of `aggregate` the writer lists, every timeline's, that
-    /// `state` holds no mark for, received up to the head it holds now.
+    /// `state` holds no mark for, received up to the head the listing
+    /// answered for it (`StreamHead`, decision 14.166).
     async fn received_to_heads(
         &self,
         aggregate: &str,
         state: &mut State,
     ) -> Result<(), StoreError> {
-        for stream in self.store.list_streams(Some(aggregate)).await? {
+        for (stream, head) in self.store.list_streams(Some(aggregate)).await? {
             if let Entry::Vacant(unmarked) = state.received.entry(OrderingKey::of(&stream)) {
-                let head = self.store.head(StreamRef::try_from(&stream)?).await?;
-                unmarked.insert((stream, head.next_sequence));
+                unmarked.insert((stream, head));
             }
         }
         Ok(())

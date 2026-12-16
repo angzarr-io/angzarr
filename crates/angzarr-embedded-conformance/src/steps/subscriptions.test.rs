@@ -34,7 +34,8 @@ use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uu
 use angzarr_embedded_host::TokioSpawn;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
-    subscribe_request, AggregateFrom, OneEdition, StreamCursor, StreamFrom, SubscribeRequest,
+    subscribe_request, AggregateFrom, OneEdition, StreamCursor, StreamFrom, StreamHead,
+    SubscribeRequest,
 };
 use angzarr_reads::{Query, ReadError};
 use tonic::codegen::tokio_stream::{Stream, StreamExt as _};
@@ -123,7 +124,7 @@ impl Queries for Counted {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         self.reads.streams(aggregate)
     }
 
@@ -414,6 +415,13 @@ pub(crate) const STEPS: &[Binding<World>] = &[
             done()
         },
     ),
+    given(
+        r#"^payment "([\w-]+)" has events at sequences 0 and (\d+) on the main timeline$"#,
+        |w, c| {
+            payment_has_events_to(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
     given(r"^the caller is not allowed to list streams$", |w, _| {
         not_allowed_to_list(w);
         done()
@@ -426,7 +434,7 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         call_refused(w, c.arg(0));
         done()
     }),
-    then(r"^no Cover is answered$", |w, _| {
+    then(r"^no stream is answered$", |w, _| {
         no_cover_answered(w);
         done()
     }),
@@ -608,21 +616,32 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     then(
-        r"^it receives exactly one Cover for each of: (.+)$",
+        r"^it receives exactly one entry for each of: (.+)$",
         |w, c| {
             exactly_one_cover_each(w, c.arg(0));
             done()
         },
     ),
     then(
-        r"^each Cover names its aggregate, its edition \(unset for main\) and its root$",
+        r"^each entry's cover names its aggregate, its edition \(unset for main\) and its root$",
         |w, _| {
             each_cover_named(w);
             done()
         },
     ),
-    then(r#"^it receives no Cover of aggregate "(\w+)"$"#, |w, c| {
+    then(r#"^it receives no stream of aggregate "(\w+)"$"#, |w, c| {
         no_cover_of(w, c.arg(0));
+        done()
+    }),
+    then(
+        r#"^the entry for (order|payment) "([\w-]+)" has next_sequence (\d+)$"#,
+        |w, c| {
+            entry_has_head(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    then(r"^no event was read to answer it$", |w, _| {
+        no_event_read(w);
         done()
     }),
     when(r"^a client subscribes with (.+)$", |w, c| {
@@ -957,7 +976,9 @@ fn receives_no_later_page_of(w: &mut World, edition: String, from: u64) {
 #[derive(Debug)]
 pub(crate) struct Listing {
     allowlist: Allowlist,
-    answered: Option<Result<Vec<Cover>, Status>>,
+    answered: Option<Result<Vec<StreamHead>, Status>>,
+    /// The events the edge read to answer it.
+    read: Arc<AtomicUsize>,
 }
 
 fn payment_has_events(w: &mut World, payment: String) {
@@ -965,10 +986,16 @@ fn payment_has_events(w: &mut World, payment: String) {
     w.write(&cover, &["PaymentNoted", "PaymentNoted"]);
 }
 
+fn payment_has_events_to(w: &mut World, payment: String, last: usize) {
+    let cover = w.cover("payment", &payment);
+    w.write(&cover, &vec!["PaymentNoted"; last + 1]);
+}
+
 fn not_allowed_to_list(w: &mut World) {
     w.listing = Some(Listing {
         allowlist: Allowlist::none(),
         answered: None,
+        read: Arc::default(),
     });
 }
 
@@ -989,10 +1016,15 @@ fn list_streams(w: &mut World, aggregate: Option<String>) {
         .expect("a runtime");
     let app = app_of(&runtime, &w.store, w.registry());
     let held = (w.store.list_streams(None).ready()).expect("the in-memory store lists");
-    let aggregates: BTreeSet<&str> = held.iter().map(|cover| cover.aggregate.as_str()).collect();
+    let aggregates: BTreeSet<&str> = (held.iter())
+        .map(|(cover, _)| cover.aggregate.as_str())
+        .collect();
     let aggregates: Vec<&str> = aggregates.into_iter().collect();
-    let reads = reads(w.store.clone(), served_to_all(&aggregates), &app);
     let listing = w.listing.as_mut().expect("a caller");
+    let reads = Counted {
+        reads: reads(w.store.clone(), served_to_all(&aggregates), &app),
+        events: Arc::clone(&listing.read),
+    };
     let gate = Allowed(listing.allowlist.clone());
     let edge = edge(
         NoCommands,
@@ -1002,8 +1034,8 @@ fn list_streams(w: &mut World, aggregate: Option<String>) {
     );
     let request = Request::new(ListStreamsRequest { aggregate });
     listing.answered = Some(runtime.block_on(async {
-        let covers = edge.list_streams(request).await?.into_inner();
-        covers.collect::<Result<Vec<Cover>, Status>>().await
+        let heads = edge.list_streams(request).await?.into_inner();
+        heads.collect::<Result<Vec<StreamHead>, Status>>().await
     }));
 }
 
@@ -1348,6 +1380,7 @@ fn client_lists(w: &mut World, aggregate: String) {
     w.listing = Some(Listing {
         allowlist: Allowlist::none().read(ReadOp::ListStreams),
         answered: None,
+        read: Arc::default(),
     });
     list_streams(w, aggregate);
 }
@@ -1382,9 +1415,31 @@ fn listed_covers(w: &World) -> Vec<Cover> {
         .and_then(|l| l.answered.as_ref())
         .expect("answered")
     {
-        Ok(covers) => covers.clone(),
+        Ok(heads) => (heads.iter())
+            .map(|head| head.cover.clone().expect("each entry names its stream"))
+            .collect(),
         Err(status) => panic!("refused: {status:?}"),
     }
+}
+
+/// C-1220: the entry for `aggregate` `root` carries its head.
+fn entry_has_head(w: &mut World, aggregate: String, root: String, head: u64) {
+    let cover = w.cover(&aggregate, &root);
+    let listing = w.listing.as_ref().expect("a caller");
+    let Some(Ok(heads)) = listing.answered.as_ref() else {
+        panic!("answered: {:?}", listing.answered);
+    };
+    let entry = (heads.iter())
+        .find(|entry| entry.cover.as_ref() == Some(&cover))
+        .expect("the stream listed");
+    assert_eq!(entry.next_sequence, Some(Sequence::at(head)), "{entry:?}");
+}
+
+/// C-1220: the listing read no event: its heads are the store's.
+fn no_event_read(w: &mut World) {
+    let listing = w.listing.as_ref().expect("a caller");
+    assert!(listing.answered.as_ref().is_some_and(Result::is_ok));
+    assert_eq!(listing.read.load(Ordering::SeqCst), 0, "no event read");
 }
 
 fn exactly_one_cover_each(w: &mut World, listed: String) {

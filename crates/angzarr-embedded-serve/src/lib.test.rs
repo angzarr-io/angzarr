@@ -162,14 +162,14 @@ async fn the_app_is_served_handle_end_edition_reads_and_subscribe() {
     let listing = ListStreamsRequest {
         aggregate: Some("table".to_string()),
     };
-    let mut covers = queries
+    let mut heads = queries
         .list_streams(listing)
         .await
         .expect("listed")
         .into_inner();
     let mut listed = Vec::new();
-    while let Some(cover) = covers.message().await.expect("a cover") {
-        listed.push(cover.root);
+    while let Some(head) = heads.message().await.expect("a stream") {
+        listed.push(head.cover.and_then(|cover| cover.root));
     }
     assert!(listed.contains(&cover(1).root), "{listed:?}");
 

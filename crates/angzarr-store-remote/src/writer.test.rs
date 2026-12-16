@@ -16,7 +16,7 @@ use angzarr_proto_transport_distributed::v1::event_stream_service_server::{
 };
 use angzarr_proto_transport_distributed::v1::{
     query, subscribe_request, AggregateFrom, CorrelationQuery, ListStreamsRequest, Query,
-    SequenceRange, SubscribeRequest,
+    SequenceRange, StreamHead, SubscribeRequest,
 };
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use tonic::transport::server::TcpIncoming;
@@ -187,7 +187,7 @@ impl EventQueryService for Writer {
         Err(Status::unimplemented("not a subscriber's call"))
     }
 
-    type ListStreamsStream = Answers<Cover>;
+    type ListStreamsStream = Answers<StreamHead>;
 
     async fn list_streams(
         &self,
@@ -195,11 +195,14 @@ impl EventQueryService for Writer {
     ) -> Result<Response<Self::ListStreamsStream>, Status> {
         let aggregate = request.get_ref().aggregate.clone();
         self.record(&request, Asked::ListStreams(aggregate.clone()));
-        let covers = (self.held.lock().unwrap().streams.iter())
-            .map(|(cover, _)| cover.clone())
-            .filter(|cover| aggregate.as_ref().is_none_or(|d| *d == cover.aggregate))
+        let heads = (self.held.lock().unwrap().streams.iter())
+            .filter(|(cover, _)| aggregate.as_ref().is_none_or(|d| *d == cover.aggregate))
+            .map(|(cover, pages)| StreamHead {
+                cover: Some(cover.clone()),
+                next_sequence: Some(Sequence::at(pages.len() as u64)),
+            })
             .collect();
-        Ok(Response::new(answering(covers, Then::End)))
+        Ok(Response::new(answering(heads, Then::End)))
     }
 }
 

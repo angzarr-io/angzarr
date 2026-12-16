@@ -492,8 +492,9 @@ async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
     assert_eq!(main.code(), Code::InvalidArgument);
 }
 
-/// C-0832, C-0957, C-1086: ListStreams answers one cover per stream, of
-/// every aggregate or of the one asked for; each one the caller may list (a
+/// C-0832, C-0957, C-1086, C-1220: ListStreams answers one stream per
+/// stream, its cover and its head (decision 14.166), of every aggregate or
+/// of the one asked for; each one the caller may list (a
 /// stream is a filter: another's stream is absent); a caller that may not
 /// list at all is refused PERMISSION_DENIED, never answered an empty list
 /// it could take for "no streams" (decision 14.143).
@@ -519,23 +520,30 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
         };
         let token = token.to_string();
         async move {
-            let mut covers: Vec<_> = q
+            let mut heads: Vec<_> = q
                 .list_streams(bearing(request, &token))
                 .await
                 .expect("listed")
                 .into_inner()
                 .collect::<Result<Vec<_>, _>>()
                 .await
-                .expect("streamed");
-            covers.sort_by_key(|cover| cover.root.clone().unwrap_or_default().value);
-            covers
+                .expect("streamed")
+                .into_iter()
+                .map(|head| {
+                    let next = head.next_sequence.map(|at| at.sequence);
+                    (head.cover.unwrap_or_default(), next)
+                })
+                .collect();
+            heads.sort_by_key(|(cover, _)| cover.root.clone().unwrap_or_default().value);
+            heads
         }
     };
 
-    assert_eq!(list(None, WRITER).await, [cover(7), cover(8)]);
-    assert_eq!(list(Some(AGGREGATE), WRITER).await, [cover(7), cover(8)]);
+    let both = [(cover(7), Some(1)), (cover(8), Some(1))];
+    assert_eq!(list(None, WRITER).await, both, "each with its head");
+    assert_eq!(list(Some(AGGREGATE), WRITER).await, both);
     assert_eq!(list(Some("payment"), WRITER).await, []);
-    assert_eq!(list(None, SEVEN).await, [cover(7)]);
+    assert_eq!(list(None, SEVEN).await, [(cover(7), Some(1))]);
     let mut q = EventQueryServiceClient::new(channel.clone());
     let denied = q
         .list_streams(bearing(ListStreamsRequest { aggregate: None }, READER))
@@ -579,7 +587,8 @@ async fn a_filtered_listing_is_not_audited_and_a_refused_one_is() {
         .collect::<Result<Vec<_>, _>>()
         .await
         .expect("streamed");
-    assert_eq!(listed, [cover(7)]);
+    let listed: Vec<_> = listed.into_iter().map(|head| head.cover).collect();
+    assert_eq!(listed, [Some(cover(7))]);
     assert_eq!(harness.tokens.denied(), Vec::<String>::new());
     q.list_streams(bearing(ListStreamsRequest { aggregate: None }, READER))
         .await

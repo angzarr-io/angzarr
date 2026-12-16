@@ -460,7 +460,7 @@ async fn every_other_port_is_the_inner_stores() {
     );
     assert_eq!(
         store.list_streams(None).await.unwrap(),
-        vec![stream().to_cover()]
+        vec![(stream().to_cover(), 1)]
     );
     assert_eq!(
         store.read_snapshot(stream()).await.unwrap(),

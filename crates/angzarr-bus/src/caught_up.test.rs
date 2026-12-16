@@ -102,43 +102,42 @@ fn conditions(caught: &CaughtUp, name: &str, letters: LetterCount) -> Vec<Readin
     readiness.conditions().collect()
 }
 
-/// Why: a stream held at a failure makes its handler behind though its
-/// pass finished (decision 14.159), and a host is told which stream, so it
-/// tells stuck from busy; once the position moves it is current again.
+/// Why: a stream held at a failure makes its handler degraded (decision
+/// 14.166), and a host is told which stream, so it tells stuck from busy;
+/// once the position moves it is current again.
 #[test]
-fn a_held_stream_is_behind_named_until_released() {
+fn a_held_stream_is_degraded_named_until_released() {
     let caught = CaughtUp::new();
     caught.mark("projector");
     caught.hold("projector", &stream(1));
     caught.hold("projector", &stream(1));
-    assert!(!caught.is("projector"), "a held stream is behind");
+    assert!(!caught.is("projector"), "a held stream is not current");
     let none = LetterCount::default();
     let readiness = caught.readiness("projector", ComponentKind::Projector, none, false);
     assert_eq!(readiness.held_streams, [stream(1)], "named, once");
     assert_eq!(
         conditions(&caught, "projector", none),
-        [ReadinessCondition::Behind]
+        [ReadinessCondition::Degraded]
     );
     caught.release("projector", &stream(1));
     assert!(caught.is("projector"), "released, current again");
     assert_eq!(conditions(&caught, "projector", none), []);
 }
 
-/// Why: being current is not being complete: a subscription whose pass
-/// finished but holds a letter reports DEGRADED, never caught up, and one
-/// still catching up reports BEHIND beside it, neither hiding the other.
+/// Why: no condition says a subscription is caught up (decision 14.166):
+/// one whose pass has not finished reports nothing for it, and the
+/// letters given are reported DEGRADED whatever its pass.
 #[test]
-fn the_letters_given_are_reported_beside_behind() {
+fn the_letters_given_are_reported_and_no_pass_is() {
     let caught = CaughtUp::new();
     let letters = LetterCount {
         unreplayed_letters: 1,
         undelivered_outputs: 0,
     };
-    use ReadinessCondition::{Behind, Degraded};
-    assert_eq!(
-        conditions(&caught, "projector", letters),
-        [Behind, Degraded]
-    );
+    let none = LetterCount::default();
+    assert_eq!(conditions(&caught, "projector", none), []);
+    use ReadinessCondition::Degraded;
+    assert_eq!(conditions(&caught, "projector", letters), [Degraded]);
     caught.mark("projector");
     assert_eq!(conditions(&caught, "projector", letters), [Degraded]);
 }
@@ -177,16 +176,16 @@ fn a_clear_lets_go_of_the_held_streams() {
 
 /// Why: a halted subscription is told from one holding a parked stream by
 /// HALTED alone (decision 14.163): its runtime says it is halted, and the
-/// readiness reports it beside BEHIND.
+/// readiness reports it beside DEGRADED (decision 14.166).
 #[test]
-fn a_halted_subscription_reports_halted_beside_behind() {
+fn a_halted_subscription_reports_halted_beside_degraded() {
     let caught = CaughtUp::new();
     caught.mark("projector");
     caught.hold("projector", &stream(1));
     let none = LetterCount::default();
     let halted = caught.readiness("projector", ComponentKind::Projector, none, true);
-    use ReadinessCondition::{Behind, Halted};
-    assert_eq!(halted.conditions().collect::<Vec<_>>(), [Behind, Halted]);
+    use ReadinessCondition::{Degraded, Halted};
+    assert_eq!(halted.conditions().collect::<Vec<_>>(), [Degraded, Halted]);
     let parked = caught.readiness("projector", ComponentKind::Projector, none, false);
-    assert_eq!(parked.conditions().collect::<Vec<_>>(), [Behind]);
+    assert_eq!(parked.conditions().collect::<Vec<_>>(), [Degraded]);
 }

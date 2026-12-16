@@ -1,18 +1,17 @@
 //! readiness.feature (decision 14.159): each component's second status
 //! beside health, read as an embedded application's host reads it,
 //! `App::readiness` (angzarr-embedded-host) over the scenario's store and
-//! registry. A projector is served on the App's bus (its catch-up pass and
-//! its held streams are the bus's, `angzarr_bus::CaughtUp`) unless a Given
-//! runs it inline; a policy and a process manager run inline, in their
-//! trigger's chain, but for a policy a Given serves on the bus. A handler
-//! run inline is never behind, and a stream it holds at the trigger it
-//! dead-lettered (PARK, `OnHandlerFailure::Park`) is degraded and
-//! named (decision 14.161). Every letter is counted from the store
-//! (`DeadLetterStore::letter_counts`).
+//! registry. A projector is served on the App's bus (its held streams are
+//! the bus's, `angzarr_bus::CaughtUp`) unless a Given runs it inline; a
+//! policy and a process manager run inline, in their trigger's chain, but
+//! for a policy a Given serves on the bus. A stream a handler holds at a
+//! failure, served or inline (PARK, `OnHandlerFailure::Park`), is
+//! degraded and named (decision 14.166). Every letter is counted from the
+//! store (`DeadLetterStore::letter_counts`).
 //!
 //! The App is started at the When and read once the bus has come to what
-//! the Givens set up (its letters kept, its streams held, its pass
-//! finished), woken by each change (`App::readiness_change`), never by
+//! the Givens set up (its letters kept, its streams held), woken by each
+//! change (`App::readiness_change`), never by
 //! polling; then every stream a Given kept from finishing is let go and
 //! the App shut down. Embedded's health is its serve's: "still serving" is
 //! the bus's serve still running after the read, ended only by the
@@ -203,8 +202,6 @@ pub(crate) struct Readied {
     letters: u64,
     /// The streams the bus is to hold before the read.
     held: Vec<Cover>,
-    /// Whether the bus is to have finished the pass before the read.
-    current: bool,
     /// The readiness read, and whether the bus served on after it.
     read: Option<(ComponentReadiness, bool)>,
     /// The outbox entry a served policy owes, put in the store when the
@@ -242,10 +239,7 @@ impl Readied {
     fn come_to(&self, readiness: &ComponentReadiness) -> bool {
         let letters = readiness.unreplayed_letters + readiness.undelivered_outputs;
         let held = (self.held.iter()).all(|s| readiness.held_streams.contains(s));
-        let behind = readiness
-            .conditions()
-            .any(|c| c == ReadinessCondition::Behind);
-        letters >= self.letters && held && !(self.current && behind)
+        letters >= self.letters && held
     }
 }
 
@@ -272,13 +266,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is caught up$"#,
         |w, c| {
             caught_up_projector(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    given(
-        r#"^a projector "(\w+)" of aggregate "([\w-]+)" that is served, whose catch-up has not finished$"#,
-        |w, c| {
-            catching_up_projector(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -333,14 +320,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { failed_and_halted(w, c.arg(0), c.arg(1)).await }),
     ),
     then(
-        r#"^"(\w+)" reports behind, degraded and halted, with (\d+) unreplayed letter and order "([\w-]+)" among its held streams$"#,
-        |w, c| {
-            reports_halted_served(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" reports behind and degraded and not halted, with order "([\w-]+)" among its held streams$"#,
+        r#"^"(\w+)" reports degraded and not halted, with order "([\w-]+)" among its held streams$"#,
         |w, c| {
             reports_parked(w, c.arg(0), c.arg(1));
             done()
@@ -501,13 +481,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    then(
-        r#"^"(\w+)" reports behind and no other condition, with order "([\w-]+)" among its held streams$"#,
-        |w, c| {
-            reports_held(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
     then(r"^its health is still serving$", |w, _| {
         still_serving(w);
         done()
@@ -520,14 +493,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
     projector(w, &name, &source);
-    w.readied.current = true;
-}
-
-fn catching_up_projector(w: &mut Coordinator, name: String, source: String) {
-    let blocked = w.cover(&source, "0192a6b0-0000-7000-8000-0000000000ff");
-    w.write(&blocked, &[EVENT]);
-    let gate = Arc::clone(&projector(w, &name, &source).gate);
-    gate.held.lock().unwrap().push(blocked);
 }
 
 fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
@@ -682,26 +647,10 @@ async fn failed_and_halted(w: &mut Coordinator, name: String, order: String) {
     w.record(&cover, EVENT, None).await;
 }
 
-fn reports_halted_served(w: &mut Coordinator, name: String, letters: u64, order: String) {
-    let read = the_read(w);
-    assert_eq!(read.component, name);
-    let expected = [
-        ReadinessCondition::Behind,
-        ReadinessCondition::Degraded,
-        ReadinessCondition::Halted,
-    ];
-    assert_eq!(conditions(read), expected, "{read:?}");
-    assert_eq!(read.unreplayed_letters, letters, "{read:?}");
-    assert!(
-        read.held_streams.contains(&w.cover("order", &order)),
-        "{read:?}"
-    );
-}
-
 fn reports_parked(w: &mut Coordinator, name: String, order: String) {
     let read = the_read(w);
     assert_eq!(read.component, name);
-    let expected = [ReadinessCondition::Behind, ReadinessCondition::Degraded];
+    let expected = [ReadinessCondition::Degraded];
     assert_eq!(conditions(read), expected, "{read:?}");
     assert!(
         read.held_streams.contains(&w.cover("order", &order)),
@@ -945,7 +894,6 @@ fn outbox_relayed(w: &mut Coordinator) {
         .block_on(w.store.write(write))
         .expect("the entry is written");
     w.readied.letters += 1;
-    w.readied.current = true;
     read(w, &entry.origin);
 }
 
@@ -1109,11 +1057,10 @@ fn conditions(readiness: &ComponentReadiness) -> Vec<ReadinessCondition> {
     readiness.conditions().collect()
 }
 
-/// `said`, "degraded", "behind and degraded" or "no", as conditions.
+/// `said`, "degraded", "degraded and halted" or "no", as conditions.
 fn named_conditions(said: &str) -> Vec<ReadinessCondition> {
     (said.split(" and ").filter(|word| *word != "no"))
         .map(|word| match word {
-            "behind" => ReadinessCondition::Behind,
             "degraded" => ReadinessCondition::Degraded,
             "undelivered" => ReadinessCondition::Undelivered,
             "halted" => ReadinessCondition::Halted,
@@ -1152,13 +1099,6 @@ fn reports_none_undelivered(w: &mut Coordinator, name: String, outputs: u64) {
     assert_eq!(read.component, name);
     assert_eq!(conditions(read), [], "{read:?}");
     assert_eq!(read.undelivered_outputs, outputs, "{read:?}");
-}
-
-fn reports_held(w: &mut Coordinator, name: String, order: String) {
-    let read = the_read(w);
-    assert_eq!(read.component, name);
-    assert_eq!(conditions(read), [ReadinessCondition::Behind], "{read:?}");
-    assert_eq!(read.held_streams, [w.cover("order", &order)], "{read:?}");
 }
 
 fn still_serving(w: &mut Coordinator) {

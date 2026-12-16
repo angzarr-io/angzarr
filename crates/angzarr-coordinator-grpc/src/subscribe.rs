@@ -416,7 +416,7 @@ impl Follower {
         let token = reads.change_token().await?;
         if let Target::Aggregate { aggregate, .. } = &watched.target {
             let listed = reads.streams(Some(aggregate)).await?;
-            watched.admit(listed, may);
+            watched.admit(listed.into_iter().map(|(cover, _)| cover).collect(), may);
         }
         Ok(Follower {
             watched,

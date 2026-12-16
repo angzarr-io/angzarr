@@ -11,7 +11,9 @@ use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
-use angzarr_proto_transport_distributed::v1::{query, CorrelationQuery, ListStreamsRequest, Query};
+use angzarr_proto_transport_distributed::v1::{
+    query, CorrelationQuery, ListStreamsRequest, Query, StreamHead,
+};
 use angzarr_reads::{Query as ReadQuery, ReadError, ReadPorts, Reads, Select};
 use tonic::{Request, Response, Status};
 
@@ -28,11 +30,11 @@ pub trait Queries: Served + MaybeSend + MaybeSync {
     ) -> BoxFuture<'a, Result<Vec<EventBook>, ReadError>>;
 
     /// Every stream of `aggregate` (every aggregate when `None`) the store holds,
-    /// one cover each, for `ListStreams`.
+    /// one cover each with its head, for `ListStreams` (decision 14.166).
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>>;
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>>;
 
     /// Whether some stream is forked into edition `name`.
     fn edition_known<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<bool, ReadError>>;
@@ -68,7 +70,7 @@ impl<S: ReadPorts + MaybeSend + MaybeSync> Queries for ServedReads<S> {
     fn streams<'a>(
         &'a self,
         aggregate: Option<&'a str>,
-    ) -> BoxFuture<'a, Result<Vec<Cover>, ReadError>> {
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, ReadError>> {
         Box::pin(async move { self.reads.list_streams(aggregate).await })
     }
 
@@ -81,8 +83,8 @@ impl<S: ReadPorts + MaybeSend + MaybeSync> Queries for ServedReads<S> {
 
 type Books =
     Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<EventBook, Status>> + Send>>;
-type Covers =
-    Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<Cover, Status>> + Send>>;
+type Heads =
+    Pin<Box<dyn tonic::codegen::tokio_stream::Stream<Item = Result<StreamHead, Status>> + Send>>;
 
 /// A wire position as the stored event's plain sequence: the reads engine
 /// selects whole stored events (a split's parts travel together), and an
@@ -215,17 +217,18 @@ where
         Err(unimplemented("get_correlated_events"))
     }
 
-    type ListStreamsStream = Covers;
+    type ListStreamsStream = Heads;
 
-    /// One cover per stream of the request's aggregate (every aggregate when
-    /// unset; C-0832, C-0957), each one the caller may list: a stream is a
+    /// One `StreamHead` per stream of the request's aggregate (every
+    /// aggregate when unset; C-0832, C-0957), its cover and its head
+    /// (decision 14.166, C-1220), each one the caller may list: a stream is a
     /// filter, so a caller that owns none is answered no stream. A caller
     /// that may not list at all is refused PERMISSION_DENIED, never
     /// answered an empty list (C-1086, decision 14.143).
     async fn list_streams(
         &self,
         request: Request<ListStreamsRequest>,
-    ) -> Result<Response<Covers>, Status> {
+    ) -> Result<Response<Heads>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
         if !session.still_valid().await {
@@ -246,9 +249,13 @@ where
         };
         // A filter, not a request: a stream left out was never asked for,
         // so nothing of it is audited.
-        covers.retain(|cover| session.may_see(ReadOp::ListStreams, cover));
-        Ok(Response::new(Box::pin(tokio_stream::iter(
-            covers.into_iter().map(Ok),
-        ))))
+        covers.retain(|(cover, _)| session.may_see(ReadOp::ListStreams, cover));
+        let heads = covers.into_iter().map(|(cover, head)| {
+            Ok(StreamHead {
+                cover: Some(cover),
+                next_sequence: Some(Sequence::at(head)),
+            })
+        });
+        Ok(Response::new(Box::pin(tokio_stream::iter(heads))))
     }
 }

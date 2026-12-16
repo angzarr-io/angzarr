@@ -25,19 +25,23 @@ fn a_bearer_never_renders_its_secret() {
     assert_eq!(bearer.as_str(), "hunter2");
 }
 
-/// Why: a subscriber catches an aggregate up by listing its streams, so the
-/// aggregate filter (decision 14.128) is asked of the writer, not applied
-/// after every aggregate's streams crossed the wire; unset, every aggregate's.
+/// Why: the aggregate filter (decision 14.128) is asked of the writer, not
+/// applied after every aggregate's streams crossed the wire; unset, every
+/// aggregate's. Each stream comes with the head the writer answered
+/// (`StreamHead`, decision 14.166).
 #[tokio::test]
 async fn list_streams_asks_the_writer_for_an_aggregates_streams() {
     let writer = Writer::default();
     writer.holds(cover("a", 1), vec![]);
-    writer.holds(cover("b", 2), vec![]);
+    writer.holds(cover("b", 2), vec![page(0, 1), page(1, 2)]);
     let store = writer.serve(None).await;
-    assert_eq!(store.list_streams(Some("a")).await, Ok(vec![cover("a", 1)]));
+    assert_eq!(
+        store.list_streams(Some("a")).await,
+        Ok(vec![(cover("a", 1), 0)])
+    );
     assert_eq!(
         store.list_streams(None).await,
-        Ok(vec![cover("a", 1), cover("b", 2)])
+        Ok(vec![(cover("a", 1), 0), (cover("b", 2), 2)])
     );
     assert_eq!(store.covers("b").await, Ok(vec![cover("b", 2)]));
     assert_eq!(

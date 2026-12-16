@@ -3,15 +3,15 @@
 //! `dead-letters.md` §8).
 //!
 //! Every event handler (a projector, a policy, a process manager) reports
-//! the set of the conditions that hold for it, `ComponentReadiness`: BEHIND
-//! (its catch-up pass unfinished, or a stream of its held), DEGRADED (a
-//! letter it failed on as the receiver, unreplayed), UNDELIVERED (a
-//! letter for a command or fact it sent, unreplayed) and HALTED (stopped
-//! whole by its failure setting, decision 14.163). An empty set is caught
-//! up, and no condition hides another. An aggregate reports none. A
-//! condition belongs to the handler's [`Mode`] (decision 14.161): one
-//! served by a subscription can be BEHIND; one run inline never is, and a
-//! stream it holds at a failure is DEGRADED.
+//! the set of the conditions that hold for it, `ComponentReadiness`:
+//! DEGRADED (a letter it failed on as the receiver, unreplayed, or a
+//! stream of its held at a failure), UNDELIVERED (a letter for a command
+//! or fact it sent, unreplayed) and HALTED (stopped whole by its failure
+//! setting, decision 14.163), the same whether it is served by a
+//! subscription or run inline (decision 14.166). No condition hides
+//! another, and none says a handler is caught up: whether a stream of its
+//! sources is past its position is its coordinator's diagnostic, answered
+//! only when asked (decision 14.166). An aggregate reports none.
 //!
 //! The counts are derived from the letters a [`DeadLetterStore`] keeps
 //! ([`DeadLetterStore::letter_counts`]), never from a counter beside them
@@ -34,10 +34,9 @@
 //!
 //! A letter whose sender names no component counts against none.
 //!
-//! Where BEHIND, the held streams and HALTED come from is the runtime's
-//! (the bus's `CaughtUp` for a served handler, the runtime's failure
-//! setting for HALTED); [`LetterCount::readiness`] puts the parts
-//! together.
+//! Where the held streams and HALTED come from is the runtime's (the
+//! bus's `CaughtUp` for a served handler, the runtime's failure setting
+//! for HALTED); [`LetterCount::readiness`] puts the parts together.
 //!
 //! [`DeadLetterStore`]: crate::DeadLetterStore
 //! [`DeadLetterStore::letter_counts`]: crate::DeadLetterStore::letter_counts
@@ -104,23 +103,6 @@ pub struct LetterCount {
     pub undelivered_outputs: u64,
 }
 
-/// The mode an event handler runs in, which decides the conditions it can
-/// have (decision 14.161; `bus-interface.md` §8).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
-    /// Served by a subscription, with a catch-up pass and positions a bus
-    /// holds: `behind` while its pass is unfinished. A held stream is
-    /// BEHIND, the stream named.
-    Served {
-        /// Its catch-up pass not finished.
-        behind: bool,
-    },
-    /// Run inline, in its trigger's chain, with no subscription: never
-    /// BEHIND. A stream it holds at a failure is its error, DEGRADED, the
-    /// stream named.
-    Inline,
-}
-
 /// What an event handler holds: the streams it holds at a failure (a
 /// parked stream among them), and whether it is halted, stopped whole by
 /// its failure setting (decision 14.163): no stream of it is handed
@@ -144,19 +126,18 @@ impl Holds {
 }
 
 impl LetterCount {
-    /// The readiness of `component`, of `kind`, with these letters, run
-    /// in `mode`, holding `holds`: the conditions that hold, each once, in
+    /// The readiness of `component`, of `kind`, with these letters,
+    /// holding `holds`: the conditions that hold, each once, in
     /// [`ReadinessCondition`]'s order, the counts and the held streams
-    /// whatever the conditions. A held stream, and a halt, is BEHIND when
-    /// served and DEGRADED when inline, and never adds to
-    /// `unreplayed_letters`; a halt is HALTED besides, in either mode. An
-    /// aggregate's (or a kind no runtime reports on: `UNSPECIFIED`) is
-    /// empty, its counts zero, whatever it was given.
+    /// whatever the conditions. A held stream, and a halt, is DEGRADED,
+    /// served or inline alike (decision 14.166), and never adds to
+    /// `unreplayed_letters`; a halt is HALTED besides. An aggregate's (or a
+    /// kind no runtime reports on: `UNSPECIFIED`) is empty, its counts
+    /// zero, whatever it was given.
     pub fn readiness(
         self,
         component: &str,
         kind: ComponentKind,
-        mode: Mode,
         holds: Holds,
     ) -> ComponentReadiness {
         let handler = matches!(
@@ -167,13 +148,8 @@ impl LetterCount {
             true => (self, holds.streams, holds.halted),
             false => (LetterCount::default(), Vec::new(), false),
         };
-        let holds = !held.is_empty() || halted;
-        let (behind, failed) = match mode {
-            Mode::Served { behind } => (handler && (behind || holds), false),
-            Mode::Inline => (false, holds),
-        };
+        let failed = !held.is_empty() || halted;
         let conditions = [
-            (behind, ReadinessCondition::Behind),
             (
                 count.unreplayed_letters > 0 || failed,
                 ReadinessCondition::Degraded,
