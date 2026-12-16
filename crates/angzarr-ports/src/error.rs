@@ -30,7 +30,7 @@ use coded_diagnostic::code;
 /// means "the store could not say".
 ///
 /// Every stream a variant names is boxed (owner ruling, 2026-10-28), so the
-/// error stays small (pinned in `tests/error.rs`); build one with the
+/// error stays small (pinned in `tests/it/error.rs`); build one with the
 /// constructors ([`StoreError::conflict`], ...) and read its stream with
 /// [`StoreError::stream`], and the box never shows.
 #[derive(Clone, PartialEq, Eq, Debug)]

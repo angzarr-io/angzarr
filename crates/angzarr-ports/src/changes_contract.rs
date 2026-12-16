@@ -10,7 +10,7 @@
 //! `#[ignore = "<why>"]` beside its test attribute, so the check is
 //! reported skipped, never passed.
 //!
-//! Every check is proven able to fail: `tests/meta.rs` runs it on a feed
+//! Every check is proven able to fail: `tests/it/meta.rs` runs it on a feed
 //! broken on purpose and requires it to catch the bug.
 //!
 //! | Check | Holds |

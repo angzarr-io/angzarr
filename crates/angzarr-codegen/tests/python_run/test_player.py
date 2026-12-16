@@ -6,7 +6,7 @@ Why it exists: every generated module stands on angzarr-client's public API
 alone (``ComponentHost.add_aggregate``, ``run_child``, the router's dispatch
 tables, contexts and ``Bug``). A client that renames, removes or reshapes any
 of it breaks every project the generator writes, and only running one against
-the pinned client shows it. angzarr-codegen's tests/python.rs writes this file
+the pinned client shows it. angzarr-codegen's tests/it/python.rs writes this file
 into a freshly generated project and runs it there, weekly.
 """
 

@@ -496,7 +496,7 @@ they are brought to those keys when S2 takes them to main.
   - angzarr-coordinator-grpc
     `server.test.rs::each_listener_is_served_on_a_task_handed_to_the_hosts_spawner`
     and
-    `tests/subscribe.rs::each_subscription_is_served_on_a_task_handed_to_the_edges_spawner`;
+    `tests/it/subscribe.rs::each_subscription_is_served_on_a_task_handed_to_the_edges_spawner`;
   - angzarr-proto
     `send.test.rs::off_wasm_the_hosts_spawner_is_shared_and_its_tasks_move_between_threads`,
     and `send_wasm.test.rs`'s `BrowserSpawn`: a non-`Send` future is

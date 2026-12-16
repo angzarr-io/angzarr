@@ -12,7 +12,7 @@
 //!   backend under the caller's runtime.
 //! - [`store_contract!`](crate::store_contract) stamps one test per check of
 //!   a section.
-//! - Every check is proven able to fail: `tests/meta.rs` runs it on a store
+//! - Every check is proven able to fail: `tests/it/meta.rs` runs it on a store
 //!   broken on purpose and requires it to catch the bug.
 //!
 //! **Sections** (a backend runs those whose capabilities it has).
@@ -5526,7 +5526,7 @@ where
 /// The checks of the shared-handles capability, by name: every check that
 /// takes two handles `(a, b)` and needs a commit through one to be seen
 /// through the other. [`store_contract!`](crate::store_contract)'s
-/// `shared_handles*` sections run exactly these; `tests/meta.rs` requires
+/// `shared_handles*` sections run exactly these; `tests/it/meta.rs` requires
 /// the list and the sections to agree and each check to fail on handles
 /// that share nothing. The same properties on one handle are NOT here: the
 /// `read_one_handle*` sections and `watch` hold them.

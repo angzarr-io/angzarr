@@ -59,7 +59,7 @@ build-tests:
     cargo test --locked -p angzarr-ports --features contract,memory,faulty --no-run
 
 # The contract must build for the browser, suite and memory store included,
-# and so must the suite's run on a store that is not Send (tests/wasm.rs).
+# and so must the suite's run on a store that is not Send (tests/it/wasm.rs).
 # Running the wasm tests needs wasm-bindgen-test-runner: `just wasm-test`.
 wasm:
     cargo build --locked -p angzarr-ports --target wasm32-unknown-unknown
@@ -70,4 +70,4 @@ wasm:
 # Run the wasm tests: the suite on a store that is not Send (`just tools`
 # installs the runner). Needs node on PATH.
 wasm-test:
-    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test --locked -p angzarr-ports --target wasm32-unknown-unknown --all-features --test wasm
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test --locked -p angzarr-ports --target wasm32-unknown-unknown --all-features --test it

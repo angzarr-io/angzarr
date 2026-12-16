@@ -11,7 +11,7 @@ fn args<const N: usize>(pairs: [(&str, &str); N]) -> Vec<(String, String)> {
 }
 
 /// A refusal is a status, a key and an argument map, and this crate links
-/// no tonic to say so (angzarr-coordinator's `tests/dependencies.rs` pins
+/// no tonic to say so (angzarr-coordinator's `tests/it/dependencies.rs` pins
 /// the closure, which holds this crate's).
 #[test]
 fn coded_has_key_args_and_code_without_tonic() {

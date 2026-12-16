@@ -4,7 +4,7 @@
 # crate (angzarr-build-wiring-approvals-app, -scheduler-app) through its
 # public domain layer; and the application they make, run. Neither
 # aggregate crate depends on the other: that this crate builds is the proof
-# a two-way pair needs no dependency cycle. Its test (tests/run.rs) runs
+# a two-way pair needs no dependency cycle. Its test (tests/it/run.rs) runs
 # the app's binary against this tree's crates.
 [package]
 name = "angzarr-build-wiring-app"

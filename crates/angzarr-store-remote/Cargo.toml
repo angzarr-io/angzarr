@@ -22,7 +22,7 @@ tonic = { version = "0.14", default-features = false, features = ["channel", "co
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
-# The transport suite (tests/contract.rs), `purge` on: the suite's harness
+# The transport suite (tests/it/contract.rs), `purge` on: the suite's harness
 # gains `purge` whenever angzarr-bus's purge is on anywhere in the build, so
 # the tests always build it, and run its purge check.
 angzarr-bus = { path = "../angzarr-bus", features = ["contract", "purge"] }

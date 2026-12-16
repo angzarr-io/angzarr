@@ -92,7 +92,7 @@ says are raised by the router, each answered as its full value name
 just build                        # the workspace, every target, release
 just test-pkg angzarr-router angzarr-router-conformance  # the unit bank and the handler-contract tier
 just wasm-router                  # the router for wasm32
-just wasm-router-test             # tests/wasm.rs under node (wasm-bindgen-test-runner)
+just wasm-router-test             # tests/it/wasm.rs under node (wasm-bindgen-test-runner)
 just mutants-push origin          # by hand: Cherenkov over what a push changes
 just check                        # pre-push: every gate
 just lint                         # clippy -D warnings

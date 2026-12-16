@@ -39,7 +39,7 @@ tokio = { version = "1", features = ["time"], optional = true }
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
 
-# The suite's reference run (tests/contract.rs): the in-memory store, made
+# The suite's reference run (tests/it/contract.rs): the in-memory store, made
 # to fail on demand, on tokio's runtime and timer.
 [dev-dependencies]
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }

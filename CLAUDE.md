@@ -68,8 +68,7 @@ runtime is retired and to be brought back (README, "Retired").
 - The codegen constants `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV` name a
   commit already on main: a generated app is an external consumer. Move them in
   a later commit, and only when generated output changes
-  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites the goldens, every
-  test target's).
+  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites every golden).
 - **A shipped migration is never edited, even pre-release** (not even a
   comment: its checksum is in every consumer's ledger, and a changed one is
   refused at open). A schema change is a new migration after the last one;
@@ -129,6 +128,7 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   `#[cfg(test)] #[path = "foo.test.rs"] mod tests;`. No inline `mod tests {}`.
   Shared fixtures are `*.test.rs` too. Always say WHY a test exists (the failure
   mode or business rule).
+- **One integration-test binary per crate**, `tests/it/main.rs`, a `mod` per subject; a separate target only for `harness = false` or process isolation, its `[[test]]` saying why.
 - Contract tests must break the build: `angzarr-ports` carries the conformance
   suite every store runs; `angzarr-bus` the bus's; the spec's features run under
   cucumber (`angzarr-router-conformance`, `angzarr-embedded-conformance`).
@@ -139,12 +139,12 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   `tests/local` apps (blackjack, bare, shapes, json, anchors) take
   angzarr-embedded at the pinned rev, as an application outside this
   repository does, and type-check or test what this tree generates; beside
-  them, `tests/local.rs` generates the blackjack example whole, as
+  them, `tests/it/local.rs` generates the blackjack example whole, as
   `angzarr scaffold app` writes it, outside the tree, and builds its binary,
   main.rs included, at `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV`. All
   are `#[ignore]`d (weekly). angzarr-codegen's
   `test_the_generated_project_runs_its_tests_against_the_pinned_client`
-  (`tests/python.rs`) generates the Python player project, installs
+  (`tests/it/python.rs`) generates the Python player project, installs
   angzarr-client at `CLIENT_PYTHON_REV` into the project's own uv
   environment and runs the project's tests (`tests/python_run`) there; it is
   `#[ignore]`d (weekly, uv and Python 3.11 set up by `ignored-tests.yml`).

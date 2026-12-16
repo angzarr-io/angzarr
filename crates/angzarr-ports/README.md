@@ -69,7 +69,7 @@ a reopen) and stamps one test per check:
 angzarr_ports::changes_contract!(#[tokio::test], MyFixture::new());
 ```
 
-Every check is proven able to fail: `tests/meta.rs` runs it against a feed
+Every check is proven able to fail: `tests/it/meta.rs` runs it against a feed
 broken on purpose (it misses a write, reports an unchanged stream, drops a
 purge or a rewrite, reports a stream twice, loses a change between two
 reads, answers empty to an old cursor, reports a refused write, loses its

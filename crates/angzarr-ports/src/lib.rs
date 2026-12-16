@@ -3,7 +3,7 @@
 //! an in-memory backend that passes it.
 //!
 //! The tests under `tests/` pin every trait and method, and record each
-//! design choice as RULED or OPEN (`tests/contract.rs`).
+//! design choice as RULED or OPEN (`tests/it/contract.rs`).
 //!
 //! **Editions are per-stream forks (14.32), each forked explicitly**
 //! (decision 14.107), the fork a framework meta-event: an `EditionCreated`

@@ -3,7 +3,7 @@
 # kinds fixture proto (a typed refusal of each field kind, a command refusing
 # several, inputs of several emits, a projector of two aggregates), its
 # components the scaffold with their bodies written, and a policy and a
-# projector written by hand beside them. Its test (tests/run.rs) runs the
+# projector written by hand beside them. Its test (tests/it/run.rs) runs the
 # app's binary against this tree's crates.
 [package]
 name = "angzarr-build-kinds-app"

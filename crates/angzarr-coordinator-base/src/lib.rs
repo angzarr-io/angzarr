@@ -6,7 +6,7 @@
 //! - [`Code`] and [`Coded`]: a status, a KEY and an ARGUMENT MAP (decision
 //!   14.37), the shape every refusal takes before it crosses a boundary. The
 //!   status table is the router's, duplicated here so a read-only container
-//!   needs no router; `tests/status_table.rs` holds it to a copy of the
+//!   needs no router; `tests/it/status_table.rs` holds it to a copy of the
 //!   router's, kept as data. [`Refusal`] is what answers as one, and a
 //!   [`StoreError`](angzarr_ports::StoreError) converts ([`store`]).
 //! - [`Upcast`], the port a component's upcaster sits behind, on core's

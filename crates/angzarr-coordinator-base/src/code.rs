@@ -1,7 +1,7 @@
 //! [`Code`]: the gRPC status a refusal travels with, as a plain enum (no
 //! tonic). The router's table, duplicated: its `GrpcCode`, the same names
 //! and wire numbers, plus UNAUTHENTICATED, an addition beyond the router's
-//! table (`tests/status_table.rs` holds the two together).
+//! table (`tests/it/status_table.rs` holds the two together).
 
 use angzarr_proto::google::rpc;
 

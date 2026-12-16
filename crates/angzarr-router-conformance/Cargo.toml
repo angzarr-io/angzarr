@@ -40,6 +40,9 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 # answer is still pending), and `FutureExt` in the handling harness.
 futures = "0.3"
 
+# The cucumber harnesses, a target each: with `harness = false` a target is
+# its own `main`, so these cannot share a binary with one another or with
+# the rest of the tests (tests/it, one binary, CLAUDE.md "Tests").
 [[test]]
 name = "cucumber"
 harness = false

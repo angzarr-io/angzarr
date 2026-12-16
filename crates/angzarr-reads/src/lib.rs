@@ -8,7 +8,7 @@
 //!
 //! **No command code.** This crate links angzarr-coordinator-base, ports,
 //! proto and diagnostic, and nothing above them: no pipeline, no edge, no
-//! tonic, no tokio, no router (angzarr-coordinator's `tests/dependencies.rs`
+//! tonic, no tokio, no router (angzarr-coordinator's `tests/it/dependencies.rs`
 //! pins it), so a read-only container links it alone. It never writes: a
 //! store handle that can only read serves every read.
 //!

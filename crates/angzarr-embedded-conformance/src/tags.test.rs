@@ -281,7 +281,7 @@ const UNBOUND_DLQ_ADMIN: Tag = Tag {
 /// the App's (`App::runtime_conditions`, set by its start, its shutdown and
 /// its calls' store outcomes) and the statuses angzarr-coordinator-grpc's
 /// `Server::runtime` serves from them, each proved by those crates' own
-/// tests (`tests/runtime_health.rs`, `runtime_health.test.rs`,
+/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`,
 /// `bus.test.rs`); this runner drives the kernel over a store and binds no
 /// App, listener or health service.
 const UNBOUND_RUNTIME_HEALTH: Tag = Tag {

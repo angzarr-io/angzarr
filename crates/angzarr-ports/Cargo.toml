@@ -52,7 +52,7 @@ angzarr-ports = { path = ".", features = ["contract", "memory", "faulty", "opent
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
-# The browser build of the suite (tests/wasm.rs): a store that is not Send.
+# The browser build of the suite (tests/it/wasm.rs): a store that is not Send.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "=0.3.79"
 

@@ -216,12 +216,12 @@ archlint:
 wasm-router:
     cargo build --release --target wasm32-unknown-unknown --package angzarr-router
 
-# Run the router's wasm32 test (crates/angzarr-router/tests/wasm.rs:
+# Run the router's wasm32 test (crates/angzarr-router/tests/it/wasm.rs:
 # components that are not Send, hosted and dispatched) under node with
 # wasm-bindgen-test-runner, which `just -f crates/angzarr-ports/justfile tools`
 # installs at the lock's wasm-bindgen. CI's wasm job runs it.
 wasm-router-test:
-    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test --locked --package angzarr-router --target wasm32-unknown-unknown --test wasm
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test --locked --package angzarr-router --target wasm32-unknown-unknown --test it
 
 # The tests of the named crates only, with the gates' own runner (nextest, the
 # cucumber targets by `cargo test`, doc tests): `just test-pkg angzarr-ports angzarr-store-sqlite`.

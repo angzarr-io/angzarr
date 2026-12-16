@@ -14,7 +14,7 @@
 //! `google.api` (decision 1.12). prost generates the option messages
 //! (`ComponentOptions`, `CommandOptions`, ...) but not the `extend`
 //! declarations, which it ignores; their values are read from descriptors
-//! (see `tests/options.rs`).
+//! (see `tests/it/options.rs`).
 //!
 //! The pass writes the encoded `FileDescriptorSet` of those files, with
 //! their imports, to `$OUT_DIR/file_descriptor_set.bin`, which the library
@@ -101,7 +101,7 @@ fn main() {
     // `Eq` and `Hash` need no configuration: prost-build 0.14 derives them
     // on every message without float fields (directly or nested), which
     // covers the key types (`Uuid`, `Cover`, `EventRef`, `FactOrigin`,
-    // `StateDescriptor`, ...). `tests/roundtrip.rs` pins that at compile
+    // `StateDescriptor`, ...). `tests/it/roundtrip.rs` pins that at compile
     // time, so a float added to one of them fails the build.
     // google.rpc.Code, the type of a reason key's `grpc_status` (decision
     // 14.104): the spec vendors googleapis' `google/rpc/code.proto`, and it

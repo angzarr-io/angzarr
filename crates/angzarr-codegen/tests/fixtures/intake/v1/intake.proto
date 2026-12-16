@@ -2,7 +2,7 @@ syntax = "proto3";
 
 // A process manager started by one of the events it handles, and not by
 // the other (decision 14.118): the dock's Delivered starts an intake, its
-// Inspected only continues one. tests/starts.rs.
+// Inspected only continues one. tests/it/starts.rs.
 package intake.v1;
 
 import "io/angzarr/v1/options.proto";

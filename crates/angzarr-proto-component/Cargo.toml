@@ -29,7 +29,7 @@ tonic-prost = { version = "0.14", optional = true }
 services = ["dep:tonic", "dep:tonic-prost"]
 
 [dev-dependencies]
-# The crate's own tests (tests/services.rs) check the stubs, so they build it
+# The crate's own tests (tests/it/services.rs) check the stubs, so they build it
 # with them.
 angzarr-proto-component = { path = ".", features = ["services"] }
 

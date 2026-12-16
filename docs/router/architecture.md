@@ -127,7 +127,7 @@ coordinator.
   package by cucumber-rs (`crates/angzarr-router-conformance`, one harness
   per tier feature). `just test` runs them with the rest of the workspace.
 - `just wasm-router` builds the router for wasm32, and
-  `just wasm-router-test` runs `tests/wasm.rs` (components that are not
+  `just wasm-router-test` runs `tests/it/wasm.rs` (components that are not
   `Send`, hosted and dispatched) under node with wasm-bindgen-test-runner;
   CI's wasm job runs both. `just router-no-grpc` holds the router's
   dependency graph free of tonic and the service stubs.

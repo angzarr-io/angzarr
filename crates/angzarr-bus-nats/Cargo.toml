@@ -39,7 +39,7 @@ angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 # carry it.
 angzarr-bus-nats = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
-# tests/app.rs: an angzarr-embedded application (angzarr-embedded-host's App,
+# tests/it/app.rs: an angzarr-embedded application (angzarr-embedded-host's App,
 # its kernel angzarr-embedded's, over angzarr-ports' in-memory store)
 # delivering to its bus-run projector over this adapter, as a host wires
 # NATS in. Dev-dependencies only: the adapter itself knows no application,

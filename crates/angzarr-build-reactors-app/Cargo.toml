@@ -5,7 +5,7 @@
 # (angzarr-build-reactors-orders-app, -payments-app); and the application
 # the four crates make, run, its host composing each crate's `register`
 # (the process manager's is angzarr-build-reactors-fulfillment-app's).
-# Its test (tests/run.rs) runs the app's binary against this tree's crates.
+# Its test (tests/it/run.rs) runs the app's binary against this tree's crates.
 [package]
 name = "angzarr-build-reactors-app"
 version = "0.0.0"
