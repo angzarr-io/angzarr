@@ -190,6 +190,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         readiness::STEPS,
         refusals::STEPS,
         root_fields::STEPS,
+        runtime_health::STEPS,
         script::STEPS,
         state_building::STEPS,
         streams::STEPS,

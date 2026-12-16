@@ -10,8 +10,6 @@
 
 use std::sync::Arc;
 
-use cucumber::{given, then, when};
-
 use angzarr_embedded::angzarr_ports::memory::MemoryStore;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Cause;
@@ -19,7 +17,27 @@ use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded::{Misconfigured, StoreError};
 use angzarr_embedded_host::{App, Stores, TokioSpawn};
 
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
+
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(r"^a store that (.+)$", |w, c| {
+        a_refusing_store(w, c.arg(0));
+        done()
+    }),
+    when(r"^a runtime is started on it$", |w, _| {
+        started_on_it(w);
+        done()
+    }),
+    then(
+        r"^the start fails and the runtime never reports ready$",
+        |w, _| {
+            start_fails(w);
+            done()
+        },
+    ),
+];
 
 /// What a runtime-health scenario set up, and what its start came to.
 #[derive(Default)]
@@ -69,12 +87,10 @@ fn refusal_of(refusal: &str) -> StoreError {
     }
 }
 
-#[given(regex = r"^a store that (.+)$")]
 fn a_refusing_store(w: &mut Coordinator, refusal: String) {
     w.started.refusal = Some(refusal_of(&refusal));
 }
 
-#[when("a runtime is started on it")]
 fn started_on_it(w: &mut Coordinator) {
     let refusal = (w.started.refusal.clone()).expect("a Given names the store's refusal");
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -89,7 +105,6 @@ fn started_on_it(w: &mut Coordinator) {
     w.started.came_to = Some((refused, conditions));
 }
 
-#[then("the start fails and the runtime never reports ready")]
 fn start_fails(w: &mut Coordinator) {
     let refusal = (w.started.refusal.clone()).expect("a Given names the store's refusal");
     let (refused, conditions) = (w.started.came_to.as_ref()).expect("the runtime was started");
