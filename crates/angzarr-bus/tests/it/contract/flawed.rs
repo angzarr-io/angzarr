@@ -1066,6 +1066,12 @@ mod bus_checks {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_lost_catch_up_check_fails_a_bus_that_retries_a_lost_store_in_place() {
+        let check = kit::a_store_lost_for_good_answers_every_triggered_catch_up_with_the_loss;
+        catches(Flaw::LostPasses, "answered with the loss", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn the_lost_step_check_fails_a_dispatch_that_holds_a_lost_store() {
         let check = kit::a_store_lost_inside_a_policys_step_ends_the_serve_and_its_trigger_is_handed_again_after;
         catches(

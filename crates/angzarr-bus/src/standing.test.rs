@@ -216,7 +216,7 @@ fn a_catch_up_is_taken_by_the_serve_of_its_subscription_alone() {
         lettered: 0,
     };
     caught.answer(one, filled);
-    assert_eq!(asked.as_mut().poll(&mut cx), Poll::Ready(filled));
+    assert_eq!(asked.as_mut().poll(&mut cx), Poll::Ready(Ok(filled)));
 }
 
 /// Why: a serve that ends before it answers a catch-up must not lose it:
@@ -245,4 +245,32 @@ fn a_subscriptions_sources_outlast_its_serve() {
     caught.clear(["projector"]);
     assert_eq!(caught.sources("projector"), Some(vec!["order".to_string()]));
     assert_eq!(caught.sources("other"), None);
+}
+
+/// Decision 14.164: a serve that ended on a store lost for good is never
+/// served again (only a restart mends the store), so a catch-up waiting
+/// for the next serve would wait forever: a start that waits on one
+/// would never return. Every catch-up asked before the loss, taken by
+/// the serve and dropped with it, or asked after, is answered with the
+/// loss's cause at once.
+#[test]
+fn a_store_lost_for_good_answers_every_catch_up_with_its_cause() {
+    let caught = Standing::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut waiting = pin!(caught.catch_up("projector", stream(1), 2));
+    let mut taken = pin!(caught.catch_up("projector", stream(2), 2));
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(taken.as_mut().poll(&mut cx), Poll::Pending);
+    let mut running = caught.take(|_| true);
+    let in_serve = running.pop().expect("both were asked");
+    caught.again(running.remove(0));
+    let cause = coded_diagnostic::Report::new("angzarr-bus-test-lost");
+    caught.lost(cause.clone());
+    caught.again(in_serve);
+    let lost = Poll::Ready(Err(cause.clone()));
+    assert_eq!(waiting.as_mut().poll(&mut cx), lost, "asked before");
+    assert_eq!(taken.as_mut().poll(&mut cx), lost, "dropped by the serve");
+    let mut after = pin!(caught.catch_up("projector", stream(3), 2));
+    assert_eq!(after.as_mut().poll(&mut cx), lost, "asked after");
+    assert!(caught.take(|_| true).is_empty(), "none left for a serve");
 }

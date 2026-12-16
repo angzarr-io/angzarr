@@ -1238,3 +1238,80 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
     restarted.shutdown().await;
     writer.shutdown().await;
 }
+
+/// Decision 14.164 (`health.md` §2 and §5): what a start does before it
+/// returns is bounded, and a store lost for good takes the runtime's
+/// liveness down rather than hang it. A start lifts each bus-served
+/// handler its letters hold within its bound through the bus's serve
+/// (C-1207); when the store is lost under that catch-up the serve ends on
+/// it and is never rejoined, so a lift that waited for the next serve
+/// never returned, and neither did the start. A letter holds
+/// "projector-table-seen" at another table, within its bound, so its lift
+/// catches up the table it is behind on, and the bus's write of its
+/// position after it is handed that table's event meets the store lost: the
+/// start returns, the lift answered STORE_LOST, the runtime reports
+/// STORE_LOST and its liveness is down.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_lost_under_a_starts_lift_ends_the_start_with_liveness_down() {
+    use angzarr_embedded::angzarr_ports::Cause;
+    use angzarr_embedded::v1::angzarr_dead_letter::Payload;
+    use angzarr_embedded::v1::{AngzarrDeadLetter, EventBook, RuntimeCondition};
+    use angzarr_embedded::{CatchUpError, DeadLetter, DeadLetterAt, Write};
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    const SEEN: &str = "projector-table-seen";
+    let store = MemoryStore::new();
+    let writer = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the writer starts");
+    writer
+        .handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("committed");
+    // The letter parks another table, which stays parked; the table the
+    // event is on is the one its lift catches up.
+    let parked = Cover {
+        root: Some(Uuid::from_bytes([0x0b; 16])),
+        ..cover("table")
+    };
+    let letter = DeadLetter {
+        stream: parked,
+        at: DeadLetterAt::Sequence(0),
+        letter: AngzarrDeadLetter {
+            source_component: SEEN.to_string(),
+            payload: Some(Payload::RejectedEvents(EventBook::default())),
+            ..AngzarrDeadLetter::default()
+        },
+    };
+    let kept = Write {
+        dead_letters: std::slice::from_ref(&letter),
+        ..Write::by(SEEN)
+    };
+    EventStore::write(&store, kept)
+        .await
+        .expect("the letter kept");
+    let faulty = FaultyStore::new(store.clone());
+    let lost = angzarr_embedded::StoreError::Lost {
+        cause: Cause::new("x-file-moved", []),
+    };
+    faulty.fail([Fault::Error(lost)]);
+
+    let (seen, held, reports) = (Seen::default(), Held::default(), Reports::default());
+    let app = within(served_seen(&faulty, &seen, &held, &reports)).await;
+
+    let lifted: Vec<_> = (app.lifted().iter())
+        .map(|(_, lifted)| (lifted.handler.as_str(), &lifted.caught))
+        .collect();
+    assert!(
+        matches!(lifted[..], [(SEEN, Err(CatchUpError::StoreLost { .. }))]),
+        "{lifted:?}"
+    );
+    let conditions = app.runtime_conditions();
+    assert!(conditions.holds(RuntimeCondition::StoreLost));
+    assert!(!conditions.statuses().liveness, "liveness down");
+    assert_eq!(seen.pages().len(), 1, "handed until the loss");
+    let ended = app.shutdown().await.bus.expect("it served a bus");
+    assert!(ended.is_err(), "the serve ended on the lost store");
+    writer.shutdown().await;
+}

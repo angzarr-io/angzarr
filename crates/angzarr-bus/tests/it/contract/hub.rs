@@ -2133,7 +2133,7 @@ async fn a_triggered_catch_up_answers_each_subscription_on_its_own() {
     let host = async {
         let slow = standing.catch_up("slow", stream(), 2);
         let fast = async {
-            standing.catch_up("fast", stream(), 2).await;
+            let _fast = standing.catch_up("fast", stream(), 2).await;
             let slow_when_fast = rig.position("slow").await;
             rig.spy.release("slow");
             slow_when_fast
@@ -2146,6 +2146,7 @@ async fn a_triggered_catch_up_answers_each_subscription_on_its_own() {
     let (served, (slow, slow_when_fast)) = beside(serving, host).await;
     assert!(served.is_ok());
     assert_eq!(slow_when_fast, 0, "fast was answered, slow still stalled");
+    let slow = slow.expect("no store was lost");
     assert_eq!(slow.settle, Settle::Handled, "slow answered once released");
     assert_eq!(rig.position("slow").await, 2);
     assert_eq!(rig.position("fast").await, 2);

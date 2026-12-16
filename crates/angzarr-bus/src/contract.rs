@@ -51,6 +51,7 @@
 //! | [`a_serve_catches_nothing_up_at_its_start`] | a start reads nothing; a stream caught up when an event of it arrives (decision 14.166) |
 //! | [`a_held_fill_holds_the_arriving_delivery_and_is_handed_again`] | a fill's held event holds the delivery that arrived, redelivered |
 //! | [`a_triggered_catch_up_hands_a_served_stream_to_its_head`] | an operator's catch-up through the stream's lane |
+//! | [`a_store_lost_for_good_answers_every_triggered_catch_up_with_the_loss`] | no catch-up waits for a serve that never comes (decision 14.164) |
 //!
 //! **Broker-like.** [`bus_contract!`](crate::bus_contract) runs every check
 //! twice: [`Carry::Exact`], and [`Carry::Broker`]: its transports redeliver
@@ -1251,7 +1252,7 @@ pub async fn a_triggered_catch_up_hands_a_served_stream_to_its_head<H: Harness>(
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let standing = harness.standing(&bus);
-    let answers: Arc<Mutex<Vec<crate::Filled>>> = Arc::default();
+    let answers: Arc<Mutex<Vec<Result<crate::Filled, Cause>>>> = Arc::default();
     let asking = async {
         let filled = standing.catch_up(PROBE, a.clone(), 3).await;
         answers
@@ -1275,7 +1276,71 @@ pub async fn a_triggered_catch_up_hands_a_served_stream_to_its_head<H: Harness>(
         lettered: 0,
     };
     let answers = answers.lock().unwrap_or_else(PoisonError::into_inner);
-    assert_eq!(answers[..], [handled, handled], "handed, then level");
+    assert_eq!(
+        answers[..],
+        [Ok(handled), Ok(handled)],
+        "handed, then level"
+    );
+}
+
+/// Decision 14.164: a serve ended on a store lost for good is never served
+/// again (only a restart of the runtime mends the store), so a triggered
+/// catch-up that waited for the next serve would wait forever, and a
+/// runtime's start that waits on one would never return. The catch-up
+/// whose fill met the loss is answered with it as the serve ends, and one
+/// asked after at once.
+pub async fn a_store_lost_for_good_answers_every_triggered_catch_up_with_the_loss<H: Harness>(
+    harness: H,
+    carry: Carry,
+) {
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    append(&harness, &a, 2).await;
+    let probe = Probe::new();
+    let mut bus = harness.bus(Wake::Poll, carry);
+    let scope = Scope::aggregate(&aggregates.first);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    let standing = harness.standing(&bus);
+    harness.lose_store();
+    let mut asked = pin!(standing.catch_up(PROBE, a.clone(), 2));
+    let (_handle, stop) = stop();
+    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let mut deadline = harness.deadline();
+    let (mut answer, mut ended) = (None, None);
+    poll_fn(|cx| {
+        if ended.is_none() {
+            ended = ready(serving.as_mut().poll(cx));
+        }
+        if answer.is_none() {
+            answer = ready(asked.as_mut().poll(cx));
+        }
+        match (&answer, &ended) {
+            (Some(_), Some(_)) => Poll::Ready(()),
+            _ => deadline.as_mut().poll(cx),
+        }
+    })
+    .await;
+    assert!(
+        matches!(answer, Some(Err(_))),
+        "answered with the loss: {answer:?}"
+    );
+    let error = match ended {
+        Some(Err(error)) => error,
+        Some(Ok(_)) => panic!("the serve ended with no error"),
+        None => panic!("the serve never ended"),
+    };
+    assert!(error.is_lost(), "ended on it: {}", Cause::of(&error));
+    let lost = Err(Cause::of(&error));
+    assert_eq!(answer, Some(lost.clone()), "the fill that met it");
+    let mut later = pin!(standing.catch_up(PROBE, a.clone(), 2));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert_eq!(
+        later.as_mut().poll(&mut cx),
+        Poll::Ready(lost),
+        "asked after, at once"
+    );
+    assert_eq!(probe.handed(), events(&a, 0..1), "handed until the loss");
+    assert_eq!(harness.position(PROBE, &a).await, 0, "nothing recorded");
 }
 
 #[cfg(feature = "purge")]
@@ -1955,6 +2020,7 @@ macro_rules! bus_contract {
             a_serve_catches_nothing_up_at_its_start,
             a_held_fill_holds_the_arriving_delivery_and_is_handed_again,
             a_triggered_catch_up_hands_a_served_stream_to_its_head,
+            a_store_lost_for_good_answers_every_triggered_catch_up_with_the_loss,
         }
     };
     (@purge_checks $($then:tt)*) => {
@@ -2513,6 +2579,14 @@ async fn ended<H: Harness, B: Bus>(harness: &H, bus: &mut B, what: &str) -> B::E
         Some(Err(error)) => error,
         Some(Ok(_)) => panic!("{what}: the serve ended with no error"),
         None => panic!("{what}: the serve never ended"),
+    }
+}
+
+/// What `polled` resolved to, if it has.
+fn ready<T>(polled: Poll<T>) -> Option<T> {
+    match polled {
+        Poll::Ready(value) => Some(value),
+        Poll::Pending => None,
     }
 }
 

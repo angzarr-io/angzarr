@@ -736,7 +736,13 @@ impl<R: Stores> AppBuilder<R> {
     /// re-derived from them as lifted: the restart cannot tell it from
     /// none) is caught up on every stream it is behind on, as an admin
     /// lift catches it up ([`App::lifted`]; C-1207). A handler no letter
-    /// holds is read nothing (C-1211).
+    /// holds is read nothing (C-1211). A store lost for good meanwhile
+    /// (decision 14.164; `health.md` §5) ends the bus's serve, which is
+    /// never rejoined, so a lift through it is answered
+    /// [`CatchUpError::StoreLost`] at once, never waited on: the start
+    /// returns, the answer in [`App::lifted`], and STORE_LOST, set as the
+    /// store's call failed, takes its liveness down for the restart that
+    /// mends it.
     ///
     /// Its runtime conditions ([`AppBuilder::runtime_conditions`]) hold
     /// STARTING until all of that is done, and are cleared of it only
@@ -1335,7 +1341,8 @@ impl<R: Stores> App<R> {
     /// [`App::lifted`]: a halt lives only in memory, so a start lifts what
     /// the letters no longer halt, and reads what was dropped under it. A
     /// handler no letter holds is read nothing; one its letters still
-    /// halt stays halted.
+    /// halt stays halted. Each lift is bounded: one through a bus whose
+    /// serve ended on a store lost for good is answered at once.
     async fn lift_at_start(&mut self, sampled: &Sampled) {
         let mut lifted = Vec::new();
         for key in self.stores.at_start() {

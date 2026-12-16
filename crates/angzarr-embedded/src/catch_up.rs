@@ -32,7 +32,10 @@
 //!   ([`angzarr_bus::Standing::catch_up`]): the serve that runs it hands
 //!   the stream through the stream's lane, as an arriving event's fill
 //!   does, and answers once it settled; asked while no serve runs it, it
-//!   waits for the next. Its sources are its subscription's scope.
+//!   waits for the next. Its sources are its subscription's scope. Once a
+//!   serve of the bus has ended on a store lost for good, none runs again
+//!   (decision 14.164): the catch-up is answered
+//!   [`CatchUpError::StoreLost`] at once, never left waiting.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -128,6 +131,11 @@ pub enum CatchUpError {
     /// The store did not answer: UNAVAILABLE
     /// `ANGZARR_REASON_STORE_UNAVAILABLE`, its error the `cause`.
     StoreUnavailable { cause: StoreError },
+    /// The store was lost for good under the bus that serves the handler,
+    /// whose serve ended on it and never runs again until the runtime is
+    /// restarted (decision 14.164): UNAVAILABLE
+    /// `ANGZARR_REASON_STORE_LOST`, the loss the `cause`.
+    StoreLost { cause: coded_diagnostic::Report },
 }
 
 impl CatchUpError {
@@ -140,7 +148,9 @@ impl CatchUpError {
                 GrpcCode::FailedPrecondition
             }
             CatchUpError::RequestInvalid { .. } => GrpcCode::InvalidArgument,
-            CatchUpError::StoreUnavailable { .. } => GrpcCode::Unavailable,
+            CatchUpError::StoreUnavailable { .. } | CatchUpError::StoreLost { .. } => {
+                GrpcCode::Unavailable
+            }
         }
     }
 }
@@ -161,6 +171,7 @@ impl Diagnostic for CatchUpError {
             CatchUpError::ScopeUnread { .. } => AngzarrReason::CatchUpScopeUnread,
             CatchUpError::RequestInvalid { .. } => AngzarrReason::CatchUpRequestInvalid,
             CatchUpError::StoreUnavailable { .. } => AngzarrReason::StoreUnavailable,
+            CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
         };
         reason.as_str_name()
     }
@@ -186,6 +197,7 @@ impl Diagnostic for CatchUpError {
             ],
             CatchUpError::RequestInvalid { field } => vec![(args::FIELD, (*field).into())],
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
+            CatchUpError::StoreLost { cause } => vec![(args::CAUSE, Arg::nested(cause))],
         }
     }
 }
@@ -208,6 +220,20 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
         },
         CatchUpError::StoreUnavailable {
             cause: StoreError::PurgeNotEnabled,
+        },
+        CatchUpError::StoreLost {
+            cause: coded_diagnostic::Report::of(&StoreError::Lost {
+                cause: angzarr_ports::Cause::new(
+                    "angzarr-store-sqlite-unavailable",
+                    [
+                        ("errno", angzarr_ports::Arg::Uint(10)),
+                        (
+                            "ext_err_txt",
+                            angzarr_ports::Arg::Str("disk I/O error".to_string()),
+                        ),
+                    ],
+                ),
+            }),
         },
     ]
 }
@@ -393,7 +419,7 @@ impl<'k> Kernel<'k> {
                 let owed = (&mut port, &letters);
                 Ok(self.step_owed(owed, name, &cover, ran, sampled).await)
             }
-            Handler::Served(standing) => Ok(served_owed(&standing, name, &cover, ran).await),
+            Handler::Served(standing) => served_owed(&standing, name, &cover, ran).await,
         }?;
         let _unkept = port.write_letters(None).await;
         let position = port.position(name, &cover).await.map_err(unavailable)?;
@@ -477,19 +503,21 @@ impl<'k> Kernel<'k> {
 
 /// Subscription `name`'s bus asked to hand `cover`'s stream from its
 /// position to the head read, through its lane; what it dead-lettered in
-/// the answer. Its failure is in the outcome, never the call's.
+/// the answer. Its handler's failure is in the outcome, never the call's;
+/// a store lost for good under the bus is the call's.
 async fn served_owed(
     standing: &angzarr_bus::Standing,
     name: &str,
     cover: &Cover,
     mut ran: Ran,
-) -> Ran {
+) -> Result<Ran, CatchUpError> {
     if ran.from >= ran.head {
-        return ran;
+        return Ok(ran);
     }
-    let filled = standing.catch_up(name, cover.clone(), ran.head).await;
+    let filled = (standing.catch_up(name, cover.clone(), ran.head).await)
+        .map_err(|cause| CatchUpError::StoreLost { cause })?;
     ran.lettered = filled.lettered;
-    ran
+    Ok(ran)
 }
 
 /// A named stream's cover checked: an aggregate, and a root of 16 bytes.

@@ -96,7 +96,9 @@
 //!   the serve ending, returned or dropped, clears every one. A host's
 //!   readiness (decision 14.159), never its health. It is the way in for
 //!   a triggered catch-up too, which the serve running the subscription
-//!   takes once its transport is attached.
+//!   takes once its transport is attached. A serve that ends on a store
+//!   lost for good tells the standing, which answers every catch-up asked
+//!   with the loss: no serve of the bus runs again.
 
 use std::collections::BTreeMap;
 use std::future::{poll_fn, Future};
@@ -469,7 +471,17 @@ where
             stop: stop.clone(),
             standing: &self.standing,
         };
-        serve(&self.transport, shared, &self.pools, stop, report)
+        let standing = &self.standing;
+        let serving = serve(&self.transport, shared, &self.pools, stop, report);
+        async move {
+            let served = serving.await;
+            if let Err(error) = &served {
+                if error.is_lost() {
+                    standing.lost(Cause::of(error));
+                }
+            }
+            served
+        }
     }
 }
 

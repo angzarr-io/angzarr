@@ -33,7 +33,11 @@
 //! event (a reference), so the lane fills it from its position and hands
 //! each event once, in order, beside whatever arrives for the stream
 //! meanwhile. It waits for a serve that runs the subscription: one asked
-//! while none does, or whose serve ends first, is taken by the next.
+//! while none does, or whose serve ends first, is taken by the next. Once
+//! a serve has ended on a store lost for good ([`Lost`](crate::Lost),
+//! decision 14.164), no serve of the bus runs again (only a restart of
+//! the runtime mends the store), so every catch-up asked then or after is
+//! answered with the loss at once, never left waiting.
 //!
 //! [`Standing`] is a handle: cloneable, any task. A host reads it the two
 //! ways a health service answers: now ([`Standing::readiness`],
@@ -46,6 +50,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::{CommitSignal, CommitWait, Holds, LetterCount};
 use angzarr_proto::v1::{ComponentKind, ComponentReadiness, Cover};
+use coded_diagnostic::Report as Cause;
 
 use super::transport::Settle;
 
@@ -78,10 +83,14 @@ pub(crate) struct Asked {
     answer: Arc<Answer>,
 }
 
+/// What an asked catch-up came to: filled, or the cause of the store lost
+/// for good that ended the serve which would have run it.
+type Answered = Result<Filled, Cause>;
+
 /// Where an asked catch-up's answer is left, and the bell rung with it.
 #[derive(Default)]
 struct Answer {
-    filled: Mutex<Option<Filled>>,
+    filled: Mutex<Option<Answered>>,
     rung: CommitSignal,
 }
 
@@ -94,6 +103,9 @@ struct Shared {
     /// across serves.
     sources: Mutex<BTreeMap<String, Vec<String>>>,
     asked: Mutex<VecDeque<Asked>>,
+    /// The cause of the store lost for good a serve ended on: no serve of
+    /// the bus runs again.
+    lost: Mutex<Option<Cause>>,
     changed: CommitSignal,
     /// Rung when a catch-up is asked, or a subscription attached.
     asking: CommitSignal,
@@ -199,12 +211,17 @@ impl Standing {
     /// waits for a serve that runs `name`, and is taken by the next serve
     /// if one ends first. A head at or below the subscription's position
     /// hands nothing, settled handled.
-    pub async fn catch_up(&self, name: &str, stream: Cover, head: u64) -> Filled {
+    ///
+    /// # Errors
+    ///
+    /// The cause of the store lost for good that ended a serve of the bus
+    /// (decision 14.164): no serve runs it, now or later.
+    pub async fn catch_up(&self, name: &str, stream: Cover, head: u64) -> Result<Filled, Cause> {
         let answer = self.queue(name, stream, head);
         loop {
             let rung = answer.rung.wait();
-            if let Some(filled) = *locked(&answer.filled) {
-                return filled;
+            if let Some(answered) = locked(&answer.filled).clone() {
+                return answered;
             }
             rung.await;
         }
@@ -226,8 +243,7 @@ impl Standing {
             head,
             answer: Arc::clone(&answer),
         };
-        locked(&self.shared.asked).push_back(asked);
-        self.shared.asking.notify();
+        self.again(asked);
         answer
     }
 
@@ -297,16 +313,40 @@ impl Standing {
 
     /// `asked` answered `filled`.
     pub(crate) fn answer(&self, asked: Asked, filled: Filled) {
-        *locked(&asked.answer.filled) = Some(filled);
-        asked.answer.rung.notify();
+        settle(asked, Ok(filled));
     }
 
-    /// `asked`, taken and not answered (its serve ended first), asked
-    /// again, for the next serve.
+    /// `asked`, not yet taken, or taken and not answered (its serve ended
+    /// first), asked again, for the next serve; answered with the loss at
+    /// once when a serve has ended on a store lost for good.
     pub(crate) fn again(&self, asked: Asked) {
-        locked(&self.shared.asked).push_back(asked);
+        let mut queued = locked(&self.shared.asked);
+        if let Some(cause) = locked(&self.shared.lost).clone() {
+            drop(queued);
+            settle(asked, Err(cause));
+            return;
+        }
+        queued.push_back(asked);
+        drop(queued);
         self.shared.asking.notify();
     }
+
+    /// A serve of the bus ended on a store lost for good, `cause` its
+    /// cause: no serve runs again, so every catch-up asked, and every one
+    /// asked from now on, is answered with it (see the module).
+    pub(crate) fn lost(&self, cause: Cause) {
+        let cause = locked(&self.shared.lost).get_or_insert(cause).clone();
+        let asked: Vec<Asked> = locked(&self.shared.asked).drain(..).collect();
+        for one in asked {
+            settle(one, Err(cause.clone()));
+        }
+    }
+}
+
+/// `asked`'s answer left, and its bell rung.
+fn settle(asked: Asked, answered: Answered) {
+    *locked(&asked.answer.filled) = Some(answered);
+    asked.answer.rung.notify();
 }
 
 #[cfg(test)]
