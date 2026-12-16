@@ -619,7 +619,7 @@ fn a_failure_met_outside_a_named_projectors_run_fails_the_call() {
     let alone = waited.finish(&stream).err();
     assert_eq!(alone, Some(failed("balances", unupcast.clone())), "alone");
 
-    let down = || crate::StoreError::Unavailable(angzarr_ports::Cause::new("toy-down", []));
+    let down = || crate::StoreError::transient(angzarr_ports::Cause::new("toy-down", []));
     let stored = Report::of(&KernelError::Store(down()));
     let mut waited = super::Waited::new(named, None, &timer);
     waited.fail("balances", &book, unupcast.clone());

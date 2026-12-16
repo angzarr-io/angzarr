@@ -542,7 +542,7 @@ fn a_transport_failure_is_the_stores_unavailable_with_the_transports_code() {
     let error = super::reported(Misconfigured::ComponentRegistered {
         component: "x".to_string(),
     });
-    let angzarr_embedded::StoreError::Unavailable(cause) = error else {
+    let angzarr_embedded::StoreError::Unavailable { cause, .. } = error else {
         panic!("unavailable: {error:?}");
     };
     assert_eq!(cause.code, super::TRANSPORT);
@@ -702,4 +702,190 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
         "{ready:?}"
     );
     drop(app.shutdown().await);
+}
+
+/// The store's own transport, polled on the runtime's timer: what
+/// [`Flaky`] delivers from once it is up.
+type Polled = angzarr_embedded::angzarr_bus::StoreTransport<
+    'static,
+    MemoryStore,
+    dyn angzarr_embedded::Wait + 'static,
+>;
+
+/// A transport down for its first opens (each refused, as a broker that
+/// cannot be reached refuses), then delivering from the store it is over.
+#[derive(Clone)]
+struct Flaky {
+    down: Arc<Mutex<u32>>,
+    up: &'static Polled,
+}
+
+impl Flaky {
+    /// Over `store`, down for its first `down` opens.
+    fn over(store: &MemoryStore, down: u32) -> Flaky {
+        // Leaked, for the test's life: the store transport borrows its
+        // store and its timer.
+        let store: &'static MemoryStore = Box::leak(Box::new(store.clone()));
+        let timer: &'static dyn angzarr_embedded::Wait =
+            Box::leak(Box::new(crate::wait::TokioWait::new()));
+        let up = Polled::new(
+            store,
+            timer,
+            Duration::from_millis(5),
+            angzarr_embedded::angzarr_bus::Following::FullScan,
+        );
+        Flaky {
+            down: Arc::new(Mutex::new(down)),
+            up: Box::leak(Box::new(up)),
+        }
+    }
+}
+
+impl angzarr_embedded::angzarr_bus::PullTransport for Flaky {
+    type Token = angzarr_embedded::angzarr_bus::StoreToken;
+    type Error = angzarr_embedded::StoreError;
+    type Feed<'t> = angzarr_embedded::angzarr_bus::StoreFeed<
+        'static,
+        MemoryStore,
+        dyn angzarr_embedded::Wait + 'static,
+    >;
+
+    async fn open(
+        &self,
+        opening: angzarr_embedded::angzarr_bus::Opening<'_>,
+    ) -> Result<Self::Feed<'_>, angzarr_embedded::StoreError> {
+        let refused = {
+            let mut down = self.down.lock().unwrap();
+            let refused = *down > 0;
+            *down = down.saturating_sub(1);
+            refused
+        };
+        if refused {
+            let cause = angzarr_embedded::angzarr_ports::Cause::new("x-broker-down", []);
+            return Err(angzarr_embedded::StoreError::transient(cause));
+        }
+        self.up.open(opening).await
+    }
+}
+
+impl angzarr_embedded::angzarr_bus::Publish for Flaky {
+    type Error = angzarr_embedded::StoreError;
+
+    async fn publish<'a>(
+        &'a self,
+        _: &'a Cover,
+        _: &'a [EventPage],
+    ) -> Result<(), angzarr_embedded::StoreError> {
+        Ok(())
+    }
+}
+
+/// The host's timer, each wait recorded and held until the test lets it
+/// go: the test sees the runtime while its serve waits to rejoin.
+#[derive(Clone, Default)]
+struct Held {
+    waits: Arc<Mutex<Vec<Duration>>>,
+    go: Arc<tokio::sync::Notify>,
+}
+
+impl angzarr_embedded::Wait for Held {
+    fn wait(&self, backoff: Duration) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+        self.waits.lock().unwrap().push(backoff);
+        Box::pin(self.go.notified())
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// C-1196, decision 14.164 (`health.md` §6): a bus serve that ends on a
+/// failure of its transport was never started again, its reports
+/// discarded, and the App went on with no bus. It rejoins by itself, on
+/// gRPC's connection backoff (1 s, then 1.6 times longer, a fifth of it
+/// taken off at random) waited out on the host's timer; meanwhile its
+/// handler reports BEHIND and the runtime stays ready; each failure is
+/// counted (`angzarr.serve_failed`, per subscription and reason); and the
+/// rejoined serve hands the handler what it is owed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
+    let store = MemoryStore::new();
+    let seen = Seen::default();
+    let held = Held::default();
+    let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    let subscription =
+        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let app = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .wait_with(Arc::new(held.clone()))
+        .metrics(metrics.clone())
+        .bus_over(Flaky::over(&store, 2), [subscription])
+        .start()
+        .await
+        .expect("the bus serves");
+    let caught_up = app.caught_up().expect("it serves a bus");
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+
+    until(|| held.waits.lock().unwrap().len() == 1).await;
+    assert!(
+        !caught_up.is("projector-table-seen"),
+        "behind while rejoining"
+    );
+    assert!(app.runtime_conditions().statuses().readiness);
+    held.go.notify_one();
+    until(|| held.waits.lock().unwrap().len() == 2).await;
+    held.go.notify_one();
+    until(|| !seen.pages().is_empty()).await;
+
+    // The transport's failure, as the bus carries it: the store's
+    // unavailable, under its code.
+    let down = angzarr_embedded::KernelError::Store(super::reported(Misconfigured::NoSpawner));
+    let reason = coded_diagnostic::Diagnostic::code(&down).to_string();
+    assert_eq!(
+        *held.waits.lock().unwrap(),
+        [Duration::from_millis(900), Duration::from_millis(1440)],
+        "1 s, then 1.6 s, each less a tenth (a draw of 0.5 of 0.2's jitter)"
+    );
+    assert_eq!(metrics.serve_failures("projector-table-seen", &reason), 2);
+    app.shutdown().await;
+}
+
+/// Decision 14.164 (`health.md` §6): the rejoin's backoff is the host's to
+/// override; a host's backoff is the one waited out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serve_rejoins_on_the_hosts_own_backoff() {
+    let store = MemoryStore::new();
+    let seen = Seen::default();
+    let held = Held::default();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    let subscription =
+        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let backoff = angzarr_embedded::angzarr_bus::RetryPolicy {
+        cap: None,
+        initial: Duration::from_millis(30),
+        multiplier: 1.0,
+        max: Duration::from_millis(30),
+        jitter: 0.0,
+    };
+    let app = App::builder(OneStore::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .wait_with(Arc::new(held.clone()))
+        .rejoin_on(backoff)
+        .bus_over(Flaky::over(&store, 1), [subscription])
+        .start()
+        .await
+        .expect("the bus serves");
+    until(|| held.waits.lock().unwrap().len() == 1).await;
+    assert_eq!(*held.waits.lock().unwrap(), [Duration::from_millis(30)]);
+    held.go.notify_one();
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+    until(|| !seen.pages().is_empty()).await;
+    app.shutdown().await;
 }

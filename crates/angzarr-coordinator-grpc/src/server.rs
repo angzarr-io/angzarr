@@ -7,7 +7,9 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::Spawn;
+use angzarr_proto::v1::RuntimeCondition;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio_stream::wrappers::TcpListenerStream;
@@ -390,12 +392,17 @@ where
 }
 
 /// The server, being built: services, and the listeners they are served on.
-/// It always serves `grpc.health.v1.Health`.
+/// It always serves `grpc.health.v1.Health`, with the runtime's named
+/// statuses (decision 14.164): `angzarr-liveness`, `angzarr-readiness` and
+/// the overall `""`, each following the runtime's conditions
+/// ([`Server::runtime`]; a runtime with none given has none, so is ready).
 pub struct Server {
     routes: Routes,
     health: HealthReporter,
     listeners: Vec<Listener>,
     spawn: Arc<dyn Spawn>,
+    /// The runtime's conditions, when given ([`Server::runtime`]).
+    runtime: Option<RuntimeConditions>,
 }
 
 impl Server {
@@ -411,7 +418,19 @@ impl Server {
             health,
             listeners: Vec::new(),
             spawn,
+            runtime: None,
         }
+    }
+
+    /// The runtime whose health this server serves: its conditions, the
+    /// runtime's own (an angzarr-embedded application's, a coordinator's),
+    /// shared with it. Its statuses are set before the server serves and
+    /// again at each change, until shutdown, by one task handed to the
+    /// host's spawner ([`crate::runtime`]). A server given no runtime has
+    /// no condition but its own STOPPING at shutdown, and follows nothing.
+    pub fn runtime(mut self, conditions: RuntimeConditions) -> Server {
+        self.runtime = Some(conditions);
+        self
     }
 
     /// Serve `service` on every listener.
@@ -440,12 +459,20 @@ impl Server {
 
     /// Bind every listener, then serve. Every declaration is checked first
     /// (nothing is bound for a refused one), and a listener that fails to
-    /// bind leaves no socket behind of the ones already bound. Health is
-    /// SERVING when this returns.
+    /// bind leaves no socket behind of the ones already bound. The
+    /// runtime's three statuses are registered, as its conditions say,
+    /// before any listener serves (a name not registered answers
+    /// NOT_FOUND, which every probe counts a failure), and, for a runtime
+    /// given ([`Server::runtime`]), followed at each change by a task
+    /// handed to the host's spawner.
     pub async fn bind(self) -> Result<Running, ListenError> {
         for listener in &self.listeners {
             listener.check()?;
         }
+        let conditions = self.runtime.clone().unwrap_or_default();
+        let seen = conditions.version();
+        let applied = conditions.statuses();
+        crate::runtime::apply(&self.health, applied, None).await;
         let routes = self.routes.prepare();
         let (stop, _) = watch::channel(false);
         let mut running = Running {
@@ -453,6 +480,7 @@ impl Server {
                 endpoints: Vec::new(),
             },
             health: self.health,
+            conditions,
             stop,
             severance: Severance::new(),
             spawn: self.spawn,
@@ -514,10 +542,15 @@ impl Server {
                 }
             }
         }
-        running
-            .health
-            .set_service_status("", ServingStatus::Serving)
-            .await;
+        if self.runtime.is_some() {
+            let follow = crate::runtime::follow(
+                running.health.clone(),
+                running.conditions.clone(),
+                (seen, applied),
+                running.stop.subscribe(),
+            );
+            running.spawn.spawn(Box::pin(follow));
+        }
         Ok(running)
     }
 }
@@ -580,6 +613,8 @@ impl Health {
 pub struct Running {
     bound: Bound,
     health: HealthReporter,
+    /// The runtime's conditions, whose statuses the health service serves.
+    conditions: RuntimeConditions,
     stop: watch::Sender<bool>,
     severance: Severance,
     /// The host's spawner, which runs each listener's task.
@@ -673,11 +708,16 @@ impl Running {
         self.stop_within(Some(grace)).await
     }
 
-    /// Stop, ending every connection once `grace` (if any) has passed.
+    /// Stop, ending every connection once `grace` (if any) has passed. The
+    /// runtime is STOPPING first: readiness and `""` NOT_SERVING before a
+    /// listener stops, so a client watching health stops routing to it;
+    /// liveness stays SERVING through the drain, and is NOT_SERVING once
+    /// the server has stopped (decision 14.164, `health.md` §2).
     async fn stop_within(mut self, grace: Option<Duration>) -> Result<(), ListenError> {
-        self.health
-            .set_service_status("", ServingStatus::NotServing)
-            .await;
+        let before = self.conditions.statuses();
+        self.conditions.set(RuntimeCondition::Stopping, None);
+        let stopping = self.conditions.statuses();
+        crate::runtime::apply(&self.health, stopping, Some(before)).await;
         let _ = self.stop.send(true);
         let mut outcome = Ok(());
         match grace {
@@ -692,6 +732,12 @@ impl Running {
                 }
             }
         }
+        self.health
+            .set_service_status(
+                angzarr_ports::runtime_readiness::LIVENESS_SERVICE,
+                ServingStatus::NotServing,
+            )
+            .await;
         outcome
     }
 

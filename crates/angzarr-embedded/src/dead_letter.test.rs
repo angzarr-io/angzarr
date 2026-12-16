@@ -401,7 +401,7 @@ fn a_spec_keyed_errors_letter_carries_its_key_and_args() {
             ),
         ),
         (
-            KernelError::Store(crate::StoreError::Unavailable(angzarr_ports::Cause::new(
+            KernelError::Store(crate::StoreError::transient(angzarr_ports::Cause::new(
                 sqlite,
                 [("errno", angzarr_ports::Arg::Uint(5))],
             ))),

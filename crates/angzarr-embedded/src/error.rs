@@ -424,7 +424,9 @@ impl KernelError {
     /// and a chain too deep INTERNAL; a handler that could not be reached
     /// UNAVAILABLE (decision 14.49). The store failing to answer is
     /// `ANGZARR_REASON_STORE_UNAVAILABLE` (the store's failure its
-    /// `cause`), and an upcaster sidecar that could not be reached
+    /// `cause`), its connection lost for good `ANGZARR_REASON_STORE_LOST`
+    /// (UNAVAILABLE) and its content damaged `ANGZARR_REASON_STORE_DAMAGED`
+    /// (DATA_LOSS) (decision 14.164), and an upcaster sidecar that could not be reached
     /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate` and `cause`), each
     /// UNAVAILABLE, so that when the retries are spent the key is what is
     /// reported (decision 14.51).
@@ -460,10 +462,15 @@ impl KernelError {
                 ]
                 .into(),
             ),
-            KernelError::Store(error @ StoreError::Unavailable(_)) => (
-                AngzarrReason::StoreUnavailable,
-                super::route::flat_args(&store_report(error)),
-            ),
+            KernelError::Store(error @ StoreError::Unavailable { .. }) => {
+                (AngzarrReason::StoreUnavailable, store_cause_args(error))
+            }
+            KernelError::Store(error @ StoreError::Lost { .. }) => {
+                (AngzarrReason::StoreLost, store_cause_args(error))
+            }
+            KernelError::Store(error @ StoreError::Damaged { .. }) => {
+                (AngzarrReason::StoreDamaged, store_cause_args(error))
+            }
             KernelError::Upcast {
                 stream,
                 error: error @ UpcastError::Unavailable { .. },
@@ -543,6 +550,14 @@ impl KernelError {
 
 /// A store's error as a report: angzarr-ports' code and args, as
 /// [`KernelError::Store`] forwards them.
+/// A store's failure to answer as its key's args: its `cause` alone,
+/// flattened, never the `class` the runtime reads (decision 14.164).
+fn store_cause_args(error: &StoreError) -> Vec<(String, String)> {
+    (super::route::flat_args(&store_report(error)).into_iter())
+        .filter(|(name, _)| name != "class")
+        .collect()
+}
+
 fn store_report(error: &StoreError) -> Report {
     store_args(error)
         .into_iter()

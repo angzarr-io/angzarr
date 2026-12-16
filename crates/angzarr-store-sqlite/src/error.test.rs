@@ -119,7 +119,7 @@ fn a_failure_reaches_the_ports_with_the_drivers_code_and_text() {
         errno: Some(5),
         detail: "database is locked".to_string(),
     };
-    let StoreError::Unavailable(cause) = StoreError::Unavailable(locked.cause()) else {
+    let StoreError::Unavailable { cause, .. } = StoreError::transient(locked.cause()) else {
         panic!("unavailable");
     };
     assert_eq!(cause.code, code!("unavailable"));
@@ -137,7 +137,7 @@ fn a_failure_reaches_the_ports_with_the_drivers_code_and_text() {
             " errno=5 ext_err_txt=\"database is locked\""
         )
     );
-    let StoreError::Unavailable(cause) = unavailable("pool timed out") else {
+    let StoreError::Unavailable { cause, .. } = unavailable("pool timed out") else {
         panic!("unavailable");
     };
     assert_eq!(
@@ -151,8 +151,8 @@ fn a_failure_reaches_the_ports_with_the_drivers_code_and_text() {
         [("ext_err_txt", Arg::Str("pool timed out".to_string()))],
         "no errno where the driver gave none"
     );
-    let StoreError::Unavailable(cause) = damaged(26, "file is not a database".to_string()) else {
-        panic!("unavailable");
+    let StoreError::Damaged { cause } = damaged(26, "file is not a database".to_string()) else {
+        panic!("damaged");
     };
     assert_eq!(cause.code, code!("damaged-file"));
     assert_eq!(
@@ -180,7 +180,6 @@ fn every_cause_has_this_crates_code_once() {
             code!("damaged-file"),
             code!("no-data-version"),
             code!("connection-lost"),
-            code!("migrations-pending"),
             code!("bad-root"),
             code!("bad-dead-letter-place"),
             code!("bad-replay-outcome"),
@@ -193,12 +192,13 @@ fn every_cause_has_this_crates_code_once() {
     );
 }
 
-/// SQLite's own error, as a cause: its primary result code (the low byte
-/// of the extended code the driver reports) as `errno`, its text verbatim
+/// SQLite's own error, as a cause: its whole extended result code, as the
+/// driver reports it, as `errno` (decision 14.164: the class is read from
+/// all of it, and an operator needs all of it), its text verbatim
 /// as `ext_err_txt`, whether the driver's error comes alone or inside the
 /// migrator's.
 #[tokio::test]
-async fn sqlites_error_carries_its_primary_code_and_its_text() {
+async fn sqlites_error_carries_its_extended_code_and_its_text() {
     use sqlx::{ConnectOptions, Executor};
     use std::str::FromStr;
     let mut conn = sqlx::sqlite::SqliteConnectOptions::from_str("sqlite::memory:")
@@ -221,10 +221,10 @@ async fn sqlites_error_carries_its_primary_code_and_its_text() {
         .to_string();
     // SQLITE_CONSTRAINT_UNIQUE is 2067; its primary code, SQLITE_CONSTRAINT, 19.
     let expected = vec![
-        ("errno", Arg::Uint(19)),
+        ("errno", Arg::Uint(2067)),
         ("ext_err_txt", Arg::Str(text.clone())),
     ];
-    let StoreError::Unavailable(cause) = super::unavailable(error) else {
+    let StoreError::Unavailable { cause, .. } = super::unavailable(error) else {
         panic!("unavailable");
     };
     assert_eq!(cause.args, expected);
@@ -233,7 +233,7 @@ async fn sqlites_error_carries_its_primary_code_and_its_text() {
         .await
         .expect_err("still a second 1");
     let migrating = sqlx::migrate::MigrateError::Execute(again);
-    let StoreError::Unavailable(cause) = super::unavailable(migrating) else {
+    let StoreError::Unavailable { cause, .. } = super::unavailable(migrating) else {
         panic!("unavailable");
     };
     assert_eq!(cause.args, expected, "the migrator's, the driver's within");
@@ -250,8 +250,8 @@ fn the_sample_damage_reports_two_problems_in_order() {
 /// found, under its own code.
 #[test]
 fn a_root_of_the_wrong_length_is_a_failure_naming_its_length() {
-    let StoreError::Unavailable(cause) = bad_root(3) else {
-        panic!("unavailable");
+    let StoreError::Damaged { cause } = bad_root(3) else {
+        panic!("damaged");
     };
     assert_eq!(cause.code, code!("bad-root"));
     assert_eq!(cause.args, [("length", Arg::Uint(3))]);
@@ -261,18 +261,19 @@ fn a_root_of_the_wrong_length_is_a_failure_naming_its_length() {
 /// under its own code, with no args.
 #[test]
 fn no_data_version_is_a_failure_under_its_own_code() {
-    let StoreError::Unavailable(cause) = no_data_version() else {
+    let StoreError::Unavailable { cause, .. } = no_data_version() else {
         panic!("unavailable");
     };
     assert_eq!(cause.code, code!("no-data-version"));
     assert!(cause.args.is_empty(), "{:?}", cause.args);
 }
 
-/// A database error's `errno` is SQLite's PRIMARY result code: a missing
-/// table is code 1, and a unique violation, whose extended code is 1555, is
-/// reported as 19 (the low byte).
+/// A database error's `errno` is SQLite's whole EXTENDED result code
+/// (decision 14.164): a missing table is code 1, and a primary-key
+/// violation is reported as its extended code, 1555, never its low byte,
+/// 19.
 #[tokio::test]
-async fn a_database_error_carries_sqlites_primary_result_code() {
+async fn a_database_error_carries_sqlites_extended_result_code() {
     let mut conn = sqlx::SqliteConnection::connect("sqlite::memory:")
         .await
         .unwrap();
@@ -293,7 +294,7 @@ async fn a_database_error_carries_sqlites_primary_result_code() {
         .execute(&mut conn)
         .await
         .unwrap_err();
-    assert_eq!(Driven::errno(&twice), Some(19));
+    assert_eq!(Driven::errno(&twice), Some(1555));
     assert_eq!(
         Driven::errno(&sqlx::Error::PoolTimedOut),
         None,
@@ -307,4 +308,113 @@ async fn a_database_error_carries_sqlites_primary_result_code() {
 fn an_error_that_is_not_the_databases_has_no_result_code() {
     assert_eq!(Driven::errno(&"pool timed out"), None);
     assert_eq!(Driven::text(&"pool timed out"), "pool timed out");
+}
+
+/// An error of SQLite's whose extended result code the test names.
+struct Coded(u64);
+
+impl std::fmt::Display for Coded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "code {}", self.0)
+    }
+}
+
+impl Driven for Coded {
+    fn errno(&self) -> Option<u64> {
+        Some(self.0)
+    }
+}
+
+/// The class a failure to answer is in, as the table names it.
+fn class_of(error: &StoreError) -> &'static str {
+    use angzarr_ports::Unavailability::{Transient, Unwritable};
+    match error {
+        StoreError::Unavailable {
+            class: Transient, ..
+        } => "transient",
+        StoreError::Unavailable {
+            class: Unwritable, ..
+        } => "unwritable",
+        StoreError::Lost { .. } => "lost",
+        StoreError::Damaged { .. } => "damaged",
+        other => panic!("not a failure to answer: {other:?}"),
+    }
+}
+
+/// Decision 14.164's table for the reference adapter (`health.md` §5): a
+/// store's failure is classed by SQLite's whole extended result code, so a
+/// runtime drains for a full disk, restarts for a moved file or a failed
+/// fsync, alerts for damage, and does nothing for contention. A class read
+/// from the primary byte alone would restart for nothing (a failed fsync is
+/// an IOERR) and drain for a truncated file.
+#[test]
+fn a_failure_is_classed_by_sqlites_extended_result_code() {
+    let table: &[(u64, &str)] = &[
+        (5, "transient"),    // SQLITE_BUSY
+        (517, "transient"),  // SQLITE_BUSY_SNAPSHOT
+        (6, "transient"),    // SQLITE_LOCKED
+        (262, "transient"),  // SQLITE_LOCKED_SHAREDCACHE
+        (19, "transient"),   // SQLITE_CONSTRAINT: not the medium's
+        (13, "unwritable"),  // SQLITE_FULL
+        (10, "unwritable"),  // SQLITE_IOERR
+        (266, "unwritable"), // SQLITE_IOERR_READ
+        (778, "unwritable"), // SQLITE_IOERR_WRITE
+        (8, "unwritable"),   // SQLITE_READONLY
+        (264, "unwritable"), // SQLITE_READONLY_RECOVERY
+        (14, "unwritable"),  // SQLITE_CANTOPEN, at runtime
+        (1032, "lost"),      // SQLITE_READONLY_DBMOVED
+        (1034, "lost"),      // SQLITE_IOERR_FSYNC
+        (522, "damaged"),    // SQLITE_IOERR_SHORT_READ
+        (8458, "damaged"),   // SQLITE_IOERR_CORRUPTFS
+        (11, "damaged"),     // SQLITE_CORRUPT
+        (267, "damaged"),    // SQLITE_CORRUPT_VTAB
+        (26, "damaged"),     // SQLITE_NOTADB
+    ];
+    for (code, expected) in table {
+        let error = unavailable(Coded(*code));
+        let (StoreError::Unavailable { cause, .. }
+        | StoreError::Lost { cause }
+        | StoreError::Damaged { cause }) = &error
+        else {
+            panic!("{code}: {error:?}");
+        };
+        assert!(
+            cause.args.contains(&("errno", Arg::Uint(*code))),
+            "{code}: the cause keeps the whole code: {cause:?}"
+        );
+        assert_eq!(class_of(&error), *expected, "SQLite code {code}");
+    }
+    assert_eq!(
+        class_of(&unavailable("pool timed out")),
+        "transient",
+        "a driver failure with no code of SQLite's is transient"
+    );
+}
+
+/// A store opened with migrations pending and told not to run them is
+/// refused at open with the ports' own variant (decision 14.164's refused
+/// at open), naming how many are pending, never a failure to answer: no
+/// retry mends it.
+#[test]
+fn migrations_pending_is_refused_at_open_naming_how_many() {
+    assert_eq!(
+        super::migrations_pending(2, 9),
+        StoreError::MigrationsPending { pending: 7 }
+    );
+}
+
+/// A backup the open must take that cannot be created is refused at open
+/// with the ports' own variant, its target and the system's text as its
+/// cause (decision 14.164).
+#[test]
+fn a_backup_that_cannot_be_created_is_refused_at_open() {
+    let error = super::backup_uncreatable(
+        std::path::Path::new("/x/state.db.pre-4"),
+        &std::io::Error::other("Permission denied"),
+    );
+    let StoreError::BackupUncreatable { target, cause } = error else {
+        panic!("backup uncreatable");
+    };
+    assert_eq!(target, "/x/state.db.pre-4");
+    assert_eq!(cause.code, code!("backup-uncreatable"));
 }

@@ -136,7 +136,7 @@ impl Positions for SelfMarked {
             marks.push((stream.clone(), mark));
         }
         Box::pin(std::future::ready(match failed {
-            true => Err(StoreError::Unavailable(angzarr_ports::Cause::new(
+            true => Err(StoreError::transient(angzarr_ports::Cause::new(
                 "x-record-refused",
                 [],
             ))),

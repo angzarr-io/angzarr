@@ -415,7 +415,7 @@ fn test_a_database_that_does_not_open_fails_with_the_stores_error() {
         .map(drop)
         .unwrap_err();
     assert!(
-        matches!(store_cause(&error), StoreError::Unavailable(cause) if cause.code == sqlite_unavailable()),
+        matches!(store_cause(&error), StoreError::Unavailable { cause, .. } if cause.code == sqlite_unavailable()),
         "the store's: {error}"
     );
 }
@@ -624,7 +624,7 @@ fn test_a_database_that_cannot_be_read_fails_a_read() {
         .map(|found| found.is_some())
         .unwrap_err();
     assert!(
-        matches!(store_cause(&error), StoreError::Unavailable(_)),
+        matches!(store_cause(&error), StoreError::Damaged { .. }),
         "{error:?}"
     );
 }
@@ -736,7 +736,7 @@ fn test_a_check_that_cannot_run_fails_with_the_stores_error() {
         .unwrap_err();
     assert_eq!(store_cause(&failed), &direct);
     assert!(
-        matches!(&direct, StoreError::Unavailable(cause) if cause.code == sqlite_unavailable()),
+        matches!(&direct, StoreError::Unavailable { cause, .. } if cause.code == sqlite_unavailable()),
         "{direct}"
     );
 }

@@ -1,0 +1,293 @@
+//! An application's own readiness (decision 14.164; angzarr-project's
+//! `health.md` §2 to §5): STARTING from its builder to the end of its
+//! start, STOPPING from its shutdown, and its calls' store outcomes
+//! setting and clearing the store's conditions.
+
+use std::sync::Arc;
+
+use angzarr_embedded::angzarr_ports::runtime_readiness::Statuses;
+use angzarr_embedded::angzarr_ports::{BoxFuture, Cause};
+use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::v1::{
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, RuntimeCondition, StateDescriptor,
+    Uuid,
+};
+use angzarr_embedded::{
+    Any, Failure, KernelError, Misconfigured, Registry, Sampled, StoreError, Timestamp, Wait,
+};
+use angzarr_ports::faulty::{Fault, FaultyStore};
+use angzarr_ports::memory::MemoryStore;
+
+use crate::{App, OneStore};
+
+const SEAT: &str = "test.table.v1.Seat";
+const SEATED: &str = "test.table.v1.Seated";
+
+/// A table that answers its one command with its one event.
+struct Table;
+
+impl CommandHandler for Table {
+    fn name(&self) -> &str {
+        "Table"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        vec![SEAT.to_string()]
+    }
+
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        Ok(cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                events: vec![Any {
+                    type_url: format!("/{SEATED}"),
+                    value: Default::default(),
+                }],
+                state: None,
+            })),
+            rules_version: "1".to_string(),
+        })
+    }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("it takes no facts")
+    }
+}
+
+fn registry() -> Registry {
+    let descriptor = ComponentDescriptor {
+        name: "Table".to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+            aggregate: "table".to_string(),
+            state: Some(StateDescriptor {
+                type_name: "test.table.v1.State".to_string(),
+            }),
+            commands: vec![CommandDescriptor {
+                type_name: SEAT.to_string(),
+                emits: vec![SEATED.to_string()],
+                ..Default::default()
+            }],
+            ..AggregateDescriptor::default()
+        })),
+    };
+    let mut registry = Registry::new();
+    registry
+        .command_handler("table", Table, descriptor)
+        .unwrap();
+    registry
+}
+
+/// Command `n` to table `n`'s stream, as a client sends it.
+fn seat(n: u8) -> CommandBook {
+    CommandBook {
+        cover: Some(Cover {
+            aggregate: "table".to_string(),
+            root: Some(Uuid::from_bytes([n; 16])),
+            edition: None,
+        }),
+        page: Some(CommandPage {
+            payload: Some(Any {
+                type_url: format!("/{SEAT}"),
+                value: Default::default(),
+            }),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
+                handling: None,
+            })),
+            command_id: Some(Uuid::from_bytes([n; 16])),
+            ..CommandPage::default()
+        }),
+    }
+}
+
+fn sampled(n: u8) -> Sampled {
+    Sampled {
+        now: Timestamp {
+            seconds: i64::from(n),
+            nanos: 0,
+        },
+        command_id: Uuid::from_bytes([0x70 | n; 16]),
+    }
+}
+
+/// The host's timer, its waits over at once: a retry runs straight after
+/// its failure, so no test waits out a backoff.
+struct Instant;
+
+impl Wait for Instant {
+    fn wait(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+type Faulty = OneStore<FaultyStore<MemoryStore>>;
+
+async fn started() -> App<Faulty> {
+    App::builder(
+        OneStore::new(FaultyStore::new(MemoryStore::new())),
+        registry(),
+    )
+    .spawn_on(crate::counted::current())
+    .wait_with(Arc::new(Instant))
+    .start()
+    .await
+    .unwrap()
+}
+
+fn conditions_of(app: &App<Faulty>) -> Vec<i32> {
+    app.runtime_readiness().conditions
+}
+
+/// C-1185, C-1186, C-1199 (`health.md` §2): the host hands the builder's
+/// conditions to its server before it binds, so the runtime reports
+/// STARTING (alive, not ready) through its start and resume, then ready,
+/// and STOPPING (drained, still alive) from the moment its shutdown
+/// begins.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
+    let builder = App::builder(OneStore::new(MemoryStore::new()), registry())
+        .spawn_on(crate::counted::current());
+    let conditions = builder.runtime_conditions();
+    assert_eq!(
+        conditions.readiness().conditions,
+        vec![RuntimeCondition::Starting as i32]
+    );
+    assert_eq!(
+        conditions.statuses(),
+        Statuses {
+            liveness: true,
+            readiness: false,
+            overall: false
+        }
+    );
+    let app = builder.start().await.unwrap();
+    assert!(app.runtime_readiness().conditions.is_empty());
+    assert!(
+        conditions.statuses().overall,
+        "the host's handle is the App's"
+    );
+    app.shutdown().await;
+    assert_eq!(
+        conditions.readiness().conditions,
+        vec![RuntimeCondition::Stopping as i32]
+    );
+    assert!(conditions.statuses().liveness, "a stop is no restart");
+}
+
+/// C-1194's rule (`health.md` §2): an application whose start is refused
+/// never reports ready: it stays STARTING.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_refused_at_start_never_reports_ready() {
+    let builder = App::builder(OneStore::new(MemoryStore::new()), registry());
+    let conditions = builder.runtime_conditions();
+    assert_eq!(builder.start().await.err(), Some(Misconfigured::NoSpawner));
+    assert!(conditions.holds(RuntimeCondition::Starting));
+    assert!(!conditions.statuses().readiness);
+}
+
+/// C-1187 and C-1188 (`health.md` §4): a command whose write the store's
+/// medium refuses is answered UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE`
+/// and drains the application (UNWRITABLE, with the store's failure),
+/// never restarting it; the next write that commits clears it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
+    let app = started().await;
+    let full = StoreError::unwritable(Cause::new("x-disk-full", []));
+    app.stores()
+        .get()
+        .fail(std::iter::repeat_n(Fault::Error(full), 16));
+    let refused = app.handle(seat(1), &sampled(1)).await;
+    let Err(Failure::Kernel(error @ KernelError::Store(StoreError::Unavailable { .. }))) = &refused
+    else {
+        panic!("not the store's failure: {refused:?}");
+    };
+    assert_eq!(
+        error.as_coded().unwrap().code,
+        "ANGZARR_REASON_STORE_UNAVAILABLE"
+    );
+    assert_eq!(
+        conditions_of(&app),
+        vec![RuntimeCondition::Unwritable as i32]
+    );
+    assert!(app.runtime_conditions().statuses().liveness);
+
+    app.stores().get().fail([]);
+    app.handle(seat(2), &sampled(2)).await.unwrap();
+    assert!(conditions_of(&app).is_empty());
+    app.shutdown().await;
+}
+
+/// C-1189 (`health.md` §4): lock contention never drains the application.
+#[tokio::test(flavor = "multi_thread")]
+async fn contention_never_drains_the_app() {
+    let app = started().await;
+    app.stores()
+        .get()
+        .fail(std::iter::repeat_n(Fault::Unavailable, 16));
+    assert!(app.handle(seat(1), &sampled(1)).await.is_err());
+    assert!(conditions_of(&app).is_empty());
+    assert!(app.runtime_conditions().statuses().readiness);
+    app.shutdown().await;
+}
+
+/// C-1191 (`health.md` §5): a store lost for good is answered
+/// UNAVAILABLE `ANGZARR_REASON_STORE_LOST` and takes liveness down; a
+/// damaged one is DATA_LOSS `ANGZARR_REASON_STORE_DAMAGED` and drains
+/// without restarting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_store_takes_liveness_down_and_a_damaged_one_drains() {
+    for (error, key, condition, live) in [
+        (
+            StoreError::Lost {
+                cause: Cause::new("x-moved", []),
+            },
+            "ANGZARR_REASON_STORE_LOST",
+            RuntimeCondition::StoreLost,
+            false,
+        ),
+        (
+            StoreError::Damaged {
+                cause: Cause::new("x-corrupt", []),
+            },
+            "ANGZARR_REASON_STORE_DAMAGED",
+            RuntimeCondition::StoreDamaged,
+            true,
+        ),
+    ] {
+        let app = started().await;
+        app.stores()
+            .get()
+            .fail(std::iter::repeat_n(Fault::Error(error), 16));
+        let Err(Failure::Kernel(refused)) = app.handle(seat(1), &sampled(1)).await else {
+            panic!("not a failure");
+        };
+        assert_eq!(refused.as_coded().unwrap().code, key);
+        assert_eq!(conditions_of(&app), vec![condition as i32]);
+        assert_eq!(app.runtime_conditions().statuses().liveness, live);
+        app.shutdown().await;
+    }
+}
+
+/// Decision 14.164 (child-protocol.md §2): the names a runtime serves its
+/// readiness and liveness under (angzarr-ports') are the ones the child
+/// protocol declares, which a host probes a child by: one spelt otherwise
+/// is a child the host finds NOT_FOUND.
+#[test]
+fn the_runtimes_status_names_are_the_child_protocols() {
+    use angzarr_embedded::angzarr_ports::runtime_readiness;
+    use angzarr_proto_transport_embedded::child_protocol;
+    assert_eq!(
+        runtime_readiness::READINESS_SERVICE,
+        child_protocol::READINESS_SERVICE
+    );
+    assert_eq!(
+        runtime_readiness::LIVENESS_SERVICE,
+        child_protocol::LIVENESS_SERVICE
+    );
+}

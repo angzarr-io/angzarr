@@ -51,7 +51,7 @@ pub struct RemoteStore {
 /// A call that did not come back as an answer, as the store's own error:
 /// the status's code and message as data.
 pub(crate) fn unavailable(status: &Status) -> StoreError {
-    StoreError::Unavailable(Cause::new(
+    StoreError::transient(Cause::new(
         "angzarr-store-remote-call",
         [
             ("status", Arg::Str(format!("{:?}", status.code()))),

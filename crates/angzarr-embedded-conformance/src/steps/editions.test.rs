@@ -963,10 +963,7 @@ impl EditionStore {
             return Ok(false);
         }
         if self.fails(cover) {
-            return Err(StoreError::Unavailable(Cause::new(
-                "edition-store-down",
-                [],
-            )));
+            return Err(StoreError::transient(Cause::new("edition-store-down", [])));
         }
         let head = slice.next_sequence;
         let page = angzarr_embedded::angzarr_ports::edition_ended(head, meta);

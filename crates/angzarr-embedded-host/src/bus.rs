@@ -29,25 +29,38 @@
 //! transport closed), then the children, then the stores; dropping the App
 //! tells the bus to stop, and the serve drains on its own.
 //!
+//! **Rejoin.** A serve that ends on a failure (a transport that fails, a
+//! subscription that cannot be reopened) is served again by the App, never
+//! by the host's code or a restart (decision 14.164; angzarr-project's
+//! `health.md` §6): on [`REJOIN`]'s backoff or the host's, waited out on
+//! the host's timer and reset once a rejoined serve receives a message.
+//! Meanwhile its handlers report BEHIND (the bus's caught-up handle clears
+//! as a serve ends) and the runtime's readiness is untouched. Each failure
+//! is logged (`angzarr_embedded::log::serve_failed`) and counted
+//! (`angzarr.serve_failed`, once for each subscription the serve served).
+//!
 //! A transport's failure is the store's `Unavailable` as the bus sees it,
 //! its cause `angzarr-embedded-host-bus-transport`: the transport's code
 //! and its own text as data.
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
     self, CaughtUp, Delivery, Feed, Following, Handler, MaybeSend, Opening, PullTransport, Pumped,
-    Served, Settle, Stop, StopHandle, Subscription,
+    RetryPolicy, Served, Settle, Stop, StopHandle, Subscription,
 };
+use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::ComponentKind;
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Outbox, Processed,
-    ReadStore, RuntimeMemory, Spawn, Store, StoreError, Timestamp, Watch,
+    ReadStore, RuntimeMemory, Spawn, Store, StoreError, Timestamp, Wait, Watch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
@@ -66,7 +79,7 @@ const TRANSPORT: &str = "angzarr-embedded-host-bus-transport";
 /// `error`, a transport's, as the store's error the bus carries: its code
 /// and its text, as data.
 fn reported(error: impl Diagnostic) -> StoreError {
-    StoreError::Unavailable(Cause::new(
+    StoreError::transient(Cause::new(
         TRANSPORT,
         [
             ("transport_code", Arg::Str(error.code().to_string())),
@@ -129,6 +142,21 @@ where
     }
 }
 
+/// gRPC's connection backoff, what a bus serve that ended on a failure
+/// rejoins on until the host gives another
+/// ([`AppBuilder::rejoin_on`](crate::AppBuilder::rejoin_on)): 1 s, each
+/// wait 1.6 times the one before, at most 120 s, a fifth of each taken off
+/// at random (decision 14.164; angzarr-project's `health.md` §6; gRPC's
+/// `connection-backoff.md`, whose jitter is either side of the wait, where
+/// the bus's [`RetryPolicy`] takes it off only).
+pub(crate) const REJOIN: RetryPolicy = RetryPolicy {
+    cap: None,
+    initial: Duration::from_secs(1),
+    multiplier: 1.6,
+    max: Duration::from_secs(120),
+    jitter: 0.2,
+};
+
 /// What a bus's serve ends with: what it served, or why it stopped.
 pub(crate) type Ended = Result<Served, KernelError>;
 
@@ -156,11 +184,12 @@ fn wall_clock() -> Timestamp {
 }
 
 /// Every subscription subscribed on `bus`, then `told` how they came out,
-/// then the bus served until `stop`.
+/// then the bus served until `stop`, rejoined after each failure
+/// ([`Rejoin`]).
 async fn serve<B>(
     mut bus: B,
     subscriptions: Vec<BusSubscription>,
-    caught_up: CaughtUp,
+    (caught_up, rejoin): (CaughtUp, Rejoin<'_>),
     stop: Stop,
     told: oneshot::Sender<Subscribed>,
 ) -> Ended
@@ -172,6 +201,7 @@ where
         Error = KernelError,
     >,
 {
+    let names: Vec<String> = kinds(&subscriptions).into_keys().collect();
     for subscription in subscriptions {
         if let Err(refused) = bus.subscribe(subscription) {
             drop(told.send(Err(refused)));
@@ -179,7 +209,74 @@ where
         }
     }
     drop(told.send(Ok(caught_up)));
-    bus.serve(stop, |_: &angzarr_bus::Report<'_>| {}).await
+    let mut attempt = 0;
+    loop {
+        let received = AtomicBool::new(false);
+        let served = bus.serve(stop.clone(), |report| heard(report, &received));
+        let failure = match served.await {
+            Ok(served) => return Ok(served),
+            Err(failure) => failure,
+        };
+        if received.load(Ordering::Relaxed) {
+            attempt = 0;
+        }
+        rejoin.failed(&names, &failure);
+        if !rejoin.after(attempt, &stop).await {
+            return Err(failure);
+        }
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+/// Whether `report` says the serve received a message: an item handled
+/// or failed (an unstarted subscription received none).
+fn heard(report: &angzarr_bus::Report<'_>, received: &AtomicBool) {
+    if matches!(
+        report,
+        angzarr_bus::Report::Handled { .. } | angzarr_bus::Report::Failed(_)
+    ) {
+        received.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How a serve that ended on a failure rejoins (decision 14.164;
+/// angzarr-project's `health.md` §6): on `backoff`, waited out on `wait`,
+/// each failure logged and counted on `metrics`.
+pub(crate) struct Rejoin<'r> {
+    pub(crate) backoff: RetryPolicy,
+    pub(crate) wait: &'r dyn Wait,
+    pub(crate) metrics: &'r dyn Metrics,
+}
+
+impl Rejoin<'_> {
+    /// `failure`, the serve of `subscriptions`', reported: logged, and
+    /// counted once for each subscription it served.
+    fn failed(&self, subscriptions: &[String], failure: &KernelError) {
+        let reason = failure.code().to_string();
+        angzarr_embedded::log::serve_failed(&subscriptions.join(","), failure);
+        for subscription in subscriptions {
+            self.metrics.serve_failed(subscription, &reason);
+        }
+    }
+
+    /// Waited out the backoff after rejoin `attempt` (0: the first): whether
+    /// to rejoin, `false` once `stop` has fired.
+    async fn after(&self, attempt: u32, stop: &Stop) -> bool {
+        if stop.is_fired() {
+            return false;
+        }
+        let mut waited = self
+            .wait
+            .wait(self.backoff.after(attempt, self.wait.draw()));
+        let mut fired = std::pin::pin!(stop.fired());
+        std::future::poll_fn(|cx| {
+            if fired.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(false);
+            }
+            waited.as_mut().poll(cx).map(|()| true)
+        })
+        .await
+    }
 }
 
 /// The serve of a bus over `transport`, on `store`.
@@ -203,7 +300,8 @@ where
             );
             let bus = Bus::over(Pumped::new(Reported(transport)), host);
             let caught_up = bus.caught_up();
-            serve(bus, subscriptions, caught_up, stop, told).await
+            let rejoin = core.rejoin(&kernel);
+            serve(bus, subscriptions, (caught_up, rejoin), stop, told).await
         })
     })
 }
@@ -239,7 +337,8 @@ where
             .pushed_by(&*store);
             let bus = Bus::new(host);
             let caught_up = bus.caught_up();
-            serve(bus, subscriptions, caught_up, stop, told).await
+            let rejoin = core.rejoin(&kernel);
+            serve(bus, subscriptions, (caught_up, rejoin), stop, told).await
         })
     })
 }

@@ -67,7 +67,7 @@ impl OpenError {
                 [("path", text(path)), ("ext_err_txt", text(detail))],
             ),
         };
-        StoreError::Unavailable(cause)
+        StoreError::transient(cause)
     }
 }
 
@@ -120,7 +120,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
             path: format!("{}/store.db-wal", dir()),
             detail: "operation not permitted".to_string(),
         }),
-        Box::new(OpenError::Store(StoreError::Unavailable(
+        Box::new(OpenError::Store(StoreError::transient(
             angzarr_ports::Cause::new(
                 "angzarr-store-sqlite-unavailable",
                 [("ext_err_txt", angzarr_ports::Arg::Str("locked".to_string()))],

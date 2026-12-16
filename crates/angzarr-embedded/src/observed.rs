@@ -1,0 +1,175 @@
+//! A store whose calls' outcomes set and clear a runtime's conditions
+//! (decision 14.164; angzarr-project's `health.md` §3 to §5): [`Observed`],
+//! wrapping the store a runtime's calls are made on, so every write and
+//! read the kernel makes there is seen, whichever step makes it.
+//!
+//! | Outcome | Condition |
+//! |---|---|
+//! | a write fails in the unwritable class | UNWRITABLE set |
+//! | a write commits, or is refused for a race the store is sure of | UNWRITABLE cleared |
+//! | a read fails in the unwritable class | STORE_UNREADABLE set |
+//! | a read is answered | STORE_UNREADABLE cleared |
+//! | any call meets the store lost ([`StoreError::Lost`]) | STORE_LOST set (liveness) |
+//! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted ([`crate::log::store_damaged`]) |
+//!
+//! Each condition set carries the failure that set or last kept it, as a
+//! wire `Diagnostic`. Contention (the transient class) sets nothing: it
+//! passes, and counting it would flap readiness under load. STORE_LOST and
+//! STORE_DAMAGED are never cleared here: only a restart (and, for damage,
+//! an operator's repair) mends them.
+//!
+//! The outbox, the letter reads and the runtime state a store hands out
+//! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner
+//! store's, unobserved.
+
+use angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_ports::{
+    EventStore, Head, ListStreams, PositionKey, PositionStore, Processed, Slice, SnapshotStore,
+    StoreError, StreamRef, Unavailability, Uuid, Write, Written,
+};
+use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
+
+use crate::diagnostic::DiagnosticToWire;
+
+/// `store`, its calls' outcomes setting and clearing `conditions`.
+pub struct Observed<S> {
+    store: S,
+    conditions: RuntimeConditions,
+}
+
+impl<S> Observed<S> {
+    /// `store`, observed for `conditions`.
+    pub fn new(store: S, conditions: RuntimeConditions) -> Observed<S> {
+        Observed { store, conditions }
+    }
+
+    /// The store observed.
+    pub fn inner(&self) -> &S {
+        &self.store
+    }
+
+    /// `outcome`, a write's, seen: a commit, or a refusal the store is
+    /// sure of, clears UNWRITABLE (another writer committed meanwhile);
+    /// the medium refusing sets it.
+    fn wrote<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
+        match &outcome {
+            Ok(_) | Err(StoreError::Conflict { .. } | StoreError::PositionMoved { .. }) => {
+                self.conditions.clear(RuntimeCondition::Unwritable);
+            }
+            Err(error) => self.failed(error, RuntimeCondition::Unwritable),
+        }
+        outcome
+    }
+
+    /// `outcome`, a read's, seen: an answer clears STORE_UNREADABLE; the
+    /// medium refusing sets it.
+    fn answered<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
+        match &outcome {
+            Ok(_) => self.conditions.clear(RuntimeCondition::StoreUnreadable),
+            Err(error) => self.failed(error, RuntimeCondition::StoreUnreadable),
+        }
+        outcome
+    }
+
+    /// `error` seen: the medium refusing sets `unwritable` (UNWRITABLE on a
+    /// write, STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
+    /// STORE_DAMAGED and an alert; anything else nothing.
+    fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) {
+        let condition = match error {
+            StoreError::Unavailable {
+                class: Unavailability::Unwritable,
+                ..
+            } => unwritable,
+            StoreError::Lost { .. } => RuntimeCondition::StoreLost,
+            StoreError::Damaged { .. } => {
+                crate::log::store_damaged(error);
+                RuntimeCondition::StoreDamaged
+            }
+            _ => return,
+        };
+        self.conditions.set(condition, Some(error.to_wire()));
+    }
+}
+
+impl<S: EventStore> EventStore for Observed<S> {
+    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        self.wrote(self.store.write(write).await)
+    }
+
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.answered(self.store.read(stream, from, to).await)
+    }
+
+    async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        self.answered(self.store.head(stream).await)
+    }
+
+    async fn find_command(
+        &self,
+        stream: StreamRef<'_>,
+        command_id: Uuid,
+    ) -> Result<Vec<EventPage>, StoreError> {
+        self.answered(self.store.find_command(stream, command_id).await)
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.answered(self.store.covers(aggregate).await)
+    }
+
+    async fn health(&self) -> Result<(), StoreError> {
+        self.answered(self.store.health().await)
+    }
+
+    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
+        self.store.outbox()
+    }
+
+    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
+        self.store.letter_reads()
+    }
+
+    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
+        self.store.runtime_store()
+    }
+}
+
+impl<S: SnapshotStore> SnapshotStore for Observed<S> {
+    async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
+        self.answered(self.store.read_snapshot(stream).await)
+    }
+
+    async fn write_snapshot(
+        &self,
+        stream: StreamRef<'_>,
+        snapshot: &Snapshot,
+    ) -> Result<(), StoreError> {
+        self.wrote(self.store.write_snapshot(stream, snapshot).await)
+    }
+}
+
+impl<S: PositionStore> PositionStore for Observed<S> {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        self.answered(self.store.position(key).await)
+    }
+}
+
+impl<S: ListStreams> ListStreams for Observed<S> {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<Cover>, StoreError> {
+        self.answered(self.store.list_streams(aggregate).await)
+    }
+}
+
+impl<S: Processed> Processed for Observed<S> {
+    async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.answered(self.store.processed(handler).await)
+    }
+}
+
+#[cfg(test)]
+#[path = "observed.test.rs"]
+mod tests;

@@ -76,19 +76,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, Served};
+use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, RetryPolicy, Served};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, Mode};
 use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
+use angzarr_embedded::Observed;
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
 use angzarr_embedded::{
     CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
     HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
     Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StoreError, StreamRef, Wait,
 };
-use angzarr_proto::v1::ComponentKind;
+use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
 
@@ -467,6 +469,9 @@ pub struct AppBuilder<R: Stores> {
     /// The host's spawner ([`AppBuilder::spawn_on`]): none until given, and
     /// an application given none is refused at start.
     spawn: Option<Arc<dyn Spawn>>,
+    /// The runtime's own conditions (decision 14.164): STARTING until the
+    /// start has resumed and served ([`AppBuilder::runtime_conditions`]).
+    conditions: RuntimeConditions,
 }
 
 /// The kernel's ports and settings an [`App`] passes it, each the kernel's
@@ -480,6 +485,9 @@ struct Seams {
     sync_deadline: Option<Option<Duration>>,
     window_cap: Option<u64>,
     may_block: bool,
+    /// The backoff a bus serve that ended on a failure rejoins on
+    /// ([`AppBuilder::rejoin_on`]).
+    rejoin: RetryPolicy,
 }
 
 impl Default for Seams {
@@ -492,6 +500,7 @@ impl Default for Seams {
             sync_deadline: None,
             window_cap: None,
             may_block: true,
+            rejoin: crate::bus::REJOIN,
         }
     }
 }
@@ -515,6 +524,18 @@ impl<R: Stores> AppBuilder<R> {
     /// of the host's tokio runtime, with no thread of its own.
     pub fn wait_with(mut self, wait: Arc<dyn Wait>) -> AppBuilder<R> {
         self.seams.wait = wait;
+        self
+    }
+
+    /// The backoff its bus's serve rejoins on when it ends on a failure
+    /// (decision 14.164; angzarr-project's `health.md` §6): each wait
+    /// `initial` times `multiplier` to the attempt, at most `max`, less up
+    /// to `jitter` of it at random, waited out on [`AppBuilder::wait_with`]'s
+    /// timer, and back to the first once a rejoined serve receives a
+    /// message. `cap` is not read: a serve rejoins until stopped. Until
+    /// given, gRPC's connection backoff (`crate::bus::REJOIN`).
+    pub fn rejoin_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
+        self.seams.rejoin = backoff;
         self
     }
 
@@ -626,6 +647,10 @@ impl<R: Stores> AppBuilder<R> {
     /// in memory) fails the start with the bus's [`Misconfigured`]: no
     /// application runs with half its components, the host's children
     /// stopped and its stores closed again first ([`App::shutdown`]).
+    ///
+    /// Its runtime conditions ([`AppBuilder::runtime_conditions`]) hold
+    /// STARTING until all of that is done, and are cleared of it only
+    /// then: an application refused at start never reports ready.
     pub async fn start(self) -> Result<App<R>, Misconfigured> {
         let core = Arc::new(Core {
             registry: self.registry,
@@ -643,6 +668,7 @@ impl<R: Stores> AppBuilder<R> {
             exposed: self.exposed,
             resumed: Vec::new(),
             memories: Mutex::new(Vec::new()),
+            conditions: self.conditions,
         };
         let Some(spawn) = self.spawn else {
             app.shutdown().await;
@@ -666,6 +692,7 @@ impl<R: Stores> AppBuilder<R> {
                 }
             }
         }
+        app.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
     }
 }
@@ -767,6 +794,17 @@ impl<R: Stores> AppBuilder<R> {
         self.spawn = Some(spawn);
         self
     }
+
+    /// The runtime's own conditions (decision 14.164), shared: what the
+    /// host hands its server's health before it binds
+    /// (angzarr-coordinator-grpc's `Server::runtime`), so the runtime's
+    /// names are registered, readiness NOT_SERVING (STARTING) and liveness
+    /// SERVING, while [`AppBuilder::start`] resumes and serves. The started
+    /// [`App`] sets and clears the same conditions
+    /// ([`App::runtime_conditions`]).
+    pub fn runtime_conditions(&self) -> RuntimeConditions {
+        self.conditions.clone()
+    }
 }
 
 /// A running application: its registry, its stores, its kernel's settings
@@ -790,6 +828,8 @@ pub struct App<R: Stores = OneStore<SqliteStore>> {
     /// What it holds in memory of each store's handlers' failures, by
     /// the store's key ([`App::kernel_in`]).
     memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
+    /// The runtime's own conditions ([`App::runtime_conditions`]).
+    conditions: RuntimeConditions,
 }
 
 impl App {
@@ -884,6 +924,7 @@ impl<R: Stores> App<R> {
             exposed: BTreeMap::new(),
             bus: None,
             spawn: None,
+            conditions: RuntimeConditions::starting(),
         }
     }
 
@@ -965,6 +1006,16 @@ impl Core {
     pub(crate) fn wait(&self) -> &dyn Wait {
         &*self.seams.wait
     }
+
+    /// How its bus's serve rejoins after a failure, measuring through
+    /// `kernel`'s metrics.
+    pub(crate) fn rejoin<'k>(&'k self, kernel: &Kernel<'k>) -> crate::bus::Rejoin<'k> {
+        crate::bus::Rejoin {
+            backoff: self.seams.rejoin,
+            wait: self.wait(),
+            metrics: kernel.measured_by(),
+        }
+    }
 }
 
 impl<R: Stores> App<R> {
@@ -972,6 +1023,28 @@ impl<R: Stores> App<R> {
     /// kernel's store failure.
     async fn store_of(&self, key: &R::Key) -> Result<R::Store, KernelError> {
         self.stores.store(key).await.map_err(KernelError::Store)
+    }
+
+    /// The store of `key`, observed: every write and read the kernel makes
+    /// on it sets and clears the runtime's conditions ([`Observed`]).
+    async fn observed_of(&self, key: &R::Key) -> Result<Observed<R::Store>, KernelError> {
+        let store = self.store_of(key).await?;
+        Ok(Observed::new(store, self.conditions.clone()))
+    }
+
+    /// The runtime's own conditions (decision 14.164; `health.md` §3),
+    /// shared, as [`AppBuilder::runtime_conditions`] handed them: STOPPING
+    /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST and
+    /// STORE_DAMAGED as its calls' store outcomes say ([`Observed`]). A
+    /// component's conditions are never here ([`App::readiness`]).
+    pub fn runtime_conditions(&self) -> RuntimeConditions {
+        self.conditions.clone()
+    }
+
+    /// The runtime's own readiness now: [`App::runtime_conditions`]'
+    /// conditions and their failures.
+    pub fn runtime_readiness(&self) -> RuntimeReadiness {
+        self.conditions.readiness()
     }
 
     /// Runs the policy work the store of `key` still owes, by position
@@ -983,7 +1056,7 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
-        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
     }
@@ -1026,7 +1099,7 @@ impl<R: Stores> App<R> {
         book: CommandBook,
         sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
-        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
@@ -1044,7 +1117,7 @@ impl<R: Stores> App<R> {
         book: ReferenceBook,
         sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
-        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
@@ -1063,7 +1136,7 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
@@ -1081,7 +1154,7 @@ impl<R: Stores> App<R> {
         projectors: &[String],
         sampled: &Sampled,
     ) -> Result<HandledSync, Failure<Infallible>> {
-        let store = self.store_of(key).await.map_err(Failure::Kernel)?;
+        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let kernel = self.kernel_in(key);
         off_worker(
             self.core.seams.may_block,
@@ -1290,6 +1363,7 @@ impl<R: Stores> App<R> {
     /// done. What the bus served, how each child ended, and whether the
     /// stores closed.
     pub async fn shutdown(self) -> Shutdown {
+        self.conditions.set(RuntimeCondition::Stopping, None);
         let App {
             host, stores, bus, ..
         } = self;
@@ -1555,3 +1629,7 @@ where
 #[cfg(test)]
 #[path = "app.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "runtime_health.test.rs"]
+mod runtime_health_tests;

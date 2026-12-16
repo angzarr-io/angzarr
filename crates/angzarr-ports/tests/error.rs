@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use angzarr_ports::angzarr_proto::v1::{self, Cover};
-use angzarr_ports::{Arg, Cause, Recovery, StoreError, Suspension, Uuid};
+use angzarr_ports::{Arg, Cause, Recovery, StoreError, Suspension, Unavailability, Uuid};
 use coded_diagnostic::code;
 
 fn stream() -> Cover {
@@ -137,9 +137,28 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
-            StoreError::Unavailable(io()),
+            StoreError::transient(io()),
             code!("store-unavailable"),
             Retry,
+        ),
+        (
+            StoreError::Damaged { cause: io() },
+            code!("store-damaged"),
+            Bug,
+        ),
+        (StoreError::Lost { cause: io() }, code!("store-lost"), Retry),
+        (
+            StoreError::MigrationsPending { pending: 2 },
+            code!("store-migrations-pending"),
+            Invalid,
+        ),
+        (
+            StoreError::BackupUncreatable {
+                target: "state.db.pre-3".to_string(),
+                cause: io(),
+            },
+            code!("store-backup-uncreatable"),
+            Invalid,
         ),
         (
             StoreError::unreadable(stream(), 4, io()),
@@ -356,8 +375,11 @@ fn args_carry_the_data_by_name() {
         ]
     );
     assert_eq!(
-        StoreError::Unavailable(io()).args(),
-        vec![("cause", Arg::Cause(io()))]
+        StoreError::transient(io()).args(),
+        vec![
+            ("class", Arg::Str("transient".to_string())),
+            ("cause", Arg::Cause(io()))
+        ]
     );
     assert_eq!(StoreError::EditionNameRequired.args(), vec![]);
     assert_eq!(StoreError::PurgeNotEnabled.args(), vec![]);
@@ -455,10 +477,10 @@ fn a_cause_is_a_code_and_args_and_displays_flattened() {
     assert_eq!(cause.code, "annals-store-sql-io");
     assert_eq!(cause.args, vec![("errno", Arg::Uint(10))]);
     assert_eq!(
-        StoreError::Unavailable(io()).to_string(),
+        StoreError::transient(io()).to_string(),
         concat!(
             code!("store-unavailable"),
-            " cause=annals-store-sql-io cause.errno=10"
+            " class=transient cause=annals-store-sql-io cause.errno=10"
         )
     );
     assert_eq!(
@@ -487,10 +509,10 @@ fn a_value_that_would_not_parse_back_is_quoted() {
         ],
     );
     assert_eq!(
-        StoreError::Unavailable(cause).to_string(),
+        StoreError::transient(cause).to_string(),
         concat!(
             code!("store-unavailable"),
-            " cause=annals-store-sql-io \
+            " class=transient cause=annals-store-sql-io \
          cause.ext_err_txt=\"database is locked\" cause.empty=\"\" cause.pair=\"k=v\" \
          cause.said=\"say \\\"hi\\\"\" cause.path=\"C:\\\\dir\" cause.tab=\"a\tb\" \
          cause.bare=account/7-x_y.z"
@@ -642,4 +664,48 @@ fn a_position_moved_to_a_marks_next_or_past_covers_it_and_nothing_else_does() {
         !StoreError::conflict(stream(), 2, 4).covers_mark(3),
         "another error"
     );
+}
+
+/// Decision 14.164 splits a store's failure to answer by what mends it, so
+/// that a runtime's conditions and a coordinator's key follow from the
+/// class whatever the adapter: contention (transient) and the medium
+/// refusing (unwritable) are one code told apart by its `class` arg, and
+/// a damaged store, a lost connection and the refusals at open each have
+/// their own code and args. Without the class arg a runtime could not
+/// tell a full disk, which drains it, from a busy lock, which must not.
+#[test]
+fn a_failure_to_answer_names_its_class_and_each_other_class_has_its_own_args() {
+    assert_eq!(
+        StoreError::unwritable(io()).args(),
+        vec![
+            ("class", Arg::Str("unwritable".to_string())),
+            ("cause", Arg::Cause(io()))
+        ]
+    );
+    assert_eq!(
+        StoreError::Damaged { cause: io() }.args(),
+        vec![("cause", Arg::Cause(io()))]
+    );
+    assert_eq!(
+        StoreError::Lost { cause: io() }.args(),
+        vec![("cause", Arg::Cause(io()))]
+    );
+    assert_eq!(
+        StoreError::MigrationsPending { pending: 3 }.args(),
+        vec![("pending", Arg::Uint(3))]
+    );
+    assert_eq!(
+        StoreError::BackupUncreatable {
+            target: "state.db.pre-3".to_string(),
+            cause: io()
+        }
+        .args(),
+        vec![
+            ("target", Arg::Str("state.db.pre-3".to_string())),
+            ("cause", Arg::Cause(io()))
+        ]
+    );
+    assert_eq!(StoreError::unwritable(io()).recovery(), Recovery::Retry);
+    assert_eq!(Unavailability::Transient.as_str(), "transient");
+    assert_eq!(Unavailability::Unwritable.as_str(), "unwritable");
 }

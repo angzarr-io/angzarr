@@ -88,7 +88,7 @@ fn meta() -> EventMeta {
 }
 
 fn down() -> StoreError {
-    StoreError::Unavailable(Cause::new(
+    StoreError::transient(Cause::new(
         "angzarr-store-sqlite-io",
         [("errno", Arg::Uint(5))],
     ))

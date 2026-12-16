@@ -70,9 +70,29 @@ pub enum StoreError {
     /// A wire `Cover` that is no stream: no root, a root not 16 bytes, or an
     /// edition set to the empty string (INVALID_ARGUMENT).
     MalformedStream { stream: Box<Cover> },
-    /// The store failed: I/O, a timeout, a dropped connection, a schema this
-    /// build cannot read. A write may or may not have landed.
-    Unavailable(Cause),
+    /// The store could not answer, for now: a write may or may not have
+    /// landed, and the call is retried. `class` says whether it was
+    /// contention, which passes, or the store's medium refusing it, which
+    /// makes a runtime unwritable ([`Unavailability`]; decision 14.164,
+    /// `health.md` §5).
+    Unavailable { class: Unavailability, cause: Cause },
+    /// The store's content is not what was written: a corrupt page or
+    /// file, a truncated file, a corrupt filesystem. A bug's class, never
+    /// retried in hope: an operator repairs or restores the store. Found
+    /// at open, the open refuses it; found while running, the runtime
+    /// reports the store damaged (decision 14.164).
+    Damaged { cause: Cause },
+    /// The store's connection is lost for good, or must be reopened (a
+    /// moved file, a failed sync): every later call on it would fail or
+    /// could not be trusted, so only a restart of the runtime mends it,
+    /// which the caller's resend then reaches (decision 14.164).
+    Lost { cause: Cause },
+    /// The store has `pending` migrations its open does not run: refused
+    /// at open, the operator's to migrate.
+    MigrationsPending { pending: u64 },
+    /// A backup the open must take before it migrates cannot be created
+    /// at `target`: refused at open.
+    BackupUncreatable { target: String, cause: Cause },
     /// The store holds event `sequence` of `stream` but cannot give it back:
     /// bytes that do not decode as an `EventPage`, a row with metadata
     /// missing. Upcasting is never the store's: an unknown payload type is
@@ -254,6 +274,25 @@ impl StoreError {
         }
     }
 
+    /// The store could not answer for contention, a timeout or a dropped
+    /// request: it passes ([`Unavailability::Transient`]).
+    pub fn transient(cause: Cause) -> StoreError {
+        StoreError::Unavailable {
+            class: Unavailability::Transient,
+            cause,
+        }
+    }
+
+    /// The store's medium refused the call: full, an I/O error,
+    /// read-only, a file that cannot be opened
+    /// ([`Unavailability::Unwritable`]).
+    pub fn unwritable(cause: Cause) -> StoreError {
+        StoreError::Unavailable {
+            class: Unavailability::Unwritable,
+            cause,
+        }
+    }
+
     pub fn malformed_stream(stream: impl Into<Cover>) -> StoreError {
         StoreError::MalformedStream {
             stream: Box::new(stream.into()),
@@ -324,7 +363,11 @@ impl StoreError {
             | StoreError::EditionEnded { stream }
             | StoreError::ImportDuplicateRow { stream, .. }
             | StoreError::ImportSnapshotPastHead { stream, .. } => Some(stream),
-            StoreError::Unavailable(_)
+            StoreError::Unavailable { .. }
+            | StoreError::Damaged { .. }
+            | StoreError::Lost { .. }
+            | StoreError::MigrationsPending { .. }
+            | StoreError::BackupUncreatable { .. }
             | StoreError::ForeignRow { .. }
             | StoreError::EditionNameRequired
             | StoreError::EditionNotFound { .. }
@@ -343,6 +386,31 @@ impl StoreError {
             | StoreError::SuspensionNotFound { .. }
             | StoreError::ImportUnkeptRow { .. } => None,
             StoreError::WireUnrecognised { stream, .. } => Some(stream),
+        }
+    }
+}
+
+/// Why a store could not answer, by what mends it (decision 14.164,
+/// angzarr-project's `health.md` §5): the `class` arg of
+/// [`StoreError::Unavailable`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unavailability {
+    /// Contention, a timeout, a request dropped: it passes. A runtime
+    /// reports nothing for it.
+    Transient,
+    /// The store's medium refuses: full, an I/O error, read-only, a file
+    /// that cannot be opened. A runtime is unwritable while it holds (on a
+    /// write) or its store unreadable (on a read), and drains, never
+    /// restarts: a restart frees no disk.
+    Unwritable,
+}
+
+impl Unavailability {
+    /// The class as its arg: `transient` or `unwritable`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Unavailability::Transient => "transient",
+            Unavailability::Unwritable => "unwritable",
         }
     }
 }
@@ -437,7 +505,11 @@ impl StoreError {
             StoreError::ForeignRow { .. } => code!("store-foreign-row"),
             StoreError::Discontinuous { .. } => code!("store-discontinuous"),
             StoreError::MalformedStream { .. } => code!("store-malformed-stream"),
-            StoreError::Unavailable(_) => code!("store-unavailable"),
+            StoreError::Unavailable { .. } => code!("store-unavailable"),
+            StoreError::Damaged { .. } => code!("store-damaged"),
+            StoreError::Lost { .. } => code!("store-lost"),
+            StoreError::MigrationsPending { .. } => code!("store-migrations-pending"),
+            StoreError::BackupUncreatable { .. } => code!("store-backup-uncreatable"),
             StoreError::Unreadable { .. } => code!("store-unreadable"),
             StoreError::DeadLetterUnreadable { .. } => code!("store-dead-letter-unreadable"),
             StoreError::UnknownEdition { .. } => code!("store-unknown-edition"),
@@ -509,7 +581,11 @@ impl StoreError {
             StoreError::MalformedStream { stream } | StoreError::UnknownEdition { stream } => {
                 vec![("stream", stream_arg(stream))]
             }
-            StoreError::Unavailable(cause) => vec![("cause", Arg::Cause(cause.clone()))],
+            StoreError::Unavailable { .. }
+            | StoreError::Damaged { .. }
+            | StoreError::Lost { .. }
+            | StoreError::MigrationsPending { .. }
+            | StoreError::BackupUncreatable { .. } => self.failure_args(),
             StoreError::Unreadable {
                 stream,
                 sequence,
@@ -569,6 +645,22 @@ impl StoreError {
     }
 
     /// The args of a migration's refusals of a store's ledger.
+    /// The args of a failure to answer, by its class (decision 14.164).
+    fn failure_args(&self) -> Vec<(&'static str, Arg)> {
+        let cause = |cause: &Cause| ("cause", Arg::Cause(cause.clone()));
+        match self {
+            StoreError::Unavailable { class, cause: of } => {
+                vec![("class", Arg::Str(class.as_str().to_string())), cause(of)]
+            }
+            StoreError::Damaged { cause: of } | StoreError::Lost { cause: of } => vec![cause(of)],
+            StoreError::MigrationsPending { pending } => vec![("pending", Arg::Uint(*pending))],
+            StoreError::BackupUncreatable { target, cause: of } => {
+                vec![("target", Arg::Str(target.clone())), cause(of)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn migration_args(&self) -> Vec<(&'static str, Arg)> {
         match self {
             StoreError::NewerThanBuild { applied, build } => vec![
@@ -643,8 +735,13 @@ impl StoreError {
         match self {
             StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
-            | StoreError::Unavailable(_) => Recovery::Retry,
-            StoreError::Discontinuous { .. }
+            | StoreError::Unavailable { .. }
+            | StoreError::Lost { .. } => Recovery::Retry,
+            StoreError::MigrationsPending { .. } | StoreError::BackupUncreatable { .. } => {
+                Recovery::Invalid
+            }
+            StoreError::Damaged { .. }
+            | StoreError::Discontinuous { .. }
             | StoreError::ForeignRow { .. }
             | StoreError::Unreadable { .. }
             | StoreError::DeadLetterUnreadable { .. } => Recovery::Bug,
@@ -747,7 +844,14 @@ pub(crate) fn samples() -> Vec<StoreError> {
         StoreError::foreign_row("order-ledger", "outbox", "order-wallet"),
         StoreError::discontinuous(stream(), 2, 3),
         StoreError::malformed_stream(stream()),
-        StoreError::Unavailable(io()),
+        StoreError::transient(io()),
+        StoreError::Damaged { cause: io() },
+        StoreError::Lost { cause: io() },
+        StoreError::MigrationsPending { pending: 2 },
+        StoreError::BackupUncreatable {
+            target: "state.db.pre-3-20261031T000000Z".to_string(),
+            cause: io(),
+        },
         StoreError::unreadable(stream(), 4, io()),
         StoreError::dead_letter_unreadable(stream(), io()),
         StoreError::unknown_edition(stream()),

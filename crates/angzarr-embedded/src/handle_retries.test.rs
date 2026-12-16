@@ -344,7 +344,7 @@ fn a_store_error_is_run_again_only_when_it_says_retry() {
     let class =
         |error: StoreError| super::failure_class(&Failure::Kernel(KernelError::Store(error)));
     assert_eq!(
-        class(StoreError::Unavailable(angzarr_ports::Cause::new(
+        class(StoreError::transient(angzarr_ports::Cause::new(
             "x-down",
             []
         ))),

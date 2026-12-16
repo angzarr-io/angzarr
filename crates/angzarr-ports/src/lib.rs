@@ -87,6 +87,11 @@
 //! lives here, beside the storage ports, because both the embedded kernel
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
+//!
+//! [`runtime_readiness::RuntimeConditions`] is a runtime's own readiness
+//! (decision 14.164): the conditions that drain it or restart it, and the
+//! three `grpc.health.v1` statuses that follow from them, shared by the
+//! runtime that sets them and the server that serves them.
 
 mod changes;
 mod error;
@@ -103,6 +108,7 @@ mod wire;
 pub mod dyn_store;
 pub mod metrics;
 pub mod migrate;
+pub mod runtime_readiness;
 
 #[cfg(feature = "contract")]
 pub mod contract;
@@ -113,7 +119,7 @@ pub mod memory;
 
 pub use changes::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
 pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
-pub use error::{Arg, Cause, Recovery, StoreError};
+pub use error::{Arg, Cause, Recovery, StoreError, Unavailability};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };

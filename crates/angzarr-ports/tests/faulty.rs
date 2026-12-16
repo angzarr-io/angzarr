@@ -28,7 +28,7 @@ fn other() -> StreamRef<'static> {
 }
 
 fn injected() -> StoreError {
-    StoreError::Unavailable(Cause::new(INJECTED, []))
+    StoreError::transient(Cause::new(INJECTED, []))
 }
 
 /// Append one event to `stream` at `expected` through `store`.

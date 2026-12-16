@@ -225,7 +225,9 @@ async fn take(held: &Held, pool: &SqlitePool) -> Result<Taken, StoreError> {
 
 /// A connection a pool held, lost.
 fn connection_lost() -> StoreError {
-    StoreError::Unavailable(SqlError::ConnectionLost.cause())
+    StoreError::Lost {
+        cause: SqlError::ConnectionLost.cause(),
+    }
 }
 
 impl SqliteStore {
@@ -627,13 +629,14 @@ fn primary_code(error: &sqlx::Error) -> Option<i32> {
 
 /// An open's failure, as the port's: a file SQLite finds malformed
 /// (`SQLITE_CORRUPT`) or no database at all (`SQLITE_NOTADB`) is damage
-/// (`angzarr-store-sqlite-damaged-file`), its one problem SQLite's message, so a
+/// (`angzarr-store-sqlite-damaged-file`, SQLite's whole extended code its
+/// `errno`), its one problem SQLite's message, so a
 /// caller can tell a file to repair or replace from a store that could not
 /// say. Any other failure is `angzarr-store-sqlite-unavailable`.
 pub(crate) fn opening(error: sqlx::Error) -> StoreError {
     match primary_code(&error) {
         Some(code @ (SQLITE_CORRUPT | SQLITE_NOTADB)) => damaged(
-            code as u64,
+            crate::error::Driven::errno(&error).unwrap_or(code as u64),
             error
                 .as_database_error()
                 .map_or_else(String::new, |e| e.message().to_string()),
@@ -1624,12 +1627,12 @@ fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> 
             id: rows::stream_root(&id)?,
             origin: row.try_get(1).map_err(unavailable)?,
             message: angzarr_ports::angzarr_proto::Any::decode(prost::bytes::Bytes::from(message))
-                .map_err(|e| StoreError::Unavailable(undecodable(e)))?,
+                .map_err(|e| StoreError::transient(undecodable(e)))?,
             edition: row.try_get(3).map_err(unavailable)?,
             trigger: angzarr_ports::angzarr_proto::v1::EventRef::decode(prost::bytes::Bytes::from(
                 trigger,
             ))
-            .map_err(|e| StoreError::Unavailable(undecodable(e)))?,
+            .map_err(|e| StoreError::transient(undecodable(e)))?,
         });
     }
     Ok(entries)

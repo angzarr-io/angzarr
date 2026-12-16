@@ -119,6 +119,7 @@ pub mod log;
 mod managed;
 pub mod markup;
 mod misconfigured;
+mod observed;
 mod outputs;
 mod payload;
 mod policy;
@@ -229,6 +230,7 @@ pub use handle::{
 pub use hatch::GeneratedDescriptors;
 pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
+pub use observed::Observed;
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{
     no_refusal_handler, target_cover, CommandTarget, EventSource, Order, Policy, Refused,
@@ -519,7 +521,7 @@ fn store_samples() -> Vec<StoreError> {
         StoreError::MalformedStream {
             stream: Box::new(sample_stream()),
         },
-        StoreError::Unavailable(Cause::new(
+        StoreError::transient(Cause::new(
             "angzarr-store-sqlite-unavailable",
             [
                 ("errno", angzarr_ports::Arg::Uint(5)),

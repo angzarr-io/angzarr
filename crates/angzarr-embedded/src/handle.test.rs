@@ -331,6 +331,14 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
         1
     );
     assert_eq!(metrics.measures().len(), 3, "{:?}", metrics.measures());
+    kernel
+        .measured_by()
+        .serve_failed("projector-account", "x-down");
+    assert_eq!(
+        metrics.serve_failures("projector-account", "x-down"),
+        1,
+        "what a bus beside the kernel measures through is the kernel's"
+    );
 }
 
 /// Editions are explicit per-stream forks (decision 14.107): a command to
@@ -1989,7 +1997,7 @@ fn a_step_the_store_failed_is_resumed_by_position() {
         .err()
         .unwrap();
     assert!(
-        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable(_))))),
+        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable { .. })))),
         "{failure:?}"
     );
     assert_eq!(failure.recovery(), Recovery::Retry);
@@ -2616,7 +2624,7 @@ fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
         .unwrap();
     assert!(matches!(
         failure,
-        Failure::Kernel(KernelError::Store(crate::StoreError::Unavailable(_)))
+        Failure::Kernel(KernelError::Store(crate::StoreError::Unavailable { .. }))
     ));
     assert_eq!(failure.recovery(), Recovery::Retry);
     assert_eq!(streams(store.inner()), []);
@@ -2678,7 +2686,7 @@ fn a_policy_steps_lost_race_is_reloaded_and_run_again() {
 /// A policy's step whose store could not say is a retryable bug: run again.
 #[test]
 fn a_policy_steps_unavailable_store_is_run_again() {
-    a_policy_step_failing_once_lands_on_its_retry(crate::StoreError::Unavailable(
+    a_policy_step_failing_once_lands_on_its_retry(crate::StoreError::transient(
         angzarr_ports::Cause::new(
             angzarr_store_sqlite::SqlError::Unavailable {
                 errno: Some(5),
@@ -4695,7 +4703,7 @@ fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
 #[test]
 fn a_store_failure_wins_the_owed_walks_answer_else_the_first_stands() {
     let store = |code: &'static str| {
-        let down = crate::StoreError::Unavailable(angzarr_ports::Cause::new(code, []));
+        let down = crate::StoreError::transient(angzarr_ports::Cause::new(code, []));
         (Vec::new(), StepError::Kernel(KernelError::Store(down)))
     };
     let own = |code: &'static str| {
@@ -4728,7 +4736,7 @@ fn a_store_failure_wins_a_calls_answer_else_the_first_stands() {
     type Answered = Failure<std::convert::Infallible>;
     let down = |code: &'static str| {
         let cause = angzarr_ports::Cause::new(code, []);
-        StepError::Kernel(KernelError::Store(crate::StoreError::Unavailable(cause)))
+        StepError::Kernel(KernelError::Store(crate::StoreError::transient(cause)))
     };
     let chain = |error: StepError| {
         Answered::Downstream(Box::new(crate::Downstream {

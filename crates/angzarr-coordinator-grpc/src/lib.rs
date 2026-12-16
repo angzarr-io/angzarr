@@ -73,9 +73,16 @@
 //!   connection (and does each TLS handshake) on a task it starts on tokio
 //!   itself, tonic's server having no executor to give ([`Running`]), so
 //!   the spawner runs its tasks on a tokio runtime. Services are added once and served on every
-//!   [`Listener`]; `grpc.health.v1.Health` is always served (SERVING once
-//!   bound, NOT_SERVING when shutdown begins; [`Running::health`] lets the
-//!   composition set any name's status while it runs). [`Server::bind`] gives a
+//!   [`Listener`]; `grpc.health.v1.Health` is always served, with the
+//!   runtime's named statuses (decision 14.164): `angzarr-liveness`,
+//!   `angzarr-readiness` and the overall `""`, registered before any
+//!   listener serves and following the runtime's conditions
+//!   ([`Server::runtime`]) until shutdown, which drains readiness first and
+//!   takes liveness down last; [`Running::health`] lets the composition set
+//!   any other name's status while it runs.
+//! - [`RuntimeReadiness`]: `ReadinessAdminService`'s `GetRuntimeReadiness`
+//!   and `WatchRuntimeReadiness` over the same conditions, for the host to
+//!   add as a service; a component's readiness is UNIMPLEMENTED there. [`Server::bind`] gives a
 //!   [`Running`] server, its [`Bound`] endpoints reported, stopped by
 //!   [`Running::shutdown`] (graceful, unbounded), by
 //!   [`Running::shutdown_within`] (graceful for a grace, then every
@@ -139,6 +146,7 @@ mod deadline;
 mod edge;
 mod error;
 mod limits;
+mod runtime;
 mod server;
 mod severance;
 mod status;
@@ -160,6 +168,7 @@ pub use edge::Edge;
 pub use error::ListenError;
 #[cfg(feature = "reads")]
 pub use query::{Queries, ServedReads};
+pub use runtime::RuntimeReadiness;
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
 pub use status::{
     error_info, status, status_of, tonic_code, unauthenticated, ErrorInfo, ERROR_DOMAIN,

@@ -263,7 +263,7 @@ async fn a_refused_resubscription_ends_the_run_in_an_error() {
     let (token, _) = feed.next().await.unwrap();
     feed.settle(token, Settle::Handled).await.unwrap();
     let refused = tokio::time::timeout(QUIET, feed.next()).await;
-    assert!(matches!(refused, Ok(Err(StoreError::Unavailable(_)))));
+    assert!(matches!(refused, Ok(Err(StoreError::Unavailable { .. }))));
 }
 
 /// Why: one delivery of a stream is out at a time: a queued delivery of a
@@ -442,7 +442,7 @@ async fn a_subscription_ended_again_and_again_backs_off_then_ends_the_run_in_its
         .unwrap();
     let began = Instant::now();
     let ended = tokio::time::timeout(Duration::from_secs(5), feed.next()).await;
-    let Ok(Err(StoreError::Unavailable(cause))) = ended else {
+    let Ok(Err(StoreError::Unavailable { cause, .. })) = ended else {
         panic!("the run ends in the writer's status, not {ended:?}");
     };
     assert!(

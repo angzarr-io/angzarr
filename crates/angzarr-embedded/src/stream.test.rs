@@ -464,7 +464,7 @@ fn assert_recovers<const N: usize>(cases: [(Recovery, KernelError); N]) {
 
 /// A store that did not answer, retried.
 fn unavailable() -> KernelError {
-    KernelError::Store(StoreError::Unavailable(Cause::new("x-down", [])))
+    KernelError::Store(StoreError::transient(Cause::new("x-down", [])))
 }
 
 /// The expected sequence and head, if `failure` is the kernel's ABORTED
@@ -559,7 +559,7 @@ fn the_stores_errors_say_how_to_recover() {
         ),
         (
             Recovery::Retry,
-            KernelError::Store(StoreError::Unavailable(Cause::new("x-down", []))),
+            KernelError::Store(StoreError::transient(Cause::new("x-down", []))),
         ),
         (
             Recovery::Invalid,
@@ -707,6 +707,35 @@ fn a_failure_says_how_to_recover_as_its_error() {
 /// clarification of 2026-10-29). English comes only from a catalog keyed
 /// by the code, where the error is shown.
 #[test]
+fn a_store_error_displays_as_its_angzarr_ports_code_and_args() {
+    use coded_diagnostic::Diagnostic;
+    // A store error is angzarr-ports' code, forwarded.
+    let unavailable = StoreError::transient(Cause::new("x-down", [])).code();
+    let store = KernelError::Store(StoreError::transient(Cause::new("x-down", [])));
+    assert_eq!(store.code(), unavailable);
+    assert_eq!(
+        store.to_string(),
+        format!("{unavailable} class=transient cause=x-down")
+    );
+    // A value that would not parse back is quoted, a cause's too.
+    let locked = KernelError::Store(StoreError::transient(Cause::new(
+        "x-down",
+        [(
+            "ext_err_txt",
+            angzarr_ports::Arg::Str("database is locked".to_string()),
+        )],
+    )));
+    assert_eq!(
+        locked.to_string(),
+        format!(
+            "{unavailable} class=transient cause=x-down cause.ext_err_txt=\"database is locked\""
+        )
+    );
+}
+
+/// The kernel's own errors, and the router's it wraps, display as their
+/// code and args, a wrapped cause flattened (decision 14.37).
+#[test]
 fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
     use coded_diagnostic::Diagnostic;
     let stale = KernelError::BeforeSnapshot {
@@ -786,23 +815,6 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
         replay.to_string(),
         concat!(code!("replay-recorded-backwards"), " sequence=3")
     );
-    // A store error is angzarr-ports' code, forwarded.
-    let unavailable = StoreError::Unavailable(Cause::new("x-down", [])).code();
-    let store = KernelError::Store(StoreError::Unavailable(Cause::new("x-down", [])));
-    assert_eq!(store.code(), unavailable);
-    assert_eq!(store.to_string(), format!("{unavailable} cause=x-down"));
-    // A value that would not parse back is quoted, a cause's too.
-    let locked = KernelError::Store(StoreError::Unavailable(Cause::new(
-        "x-down",
-        [(
-            "ext_err_txt",
-            angzarr_ports::Arg::Str("database is locked".to_string()),
-        )],
-    )));
-    assert_eq!(
-        locked.to_string(),
-        format!("{unavailable} cause=x-down cause.ext_err_txt=\"database is locked\"")
-    );
     let router = KernelError::Router(CodedError::bug(
         "PLAYER_BROKE",
         [("seat".to_string(), "2".to_string())],
@@ -871,14 +883,15 @@ fn a_store_error_keeps_its_angzarr_ports_code_and_args() {
         detail: String::new(),
     }
     .code();
-    let inner = StoreError::Unavailable(Cause::new(
+    let inner = StoreError::transient(Cause::new(
         sqlite,
         [("errno", angzarr_ports::Arg::Uint(10))],
     ));
     let down = KernelError::Store(inner.clone());
     let args = down.args();
-    assert_eq!(args.len(), 1);
-    let ("cause", Arg::Nested(cause)) = &args[0] else {
+    assert_eq!(args.len(), 2);
+    assert!(matches!(&args[0], ("class", Arg::Str(class)) if class == "transient"));
+    let ("cause", Arg::Nested(cause)) = &args[1] else {
         panic!("a nested cause: {args:?}");
     };
     assert_eq!(cause.code(), sqlite);
@@ -889,7 +902,10 @@ fn a_store_error_keeps_its_angzarr_ports_code_and_args() {
     );
     assert_eq!(
         down.to_string(),
-        format!("{} cause={sqlite} cause.errno=10", inner.code())
+        format!(
+            "{} class=transient cause={sqlite} cause.errno=10",
+            inner.code()
+        )
     );
 }
 

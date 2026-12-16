@@ -616,6 +616,12 @@ impl<'k> Kernel<'k> {
         self
     }
 
+    /// What it measures through ([`Kernel::metrics`], or its default): what
+    /// a bus served beside it measures through too.
+    pub fn measured_by(&self) -> &'k dyn Metrics {
+        self.metrics
+    }
+
     /// Judges a stale command's window against `cap` events: a window
     /// longer is the mismatch in every conflict mode (pipeline.md §5).
     /// [`DEFAULT_WINDOW_CAP`] unless told otherwise.
@@ -2254,8 +2260,10 @@ fn owed_by(page: &EventPage, positions: &[u64], fork: u64) -> bool {
 /// store's conflict, a moved position) its `cause`.
 fn unended(error: StoreError) -> StoreError {
     match error {
-        StoreError::Unavailable(_) => error,
-        lost => StoreError::Unavailable(angzarr_ports::Cause::new(lost.code(), lost.args())),
+        StoreError::Unavailable { .. } | StoreError::Lost { .. } | StoreError::Damaged { .. } => {
+            error
+        }
+        lost => StoreError::transient(angzarr_ports::Cause::new(lost.code(), lost.args())),
     }
 }
 

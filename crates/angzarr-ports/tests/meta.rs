@@ -1429,7 +1429,7 @@ impl Changes for Broken {
                 })
             }
             Changed::Overflow { .. } if self.is(Bug::ChangesRefusesUnknown) => {
-                Err(StoreError::Unavailable(angzarr_ports::Cause::new(
+                Err(StoreError::transient(angzarr_ports::Cause::new(
                     angzarr_ports::faulty::INJECTED,
                     [],
                 )))

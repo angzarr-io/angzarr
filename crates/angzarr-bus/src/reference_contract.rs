@@ -326,7 +326,7 @@ fn spend(down: &AtomicU32) -> bool {
 }
 
 fn unreachable() -> StoreError {
-    StoreError::Unavailable(angzarr_ports::Cause::new("angzarr-bus-test-store-down", []))
+    StoreError::transient(angzarr_ports::Cause::new("angzarr-bus-test-store-down", []))
 }
 
 /// [`Faulted`]'s recovery.

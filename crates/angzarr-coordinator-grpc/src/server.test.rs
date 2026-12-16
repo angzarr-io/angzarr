@@ -99,3 +99,22 @@ async fn a_listener_whose_task_the_host_dropped_fails_its_shutdown() {
         "{refused:?}"
     );
 }
+
+/// Why: IoC (CLAUDE.md) and decision 14.164. A runtime's statuses follow
+/// its conditions while the server runs, which takes a task; it is one
+/// task handed to the host's spawner, beside the listeners', never one
+/// this crate starts itself; and a server given no runtime follows nothing.
+#[tokio::test]
+async fn a_runtimes_statuses_are_followed_on_one_task_handed_to_the_hosts_spawner() {
+    let spawner = Arc::new(Counting::default());
+    let conditions = angzarr_ports::runtime_readiness::RuntimeConditions::new();
+    let running = Server::builder(spawner.clone())
+        .runtime(conditions)
+        .listen(loopback())
+        .bind()
+        .await
+        .expect("binds");
+    assert_eq!(spawner.handed(), 2, "the listener's task and the follower");
+    running.shutdown().await.expect("shuts down");
+    assert_eq!(spawner.handed(), 2, "a shutdown spawns nothing");
+}

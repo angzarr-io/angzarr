@@ -282,7 +282,7 @@ impl Faulted {
 
 /// A store failure, injected.
 fn injected() -> StoreError {
-    StoreError::Unavailable(angzarr_ports::Cause::new(
+    StoreError::transient(angzarr_ports::Cause::new(
         angzarr_ports::faulty::INJECTED,
         [],
     ))

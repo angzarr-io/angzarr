@@ -213,7 +213,7 @@ impl ReadUnit for CountingRead<'_> {
     ) -> Result<Slice, StoreError> {
         self.store.stream(stream);
         if self.store.unit_read_fails() {
-            return Err(StoreError::Unavailable(angzarr_ports::Cause::new(
+            return Err(StoreError::transient(angzarr_ports::Cause::new(
                 angzarr_ports::faulty::INJECTED,
                 [],
             )));
@@ -433,7 +433,10 @@ fn a_store_error_mid_step_leaves_the_rest_owed_to_the_next() {
 
     let failed = catch_up.step_if_changed(&store, registry.catalog()).ready();
     assert!(
-        matches!(failed, Err(KernelError::Store(StoreError::Unavailable(_)))),
+        matches!(
+            failed,
+            Err(KernelError::Store(StoreError::Unavailable { .. }))
+        ),
         "{failed:?}"
     );
     assert_eq!(recorder.take(), [(cover("account", 4), vec![2], 3)]);

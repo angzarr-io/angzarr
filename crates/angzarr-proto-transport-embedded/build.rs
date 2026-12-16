@@ -91,5 +91,26 @@ fn child_protocol(set: &[u8]) -> String {
          /// the BSDs give 104, so 103; decision 14.108).\npub const MAX_SOCKET_PATH_BYTES: usize = {max};"
     )
     .expect("write to a String");
+    for (field, name, what) in [
+        (
+            3,
+            "READINESS_SERVICE",
+            "readiness: whether it should be sent calls",
+        ),
+        (
+            4,
+            "LIVENESS_SERVICE",
+            "liveness: whether a restart would mend it",
+        ),
+    ] {
+        let service = descriptor::text(constants, field);
+        assert!(!service.is_empty(), "(child_protocol) sets no {name}");
+        writeln!(
+            out,
+            "/// The grpc.health service name of a runtime's {what}\n\
+             /// (decision 14.164).\npub const {name}: &str = {service:?};"
+        )
+        .expect("write to a String");
+    }
     out
 }

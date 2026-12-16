@@ -12,4 +12,8 @@ fn the_constants_are_the_specs() {
     // The portable minimum of a Unix socket address's sun_path, less its
     // NUL (decision 14.108).
     assert_eq!(child_protocol::MAX_SOCKET_PATH_BYTES, 103);
+    // The names a runtime reports its readiness and its liveness under,
+    // beside "" (decision 14.164): a host probes a child by them.
+    assert_eq!(child_protocol::READINESS_SERVICE, "angzarr-readiness");
+    assert_eq!(child_protocol::LIVENESS_SERVICE, "angzarr-liveness");
 }

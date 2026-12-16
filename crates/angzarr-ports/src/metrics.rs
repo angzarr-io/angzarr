@@ -7,6 +7,7 @@
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | no chain is capped (rule A21): a runaway shows in the depth of the inputs it sets off, alertable |
 //! | [`Metrics::pm_skipped`] | counter [`PM_SKIPPED`] | [`PROCESS_MANAGER`], [`EVENT_TYPE`] | an event a process manager skips for want of an instance is never dead-lettered (the owner's ruling Q2, 2026-12-09), so only this count shows it |
 //! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (when its stream's next event reveals the gap, or at the next serve's catch-up), so only this count shows a broker refusing (the owner's ruling, 2026-12-13) |
+//! | [`Metrics::serve_failed`] | counter [`SERVE_FAILED`] | [`SUBSCRIPTION`], [`REASON`] | a bus serve that ends on a failure rejoins by itself and never drains the runtime (decision 14.164), so only this count and its log show a transport failing |
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
 //!
@@ -48,8 +49,14 @@ pub const EVENT_TYPE: &str = "event_type";
 /// The counter of publishes given up: one per publish of a step's
 /// committed events that still failed at its last attempt.
 pub const PUBLISH_FAILED: &str = "angzarr.publish_failed";
+/// The counter of bus serves that ended on a failure: one per subscription
+/// the serve served, at each failure.
+pub const SERVE_FAILED: &str = "angzarr.serve_failed";
+/// The subscription a serve that failed served, a [`SERVE_FAILED`]
+/// attribute.
+pub const SUBSCRIPTION: &str = "subscription";
 /// Why it failed: the failure's code (`coded_diagnostic`'s), a
-/// [`PUBLISH_FAILED`] attribute.
+/// [`PUBLISH_FAILED`] and [`SERVE_FAILED`] attribute.
 pub const REASON: &str = "reason";
 
 /// What a runtime measures. Each method records and returns: a measure is
@@ -72,6 +79,10 @@ pub trait Metrics: Send + Sync {
     /// A publish of committed events of a stream of `aggregate` was given
     /// up, failing with `reason` (the broker's code) at its last attempt.
     fn publish_failed(&self, aggregate: &str, reason: &str);
+
+    /// A bus serve of `subscription` ended on a failure with `reason` (its
+    /// code), and rejoins.
+    fn serve_failed(&self, subscription: &str, reason: &str);
 }
 
 /// One measure, as a [`Recorder`] keeps it.
@@ -91,6 +102,10 @@ pub enum Measure {
     },
     PublishFailed {
         aggregate: String,
+        reason: String,
+    },
+    ServeFailed {
+        subscription: String,
         reason: String,
     },
 }
@@ -157,6 +172,16 @@ impl Recorder {
         counted.count() as u64
     }
 
+    /// How many serves of `subscription` ended failing with `reason`.
+    pub fn serve_failures(&self, subscription: &str, reason: &str) -> u64 {
+        let held = self.held();
+        let counted = held.iter().filter(|measure| {
+            matches!(measure, Measure::ServeFailed { subscription: s, reason: r }
+                if s == subscription && r == reason)
+        });
+        counted.count() as u64
+    }
+
     fn held(&self) -> std::sync::MutexGuard<'_, Vec<Measure>> {
         self.measures.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -194,6 +219,13 @@ impl Metrics for Recorder {
             reason: reason.to_string(),
         });
     }
+
+    fn serve_failed(&self, subscription: &str, reason: &str) {
+        self.keep(Measure::ServeFailed {
+            subscription: subscription.to_string(),
+            reason: reason.to_string(),
+        });
+    }
 }
 
 /// Measures nothing: what a runtime measures through when the application
@@ -209,6 +241,8 @@ impl Metrics for Unmeasured {
     fn pm_skipped(&self, _process_manager: &str, _event_type: &str) {}
 
     fn publish_failed(&self, _aggregate: &str, _reason: &str) {}
+
+    fn serve_failed(&self, _subscription: &str, _reason: &str) {}
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -223,7 +257,7 @@ mod otel {
 
     use super::{
         Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, EVENT_TYPE, PM_SKIPPED, PROCESS_MANAGER,
-        PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE,
+        PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE, SERVE_FAILED, SUBSCRIPTION,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -238,6 +272,7 @@ mod otel {
         depth: Histogram<u64>,
         skipped: Counter<u64>,
         unpublished: Counter<u64>,
+        unserved: Counter<u64>,
     }
 
     impl OpenTelemetry {
@@ -262,6 +297,12 @@ mod otel {
                     .u64_counter(PUBLISH_FAILED)
                     .with_description(
                         "publishes of committed events given up, per aggregate and failure code",
+                    )
+                    .build(),
+                unserved: meter
+                    .u64_counter(SERVE_FAILED)
+                    .with_description(
+                        "bus serves ended on a failure, per subscription and failure code",
                     )
                     .build(),
             }
@@ -302,6 +343,14 @@ mod otel {
                 KeyValue::new(REASON, reason.to_string()),
             ];
             self.unpublished.add(1, &attributes);
+        }
+
+        fn serve_failed(&self, subscription: &str, reason: &str) {
+            let attributes = [
+                KeyValue::new(SUBSCRIPTION, subscription.to_string()),
+                KeyValue::new(REASON, reason.to_string()),
+            ];
+            self.unserved.add(1, &attributes);
         }
     }
 
@@ -358,6 +407,10 @@ mod otel {
 
         fn publish_failed(&self, aggregate: &str, reason: &str) {
             GlobalOpenTelemetry::measure(|on| on.publish_failed(aggregate, reason));
+        }
+
+        fn serve_failed(&self, subscription: &str, reason: &str) {
+            GlobalOpenTelemetry::measure(|on| on.serve_failed(subscription, reason));
         }
     }
 }

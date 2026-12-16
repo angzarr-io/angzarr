@@ -6,11 +6,12 @@
 //! carry data, and its `Display` is the code then the args (` name=value`
 //! each), never English (angzarr decision 14.37). What the
 //! store answers through the ports is angzarr-ports' [`StoreError`], whose
-//! `Unavailable` and `Unreadable` carry this crate's failure as a
-//! [`Cause`], its code and args. A third party's error (SQLite's, the
+//! `Unavailable` (in its class), `Lost`, `Damaged`, `BackupUncreatable`
+//! and `Unreadable` carry this crate's failure as a [`Cause`], its code and
+//! args, classed by SQLite's extended result code (decision 14.164). A third party's error (SQLite's, the
 //! driver's, prost's) is carried as it said it: its text verbatim as
-//! `ext_err_txt`, beside SQLite's primary result code as `errno` where it
-//! gave one.
+//! `ext_err_txt`, beside SQLite's whole extended result code as `errno`
+//! where it gave one.
 
 use std::fmt;
 
@@ -21,7 +22,7 @@ use angzarr_ports::{Arg, Cause, StoreError};
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SqlError {
     /// The database itself failed: the store could not say. `errno` is
-    /// SQLite's primary result code, when the driver gave one; `detail`
+    /// SQLite's extended result code, when the driver gave one; `detail`
     /// the driver's text, verbatim. With an errno it is SQLite's answer
     /// (`angzarr-store-sqlite-unavailable`); without one the driver failed
     /// before SQLite answered, an I/O error or a pool timing out, under a
@@ -46,9 +47,6 @@ pub enum SqlError {
     /// change token that could miss a commit, or an open a call pays for,
     /// so it is refused.
     ConnectionLost,
-    /// A store opened by a host that refuses migrations at the open, with
-    /// some pending: `applied` is its level, `latest` the build's.
-    MigrationsPending { applied: u64, latest: u64 },
     /// A stored root of `length` bytes, not a UUID's 16.
     BadRoot { length: usize },
     /// A dead letter's stored place, of `kind` and `length` bytes: neither
@@ -69,7 +67,6 @@ impl SqlError {
             SqlError::DamagedFile { .. } => code!("damaged-file"),
             SqlError::NoDataVersion => code!("no-data-version"),
             SqlError::ConnectionLost => code!("connection-lost"),
-            SqlError::MigrationsPending { .. } => code!("migrations-pending"),
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
             SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
@@ -93,10 +90,6 @@ impl SqlError {
                 vec![("errno", Arg::Uint(*errno)), text(detail)]
             }
             SqlError::NoDataVersion | SqlError::ConnectionLost => Vec::new(),
-            SqlError::MigrationsPending { applied, latest } => vec![
-                ("applied", Arg::Uint(*applied)),
-                ("latest", Arg::Uint(*latest)),
-            ],
             SqlError::BadRoot { length } => vec![("length", Arg::Uint(*length as u64))],
             SqlError::BadDeadLetterPlace { kind, length } => vec![
                 ("kind", Arg::Uint(*kind)),
@@ -230,10 +223,6 @@ pub fn errors() -> Vec<SqlError> {
         },
         SqlError::NoDataVersion,
         SqlError::ConnectionLost,
-        SqlError::MigrationsPending {
-            applied: 2,
-            latest: 9,
-        },
         SqlError::BadRoot { length: 3 },
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
         SqlError::BadReplayOutcome {
@@ -249,10 +238,12 @@ pub fn damage_sample() -> Damage {
     }
 }
 
-/// A third party's error the store meets: its text, and SQLite's primary
+/// A third party's error the store meets: its text, and SQLite's extended
 /// result code where it has one.
 pub(crate) trait Driven: fmt::Display {
-    /// SQLite's primary result code, when the error is the database's.
+    /// SQLite's whole extended result code, when the error is the
+    /// database's: never only its primary byte, since the class is read
+    /// from all of it (decision 14.164).
     fn errno(&self) -> Option<u64> {
         None
     }
@@ -269,7 +260,6 @@ impl Driven for sqlx::Error {
         self.as_database_error()
             .and_then(|e| e.code())
             .and_then(|code| code.parse::<u64>().ok())
-            .map(|code| code & 0xff)
     }
 
     fn text(&self) -> String {
@@ -309,51 +299,107 @@ impl Driven for sea_query::error::Error {}
 
 impl Driven for &str {}
 
-/// The database's failure, as the port's: the store could not say
-/// (`Recovery::Retry`), with the driver's code and text.
-pub(crate) fn unavailable(error: impl Driven) -> StoreError {
-    StoreError::Unavailable(
-        SqlError::Unavailable {
-            errno: error.errno(),
-            detail: error.text(),
-        }
-        .cause(),
-    )
+/// The class of SQLite's failure, by its extended result code (decision
+/// 14.164; angzarr-project's `health.md` §5, the reference adapter's
+/// table, after [rescode](https://www.sqlite.org/rescode.html)).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Class {
+    /// Contention (BUSY, LOCKED) or a failure not the medium's: it passes.
+    Transient,
+    /// The medium refuses: FULL, IOERR, READONLY, CANTOPEN at runtime.
+    Unwritable,
+    /// Only a reopen mends it: the file moved (READONLY_DBMOVED), or a
+    /// failed fsync (IOERR_FSYNC), after which no success is trusted.
+    Lost,
+    /// The content is not what was written: a short read (a truncated
+    /// file), a corrupt filesystem, CORRUPT, NOTADB.
+    Damaged,
 }
 
-/// A stored root of `length` bytes, not 16.
+/// SQLite's extended result codes the table names by more than their
+/// primary code.
+const SQLITE_READONLY_DBMOVED: u64 = 1032;
+const SQLITE_IOERR_FSYNC: u64 = 1034;
+const SQLITE_IOERR_SHORT_READ: u64 = 522;
+const SQLITE_IOERR_CORRUPTFS: u64 = 8458;
+
+/// The class of SQLite's extended result `code`.
+fn class(code: u64) -> Class {
+    match code {
+        SQLITE_READONLY_DBMOVED | SQLITE_IOERR_FSYNC => Class::Lost,
+        SQLITE_IOERR_SHORT_READ | SQLITE_IOERR_CORRUPTFS => Class::Damaged,
+        // FULL, IOERR, READONLY, CANTOPEN; CORRUPT, NOTADB.
+        _ => match code & 0xff {
+            13 | 10 | 8 | 14 => Class::Unwritable,
+            11 | 26 => Class::Damaged,
+            _ => Class::Transient,
+        },
+    }
+}
+
+/// The database's failure, as the port's, in its class (decision 14.164):
+/// contention, or a driver failure with no code of SQLite's, transient; the
+/// medium refusing unwritable; a moved file or a failed fsync lost; a
+/// short read, a corrupt filesystem or file damaged. The cause carries the
+/// driver's whole code and its text.
+pub(crate) fn unavailable(error: impl Driven) -> StoreError {
+    let errno = error.errno();
+    let cause = SqlError::Unavailable {
+        errno,
+        detail: error.text(),
+    }
+    .cause();
+    match errno.map_or(Class::Transient, class) {
+        Class::Transient => StoreError::transient(cause),
+        Class::Unwritable => StoreError::unwritable(cause),
+        Class::Lost => StoreError::Lost { cause },
+        Class::Damaged => StoreError::Damaged { cause },
+    }
+}
+
+/// A stored root of `length` bytes, not 16: the content is not what was
+/// written, damage.
 pub(crate) fn bad_root(length: usize) -> StoreError {
-    StoreError::Unavailable(SqlError::BadRoot { length }.cause())
+    StoreError::Damaged {
+        cause: SqlError::BadRoot { length }.cause(),
+    }
 }
 
 /// SQLite answered no row to `PRAGMA data_version`.
 pub(crate) fn no_data_version() -> StoreError {
-    StoreError::Unavailable(SqlError::NoDataVersion.cause())
+    StoreError::transient(SqlError::NoDataVersion.cause())
 }
 
-/// A store with migrations pending, opened by settings that refuse them:
-/// its level, `applied`, and the build's, `latest`.
+/// A store with migrations pending, opened by settings that refuse them,
+/// refused at open: its level, `applied`, and the build's, `latest`, the
+/// difference pending.
 pub(crate) fn migrations_pending(applied: u64, latest: u64) -> StoreError {
-    StoreError::Unavailable(SqlError::MigrationsPending { applied, latest }.cause())
+    StoreError::MigrationsPending {
+        pending: latest.saturating_sub(applied),
+    }
 }
 
-/// A backup's destination that could not be created, with the operating
-/// system's text.
+/// A backup's destination that could not be created, refused at open, with
+/// the operating system's text.
 pub(crate) fn backup_uncreatable(path: &std::path::Path, error: &std::io::Error) -> StoreError {
-    StoreError::Unavailable(
-        SqlError::BackupUncreatable {
-            path: path.display().to_string(),
+    let target = path.display().to_string();
+    StoreError::BackupUncreatable {
+        cause: SqlError::BackupUncreatable {
+            path: target.clone(),
             detail: error.to_string(),
         }
         .cause(),
-    )
+        target,
+    }
 }
 
-/// A database file too damaged to open, as the port's failure
-/// (`angzarr-store-sqlite-damaged-file`): SQLite's primary result code
-/// `errno` and its text.
+/// A database file too damaged to open, as the port's damage
+/// (`angzarr-store-sqlite-damaged-file`): SQLite's result code `errno` and
+/// its text.
 pub(crate) fn damaged(errno: u64, detail: String) -> StoreError {
-    StoreError::Unavailable(SqlError::DamagedFile { errno, detail }.cause())
+    StoreError::Damaged {
+        cause: SqlError::DamagedFile { errno, detail }.cause(),
+    }
 }
 
 /// A stored value that does not decode (`Recovery::Bug`, as `Unreadable`),

@@ -1,8 +1,11 @@
 //! A [`StoreError`] as a keyed [`Coded`].
 //!
-//! Three of the store's failures are a spec key, the status its option
-//! declares: the store failing to answer is `ANGZARR_REASON_STORE_UNAVAILABLE`
-//! (its `cause` the adapter's own code and args), a write to an edition
+//! Five of the store's failures are a spec key, the status its option
+//! declares: the store failing to answer, for contention or its medium, is
+//! `ANGZARR_REASON_STORE_UNAVAILABLE`, its connection lost for good
+//! `ANGZARR_REASON_STORE_LOST`, and its content damaged
+//! `ANGZARR_REASON_STORE_DAMAGED` (each with its `cause`, the adapter's own
+//! code and args; decision 14.164), a write to an edition
 //! stream with no fork `ANGZARR_REASON_EDITION_NOT_FORKED`, and one to a
 //! stream whose edition has ended `ANGZARR_REASON_EDITION_ENDED`. Every other
 //! stays under its own `angzarr-ports-*` code, the args the error gives,
@@ -12,7 +15,8 @@
 //! forked twice ALREADY_EXISTS, a stored event or dead letter that cannot be
 //! read DATA_LOSS, a discontinuous append and a store a migration left dirty
 //! INTERNAL, a store a newer build migrated or a backup that would
-//! overwrite FAILED_PRECONDITION, a migration the build cannot run to
+//! overwrite FAILED_PRECONDITION, as are a store with migrations pending and
+//! a backup its open cannot create (refused at open), a migration the build cannot run to
 //! INVALID_ARGUMENT, a purge in a build without the `purge` feature
 //! UNIMPLEMENTED (the capability not enabled in this service).
 
@@ -54,6 +58,8 @@ fn status(error: &StoreError) -> Code {
         | StoreError::WireUnknownVersion { .. } => Code::DataLoss,
         StoreError::NewerThanBuild { .. }
         | StoreError::BackupExists { .. }
+        | StoreError::MigrationsPending { .. }
+        | StoreError::BackupUncreatable { .. }
         | StoreError::ImportTargetNotEmpty
         | StoreError::WireNewerThanBuild { .. }
         | StoreError::WireLegacyTransient { .. } => Code::FailedPrecondition,
@@ -65,8 +71,12 @@ fn status(error: &StoreError) -> Code {
 impl From<&StoreError> for Coded {
     fn from(error: &StoreError) -> Coded {
         match error {
-            StoreError::Unavailable(_) => {
-                Coded::spec(AngzarrReason::StoreUnavailable, flat_args(error))
+            StoreError::Unavailable { .. } => {
+                Coded::spec(AngzarrReason::StoreUnavailable, cause_args(error))
+            }
+            StoreError::Lost { .. } => Coded::spec(AngzarrReason::StoreLost, cause_args(error)),
+            StoreError::Damaged { .. } => {
+                Coded::spec(AngzarrReason::StoreDamaged, cause_args(error))
             }
             StoreError::EditionNotForked { stream } => {
                 in_edition(AngzarrReason::EditionNotForked, stream)
@@ -78,6 +88,15 @@ impl From<&StoreError> for Coded {
             other => Coded::from_diagnostic(status(other), other),
         }
     }
+}
+
+/// The args of a store's failure to answer as its key names them: its
+/// `cause` alone (flattened), never the `class` a runtime reads (decision
+/// 14.164).
+fn cause_args(error: &StoreError) -> Vec<(String, String)> {
+    (flat_args(error).into_iter())
+        .filter(|(name, _)| name != "class")
+        .collect()
 }
 
 /// The spec key `reason` about `stream`, an edition's: args `stream` and

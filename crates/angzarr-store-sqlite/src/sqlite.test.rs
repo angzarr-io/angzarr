@@ -51,12 +51,21 @@ fn covers(streams: &[StreamRef<'_>]) -> Vec<Cover> {
     streams.iter().map(StreamRef::to_cover).collect()
 }
 
-/// The code of the cause `error` carries, if it is the store's own failure.
-fn code(error: &StoreError) -> Option<&'static str> {
+/// The cause `error` carries, if it is the store's own failure to answer,
+/// in whichever class (decision 14.164).
+fn cause_of(error: &StoreError) -> Option<&angzarr_ports::Cause> {
     match error {
-        StoreError::Unavailable(cause) => Some(cause.code),
+        StoreError::Unavailable { cause, .. }
+        | StoreError::Lost { cause }
+        | StoreError::Damaged { cause }
+        | StoreError::BackupUncreatable { cause, .. } => Some(cause),
         _ => None,
     }
+}
+
+/// The code of the cause `error` carries, if it is the store's own failure.
+fn code(error: &StoreError) -> Option<&'static str> {
+    cause_of(error).map(|cause| cause.code)
 }
 
 /// The pages of `stream` from 0, as `store` reads them now.
@@ -2014,8 +2023,8 @@ async fn open_damaged(
     ] {
         let error = opened.expect_err("a damaged file opened");
         let args = match &error {
-            StoreError::Unavailable(cause) => cause.args.clone(),
-            other => panic!("not the store's own failure: {other:?}"),
+            StoreError::Damaged { cause } => cause.args.clone(),
+            other => panic!("not damage: {other:?}"),
         };
         found.push((code(&error), args));
     }
@@ -2108,8 +2117,8 @@ async fn a_migrated_file_checked_before_it_is_opened_is_intact() {
 async fn a_file_that_is_no_database_checked_before_it_is_opened_is_too_damaged_to_open() {
     let path = damaged_copy(|bytes| bytes[..16].fill(0)).await;
     let checked = checked_at(&path).await;
-    let Err(StoreError::Unavailable(cause)) = &checked else {
-        panic!("not refused as the store's own failure: {checked:?}");
+    let Err(StoreError::Damaged { cause }) = &checked else {
+        panic!("not refused as damage: {checked:?}");
     };
     assert_eq!(cause.code, code!("damaged-file"));
     assert_eq!(cause.args, sqlite_said(26, "file is not a database"));
@@ -3531,9 +3540,8 @@ async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
     let written = to_write(&at, &refusing).await.map(drop);
     let read = to_read(&at, &refusing).await.map(drop);
     for refused in [written, read] {
-        assert_eq!(
-            refused.as_ref().map_err(code),
-            Err(Some(code!("migrations-pending"))),
+        assert!(
+            matches!(refused, Err(StoreError::MigrationsPending { pending }) if pending > 0),
             "{refused:?}"
         );
     }
@@ -3657,8 +3665,8 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
     use angzarr_ports::Backup;
     let store = open_in_memory().await.unwrap();
     let dest = database().join("no-such-directory").join("copy.db");
-    let StoreError::Unavailable(cause) = store.backup(&dest).await.unwrap_err() else {
-        panic!("not the store's own failure");
+    let StoreError::BackupUncreatable { cause, .. } = store.backup(&dest).await.unwrap_err() else {
+        panic!("not refused as a backup that cannot be created");
     };
     assert_eq!(cause.code, code!("backup-uncreatable"));
     assert_eq!(
@@ -3783,7 +3791,7 @@ async fn a_store_whose_database_is_broken_is_unavailable() {
     let store = open(&path).await.unwrap();
     tamper(&path, "DROP TABLE events").await;
     assert!(
-        matches!(store.health().await, Err(StoreError::Unavailable(_))),
+        matches!(store.health().await, Err(StoreError::Unavailable { .. })),
         "a broken database is unavailable"
     );
 }

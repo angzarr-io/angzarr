@@ -418,7 +418,7 @@ where
 
 /// The store could not say: a test's injected failure.
 fn unavailable() -> StoreError {
-    StoreError::Unavailable(Cause::new(INJECTED, []))
+    StoreError::transient(Cause::new(INJECTED, []))
 }
 
 /// What `fault` makes of an attempt on `stream` expecting `expected`:

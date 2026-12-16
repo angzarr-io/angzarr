@@ -52,7 +52,7 @@ fn each_error_displays_its_code_and_args_never_english() {
                 code!("restrict"),
                 r#" path=/home/u/.demo/projects/jolly-mute-magma/store.db-wal ext_err_txt="operation not permitted""#
             ),
-            "angzarr-ports-store-unavailable cause=angzarr-store-sqlite-unavailable cause.ext_err_txt=locked",
+            "angzarr-ports-store-unavailable class=transient cause=angzarr-store-sqlite-unavailable cause.ext_err_txt=locked",
         ]
         .map(str::to_string)
     );
@@ -122,7 +122,7 @@ fn the_stores_error_has_its_own_code_and_args() {
 #[test]
 fn each_error_is_carried_in_a_store_error_by_its_code_and_args() {
     let cause = |error: OpenError| match error.into_store_error() {
-        StoreError::Unavailable(cause) => cause,
+        StoreError::Unavailable { cause, .. } => cause,
         other => panic!("not Unavailable: {other:?}"),
     };
     let s = |t: &str| angzarr_ports::Arg::Str(t.to_string());

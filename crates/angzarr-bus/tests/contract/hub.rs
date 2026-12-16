@@ -333,7 +333,7 @@ impl Pages for SpyPages<'_> {
             if self.probe.recovery_down.load(Ordering::SeqCst) || fails(&self.probe.recovery_fails)
             {
                 let cause = Cause::new("angzarr-bus-test-read-failed", []);
-                return Some(Err(StoreError::Unavailable(cause)));
+                return Some(Err(StoreError::transient(cause)));
             }
             let mut recovered = match self.inner.next().await? {
                 Ok(recovered) => recovered,
@@ -346,7 +346,7 @@ impl Pages for SpyPages<'_> {
             };
             if fails.is_some() {
                 let cause = Cause::new("angzarr-bus-test-read-failed", []);
-                return Some(Err(StoreError::Unavailable(cause)));
+                return Some(Err(StoreError::transient(cause)));
             }
             if *self.probe.skips.lock().unwrap() == Some(sequence) {
                 continue;
@@ -388,7 +388,7 @@ impl Resolve for SpyReads<'_> {
                 });
         if failing.is_ok() {
             let cause = Cause::new("angzarr-bus-test-read-failed", []);
-            return Err(StoreError::Unavailable(cause));
+            return Err(StoreError::transient(cause));
         }
         if *self.probe.resolve_misses.lock().unwrap() == Some(sequence) {
             return Ok(None);
@@ -1241,7 +1241,7 @@ fn fails(fails: &AtomicUsize) -> bool {
 }
 
 fn unavailable() -> StoreError {
-    StoreError::Unavailable(Cause::new("angzarr-bus-test-store-down", []))
+    StoreError::transient(Cause::new("angzarr-bus-test-store-down", []))
 }
 
 impl angzarr_bus::Positions for Counting {

@@ -257,5 +257,5 @@ impl Upcast for Upcaster {
 
 /// An unavailable store, as an adapter reports it.
 pub fn unavailable() -> StoreError {
-    StoreError::Unavailable(Cause::new("annals-io", []))
+    StoreError::transient(Cause::new("annals-io", []))
 }

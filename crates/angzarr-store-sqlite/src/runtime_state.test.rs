@@ -153,7 +153,7 @@ async fn a_stored_root_of_the_wrong_length_is_refused() {
     assert!(
         matches!(
             store.suspensions("summary").await,
-            Err(StoreError::Unavailable(ref cause)) if cause.code.ends_with("bad-root")
+            Err(StoreError::Damaged { ref cause }) if cause.code.ends_with("bad-root")
         ),
         "{:?}",
         store.suspensions("summary").await

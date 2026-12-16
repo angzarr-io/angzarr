@@ -142,7 +142,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
         "a lost race is run again, never answered as itself"
     );
     assert_eq!(
-        coded(KernelError::Store(angzarr_ports::StoreError::Unavailable(
+        coded(KernelError::Store(angzarr_ports::StoreError::transient(
             angzarr_ports::Cause::new(
                 "x-down",
                 [(
@@ -295,7 +295,7 @@ fn every_forwarded_store_error_is_sampled() {
             found: 2,
         },
         StoreError::MalformedStream { stream: stream() },
-        StoreError::Unavailable(cause()),
+        StoreError::transient(cause()),
         StoreError::Unreadable {
             stream: stream(),
             sequence: 1,
@@ -459,5 +459,52 @@ fn a_failure_stays_under_clippys_result_large_err_bound() {
     ];
     for (name, size) in sizes {
         assert!(size < RESULT_LARGE_ERR, "{name} is {size} bytes");
+    }
+}
+
+/// Decision 14.164: the kernel answers a store's failure by its class, as
+/// a coordinator does. Its medium refusing is the same key as contention,
+/// STORE_UNAVAILABLE (the caller sends again); its connection lost for
+/// good is STORE_LOST, UNAVAILABLE, which the caller resends to the
+/// restarted runtime; a damaged store is STORE_DAMAGED, DATA_LOSS. Each
+/// key's args are `cause` alone: the class is the runtime's to read, not
+/// the key's.
+#[test]
+fn a_store_failure_is_coded_under_its_classs_key_with_its_cause_alone() {
+    use angzarr_ports::{Cause, StoreError};
+    use angzarr_proto::v1::AngzarrReason;
+    use angzarr_router::error::GrpcCode;
+
+    use super::KernelError;
+    let cause = || Cause::new("x-disk", []);
+    let coded = |error: StoreError| {
+        let coded = KernelError::Store(error)
+            .as_coded()
+            .expect("one of the coordinator's answers");
+        let extras: Vec<_> = coded.extras.into_iter().collect();
+        (coded.code, extras, coded.grpc)
+    };
+    let only_cause = vec![("cause".to_string(), "x-disk".to_string())];
+    for (error, key, grpc) in [
+        (
+            StoreError::unwritable(cause()),
+            AngzarrReason::StoreUnavailable,
+            GrpcCode::Unavailable,
+        ),
+        (
+            StoreError::Lost { cause: cause() },
+            AngzarrReason::StoreLost,
+            GrpcCode::Unavailable,
+        ),
+        (
+            StoreError::Damaged { cause: cause() },
+            AngzarrReason::StoreDamaged,
+            GrpcCode::DataLoss,
+        ),
+    ] {
+        assert_eq!(
+            coded(error),
+            (key.as_str_name().to_string(), only_cause.clone(), grpc)
+        );
     }
 }

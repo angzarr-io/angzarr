@@ -65,6 +65,30 @@ fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {
     );
 }
 
+/// Why: a test reads a failed serve's count back per subscription and
+/// reason, as an operator's dashboard does (decision 14.164), and
+/// measuring nothing takes it without a count.
+#[test]
+fn a_recorder_counts_each_failed_serve_per_subscription_and_reason() {
+    let recorder = Recorder::new();
+    recorder.serve_failed("projector-order-summary", "x-broker-down");
+    recorder.serve_failed("projector-order-summary", "x-broker-down");
+    recorder.serve_failed("saga-order-fulfillment", "x-broker-down");
+    assert_eq!(
+        recorder.serve_failures("projector-order-summary", "x-broker-down"),
+        2
+    );
+    assert_eq!(
+        recorder.serve_failures("saga-order-fulfillment", "x-broker-down"),
+        1
+    );
+    assert_eq!(
+        recorder.serve_failures("projector-order-summary", "other"),
+        0
+    );
+    Unmeasured.serve_failed("projector-order-summary", "x-broker-down");
+}
+
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
     use std::sync::{Arc, Mutex};
@@ -240,6 +264,35 @@ mod opentelemetry_api {
                 ]
             )]
         );
+    }
+
+    /// Why: decision 14.164: a bus serve that fails rejoins and never
+    /// drains the runtime, so its count is what an operator alerts on,
+    /// under the documented name and attributes; one failure of one
+    /// subscription's serve is one count, through the global provider too.
+    #[test]
+    fn opentelemetry_counts_a_failed_serve_under_the_documented_name() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
+        metrics.serve_failed("projector-order-summary", "x-broker-down");
+        assert_eq!(
+            taking.taken(),
+            [(
+                "angzarr.serve_failed".to_string(),
+                1,
+                vec![
+                    pair("subscription", "projector-order-summary"),
+                    pair("reason", "x-broker-down"),
+                ]
+            )]
+        );
+        let global = Taking::default();
+        opentelemetry::global::set_meter_provider(global.clone());
+        GlobalOpenTelemetry.serve_failed("projector-order-summary", "x-broker-down");
+        let names: Vec<(String, u64)> = (global.taken().into_iter())
+            .map(|(name, value, _)| (name, value))
+            .collect();
+        assert_eq!(names, [("angzarr.serve_failed".to_string(), 1)]);
     }
 
     /// Why: the kernel's default measures through the global provider, so

@@ -70,7 +70,7 @@ pub async fn end_edition<E: Editions>(
 /// `error`, the store's last failure, as the call's UNAVAILABLE answer.
 fn unavailable(error: &StoreError) -> Coded {
     match error {
-        StoreError::Unavailable(_) => Coded::from(error),
+        StoreError::Unavailable { .. } | StoreError::Lost { .. } => Coded::from(error),
         other => Coded::spec(
             AngzarrReason::StoreUnavailable,
             [(

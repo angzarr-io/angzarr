@@ -163,7 +163,7 @@ fn a_retryable_failure_is_retried_within_the_call() {
     let store = Flaky {
         inner: inner.clone(),
         failing: 2,
-        error: StoreError::Unavailable(Cause::new("toy-down", [])),
+        error: StoreError::transient(Cause::new("toy-down", [])),
         calls: AtomicU32::new(0),
     };
     let registry = crate::toys::registry();
@@ -185,7 +185,7 @@ fn a_retryable_failure_is_retried_within_the_call() {
 #[test]
 fn at_the_retry_cap_the_store_failure_is_answered() {
     let inner = forked();
-    let down = StoreError::Unavailable(Cause::new("toy-down", []));
+    let down = StoreError::transient(Cause::new("toy-down", []));
     let store = Flaky {
         inner,
         failing: u32::MAX,

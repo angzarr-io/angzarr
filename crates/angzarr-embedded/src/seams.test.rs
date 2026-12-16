@@ -600,7 +600,7 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
         .expect_err("given up");
     assert!(matches!(
         failure,
-        Failure::Kernel(KernelError::Store(crate::StoreError::Unavailable(_)))
+        Failure::Kernel(KernelError::Store(crate::StoreError::Unavailable { .. }))
     ));
     assert_eq!(waits.waited().len(), 2, "max_retries retries");
 }

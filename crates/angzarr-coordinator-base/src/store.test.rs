@@ -38,7 +38,51 @@ fn table() -> Vec<Row> {
     rows.extend(import_rows());
     rows.extend(purge_rows());
     rows.extend(runtime_rows());
+    rows.extend(failure_rows());
     rows
+}
+
+/// The rows of a store's failures to answer and its refusals at open, by
+/// class (decision 14.164).
+fn failure_rows() -> Vec<Row> {
+    vec![
+        // Decision 14.164: the key follows the class. An unwritable
+        // medium is the same key as contention (the caller sends again);
+        // a lost connection is STORE_LOST, a damaged store STORE_DAMAGED
+        // (DATA_LOSS); the class arg stays out of the key's args, which
+        // are `cause` alone; the refusals at open keep their own codes.
+        row(
+            StoreError::Lost { cause: io() },
+            "ANGZARR_REASON_STORE_LOST",
+            Code::Unavailable,
+            [("cause", "angzarr-store-sqlite-io"), ("cause.errno", "5")],
+        ),
+        row(
+            StoreError::Damaged { cause: io() },
+            "ANGZARR_REASON_STORE_DAMAGED",
+            Code::DataLoss,
+            [("cause", "angzarr-store-sqlite-io"), ("cause.errno", "5")],
+        ),
+        row(
+            StoreError::MigrationsPending { pending: 2 },
+            "angzarr-ports-store-migrations-pending",
+            Code::FailedPrecondition,
+            [("pending", "2")],
+        ),
+        row(
+            StoreError::BackupUncreatable {
+                target: "state.db.pre-3".to_string(),
+                cause: io(),
+            },
+            "angzarr-ports-store-backup-uncreatable",
+            Code::FailedPrecondition,
+            [
+                ("target", "state.db.pre-3"),
+                ("cause", "angzarr-store-sqlite-io"),
+                ("cause.errno", "5"),
+            ],
+        ),
+    ]
 }
 
 /// The rows of the append, read and open-store failures.
@@ -82,7 +126,7 @@ fn stream_rows() -> Vec<Row> {
             [("stream", &stream)],
         ),
         row(
-            StoreError::Unavailable(io()),
+            StoreError::transient(io()),
             "ANGZARR_REASON_STORE_UNAVAILABLE",
             Code::Unavailable,
             [("cause", "angzarr-store-sqlite-io"), ("cause.errno", "5")],
@@ -360,4 +404,15 @@ fn a_spec_key_is_a_live_reason_and_the_rest_are_the_ports_codes() {
             None => assert_eq!(key, error.code()),
         }
     }
+}
+
+/// Decision 14.164: a store whose medium refuses is answered as contention
+/// is, UNAVAILABLE `ANGZARR_REASON_STORE_UNAVAILABLE` with the cause alone:
+/// the caller sends again either way, and the key's args are `cause`
+/// only, never the class a runtime reads.
+#[test]
+fn an_unwritable_store_is_answered_store_unavailable_with_its_cause_alone() {
+    let coded = Coded::from(&StoreError::unwritable(io()));
+    let transient = Coded::from(&StoreError::transient(io()));
+    assert_eq!(coded, transient);
 }

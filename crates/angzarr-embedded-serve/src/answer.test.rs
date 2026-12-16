@@ -23,7 +23,7 @@ fn an_unknown_edition_is_not_found_under_the_stores_key() {
 /// `ANGZARR_REASON_STORE_UNAVAILABLE`, UNAVAILABLE, so the caller retries.
 #[test]
 fn a_store_unavailable_is_the_spec_key_unavailable() {
-    let store = StoreError::Unavailable(Cause::new("disk-gone", []));
+    let store = StoreError::transient(Cause::new("disk-gone", []));
     let answered = super::coded(&KernelError::Store(store));
     assert_eq!(answered.code, Code::Unavailable);
     assert_eq!(answered.key, "ANGZARR_REASON_STORE_UNAVAILABLE");

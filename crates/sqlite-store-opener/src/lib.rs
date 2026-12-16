@@ -212,7 +212,7 @@ impl Opener {
         let integrity = match connect::integrity_at(&real, &self.settings).await {
             Ok(Some(integrity)) => integrity,
             Ok(None) => return Ok(Checked::Absent),
-            Err(StoreError::Unavailable(cause)) if cause.code == damaged_file => {
+            Err(StoreError::Damaged { cause }) if cause.code == damaged_file => {
                 return Ok(Checked::Damaged(ported(&cause)));
             }
             Err(error) => return Err(OpenError::Store(error)),

@@ -268,11 +268,17 @@ pub trait EventStore: MaybeSend + MaybeSync {
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
-    /// Whether the backing store can serve a read now: `Ok` or the failure
-    /// ([`StoreError::Unavailable`] for a closed, locked or corrupt backend).
-    /// By default a read of the head of a stream no one writes, through the
-    /// store's own connection, so the check holds for every adapter and
-    /// writes nothing. An adapter with a cheaper or truer probe overrides it.
+    /// One read of the head of a stream no one writes, through the store's
+    /// own connection: `Ok` when that read was answered, else its failure,
+    /// in the class the adapter gives it ([`StoreError::Unavailable`],
+    /// transient or unwritable, [`StoreError::Lost`] or
+    /// [`StoreError::Damaged`]). It writes nothing and so says nothing of
+    /// whether a write would land: a full disk, or a write lock another
+    /// process holds, can pass it. It reads one empty stream's head, so
+    /// damage elsewhere in the store passes it too (an integrity check is
+    /// the adapter's own). No adapter angzarr ships overrides it; a runtime's
+    /// readiness comes from its calls' own outcomes (decision 14.164), never
+    /// from this.
     fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         async move {
             self.head(StreamRef::main(HEALTH_PROBE_AGGREGATE, Uuid::nil()))

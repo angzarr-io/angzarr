@@ -54,6 +54,16 @@
 //!   naming the handler, the park bound ([`PARK_BOUND`]) and the streams
 //!   its letters hold ([`PARKED`]).
 //!
+//! - damage found in the store while running (decision 14.164): the alert,
+//!   at error under [`STORE`], naming the store's failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
+//!   readiness reports STORE_DAMAGED beside it (`crate::Observed`).
+//!
+//! - a bus serve that ended on a failure (decision 14.164): at error under
+//!   [`SERVE`], naming the subscriptions it served ([`SUBSCRIPTION`]) and
+//!   the failure: its code ([`REASON`]) and its code and args ([`ERROR`]).
+//!   It rejoins by itself; the failure is never discarded.
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -77,6 +87,12 @@ pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 pub const CONTENTION: &str = "angzarr_embedded::contention";
 /// The target of a publish of committed events given up.
 pub const PUBLISH: &str = "angzarr_embedded::publish";
+/// The target of damage found in the store while running.
+pub const STORE: &str = "angzarr_embedded::store";
+/// The target of a bus serve that ended on a failure.
+pub const SERVE: &str = "angzarr_embedded::serve";
+/// The subscriptions a serve that failed served, a [`SERVE`] field.
+pub const SUBSCRIPTION: &str = "subscription";
 /// The target of an event handler's halt.
 pub const HANDLER: &str = "angzarr_embedded::handler";
 /// A halted handler's park bound.
@@ -290,5 +306,28 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
         reason = %refused.code(),
         outcome = lost.as_str(),
         "a store write refused for contention",
+    );
+}
+
+/// The alert for damage found in the store while running (decision
+/// 14.164): `failure`, the store's, at error under [`STORE`].
+pub fn store_damaged(failure: &StoreError) {
+    tracing::error!(
+        target: STORE,
+        reason = %failure.code(),
+        error = %failure,
+        "the store is damaged",
+    );
+}
+
+/// A bus serve of `subscriptions` that ended on `failure` (decision
+/// 14.164), at error under [`SERVE`]: it rejoins by itself.
+pub fn serve_failed(subscriptions: &str, failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: SERVE,
+        subscription = %subscriptions,
+        reason = %failure.code(),
+        error = %failure,
+        "a bus serve ended on a failure, and rejoins",
     );
 }
