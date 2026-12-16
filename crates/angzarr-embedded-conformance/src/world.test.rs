@@ -39,7 +39,7 @@ pub(crate) struct Aggregate {
 }
 
 /// The waits the kernel backs off with, kept, each over at once; every
-/// jitter draw 0, so each wait is its backoff.
+/// jitter draw 0.5, so each wait is its backoff, moved neither way.
 #[derive(Default)]
 pub(crate) struct Waits(Mutex<Vec<Duration>>);
 
@@ -65,7 +65,7 @@ impl Wait for Waits {
     }
 
     fn draw(&self) -> f64 {
-        0.0
+        0.5
     }
 }
 

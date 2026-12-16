@@ -795,15 +795,15 @@ impl angzarr_embedded::Wait for Held {
     }
 
     fn draw(&self) -> f64 {
-        0.5
+        0.25
     }
 }
 
 /// C-1196, decision 14.164 (`health.md` §6): a bus serve that ends on a
 /// failure of its transport was never started again, its reports
 /// discarded, and the App went on with no bus. It rejoins by itself, on
-/// gRPC's connection backoff (1 s, then 1.6 times longer, a fifth of it
-/// taken off at random) waited out on the host's timer; meanwhile its
+/// gRPC's connection backoff (1 s, then 1.6 times longer, moved up to a
+/// fifth either side at random) waited out on the host's timer; meanwhile its
 /// handler reports BEHIND and the runtime stays ready; each failure is
 /// counted (`angzarr.serve_failed`, per subscription and reason); and the
 /// rejoined serve hands the handler what it is owed.
@@ -848,7 +848,7 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
     assert_eq!(
         *held.waits.lock().unwrap(),
         [Duration::from_millis(900), Duration::from_millis(1440)],
-        "1 s, then 1.6 s, each less a tenth (a draw of 0.5 of 0.2's jitter)"
+        "1 s, then 1.6 s, each less a tenth (a draw of 0.25 of 0.2's jitter, either side)"
     );
     assert_eq!(metrics.serve_failures("projector-table-seen", &reason), 2);
     app.shutdown().await;

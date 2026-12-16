@@ -2757,7 +2757,7 @@ mod wedge {
         }
 
         fn draw(&self) -> f64 {
-            0.5
+            0.25
         }
     }
 
@@ -2949,7 +2949,7 @@ mod wedge {
         assert_eq!(
             held.waits.lock().unwrap()[0],
             Duration::from_millis(900),
-            "gRPC's backoff: 1 s, less a tenth (a draw of 0.5 of 0.2)"
+            "gRPC's backoff: 1 s, less a tenth (a draw of 0.25 of 0.2, either side)"
         );
         held.go.notify_one();
         until(|| !conditions.holds(RuntimeCondition::Unwritable)).await;

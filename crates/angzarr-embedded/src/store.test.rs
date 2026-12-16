@@ -484,8 +484,8 @@ impl crate::Wait for Released {
     }
 }
 
-/// Two retries, from 10 ms, doubling, at most 1 s apart, half of each
-/// wait at most taken off at random.
+/// Two retries, from 10 ms, doubling, at most 1 s apart, each wait moved
+/// up to half of it either side at random.
 fn two_retries() -> crate::OnRetryable {
     crate::OnRetryable {
         max_retries: 2,
@@ -548,7 +548,7 @@ fn released<F: Future>(mut future: Pin<&mut F>, wait: &Released) -> (F::Output, 
 #[test]
 fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothing() {
     let (store, account, pages) = committing();
-    let (broker, wait, metrics) = (Broker::failing(1), Released::drawing(0.0), Recorder::new());
+    let (broker, wait, metrics) = (Broker::failing(1), Released::drawing(0.5), Recorder::new());
     let log = crate::MemoryDeadLetters::new();
     let letters = CallLetters::new(&log, None);
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
@@ -586,7 +586,7 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     let (store, account, pages) = committing();
     let (broker, wait, metrics) = (
         Broker::failing(usize::MAX),
-        Released::drawing(0.0),
+        Released::drawing(0.5),
         Recorder::new(),
     );
     let log = crate::MemoryDeadLetters::new();
@@ -632,8 +632,9 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
 /// A retry of a publish waits what the kernel's retry settings say
 /// ([`crate::OnRetryable::backoff`], the backoff every retry of the
 /// kernel's waits), its jitter drawn from the kernel's timer: retry `n`
-/// (from 0) waits `initial * multiplier^n`, at most `max`, less
-/// `jitter * draw` of it. A retry at once would hammer a broker that is
+/// (from 0) waits `initial * multiplier^n`, at most `max`, moved either
+/// side by up to `jitter` of it (here a draw of 0.25 at a jitter of 0.5:
+/// a quarter off). A retry at once would hammer a broker that is
 /// down; one on a clock of its own would wait where the host cannot see
 /// or stop it.
 #[test]
@@ -641,7 +642,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
     let (store, account, pages) = committing();
     let (broker, wait, metrics) = (
         Broker::failing(usize::MAX),
-        Released::drawing(0.5),
+        Released::drawing(0.25),
         Recorder::new(),
     );
     let retry = crate::OnRetryable {
@@ -668,7 +669,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
         [7_500, 15_000, 22_500],
         "10, 20, then 30 (the max) ms, each less a quarter"
     );
-    let backoffs: Vec<Duration> = (0..3).map(|n| retry.backoff(n, 0.5)).collect();
+    let backoffs: Vec<Duration> = (0..3).map(|n| retry.backoff(n, 0.25)).collect();
     assert_eq!(wait.asked(), backoffs, "the kernel's own backoff");
 }
 
@@ -678,7 +679,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
 #[test]
 fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
     let (store, account, pages) = committing();
-    let (broker, wait, metrics) = (Broker::failing(0), Released::drawing(0.0), Recorder::new());
+    let (broker, wait, metrics) = (Broker::failing(0), Released::drawing(0.5), Recorder::new());
     let log = crate::MemoryDeadLetters::new();
     let letters = CallLetters::new(&log, None);
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
@@ -704,7 +705,7 @@ fn a_process_managers_publish_given_up_is_reported_once() {
     let (store, account, pages) = committing();
     let (broker, wait, metrics) = (
         Broker::failing(usize::MAX),
-        Released::drawing(0.0),
+        Released::drawing(0.5),
         Recorder::new(),
     );
     let log = crate::MemoryDeadLetters::new();

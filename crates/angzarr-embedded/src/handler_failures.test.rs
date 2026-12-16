@@ -414,8 +414,8 @@ impl CommandHandler for Recovering {
     }
 }
 
-/// Retries 3 times, from 10 ms, tripling, at most 50 ms apart, up to half
-/// of each wait taken off at random.
+/// Retries 3 times, from 10 ms, tripling, at most 50 ms apart, each wait
+/// moved up to half of it either side at random.
 fn capped() -> OnRetryable {
     OnRetryable {
         max_retries: 3,
@@ -439,7 +439,8 @@ fn recovering(down_for: usize) -> (Registry, Arc<AtomicUsize>) {
 }
 
 /// Retrying is on by default, with no config: three retries, from 100 ms,
-/// doubling, at most 5 s apart, a fifth of each wait at random.
+/// doubling, at most 5 s apart, each wait moved up to a fifth either side
+/// at random.
 #[test]
 fn retrying_is_on_by_default() {
     use std::time::Duration;
@@ -461,8 +462,8 @@ fn retrying_is_on_by_default() {
 
 /// A retryable failure (decision 14.37: neither a business refusal nor a
 /// bug) is retried with exponential backoff (10, 30, then 50 ms, the most,
-/// not 90), each wait less its jitter (a draw of 0.5 at a jitter of 0.5
-/// takes a quarter off), as many times as the cap allows, then handed back
+/// not 90), each wait moved by its jitter (a draw of 0.25 at a jitter of
+/// 0.5 takes a quarter off), as many times as the cap allows, then handed back
 /// to its caller as last answered. The caller is waiting, so nothing is
 /// dead-lettered (owner ruling, 2026-10-31: only work with no caller left
 /// is; a policy's step is, below).
@@ -471,7 +472,7 @@ fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
     let (registry, calls) = recovering(usize::MAX);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let waits = Waits::drawing(0.5);
+    let waits = Waits::drawing(0.25);
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
@@ -1432,7 +1433,8 @@ fn probe_failure(seat: i64) -> HandlerError {
 }
 
 /// A handler's retryable bug is retried up to the cap, each wait the
-/// backoff less its jitter, through the injected `Wait`; then the caller
+/// backoff moved by its jitter (a quarter off, here), through the
+/// injected `Wait`; then the caller
 /// gets it as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with its cause, under
 /// its status, `Recovery::Retry`. The caller is waiting, so nothing is
 /// dead-lettered, and nothing is written.
@@ -1441,7 +1443,7 @@ fn a_handlers_retryable_bug_is_retried_to_the_cap_then_handed_back() {
     let (registry, attempts) = probing(usize::MAX, false);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let waits = Waits::drawing(0.5);
+    let waits = Waits::drawing(0.25);
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())

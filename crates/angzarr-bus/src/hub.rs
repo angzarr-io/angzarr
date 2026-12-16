@@ -102,6 +102,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
+use angzarr_ports::jitter::hasher_draw;
 use angzarr_ports::{is_fork, tombstone};
 use angzarr_ports::{
     BoxFuture, CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, Processed, StoreError,
@@ -286,8 +287,8 @@ impl<'h, T, P: EventRead, D: Dispatch> Hub<'h, T, P, D> {
     /// Subscriptions delivered by `transport`, their positions and events
     /// in one local store (which recovers and resolves too), their handlers
     /// reached through `dispatch`, waiting on `timer`; held as
-    /// [`RetryPolicy::default`] says, never given up, until told
-    /// ([`Hub::retrying`]).
+    /// [`RetryPolicy::default`] says, never given up, its jitter drawn by
+    /// [`hasher_draw`], until told ([`Hub::retrying`]).
     pub fn new(
         transport: T,
         store: &'h P,
@@ -316,7 +317,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             dispatch,
             reads,
             retry: RetryPolicy::default(),
-            draw: Box::new(|| 0.0),
+            draw: Box::new(hasher_draw),
             timer: Box::new(timer),
             patience: Patience::default(),
             pools: Vec::new(),
@@ -325,7 +326,8 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     }
 
     /// Held deliveries retried as `retry` says, each delay's jitter drawn
-    /// by `draw` (uniform in `[0, 1)`).
+    /// by `draw` (uniform in `[0, 1)`): the host's randomness. Until told,
+    /// [`RetryPolicy::default`] drawn by [`hasher_draw`].
     pub fn retrying(
         mut self,
         retry: RetryPolicy,

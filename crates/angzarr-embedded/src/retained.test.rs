@@ -14,7 +14,8 @@ use angzarr_proto::v1::{command_cause, ClientCause, CommandCause, EventMeta, Eve
 
 use super::*;
 
-/// The host's timer, each wait recorded and passed at once.
+/// The host's timer, each wait recorded and passed at once, its jitter's
+/// every draw 0.5: each wait the backoff's own, moved neither way.
 #[derive(Clone, Default)]
 struct Waited(Arc<Mutex<Vec<Duration>>>);
 
@@ -25,7 +26,7 @@ impl Wait for Waited {
     }
 
     fn draw(&self) -> f64 {
-        0.0
+        0.5
     }
 }
 

@@ -239,10 +239,9 @@ where
 /// gRPC's connection backoff, what a bus serve that ended on a failure
 /// rejoins on until the host gives another
 /// ([`AppBuilder::rejoin_on`](crate::AppBuilder::rejoin_on)): 1 s, each
-/// wait 1.6 times the one before, at most 120 s, a fifth of each taken off
-/// at random (decision 14.164; angzarr-project's `health.md` §6; gRPC's
-/// `connection-backoff.md`, whose jitter is either side of the wait, where
-/// the bus's [`RetryPolicy`] takes it off only).
+/// wait 1.6 times the one before, at most 120 s, each moved up to a fifth
+/// either side at random (decision 14.164; angzarr-project's `health.md`
+/// §6; gRPC's `connection-backoff.md`).
 pub(crate) const REJOIN: RetryPolicy = RetryPolicy {
     cap: None,
     initial: Duration::from_secs(1),

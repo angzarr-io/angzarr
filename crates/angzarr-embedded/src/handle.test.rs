@@ -2667,7 +2667,8 @@ fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
     assert_eq!(streams(store.inner()), []);
 }
 
-/// Waits that complete at once, kept; every jitter draw 0.
+/// Waits that complete at once, kept; every jitter draw 0.5, so each wait
+/// is its backoff, moved neither way.
 #[derive(Default)]
 struct Waits(std::sync::Mutex<Vec<std::time::Duration>>);
 
@@ -2681,7 +2682,7 @@ impl crate::Wait for Waits {
     }
 
     fn draw(&self) -> f64 {
-        0.0
+        0.5
     }
 }
 

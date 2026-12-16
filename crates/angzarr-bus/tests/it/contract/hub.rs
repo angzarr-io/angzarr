@@ -891,6 +891,34 @@ async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
     );
 }
 
+/// C-1205: the retry delay's jitter is drawn from the host's randomness,
+/// handed to the hub as the host builds it, and moves the delay either
+/// side of the policy's: a host's fixed draw gives exact delays, the least
+/// at 0 and the most near 1, never only less than the policy's delay.
+#[tokio::test(start_paused = true)]
+async fn a_held_delay_is_jittered_either_side_by_the_hosts_draw() {
+    for (draw, millis) in [(0.0, 160), (0.5, 200), (1.0, 240)] {
+        let rig = Rig::with(1).await;
+        rig.spy.failing.lock().unwrap().push(0);
+        let script = Scripted::new([reference(0)]);
+        let policy = RetryPolicy {
+            jitter: 0.2,
+            ..delayed(Duration::from_millis(200))
+        };
+        let mut hub = rig.hub(script.clone()).retrying(policy, move || draw);
+        rig.project(&mut hub, "projector", 1);
+        let spy = rig.spy.clone();
+        serve(&mut hub, move || !spy.handed().is_empty()).await;
+        let held = Settle::Held {
+            after: Some(Duration::from_millis(millis)),
+        };
+        let settled: Vec<_> = (script.settled().into_iter())
+            .map(|(_, sequence, attempt, settle)| (sequence, attempt, settle))
+            .collect();
+        assert!(settled.contains(&(0, 0, held)), "draw {draw}: {settled:?}");
+    }
+}
+
 /// Why: a stream whose position stays at its handler's failure makes the
 /// subscription behind, the stream named, so a host tells stuck from busy
 /// (decision 14.159); once the position moves past the failure, it is
