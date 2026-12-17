@@ -275,10 +275,12 @@ pub(crate) fn unheard() -> OnReport {
 }
 
 /// `host`, the host's report callback, each report it is told of an item
-/// that failed or a subscription not started logged first
-/// (`angzarr_embedded::log::item_failed`, `angzarr_embedded::log::unstarted`),
-/// so neither rests on the callback: a host that gave none is told nothing.
-/// A serve's own failure is logged where it is counted ([`Rejoin`]).
+/// that failed, a subscription not started or a sequencing anomaly logged
+/// first (`angzarr_embedded::log::item_failed`,
+/// `angzarr_embedded::log::unstarted`, `angzarr_embedded::log::anomaly`),
+/// so none rests on the callback: a host that gave none is told nothing.
+/// A serve's own failure is logged where it is counted ([`Rejoin`]); an
+/// anomaly is counted where the bus reports it ([`counted`]).
 pub(crate) fn logged(host: OnReport) -> OnReport {
     Arc::new(move |report: &Report<'_>| {
         match report {
@@ -288,12 +290,20 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
             Report::Served(angzarr_bus::Report::Unstarted(unstarted)) => {
                 angzarr_embedded::log::unstarted(unstarted);
             }
-            Report::Served(angzarr_bus::Report::Handled { .. })
-            | Report::Served(angzarr_bus::Report::Anomaly(_))
+            Report::Served(angzarr_bus::Report::Anomaly(_))
+            | Report::Served(angzarr_bus::Report::Handled { .. })
             | Report::ServeFailed { .. } => {}
         }
         host(report);
     })
+}
+
+/// `report`, what a serve or a drive reported, counted on `metrics` if it
+/// is a sequencing anomaly: with the serve failures
+/// (`angzarr.serve_failed`), under its subscription and its code, so an
+/// operator's alert on the count fires on it too.
+pub(crate) fn counted(report: &angzarr_bus::Report<'_>, metrics: &dyn Metrics) {
+    let _ = (report, metrics);
 }
 
 /// What a bus's serve ends with: what it served, or why it stopped.

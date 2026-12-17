@@ -86,8 +86,11 @@ where
         Some(cursor) => Since::After(cursor),
         None => Since::Restart,
     };
-    let told = core.report();
-    let driven = bus.drive(since, |report| told(&Report::Served(report)));
+    let (told, metrics) = (core.report(), kernel.measured_by());
+    let driven = bus.drive(since, |report| {
+        crate::bus::counted(report, metrics);
+        told(&Report::Served(report));
+    });
     driven.await.map(drop).map_err(Undriven::Failed)
 }
 

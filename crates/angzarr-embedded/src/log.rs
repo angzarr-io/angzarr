@@ -77,6 +77,15 @@
 //!   one the change feed no longer keeps, its start's catch-up skipped)
 //!   is at error: its handler's chain waits on it.
 //!
+//! - a sequencing anomaly a bus serve or drive reports
+//!   (`angzarr_bus::Anomaly`; decision 14.172 as amended): a mark its
+//!   handler's commit did not move past an event it answered handled, a
+//!   mark read behind where the bus recorded it, or one past its stream's
+//!   head. At error under [`SEQUENCING`], whatever the host's report
+//!   callback does with it, naming the subscription ([`SUBSCRIPTION`]),
+//!   the stream ([`STREAM`]) and the anomaly: its code ([`REASON`]) and
+//!   its code and args ([`ERROR`]).
+//!
 //! - a write the medium refused, kept for its retry (decision 14.164),
 //!   that its retry abandoned: the store refused it for good (neither
 //!   unavailable, lost nor damaged). Its caller was answered at its first
@@ -113,7 +122,7 @@
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
-use angzarr_bus::{Failed, Outcome, Unstarted};
+use angzarr_bus::{Anomaly, Failed, Outcome, Unstarted};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
@@ -141,6 +150,8 @@ pub const SERVE: &str = "angzarr_embedded::serve";
 /// The target of what a bus reports of an item that failed, or of a
 /// subscription it could not start.
 pub const BUS: &str = "angzarr_embedded::bus";
+/// The target of a sequencing anomaly a bus reports.
+pub const SEQUENCING: &str = "angzarr_embedded::sequencing";
 /// The target of a kept write its retry abandoned.
 pub const RETENTION: &str = "angzarr_embedded::retention";
 /// The target of a snapshot write the store refused.
@@ -471,6 +482,19 @@ pub fn unstarted(unstarted: &Unstarted) {
         reason = %unstarted.code(),
         error = %unstarted,
         "a bus subscription not started",
+    );
+}
+
+/// `anomaly`, a sequencing anomaly a bus reported, at error under
+/// [`SEQUENCING`]: a position that cannot be trusted, never absorbed.
+pub fn anomaly(anomaly: &Anomaly) {
+    tracing::error!(
+        target: SEQUENCING,
+        subscription = %anomaly.subscription,
+        stream = %cover_text(&anomaly.stream),
+        reason = %anomaly.code(),
+        error = %anomaly,
+        "a bus sequencing anomaly",
     );
 }
 
