@@ -80,7 +80,9 @@ plain-purge:
 router-no-grpc:
     @just _run router-no-grpc angzarr-router cargo {{justfile_directory()}}/scripts/router-no-grpc-check.sh
 
-# Build everything, tests included.
+# Build everything, tests included, in the profile the tests run in
+# (`test`, cargo-nextest's), so `test` after it reuses every artifact
+# rather than compiling the workspace again.
 [no-exit-message]
 build:
     #!/usr/bin/env bash
@@ -88,7 +90,7 @@ build:
     terse=(-q --message-format=short)
     [ "${VERBOSE:-}" = 1 ] && terse=()
     exec just _run build workspace cargo \
-        cargo build "${terse[@]}" --release --workspace --all-targets
+        cargo build "${terse[@]}" --profile test --workspace --all-targets
 
 # Lint the Rust, and check the licence lists: the pre-commit clippy gate.
 # The complexity gate is among its lints (Cargo.toml's
