@@ -1136,6 +1136,69 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
     writer.shutdown().await;
 }
 
+/// Why (silent-error audit F2): the App's bus is served under its
+/// store's identity (decision 14.172), what each self-positioned projector
+/// is asked under. A failed read of it was taken as "no identity", the bus
+/// served under none, silently: such a projector could no longer tell this
+/// history from another's, and might clear itself. The failure refuses the
+/// start, as the store's other failures at start do, naming it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_of_the_stores_identity_refuses_the_buss_start() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    faulty.fail_identity(1);
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Seen::default());
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let started = App::builder(Arc::new(faulty.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .bus_over(Flaky::over(&store, 0))
+        .start()
+        .await;
+
+    let Err(Misconfigured::StoreRefused { cause }) = started else {
+        panic!("the start is refused on the store's failure");
+    };
+    assert!(
+        matches!(cause, angzarr_embedded::StoreError::Unavailable { .. }),
+        "{cause:?}"
+    );
+}
+
+/// Why (silent-error audit F2): an App given no bus drives its receivers
+/// at each call under the store's identity. A failed read of it was taken
+/// as "no identity" and the drive run under none, silently. The drive
+/// fails instead: logged as a serve's failure, its work left owed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_of_the_stores_identity_fails_a_calls_drive_logged() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let seen = Seen::default();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(faulty.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the App starts");
+    faulty.fail_identity(1);
+    let logged = angzarr_embedded::testing::Logged::new();
+    let at = sampled(1);
+    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    logged
+        .during(call)
+        .await
+        .expect("the call's own decision stands");
+
+    let failed = logged.of(angzarr_embedded::log::SERVE);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(seen.pages().is_empty(), "nothing driven under no identity");
+    app.shutdown().await;
+}
+
 /// What the App's bus over `store` (faulty, for the App alone) hands its
 /// projector `seen`, its rejoins waited on `held` and its reports told to
 /// `reports`.

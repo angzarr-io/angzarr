@@ -165,6 +165,9 @@ struct Script<S> {
     changes: u32,
     failing_changes: BTreeSet<u32>,
     overflowing_changes: BTreeSet<u32>,
+    /// Reads of the store's identity made, and which fail.
+    identities: u32,
+    failing_identities: BTreeSet<u32>,
     hollow: bool,
     units: u32,
     unit_pages: u32,
@@ -184,6 +187,8 @@ impl<S> Default for Script<S> {
             changes: 0,
             failing_changes: BTreeSet::new(),
             overflowing_changes: BTreeSet::new(),
+            identities: 0,
+            failing_identities: BTreeSet::new(),
             hollow: false,
             units: 0,
             unit_pages: 0,
@@ -290,6 +295,14 @@ impl<S> FaultyStore<S> {
         let mut script = self.script();
         let at = script.changes + nth.max(1) - 1;
         script.overflowing_changes.insert(at);
+    }
+
+    /// The `nth` read of the store's identity from now (1: the next)
+    /// fails: the store could not say.
+    pub fn fail_identity(&self, nth: u32) {
+        let mut script = self.script();
+        let at = script.identities + nth.max(1) - 1;
+        script.failing_identities.insert(at);
     }
 
     /// Run `meanwhile` just before the next call `at`.
@@ -547,12 +560,25 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         self.inner.name()
     }
 
-    /// The identity of the store underneath.
+    /// The identity of the store underneath; it fails when
+    /// [`FaultyStore::fail_identity`] says.
     fn identity(
         &self,
     ) -> impl std::future::Future<Output = Result<Option<angzarr_proto::uuid::Uuid>, StoreError>>
            + crate::send::MaybeSend {
-        self.inner.identity()
+        let failed = {
+            let mut script = self.script();
+            let made = script.identities;
+            script.identities += 1;
+            script.failing_identities.remove(&made)
+        };
+        let read = self.inner.identity();
+        async move {
+            if failed {
+                return Err(unavailable());
+            }
+            read.await
+        }
     }
 }
 
