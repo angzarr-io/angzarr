@@ -122,6 +122,8 @@ pub const SERVE: &str = "angzarr_embedded::serve";
 /// The target of what a bus reports of an item that failed, or of a
 /// subscription it could not start.
 pub const BUS: &str = "angzarr_embedded::bus";
+/// The target of a snapshot write the store refused.
+pub const SNAPSHOT: &str = "angzarr_embedded::snapshot";
 /// The target of a relayed owed step's own failure.
 pub const RELAY: &str = "angzarr_embedded::relay";
 /// The target of a host's child that breaks the child protocol.

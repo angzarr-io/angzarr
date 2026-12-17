@@ -168,6 +168,9 @@ struct Script<S> {
     /// Reads of the store's identity made, and which fail.
     identities: u32,
     failing_identities: BTreeSet<u32>,
+    /// Snapshot writes made, and which fail and with what.
+    snapshot_writes: u32,
+    failing_snapshot_writes: BTreeMap<u32, StoreError>,
     hollow: bool,
     units: u32,
     unit_pages: u32,
@@ -189,6 +192,8 @@ impl<S> Default for Script<S> {
             overflowing_changes: BTreeSet::new(),
             identities: 0,
             failing_identities: BTreeSet::new(),
+            snapshot_writes: 0,
+            failing_snapshot_writes: BTreeMap::new(),
             hollow: false,
             units: 0,
             unit_pages: 0,
@@ -303,6 +308,14 @@ impl<S> FaultyStore<S> {
         let mut script = self.script();
         let at = script.identities + nth.max(1) - 1;
         script.failing_identities.insert(at);
+    }
+
+    /// The `nth` snapshot write from now (1: the next) fails with `error`,
+    /// writing nothing.
+    pub fn fail_snapshot_write_with(&self, nth: u32, error: StoreError) {
+        let mut script = self.script();
+        let at = script.snapshot_writes + nth.max(1) - 1;
+        script.failing_snapshot_writes.insert(at, error);
     }
 
     /// Run `meanwhile` just before the next call `at`.
@@ -587,11 +600,22 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
         self.inner.read_snapshot(stream).await
     }
 
+    /// The store underneath's, failing when
+    /// [`FaultyStore::fail_snapshot_write_with`] says.
     async fn write_snapshot(
         &self,
         stream: StreamRef<'_>,
         snapshot: &Snapshot,
     ) -> Result<(), StoreError> {
+        let failed = {
+            let mut script = self.script();
+            let made = script.snapshot_writes;
+            script.snapshot_writes += 1;
+            script.failing_snapshot_writes.remove(&made)
+        };
+        if let Some(error) = failed {
+            return Err(error);
+        }
         self.inner.write_snapshot(stream, snapshot).await
     }
 }
