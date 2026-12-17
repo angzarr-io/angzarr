@@ -699,6 +699,35 @@ async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
     drop(app.shutdown().await);
 }
 
+/// Why (silent-error audit F1, the driven side): an App given no bus
+/// drives its receivers at each call, and what the drive reports of an
+/// item that failed went only to the host's report callback, as a serve's
+/// did. It is logged under the bus's target too, whatever the callback.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_a_driven_handler_failed_is_logged_with_no_report_callback() {
+    let store = MemoryStore::new();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Broken);
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(store.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the App starts");
+    let logged = angzarr_embedded::testing::Logged::new();
+    let at = sampled(1);
+    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    logged
+        .during(call)
+        .await
+        .expect("the call's own decision stands");
+
+    let failed = logged.of(angzarr_embedded::log::BUS);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].field("subscription"), Some(BROKEN));
+    app.shutdown().await;
+}
+
 /// The store's own transport, polled on the runtime's timer: what
 /// [`Flaky`] delivers from once it is up.
 type Polled = angzarr_embedded::angzarr_bus::StoreTransport<
