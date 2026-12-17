@@ -976,6 +976,38 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
     }
 }
 
+/// Why: a library waits only on its host's time. A child's stop graces
+/// (its stdin's end, then SIGTERM) are waited out on the host's time, not
+/// tokio's: a host whose time has passed them stops a stubborn child at
+/// once, however long the graces are, and the test sees both asked for.
+/// Bounded: a stop waiting on tokio's ten minutes fails the test.
+#[test]
+fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
+    let sockets = for_sockets("angzarr-stop-time");
+    let mut supervisor = fake_supervisor(&sockets);
+    let stubborn = mode::STUBBORN.to_string();
+    supervisor
+        .launch
+        .env
+        .insert(fake_child::MODE_ENV.to_string(), stubborn);
+    supervisor.supervision.shutdown_grace_ms = 600_000;
+    supervisor.supervision.terminate_grace_ms = 600_000;
+    let runtime = fake_child::runtime();
+    let mut up = runtime.block_on(supervisor.come_up()).expect("it comes up");
+    let time = Arc::new(fake_child::Virtual::new());
+    supervisor.time = time.clone();
+    let stopping = supervisor.stop_child(&mut up);
+    let bounded = async { tokio::time::timeout(Duration::from_secs(20), stopping).await };
+    let stopped = runtime.block_on(bounded);
+    assert!(stopped.is_ok(), "the stop waited on tokio's time");
+    let grace = Duration::from_millis(600_000);
+    assert!(
+        time.slept().ends_with(&[grace, grace]),
+        "{:?}",
+        time.slept()
+    );
+}
+
 /// A child's socket file goes with it however its supervision ends: a
 /// child brought up and dropped (its supervision cancelled, or its
 /// runtime dropped, mid-way) leaves none behind.
