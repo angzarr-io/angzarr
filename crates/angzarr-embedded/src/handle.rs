@@ -833,7 +833,8 @@ impl<'k> Kernel<'k> {
         let registry = self.registry;
         let usable =
             |snapshot: &angzarr_proto::v1::Snapshot| registry.snapshot_usable(D::NAME, snapshot);
-        let (history, head) = read_history(&mut port, stream, usable).await?;
+        let snapshotted = registry.catalog().snapshotted(D::NAME);
+        let (history, head) = read_history(&mut port, stream, snapshotted, usable).await?;
         let history = history.upcast(registry, stream).await?;
         Ok((history.stream::<D>(stream.clone(), registry)?, head))
     }
