@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use angzarr_coordinator::{Coordinator, Gate, Reach};
 use angzarr_coordinator_grpc::{Edge, ServedReads, Server};
-use angzarr_embedded::Spawn;
+use angzarr_embedded::{Spawn, Time};
 use angzarr_embedded_host::{App, Stores};
 use angzarr_reads::{ReadPorts, Reads};
 
@@ -69,9 +69,20 @@ pub fn reads<S: ReadPorts, R: Stores + 'static>(
 
 /// The command half `commands` and the reads `reads` behind `gate`: the
 /// edge [`serve`] serves, each task it starts (a subscription's served
-/// half) handed to `spawn`, the host's spawner.
-pub fn edge<C, Q, G: Gate>(commands: C, reads: Q, gate: G, spawn: Arc<dyn Spawn>) -> Edge<C, Q, G> {
-    Edge::new(Arc::new(Coordinator::new(commands, reads, gate)), spawn)
+/// half) handed to `spawn`, the host's spawner, and each wait it keeps (a
+/// subscription's poll and patience) on `time`, the host's.
+pub fn edge<C, Q, G: Gate>(
+    commands: C,
+    reads: Q,
+    gate: G,
+    spawn: Arc<dyn Spawn>,
+    time: Arc<dyn Time>,
+) -> Edge<C, Q, G> {
+    Edge::new(
+        Arc::new(Coordinator::new(commands, reads, gate)),
+        spawn,
+        time,
+    )
 }
 
 /// `server`, serving `edge` as the command-handler, edition-admin,

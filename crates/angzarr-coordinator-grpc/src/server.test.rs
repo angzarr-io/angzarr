@@ -49,7 +49,7 @@ fn loopback() -> Listener {
 #[tokio::test]
 async fn each_listener_is_served_on_a_task_handed_to_the_hosts_spawner() {
     let spawner = Arc::new(Counting::default());
-    let running = Server::builder(spawner.clone())
+    let running = Server::builder(spawner.clone(), Arc::new(crate::on_tokio::OnTokio::new()))
         .listen(loopback())
         .listen(loopback())
         .bind()
@@ -87,7 +87,7 @@ async fn a_listener_whose_task_the_host_dropped_fails_its_shutdown() {
         dropping: true,
         ..Counting::default()
     });
-    let running = Server::builder(spawner.clone())
+    let running = Server::builder(spawner.clone(), Arc::new(crate::on_tokio::OnTokio::new()))
         .listen(loopback())
         .bind()
         .await
@@ -108,7 +108,7 @@ async fn a_listener_whose_task_the_host_dropped_fails_its_shutdown() {
 async fn a_runtimes_statuses_are_followed_on_one_task_handed_to_the_hosts_spawner() {
     let spawner = Arc::new(Counting::default());
     let conditions = angzarr_ports::runtime_readiness::RuntimeConditions::new();
-    let running = Server::builder(spawner.clone())
+    let running = Server::builder(spawner.clone(), Arc::new(crate::on_tokio::OnTokio::new()))
         .runtime(conditions)
         .listen(loopback())
         .bind()

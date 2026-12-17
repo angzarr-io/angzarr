@@ -65,8 +65,9 @@ impl Served {
         let edge = Edge::new(
             Arc::new(Coordinator::new(NoCommands, reads, Trusted)),
             spawn.clone(),
+            Arc::new(crate::on_tokio::OnTokio::new()),
         );
-        let running = Server::builder(spawn)
+        let running = Server::builder(spawn, std::sync::Arc::new(crate::on_tokio::OnTokio::new()))
             .add_edge(edge.clone())
             .add_event_stream(edge)
             .listen(Listener::tcp(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))))

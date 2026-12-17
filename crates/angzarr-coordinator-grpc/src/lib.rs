@@ -146,6 +146,9 @@ mod deadline;
 mod edge;
 mod error;
 mod limits;
+#[cfg(test)]
+#[path = "on_tokio.test.rs"]
+mod on_tokio;
 mod runtime;
 mod server;
 mod severance;

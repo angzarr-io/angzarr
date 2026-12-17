@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use angzarr_coordinator::{Coordinator, Credential, Gate, Session, Unimplemented};
-use angzarr_ports::Spawn;
+use angzarr_ports::{Spawn, Time};
 use tonic::{Request, Status};
 
 use crate::{arrival_of, bearer, status, Arrival};
@@ -17,6 +17,9 @@ pub struct Edge<C, R, G: Gate> {
     pub(crate) coordinator: Arc<Coordinator<C, R, G>>,
     /// The host's spawner: what runs each task the edge starts.
     pub(crate) spawn: Arc<dyn Spawn>,
+    /// The host's time: a subscription's poll and its patience.
+    #[cfg(feature = "subscribe")]
+    pub(crate) time: Arc<dyn Time>,
     /// How a subscription follows its stream once caught up.
     #[cfg(feature = "subscribe")]
     pub(crate) follow: crate::Follow,
@@ -25,11 +28,21 @@ pub struct Edge<C, R, G: Gate> {
 impl<C, R, G: Gate> Edge<C, R, G> {
     /// `coordinator`, served, each task it starts (with `subscribe`, each
     /// subscription's served half) handed to `spawn`, the host's spawner (a
-    /// subscription follows by [`Follow::DEFAULT`](crate::Follow::DEFAULT)).
-    pub fn new(coordinator: Arc<Coordinator<C, R, G>>, spawn: Arc<dyn Spawn>) -> Edge<C, R, G> {
+    /// subscription follows by [`Follow::DEFAULT`](crate::Follow::DEFAULT),
+    /// its poll and patience on `time`, the host's; without `subscribe`
+    /// nothing the edge serves waits, and `time` is not kept).
+    pub fn new(
+        coordinator: Arc<Coordinator<C, R, G>>,
+        spawn: Arc<dyn Spawn>,
+        time: Arc<dyn Time>,
+    ) -> Edge<C, R, G> {
+        #[cfg(not(feature = "subscribe"))]
+        drop(time);
         Edge {
             coordinator,
             spawn,
+            #[cfg(feature = "subscribe")]
+            time,
             #[cfg(feature = "subscribe")]
             follow: crate::Follow::DEFAULT,
         }
@@ -104,6 +117,8 @@ impl<C, R, G: Gate> Clone for Edge<C, R, G> {
         Edge {
             coordinator: Arc::clone(&self.coordinator),
             spawn: Arc::clone(&self.spawn),
+            #[cfg(feature = "subscribe")]
+            time: Arc::clone(&self.time),
             #[cfg(feature = "subscribe")]
             follow: self.follow,
         }
