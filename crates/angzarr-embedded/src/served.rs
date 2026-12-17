@@ -321,18 +321,23 @@ impl<'k> Kernel<'k> {
         }
         let mut port = self.port(store, &letters);
         let passes = self.projector_passes(name, &failure.cause);
-        let mut park = None;
-        if let (false, Some((stream, _))) = (passes, at) {
-            let halts = self.halts_of(name);
-            alert_halt(halts, self.registry, &mut port, (name, stream)).await;
-            park = Some(Parking {
+        let park = match (passes, at) {
+            (false, Some((stream, _))) => Some(Parking {
                 handler: name,
                 stream,
-            });
-        }
+            }),
+            _ => None,
+        };
+        let parks = park.is_some();
         match port.park_letters(at, park).await {
             Ok(()) if passes => Err(BusAnswer::Passed(failure)),
-            Ok(()) => Err(BusAnswer::Held(failure)),
+            Ok(()) => {
+                if parks {
+                    let halts = self.halts_of(name);
+                    alert_halt(halts, self.registry, &mut port, name).await;
+                }
+                Err(BusAnswer::Held(failure))
+            }
             Err(error) => Err(store_failed(error)),
         }
     }
@@ -433,9 +438,15 @@ impl Run<'_> {
             Err(failed) => {
                 let trigger = trigger_of(delivered);
                 let at = process_manager::placed_at(&trigger);
-                let park = self.parked_after(port, policy.name(), at).await;
+                let park = self.parked_after(policy.name(), at);
                 let cleared = port.clear_entry(policy.name(), &entry.id, (at, park), true);
-                return cleared.await.map_or_else(store, |()| Some(failed));
+                if let Err(e) = cleared.await {
+                    return store(e);
+                }
+                if park.is_some() {
+                    self.alert_halt(port, policy.name()).await;
+                }
+                return Some(failed);
             }
         };
         let replacing: Vec<OutboxEntry> = orders

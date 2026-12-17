@@ -217,30 +217,59 @@ impl RuntimeMemory {
 
     /// Whether `handler`, `held` of its streams parked (its park marks), is
     /// halted under `setting`: halted once they reach its halt, and kept
-    /// halted until none is parked (decisions 14.165 and 14.168). Kept in memory as it
-    /// is asked, and each change gauged on `metrics`
-    /// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt).
-    pub(crate) fn halted(
+    /// halted until none is parked (decisions 14.165 and 14.168). A read:
+    /// it changes nothing, so a read made while a halt is being raised or
+    /// lifted (its marks counted on one side of a write, the memory on the
+    /// other) never undoes it. A halt is raised by
+    /// [`RuntimeMemory::raise`] and lifted by [`RuntimeMemory::settle`].
+    pub(crate) fn halted(&self, handler: &str, (setting, held): (FailureSetting, usize)) -> bool {
+        let halts = setting.mode != OnHandlerFailure::Skip && held > 0;
+        halts && (setting.halts_at(held) || self.lock().halted.contains(handler))
+    }
+
+    /// `handler`, `held` of its streams parked now that a failure's mark
+    /// has landed (or at a restart, as its marks stand), halted when they
+    /// reach its halt under `setting`; never lifted here. Kept in memory,
+    /// the change gauged on `metrics` (`angzarr.handler_halted`, decision
+    /// 14.164: no probe shows a halt). Whether it is halted.
+    pub(crate) fn raise(
         &self,
         handler: &str,
         (setting, held): (FailureSetting, usize),
         metrics: &dyn Metrics,
     ) -> bool {
-        let (halted, moved) = {
-            let mut memory = self.lock();
-            if held == 0 || setting.mode == OnHandlerFailure::Skip {
-                (false, memory.halted.remove(handler))
-            } else if setting.halts_at(held) {
-                (true, memory.halted.insert(handler.to_string()))
-            } else {
-                (memory.halted.contains(handler), false)
-            }
-        };
+        let raises = setting.mode != OnHandlerFailure::Skip && setting.halts_at(held);
+        let moved = raises && self.lock().halted.insert(handler.to_string());
+        self.gauged(handler, (true, moved), metrics);
+        self.halted(handler, (setting, held))
+    }
+
+    /// `handler`'s halt re-derived after a letter of its released a stream
+    /// (a delete, or a replay that landed), `held` of its streams parked
+    /// now: lifted at none, or under SKIP; raised if they reach its halt;
+    /// else as it was (decisions 14.165 and 14.168). The change gauged on
+    /// `metrics`. Whether it is halted.
+    pub(crate) fn settle(
+        &self,
+        handler: &str,
+        (setting, held): (FailureSetting, usize),
+        metrics: &dyn Metrics,
+    ) -> bool {
+        if held > 0 && setting.mode != OnHandlerFailure::Skip {
+            return self.raise(handler, (setting, held), metrics);
+        }
+        let moved = self.lock().halted.remove(handler);
+        self.gauged(handler, (false, moved), metrics);
+        false
+    }
+
+    /// `handler`'s halt gauged `halted` on `metrics`, and the memory's
+    /// waiters woken, when it `moved`.
+    fn gauged(&self, handler: &str, (halted, moved): (bool, bool), metrics: &dyn Metrics) {
         if moved {
             metrics.handler_halted(handler, halted);
         }
         self.moved(moved);
-        halted
     }
 
     /// Whether `handler` is halted now, as the memory last had it: no

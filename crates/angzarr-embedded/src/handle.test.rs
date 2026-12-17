@@ -1418,19 +1418,25 @@ fn under_skip_a_call_reacts_to_its_own_event_after_a_passed_catch_up() {
     assert_eq!(position(&store, "unlucky", &cover("account", 1)), 3);
 }
 
-/// Removes every letter `store` keeps about `stream`, and moves every
-/// position on it past what it held: an operator's delete (the DLQ
-/// admin's, which moves the position past the deleted letter's event),
-/// through the store.
-fn delete_letters(store: &MemoryStore, registry: &crate::Registry, stream: &crate::v1::Cover) {
-    crate::toys::caught_up(store, registry, stream);
-    let kept = crate::DeadLetterStore::dead_letters(store, sref(stream))
-        .ready()
-        .unwrap();
-    let keys: Vec<_> = kept.iter().map(|l| l.key().unwrap()).collect();
-    crate::DeadLetterStore::remove_dead_letters(store, &keys)
-        .ready()
-        .unwrap();
+/// Every letter `store` keeps about `stream` deleted through `kernel`'s
+/// DLQ admin, as an operator deletes it (decision 14.168: the position
+/// moved past its event, its park mark gone, its handler's halt re-derived
+/// and, lifted, the handler caught up). What the last delete caught up.
+fn delete_letters(
+    kernel: &Kernel<'_>,
+    store: &MemoryStore,
+    stream: &crate::v1::Cover,
+) -> Option<Vec<crate::StreamCaughtUp>> {
+    let kept = kernel.list_dead_letters(store, None, usize::MAX).ready();
+    let mut caught = None;
+    for letter in kept.unwrap() {
+        if &letter.letter.stream != stream {
+            continue;
+        }
+        let deleted = kernel.delete_dead_letter(store, letter.id, &at(40)).ready();
+        caught = deleted.unwrap().caught_up.map(Result::unwrap);
+    }
+    caught
 }
 
 /// Decision 14.165: a halt clears itself only when every letter holding
@@ -1484,7 +1490,8 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
         "re-derived: two letters still call for it"
     );
 
-    delete_letters(&store, &registry, &cover("account", 1));
+    let caught = delete_letters(&running, &store, &cover("account", 1));
+    assert_eq!(caught, None, "still halted: nothing caught up");
     let lucky_at = position(&store, "unlucky", &cover("account", 3));
     let _lucky = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
     assert_eq!(
@@ -1495,8 +1502,8 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
     assert!(running.halted("unlucky", 1));
     assert!(!kernel().halted("unlucky", 1), "a restart lifts it early");
 
-    delete_letters(&store, &registry, &cover("account", 2));
-    let caught = triggered(&running, &store, "unlucky", &at(32));
+    let caught = delete_letters(&running, &store, &cover("account", 2));
+    let caught = caught.expect("the halt lifted: caught up");
     assert!(
         caught
             .iter()

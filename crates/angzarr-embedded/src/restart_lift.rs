@@ -90,7 +90,7 @@ impl<'k> Kernel<'k> {
             Err(cause) => return Some(Err(CatchUpError::StoreUnavailable { cause })),
         };
         let setting = self.failure_setting(handler);
-        if held.is_empty() || (self.memory).halted(handler, (setting, held.len()), self.metrics) {
+        if held.is_empty() || (self.memory).settle(handler, (setting, held.len()), self.metrics) {
             return None;
         }
         let behind = CatchUpScope::Behind(None);

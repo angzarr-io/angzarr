@@ -777,7 +777,7 @@ impl<'k> Kernel<'k> {
         };
         let setting = self.failure_setting(handler);
         let was_halted = self.memory.is_halted(handler);
-        if (self.memory).halted(handler, (setting, held.len()), self.metrics) {
+        if (self.memory).settle(handler, (setting, held.len()), self.metrics) {
             return None;
         }
         self.handler_named(handler).ok()?;
