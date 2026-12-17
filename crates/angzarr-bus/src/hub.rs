@@ -98,10 +98,11 @@
 //!   a triggered catch-up too, which the serve running the subscription
 //!   takes once its transport is attached. A serve that ends on a store
 //!   lost for good tells the standing, which answers every catch-up asked
-//!   with the loss: no serve of the bus runs again. A catch-up asked with
-//!   nobody waiting on it ([`Standing::ask`]) is filled again each time
-//!   its fill is held, after the hold's delay, as a broker redelivers a
-//!   held delivery.
+//!   with the loss: no serve of the bus runs again. A hub dropped answers
+//!   every catch-up asked of it with its component stopped. A catch-up
+//!   asked with nobody waiting on it ([`Standing::ask`]) is filled again
+//!   each time its fill is held, after the hold's delay, as a broker
+//!   redelivers a held delivery.
 
 use std::collections::BTreeMap;
 use std::future::{poll_fn, Future};
@@ -461,6 +462,15 @@ where
             }
             served
         }
+    }
+}
+
+/// A hub dropped serves nothing again: its standing answers every
+/// catch-up asked of it at once ([`Standing`]), never left waiting for a
+/// serve.
+impl<T, P, D: Dispatch, R> Drop for Hub<'_, T, P, D, R> {
+    fn drop(&mut self) {
+        self.standing.ended();
     }
 }
 

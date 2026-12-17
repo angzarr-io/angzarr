@@ -35,7 +35,9 @@
 //!   waits for the next. Its sources are its subscription's scope. Once a
 //!   serve of the bus has ended on a store lost for good, none runs again
 //!   (decision 14.164): the catch-up is answered
-//!   [`CatchUpError::StoreLost`] at once, never left waiting.
+//!   [`CatchUpError::StoreLost`] at once, never left waiting; one waiting
+//!   on a bus dropped is answered [`CatchUpError::ComponentNotFound`] at
+//!   once, as one asked after the drop is.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -516,7 +518,8 @@ impl<'k> Kernel<'k> {
 /// Subscription `name`'s bus asked to hand `cover`'s stream from its
 /// position to the head read, through its lane; what it dead-lettered in
 /// the answer. Its handler's failure is in the outcome, never the call's;
-/// a store lost for good under the bus is the call's.
+/// a store lost for good under the bus is the call's, and so is the bus
+/// dropped while the call waited for its serve (the handler not found).
 async fn served_owed(
     standing: &angzarr_bus::Standing,
     name: &str,
@@ -526,8 +529,16 @@ async fn served_owed(
     if ran.from >= ran.head {
         return Ok(ran);
     }
-    let filled = (standing.catch_up(name, cover.clone(), ran.head).await)
-        .map_err(|cause| CatchUpError::StoreLost { cause })?;
+    let filled = (standing.catch_up(name, cover.clone(), ran.head).await).map_err(|cause| {
+        match cause.code() == AngzarrReason::ComponentStopped.as_str_name() {
+            // The bus was dropped while the catch-up waited for its serve:
+            // no bus serves the handler now, as one asked after finds.
+            true => CatchUpError::ComponentNotFound {
+                component: name.to_string(),
+            },
+            false => CatchUpError::StoreLost { cause },
+        }
+    })?;
     ran.lettered = filled.lettered;
     Ok(ran)
 }

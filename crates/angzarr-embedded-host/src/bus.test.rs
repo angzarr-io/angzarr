@@ -514,6 +514,35 @@ async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
     assert_eq!(counting.spawned(), 1, "stopping spawns nothing");
 }
 
+/// Why: a host keeps the App's standing ([`App::standing`]) to ask a
+/// triggered catch-up of a subscription its bus serves. Once the App has
+/// shut down, no serve of its bus runs again, so a catch-up asked then
+/// would wait for ever: it is answered at once, the subscription's
+/// component stopped (`ANGZARR_REASON_COMPONENT_STOPPED`), nothing
+/// handed. Polled once: no timing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_asked_after_the_app_shut_down_is_answered_at_once_stopped() {
+    use coded_diagnostic::Diagnostic as _;
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let app = App::builder(Arc::new(MemoryStore::new()), registry())
+        .spawn_on(crate::counted::current())
+        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .start()
+        .await
+        .expect("the bus serves");
+    let standing = app.standing().expect("it serves a bus");
+    drop(app.shutdown().await);
+    let mut asked = std::pin::pin!(standing.catch_up("projector-table-seen", cover("table"), 2));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(answered) = std::future::Future::poll(asked.as_mut(), &mut cx)
+    else {
+        panic!("a catch-up asked after the shutdown waits for a serve that never runs");
+    };
+    let stopped = answered.expect_err("nothing serves it");
+    assert_eq!(stopped.code(), "ANGZARR_REASON_COMPONENT_STOPPED");
+    assert!(seen.pages().is_empty(), "nothing handed");
+}
+
 /// An executor that drops every task it is handed, unrun.
 struct Dropping;
 
