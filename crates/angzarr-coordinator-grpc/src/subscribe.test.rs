@@ -208,6 +208,58 @@ fn the_default_policy_is_the_documented_one() {
 
 // ----------------------------------------------------------- what wakes
 
+/// The host's time on tokio's timer.
+fn tokio_time() -> crate::on_tokio::OnTokio {
+    crate::on_tokio::OnTokio::new()
+}
+
+/// The host's time whose every wait is already over.
+struct Elapsed;
+
+impl Time for Elapsed {
+    fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// Why: a library waits only on its host's time. The poll comes round on
+/// the host's timer: a host whose poll has passed wakes the subscription
+/// at once, however long the poll (never on tokio's own timer).
+#[tokio::test]
+async fn the_poll_comes_round_on_the_hosts_time() {
+    let (tx, _rx) = mpsc::channel(1);
+    let woke = tokio::time::timeout(
+        Duration::from_secs(300),
+        woken(None, &tx, Duration::from_secs(3600), &Elapsed),
+    )
+    .await;
+    assert_eq!(woke, Ok(Woke::Polled));
+}
+
+/// Why: a library waits only on its host's time. A subscriber's patience
+/// runs out on the host's timer: on a host whose patience has passed, a
+/// subscriber whose buffer is full is too slow at once, however long the
+/// patience.
+#[tokio::test]
+async fn a_subscribers_patience_runs_out_on_the_hosts_time() {
+    let (subscriber, _rx) =
+        Subscriber::channel(held(1, Duration::from_secs(3600)), Arc::new(Elapsed));
+    let sent = tokio::time::timeout(
+        Duration::from_secs(300),
+        subscriber.send(vec![book(&[0]), book(&[1])]),
+    )
+    .await;
+    assert_eq!(sent, Ok(Sent::TooSlow));
+}
+
 /// Why: a push wakes the subscription at once, whatever the poll.
 #[tokio::test]
 async fn a_push_wakes_before_the_poll() {
@@ -217,7 +269,12 @@ async fn a_push_wakes_before_the_poll() {
     signal.notify();
     let woke = tokio::time::timeout(
         Duration::from_secs(300),
-        woken(Some(&mut wait), &tx, Duration::from_secs(3600)),
+        woken(
+            Some(&mut wait),
+            &tx,
+            Duration::from_secs(3600),
+            &tokio_time(),
+        ),
     )
     .await;
     assert_eq!(woke, Ok(Woke::Pushed));
@@ -229,10 +286,16 @@ async fn the_poll_wakes_when_nothing_is_pushed() {
     let (tx, _rx) = mpsc::channel(1);
     let signal = CommitSignal::new();
     let mut wait = signal.wait();
-    let polled = woken(Some(&mut wait), &tx, Duration::from_millis(10)).await;
+    let polled = woken(
+        Some(&mut wait),
+        &tx,
+        Duration::from_millis(10),
+        &tokio_time(),
+    )
+    .await;
     assert_eq!(polled, Woke::Polled);
     assert_eq!(
-        woken(None, &tx, Duration::from_millis(10)).await,
+        woken(None, &tx, Duration::from_millis(10), &tokio_time()).await,
         Woke::Polled
     );
 }
@@ -246,7 +309,13 @@ async fn a_subscriber_gone_wins_over_a_push() {
     let mut wait = signal.wait();
     signal.notify();
     assert_eq!(
-        woken(Some(&mut wait), &tx, Duration::from_secs(3600)).await,
+        woken(
+            Some(&mut wait),
+            &tx,
+            Duration::from_secs(3600),
+            &tokio_time()
+        )
+        .await,
         Woke::Gone
     );
 }
@@ -533,7 +602,8 @@ fn held(buffer: usize, patience: Duration) -> Follow {
 /// reads the receiver.
 #[tokio::test]
 async fn a_subscriber_whose_buffer_stays_full_is_dropped_too_slow_after_what_it_holds() {
-    let (subscriber, mut rx) = Subscriber::channel(held(2, Duration::from_millis(1)));
+    let (subscriber, mut rx) =
+        Subscriber::channel(held(2, Duration::from_millis(1)), Arc::new(tokio_time()));
     let sent = subscriber
         .send(vec![book(&[0]), book(&[1]), book(&[2])])
         .await;
@@ -559,7 +629,8 @@ async fn a_subscriber_whose_buffer_stays_full_is_dropped_too_slow_after_what_it_
 /// buffer of one, three books, and a reader taking each in turn.
 #[tokio::test]
 async fn a_subscriber_that_takes_within_its_patience_is_sent_everything() {
-    let (subscriber, mut rx) = Subscriber::channel(held(1, Duration::from_secs(3600)));
+    let (subscriber, mut rx) =
+        Subscriber::channel(held(1, Duration::from_secs(3600)), Arc::new(tokio_time()));
     let reader = tokio::spawn(async move {
         let mut got = Vec::new();
         while let Some(Ok(book)) = rx.recv().await {
@@ -578,7 +649,8 @@ async fn a_subscriber_that_takes_within_its_patience_is_sent_everything() {
 /// Why: a subscriber that left is no slow one: its sends end at once.
 #[tokio::test]
 async fn a_subscriber_that_left_is_gone() {
-    let (subscriber, rx) = Subscriber::channel(held(1, Duration::from_secs(3600)));
+    let (subscriber, rx) =
+        Subscriber::channel(held(1, Duration::from_secs(3600)), Arc::new(tokio_time()));
     drop(rx);
     assert_eq!(subscriber.send(vec![book(&[0])]).await, Sent::Gone);
 }
@@ -588,7 +660,8 @@ async fn a_subscriber_that_left_is_gone() {
 /// never waits on the subscriber.
 #[tokio::test]
 async fn the_last_item_gets_through_a_full_buffer() {
-    let (subscriber, mut rx) = Subscriber::channel(held(1, Duration::from_millis(1)));
+    let (subscriber, mut rx) =
+        Subscriber::channel(held(1, Duration::from_millis(1)), Arc::new(tokio_time()));
     assert_eq!(subscriber.send(vec![book(&[0])]).await, Sent::Taken);
     subscriber.end(Status::unavailable("ended"));
     assert!(rx.recv().await.expect("held").is_ok());
@@ -742,7 +815,8 @@ fn held_edge(
     let held = Arc::new(Held::default());
     let coordinator =
         angzarr_coordinator::Coordinator::new((), reads, angzarr_coordinator::Trusted);
-    let edge = Edge::new(Arc::new(coordinator), held.clone()).with_follow(follow);
+    let edge =
+        Edge::new(Arc::new(coordinator), held.clone(), Arc::new(tokio_time())).with_follow(follow);
     (edge, held)
 }
 

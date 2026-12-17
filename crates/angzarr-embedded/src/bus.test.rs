@@ -490,6 +490,40 @@ async fn a_dropped_bus_serves_no_handler_a_catch_up_can_reach() {
     );
 }
 
+/// Why: a catch-up of a handler a bus serves waits for the bus's next
+/// serve; a bus dropped while it waits serves nothing again, so the
+/// caller would wait for ever. It is answered at once, as a catch-up asked
+/// after the drop is: the handler not found, no bus serving it. Forced:
+/// polled until it waits, the bus dropped, polled again.
+#[tokio::test]
+async fn a_catch_up_waiting_on_a_bus_dropped_is_answered_not_found() {
+    use std::future::Future as _;
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let worker = Worker::new("worker");
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    work(&mut bus, &worker, 1).unwrap();
+    let named = crate::CatchUpScope::Stream(cover("account", 1));
+    let sampled = at(30);
+    let mut caught = std::pin::pin!(kernel.catch_up(&store, "worker", named, &sampled));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        caught.as_mut().poll(&mut cx).is_pending(),
+        "waits for a serve"
+    );
+    drop(bus);
+    let std::task::Poll::Ready(answered) = caught.as_mut().poll(&mut cx) else {
+        panic!("a catch-up waits for a serve of a bus dropped");
+    };
+    assert!(
+        matches!(answered, Err(crate::CatchUpError::ComponentNotFound { .. })),
+        "{answered:?}"
+    );
+    assert!(worker.done().is_empty(), "nothing handed");
+}
+
 /// A store that does not push is polled: its change token, on the timer.
 #[tokio::test]
 async fn a_store_that_does_not_push_is_polled() {

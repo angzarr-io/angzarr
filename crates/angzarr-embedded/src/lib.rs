@@ -235,8 +235,8 @@ pub use handle::catch_up::{
 pub use handle::dlq_admin::{Deleted, DlqAdminError, Released, Replayed};
 pub use handle::restart_lift::Lifted;
 pub use handle::{
-    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_RACE_RUNS,
-    DEFAULT_WINDOW_CAP,
+    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_METRICS,
+    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
 pub use managed::ProcessManager;

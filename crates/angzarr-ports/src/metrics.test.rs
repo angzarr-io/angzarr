@@ -104,6 +104,35 @@ fn a_recorder_keeps_each_components_last_halted_gauge() {
     Unmeasured.handler_halted("projector-order-summary", true);
 }
 
+/// Why: a child launched again that fails to come up is stopped and
+/// launched again after the backoff, with no status to show it
+/// (`health.md` §8), so its count is what an operator alerts on: a test
+/// reads it back per component and reason, and measuring nothing takes it.
+#[test]
+fn a_recorder_counts_each_failed_relaunch_per_component_and_reason() {
+    let recorder = Recorder::new();
+    recorder.relaunch_failed("player", "angzarr-embedded-host-not-serving");
+    recorder.relaunch_failed("player", "angzarr-embedded-host-not-serving");
+    recorder.relaunch_failed("table", "angzarr-embedded-host-not-serving");
+    assert_eq!(
+        recorder.relaunch_failures("player", "angzarr-embedded-host-not-serving"),
+        2
+    );
+    assert_eq!(
+        recorder.relaunch_failures("table", "angzarr-embedded-host-not-serving"),
+        1
+    );
+    assert_eq!(recorder.relaunch_failures("player", "other"), 0);
+    assert_eq!(
+        recorder.measures()[2],
+        Measure::RelaunchFailed {
+            component: "table".to_string(),
+            reason: "angzarr-embedded-host-not-serving".to_string(),
+        }
+    );
+    Unmeasured.relaunch_failed("player", "angzarr-embedded-host-not-serving");
+}
+
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
     use std::sync::{Arc, Mutex};
@@ -312,6 +341,32 @@ mod opentelemetry_api {
             .map(|(name, value, _)| (name, value))
             .collect();
         assert_eq!(names, [("angzarr.serve_failed".to_string(), 1)]);
+    }
+
+    /// Why: `health.md` §8: a child that fails to come up again shows in
+    /// no status, so its count is what an operator alerts on, under the
+    /// documented name and attributes; one failure is one count, through
+    /// the global provider too.
+    #[test]
+    fn opentelemetry_counts_a_failed_relaunch_under_the_documented_name() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
+        metrics.relaunch_failed("player", "x-not-serving");
+        assert_eq!(
+            taking.taken(),
+            [(
+                "angzarr.relaunch_failed".to_string(),
+                1,
+                vec![pair("component", "player"), pair("reason", "x-not-serving")]
+            )]
+        );
+        let global = Taking::default();
+        opentelemetry::global::set_meter_provider(global.clone());
+        GlobalOpenTelemetry.relaunch_failed("player", "x-not-serving");
+        let names: Vec<(String, u64)> = (global.taken().into_iter())
+            .map(|(name, value, _)| (name, value))
+            .collect();
+        assert_eq!(names, [("angzarr.relaunch_failed".to_string(), 1)]);
     }
 
     /// Why: the kernel's default measures through the global provider, so

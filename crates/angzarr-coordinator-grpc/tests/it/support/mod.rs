@@ -187,3 +187,9 @@ impl Spawn for Counting {
 pub fn spawner() -> Arc<dyn Spawn> {
     Arc::new(Counting::default())
 }
+
+/// The host's time on the test's runtime: tokio's timer
+/// ([`OnTokio`](crate::on_tokio::OnTokio)).
+pub fn time() -> Arc<dyn angzarr_ports::Time> {
+    Arc::new(crate::on_tokio::OnTokio::new())
+}

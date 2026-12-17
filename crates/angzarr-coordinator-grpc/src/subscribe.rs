@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
 use angzarr_ports::{
-    BoxFuture, ChangeToken, CommitNotify, CommitWait, MaybeSend, MaybeSync, Watch,
+    BoxFuture, ChangeToken, CommitNotify, CommitWait, MaybeSend, MaybeSync, Time, Watch,
 };
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
@@ -378,8 +378,14 @@ enum Woke {
     Gone,
 }
 
-/// The first of: the subscriber leaving, the push, the poll.
-async fn woken(push: Option<&mut CommitWait>, tx: &Sender, poll: Duration) -> Woke {
+/// The first of: the subscriber leaving, the push, the poll (on `time`,
+/// the host's).
+async fn woken(
+    push: Option<&mut CommitWait>,
+    tx: &Sender,
+    poll: Duration,
+    time: &dyn Time,
+) -> Woke {
     let pushed = async {
         match push {
             Some(wait) => wait.await,
@@ -390,7 +396,7 @@ async fn woken(push: Option<&mut CommitWait>, tx: &Sender, poll: Duration) -> Wo
         biased;
         () = tx.closed() => Woke::Gone,
         () = pushed => Woke::Pushed,
-        () = tokio::time::sleep(poll) => Woke::Polled,
+        () = time.sleep(poll) => Woke::Polled,
     }
 }
 
@@ -511,13 +517,16 @@ pub(crate) struct Subscriber {
     tx: Sender,
     last: mpsc::OwnedPermit<Result<EventBook, Status>>,
     patience: Duration,
+    /// The host's time, the patience's timer.
+    time: Arc<dyn Time>,
 }
 
 impl Subscriber {
-    /// A subscriber's channel under `follow`, and the receiving half the
-    /// response streams.
+    /// A subscriber's channel under `follow`, its patience kept on `time`
+    /// (the host's), and the receiving half the response streams.
     pub(crate) fn channel(
         follow: Follow,
+        time: Arc<dyn Time>,
     ) -> (Subscriber, mpsc::Receiver<Result<EventBook, Status>>) {
         let (tx, rx) = mpsc::channel(follow.buffer.get().saturating_add(1));
         let last = tx
@@ -528,17 +537,22 @@ impl Subscriber {
             tx,
             last,
             patience: follow.patience,
+            time,
         };
         (subscriber, rx)
     }
 
-    /// Send `books`, in order, each waiting at most the patience for room.
+    /// Send `books`, in order, each waiting at most the patience (on the
+    /// host's time) for room.
     pub(crate) async fn send(&self, books: Vec<EventBook>) -> Sent {
         for book in books {
-            match tokio::time::timeout(self.patience, self.tx.send(Ok(book))).await {
-                Ok(Ok(())) => {}
-                Ok(Err(_)) => return Sent::Gone,
-                Err(_) => return Sent::TooSlow,
+            let sent = tokio::select! {
+                biased;
+                sent = self.tx.send(Ok(book)) => sent,
+                () = self.time.sleep(self.patience) => return Sent::TooSlow,
+            };
+            if sent.is_err() {
+                return Sent::Gone;
             }
         }
         Sent::Taken
@@ -565,11 +579,11 @@ async fn wait_for_news<C, R: Follows, G: Gate>(
     followed: &mut Followed,
     wakes: &mut u32,
     follow: Follow,
-    tx: &Sender,
+    (tx, time): (&Sender, &dyn Time),
 ) -> Result<(), Ending> {
     loop {
         let push = followed.as_mut().and_then(|f| f.push.as_mut());
-        let woke = woken(push, tx, follow.poll).await;
+        let woke = woken(push, tx, follow.poll, time).await;
         if woke == Woke::Gone {
             return Err(Ending::Gone);
         }
@@ -631,7 +645,7 @@ async fn follow_live<C: Sync, R: Follows, G: Gate>(
             &mut followed,
             &mut wakes,
             follow,
-            &subscriber.tx,
+            (&subscriber.tx, subscriber.time.as_ref()),
         )
         .await;
         if let Err(ending) = waited {
@@ -708,7 +722,8 @@ fn edition_asked(watched: &Watched) -> Option<Cover> {
 }
 
 /// The served half of a subscription, on a task of its own handed to the
-/// spawner `edge` was given, the host's; it follows by `edge`'s policy.
+/// spawner `edge` was given, the host's; it follows by `edge`'s policy,
+/// its poll and patience on the time `edge` was given, the host's.
 fn spawn_serve<C, R, G>(
     edge: &Edge<C, R, G>,
     arrival: angzarr_coordinator::Arrival,
@@ -791,7 +806,7 @@ where
             }
             None => None,
         };
-        let (subscriber, rx) = Subscriber::channel(self.follow);
+        let (subscriber, rx) = Subscriber::channel(self.follow, Arc::clone(&self.time));
         spawn_serve(
             self,
             presented.arrival,

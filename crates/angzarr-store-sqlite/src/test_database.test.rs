@@ -194,6 +194,36 @@ impl angzarr_ports::Time for Standing {
     }
 }
 
+/// The host's time as the tests' racing writers take it: tokio's timer,
+/// a sleep counted from when it is made. Only its sleep is read.
+pub(crate) struct OnTokio;
+
+impl angzarr_ports::Time for OnTokio {
+    fn sleep(&self, after: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+        let deadline = tokio::time::Instant::now().checked_add(after);
+        Box::pin(async move {
+            match deadline {
+                Some(deadline) => tokio::time::sleep_until(deadline).await,
+                None => std::future::pending().await,
+            }
+        })
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + BACKED_UP_AT
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// A pause of `after` on the host's time ([`OnTokio`]), for the tests'
+/// racing writers.
+pub(crate) fn pause(after: Duration) -> angzarr_ports::BoxFuture<'static, ()> {
+    angzarr_ports::Time::sleep(&OnTokio, after)
+}
+
 /// What the tests back a store up with, as a host gives it: its time
 /// ([`Standing`]) and the operating system's filesystem.
 pub(crate) fn backer() -> crate::connect::Backer {

@@ -55,7 +55,10 @@ fn probed(component: ComponentConfig, input: Input) -> Probed {
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
-        std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+        (
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            std::sync::Arc::new(crate::TokioTime::new()),
+        ),
         input,
     ))
 }
@@ -122,11 +125,52 @@ async fn the_probe_runs_on_the_callers_runtime() {
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
-        std::sync::Arc::new(crate::TokioSpawn::current()),
+        (
+            std::sync::Arc::new(crate::TokioSpawn::current()),
+            std::sync::Arc::new(crate::TokioTime::new()),
+        ),
         command("player", any("/examples.blackjack.SitDown")),
     )
     .await;
     assert!(probed.passed(), "{probed:?}");
+}
+
+/// Why: a library waits only on its host's time. The probe brings its
+/// child up and stops it on the time its caller gives: a child that never
+/// serves fails the serving step once the start limit has passed on that
+/// time, however long the limit, never on tokio's. Bounded: a probe
+/// waiting on tokio's ten minutes fails the test.
+#[test]
+fn the_probe_waits_on_its_callers_time() {
+    let mut supervision = config(vec![]).supervision;
+    supervision.handshake_timeout_ms = 600_000;
+    let time = std::sync::Arc::new(crate::fake_child::Virtual::new());
+    let runtime = crate::fake_child::runtime();
+    let (silent, languages) = (
+        aggregate("player", "player", mode::SILENT),
+        Languages::builtin(),
+    );
+    let probing = probe(
+        &silent,
+        &languages,
+        &supervision,
+        Path::new(SOCKETS),
+        std::sync::Arc::new(crate::ToStderr),
+        (
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            time.clone(),
+        ),
+        command("player", any("/examples.blackjack.SitDown")),
+    );
+    let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(20), probing).await };
+    let probed = runtime
+        .block_on(bounded)
+        .expect("the probe waited on tokio's time");
+    assert_eq!(
+        outcomes(&probed),
+        expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING")),
+        "{probed:?}"
+    );
 }
 
 /// A policy and a projector are handed a book of events, and pass the
@@ -392,7 +436,10 @@ fn client_pythons_child_shim_passes_every_step() {
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
-        std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+        (
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            std::sync::Arc::new(crate::TokioTime::new()),
+        ),
         command(
             "player",
             any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),

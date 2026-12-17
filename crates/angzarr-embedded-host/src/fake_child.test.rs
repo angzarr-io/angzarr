@@ -1193,3 +1193,44 @@ fn status(
     };
     Status::with_details(code, message, rpc.encode_to_vec().into())
 }
+
+/// The host's time as a test moves it: each sleep is recorded, moves the
+/// clock past it and ends at once, so a wait of any length is the host's
+/// to end and a test sees which waits were asked for.
+pub(crate) struct Virtual {
+    now: std::sync::Mutex<std::time::SystemTime>,
+    slept: std::sync::Mutex<Vec<std::time::Duration>>,
+}
+
+impl Virtual {
+    pub(crate) fn new() -> Virtual {
+        Virtual {
+            now: std::sync::Mutex::new(std::time::UNIX_EPOCH),
+            slept: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every sleep asked for, in order.
+    pub(crate) fn slept(&self) -> Vec<std::time::Duration> {
+        self.slept.lock().unwrap().clone()
+    }
+}
+
+impl angzarr_embedded::Time for Virtual {
+    fn sleep(
+        &self,
+        after: std::time::Duration,
+    ) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+        self.slept.lock().unwrap().push(after);
+        *self.now.lock().unwrap() += after;
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        *self.now.lock().unwrap()
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
