@@ -732,13 +732,15 @@ fn instance_of(
 /// `manager`'s instance stream as its step loads it: the newest snapshot
 /// its registration takes (snapshots.md §3: its state type and rules
 /// version), then the events after it, as an aggregate's stream is loaded
-/// ([`read_history`]; decision 14.166), and the stream's head.
+/// ([`read_history`]; decision 14.166; none read for one declaring no
+/// state, decision 14.170), and the stream's head.
 async fn instance_history<S: Store>(
     port: &mut StorePort<'_, S>,
     manager: &ProcessManagerEntry,
     instance: &Cover,
 ) -> Result<(History, u64), KernelError> {
-    read_history(port, instance, |snapshot| manager.snapshot_usable(snapshot)).await
+    let usable = |snapshot: &_| manager.snapshot_usable(snapshot);
+    read_history(port, instance, manager.snapshotted(), usable).await
 }
 
 /// `history` of `instance`, at `head`, as a process manager is handed it:

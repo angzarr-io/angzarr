@@ -973,6 +973,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
         time: Arc::new(crate::TokioTime::new()),
         observer: crate::host::unobserved(),
+        metrics: None,
     }
 }
 
@@ -1267,6 +1268,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
         time: Arc::new(crate::TokioTime::new()),
         observer: crate::host::unobserved(),
+        metrics: None,
     };
     let order = supervisor(ComponentKindConfig::Aggregate);
     let first = described(pb::ComponentKind::Aggregate);
@@ -1463,6 +1465,8 @@ struct OnTheClock {
     /// The delay before each restart for liveness, as the supervisor
     /// begins to wait it out.
     delays: mpsc::Receiver<Duration>,
+    /// What the host measured.
+    metrics: Arc<angzarr_embedded::angzarr_ports::metrics::Recorder>,
     sockets: TestDir,
 }
 
@@ -1527,7 +1531,9 @@ impl OnTheClock {
         let (misconfigure, misconfigured) = mpsc::channel();
         let (apply, applied) = mpsc::channel();
         let (delay, delays) = mpsc::channel();
+        let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
         let hooks = Hooks {
+            metrics: Some(metrics.clone()),
             clock: Some(clock.clone()),
             judged: Some(judge),
             relaunch_failed: Some(fail),
@@ -1545,6 +1551,7 @@ impl OnTheClock {
             misconfigured,
             applied,
             delays,
+            metrics,
             sockets,
         }
     }
@@ -2314,8 +2321,9 @@ fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
 /// naming the component and its kind, and stopped; the component stays
 /// registered as its first child described it. The refusal is told to the
 /// host's observer, and the next launch waits the restart backoff on the
-/// host's time (told to the observer too); nothing is relaunched within
-/// the test, its backoff an hour.
+/// host's time (told to the observer too), and counted on the host's
+/// metrics (`angzarr.relaunch_failed`, `health.md` §8) before the observer
+/// is told; nothing is relaunched within the test, its backoff an hour.
 #[test]
 fn a_restarted_child_describing_another_component_is_refused() {
     use crate::vitals::Verdict;
@@ -2359,6 +2367,13 @@ fn a_restarted_child_describing_another_component_is_refused() {
     assert_eq!(
         refused.code(),
         "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT"
+    );
+    assert_eq!(
+        (supervised.metrics)
+            .relaunch_failures("player", "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT"),
+        1,
+        "counted once: {:?}",
+        supervised.metrics.measures()
     );
     let args: Vec<(&str, String)> = (refused.args().into_iter())
         .map(|(name, arg)| (name, format!("{arg:?}")))

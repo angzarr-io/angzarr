@@ -91,6 +91,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
 use angzarr_proto::v1 as pb;
@@ -164,9 +165,9 @@ pub struct Host {
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
 /// directory its host gave for the children's sockets, the languages it
-/// knows, the spawner its tasks are handed to, and the host's time its
-/// restart backoff waits on and draws its jitter from, each the default
-/// until set.
+/// knows, the spawner its tasks are handed to, the host's time its
+/// restart backoff waits on and draws its jitter from, and what its
+/// supervisors measure through, each the default until set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
@@ -175,6 +176,7 @@ pub struct Launcher {
     output: Arc<dyn ChildOutput>,
     time: Arc<dyn Time>,
     observer: Observer,
+    metrics: Option<Arc<dyn Metrics>>,
 }
 
 impl Launcher {
@@ -224,6 +226,18 @@ impl Launcher {
         self
     }
 
+    /// What its supervisors measure through (angzarr-ports' metrics
+    /// port): each child launched again that fails to come up, per
+    /// component and failure code (`angzarr.relaunch_failed`,
+    /// angzarr-project's `health.md` §8), counted before the observer is
+    /// told of it. Until given, the kernel's default
+    /// ([`angzarr_embedded::DEFAULT_METRICS`]): the global OpenTelemetry
+    /// meter provider's with the `opentelemetry` feature, else nothing.
+    pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> Launcher {
+        self.metrics = Some(metrics);
+        self
+    }
+
     /// The host, started: see [`Host::start`]. Refused
     /// ([`HostError::NoRuntime`]) when it is given no spawner and is not
     /// awaited on a tokio runtime.
@@ -241,6 +255,7 @@ impl Launcher {
             output: self.output,
             time: self.time,
             observer: self.observer,
+            metrics: self.metrics,
         };
         Host::started(self.config, &self.socket_dir, &self.languages, launched).await
     }
@@ -301,6 +316,7 @@ struct Launched {
     output: Arc<dyn ChildOutput>,
     time: Arc<dyn Time>,
     observer: Observer,
+    metrics: Option<Arc<dyn Metrics>>,
 }
 
 /// What a remote component is handed back as, by its kind.
@@ -370,6 +386,7 @@ impl Host {
             output: Arc::new(ToStderr),
             time: Arc::new(TokioTime::new()),
             observer: unobserved(),
+            metrics: None,
         }
     }
 
@@ -395,6 +412,7 @@ impl Host {
             output,
             time,
             observer,
+            metrics,
         } = launched;
         let remote = remote_components(&config, languages)?;
         let socket_dir = socket_dir(config.supervision.socket_dir.as_deref(), given)?;
@@ -424,6 +442,7 @@ impl Host {
                 spawn: spawn.clone(),
                 time: time.clone(),
                 observer: observer.clone(),
+                metrics: metrics.clone(),
             };
             spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
@@ -1091,6 +1110,9 @@ pub(crate) struct Supervisor {
     pub(crate) time: Arc<dyn Time>,
     /// The host's observer ([`Launcher::observed_by`]).
     pub(crate) observer: Observer,
+    /// What it measures through ([`Launcher::metrics`]); the kernel's
+    /// default when none.
+    pub(crate) metrics: Option<Arc<dyn Metrics>>,
 }
 
 impl Supervisor {
@@ -1165,7 +1187,7 @@ impl Supervisor {
                         return ChildExit::NotRunning;
                     }
                     failed = failed.saturating_add(1);
-                    angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed, &error);
+                    self.relaunch_failed(failed, &error);
                     self.told(SupervisorEvent::RelaunchFailed(&error)).await;
                     if !self.waited_out(failed - 1, &clock, &mut stop).await {
                         return ChildExit::NotRunning;
@@ -1173,6 +1195,16 @@ impl Supervisor {
                 }
             }
         }
+    }
+
+    /// The `failed`th child in a row launched again that did not come up,
+    /// with `error`: logged, and counted on the host's metrics.
+    fn relaunch_failed(&self, failed: u32, error: &HostError) {
+        use coded_diagnostic::Diagnostic;
+        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed, error);
+        let metrics = self.metrics.as_deref();
+        let metrics = metrics.unwrap_or(angzarr_embedded::DEFAULT_METRICS);
+        metrics.relaunch_failed(&self.aggregate, error.code());
     }
 
     /// `event`, of this supervisor's child, told to the host's observer,

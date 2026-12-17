@@ -80,7 +80,9 @@ plain-purge:
 router-no-grpc:
     @just _run router-no-grpc angzarr-router cargo {{justfile_directory()}}/scripts/router-no-grpc-check.sh
 
-# Build everything, tests included.
+# Build everything, tests included, in the profile the tests run in
+# (`test`, cargo-nextest's), so `test` after it reuses every artifact
+# rather than compiling the workspace again.
 [no-exit-message]
 build:
     #!/usr/bin/env bash
@@ -88,7 +90,7 @@ build:
     terse=(-q --message-format=short)
     [ "${VERBOSE:-}" = 1 ] && terse=()
     exec just _run build workspace cargo \
-        cargo build "${terse[@]}" --release --workspace --all-targets
+        cargo build "${terse[@]}" --profile test --workspace --all-targets
 
 # Lint the Rust, and check the licence lists: the pre-commit clippy gate.
 # The complexity gate is among its lints (Cargo.toml's
@@ -152,10 +154,11 @@ bench *filter:
 nats-server:
     @scripts/nats-server.sh
 
-# Build the crates that must run in a browser for wasm32-unknown-unknown.
+# Build the crates that must run in a browser for wasm32-unknown-unknown:
+# that they compile for it, so in the dev profile, never release's.
 #   rustup target add wasm32-unknown-unknown
 wasm:
-    cargo build --release --target wasm32-unknown-unknown --package angzarr-embedded
+    cargo build --target wasm32-unknown-unknown --package angzarr-embedded
 
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
@@ -222,9 +225,10 @@ archlint-duplicate-traits:
 lint-cfg-test-fields:
     cargo run -q -p archlint -- --cfg-test-fields
 
-# The router for the browser (wasm32-unknown-unknown).
+# The router for the browser (wasm32-unknown-unknown): that it compiles
+# for it, in the dev profile.
 wasm-router:
-    cargo build --release --target wasm32-unknown-unknown --package angzarr-router
+    cargo build --target wasm32-unknown-unknown --package angzarr-router
 
 # Run the router's wasm32 test (crates/angzarr-router/tests/it/wasm.rs:
 # components that are not Send, hosted and dispatched) under node with
@@ -287,7 +291,8 @@ _tests-ignored:
     exec "$root/gates/jobserver.sh" cargo nextest run --manifest-path "$root/Cargo.toml" --workspace --run-ignored only \
         --no-fail-fast --no-tests=fail "${terse[@]}" -E "not ($excluded)"
 
-# Build the crates that name an operating system, for the host the job runs on.
+# Build the crates that name an operating system, for the host the job runs
+# on, in the profile their tests run in (`test`), as `build` does.
 [no-exit-message]
 build-portable:
     #!/usr/bin/env bash
@@ -295,7 +300,7 @@ build-portable:
     args=()
     for crate in {{portable_crates}}; do args+=(--package "$crate"); done
     exec just _run build-portable "{{portable_crates}}" cargo \
-        cargo build -q --message-format=short --release "${args[@]}" --all-targets
+        cargo build -q --message-format=short --profile test "${args[@]}" --all-targets
 
 # Test them (the Windows and macOS CI jobs; Linux runs the whole workspace).
 [no-exit-message]
