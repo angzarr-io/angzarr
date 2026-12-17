@@ -1822,8 +1822,10 @@ mod parts {
             Box::pin(std::future::ready(()))
         }
 
-        fn now(&self) -> std::time::SystemTime {
-            std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123)
+        fn now(&self) -> angzarr_embedded::UnixTime {
+            angzarr_embedded::UnixTime::from_since_epoch(std::time::Duration::from_millis(
+                1_700_000_000_123,
+            ))
         }
 
         fn draw(&self) -> f64 {
@@ -2829,8 +2831,8 @@ mod wedge {
             Box::pin(self.go.notified())
         }
 
-        fn now(&self) -> std::time::SystemTime {
-            std::time::SystemTime::UNIX_EPOCH
+        fn now(&self) -> angzarr_embedded::UnixTime {
+            angzarr_embedded::UnixTime::EPOCH
         }
 
         fn draw(&self) -> f64 {

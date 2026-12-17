@@ -1,8 +1,10 @@
 //! The port's own parts: what a part given no time runs on.
 
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use super::{Backoff, Inert, Time};
+use prost_types::Timestamp;
+
+use super::{Backoff, Inert, Time, UnixTime};
 
 /// Poll `future` once, with a waker that does nothing.
 fn poll_once<F: std::future::Future + ?Sized>(
@@ -27,7 +29,7 @@ fn an_inert_sleep_is_done_at_once_whatever_its_length() {
 /// it is the same every run.
 #[test]
 fn an_inert_clock_stands_at_the_epoch_and_draws_the_middle() {
-    assert_eq!(Inert.now(), SystemTime::UNIX_EPOCH);
+    assert_eq!(Inert.now(), UnixTime::EPOCH);
     assert_eq!([Inert.draw(), Inert.draw()], [0.5, 0.5]);
 }
 
@@ -36,7 +38,7 @@ fn an_inert_clock_stands_at_the_epoch_and_draws_the_middle() {
 #[test]
 fn a_shared_time_is_the_time_it_shares() {
     let shared: std::sync::Arc<dyn Time> = std::sync::Arc::new(Inert);
-    assert_eq!(Time::now(&shared), SystemTime::UNIX_EPOCH);
+    assert_eq!(Time::now(&shared), UnixTime::EPOCH);
     assert_eq!(Time::draw(&shared), 0.5);
     assert!(poll_once(Time::sleep(&shared, Duration::from_secs(1)).as_mut()).is_ready());
 }
@@ -97,4 +99,103 @@ fn a_delay_is_moved_either_side_by_its_draw() {
 fn a_time_waits_out_a_curves_delay() {
     let mut waited = Inert.backoff(&grpc(), 3);
     assert!(poll_once(waited.as_mut()).is_ready());
+}
+
+/// A host's clock that reads the wall clock through a port of its own
+/// (one handing out what a stored event is stamped with): nothing in it
+/// names `std::time::SystemTime`.
+struct Recorded {
+    stamp: Timestamp,
+}
+
+impl Time for Recorded {
+    fn sleep(&self, _after: Duration) -> super::BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> UnixTime {
+        UnixTime::from(self.stamp)
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// Why: a host whose lints forbid the wall clock's std type outside its
+/// one clock port must be able to implement [`Time`] without naming it:
+/// its now is angzarr's [`UnixTime`], made from the time since the epoch
+/// or from the protobuf timestamp the host already stamps with.
+#[test]
+fn a_time_is_written_without_the_system_clock_type() {
+    let host = Recorded {
+        stamp: Timestamp {
+            seconds: 1_793_000_000,
+            nanos: 42,
+        },
+    };
+    let since = Duration::new(1_793_000_000, 42);
+    assert_eq!(host.now(), UnixTime::from_since_epoch(since));
+    assert_eq!(host.now().since_epoch(), since);
+}
+
+/// Why: what angzarr stamps and stores is a protobuf timestamp: an
+/// instant hands it on whole, to the nanosecond, and comes back the same.
+#[test]
+fn an_instant_and_its_timestamp_are_the_same_instant() {
+    let at = UnixTime::from_since_epoch(Duration::new(951_825_600, 999_999_999));
+    let stamp = Timestamp::from(at);
+    assert_eq!(
+        stamp,
+        Timestamp {
+            seconds: 951_825_600,
+            nanos: 999_999_999
+        }
+    );
+    assert_eq!(UnixTime::from(stamp), at);
+}
+
+/// Why: the clock's floor is the epoch: a timestamp before it, or one
+/// with nanos out of range (a wire value is not checked), never makes an
+/// instant earlier than the epoch or one that wraps.
+#[test]
+fn a_timestamp_before_the_epoch_is_the_epoch_and_stray_nanos_carry() {
+    let before = Timestamp {
+        seconds: -5,
+        nanos: 0,
+    };
+    assert_eq!(UnixTime::from(before), UnixTime::EPOCH);
+    let carried = Timestamp {
+        seconds: 1,
+        nanos: 1_500_000_000,
+    };
+    assert_eq!(
+        UnixTime::from(carried).since_epoch(),
+        Duration::from_millis(2_500)
+    );
+}
+
+/// Why: a held delivery's due time, a supervisor's elapsed wait and a
+/// vital's uptime are the instant moved on, and the time between two:
+/// moving past what can be counted is none (`checked_add`), and the time
+/// since a later instant is none, never a panic.
+#[test]
+fn an_instant_moves_on_and_measures_back_saturating() {
+    let at = UnixTime::from_since_epoch(Duration::from_secs(10));
+    let later = at.checked_add(Duration::from_secs(5)).expect("in range");
+    assert!(later > at);
+    assert_eq!(later.duration_since(at), Duration::from_secs(5));
+    assert_eq!(at.duration_since(later), Duration::ZERO);
+    assert_eq!(at.checked_add(Duration::MAX), None);
+}
+
+/// Why: the one clock that reads std's wall clock (a tokio host's) makes
+/// the same instant of it; one before the epoch is the epoch.
+#[test]
+fn a_system_time_is_the_same_instant() {
+    let since = Duration::new(1_793_000_000, 7);
+    let system = std::time::UNIX_EPOCH + since;
+    assert_eq!(UnixTime::from(system).since_epoch(), since);
+    let before = std::time::UNIX_EPOCH - Duration::from_secs(1);
+    assert_eq!(UnixTime::from(before), UnixTime::EPOCH);
 }

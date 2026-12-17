@@ -274,8 +274,8 @@ impl Time for Waits {
         0.5
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 

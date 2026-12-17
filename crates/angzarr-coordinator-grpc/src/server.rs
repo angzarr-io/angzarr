@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::Spawn;
+use angzarr_ports::{Spawn, Time};
 use angzarr_proto::v1::RuntimeCondition;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -401,6 +401,8 @@ pub struct Server {
     health: HealthReporter,
     listeners: Vec<Listener>,
     spawn: Arc<dyn Spawn>,
+    /// The host's time: each call's deadline and a shutdown's grace.
+    time: Arc<dyn Time>,
     /// The runtime's conditions, when given ([`Server::runtime`]).
     runtime: Option<RuntimeConditions>,
 }
@@ -410,14 +412,17 @@ impl Server {
     /// are each served on a task handed to `spawn`, the host's spawner: the
     /// host's executor, never one this crate looks up. tonic serves each
     /// connection on tokio from within that task, so `spawn` runs its tasks
-    /// on a tokio runtime (angzarr-embedded-host's `TokioSpawn`).
-    pub fn builder(spawn: Arc<dyn Spawn>) -> Server {
+    /// on a tokio runtime (angzarr-embedded-host's `TokioSpawn`). Every
+    /// wait the server keeps (a call's deadline, a shutdown's grace) is on
+    /// `time`, the host's.
+    pub fn builder(spawn: Arc<dyn Spawn>, time: Arc<dyn Time>) -> Server {
         let (health, service) = tonic_health::server::health_reporter();
         Server {
             routes: Routes::new(service),
             health,
             listeners: Vec::new(),
             spawn,
+            time,
             runtime: None,
         }
     }
@@ -484,6 +489,7 @@ impl Server {
             stop,
             severance: Severance::new(),
             spawn: self.spawn,
+            time: self.time,
             tasks: Vec::new(),
             #[cfg(unix)]
             sockets: Vec::new(),
@@ -619,6 +625,8 @@ pub struct Running {
     severance: Severance,
     /// The host's spawner, which runs each listener's task.
     spawn: Arc<dyn Spawn>,
+    /// The host's time: each call's deadline and a shutdown's grace.
+    time: Arc<dyn Time>,
     /// Each listener's end: what its task sends when it ends; nothing,
     /// when the host's executor dropped it first.
     tasks: Vec<oneshot::Receiver<Result<(), tonic::transport::Error>>>,
@@ -664,7 +672,7 @@ impl Running {
             _ => tonic::transport::Server::builder(),
         };
         let builder = limits.apply(builder);
-        let service = Deadline::new(service, limits.request_timeout);
+        let service = Deadline::new(service, limits.request_timeout, Arc::clone(&self.time));
         let lease = self.severance.lease();
         let incoming = incoming.map(move |io| io.map(|io| Severable::new(io, lease.clone())));
         let serving = builder.serve_with_incoming_shutdown(service, incoming, signal);
@@ -697,7 +705,8 @@ impl Running {
         self.stop_within(None).await
     }
 
-    /// Stop as [`Running::shutdown`] does for at most `grace`, then end
+    /// Stop as [`Running::shutdown`] does for at most `grace` (on the
+    /// host's time, [`Server::builder`]), then end
     /// every connection still open: a call still in its handler is cut (its
     /// caller sees the connection fail), and its handler's future is
     /// dropped. Returns when every listener has stopped and nothing the
@@ -723,10 +732,19 @@ impl Running {
         match grace {
             None => self.stopped(&mut outcome).await,
             Some(grace) => {
-                if tokio::time::timeout(grace, self.stopped(&mut outcome))
+                let time = Arc::clone(&self.time);
+                let mut graced = time.sleep(grace);
+                let drained = {
+                    let mut stopped = std::pin::pin!(self.stopped(&mut outcome));
+                    std::future::poll_fn(|cx| {
+                        if std::future::Future::poll(stopped.as_mut(), cx).is_ready() {
+                            return std::task::Poll::Ready(true);
+                        }
+                        graced.as_mut().poll(cx).map(|()| false)
+                    })
                     .await
-                    .is_err()
-                {
+                };
+                if !drained {
                     self.severance.sever();
                     self.stopped(&mut outcome).await;
                 }

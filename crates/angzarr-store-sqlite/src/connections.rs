@@ -87,8 +87,8 @@ pub enum Backups {
     /// `state.db`, `path` is that file's to back up beside it (the owner's
     /// ruling, 2026-10-31), or one in the host's own backup directory;
     /// named by the host's time and made on the host's filesystem, its
-    /// [`Backer`]'s. Without one, a backup is refused
-    /// (`angzarr-store-sqlite-backup-unbacked`), nothing changed.
+    /// [`Backer`]'s. Without one, none is taken, and the migration or
+    /// undo goes on.
     At(PathBuf, Option<Backer>),
     /// None taken.
     Skip,

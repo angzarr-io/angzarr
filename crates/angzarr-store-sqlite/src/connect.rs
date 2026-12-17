@@ -72,8 +72,7 @@ pub struct Settings {
     pub backups: Backup,
     /// What that backup is taken with: the host's time, which names it,
     /// and its filesystem, which makes it. None until given: a store with
-    /// a migration to back up first is then refused at open
-    /// (`angzarr-store-sqlite-backup-unbacked`), nothing changed.
+    /// a migration to apply is then migrated with no backup taken.
     pub backer: Option<Backer>,
     /// What every connection to a file is made from: the host's pragmas
     /// on it (`synchronous`, `cache_size`, `mmap_size`, ...). The file, the

@@ -93,8 +93,9 @@
 //!
 //! [`Time`] is the host's clock, timer and randomness: every part of
 //! angzarr that waits, stamps or jitters takes it from its host, here
-//! beside the ports for the same reason as the metrics. [`time::Inert`]
-//! is what a part given none runs on.
+//! beside the ports for the same reason as the metrics. Its clock reads a
+//! [`UnixTime`], angzarr's own instant. [`time::Inert`] is what a part
+//! given none runs on.
 //!
 //! [`runtime_readiness::RuntimeConditions`] is a runtime's own readiness
 //! (decision 14.164): the conditions that drain it or restart it, and the
@@ -150,7 +151,7 @@ pub use store::{
     ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
-pub use time::{Backoff, Time};
+pub use time::{Backoff, Time, UnixTime};
 pub use wire::{Shape, WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 

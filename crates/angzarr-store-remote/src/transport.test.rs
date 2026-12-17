@@ -296,7 +296,11 @@ async fn a_stream_with_a_delivery_out_is_offered_no_other() {
 #[tokio::test]
 async fn an_event_behind_a_held_delivery_of_its_stream_waits_for_its_delay() {
     let feed = books(vec![received("a", 2)]);
-    let when = feed.time.now() + Duration::from_secs(60);
+    let when = feed
+        .time
+        .now()
+        .checked_add(Duration::from_secs(60))
+        .expect("in range");
     feed.state()
         .queue
         .push_front((received("a", 1), Some(when)));
@@ -395,7 +399,10 @@ async fn a_delivery_held_without_a_delay_waits_the_hosts_held() {
         .await
         .unwrap();
     let due = feed.ready().unwrap_err().expect("held until due");
-    assert!(due >= settled + held, "held for the host's held");
+    assert!(
+        due >= settled.checked_add(held).expect("in range"),
+        "held for the host's held"
+    );
 }
 
 /// Why: a held delivery's delay is the bus's retry policy's, the host's to
@@ -419,7 +426,10 @@ async fn a_delay_past_any_instant_holds_the_delivery_as_long_as_one_can() {
     .unwrap();
     let due = feed.ready().unwrap_err().expect("held until due");
     let year = Duration::from_secs(365 * 24 * 3600);
-    assert!(due >= settled + year, "held far off: {due:?}");
+    assert!(
+        due >= settled.checked_add(year).expect("in range"),
+        "held far off: {due:?}"
+    );
 }
 
 /// Why: a writer that ends a subscription again and again with nothing

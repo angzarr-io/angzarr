@@ -1,13 +1,16 @@
 //! Where a test holds every supervisor, to force an interleaving rather
 //! than wait for it, and hears what it does: a host's observer
-//! ([`Launcher::observed_by`]) and, where a test moves it, its time
-//! ([`Launcher::time_with`]), as a host gives them.
+//! ([`Launcher::observed_by`]), where a test moves it, its time
+//! ([`Launcher::time_with`]), and where a test reads them back, its
+//! metrics ([`Launcher::metrics`]), as a host gives them.
 
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 
 use tonic_health::pb::health_check_response::ServingStatus;
+
+use angzarr_embedded::angzarr_ports::metrics::Recorder;
 
 use crate::clock::ManualClock;
 use crate::error::HostError;
@@ -48,6 +51,8 @@ pub(crate) struct Hooks {
     /// Told, by a supervisor, the restart backoff's delay before each
     /// launch it waits for, as it begins to wait it out.
     pub(crate) restart_delayed: Option<Sender<Duration>>,
+    /// What the host measures through, for the test to read back.
+    pub(crate) metrics: Option<Arc<Recorder>>,
 }
 
 impl Hooks {
@@ -56,6 +61,10 @@ impl Hooks {
     pub(crate) fn on(self, launcher: Launcher) -> Launcher {
         let launcher = match &self.clock {
             Some(clock) => launcher.time_with(clock.clone()),
+            None => launcher,
+        };
+        let launcher = match &self.metrics {
+            Some(metrics) => launcher.metrics(metrics.clone()),
             None => launcher,
         };
         launcher.observed_by(self.observer())

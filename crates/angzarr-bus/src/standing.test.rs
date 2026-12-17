@@ -274,3 +274,46 @@ fn a_store_lost_for_good_answers_every_catch_up_with_its_cause() {
     assert_eq!(after.as_mut().poll(&mut cx), lost, "asked after");
     assert!(caught.take(|_| true).is_empty(), "none left for a serve");
 }
+
+/// Why: a hub dropped serves nothing again, so a catch-up waiting for its
+/// next serve would wait for ever: the host's call would never return.
+/// Every catch-up asked before the end, taken by a serve and dropped with
+/// it, or asked after, is answered at once, its subscription's component
+/// stopped (`ANGZARR_REASON_COMPONENT_STOPPED`, naming it); a store lost
+/// for good first still answers with the loss.
+#[test]
+fn an_ended_hub_answers_every_catch_up_stopped() {
+    let caught = Standing::new();
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut waiting = pin!(caught.catch_up("projector", stream(1), 2));
+    let mut taken = pin!(caught.catch_up("projector", stream(2), 2));
+    assert_eq!(waiting.as_mut().poll(&mut cx), Poll::Pending);
+    assert_eq!(taken.as_mut().poll(&mut cx), Poll::Pending);
+    let mut running = caught.take(|_| true);
+    let in_serve = running.pop().expect("both were asked");
+    caught.again(running.remove(0));
+    let stopped = |answer: Poll<Result<Filled, coded_diagnostic::Report>>| match answer {
+        Poll::Ready(Err(cause)) => cause.to_string(),
+        other => panic!("not answered stopped: {other:?}"),
+    };
+    let expected = "ANGZARR_REASON_COMPONENT_STOPPED component=projector";
+    caught.ended();
+    caught.again(in_serve);
+    assert_eq!(
+        stopped(waiting.as_mut().poll(&mut cx)),
+        expected,
+        "asked before"
+    );
+    assert_eq!(
+        stopped(taken.as_mut().poll(&mut cx)),
+        expected,
+        "dropped by the serve"
+    );
+    let mut after = pin!(caught.catch_up("projector", stream(3), 2));
+    assert_eq!(
+        stopped(after.as_mut().poll(&mut cx)),
+        expected,
+        "asked after"
+    );
+    assert!(caught.take(|_| true).is_empty(), "none left for a serve");
+}

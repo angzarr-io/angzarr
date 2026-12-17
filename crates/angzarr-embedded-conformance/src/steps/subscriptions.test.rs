@@ -31,7 +31,7 @@ use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeToken, CommitWait, ListSt
 use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::testing::{MemoryStore, Ready as _};
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
-use angzarr_embedded_host::TokioSpawn;
+use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, AggregateFrom, OneEdition, StreamCursor, StreamFrom, StreamHead,
@@ -239,7 +239,14 @@ impl Subscribed {
         };
         let sessions = Sessions::default();
         let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
-        let edge = edge(NoCommands, reads, sessions.clone(), spawn).with_follow(follow);
+        let edge = edge(
+            NoCommands,
+            reads,
+            sessions.clone(),
+            spawn,
+            Arc::new(TokioTime::new()),
+        )
+        .with_follow(follow);
         let baseline = Arc::strong_count(&sessions.slow);
         Subscribed {
             runtime,
@@ -1031,6 +1038,7 @@ fn list_streams(w: &mut World, aggregate: Option<String>) {
         reads,
         gate,
         Arc::new(TokioSpawn::new(runtime.handle().clone())),
+        Arc::new(TokioTime::new()),
     );
     let request = Request::new(ListStreamsRequest { aggregate });
     listing.answered = Some(runtime.block_on(async {

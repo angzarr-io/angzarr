@@ -610,6 +610,12 @@ impl Catalog {
             .and_then(|listed| listed.described().state.clone())
     }
 
+    /// Whether `aggregate` is registered and declares its state, and so is
+    /// snapshotted (decision 14.170): [`Catalog::state`] without the copy.
+    pub(crate) fn snapshotted(&self, aggregate: &str) -> bool {
+        (self.aggregates.get(aggregate)).is_some_and(|listed| listed.described().state.is_some())
+    }
+
     /// `aggregate`'s registered rules version: what its events are stamped
     /// with.
     pub fn rules_version(&self, aggregate: &str) -> Option<String> {
