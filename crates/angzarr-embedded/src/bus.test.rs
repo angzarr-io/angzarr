@@ -3310,6 +3310,8 @@ struct Onboarding {
     /// It sends its `Record` as a fact: a type the ledger takes as a
     /// command and in no fact handler, its bad output.
     record_as_fact: bool,
+    /// It sends a payment fact to account 2 in place of its `Record`.
+    pays: bool,
     /// Its trigger's failure, in place of its answer.
     fails: Option<CodedError>,
     /// The cents of each `Record` it sends: above the ledger's limit, the
@@ -3384,8 +3386,15 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
                 true => cpb::output::Body::Fact(crate::pack(&record)),
                 false => cpb::output::Body::Command(crate::pack(&record)),
             };
+            let (root, body) = match self.pays {
+                true => {
+                    let payment = crate::toys::AccountFact::PaymentReceived(0).to_any();
+                    (cover("account", 2).root, cpb::output::Body::Fact(payment))
+                }
+                false => (Some(crate::toys::ledger_root()), body),
+            };
             accepted.outputs.push(cpb::Output {
-                root: Some(crate::toys::ledger_root()),
+                root,
                 body: Some(body),
                 cause: Some(at),
             });
@@ -3461,6 +3470,62 @@ fn onboarding_instance(store: &MemoryStore) -> Cover {
         root: opened.meta.and_then(|meta| meta.correlation_id),
         edition: None,
     }
+}
+
+/// A served process manager's output its relay leaves held (a fact whose
+/// step failed past the kernel's retries, sent again, decision 14.120) is
+/// sent again by the bus's own hold, as a policy's is: its trigger held
+/// and handed again on the retry delay, the owed entry relayed then and
+/// the process manager not run again. Guards the held output waiting for
+/// the subscription's next opening, a restart.
+#[tokio::test]
+async fn a_held_output_of_a_served_process_manager_is_sent_again_without_a_restart() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let retry = crate::OnRetryable {
+        max_retries: 1,
+        ..crate::OnRetryable::default()
+    };
+    let kernel = Kernel::new(&registry).on_retryable(retry);
+    // Its step's write lands; the fact's step fails, and its one retry.
+    store.fail([Fault::Sound, Fault::Unavailable, Fault::Unavailable]);
+    let host = Host::new(&store, &kernel, &Soon, EVERY, FULL).pushed_by(store.inner());
+    let mut bus = Bus::new(host);
+    let pm = Onboarding {
+        pays: true,
+        ..Onboarding::default()
+    };
+    let mut descriptor = onboarding_descriptor(ONBOARDING);
+    if let Some(crate::v1::component_descriptor::Kind::ProcessManager(manager)) =
+        &mut descriptor.kind
+    {
+        manager.sends = vec!["toy.account.fact.v1.PaymentReceived".to_string()];
+    }
+    let served = BusPolicy::process_manager(descriptor, pm.clone()).unwrap();
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), served))
+        .unwrap();
+    owed(&bus).await;
+    let inner = store.inner();
+    let payments = || payments_of(inner, &cover("account", 2));
+    let settled = |served: &angzarr_bus::Served| {
+        let passed = (served.failures().iter()).any(|f| f.outcome == angzarr_bus::Outcome::Passed);
+        passed || payments() == 1
+    };
+    let served = serve_until(&mut bus, settled).await;
+    let outcomes: Vec<_> = (served.failures().iter())
+        .map(|f| (f.sequence, f.outcome))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [(Some(0), angzarr_bus::Outcome::Held)],
+        "the trigger held, never passed with its output owed"
+    );
+    assert_eq!(payments(), 1, "sent again in this serve");
+    assert_eq!(pm.handed.lock().unwrap().len(), 1, "never run again");
+    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
+    assert!(pending.is_empty(), "relayed, and cleared: {pending:?}");
 }
 
 /// The owner's ruling: the bus hub serves process managers as it serves
