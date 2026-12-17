@@ -250,6 +250,8 @@ async fn a_listener_that_ends_early_is_logged_and_turns_health_not_serving() {
         panic!("the watch ended");
     };
     let turned = tokio::time::timeout(std::time::Duration::from_secs(10), not_serving).await;
+    // A graceful shutdown waits for open calls: the watch is one.
+    drop(watch);
 
     assert!(turned.is_ok(), "health NOT_SERVING before any shutdown");
     let ended = capture.of(crate::LISTENER);

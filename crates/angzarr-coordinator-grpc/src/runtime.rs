@@ -8,10 +8,15 @@
 //! and again at each change, by a task handed to the host's spawner
 //! ([`follow`]): `angzarr-liveness` NOT_SERVING only while a condition a
 //! restart mends holds, `angzarr-readiness` NOT_SERVING while any holds,
-//! and `""` NOT_SERVING whenever either is.
+//! and `""` NOT_SERVING whenever either is. A listener that ends while
+//! the server runs turns all three NOT_SERVING until it stops
+//! ([`Served`]): no client is routed to a port no one serves, and a
+//! restart mends it.
 
 use std::future::{poll_fn, Future};
 use std::pin::{pin, Pin};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use angzarr_ports::runtime_readiness::{
@@ -41,7 +46,7 @@ fn status(serving: bool) -> ServingStatus {
 /// `now` set on `health` where it differs from `before` (every status,
 /// when there is none before): liveness, readiness, then the overall one.
 /// A status set again as it was would send every open Watch a repeat.
-pub(crate) async fn apply(health: &HealthReporter, now: Statuses, before: Option<Statuses>) {
+async fn apply(health: &HealthReporter, now: Statuses, before: Option<Statuses>) {
     let set = [
         (LIVENESS_SERVICE, now.liveness, before.map(|b| b.liveness)),
         (
@@ -58,18 +63,67 @@ pub(crate) async fn apply(health: &HealthReporter, now: Statuses, before: Option
     }
 }
 
-/// `conditions`' statuses set on `health` at each change after `seen`,
-/// `applied` the statuses set then, until `stop` fires (or its sender is
-/// dropped with the server).
-pub(crate) async fn follow(
+/// What a server's health serves, set on its health service: its
+/// runtime's statuses ([`RuntimeConditions::statuses`]), or every one
+/// NOT_SERVING once a listener has ended while the server runs (no
+/// condition of the runtime says so; a restart mends it). Each set is made
+/// under one lock, so the last set is of the latest state, whichever task
+/// (the follower, a listener's, the shutdown) makes it.
+pub(crate) struct Served {
     health: HealthReporter,
     conditions: RuntimeConditions,
-    (mut seen, mut applied): (u64, Statuses),
-    mut stop: watch::Receiver<bool>,
-) {
+    /// A listener has ended while the server runs.
+    listener_ended: AtomicBool,
+    /// The statuses last set; none before the first.
+    applied: tokio::sync::Mutex<Option<Statuses>>,
+}
+
+impl Served {
+    /// `conditions`' statuses, to be set on `health`.
+    pub(crate) fn new(health: HealthReporter, conditions: RuntimeConditions) -> Arc<Served> {
+        Arc::new(Served {
+            health,
+            conditions,
+            listener_ended: AtomicBool::new(false),
+            applied: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    /// What is served now.
+    fn statuses(&self) -> Statuses {
+        match self.listener_ended.load(Ordering::SeqCst) {
+            true => Statuses {
+                liveness: false,
+                readiness: false,
+                overall: false,
+            },
+            false => self.conditions.statuses(),
+        }
+    }
+
+    /// The statuses set on the health service where they differ from
+    /// those set last.
+    pub(crate) async fn set(&self) {
+        let mut applied = self.applied.lock().await;
+        let now = self.statuses();
+        apply(&self.health, now, *applied).await;
+        *applied = Some(now);
+    }
+
+    /// A listener ended while the server runs: every status NOT_SERVING,
+    /// from now until the server stops.
+    pub(crate) async fn listener_ended(&self) {
+        self.listener_ended.store(true, Ordering::SeqCst);
+        self.set().await;
+    }
+}
+
+/// `served`'s statuses set at each change of its conditions after
+/// `seen`, until `stop` fires (or its sender is dropped with the server).
+pub(crate) async fn follow(served: Arc<Served>, mut seen: u64, mut stop: watch::Receiver<bool>) {
     loop {
         let mut stopped = pin!(stop.wait_for(|stopped| *stopped));
-        let mut changed = pin!(conditions.changed(seen));
+        let mut changed = pin!(served.conditions.changed(seen));
         let next = poll_fn(|cx| match stopped.as_mut().poll(cx) {
             Poll::Ready(_) => Poll::Ready(None),
             Poll::Pending => changed.as_mut().poll(cx).map(Some),
@@ -79,9 +133,7 @@ pub(crate) async fn follow(
             return;
         };
         seen = now;
-        let statuses = conditions.statuses();
-        apply(&health, statuses, Some(applied)).await;
-        applied = statuses;
+        served.set().await;
     }
 }
 
