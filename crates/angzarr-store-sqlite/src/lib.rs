@@ -110,7 +110,7 @@ pub use stamp::{ShapeCounts, WireDetected, WireRewritten};
 
 use angzarr_ports::angzarr_proto::v1::Cover;
 
-pub use connections::{Backups, SqliteConnections};
+pub use connections::{Backups, SqliteConnections, IN_MEMORY};
 pub use error::{causes, damage_sample, errors, Damage, Integrity, SqlError};
 pub use sqlite::{SqliteRead, SqliteStore, BUSY_TIMEOUT};
 /// The sqlx a host makes a store's pools with ([`SqliteConnections`]):

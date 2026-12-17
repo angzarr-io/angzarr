@@ -24,7 +24,7 @@ use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use tokio::sync::Notify;
 
-use crate::{App, OneStore};
+use crate::App;
 
 const SEAT: &str = "test.table.v1.Seat";
 const SEATED: &str = "test.table.v1.Seated";
@@ -168,18 +168,15 @@ impl Wait for Gated {
     }
 }
 
-type Faulty = OneStore<FaultyStore<MemoryStore>>;
+type Faulty = Arc<FaultyStore<MemoryStore>>;
 
 async fn started() -> App<Faulty> {
-    App::builder(
-        OneStore::new(FaultyStore::new(MemoryStore::new())),
-        registry(),
-    )
-    .spawn_on(crate::counted::current())
-    .wait_with(Arc::new(Instant))
-    .start()
-    .await
-    .unwrap()
+    App::builder(Arc::new(FaultyStore::new(MemoryStore::new())), registry())
+        .spawn_on(crate::counted::current())
+        .wait_with(Arc::new(Instant))
+        .start()
+        .await
+        .unwrap()
 }
 
 fn conditions_of(app: &App<Faulty>) -> Vec<i32> {
@@ -193,8 +190,8 @@ fn conditions_of(app: &App<Faulty>) -> Vec<i32> {
 /// begins.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
-    let builder = App::builder(OneStore::new(MemoryStore::new()), registry())
-        .spawn_on(crate::counted::current());
+    let builder =
+        App::builder(Arc::new(MemoryStore::new()), registry()).spawn_on(crate::counted::current());
     let conditions = builder.runtime_conditions();
     assert_eq!(
         conditions.readiness().conditions,
@@ -226,7 +223,7 @@ async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
 /// never reports ready: it stays STARTING.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_refused_at_start_never_reports_ready() {
-    let builder = App::builder(OneStore::new(MemoryStore::new()), registry());
+    let builder = App::builder(Arc::new(MemoryStore::new()), registry());
     let conditions = builder.runtime_conditions();
     assert_eq!(builder.start().await.err(), Some(Misconfigured::NoSpawner));
     assert!(conditions.holds(RuntimeCondition::Starting));
@@ -317,19 +314,15 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
         max_retries: 0,
         ..OnRetryable::default()
     };
-    let app = App::builder(
-        OneStore::new(FaultyStore::new(MemoryStore::new())),
-        registry(),
-    )
-    .spawn_on(crate::counted::current())
-    .wait_with(Arc::new(timer.clone()))
-    .on_retryable(once)
-    .start()
-    .await
-    .unwrap();
+    let app = App::builder(Arc::new(FaultyStore::new(MemoryStore::new())), registry())
+        .spawn_on(crate::counted::current())
+        .wait_with(Arc::new(timer.clone()))
+        .on_retryable(once)
+        .start()
+        .await
+        .unwrap();
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
-    app.stores()
-        .get()
+    app.store()
         .fail(std::iter::repeat_n(Fault::Error(full), 16));
     let refused = app.handle(seat(1), &sampled(1)).await;
     let Err(Failure::Kernel(error @ KernelError::Store(StoreError::Unavailable { .. }))) = &refused
@@ -346,7 +339,7 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
     );
     assert!(app.runtime_conditions().statuses().liveness);
 
-    app.stores().get().fail([]);
+    app.store().fail([]);
     app.handle(seat(2), &sampled(2)).await.unwrap();
     assert!(conditions_of(&app).is_empty());
     timer.open();
@@ -357,8 +350,7 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
 #[tokio::test(flavor = "multi_thread")]
 async fn contention_never_drains_the_app() {
     let app = started().await;
-    app.stores()
-        .get()
+    app.store()
         .fail(std::iter::repeat_n(Fault::Unavailable, 16));
     assert!(app.handle(seat(1), &sampled(1)).await.is_err());
     assert!(conditions_of(&app).is_empty());
@@ -391,8 +383,7 @@ async fn a_lost_store_takes_liveness_down_and_a_damaged_one_drains() {
         ),
     ] {
         let app = started().await;
-        app.stores()
-            .get()
+        app.store()
             .fail(std::iter::repeat_n(Fault::Error(error), 16));
         let Err(Failure::Kernel(refused)) = app.handle(seat(1), &sampled(1)).await else {
             panic!("not a failure");

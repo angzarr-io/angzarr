@@ -13,7 +13,7 @@ use angzarr_embedded::v1::{
     event_page, meta_event, Cover, EditionCreated, EventMeta, EventPage, MetaEvent, Sequence,
 };
 use angzarr_embedded::{pack, Any, UpcastPort, Upcaster};
-use angzarr_embedded_host::OneStore;
+use std::sync::Arc;
 
 use super::AppUpcast;
 use crate::served::tests::{app_on, table_registry};
@@ -24,7 +24,7 @@ const SEATED: &str = "test.table.v1.Seated";
 const GREETED: &str = "test.table.v1.Greeted";
 const ARRIVED: &str = "test.table.v1.Arrived";
 
-type TableUpcast = AppUpcast<OneStore<MemoryStore>>;
+type TableUpcast = AppUpcast<Arc<MemoryStore>>;
 
 fn any(type_name: &str) -> Any {
     Any {

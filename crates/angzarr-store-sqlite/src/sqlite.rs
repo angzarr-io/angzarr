@@ -87,6 +87,8 @@ pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct SqliteStore {
     conn: Conn,
     migrator: &'static Migrator,
+    /// Its name in the runtime's readiness ([`EventStore::name`]).
+    name: String,
     /// Where a test holds a transaction open, between its `BEGIN` and its
     /// `COMMIT`.
     #[cfg(test)]
@@ -311,12 +313,14 @@ impl SqliteStore {
 
     /// The store over `connections`, under `migrator`.
     pub(crate) fn on(connections: SqliteConnections, migrator: &'static Migrator) -> SqliteStore {
+        let name = connections.name();
         SqliteStore {
             conn: Conn {
                 held: connections,
                 sent: AtomicU64::new(0),
             },
             migrator,
+            name,
             #[cfg(test)]
             stall: stall::Stall::default(),
         }
@@ -356,10 +360,13 @@ impl SqliteStore {
     /// checkpoints the WAL into the file and removes it, so once this
     /// returns the file is whole on its own (no `-wal` beside it, unless
     /// another connection still holds the file). Every other store over the
-    /// same connections is closed with them. Dropping a handle instead
-    /// leaves the connections to the host, who holds them. A read unit
-    /// borrows the handle, so none is open.
-    pub async fn close(self) -> Result<(), StoreError> {
+    /// same connections is closed with them, so a host closes a store it
+    /// shares (an `Arc` it handed an application) through any handle, once
+    /// nothing it shares it with still uses it. Dropping a handle instead
+    /// leaves the connections to the host, who holds them. The close waits
+    /// for every connection to come back, a read unit's included, so a
+    /// caller holding one open never closes the store under it.
+    pub async fn close(&self) -> Result<(), StoreError> {
         self.conn.held.close().await;
         Ok(())
     }
@@ -1323,6 +1330,12 @@ impl EventStore for SqliteStore {
     /// offers it.
     fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
         Some(self)
+    }
+
+    /// Its file's path, as the host's connections name it, or `:memory:`
+    /// for a database in memory: what an operator finds it by.
+    fn name(&self) -> &str {
+        &self.name
     }
 
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the

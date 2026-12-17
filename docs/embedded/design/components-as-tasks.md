@@ -133,9 +133,9 @@ angzarr code starts its own runtime.
     `NatsTransport` over the host's client) or
     `AppBuilder::bus_from_store(every, subscriptions)`; its serve is a task
     handed to the host's spawner (`AppBuilder::spawn_on`). It is offered over
-    one store (`OneStore`). `App::readiness` is each component's readiness
-    (BEHIND from the bus, DEGRADED and UNDELIVERED from the store's letter
-    counts), never its health, which stays SERVING;
+    one store (an `Arc` of the host's adapter). `App::readiness` is each
+    component's readiness (BEHIND from the bus, DEGRADED and UNDELIVERED
+    from the store's letter counts), never its health, which stays SERVING;
     `App::shutdown` drains it first (`Shutdown::bus`).
   - **`AppBuilder::start` returns `Result<App, Misconfigured>`**: it resumes
     the owed inline work, then builds the bus and subscribes every
@@ -346,7 +346,7 @@ Each is shown to the owner before it lands.
    may gain a sync drive (`HandleSync` through a lane).
 5. angzarr-embedded-host (its spawner, `Launcher::spawn_on` and a required
    `AppBuilder::spawn_on`, is S1's, in place):
-   - the bus is offered per store key, not over `OneStore` only, behind the
+   - the bus is offered per store key, not over one store only, behind the
      same `bus_over` and `bus_from_store` API, and `start` returns once
      every subscription is subscribed;
    - the `Remote*Handler` types become tonic clients of the twin traits.

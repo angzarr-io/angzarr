@@ -1,17 +1,19 @@
 //! Where an [`App`](crate::App)'s streams are kept: one store, or one per
-//! tenant or project, resolved per call. The application supplies it; the
-//! host opens none of its own but [`run`](crate::run)'s, a
-//! [`OneStore`] of the config's SQLite file. [`App::shutdown`](crate::App::shutdown)
-//! closes them, once its children have stopped ([`Stores::close`]).
+//! tenant or project, resolved per call. The host supplies it, and closes
+//! what it opened: a store the host built and handed over (an `Arc` of
+//! the adapter, which is one [`Stores`] itself) is never closed by the
+//! App, so after [`App::shutdown`](crate::App::shutdown) the host closes
+//! it (`SqliteStore::close`). A [`Stores`] that opens stores itself
+//! (lazily, per tenant) closes them in [`Stores::close_opened`], which the
+//! shutdown awaits once the application's children have stopped.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 
-use angzarr_embedded::{ListStreams, Processed, Store, StoreError};
+use angzarr_embedded::{EventStore, ListStreams, Processed, Store, StoreError};
 
-/// Where an application's streams are kept, by key: [`OneStore`] for one
-/// store (its key `()`), or the application's own resolver for a store per
+/// Where an application's streams are kept, by key: an `Arc` of one store
+/// (its key `()`), or the application's own resolver for a store per
 /// tenant or project. Each call names its key; the stores are never
 /// related to each other (ordering is per stream only).
 pub trait Stores: Send + Sync {
@@ -39,19 +41,27 @@ pub trait Stores: Send + Sync {
 
     /// The name of the store of `key`, as the runtime's readiness names
     /// it: the store whose write is wedged (`WRITER_WEDGED`'s failure,
-    /// decision 14.164). A tenant's or a project's name, a file's path.
+    /// decision 14.164). A tenant's or a project's name, a file's path;
+    /// one store's own name ([`EventStore::name`]).
     fn named(&self, key: &Self::Key) -> String;
 
-    /// The keys whose stores the application resumes at start
+    /// The keys whose stores the application resumes at start by default
     /// ([`Kernel::resume`](angzarr_embedded::Kernel::resume)): the outbox
-    /// entries each left unsent. A store opened later is resumed by the
-    /// application ([`App::resume_in`](crate::App::resume_in)).
+    /// entries each left unsent. The host may name others, or none
+    /// ([`AppBuilder::resume_at_start`](crate::AppBuilder::resume_at_start)).
+    /// A store opened later is resumed by the application
+    /// ([`App::resume_in`](crate::App::resume_in)).
     fn at_start(&self) -> Vec<Self::Key>;
 
-    /// Closes every store, awaited by [`App::shutdown`](crate::App::shutdown)
-    /// once the application's children have stopped, so a caller that goes
-    /// on finds them closed: by default each is dropped.
-    fn close(self) -> impl Future<Output = Result<(), StoreError>> + Send
+    /// Closes the stores this set opened itself, awaited by
+    /// [`App::shutdown`](crate::App::shutdown) once the application's
+    /// children have stopped, so a caller that goes on finds them closed.
+    /// A store the host opened and handed over is the host's to close:
+    /// by default nothing is closed. Not `close`: on an `Arc` of an adapter
+    /// (one store), a trait method `close` in scope would be found before
+    /// the adapter's own (`SqliteStore::close`), and a host's close of its
+    /// store would close nothing.
+    fn close_opened(self) -> impl Future<Output = Result<(), StoreError>> + Send
     where
         Self: Sized,
     {
@@ -59,87 +69,27 @@ pub trait Stores: Send + Sync {
     }
 }
 
-/// How a [`OneStore`] closes its store: the store in, its close's outcome
-/// out.
-type Closer<S> = Box<
-    dyn FnOnce(S) -> Pin<Box<dyn Future<Output = Result<(), StoreError>> + Send>> + Send + Sync,
->;
-
-/// One store for every call: its key is `()`, and it is resumed at start.
-pub struct OneStore<S> {
-    store: Arc<S>,
-    close: Option<Closer<S>>,
-    name: String,
-}
-
-/// What a [`OneStore`] is named until it is named otherwise
-/// ([`OneStore::named`]).
-pub const ONE_STORE: &str = "store";
-
-impl<S> OneStore<S> {
-    /// `store`, dropped when it is closed.
-    pub fn new(store: S) -> OneStore<S> {
-        OneStore {
-            store: Arc::new(store),
-            close: None,
-            name: ONE_STORE.to_string(),
-        }
-    }
-
-    /// Named `name` in the runtime's readiness ([`Stores::named`]): its
-    /// file's path, say. [`ONE_STORE`] until then.
-    pub fn named(mut self, name: impl Into<String>) -> OneStore<S> {
-        self.name = name.into();
-        self
-    }
-
-    /// `store`, closed by `close` when it is closed ([`Stores::close`]):
-    /// `|store: SqliteStore| store.close()` for SQLite's graceful close.
-    /// A store still held elsewhere then (a handle a caller kept) is not
-    /// closed, and goes with its last holder.
-    pub fn closing<F, C>(store: S, close: C) -> OneStore<S>
-    where
-        C: FnOnce(S) -> F + Send + Sync + 'static,
-        F: Future<Output = Result<(), StoreError>> + Send + 'static,
-    {
-        OneStore {
-            store: Arc::new(store),
-            close: Some(Box::new(move |store| Box::pin(close(store)))),
-            name: ONE_STORE.to_string(),
-        }
-    }
-
-    /// The store.
-    pub fn get(&self) -> &S {
-        &self.store
-    }
-
-    /// The store, shared: what the App's bus is served on.
-    pub(crate) fn shared(&self) -> Arc<S> {
-        Arc::clone(&self.store)
-    }
-}
-
-impl<S: Store + Processed + ListStreams + Send + Sync + 'static> Stores for OneStore<S> {
+/// One store for every call, the host's: its key `()`, resumed at start
+/// by default, named by its own name ([`EventStore::name`]), and never
+/// closed by the App (the host keeps a clone and closes it after
+/// [`App::shutdown`](crate::App::shutdown)).
+impl<S: Store + Processed + ListStreams + Send + Sync + 'static> Stores for Arc<S> {
     type Key = ();
     type Store = Arc<S>;
 
     async fn store(&self, _key: &()) -> Result<Arc<S>, StoreError> {
-        Ok(Arc::clone(&self.store))
+        Ok(Arc::clone(self))
     }
 
     fn named(&self, _key: &()) -> String {
-        self.name.clone()
+        EventStore::name(&**self).to_string()
     }
 
     fn at_start(&self) -> Vec<()> {
         vec![()]
     }
-
-    async fn close(self) -> Result<(), StoreError> {
-        match (self.close, Arc::into_inner(self.store)) {
-            (Some(close), Some(store)) => close(store).await,
-            _ => Ok(()),
-        }
-    }
 }
+
+#[cfg(test)]
+#[path = "stores.test.rs"]
+pub(crate) mod tests;

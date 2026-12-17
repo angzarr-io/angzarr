@@ -19,7 +19,7 @@ use angzarr_embedded::v1::{
     FactPage, MetaEvent, ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Failure, KernelError, Malformed, Registry, StepError};
-use angzarr_embedded_host::{App, Arrival, Expose, OneStore, TokioSpawn};
+use angzarr_embedded_host::{App, Arrival, Expose, TokioSpawn};
 
 use super::{exposed, failed, reach_of, ServedApp};
 
@@ -148,7 +148,7 @@ fn summary_descriptor() -> ComponentDescriptor {
     }
 }
 
-pub(crate) type TableApp = App<OneStore<MemoryStore>>;
+pub(crate) type TableApp = App<Arc<MemoryStore>>;
 
 /// The table and its projector, registered.
 pub(crate) fn table_registry() -> Registry {
@@ -168,7 +168,7 @@ pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
 /// The application of `registry` on `store`, the table exposed to
 /// loopback.
 pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableApp> {
-    let app = App::builder(OneStore::new(store), registry)
+    let app = App::builder(Arc::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::current()))
         .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
         .start()
@@ -178,9 +178,7 @@ pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableA
 }
 
 /// `app` served, sampled from `Samples` at 1_700_000_000; the samples.
-pub(crate) fn served(
-    app: Arc<TableApp>,
-) -> (ServedApp<OneStore<MemoryStore>>, Arc<Mutex<Samples>>) {
+pub(crate) fn served(app: Arc<TableApp>) -> (ServedApp<Arc<MemoryStore>>, Arc<Mutex<Samples>>) {
     let samples = Arc::new(Mutex::new(Samples::starting_at(1_700_000_000)));
     let taken = Arc::clone(&samples);
     let served = ServedApp::new(app, move || taken.lock().unwrap().next_sample());

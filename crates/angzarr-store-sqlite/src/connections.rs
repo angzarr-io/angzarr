@@ -55,6 +55,10 @@ pub struct SqliteConnections {
     held: Arc<Held>,
 }
 
+/// What a store over a database in memory is named
+/// ([`EventStore::name`](angzarr_ports::EventStore::name)).
+pub const IN_MEMORY: &str = ":memory:";
+
 /// The pools, and what goes with them.
 pub(crate) struct Held {
     pub(crate) calls: SqlitePool,
@@ -135,6 +139,21 @@ impl SqliteConnections {
             .expect("counted as they are made")
             .opened = opened;
         self
+    }
+
+    /// What a store over these is named: the calls' file's path, or
+    /// `:memory:` for a database in memory.
+    pub(crate) fn name(&self) -> String {
+        match self.held.in_memory {
+            true => IN_MEMORY.to_string(),
+            false => self
+                .held
+                .calls
+                .connect_options()
+                .get_filename()
+                .display()
+                .to_string(),
+        }
     }
 
     /// The pools and what goes with them.

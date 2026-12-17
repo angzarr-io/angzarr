@@ -25,7 +25,7 @@ use angzarr_embedded::Timestamp;
 use angzarr_embedded::{Any, BusPolicy, EventStore, Misconfigured, Registry, Sampled, StreamRef};
 use angzarr_ports::memory::MemoryStore;
 
-use crate::{App, BusSubscription, OneStore};
+use crate::{App, BusSubscription};
 
 const SEATED: &str = "test.table.v1.Seated";
 const SAT_DOWN: &str = "test.player.v1.SatDown";
@@ -329,7 +329,7 @@ async fn until(mut done: impl FnMut() -> bool) {
 async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_manager() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(OneStore::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
@@ -372,7 +372,7 @@ async fn a_subscription_the_bus_refuses_fails_the_start() {
         .described_policy(seating_descriptor(), seating())
         .unwrap();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let started = App::builder(OneStore::new(MemoryStore::new()), registry)
+    let started = App::builder(Arc::new(MemoryStore::new()), registry)
         .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
@@ -397,7 +397,7 @@ async fn a_bus_projector_named_as_an_inline_projector_fails_the_start() {
         .handler_projector(&["table"], Seen::default())
         .unwrap();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let started = App::builder(OneStore::new(MemoryStore::new()), registry)
+    let started = App::builder(Arc::new(MemoryStore::new()), registry)
         .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
@@ -480,7 +480,7 @@ async fn a_subscription_refused_on_a_bus_over_a_transport_fails_the_start() {
         .unwrap();
     let (seen, usher) = (Seen::default(), Usher::default());
     let transport = Unopened::default();
-    let started = App::builder(OneStore::new(MemoryStore::new()), registry)
+    let started = App::builder(Arc::new(MemoryStore::new()), registry)
         .spawn_on(crate::counted::current())
         .bus_over(transport.clone(), on_bus(&seen, &usher))
         .start()
@@ -502,7 +502,7 @@ async fn a_subscription_refused_on_a_bus_over_a_transport_fails_the_start() {
 async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
     let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(OneStore::new(MemoryStore::new()), registry())
+    let app = App::builder(Arc::new(MemoryStore::new()), registry())
         .spawn_on(counting.clone())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
@@ -530,7 +530,7 @@ impl angzarr_embedded::Spawn for Dropping {
 #[should_panic(expected = "the host's spawner dropped the bus's serve before its end")]
 async fn a_bus_serve_the_hosts_executor_drops_fails_the_start_naming_it() {
     let (seen, usher) = (Seen::default(), Usher::default());
-    let _ = App::builder(OneStore::new(MemoryStore::new()), registry())
+    let _ = App::builder(Arc::new(MemoryStore::new()), registry())
         .spawn_on(Arc::new(Dropping))
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
@@ -543,13 +543,13 @@ async fn a_bus_serve_the_hosts_executor_drops_fails_the_start_naming_it() {
 async fn dropping_the_app_stops_its_bus() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(OneStore::new(store), registry())
+    let app = App::builder(Arc::new(store), registry())
         .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
         .start()
         .await
         .expect("the bus serves");
-    let held = app.stores().shared();
+    let held = Arc::clone(app.stores());
     drop(app);
     until(|| Arc::strong_count(&held) == 1).await;
 }
@@ -628,7 +628,7 @@ async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
         Box::new(Told(told));
     let scope = Scope::aggregate("table");
     let subscription = Subscription::projector(scope, Credit::new(one()), projector);
-    let app = App::builder(OneStore::new(store), registry())
+    let app = App::builder(Arc::new(store), registry())
         .spawn_on(crate::counted::current())
         .bus_from_store(Duration::from_secs(3600), [subscription])
         .start()
@@ -694,7 +694,7 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
         Box::new(Broken);
     let scope = Scope::of("table", &["player"]);
     let subscription = Subscription::projector(scope, Credit::new(one()), projector);
-    let app = App::builder(OneStore::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
         .park_bound(std::num::NonZeroU32::MIN)
@@ -839,7 +839,7 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         Box::new(seen.clone());
     let subscription =
         Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
-    let app = App::builder(OneStore::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .wait_with(Arc::new(held.clone()))
         .metrics(metrics.clone())
@@ -902,7 +902,7 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
         max: Duration::from_millis(30),
         jitter: 0.0,
     };
-    let app = App::builder(OneStore::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .wait_with(Arc::new(held.clone()))
         .rejoin_on(backoff)
@@ -967,7 +967,7 @@ async fn the_hosts_serve_report_callback_is_told_each_failure_and_each_item() {
     let subscription =
         Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
     let told = reports.clone();
-    let app = App::builder(OneStore::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .wait_with(Arc::new(held.clone()))
         .on_serve_report(move |report| told.told(report))
@@ -1072,7 +1072,7 @@ async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
     let subscription =
         Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
     let builder =
-        App::builder(OneStore::new(store.clone()), registry()).spawn_on(crate::counted::current());
+        App::builder(Arc::new(store.clone()), registry()).spawn_on(crate::counted::current());
     builder
         .runtime_conditions()
         .set(RuntimeCondition::Unwritable, None);
@@ -1082,7 +1082,7 @@ async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
         .await
         .expect("the bus serves");
     served(app.standing(), &["projector-table-seen"]).await;
-    let writer = App::builder(OneStore::new(store.clone()), registry())
+    let writer = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .start()
         .await
@@ -1114,7 +1114,7 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
     let store = MemoryStore::new();
     let faulty = FaultyStore::new(store.clone());
     let policy = BusPolicy::described(seating_descriptor(), seating()).unwrap();
-    let app = App::builder(OneStore::new(faulty.clone()), registry())
+    let app = App::builder(Arc::new(faulty.clone()), registry())
         .spawn_on(crate::counted::current())
         .bus_over(
             Flaky::over(&store, 0),
@@ -1127,7 +1127,7 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
     served(app.standing(), &[POLICY]).await;
     let full = angzarr_embedded::StoreError::unwritable(Cause::new("x-disk-full", []));
     faulty.fail(std::iter::repeat_n(Fault::Error(full), 64));
-    let writer = App::builder(OneStore::new(store.clone()), registry())
+    let writer = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .start()
         .await
@@ -1155,13 +1155,13 @@ async fn served_seen(
     seen: &Seen,
     held: &Held,
     reports: &Reports,
-) -> App<OneStore<angzarr_ports::faulty::FaultyStore<MemoryStore>>> {
+) -> App<Arc<angzarr_ports::faulty::FaultyStore<MemoryStore>>> {
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(seen.clone());
     let subscription =
         Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
     let told = reports.clone();
-    App::builder(OneStore::new(store.clone()), registry())
+    App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .wait_with(Arc::new(held.clone()))
         .on_serve_report(move |report| told.told(report))
@@ -1196,7 +1196,7 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
         cause: Cause::new("x-file-moved", []),
     };
     faulty.fail([Fault::Error(lost.clone())]);
-    let writer = App::builder(OneStore::new(store.clone()), registry())
+    let writer = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .start()
         .await
@@ -1260,7 +1260,7 @@ async fn a_store_lost_under_a_starts_lift_ends_the_start_with_liveness_down() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     const SEEN: &str = "projector-table-seen";
     let store = MemoryStore::new();
-    let writer = App::builder(OneStore::new(store.clone()), registry())
+    let writer = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
         .start()
         .await

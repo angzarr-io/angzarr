@@ -16,7 +16,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
 use angzarr_embedded::v1::{Cover, RuntimeCondition};
 use angzarr_embedded::{DeadLetterLog, DeadLetterStore, StoreError, StreamRef};
-use angzarr_embedded_host::{App, OneStore, TokioSpawn};
+use angzarr_embedded_host::{App, TokioSpawn};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
@@ -118,7 +118,7 @@ async fn started<S>(
     store: S,
     runtime: &tokio::runtime::Runtime,
     (projector, source): (&Handed, &str),
-) -> App<OneStore<S>>
+) -> App<Arc<S>>
 where
     S: angzarr_embedded::Store
         + angzarr_embedded::Outbox
@@ -136,7 +136,7 @@ where
     let handler: Box<dyn DynProjectorHandler> = Box::new(projector.clone());
     let one = Credit::new(NonZeroUsize::MIN);
     let subscription = Subscription::projector(Scope::aggregate(source), one, handler);
-    let builder = App::builder(OneStore::new(store), w.registry())
+    let builder = App::builder(Arc::new(store), w.registry())
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
         .on_retryable(w.retry)

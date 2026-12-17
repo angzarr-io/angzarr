@@ -24,7 +24,7 @@ fn written(dir: &Path, body: &str) -> PathBuf {
 async fn run_config(
     config: &HostConfig,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
+) -> Result<RunApp, HostError> {
     run_with(
         config.clone(),
         SOCKETS,
@@ -524,21 +524,17 @@ async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
 /// angzarr starts no runtime, thread or task of its own, so there is no
 /// default to fall back on. An application built without one is refused
 /// at start, keyed, never left to run on an executor it was not given;
-/// its stores are closed again (and its host's children stopped) first.
+/// the stores its set opened are closed again (and its host's children
+/// stopped) first.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_without_a_spawner_is_refused_when_built() {
-    use angzarr_embedded::angzarr_ports::memory::MemoryStore;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    let closed = Arc::new(AtomicBool::new(false));
-    let closing = closed.clone();
-    let stores = OneStore::closing(MemoryStore::new(), move |_: MemoryStore| {
-        closing.store(true, Ordering::SeqCst);
-        std::future::ready(Ok(()))
-    });
-    let refused = App::builder(stores, Registry::new()).start().await.err();
+    let stores = crate::stores::tests::Opening::default();
+    let refused = App::builder(stores.clone(), Registry::new())
+        .start()
+        .await
+        .err();
     assert_eq!(refused, Some(Misconfigured::NoSpawner));
-    assert!(closed.load(Ordering::SeqCst), "its stores closed again");
+    assert_eq!(stores.closes(), 1, "its stores closed again");
 }
 
 /// Why: the owner's ruling (2026-12-12): `run` is the generated main's one
@@ -1021,7 +1017,7 @@ mod exposure {
 
     /// `hidden` (exposed none), `local` (loopback) and `open` (ip), all
     /// in-process; each answers a command with one `Gated` event.
-    async fn app() -> App {
+    async fn app() -> RunApp {
         let mut config = HostConfig {
             components: vec![
                 aggregate("hidden", Expose::None),
@@ -1240,7 +1236,7 @@ mod exposure_edges {
 
     /// `quiet`, registered as `kind`, its component (named as decision
     /// 14.50 names it by default) exposed `expose`.
-    async fn quiet(kind: ComponentKind, expose: Expose) -> Result<App, HostError> {
+    async fn quiet(kind: ComponentKind, expose: Expose) -> Result<RunApp, HostError> {
         let name = match kind {
             ComponentKind::ProcessManager => "pmg-quiet",
             _ => "quiet",
@@ -1250,7 +1246,11 @@ mod exposure_edges {
 
     /// `quiet`, registered as `kind`, listed as component `name`, exposed
     /// `expose`.
-    async fn quiet_as(name: &str, kind: ComponentKind, expose: Expose) -> Result<App, HostError> {
+    async fn quiet_as(
+        name: &str,
+        kind: ComponentKind,
+        expose: Expose,
+    ) -> Result<RunApp, HostError> {
         let mut config = HostConfig {
             components: vec![in_process(name, expose)],
             ..HostConfig::default()
@@ -1437,7 +1437,7 @@ mod listing {
 
     /// `components` and an in-memory store, run with `left` registered
     /// and what `with` adds.
-    async fn ran(components: Vec<ComponentConfig>, with: With) -> Result<App, HostError> {
+    async fn ran(components: Vec<ComponentConfig>, with: With) -> Result<RunApp, HostError> {
         let mut config = HostConfig {
             components,
             ..HostConfig::default()
@@ -1807,7 +1807,7 @@ mod parts {
 
     use super::fixtures::*;
     use super::*;
-    use crate::stores::{OneStore, Stores};
+    use crate::stores::Stores;
 
     /// `name` as an aggregate whose every command decides [`MET`].
     fn meeting(registry: &mut Registry, name: &str) {
@@ -1843,7 +1843,7 @@ mod parts {
     async fn an_app_from_parts_runs_on_the_store_it_is_given() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -1902,7 +1902,7 @@ mod parts {
             .command_handler("stated", Stated, descriptor("stated"))
             .unwrap();
         let every_second = std::num::NonZeroU64::new(2).unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
             .start()
@@ -2022,7 +2022,7 @@ mod parts {
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
         let log = Arc::new(MemoryDeadLetters::new());
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .dead_letter_log(log.clone())
             .start()
@@ -2063,7 +2063,7 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -2110,7 +2110,7 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
             .start()
@@ -2160,7 +2160,7 @@ mod parts {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.handler_projector(&["left"], Away).unwrap();
-        let app = App::builder(OneStore::new(store.clone()), registry)
+        let app = App::builder(Arc::new(store.clone()), registry)
             .spawn_on(crate::counted::current())
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,
@@ -2171,7 +2171,7 @@ mod parts {
             .expect("the app starts");
         let mut writer = Registry::new();
         meeting(&mut writer, "left");
-        let writer = App::builder(OneStore::new(store), writer)
+        let writer = App::builder(Arc::new(store), writer)
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -2226,7 +2226,7 @@ mod parts {
             let mut registry = Registry::new();
             meeting(&mut registry, "left");
             registry.dispatch_policy(buggy()).unwrap();
-            let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+            let app = App::builder(Arc::new(MemoryStore::new()), registry)
                 .spawn_on(crate::counted::current())
                 .on_handler_failure(setting)
                 .start()
@@ -2258,7 +2258,7 @@ mod parts {
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
         let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .metrics(metrics.clone())
             .on_handler_failure(OnHandlerFailure::Halt)
@@ -2306,7 +2306,7 @@ mod parts {
         registry
             .handler_projector(&["left"], counted.clone())
             .unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -2330,7 +2330,7 @@ mod parts {
         registry
             .handler_projector(&["left"], counted.clone())
             .unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -2504,7 +2504,7 @@ mod hosted {
         let app = App::from_config(&retrying, &Languages::builtin(), host, nothing)
             .await
             .expect("the config holds")
-            .stores(OneStore::new(MemoryStore::new()))
+            .stores(Arc::new(MemoryStore::new()))
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -2525,7 +2525,7 @@ mod hosted {
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
-            .stores(OneStore::new(MemoryStore::new()))
+            .stores(Arc::new(MemoryStore::new()))
             .spawn_on(crate::counted::current())
             .publish_to(published.clone())
             .metrics(metrics.clone())
@@ -2574,7 +2574,7 @@ mod hosted {
             App::from_config(&config, &Languages::builtin(), host, nothing)
                 .await
                 .unwrap()
-                .stores(OneStore::new(MemoryStore::new()))
+                .stores(Arc::new(MemoryStore::new()))
                 .spawn_on(crate::counted::current())
                 .business_may_block(may_block)
                 .start()
@@ -2616,18 +2616,15 @@ mod hosted {
         );
         let config = config(vec![player]);
         let host = Host::start(config.clone(), SOCKETS).await.unwrap();
-        let closed = Arc::new(AtomicBool::new(false));
         let child_gone_first = Arc::new(AtomicBool::new(false));
-        let (closing, gone, eof) = (closed.clone(), child_gone_first.clone(), mark.to_path_buf());
-        let stores = OneStore::closing(MemoryStore::new(), move |_store: MemoryStore| async move {
+        let (gone, eof) = (child_gone_first.clone(), mark.to_path_buf());
+        let stores = crate::stores::tests::Opening::on_close(move || {
             gone.store(eof.exists(), Ordering::SeqCst);
-            closing.store(true, Ordering::SeqCst);
-            Ok(())
         });
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
-            .stores(stores)
+            .stores(stores.clone())
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -2638,7 +2635,7 @@ mod hosted {
             [("player".to_string(), ChildExit::Exited(Some(0)))]
         );
         assert_eq!(shutdown.stores, Ok(()));
-        assert!(closed.load(Ordering::SeqCst), "the store was closed");
+        assert_eq!(stores.closes(), 1, "the store was closed");
         assert!(
             child_gone_first.load(Ordering::SeqCst),
             "the child had exited before the store closed"
@@ -2699,11 +2696,13 @@ mod wedge {
 
     use super::fixtures::*;
     use super::*;
-    use crate::stores::OneStore;
 
     /// A store in memory with a write lock: a lock wait of one second, and
     /// each hooked write held, the lock told taken, until the test lets
     /// it go.
+    /// What a [`Locked`] store names itself.
+    const LOCKED: &str = "locked.db";
+
     #[derive(Clone, Default)]
     struct Locked {
         store: MemoryStore,
@@ -2729,6 +2728,10 @@ mod wedge {
 
         fn lock_wait(&self) -> Option<Duration> {
             Some(Duration::from_secs(1))
+        }
+
+        fn name(&self) -> &str {
+            LOCKED
         }
 
         async fn read(
@@ -2837,7 +2840,7 @@ mod wedge {
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
         let app = Arc::new(
-            App::builder(OneStore::new(store.clone()), registry)
+            App::builder(Arc::new(store.clone()), registry)
                 .spawn_on(crate::counted::current())
                 .wait_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
@@ -2862,6 +2865,11 @@ mod wedge {
         until(|| conditions.holds(RuntimeCondition::WriterWedged)).await;
         assert!(!conditions.statuses().liveness);
         assert_eq!(
+            wedged_stores(&app.runtime_readiness()),
+            [LOCKED],
+            "the one store, handed over as an Arc, named by its own name"
+        );
+        assert_eq!(
             held.waits.lock().unwrap()[..2],
             [Duration::from_secs(4), Duration::from_secs(4)],
             "the bound: four lock waits"
@@ -2870,6 +2878,22 @@ mod wedge {
         handling.await.unwrap().expect("the write lands");
         assert!(!conditions.holds(RuntimeCondition::WriterWedged));
         assert!(conditions.statuses().liveness);
+    }
+
+    /// The stores WRITER_WEDGED's failure in `readiness` names.
+    fn wedged_stores(readiness: &angzarr_embedded::v1::RuntimeReadiness) -> Vec<String> {
+        let failure = (readiness.failures.iter())
+            .find(|f| f.condition == RuntimeCondition::WriterWedged as i32)
+            .and_then(|f| f.cause.clone())
+            .expect("WRITER_WEDGED carries its store");
+        assert_eq!(failure.code, "angzarr-embedded-writer-wedged");
+        (failure.typed_args.iter())
+            .filter(|arg| arg.name == "store")
+            .filter_map(|arg| match &arg.value {
+                Some(angzarr_embedded::v1::diagnostic_arg::Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// A [`Locked`] store per tenant, each opened on its first call: none
@@ -2945,20 +2969,7 @@ mod wedge {
             held.go.notify_one();
             tokio::task::yield_now().await;
         }
-        let readiness = app.runtime_readiness();
-        let failure = (readiness.failures.iter())
-            .find(|f| f.condition == RuntimeCondition::WriterWedged as i32)
-            .and_then(|f| f.cause.clone())
-            .expect("WRITER_WEDGED carries its store");
-        assert_eq!(failure.code, "angzarr-embedded-writer-wedged");
-        let named: Vec<String> = (failure.typed_args.iter())
-            .filter(|arg| arg.name == "store")
-            .filter_map(|arg| match &arg.value {
-                Some(angzarr_embedded::v1::diagnostic_arg::Value::Text(t)) => Some(t.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(named, ["tenant b"]);
+        assert_eq!(wedged_stores(&app.runtime_readiness()), ["tenant b"]);
         in_b.release.notify_one();
         handling.await.unwrap().expect("the write lands");
         assert!(!conditions.holds(RuntimeCondition::WriterWedged));
@@ -2982,7 +2993,7 @@ mod wedge {
         let held = Held::default();
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
-        let app = App::builder(OneStore::new(Arc::clone(&store)), registry)
+        let app = App::builder(Arc::clone(&store), registry)
             .spawn_on(crate::counted::current())
             .wait_with(Arc::new(held.clone()))
             .on_retryable(angzarr_embedded::OnRetryable {
