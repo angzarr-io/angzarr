@@ -155,6 +155,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
+        r#"^order "([\w-]+)"'s events were all committed before "(\w+)" was first served$"#,
+        |w, c| {
+            committed_before_served(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    given(
         r#"^the coordinator has restarted, and no event of order "([\w-]+)" has arrived since$"#,
         |w, c| Box::pin(async move { has_restarted(w, c.arg(0)).await }),
     ),
@@ -736,6 +743,15 @@ fn fails_at(w: &mut Coordinator, name: String, sequence: u64, order: String) {
     assert!(sequence < w.pages(&stream(w, "order", &order)).len() as u64);
     let projected = w.projectors.get_mut(&name).expect("the projector");
     projected.fails_at = Some(sequence);
+}
+
+/// The stream's events are in the store and the handler has been handed
+/// none of them: the runner's handlers are inline, so none was ever served
+/// on a bus, and no restart cursor covers the stream.
+fn committed_before_served(w: &mut Coordinator, order: String, name: String) {
+    let cover = stream(w, "order", &order);
+    assert!(!w.pages(&cover).is_empty(), "the stream holds its events");
+    assert_eq!(w.position(&name, &cover), 0, "nothing of it handed yet");
 }
 
 async fn has_restarted(w: &mut Coordinator, _order: String) {
