@@ -22,6 +22,10 @@
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
 //!   purged mid-read.
+//! - **Positions kept off** ([`FaultyStore::forbid_positions`]): every
+//!   read, listing or write of a named handler's positions is recorded
+//!   ([`PositionTouch`]), for a test of a handler whose positions the store
+//!   must never hold (a projector keeping its own, decision 14.172).
 //!
 //! The wrapper has these ports of the inner store's, each where the inner
 //! store has it, passed through: the base ones ([`EventStore`],
@@ -144,6 +148,22 @@ impl WriteRecord {
     }
 }
 
+/// A call on the positions of a handler a test forbade them to
+/// ([`FaultyStore::forbid_positions`]): passed through, and recorded.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PositionTouch {
+    /// Its position on `stream` read ([`PositionStore::position`]).
+    Read { handler: String, stream: Cover },
+    /// Every position it holds listed ([`Processed::processed`]).
+    Listed { handler: String },
+    /// A write of its marks on `streams` made, landed or not
+    /// ([`EventStore::write`]).
+    Marked {
+        handler: String,
+        streams: Vec<Cover>,
+    },
+}
+
 /// An interleaving, armed.
 struct Hook<S> {
     at: At,
@@ -176,6 +196,9 @@ struct Script<S> {
     hollow: bool,
     units: u32,
     unit_pages: u32,
+    /// The handlers whose positions are forbidden, and each call on them.
+    forbidden: BTreeSet<String>,
+    touches: Vec<PositionTouch>,
     /// Awaited by the next park-marks read once it has read, before it
     /// answers ([`FaultyStore::after_park_marks`]).
     after_park_marks: Option<Meantime>,
@@ -205,6 +228,8 @@ impl<S> Default for Script<S> {
             hollow: false,
             units: 0,
             unit_pages: 0,
+            forbidden: BTreeSet::new(),
+            touches: Vec::new(),
             after_park_marks: None,
         }
     }
@@ -361,6 +386,25 @@ impl<S> FaultyStore<S> {
         self.script().hollow = hollow;
     }
 
+    /// `handler`'s positions forbidden from now: every read, listing or
+    /// write of them still made, and recorded ([`FaultyStore::position_touches`]).
+    pub fn forbid_positions(&self, handler: &str) {
+        self.script().forbidden.insert(handler.to_string());
+    }
+
+    /// Every call made on a forbidden handler's positions, in order.
+    pub fn position_touches(&self) -> Vec<PositionTouch> {
+        self.script().touches.clone()
+    }
+
+    /// `touch` recorded, if its handler's positions are forbidden.
+    fn touched(&self, handler: &str, touch: impl FnOnce() -> PositionTouch) {
+        let mut script = self.script();
+        if script.forbidden.contains(handler) {
+            script.touches.push(touch());
+        }
+    }
+
     /// Every write made so far, in order, landed or not.
     pub fn writes(&self) -> Vec<WriteRecord> {
         self.script().writes.clone()
@@ -496,6 +540,11 @@ impl<S: EventStore> FaultyStore<S> {
         hook: Option<&dyn crate::WriteLockHook>,
     ) -> Result<Written, StoreError> {
         self.interleave(At::Write);
+        if !write.marks.is_empty() {
+            let streams = write.marks.iter().map(|m| m.stream.to_cover()).collect();
+            let handler = write.owner.to_string();
+            self.touched(write.owner, || PositionTouch::Marked { handler, streams });
+        }
         let index = {
             let mut script = self.script();
             script.writes.push(WriteRecord::of(&write));
@@ -640,6 +689,10 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
 impl<S: PositionStore> PositionStore for FaultyStore<S> {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.interleave(At::Position);
+        self.touched(key.handler, || PositionTouch::Read {
+            handler: key.handler.to_string(),
+            stream: key.stream.to_cover(),
+        });
         self.inner.position(key).await
     }
 }
@@ -732,6 +785,9 @@ impl<S: ListStreams> ListStreams for FaultyStore<S> {
 
 impl<S: Processed> Processed for FaultyStore<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.touched(handler, || PositionTouch::Listed {
+            handler: handler.to_string(),
+        });
         self.inner.processed(handler).await
     }
 }

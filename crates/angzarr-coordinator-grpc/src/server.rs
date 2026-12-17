@@ -129,7 +129,7 @@ impl Listener {
         IE: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
     {
         let serve: ServeIncoming = Box::new(move |running, service, tls, limits| {
-            running.serve(service, incoming, tls, limits)
+            running.serve(("incoming".to_string(), service), incoming, tls, limits)
         });
         Listener {
             address: Address::Incoming(Incoming(serve)),
@@ -476,8 +476,8 @@ impl Server {
         }
         let conditions = self.runtime.clone().unwrap_or_default();
         let seen = conditions.version();
-        let applied = conditions.statuses();
-        crate::runtime::apply(&self.health, applied, None).await;
+        let served = crate::runtime::Served::new(self.health.clone(), conditions.clone());
+        served.set().await;
         let routes = self.routes.prepare();
         let (stop, _) = watch::channel(false);
         let mut running = Running {
@@ -486,6 +486,7 @@ impl Server {
             },
             health: self.health,
             conditions,
+            served,
             stop,
             severance: Severance::new(),
             spawn: self.spawn,
@@ -510,7 +511,8 @@ impl Server {
                     let (bound, socket) = uds::bind(&path)?;
                     running.sockets.push(socket);
                     let incoming = UnixListenerStream::new(bound);
-                    running.serve(service, incoming, tls, &listener.limits)?;
+                    let named = path.display().to_string();
+                    running.serve((named, service), incoming, tls, &listener.limits)?;
                     running
                         .bound
                         .endpoints
@@ -533,7 +535,7 @@ impl Server {
                         .local_addr()
                         .map_err(ListenError::io("local-addr", addr))?;
                     let incoming = TcpListenerStream::new(bound);
-                    running.serve(service, incoming, tls, &listener.limits)?;
+                    running.serve((addr.to_string(), service), incoming, tls, &listener.limits)?;
                     running
                         .bound
                         .endpoints
@@ -549,12 +551,8 @@ impl Server {
             }
         }
         if self.runtime.is_some() {
-            let follow = crate::runtime::follow(
-                running.health.clone(),
-                running.conditions.clone(),
-                (seen, applied),
-                running.stop.subscribe(),
-            );
+            let follow =
+                crate::runtime::follow(Arc::clone(&running.served), seen, running.stop.subscribe());
             running.spawn.spawn(Box::pin(follow));
         }
         Ok(running)
@@ -621,6 +619,8 @@ pub struct Running {
     health: HealthReporter,
     /// The runtime's conditions, whose statuses the health service serves.
     conditions: RuntimeConditions,
+    /// What the health service serves, set by whichever task changes it.
+    served: Arc<crate::runtime::Served>,
     stop: watch::Sender<bool>,
     severance: Severance,
     /// The host's spawner, which runs each listener's task.
@@ -635,11 +635,14 @@ pub struct Running {
 }
 
 impl Running {
-    /// Serve `service` on `incoming` until [`Running::stop`] fires, within
-    /// `limits`.
+    /// Serve `service` on `incoming`, the listener named `listener`, until
+    /// [`Running::stop`] fires, within `limits`. Its end is logged at error
+    /// as it ends, when it failed or the server still runs
+    /// ([`listener_ended`]); ended while the server runs, it turns the
+    /// server's health NOT_SERVING ([`crate::runtime::Served`]).
     fn serve<S, I, IO, IE>(
         &mut self,
-        service: S,
+        (listener, service): (String, S),
         incoming: I,
         tls: Option<&Tls>,
         limits: &Limits,
@@ -677,8 +680,16 @@ impl Running {
         let incoming = incoming.map(move |io| io.map(|io| Severable::new(io, lease.clone())));
         let serving = builder.serve_with_incoming_shutdown(service, incoming, signal);
         let (ended, joined) = oneshot::channel();
+        let served = Arc::clone(&self.served);
+        let stopping = self.stop.subscribe();
         self.spawn.spawn(Box::pin(async move {
-            let _ = ended.send(serving.await);
+            let outcome = serving.await;
+            let early = !*stopping.borrow();
+            listener_ended(&listener, early, &outcome);
+            if early {
+                served.listener_ended().await;
+            }
+            let _ = ended.send(outcome);
         }));
         self.tasks.push(joined);
         Ok(())
@@ -700,7 +711,8 @@ impl Running {
     /// accepting, open calls finish, and the sockets are removed. Returns
     /// when every listener has stopped and nothing the services hold is
     /// left with the server, however long an open call takes; the first
-    /// listener that failed says why.
+    /// listener that failed says why (each one that failed was logged as
+    /// it ended, [`crate::LISTENER`]).
     pub async fn shutdown(self) -> Result<(), ListenError> {
         self.stop_within(None).await
     }
@@ -723,10 +735,8 @@ impl Running {
     /// liveness stays SERVING through the drain, and is NOT_SERVING once
     /// the server has stopped (decision 14.164, `health.md` §2).
     async fn stop_within(mut self, grace: Option<Duration>) -> Result<(), ListenError> {
-        let before = self.conditions.statuses();
         self.conditions.set(RuntimeCondition::Stopping, None);
-        let stopping = self.conditions.statuses();
-        crate::runtime::apply(&self.health, stopping, Some(before)).await;
+        self.served.set().await;
         let _ = self.stop.send(true);
         let mut outcome = Ok(());
         match grace {
@@ -782,6 +792,25 @@ impl Running {
         }
         self.severance.released().await;
     }
+}
+
+/// The end of the listener named `listener`, `outcome` tonic's: logged at
+/// error under [`crate::LISTENER`] when the server still ran (`early`) or
+/// it failed. A listener stopped by the server's stop, cleanly, says
+/// nothing.
+fn listener_ended(listener: &str, early: bool, outcome: &Result<(), tonic::transport::Error>) {
+    let ext_err_txt = match outcome {
+        Ok(()) if !early => return,
+        Ok(()) => String::new(),
+        Err(error) => error.to_string(),
+    };
+    tracing::error!(
+        target: crate::LISTENER,
+        listener = %listener,
+        early,
+        ext_err_txt = %ext_err_txt,
+        "a listener ended",
+    );
 }
 
 #[cfg(test)]

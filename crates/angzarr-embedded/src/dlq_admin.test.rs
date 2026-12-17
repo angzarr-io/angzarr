@@ -1664,3 +1664,157 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     assert_eq!(position(&keeping.store, "summary", &account), 0);
     assert_eq!(position(&keeping.store, "account", &account), 0);
 }
+
+/// [`Fails`] keeping its own position (decision 14.172): it holds none
+/// (it never commits a view while failing), so the runtime writes no
+/// position for it, and its letters are the call's only write.
+#[derive(Clone, Default)]
+struct SelfPositioned(Fails);
+
+impl crate::angzarr_router::router::ProjectorHandler for SelfPositioned {
+    fn name(&self) -> &str {
+        "summary"
+    }
+
+    async fn dispatch(
+        &self,
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        crate::angzarr_router::router::ProjectorHandler::dispatch(&self.0, request).await
+    }
+
+    fn keeper(&self) -> Option<&dyn crate::angzarr_router::router::PositionKeeper> {
+        Some(self)
+    }
+}
+
+impl crate::angzarr_router::router::PositionKeeper for SelfPositioned {
+    fn positions<'a>(
+        &'a self,
+        _: &'a cpb::PositionsRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>>
+    {
+        Box::pin(std::future::ready(Ok(cpb::PositionsResponse::default())))
+    }
+
+    fn list_positions<'a>(
+        &'a self,
+        _: &'a cpb::ListPositionsRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>>
+    {
+        Box::pin(std::future::ready(
+            Ok(cpb::ListPositionsResponse::default()),
+        ))
+    }
+
+    fn clear<'a>(
+        &'a self,
+        _: &'a cpb::ClearRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
+        Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
+    }
+
+    fn advance<'a>(
+        &'a self,
+        _: &'a cpb::AdvanceRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        Box::pin(std::future::ready(Ok(cpb::AdvanceResponse {})))
+    }
+}
+
+/// The registry with `projector` registered for the accounts, keeping its
+/// own position.
+fn self_positioned(projector: &Fails) -> Registry {
+    let mut registry = registry();
+    registry
+        .handler_projector(&["account"], SelfPositioned(projector.clone()))
+        .unwrap();
+    registry
+}
+
+/// Why (silent-error audit F4): a self-positioned projector under SKIP
+/// commits its own position, so the letter its failure raises is the one
+/// record of the event it passed, and the runtime writes nothing else in
+/// that call. A replay of its letter that fails again raises a letter
+/// whose write the store refuses (here for good, a refusal no medium
+/// condition marks); it was dropped with no word, and only the host's
+/// dead-letter log, which by default keeps nothing, had it. The loss is
+/// logged at error, naming the component, the stream and the store's
+/// failure.
+#[test]
+fn a_letter_a_self_positioned_projectors_replay_cannot_keep_is_logged() {
+    let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
+    let letter = parked.kept()[0].clone();
+    parked.projector.failing_with("toy-view-gone");
+    let faulty = FaultyStore::new(parked.store.clone());
+    faulty.fail([Fault::Discontinuous]);
+    let logged = crate::testing::Logged::new();
+    let replayed = tracing::dispatcher::with_default(&logged.dispatch(), || {
+        (parked
+            .kernel()
+            .replay_dead_letter(&faulty, letter.id, &at(30)))
+        .ready()
+    });
+
+    let writes = faulty.writes();
+    let refused = writes.first().expect("a write");
+    assert!(
+        !refused.landed && !refused.letters.is_empty(),
+        "the refused write is the replay's letter: {writes:?} {replayed:?}"
+    );
+    let lost = logged.of(crate::log::LETTER);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0].level.to_string(), "ERROR");
+    assert_eq!(lost[0].field("component"), Some("summary"));
+    assert!(
+        lost[0]
+            .field("stream")
+            .is_some_and(|stream| stream.starts_with("account/")),
+        "{lost:?}"
+    );
+    assert_eq!(
+        lost[0].field("reason"),
+        Some("angzarr-ports-store-discontinuous")
+    );
+}
+
+/// Why (silent-error audit F4, the catch-up's site): a catch-up writes
+/// its call's letters after its drive and discards that write's answer
+/// (`Kernel::caught_up_on`). It drops nothing: the drive keeps every
+/// letter its steps raise (a refused letter write holds the item, which
+/// is handed again and lettered again), and the call's own letters are
+/// never handed a step, so that write has none to keep. A self-positioned
+/// projector failing on account 1 under SKIP, caught up over a store that
+/// refuses the first letter write: each of the stream's events is
+/// lettered and kept, the refused one on its retry, and no letter is
+/// written twice once kept.
+#[test]
+fn a_catch_ups_own_letter_write_has_no_letter_to_lose() {
+    let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
+    let faulty = FaultyStore::new(parked.store.clone());
+    faulty.fail([Fault::Discontinuous]);
+    let scope = crate::CatchUpScope::Stream(cover("account", 1));
+    let caught = (parked.kernel().catch_up(&faulty, "summary", scope, &at(30))).ready();
+
+    let writes = faulty.writes();
+    let lettered = |landed: bool| -> Vec<DeadLetterAt> {
+        (writes.iter())
+            .filter(|write| write.landed == landed)
+            .flat_map(|write| write.letters.iter().map(|(_, at, _)| *at))
+            .collect()
+    };
+    let places: Vec<DeadLetterAt> = (0..4).map(DeadLetterAt::Sequence).collect();
+    assert_eq!(
+        lettered(false),
+        places[..1],
+        "the first refused: {writes:?}"
+    );
+    assert_eq!(lettered(true), places, "each kept once: {writes:?}");
+    let caught = caught.expect("caught up");
+    assert_eq!(caught[0].dead_lettered, 4, "{caught:?}");
+    let kept: Vec<DeadLetterAt> = (parked.kept().into_iter())
+        .filter(|kept| kept.letter.stream == cover("account", 1))
+        .map(|kept| kept.letter.at)
+        .collect();
+    assert_eq!(kept, places, "every letter kept in the store");
+}

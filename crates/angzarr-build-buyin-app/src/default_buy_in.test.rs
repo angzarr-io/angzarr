@@ -327,9 +327,10 @@ fn served_retrying(switch: &Switch, store: &Mem) -> (angzarr_bus::Served, Vec<Du
     let served = block_on(async {
         let subscriptions = [("pmg-buyin", &scope)];
         let standing = bus.standing();
-        let (stop, watching) = angzarr_bus::drain_to_heads(store, &standing, &subscriptions)
-            .await
-            .unwrap();
+        let (stop, watching) =
+            angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
+                .await
+                .unwrap();
         bus.serve(stop, watching).await.unwrap()
     });
     // The backoffs alone: the transport's polls wait `every`.

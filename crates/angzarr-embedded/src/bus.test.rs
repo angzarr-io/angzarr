@@ -292,7 +292,7 @@ async fn drain<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(
     let (stop, mut watching) = {
         let hub = &bus.hub;
         let standing = hub.standing();
-        angzarr_bus::drain_to_heads(hub.store(), &standing, &hub.subscriptions())
+        angzarr_bus::contract::drain_to_heads(hub.store(), &standing, &hub.subscriptions())
             .await
             .unwrap()
     };
@@ -307,7 +307,7 @@ async fn owed<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(b
     let hub = &bus.hub;
     let standing = hub.standing();
     let subscriptions = hub.subscriptions();
-    let asked = angzarr_bus::drain_to_heads(hub.store(), &standing, &subscriptions);
+    let asked = angzarr_bus::contract::drain_to_heads(hub.store(), &standing, &subscriptions);
     let _watching = asked.await.unwrap();
 }
 

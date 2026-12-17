@@ -400,11 +400,18 @@ impl Refused {
             .unwrap_or_else(|| NONE.get_or_init(Any::default))
     }
 
-    /// The refused command, as `C`, if it is one.
+    /// The refused command, as `C`, if it is one and it decodes: `None`
+    /// for another type and for a payload of `C`'s that does not decode
+    /// alike; [`Refused::try_command`] tells them apart.
     pub fn command<C: DomainMessage>(&self) -> Option<C> {
+        self.try_command().ok().flatten()
+    }
+
+    /// The refused command, as `C`: `Ok(None)` for a command of another
+    /// type, and a command of `C`'s type that does not decode is its
+    /// [`PayloadError`](super::PayloadError).
+    pub fn try_command<C: DomainMessage>(&self) -> Result<Option<C>, super::PayloadError> {
         super::markup::decode_message(self.command_payload())
-            .ok()
-            .flatten()
     }
 
     /// The refused command as it was sent: its destination stream, its
@@ -418,11 +425,18 @@ impl Refused {
         &self.refusal
     }
 
-    /// The target's typed refusal, as `T`, if it is one.
+    /// The target's typed refusal, as `T`, if it is one and it decodes:
+    /// `None` for another type and for a refusal of `T`'s that does not
+    /// decode alike; [`Refused::try_refusal`] tells them apart.
     pub fn refusal<T: DomainMessage>(&self) -> Option<T> {
+        self.try_refusal().ok().flatten()
+    }
+
+    /// The target's typed refusal, as `T`: `Ok(None)` for a refusal of
+    /// another type, and one of `T`'s type that does not decode is its
+    /// [`PayloadError`](super::PayloadError).
+    pub fn try_refusal<T: DomainMessage>(&self) -> Result<Option<T>, super::PayloadError> {
         super::markup::decode_message(self.refusal_object())
-            .ok()
-            .flatten()
     }
 
     /// The event the policy reacted to: the refused command's causation, a

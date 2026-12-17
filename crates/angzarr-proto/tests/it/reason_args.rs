@@ -257,6 +257,8 @@ fn every_declared_name_has_its_constant() {
         reason_args::ROOT,
         // Decision 14.168's resequencing check.
         reason_args::CHECK,
+        // Decision 14.172 as amended: what a discontinuous position found.
+        reason_args::FOUND,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }

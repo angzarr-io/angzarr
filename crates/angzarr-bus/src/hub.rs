@@ -134,7 +134,7 @@ use super::lost::Lost;
 use super::positions::{DurablePositions, Positions};
 use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
-use super::served::{Outcome, Unstarted};
+use super::served::{Anomalous, Anomaly, Outcome, Unstarted};
 use super::standing::{Asked, Filled, Standing};
 use super::store::ChangeSource;
 use super::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Transport};
@@ -473,7 +473,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
 
     /// Each subscription's name and scope, in the order subscribed: what a
     /// caller needs to say what a serve is to catch up on
-    /// ([`drain_to_heads`](crate::drain_to_heads)).
+    /// ([`Standing::ask`]).
     pub fn subscriptions(&self) -> Vec<(&str, &Scope)> {
         let pools = self.pools.iter();
         pools
@@ -1645,7 +1645,10 @@ where
         answer: Answer,
     ) -> Result<Settle, D::Error> {
         let run = &self.runs[at];
-        if !run.pool.is_policy() {
+        let handled = !matches!(answer, Answer::Passed(_));
+        if handled && self.shared.tracker(run.pool).self_recorded() {
+            self.read_back(at, stream, sequence).await;
+        } else if !run.pool.is_policy() {
             let recorded = run.with_lane(stream, |lane| lane.recorded);
             self.write(at, stream, (recorded, sequence + 1)).await?;
         }
@@ -1671,6 +1674,34 @@ where
                 Ok(Settle::Handled)
             }
         }
+    }
+
+    /// Subscription `at`'s mark on `stream` read back after its handler,
+    /// which records its own marks ([`Positions::self_recorded`]),
+    /// answered `sequence` handled: one not past it is reported
+    /// ([`Anomalous::Unmoved`]). A read that fails is reported; the
+    /// handler's answer stands either way.
+    async fn read_back(&self, at: usize, stream: &Cover, sequence: u64) {
+        let pool = self.runs[at].pool;
+        let read = self.shared.tracker(pool).mark(&pool.name, stream).await;
+        match read {
+            Ok(mark) if mark > sequence => {}
+            Ok(mark) => self.anomaly(at, stream, Anomalous::Unmoved { sequence, mark }),
+            Err(error) => {
+                let error = self.unless_lost(error.into()).await;
+                self.fail(at, stream, None, Cause::of(&error), Outcome::Held);
+            }
+        }
+    }
+
+    /// Subscription `at` met `kind` on `stream`: reported.
+    fn anomaly(&self, at: usize, stream: &Cover, kind: Anomalous) {
+        let anomaly = Anomaly {
+            subscription: self.runs[at].pool.name.clone(),
+            stream: stream.clone(),
+            kind,
+        };
+        self.report(&Report::Anomaly(&anomaly));
     }
 
     async fn hand(&self, at: usize, item: Item<'_>) -> Answer {

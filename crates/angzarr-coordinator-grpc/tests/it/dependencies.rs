@@ -119,6 +119,9 @@ fn the_listener_links_no_third_party_crate_outside_the_tonic_stack() {
         "tonic",
         "tonic-health",
         "tonic-prost",
+        // A listener that ends while the server runs, logged (the
+        // workspace's tracing).
+        "tracing",
     ]
     .into_iter()
     .map(ToString::to_string)

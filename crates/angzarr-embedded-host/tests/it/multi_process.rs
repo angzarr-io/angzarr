@@ -23,9 +23,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{
-    drain_to_heads, Bus as _, Credit, Following, Scope, Served, Subscription,
-};
+use angzarr_embedded::angzarr_bus::{Bus as _, Credit, Following, Scope, Served, Subscription};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
@@ -33,6 +31,7 @@ use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
 use angzarr_embedded::angzarr_router::router::{
     CommandHandler, DynProjectorHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
 };
+use angzarr_embedded::testing::drain_to_heads;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_meta, AggregateDescriptor, ClientProvenance,
     CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, EventRef,

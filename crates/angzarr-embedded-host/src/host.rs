@@ -134,7 +134,8 @@ pub enum ChildExit {
     Exited(Option<i32>),
     /// It outlived its stdin's grace, and exited once sent SIGTERM.
     Terminated,
-    /// It outlived SIGTERM's grace too, and was killed (SIGKILL).
+    /// It outlived SIGTERM's grace too, and was killed (SIGKILL), or its
+    /// kill failed, which is logged (`angzarr_embedded::log::CHILD`).
     Killed,
     /// No child was running (it had exited and was waiting to be
     /// restarted).
@@ -1476,8 +1477,7 @@ impl Supervisor {
         if let Some(Ok(_)) = self.within(grace, child.wait()).await {
             return ChildExit::Terminated;
         }
-        let _ = child.kill().await;
-        ChildExit::Killed
+        killed(&self.aggregate, child.kill().await)
     }
 
     /// `work`'s output, or `None` once `grace` has passed on the host's
@@ -1638,6 +1638,16 @@ pub(crate) async fn describe(
         .describe(describe)
         .await?;
     Ok(described.into_inner())
+}
+
+/// How the stop of the child of `component` ended at its last step, its
+/// kill answering `kill`: [`ChildExit::Killed`], a kill that failed logged
+/// (`angzarr_embedded::log::child_kill_failed`).
+fn killed(component: &str, kill: std::io::Result<()>) -> ChildExit {
+    if let Err(error) = kill {
+        angzarr_embedded::log::child_kill_failed(component, &error.to_string());
+    }
+    ChildExit::Killed
 }
 
 #[cfg(test)]

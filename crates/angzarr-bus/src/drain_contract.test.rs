@@ -8,7 +8,6 @@ use angzarr_proto::Any;
 use coded_diagnostic::Report as Cause;
 
 use super::*;
-use crate::standing::Standing;
 use crate::{Failed, Outcome};
 
 fn stream(aggregate: &str, n: u8) -> Cover {

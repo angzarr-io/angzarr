@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use angzarr_ports::contract::{command, dead_letter, main_stream, page, snapshot};
-use angzarr_ports::faulty::{At, Fault, FaultyStore, WriteRecord, INJECTED};
+use angzarr_ports::faulty::{At, Fault, FaultyStore, PositionTouch, WriteRecord, INJECTED};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
@@ -794,6 +794,51 @@ async fn a_commit_through_the_wrapper_wakes_a_wait_armed_on_it() {
     append(&store, stream(), 0).await.unwrap();
     let woke = tokio::time::timeout(std::time::Duration::from_secs(5), woken).await;
     assert!(woke.is_ok(), "the commit woke the wait");
+}
+
+/// Why: the guard a test of a self-positioned projector (decision 14.172)
+/// runs under must see every way a handler's position reaches the store
+/// (a read, a listing, a write of its marks) and nothing of any other
+/// handler's, or a path that touches it passes unseen.
+#[tokio::test]
+async fn a_forbidden_handlers_every_position_call_is_recorded_and_no_others() {
+    let store = holding(1).await;
+    store.forbid_positions("kept");
+    let marks = [Mark {
+        stream: stream(),
+        expected: 0,
+        next: 1,
+    }];
+    store.write(Write::marks("kept", &marks)).await.unwrap();
+    store.write(Write::marks("tracked", &marks)).await.unwrap();
+    let key = |handler| PositionKey {
+        handler,
+        stream: stream(),
+    };
+    assert_eq!(
+        store.position(key("kept")).await.unwrap(),
+        1,
+        "passed through"
+    );
+    store.position(key("tracked")).await.unwrap();
+    store.processed("kept").await.unwrap();
+    store.processed("tracked").await.unwrap();
+    let cover = stream().to_cover();
+    let handler = || "kept".to_string();
+    assert_eq!(
+        store.position_touches(),
+        [
+            PositionTouch::Marked {
+                handler: handler(),
+                streams: vec![cover.clone()]
+            },
+            PositionTouch::Read {
+                handler: handler(),
+                stream: cover
+            },
+            PositionTouch::Listed { handler: handler() },
+        ]
+    );
 }
 
 /// Why: a reader that reads park marks and then another source (a bus's

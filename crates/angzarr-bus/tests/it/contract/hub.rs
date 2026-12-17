@@ -11,10 +11,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::task::Poll;
 
-use angzarr_bus::contract::Scripted;
+use angzarr_bus::contract::{drain_to_heads, Scripted};
 use angzarr_bus::{
-    drain_to_heads, stop, Body, Bus, Credit, Feed, Opening, Pages, PullTransport, Recover,
-    Recovered, Report as Reported, Resolve, Served, Settle, StorePages, Subscription,
+    stop, Body, Bus, Credit, Feed, Opening, Pages, PullTransport, Recover, Recovered,
+    Report as Reported, Resolve, Served, Settle, StorePages, Subscription,
 };
 use angzarr_ports::{BoxFuture, Cause, Changes, FeedCursors};
 
@@ -725,7 +725,7 @@ async fn a_report_is_made_once_per_event_after_its_handler_answered_and_the_tota
         let in_flight = spy.in_flight.load(Ordering::SeqCst);
         let at = match report {
             Reported::Handled { sequence, .. } => Some(*sequence),
-            Reported::Failed(_) | Reported::Unstarted(_) => None,
+            Reported::Failed(_) | Reported::Unstarted(_) | Reported::Anomaly(_) => None,
         };
         record.lock().unwrap().push((at, in_flight));
     };
@@ -1586,6 +1586,222 @@ async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark
         Some((stream(), 3)),
         "the transport starts at the tracker's mark, not 0 nor the store's record"
     );
+}
+
+// ------------------------------------------------ a handler that records its own marks
+
+/// A tracker whose handler records its own marks
+/// ([`angzarr_bus::Positions::self_recorded`]), as a self-positioned
+/// projector does in the commit of its view: it reads back the marks its
+/// handler committed, here frozen at `marks` (a handler that answers
+/// handled and commits nothing), and keeps each move the hub records.
+#[derive(Default)]
+struct Unmoving {
+    marks: Mutex<Vec<(Cover, u64)>>,
+    records: Mutex<Vec<(u64, u64)>>,
+}
+
+impl angzarr_bus::Positions for Unmoving {
+    fn atomic_with_outputs(&self) -> bool {
+        false
+    }
+
+    fn self_recorded(&self) -> bool {
+        true
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Cover,
+        moved: (u64, u64),
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.records.lock().unwrap().push(moved);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(std::future::ready(Ok(self.marks.lock().unwrap().clone())))
+    }
+}
+
+/// A report callback keeping every anomaly reported, and the kept list.
+fn anomalies() -> (
+    Arc<Mutex<Vec<angzarr_bus::Anomaly>>>,
+    impl FnMut(&Reported<'_>) + Send,
+) {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let keeping = kept.clone();
+    let report = move |report: &Reported<'_>| {
+        if let Reported::Anomaly(anomaly) = report {
+            keeping.lock().unwrap().push((*anomaly).clone());
+        }
+    };
+    (kept, report)
+}
+
+/// Why (decision 14.172 as amended): a handler that records its own marks
+/// commits each with its work, so after it answers an event handled the
+/// hub records nothing for it and reads its mark back: one not past the
+/// event means its commit did not record what it answered, a sequencing
+/// anomaly reported, never absorbed (the hub's lane moving past it, as
+/// for any handled event, would hide it).
+#[tokio::test(start_paused = true)]
+async fn a_self_recorded_mark_not_past_a_handled_event_is_reported() {
+    let rig = Rig::with(2).await;
+    let tracker = Arc::new(Unmoving::default());
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
+    let scope = Scope::aggregate(AGGREGATE);
+    let own = Subscription::projector(scope, credit(1), "projector".to_string())
+        .positions(tracker.clone());
+    assert!(hub.subscribe(own).is_ok());
+    hub.standing().ask("projector", stream(), 2);
+    let (kept, report) = anomalies();
+    let spy = rig.spy.clone();
+    let done = move || spy.handed().len() >= 2;
+    serve_stopped(&mut hub, stop(), report, done).await;
+    let unmoved = |sequence| angzarr_bus::Anomaly {
+        subscription: "projector".to_string(),
+        stream: stream(),
+        kind: angzarr_bus::Anomalous::Unmoved { sequence, mark: 0 },
+    };
+    assert_eq!(*kept.lock().unwrap(), [unmoved(0), unmoved(1)]);
+    assert_eq!(
+        *tracker.records.lock().unwrap(),
+        [],
+        "no mark recorded for it after a handled event"
+    );
+}
+
+/// A tracker answering each read of one stream's mark with the next of its
+/// `answers` (the last again once they run out), and keeping each move
+/// recorded: what another writer of its marks (a projector that cleared
+/// itself, a mark written past the stream) makes a drive read.
+struct Answering {
+    answers: Mutex<std::collections::VecDeque<u64>>,
+    records: Mutex<Vec<(u64, u64)>>,
+}
+
+impl Answering {
+    fn new(answers: &[u64]) -> Answering {
+        Answering {
+            answers: Mutex::new(answers.iter().copied().collect()),
+            records: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl angzarr_bus::Positions for Answering {
+    fn atomic_with_outputs(&self) -> bool {
+        false
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Cover,
+        moved: (u64, u64),
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.records.lock().unwrap().push(moved);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn mark<'a>(&'a self, _: &'a str, _: &'a Cover) -> BoxFuture<'a, Result<u64, StoreError>> {
+        let mut answers = self.answers.lock().unwrap();
+        let answer = match answers.len() {
+            0 | 1 => answers.front().copied().unwrap_or_default(),
+            _ => answers.pop_front().unwrap_or_default(),
+        };
+        Box::pin(std::future::ready(Ok(answer)))
+    }
+}
+
+/// `stream()` holding 2 events written after the returned cursor, and a
+/// projector on `tracker` subscribed to a hub over `rig`'s store that
+/// drives from it, taking turns on `turns`.
+async fn driving<'r>(
+    rig: &'r Rig,
+    turns: &'r angzarr_bus::Turns,
+    tracker: &Arc<Answering>,
+) -> (
+    angzarr_ports::ChangeCursor,
+    Hub<'r, Pumped<Scripted>, Store, SpyDispatch, SpyReads<'r>>,
+) {
+    let memory = rig.run.memory();
+    let cursor = memory.changes_cursor().await.unwrap();
+    for _ in 0..2 {
+        Harness::append(&rig.run, &stream()).await;
+    }
+    let mut hub = (rig.hub(Scripted::new([])))
+        .restarting(memory, memory)
+        .turning(turns);
+    let scope = Scope::aggregate(AGGREGATE);
+    let own = Subscription::projector(scope, credit(1), "projector".to_string())
+        .positions(tracker.clone());
+    assert!(hub.subscribe(own).is_ok());
+    (cursor, hub)
+}
+
+/// Why (decision 14.172 as amended): a drive reads a mark again in each
+/// turn it takes; one read behind where the drive recorded it moved
+/// backwards (positions never do), and the lane keeping its own would
+/// absorb it unseen. Injected: the tracker answers 0 at the first read and
+/// again at the second, a triggered catch-up's in the same drive, after
+/// the drive recorded 2.
+#[tokio::test(start_paused = true)]
+async fn a_drive_reports_a_mark_read_again_behind_where_it_recorded_it() {
+    let rig = Rig::with(0).await;
+    let turns = angzarr_bus::Turns::new();
+    let tracker = Arc::new(Answering::new(&[0, 0]));
+    let (cursor, hub) = driving(&rig, &turns, &tracker).await;
+    hub.standing().ask("projector", stream(), 2);
+    let (kept, report) = anomalies();
+    let driven = hub.drive(angzarr_bus::Since::After(&cursor), report).await;
+    assert!(
+        driven.is_ok(),
+        "{:?}",
+        driven.err().map(|e| e.code().to_string())
+    );
+    assert_eq!(rig.spy.handed(), [0, 1], "handed once, from its first read");
+    assert_eq!(*tracker.records.lock().unwrap(), [(0, 1), (1, 2)]);
+    let behind = angzarr_bus::Anomaly {
+        subscription: "projector".to_string(),
+        stream: stream(),
+        kind: angzarr_bus::Anomalous::Behind {
+            recorded: 2,
+            mark: 0,
+        },
+    };
+    assert_eq!(*kept.lock().unwrap(), [behind]);
+}
+
+/// Why (decision 14.172 as amended): a mark past the stream's head claims
+/// events the stream does not hold; the lane starting there would pass
+/// every event written up to it, unhanded and unseen. Injected: the
+/// tracker answers 9 of a stream whose head is 2.
+#[tokio::test(start_paused = true)]
+async fn a_drive_reports_a_mark_read_past_the_streams_head() {
+    let rig = Rig::with(0).await;
+    let turns = angzarr_bus::Turns::new();
+    let tracker = Arc::new(Answering::new(&[9]));
+    let (cursor, hub) = driving(&rig, &turns, &tracker).await;
+    let (kept, report) = anomalies();
+    let driven = hub.drive(angzarr_bus::Since::After(&cursor), report).await;
+    assert!(
+        driven.is_ok(),
+        "{:?}",
+        driven.err().map(|e| e.code().to_string())
+    );
+    let ahead = angzarr_bus::Anomaly {
+        subscription: "projector".to_string(),
+        stream: stream(),
+        kind: angzarr_bus::Anomalous::Ahead { mark: 9, head: 2 },
+    };
+    assert_eq!(*kept.lock().unwrap(), [ahead]);
 }
 
 // ------------------------------------------------ the hub's own problems stay in the hub

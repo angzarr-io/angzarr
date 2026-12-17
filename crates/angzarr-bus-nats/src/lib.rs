@@ -34,6 +34,14 @@
 //! type the codec does not know travels as the bytes it came as
 //! ([`Page::decoded`]).
 //!
+//! **What it cannot read.** A message on the feed's subjects that is not
+//! an event page, or whose subject this adapter does not write, is
+//! terminated, never handed to the bus: the store is where events are, and
+//! its stream's next event or the next catch-up reads it from there. Each
+//! is logged at warn under [`TERMINATED`], naming its subject (`subject`),
+//! the JetStream stream (`stream`) and the decode's text (`ext_err_txt`,
+//! empty for a subject not this adapter's).
+//!
 //! **Settling.** Handled is `ack`, held `nak` with its delay, dead-lettered
 //! `term`. Attempts are not reported ([`Delivery::attempt`] is `None`): a
 //! session's consumer is new, so JetStream's count would restart with each
@@ -51,6 +59,10 @@
 //! - `futures-util`: `StreamExt::next` over the consumer's messages, which
 //!   async-nats yields as a `futures` stream.
 //! - `prost`: an event page's protobuf bytes, the message payload.
+//! - `tracing` (the workspace's): a message on the feed's subjects that it
+//!   cannot read is terminated with no caller to answer, so the
+//!   termination is a `tracing` event under [`TERMINATED`], for whatever
+//!   subscriber the application installs (none, no output).
 
 mod error;
 mod feed;
@@ -77,6 +89,10 @@ pub const EN_US: (&str, &str) = (
     env!("CARGO_PKG_NAME"),
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
+
+/// The `tracing` target of a message on the feed's subjects that it
+/// terminated, not one it can read.
+pub const TERMINATED: &str = "angzarr_bus_nats::terminated";
 
 /// How long the stream keeps a message by default: the feed is live, and
 /// a subscriber behind it is filled from the store when an event of the

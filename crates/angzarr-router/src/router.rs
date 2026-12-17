@@ -416,6 +416,15 @@ pub trait PositionKeeper: MaybeSend + MaybeSync {
         &'a self,
         req: &'a cpb::ClearRequest,
     ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>>;
+    /// `ProjectorService.Advance`: one event of a stream recorded as
+    /// applied without being handed (a letter deleted, a failure SKIP
+    /// passes), from the position the runtime read; at or past it,
+    /// nothing changes; anywhere else, refused
+    /// `ANGZARR_REASON_POSITION_MOVED`.
+    fn advance<'a>(
+        &'a self,
+        req: &'a cpb::AdvanceRequest,
+    ) -> BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>>;
 }
 
 /// A projector as the router sees it, whatever its projection type.

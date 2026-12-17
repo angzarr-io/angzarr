@@ -2496,3 +2496,29 @@ fn a_child_serving_within_the_start_limit_comes_up() {
     assert!(host.handler("player").is_some());
     host.shutdown_blocking();
 }
+
+/// Why (silent-error audit F12): a child the host could not kill (an
+/// orphan left holding its socket) was reported `Killed` and its kill's
+/// failure dropped. It is still `Killed` (no new exit), and the failure is
+/// logged at error under the child target, naming the component and the
+/// kill's text.
+#[tokio::test]
+async fn a_kill_that_fails_is_logged() {
+    let logged = angzarr_embedded::testing::Logged::new();
+    let refused = std::io::Error::other("toy-kill-refused");
+    let exit = logged
+        .during(async { killed("player", Err(refused)) })
+        .await;
+
+    assert!(matches!(exit, ChildExit::Killed), "{exit:?}");
+    let failed = logged.of(angzarr_embedded::log::CHILD);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].level.to_string(), "ERROR");
+    assert_eq!(failed[0].field("component"), Some("player"));
+    assert!(
+        failed[0]
+            .field("ext_err_txt")
+            .is_some_and(|t| t.contains("toy-kill-refused")),
+        "{failed:?}"
+    );
+}

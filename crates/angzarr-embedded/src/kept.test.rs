@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use angzarr_bus::Bus as _;
+use angzarr_ports::StoreError;
 use angzarr_router::router::{DynProjectorHandler, PositionKeeper};
 
 use crate::angzarr_router::cpb;
@@ -33,6 +34,8 @@ struct Db {
     crash_before_commit: Option<u64>,
     /// Its database cannot be opened: every position query fails.
     closed: bool,
+    /// Its business code is broken: every book fails, a bug, until mended.
+    broken: bool,
     /// How many position queries it was asked.
     asked: usize,
     /// Every sequence it was handed, applied or ignored, in order.
@@ -42,6 +45,14 @@ struct Db {
     stamped: Option<Vec<u8>>,
     /// What each Clear asked it to clear: `None` for all, else the streams.
     cleared: Vec<Option<Vec<Vec<u8>>>>,
+    /// A sequencing fault it answers every position ask and advance with
+    /// (decision 14.172 as amended), instead of answering.
+    fault: Option<CodedError>,
+    /// Each Advance it was asked: the event moved past, and the position
+    /// the runtime read.
+    advanced: Vec<(u64, Option<u64>)>,
+    /// A book holding this sequence fails, a bug, every time.
+    fails_on: Option<u64>,
 }
 
 impl Db {
@@ -124,6 +135,9 @@ impl PositionKeeper for Viewed {
     {
         let mut db = self.db();
         db.asked += 1;
+        if let Some(fault) = db.fault.clone() {
+            return Box::pin(std::future::ready(Err(fault)));
+        }
         if db.closed {
             let failed = CodedError::retryable_bug(
                 crate::angzarr_router::error::RetryableStatus::Unavailable,
@@ -150,6 +164,9 @@ impl PositionKeeper for Viewed {
     {
         let mut db = self.db();
         db.asked += 1;
+        if let Some(fault) = db.fault.clone() {
+            return Box::pin(std::future::ready(Err(fault)));
+        }
         db.stamp(req.store.as_ref());
         let positions = (db.positions.values())
             .map(|(stream, last)| cpb::StreamPosition {
@@ -184,6 +201,59 @@ impl PositionKeeper for Viewed {
         }
         Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
     }
+
+    /// As projectors.md §7 has it: at or past `past`, nothing changes; at
+    /// `held`, `past` is recorded, the view unchanged; anywhere else,
+    /// refused ANGZARR_REASON_POSITION_MOVED.
+    fn advance<'a>(
+        &'a self,
+        req: &'a cpb::AdvanceRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        let mut db = self.db();
+        db.stamp(req.store.as_ref());
+        let stream = req.stream.clone().unwrap_or_default();
+        let past = req.past.as_ref().map_or(0, |at| at.sequence);
+        let held = req.held.as_ref().map(|at| at.sequence);
+        db.advanced.push((past, held));
+        if let Some(fault) = db.fault.clone() {
+            return Box::pin(std::future::ready(Err(fault)));
+        }
+        let at = db.positions.get(&row(&stream)).map(|(_, at)| *at);
+        let answer = if at.is_some_and(|at| at >= past) {
+            Ok(cpb::AdvanceResponse {})
+        } else if at == held {
+            db.positions.insert(row(&stream), (stream, past));
+            Ok(cpb::AdvanceResponse {})
+        } else {
+            let next = |at: Option<u64>| at.map_or(0, |at| at + 1);
+            let moved = crate::angzarr_router::error::AngzarrReason::PositionMoved;
+            Err(sequencing(moved, &stream, next(held), ("actual", next(at))))
+        };
+        Box::pin(std::future::ready(answer))
+    }
+}
+
+/// A sequencing fault `reason` a self-positioned projector answers about
+/// `stream` (decision 14.172 as amended): FAILED_PRECONDITION, `expected`
+/// and the other next sequence (`actual`, or `found`) its args.
+fn sequencing(
+    reason: crate::angzarr_router::error::AngzarrReason,
+    stream: &Cover,
+    expected: u64,
+    (other, at): (&str, u64),
+) -> CodedError {
+    CodedError {
+        code: reason.as_str_name().to_string(),
+        extras: [
+            ("component".to_string(), VIEW.to_string()),
+            ("stream".to_string(), crate::error::cover_text(stream)),
+            ("expected".to_string(), expected.to_string()),
+            (other.to_string(), at.to_string()),
+        ]
+        .into_iter()
+        .collect(),
+        grpc: crate::angzarr_router::error::GrpcCode::FailedPrecondition,
+    }
 }
 
 impl crate::angzarr_router::router::ProjectorHandler for Viewed {
@@ -200,10 +270,17 @@ impl crate::angzarr_router::router::ProjectorHandler for Viewed {
         let mut db = self.db();
         db.handed
             .extend(book.pages.iter().map(EventPage::plain_sequence));
+        if db.broken {
+            return Err(CodedError::bug("toy-view-down", []));
+        }
         let held = db.positions.get(&row(&stream)).map(|(_, at)| *at);
         let fresh: Vec<&EventPage> = (book.pages.iter())
             .filter(|page| held.is_none_or(|held| page.plain_sequence() > held))
             .collect();
+        let fails = |page: &&EventPage| Some(page.plain_sequence()) == db.fails_on;
+        if fresh.iter().any(fails) {
+            return Err(CodedError::bug("toy-view-refused", []));
+        }
         if let Some(crash) = db.crash_before_commit {
             if fresh.iter().any(|page| page.plain_sequence() == crash) {
                 db.crash_before_commit = None;
@@ -282,12 +359,13 @@ fn nth(n: u128) -> CommandBook {
 }
 
 /// Why: where a projector is on a stream is read once per hand, by the
-/// bus deciding what to hand, and passed down with the item; a second read
-/// in the dispatch doubles every self-positioned projector's queries (one
-/// per event per projector, a database round trip each). Three calls on
-/// account 1, each driven: three events handed, three asks.
+/// bus deciding what to hand, and passed down with the item, and read back
+/// once after it answers handled (decision 14.172 as amended: a mark its
+/// commit did not move is reported); a third read in the dispatch adds a
+/// database round trip per event per projector. Three calls on account 1,
+/// each driven: three events handed, two asks each.
 #[test]
-fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once() {
+fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once_and_reads_it_back() {
     let store = MemoryStore::new();
     let viewed = Viewed::default();
     let ours = viewing(&viewed);
@@ -295,7 +373,7 @@ fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once() {
         handled(&store, &ours, nth(n), n as i64);
     }
     assert_eq!(viewed.handed(), [0, 1, 2], "each event handed once");
-    assert_eq!(viewed.db().asked, 3, "one ask per hand");
+    assert_eq!(viewed.db().asked, 6, "one ask per hand, one read back");
 }
 
 /// Why (decision 14.172): a projector that keeps its own position commits
@@ -567,6 +645,63 @@ fn a_projector_that_cannot_answer_is_handed_nothing_until_it_does() {
     assert_eq!(viewed.view(&stream), [0, 1, 2], "from its answer once open");
 }
 
+/// Why (decision 14.172 as amended): a sequencing fault a self-positioned
+/// projector answers is the store's own fault of that kind, so the bus
+/// handles it as it handles its own (a move at or past the mark covers a
+/// record; any other leaves the stream owed, reported under its kind).
+/// Read as a failure to list, it was a transient failure retried for
+/// ever, its kind lost. A listing names its stream in the `stream` arg.
+#[test]
+fn a_sequencing_fault_a_projector_answers_is_the_stores_own_of_that_kind() {
+    use crate::angzarr_router::error::AngzarrReason;
+    use angzarr_bus::Positions as _;
+    let stream = cover("account", 1);
+    let cases = [
+        (
+            AngzarrReason::PositionMoved,
+            ("actual", 5),
+            StoreError::position_moved(VIEW, stream.clone(), 2, 5),
+        ),
+        (
+            AngzarrReason::PositionDiscontinuous,
+            ("found", 4),
+            StoreError::discontinuous(stream.clone(), 2, 4),
+        ),
+        (
+            AngzarrReason::PositionConflict,
+            ("actual", 3),
+            StoreError::conflict(stream.clone(), 2, 3),
+        ),
+    ];
+    for (reason, other, own) in cases {
+        let viewed = Viewed::default();
+        viewed.db().fault = Some(sequencing(reason, &stream, 2, other));
+        let kept = super::KeptPositions::of(Arc::new(viewed)).expect("it keeps its own");
+        let asked = kept.mark(VIEW, &stream).ready();
+        assert_eq!(asked, Err(own.clone()), "{reason:?}, asked of its stream");
+        let listed = kept.marks(VIEW).ready();
+        assert_eq!(listed, Err(own), "{reason:?}, in a listing");
+    }
+}
+
+/// Why (decision 14.172 as amended): a catch-up's ask that meets a
+/// sequencing fault answers the store's own fault of that kind, never
+/// ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED: the projector answered,
+/// and what it said is a fault in the sequence, not its silence.
+#[test]
+fn a_catch_up_ask_meeting_a_sequencing_fault_answers_it_as_the_stores_own() {
+    let stream = cover("account", 1);
+    let viewed = Viewed::default();
+    let reason = crate::angzarr_router::error::AngzarrReason::PositionDiscontinuous;
+    viewed.db().fault = Some(sequencing(reason, &stream, 2, ("found", 4)));
+    let asked = super::next_of(VIEW, (&viewed, None), &stream).ready();
+    let own = StoreError::discontinuous(stream, 2, 4);
+    assert!(
+        matches!(&asked, Err(KernelError::Store(error)) if *error == own),
+        "{asked:?}"
+    );
+}
+
 /// Why (decision 14.172): a projector's silence is a failure under its own
 /// key, with the projector named and its own failure the cause, so an
 /// operator can tell it from a store's.
@@ -644,7 +779,7 @@ async fn a_bus_serves_a_self_positioned_projector_from_its_own_marks() {
     let hub = bus.standing();
     let scope = angzarr_bus::Scope::aggregate("account");
     let subscriptions = vec![(VIEW, &scope)];
-    let drained = angzarr_bus::drain_to_heads(&store, &hub, &subscriptions);
+    let drained = angzarr_bus::contract::drain_to_heads(&store, &hub, &subscriptions);
     let (stop, mut watching) = drained.await.unwrap();
     let report = move |report: &angzarr_bus::Report<'_>| watching(report);
     bus.serve(stop, report).await.expect("served");
@@ -715,3 +850,88 @@ async fn a_self_positioned_registry_projector_keeps_its_own_position_driven_or_s
         assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
     }
 }
+
+/// Why (decision 14.172 as amended): SKIP moves a handler past the event
+/// it failed on. A self-positioned projector's position is its own, so
+/// the runtime tells it so (Advance, from the position it read); recording
+/// nothing, it was handed the failed event again at its next ask, the SKIP
+/// undone and a second letter kept.
+#[tokio::test]
+async fn skip_advances_a_self_positioned_projector_past_the_event_it_failed_on() {
+    let store = MemoryStore::new();
+    let viewed = Viewed::default();
+    viewed.db().fails_on = Some(1);
+    let ours = viewing(&viewed);
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&ours)
+        .log_with(&log)
+        .on_retryable(no_retries())
+        .on_handler_failure(crate::OnHandlerFailure::Skip);
+    let driven = crate::testing::Driven::serving(kernel);
+    for n in 1..=3 {
+        let answered = driven
+            .handle::<Account, _>(&store, nth(n), &at(n as i64))
+            .await;
+        assert!(answered.is_ok(), "{answered:?}");
+    }
+    let stream = cover("account", 1);
+    assert_eq!(
+        viewed.db().advanced,
+        [(1, Some(0))],
+        "told to move past 1 from 0, and past nothing it handled"
+    );
+    assert_eq!(viewed.handed(), [0, 1, 2], "1 handed once");
+    assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");
+    assert_eq!(viewed.holds(&stream), Some(2));
+    assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
+}
+
+/// Why (decision 14.172 as amended; dlq-admin.md): deleting the letter that
+/// parks a stream moves the stream past the letter without handing its
+/// events. A self-positioned projector's position is its own, so the
+/// runtime tells it so (Advance) before the letter goes; writing no mark
+/// for it, the release caught it up from its own answer, below the
+/// letter, and handed the deleted event again.
+#[test]
+fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
+    let store = MemoryStore::new();
+    let viewed = Viewed::default();
+    let ours = viewing(&viewed);
+    let log = MemoryDeadLetters::new();
+    let memory: Arc<crate::RuntimeMemory> = Arc::default();
+    let kernel = || {
+        Kernel::new(&ours)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Park)
+            .remember_in(Arc::clone(&memory))
+    };
+    handled(&store, &ours, nth(1), 1);
+    viewed.db().fails_on = Some(1);
+    let served = crate::testing::Driven::serving(kernel());
+    for n in 2..=3 {
+        let _answered = (served.handle::<Account, _>(&store, nth(n), &at(n as i64))).ready();
+    }
+    let kept = (kernel().list_dead_letters(&store, None, usize::MAX))
+        .ready()
+        .unwrap();
+    let [letter] = kept.as_slice() else {
+        panic!("one letter parks it: {kept:?}");
+    };
+    let deleted = (kernel().delete_dead_letter(&store, letter.id, &at(50))).ready();
+    assert_eq!(deleted.expect("deleted").answer, crate::Deleted::Removed);
+    let stream = cover("account", 1);
+    assert_eq!(
+        viewed.db().advanced,
+        [(1, Some(0))],
+        "told to move past 1 from 0, and past nothing it handled"
+    );
+    assert_eq!(viewed.handed(), [0, 1, 2], "the deleted event never again");
+    assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");
+    assert_eq!(viewed.holds(&stream), Some(2));
+}
+
+/// Every path the runtime moves a self-positioned projector on, run with
+/// the store's positions for it forbidden.
+#[path = "kept_off.test.rs"]
+mod off;

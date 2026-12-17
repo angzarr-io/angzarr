@@ -1,28 +1,27 @@
-//! A drain to the heads: for tests and tools that serve "what is there now"
-//! and stop, the one use idle was put to.
+//! A drain to the heads, for tests: a stop fired once each subscription
+//! has handled up to the stream heads read at the start, and the report
+//! callback that watches for it. Serve with both, and the serve ends
+//! having served what was there at the start (and anything the handlers'
+//! own work added in the meantime, which is not waited for).
 //!
 //! A broker cannot say a consumer is caught up, but the event store can
 //! say where each stream ends, and the bus reports each event it settles
 //! ([`Report`]). [`drain_to_heads`] reads the stream heads once, at the
-//! start, asks the serve to catch each stream a subscription is behind on
-//! up to its head ([`Standing::ask`]: a serve's start catches up only what
-//! changed since its restart cursor, decision 14.166 as amended), and returns a [`Stop`] that fires when every
-//! subscription has handled up to them, with the report callback that
-//! watches for it: serve with both, and the serve ends having served what
-//! was there at the start (and anything the handlers' own work added in
-//! the meantime, which is not waited for). It is the store's positions the
-//! wait is against, never the broker's: how event-sourcing systems wait
-//! for a projection to catch up.
+//! start, and asks the serve to catch each stream a subscription is behind
+//! on up to its head ([`Standing::ask`]: a serve's start catches up only
+//! what changed since its restart cursor, decision 14.166 as amended).
+//! Where a subscription is is read from the store's positions
+//! ([`Processed`]): a subscription on a tracker of its own (a projector
+//! keeping its own position, decision 14.172) is taken to be at 0. A test
+//! kit, not a runtime's: a runtime never reads where a projector is from
+//! a store that does not keep it.
 
 use std::collections::BTreeMap;
 
 use angzarr_ports::{EventRead, MaybeSend, Processed, StoreError, StreamRef};
 use angzarr_proto::v1::Cover;
 
-use super::standing::Standing;
-use super::stop::{stop, Stop, StopHandle};
-use super::transport::OrderingKey;
-use super::{Outcome, Report, Scope};
+use crate::{stop, OrderingKey, Outcome, Report, Scope, Standing, Stop, StopHandle};
 
 /// What a drain still waits for: per (subscription, stream), the sequence
 /// that must be reached (its head when the drain began).
@@ -59,7 +58,7 @@ impl Owed {
                     self.reached(&failed.subscription, &failed.stream, sequence + 1);
                 }
             }
-            Report::Failed(_) | Report::Unstarted(_) => {}
+            Report::Failed(_) | Report::Unstarted(_) | Report::Anomaly(_) => {}
         }
     }
 }
@@ -117,5 +116,5 @@ where
 }
 
 #[cfg(test)]
-#[path = "drain.test.rs"]
+#[path = "drain_contract.test.rs"]
 mod tests;

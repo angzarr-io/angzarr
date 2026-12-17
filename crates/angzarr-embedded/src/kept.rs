@@ -12,8 +12,11 @@
 //!
 //! - **on a bus**: its subscription's tracker is [`KeptPositions`], which
 //!   lists the projector's positions where a serve reads its marks, asks
-//!   it for one stream's where a drive reads that stream's mark, and
-//!   records nothing after it answers. [`Bus`](super::Bus) gives a
+//!   it for one stream's where a drive reads that stream's mark, records
+//!   nothing after it answers an event handled (the bus reads its mark
+//!   back, and reports one not past the event), and tells it to move past
+//!   an event it did not handle (SKIP, a letter deleted:
+//!   `ProjectorService.Advance`). [`Bus`](super::Bus) gives a
 //!   self-positioned projector's subscription this tracker itself;
 //! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
 //!   with a [`KeptPositions`]).
@@ -36,12 +39,18 @@
 //! `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`
 //! ([`KernelError::PositionUnanswered`]): nothing is handed to it, and its
 //! silence is never read as "never seen".
+//!
+//! A sequencing fault it answers (decision 14.172 as amended:
+//! `ANGZARR_REASON_POSITION_MOVED`, `_DISCONTINUOUS`, `_CONFLICT`) is the
+//! store's own fault of that kind ([`StoreError::PositionMoved`],
+//! [`StoreError::Discontinuous`], [`StoreError::Conflict`]), so the bus
+//! handles it as it handles its own: never a failure to answer.
 
 use std::sync::Arc;
 
 use angzarr_bus::Positions;
 use angzarr_ports::{Arg, BoxFuture, Cause, StoreError};
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, Sequence};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
 use angzarr_router::router::{DynProjectorHandler, PositionKeeper, ProjectorHandler};
@@ -68,7 +77,10 @@ pub(crate) async fn next_of(
     };
     match keeper.positions(&request).await {
         Ok(answered) => Ok(next_in(&answered.positions, stream)),
-        Err(error) => Err(unanswered(name, &error)),
+        Err(error) => Err(match sequencing(name, Some(stream), &error) {
+            Some(fault) => KernelError::Store(fault),
+            None => unanswered(name, &error),
+        }),
     }
 }
 
@@ -100,9 +112,10 @@ fn unanswered(name: &str, error: &CodedError) -> KernelError {
 /// page), one stream's what it answers asked for that stream
 /// (`Positions`), each one past the last sequence it applied, asked under
 /// the store's identity it was given ([`KeptPositions::under`]); a mark
-/// recorded after it answers is nothing, since it committed its position
-/// with its view; and it is never atomic with outputs, so a projector's
-/// alone. Nothing is held between reads.
+/// recorded is the projector told to move past the event
+/// (`ProjectorService.Advance`), which, at or past it already, changes
+/// nothing; and it is never atomic with outputs, so a projector's alone.
+/// Nothing is held between reads.
 pub struct KeptPositions {
     projector: Arc<dyn DynProjectorHandler>,
     store: Option<angzarr_proto::uuid::Uuid>,
@@ -137,7 +150,28 @@ impl KeptPositions {
         };
         match keeper.positions(&request).await {
             Ok(answered) => Ok(next_in(&answered.positions, stream)),
-            Err(error) => Err(unlisted(&error)),
+            Err(error) => Err(faulted(self.projector.name(), Some(stream), &error)),
+        }
+    }
+
+    /// The projector told to move past the event before `moved.1` on
+    /// `stream`, from `moved.0`, the mark the runtime read
+    /// (`ProjectorService.Advance`, decision 14.172 as amended): what a
+    /// handler that did not handle the event (SKIP, a letter deleted) is
+    /// recorded by. A move to 0 forgets nothing it holds: nothing is asked.
+    async fn advanced(&self, stream: &Cover, (from, to): (u64, u64)) -> Result<(), StoreError> {
+        let (Some(keeper), Some(past)) = (self.projector.keeper(), to.checked_sub(1)) else {
+            return Ok(());
+        };
+        let request = cpb::AdvanceRequest {
+            stream: Some(stream.clone()),
+            past: Some(Sequence::at(past)),
+            held: from.checked_sub(1).map(Sequence::at),
+            store: self.store.as_ref().map(stamp),
+        };
+        match keeper.advance(&request).await {
+            Ok(_) => Ok(()),
+            Err(error) => Err(faulted(self.projector.name(), Some(stream), &error)),
         }
     }
 
@@ -154,7 +188,8 @@ impl KeptPositions {
                 store: self.store.as_ref().map(stamp),
                 ..Default::default()
             };
-            let page = (keeper.list_positions(&request).await).map_err(|error| unlisted(&error))?;
+            let page = keeper.list_positions(&request).await;
+            let page = page.map_err(|error| faulted(self.projector.name(), None, &error))?;
             marks.extend((page.positions.into_iter()).filter_map(as_mark));
             if page.next_page_token.is_empty() {
                 return Ok(marks);
@@ -170,8 +205,61 @@ fn as_mark(held: cpb::StreamPosition) -> Option<(Cover, u64)> {
     Some((held.stream?, held.sequence?.sequence + 1))
 }
 
-/// A projector's failure to list or answer its positions, as a tracker
-/// reports one: a
+/// `error`, projector `name`'s answer to an ask about `stream` (none for a
+/// listing, which names its stream in the fault's `stream` arg), as a
+/// tracker reports it: a sequencing fault as the store's own of that kind
+/// ([`sequencing`]); any other as [`unlisted`].
+fn faulted(name: &str, stream: Option<&Cover>, error: &CodedError) -> StoreError {
+    sequencing(name, stream, error).unwrap_or_else(|| unlisted(error))
+}
+
+/// `error` as the store's own fault of its kind, if it is one of the
+/// sequencing faults a self-positioned projector reports (decision 14.172
+/// as amended): `ANGZARR_REASON_POSITION_MOVED` a
+/// [`StoreError::PositionMoved`] of `name`'s, `_DISCONTINUOUS` a
+/// [`StoreError::Discontinuous`], `_CONFLICT` a [`StoreError::Conflict`],
+/// each on `stream` (else the one its `stream` arg names), its args the
+/// next sequences. `None` for any other error, or one whose args do not
+/// say where.
+fn sequencing(name: &str, stream: Option<&Cover>, error: &CodedError) -> Option<StoreError> {
+    let reason = AngzarrReason::from_str_name(&error.code)?;
+    let arg = |arg: &str| error.extras.get(arg)?.parse::<u64>().ok();
+    let stream = match stream {
+        Some(stream) => stream.clone(),
+        None => named(error.extras.get(reason_args::STREAM)?)?,
+    };
+    let expected = arg(reason_args::EXPECTED)?;
+    Some(match reason {
+        AngzarrReason::PositionMoved => {
+            StoreError::position_moved(name, stream, expected, arg(reason_args::ACTUAL)?)
+        }
+        AngzarrReason::PositionDiscontinuous => {
+            StoreError::discontinuous(stream, expected, arg(reason_args::FOUND)?)
+        }
+        AngzarrReason::PositionConflict => {
+            StoreError::conflict(stream, expected, arg(reason_args::ACTUAL)?)
+        }
+        _ => return None,
+    })
+}
+
+/// The stream `text` names as an error writes it (`aggregate/root`, then
+/// `@edition` outside the main timeline); `None` if it names none.
+fn named(text: &str) -> Option<Cover> {
+    let (stream, edition) = match text.split_once('@') {
+        Some((stream, edition)) => (stream, Some(edition.to_string())),
+        None => (text, None),
+    };
+    let (aggregate, root) = stream.rsplit_once('/')?;
+    Some(Cover {
+        aggregate: aggregate.to_string(),
+        root: Some(root.parse().ok()?),
+        edition,
+    })
+}
+
+/// A projector's failure to list or answer its positions that is no
+/// sequencing fault, as a tracker reports one: a
 /// transient store failure (its tracker could not answer, so the serve
 /// reads its marks again), its cause [`PositionsUnlisted`].
 fn unlisted(error: &CodedError) -> StoreError {
@@ -213,13 +301,19 @@ impl Positions for KeptPositions {
         false
     }
 
+    /// It commits its position with its view: after it answers an event
+    /// handled, the bus reads it back, and records nothing.
+    fn self_recorded(&self) -> bool {
+        true
+    }
+
     fn record<'a>(
         &'a self,
         _name: &'a str,
-        _stream: &'a Cover,
-        _moved: (u64, u64),
+        stream: &'a Cover,
+        moved: (u64, u64),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(self.advanced(stream, moved))
     }
 
     fn marks<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {

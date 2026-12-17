@@ -62,8 +62,8 @@ use angzarr_proto::v1::Cover;
 use coded_diagnostic::Report as Cause;
 
 use super::{
-    key, Dispatch, Hub, Lane, Outcome, Recover, Report, Resolve, Restart, Serve, Served, Settle,
-    Shared,
+    key, Anomalous, Dispatch, Hub, Lane, Outcome, Recover, Report, Resolve, Restart, Serve, Served,
+    Settle, Shared,
 };
 use crate::positions::DurablePositions;
 use crate::turns::Turn;
@@ -269,7 +269,7 @@ where
             };
             let scope = &self.runs[at].pool.scope;
             for change in changes.iter().filter(|c| scope.holds(&c.stream)) {
-                let (_turn, mark) = self.turned(store, at, &change.stream).await;
+                let (_turn, mark) = self.turned(store, at, (&change.stream, change.head)).await;
                 let Some(mark) = mark else {
                     continue;
                 };
@@ -293,7 +293,7 @@ where
                 continue;
             };
             let stream = asked.stream.clone();
-            let (_turn, _marked) = self.turned(store, at, &stream).await;
+            let (_turn, _marked) = self.turned(store, at, (&stream, asked.head)).await;
             let filled = self.settled(at, &stream, asked.head).await;
             standing.answer(asked, filled);
         }
@@ -321,29 +321,30 @@ where
     /// from its tracker in the turn (another drive may have moved it since
     /// this one last read it): the one read of the hand, passed down as
     /// the lane's mark and recorded. With no turns, the mark as
-    /// [`Serve::marked`] has it.
+    /// [`Serve::marked`] has it. `head` is the stream's next sequence as
+    /// the caller last saw it.
     async fn turned(
         &self,
         store: &'s P,
         at: usize,
-        stream: &Cover,
+        (stream, head): (&Cover, u64),
     ) -> (Option<Turn<'s>>, Option<u64>) {
         let Some(turns) = self.shared.turns else {
-            return (None, self.marked(store, at, stream).await);
+            return (None, self.marked(store, at, (stream, head)).await);
         };
         let turn = turns.turn(&self.runs[at].pool.name, stream).await;
-        (Some(turn), self.read_mark(store, at, stream).await)
+        (Some(turn), self.read_mark(store, at, (stream, head)).await)
     }
 
     /// Subscription `at`'s mark on `stream`: its lane's in this drive, else
     /// read from its tracker and its lane started there. `None` if it
     /// cannot be read now: reported, the stream left owed.
-    async fn marked(&self, store: &'s P, at: usize, stream: &Cover) -> Option<u64> {
+    async fn marked(&self, store: &'s P, at: usize, at_head: (&Cover, u64)) -> Option<u64> {
         let run = &self.runs[at];
-        if let Some(mark) = run.lock().lanes.get(&key(stream)).map(|lane| lane.mark) {
+        if let Some(mark) = run.lock().lanes.get(&key(at_head.0)).map(|lane| lane.mark) {
             return Some(mark);
         }
-        self.read_mark(store, at, stream).await
+        self.read_mark(store, at, at_head).await
     }
 
     /// Subscription `at`'s mark on `stream`, read from its tracker: its
@@ -351,7 +352,19 @@ where
     /// it and its mark to it at least (a purge's tombstone may have moved
     /// the mark past it). `None` if it cannot be read now: reported, the
     /// stream left owed.
-    async fn read_mark(&self, store: &'s P, at: usize, stream: &Cover) -> Option<u64> {
+    ///
+    /// A mark read behind the one the lane recorded (marks never move
+    /// backwards) is reported ([`Anomalous::Behind`]), and one past the
+    /// stream's head, `head` as the caller saw it confirmed by a read of
+    /// the stream ([`Anomalous::Ahead`]): neither is absorbed unseen. A
+    /// mark ahead of the lane and within the head is another drive's move
+    /// under its turn, and is taken.
+    async fn read_mark(
+        &self,
+        store: &'s P,
+        at: usize,
+        (stream, head): (&Cover, u64),
+    ) -> Option<u64> {
         let run = &self.runs[at];
         let name = run.pool.name.as_str();
         let read = match &run.pool.positions {
@@ -360,20 +373,46 @@ where
         };
         match read {
             Ok(mark) => {
-                let mut state = run.lock();
-                let lane = state
-                    .lanes
-                    .entry(key(stream))
-                    .or_insert_with(|| Lane::at(mark));
-                lane.recorded = mark;
-                lane.mark = lane.mark.max(mark);
-                Some(lane.mark)
+                if mark > head {
+                    self.past_head(store, at, (stream, head), mark).await;
+                }
+                let (recorded, kept) = {
+                    let mut state = run.lock();
+                    let lane = state
+                        .lanes
+                        .entry(key(stream))
+                        .or_insert_with(|| Lane::at(mark));
+                    let recorded = std::mem::replace(&mut lane.recorded, mark);
+                    lane.mark = lane.mark.max(mark);
+                    (recorded, lane.mark)
+                };
+                if mark < recorded {
+                    self.anomaly(at, stream, Anomalous::Behind { recorded, mark });
+                }
+                Some(kept)
             }
             Err(error) => {
                 let error = self.unless_lost(error.into()).await;
                 self.fail(at, stream, None, Cause::of(&error), Outcome::Held);
                 None
             }
+        }
+    }
+
+    /// Subscription `at`'s mark `mark` on `stream`, past `seen`, the head
+    /// its caller saw, reported if the stream's head read now is behind it
+    /// too ([`Anomalous::Ahead`]): the feed may be behind the stream. A
+    /// head that cannot be read is taken as `seen`, so the mark is
+    /// reported against what is known; the mark is taken as read either
+    /// way.
+    async fn past_head(&self, store: &'s P, at: usize, (stream, seen): (&Cover, u64), mark: u64) {
+        let read = match StreamRef::try_from(stream) {
+            Ok(stream_ref) => store.head(stream_ref).await.ok(),
+            Err(_) => None,
+        };
+        let head = read.map_or(seen, |head| head.next_sequence);
+        if mark > head {
+            self.anomaly(at, stream, Anomalous::Ahead { mark, head });
         }
     }
 
@@ -418,7 +457,7 @@ where
         }
         let scope = &self.runs[at].pool.scope;
         for change in changes.iter().filter(|c| scope.holds(&c.stream)) {
-            match self.marked(store, at, &change.stream).await {
+            match self.marked(store, at, (&change.stream, change.head)).await {
                 Some(mark) if mark >= change.head => {}
                 _ => return Ok(()),
             }

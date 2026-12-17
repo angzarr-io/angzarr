@@ -548,7 +548,7 @@ fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
         let subscriptions: Vec<(&str, &angzarr_bus::Scope)> =
             names.iter().map(|name| (*name, &scope)).collect();
         let standing = bus.standing();
-        let drained = angzarr_bus::drain_to_heads(&store, &standing, &subscriptions);
+        let drained = angzarr_bus::contract::drain_to_heads(&store, &standing, &subscriptions);
         let (stop, mut watching) = drained.await.expect("the heads");
         let served = bus.serve(stop, move |report| watching(report));
         tokio::time::timeout(std::time::Duration::from_secs(20), served)
