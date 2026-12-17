@@ -1043,7 +1043,9 @@ impl<'k> Kernel<'k> {
     /// fails, or outlasts the deadline ([`Kernel::sync_within`]), fails the
     /// call [`KernelError::SyncProjectionFailed`] with its decision
     /// committed; resent with the same command id, the call is a DUPLICATE
-    /// whose named projectors are handed the command's events again.
+    /// whose named projectors are handed the command's events from their
+    /// positions: one past them is handed nothing, its projection covering
+    /// them by its position alone.
     pub async fn handle_sync<S: Store>(
         &self,
         store: &S,
@@ -1164,10 +1166,11 @@ impl<'k> Kernel<'k> {
         match origin {
             Origin::Duplicate(events) => {
                 // A SIMPLE call's named projectors are handed the
-                // command's own events again, and waited for again.
+                // command's own events from their positions, and waited
+                // for again; one past them is handed nothing.
                 let committed = Committed {
                     steps: &run.recorded.steps,
-                    again: Some(&events),
+                    duplicate: Some(&events),
                 };
                 self.project_waited(committed, port, letters, waited).await;
                 Ok(Handled::Duplicate(events, Vec::new()))
@@ -1320,7 +1323,7 @@ impl<'k> Kernel<'k> {
         };
         let committed = Committed {
             steps: &steps,
-            again: None,
+            duplicate: None,
         };
         self.project_waited(committed, port, letters, waited).await;
         Ok(handled)
@@ -1351,7 +1354,7 @@ impl<'k> Kernel<'k> {
                         .as_ref()
                         .is_some_and(|c| entry.sources.contains(&c.aggregate))
             };
-            let books = committed.again.into_iter().chain(committed.steps);
+            let books = committed.duplicate.into_iter().chain(committed.steps);
             let books: Vec<&EventBook> = books.filter(ours).collect();
             self.project_named(port, entry, &books, letters, waited)
                 .await;
@@ -1402,9 +1405,11 @@ impl<'k> Kernel<'k> {
     /// next commit or a resume ([`Via::owed`]). A projector whose stream
     /// is parked, or which is halted, is handed nothing
     /// ([`Self::projector_stopped`]): the book stays owed, and a SIMPLE
-    /// call naming it fails ([`Via::stopped`]). A SIMPLE call's named
-    /// projector, `via` [`Via::Named`], is handed a book at or below its
-    /// position again ([`Via::again`]): the call waits on its answer.
+    /// call naming it fails ([`Via::stopped`]). No projector is handed a
+    /// book again: one at the book's end or past it, a SIMPLE call's named
+    /// projector among them (another caller's drive may have handed it
+    /// first), is handed nothing, and a named one's projection covers the
+    /// book by its position ([`Via::past`]).
     async fn project_committed<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -1419,20 +1424,14 @@ impl<'k> Kernel<'k> {
             return Ok(());
         };
         let (first, end) = (first.plain_sequence(), last.plain_sequence() + 1);
-        // An inline projector past the book has been handed it: nothing
-        // to stop. A named one is handed it again, so is asked first.
-        let inline = matches!(via, Via::Inline);
-        let asks = |held: u64| held < end || !inline;
+        // A projector past the book has been handed it: nothing to stop,
+        // and nothing to hand.
         let held = match self.projector_at(port, entry, cover).await {
             Err(Unknown::Unanswered(error)) => return self.unanswered((entry, book), &error, via),
             Err(Unknown::Store(owed)) => return via.owed((entry, book), owed),
-            Ok(held) if asks(held) && self.projector_stopped(port, entry, (cover, held)).await => {
+            Ok(held) if held >= end => return via.past(entry, book),
+            Ok(held) if self.projector_stopped(port, entry, (cover, held)).await => {
                 return via.stopped(entry, book);
-            }
-            Ok(held) if held >= end => {
-                // Typed as the call holds them, or decoded once.
-                let handed = port.handed(cover, &book.pages);
-                return via.again(entry, (book, handed)).await;
             }
             Ok(held) if held < first => match port.read_from(cover, held).await {
                 Ok(slice) => {
@@ -1722,11 +1721,11 @@ enum Unknown {
 
 /// What a call's projectors are handed: each step's committed book, and,
 /// for a SIMPLE call's named projectors only, a duplicate's own events
-/// first (`again`), which they project again.
+/// first (`duplicate`), handed from each one's position as any book is.
 #[derive(Clone, Copy)]
 struct Committed<'c> {
     steps: &'c [EventBook],
-    again: Option<&'c EventBook>,
+    duplicate: Option<&'c EventBook>,
 }
 
 /// How a projector is handed a book, through the one hand and mark
@@ -1785,25 +1784,16 @@ impl<'w> Via<'_, 'w> {
         }
     }
 
-    /// A book at or below the projector's position: an inline projector
-    /// was handed it (by another instance) and is not handed it again; a
-    /// named one is, unmarked, as the call waits on its answer (a resend's
-    /// DUPLICATE among them), its payloads in memory as `handed` holds
-    /// them.
-    async fn again(
-        &mut self,
-        entry: &ProjectorEntry,
-        (book, handed): (&EventBook, Handed),
-    ) -> Result<(), Report> {
-        match self {
-            Via::Inline => Ok(()),
-            Via::Named { waited, kept } => {
-                let book = (book, handed);
-                waited
-                    .project(&entry.name, &*entry.handler, book, *kept)
-                    .await
-            }
+    /// A book at or below the projector's position, which it was handed
+    /// (by another caller's drive, another instance, or the call a resend
+    /// repeats): no projector is handed it again (the Captain's ruling). A
+    /// named one's projection covers the book by its position, when the
+    /// call keeps its answer to the book ([`Waited::covered`]).
+    fn past(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
+        if let Via::Named { waited, kept: true } = self {
+            waited.covered(&entry.name, book);
         }
+        Ok(())
     }
 }
 
