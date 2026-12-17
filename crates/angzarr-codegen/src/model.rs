@@ -147,14 +147,22 @@ pub(crate) struct Root {
 
 /// One component: its anchor message and what it handles.
 pub(crate) struct Component {
+    /// The message its declaration is on: what every `(command)`, `(fact)`
+    /// and `(event)` naming it names, and whose package holds its inputs.
     pub anchor: MessageDescriptor,
+    /// An aggregate's or a process manager's declared state (its
+    /// declaration's `state`, decision 14.170): what its events fold into
+    /// and what it is snapshotted as, the anchor or a message of any
+    /// package. `None`, for one declaring none, which folds into its anchor
+    /// ([`Component::fold`]) and is never snapshotted, and for every other
+    /// kind.
+    pub state: Option<MessageDescriptor>,
     pub kind: ComponentKind,
     /// The generated names' stem, the name of its interface (the domain
     /// layer's trait) and of its adapter: an aggregate's or a process
-    /// manager's anchor, its state, less one trailing `State`
-    /// (`WalletState` as `Wallet`), so the state keeps its own name as a
-    /// domain type; a policy's or projector's anchor as it is
-    /// ([`stem`]).
+    /// manager's anchor less one trailing `State` (`WalletState` as
+    /// `Wallet`), so a state anchoring it keeps its own name as a domain
+    /// type; a policy's or projector's anchor as it is ([`stem`]).
     pub name: String,
     /// Its one required name in an application
     /// (`ComponentOptions.component_name`, decision 14.87).
@@ -198,9 +206,9 @@ pub(crate) struct Component {
 }
 
 /// The stem of the names generated for a component of `kind` anchored on
-/// `anchor`: an aggregate's or process manager's state less one trailing
+/// `anchor`: an aggregate's or process manager's anchor less one trailing
 /// `State` (`WalletState` as `Wallet`, `BuyInState` as `BuyIn`); any other
-/// anchor as it is. A state not ending in `State` keeps its name, and so
+/// anchor as it is. A state of the anchor's package taking that name
 /// collides with its own trait: refused where the domain layer is built
 /// ([`ProtoError::StateName`](crate::ProtoError::StateName)).
 pub(crate) fn stem(kind: ComponentKind, anchor: &str) -> String {
@@ -215,6 +223,12 @@ pub(crate) fn stem(kind: ComponentKind, anchor: &str) -> String {
 }
 
 impl Component {
+    /// What an aggregate's or a process manager's events fold into: its
+    /// declared state, else its anchor (decision 14.170).
+    pub fn fold(&self) -> &MessageDescriptor {
+        self.state.as_ref().unwrap_or(&self.anchor)
+    }
+
     /// Its first implementation's type, the user's, which its adapter
     /// defaults to: `Default<name>` (`DefaultWallet`).
     pub fn default_impl(&self) -> String {
@@ -309,6 +323,10 @@ pub(crate) struct Package {
     pub enums: Vec<EnumDescriptor>,
     /// Each component's interface the package's layer declares, as source.
     pub interfaces: Vec<String>,
+    /// The states this package declares of components anchored in another
+    /// (decision 14.170): domain types of this layer, which their
+    /// components' layers name at its path.
+    pub states: Vec<MessageDescriptor>,
 }
 
 impl Package {
@@ -400,9 +418,9 @@ fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError> {
     Ok(())
 }
 
-/// The markup domain layer's packages by name: every type the anchor,
-/// inputs, events and refusals of each aggregate, and the anchor and own
-/// events of each process manager reach (its anchor is its state), and the
+/// The markup domain layer's packages by name: every type the state
+/// ([`Component::fold`]), inputs, events and refusals of each aggregate,
+/// and the state and own events of each process manager reach, and the
 /// events each projector projects but those of another package that an
 /// aggregate or process manager of the descriptor set folds, each in its own
 /// package's layer (a package of types alone has one). A policy holds no
@@ -433,7 +451,7 @@ pub(crate) fn build_markup(
             .cloned();
         c.kind
             .is_stateful()
-            .then(|| c.anchor.clone())
+            .then(|| c.fold().clone())
             .into_iter()
             .chain(
                 c.inputs
@@ -548,6 +566,15 @@ fn packages(
             let package = packages.entry(e.package_name().to_string()).or_default();
             if !package.enums.contains(&e) {
                 package.enums.push(e);
+            }
+        }
+        let fold = component.fold();
+        if component.kind.is_stateful() && fold.package_name() != component.anchor.package_name() {
+            let states = &mut (packages.entry(fold.package_name().to_string()))
+                .or_default()
+                .states;
+            if !states.contains(fold) {
+                states.push(fold.clone());
             }
         }
         packages
@@ -905,10 +932,12 @@ impl<'a> Markup<'a> {
             }
             .into());
         }
+        let state = self.state(message, kind, &declaration)?;
         Ok(Some(Declared {
             entries: Vec::new(),
             component: Component {
                 anchor: message.clone(),
+                state,
                 kind,
                 name: stem(kind, message.name()),
                 component_name,
@@ -925,6 +954,29 @@ impl<'a> Markup<'a> {
                 commutes: BTreeMap::new(),
             },
         }))
+    }
+
+    /// The state a stateful component anchored on `anchor` declares
+    /// (`declaration`'s `state`, decision 14.170), resolved against the
+    /// set: `None` when it declares none, and for a stateless kind;
+    /// refused when it names no message.
+    fn state(
+        &self,
+        anchor: &MessageDescriptor,
+        kind: ComponentKind,
+        declaration: &DynamicMessage,
+    ) -> Result<Option<MessageDescriptor>, MarkupError> {
+        let named = string_field(declaration, "state");
+        if !kind.is_stateful() || named.is_empty() {
+            return Ok(None);
+        }
+        match self.pool.get_message_by_name(&named) {
+            Some(state) => Ok(Some(state)),
+            None => Err(MarkupError::UnknownState {
+                component: anchor.full_name().to_string(),
+                state: named,
+            }),
+        }
     }
 
     /// The input the `(command)` or `(fact)` `message` declares

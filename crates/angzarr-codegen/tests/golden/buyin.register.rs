@@ -131,15 +131,15 @@ pub fn register_wallet_table_policy<I: crate::domain::WalletTablePolicy>(
 const REGISTER_DESCRIPTORS: &[(&str, &[u8])] = &[
     (
         "wallet",
-        b"\n\x06wallet\x12\x051.0.0\x1A\xA6\x03\n\x06wallet\x12\x16\n\x14buyin.v1.WalletState\x1A?\n\x10buyin.v1.Deposit\x1A\x17buyin.v1.DepositRefused\"\x12buyin.v1.Deposited\x1A:\n\rbuyin.v1.Hold\x1A\x1Abuyin.v1.InsufficientFunds\"\rbuyin.v1.Held\"\x1F\n\x1Dbuyin.v1.BuyInRefusalRecorded\"\x14\n\x12buyin.v1.Deposited\"\x0F\n\rbuyin.v1.Held\"\x13\n\x11buyin.v1.Captured\"\x13\n\x11buyin.v1.Refunded*<\n\x1Bbuyin.v1.RecordBuyInRefused\x12\x1Dbuyin.v1.BuyInRefusalRecorded*)\n\x14buyin.v1.CaptureHeld\x12\x11buyin.v1.Captured*,\n\x17buyin.v1.RefundCaptured\x12\x11buyin.v1.Refunded",
+        b"\n\x06wallet\x12\x051.0.0\x1A\x8E\x03\n\x06wallet\x1A?\n\x10buyin.v1.Deposit\x1A\x17buyin.v1.DepositRefused\"\x12buyin.v1.Deposited\x1A:\n\rbuyin.v1.Hold\x1A\x1Abuyin.v1.InsufficientFunds\"\rbuyin.v1.Held\"\x1F\n\x1Dbuyin.v1.BuyInRefusalRecorded\"\x14\n\x12buyin.v1.Deposited\"\x0F\n\rbuyin.v1.Held\"\x13\n\x11buyin.v1.Captured\"\x13\n\x11buyin.v1.Refunded*<\n\x1Bbuyin.v1.RecordBuyInRefused\x12\x1Dbuyin.v1.BuyInRefusalRecorded*)\n\x14buyin.v1.CaptureHeld\x12\x11buyin.v1.Captured*,\n\x17buyin.v1.RefundCaptured\x12\x11buyin.v1.Refunded",
     ),
     (
         "pmg-buyin",
-        b"\n\tpmg-buyin\x12\x051.0.0\"\xB2\x01\n\x05buyin\x12\x15\n\x13buyin.v1.BuyInState\x1A\x06wallet\x1A\x05table\"\x16buyin.v1.SeatRequested*\rbuyin.v1.Hold*\x1Bbuyin.v1.RecordBuyInRefused2\x15buyin.v1.BuyInStarted2\x12buyin.v1.BuyInHeld2\x14buyin.v1.BuyInFailed",
+        b"\n\tpmg-buyin\x12\x051.0.0\"\x9B\x01\n\x05buyin\x1A\x06wallet\x1A\x05table\"\x16buyin.v1.SeatRequested*\rbuyin.v1.Hold*\x1Bbuyin.v1.RecordBuyInRefused2\x15buyin.v1.BuyInStarted2\x12buyin.v1.BuyInHeld2\x14buyin.v1.BuyInFailed",
     ),
     (
         "table",
-        b"\n\x05table\x12\x051.0.0\x1A\xC9\x01\n\x05table\x12\x15\n\x13buyin.v1.TableState\x1A@\n\x12buyin.v1.JoinTable\x1A\x12buyin.v1.TableFull\"\x16buyin.v1.SeatRequested\x1A:\n\x13buyin.v1.SeatPlayer\x1A\x12buyin.v1.TableFull\"\x0Fbuyin.v1.Seated\"\x18\n\x16buyin.v1.SeatRequested\"\x11\n\x0Fbuyin.v1.Seated",
+        b"\n\x05table\x12\x051.0.0\x1A\xB2\x01\n\x05table\x1A@\n\x12buyin.v1.JoinTable\x1A\x12buyin.v1.TableFull\"\x16buyin.v1.SeatRequested\x1A:\n\x13buyin.v1.SeatPlayer\x1A\x12buyin.v1.TableFull\"\x0Fbuyin.v1.Seated\"\x18\n\x16buyin.v1.SeatRequested\"\x11\n\x0Fbuyin.v1.Seated",
     ),
     (
         "policy-buyin-wallet",

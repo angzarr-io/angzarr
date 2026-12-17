@@ -1297,39 +1297,10 @@ fn a_manifests_domain_crate_is_read_from_its_metadata() {
     );
 }
 
-/// The host config names the components whose scaffold takes snapshots,
-/// each by its entry's `scaffold.snapshots`, in the config's order; one
-/// setting none is the default, every component taking none; a config that
-/// does not load is refused as the config's.
+/// The host config an application's root holds is `angzarr.yaml`: what the
+/// CLI writes and lints.
 #[test]
-fn a_host_configs_scaffold_settings_are_the_scaffolds_configuration() {
-    let config = "schema_version: 4\ncomponent:\n\
-                  - {name: carts, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n\
-                  - {name: pmg-checkout, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n\
-                  - {name: stock, kind: aggregate, language: rust}\n\
-                  - {name: ledger, kind: aggregate, language: rust, scaffold: {snapshots: false}}\n";
-    assert_eq!(
-        angzarr_codegen::host_scaffold(config).unwrap(),
-        angzarr_codegen::ScaffoldConfig {
-            snapshots: vec!["carts".to_string(), "pmg-checkout".to_string()],
-        }
-    );
-    assert_eq!(
-        angzarr_codegen::host_scaffold("schema_version: 4\n").unwrap(),
-        angzarr_codegen::ScaffoldConfig::default()
-    );
-    let unknown = "schema_version: 4\ncomponent:\n\
-                   - {name: carts, kind: aggregate, language: rust, scaffold: {snapshot: true}}\n";
-    assert!(
-        matches!(
-            angzarr_codegen::host_scaffold(unknown),
-            Err(angzarr_codegen::CodegenError::App(
-                angzarr_codegen::AppError::Config { .. }
-            ))
-        ),
-        "{:?}",
-        angzarr_codegen::host_scaffold(unknown)
-    );
+fn the_host_config_is_angzarr_yaml() {
     assert_eq!(angzarr_codegen::HOST_CONFIG, "angzarr.yaml");
 }
 

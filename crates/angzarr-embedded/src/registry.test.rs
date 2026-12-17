@@ -117,6 +117,23 @@ fn a_snapshot_is_usable_only_under_a_compatible_version_and_the_state_type() {
         .snapshot_usable("nowhere", &snapshot("v2", &state)));
 }
 
+/// An aggregate declaring no state is never snapshotted (decision 14.170):
+/// no snapshot of it is usable, whatever its type or version, so a stored
+/// one is never offered and every load replays its events.
+#[test]
+fn no_snapshot_of_an_aggregate_declaring_no_state_is_usable() {
+    let mut registry = crate::Registry::new();
+    registry
+        .command_handler("hello", Hello, hello(None))
+        .expect("it registers");
+    let snapshot = Snapshot {
+        sequence: Some(crate::v1::Sequence::at(3)),
+        state: Some(pack(&account::AccountState::default())),
+        rules_version: hello(None).rules_version,
+    };
+    assert!(!registry.catalog().snapshot_usable("hello", &snapshot));
+}
+
 /// A hand-written handler, registered by its descriptor: its kind is the
 /// descriptor's.
 struct Hello;
@@ -199,8 +216,9 @@ fn base_state() -> crate::v1::StateDescriptor {
 }
 
 /// A handler registers on what its descriptor says: refused without a
-/// rules version or a state type, and for a descriptor of another
-/// aggregate than the one it is registered as.
+/// rules version, and for a descriptor of another aggregate than the one
+/// it is registered as. One declaring no state registers with none, so it
+/// is never snapshotted (decision 14.170); a state of no type is none.
 #[test]
 fn a_command_handler_registers_by_its_descriptor() {
     use angzarr_proto::v1::ComponentKind;
@@ -219,20 +237,16 @@ fn a_command_handler_registers_by_its_descriptor() {
             component: "hello".to_string()
         })
     );
-    assert_eq!(
-        refused(hello(Some(crate::v1::StateDescriptor::default()))),
-        Some(Misconfigured::MissingStateType {
-            component: "hello".to_string(),
-            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-        })
-    );
-    assert_eq!(
-        refused(hello(None)),
-        Some(Misconfigured::MissingStateType {
-            component: "hello".to_string(),
-            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-        })
-    );
+    for stateless in [
+        hello(None),
+        hello(Some(crate::v1::StateDescriptor::default())),
+    ] {
+        let mut registry = crate::Registry::new();
+        registry
+            .command_handler("hello", Hello, stateless)
+            .expect("a component declaring no state registers");
+        assert_eq!(registry.catalog().state("hello"), None);
+    }
     assert_eq!(
         refused(named(
             "hello",

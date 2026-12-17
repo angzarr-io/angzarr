@@ -10,8 +10,8 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Includes, Notes, Out, Protoc, ScaffoldConfig, Scaffolded, adapters_into,
-    host_scaffold, markup_domain_into, register_into, scaffold_into,
+    BuildError, Existing, Includes, Notes, Out, Protoc, Scaffolded, adapters_into,
+    markup_domain_into, register_into, scaffold_into,
 };
 use angzarr_codegen::{CodegenError, UseError};
 
@@ -434,64 +434,31 @@ fn test_an_orphaned_generated_file_under_gen_is_deleted() {
     assert!(notes.exists(), "an unmarked file is never deleted");
 }
 
-/// A host config gives the scaffold's configuration: the components its
-/// entries' `scaffold.snapshots` set; a config that is not there is
-/// refused, naming it.
+/// `scaffold_into`, what `angzarr scaffold rust` calls, writes snapshots
+/// for exactly the components declaring their state (decision 14.170): the
+/// order's implementation takes them, the catalog's, declaring none, does
+/// not.
 #[test]
-fn test_host_scaffold_reads_the_apps_host_config() {
-    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-host-scaffold"));
-    let config = dir.join("angzarr.yaml");
-    std::fs::write(&config, WALLET_SNAPSHOTS).unwrap();
-    assert_eq!(
-        host_scaffold(&real_fs(), &config).unwrap(),
-        ScaffoldConfig {
-            snapshots: vec!["wallet".to_string()],
-        }
-    );
-    let absent = dir.join("absent").join("angzarr.yaml");
-    assert!(
-        matches!(
-            host_scaffold(&real_fs(), &absent),
-            Err(BuildError::Io { .. })
-        ),
-        "{:?}",
-        host_scaffold(&real_fs(), &absent)
-    );
-}
-
-/// A host config taking the wallet's snapshots.
-const WALLET_SNAPSHOTS: &str = "schema_version: 4\ncomponent:\n  \
-    - {name: wallet, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n";
-
-/// `scaffold_into`, what `angzarr scaffold rust` calls, reads the host
-/// config beside the source directory, in the crate's root: the wallet's
-/// implementation takes snapshots there, and with no config beside it,
-/// none does.
-#[test]
-fn test_scaffold_into_writes_as_the_host_config_beside_src_says() {
-    let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-beside"));
-    let configured = dir.join("configured");
-    std::fs::create_dir_all(configured.join("src")).unwrap();
-    std::fs::write(configured.join("angzarr.yaml"), WALLET_SNAPSHOTS).unwrap();
-    let bare = dir.join("bare");
-    std::fs::create_dir_all(bare.join("src")).unwrap();
-    for (root, snapshots) in [(&configured, true), (&bare, false)] {
-        let src = root.join("src");
-        scaffold_into(
-            &real_fs(),
-            &src,
-            BUYIN,
-            &Protoc {
-                includes: Includes::embedded(&[&fixtures()]),
-                scratch: &scratch(),
-                program: Path::new("protoc"),
-            },
-            Existing::Keep,
-        )
-        .unwrap();
-        let wallet = std::fs::read_to_string(src.join("default_wallet.rs")).unwrap();
-        assert_eq!(wallet.contains("fn snapshot(&self)"), snapshots, "{wallet}");
-        let buy_in = std::fs::read_to_string(src.join("default_buy_in.rs")).unwrap();
-        assert!(!buy_in.contains("fn snapshot(&self)"), "{buy_in}");
-    }
+fn test_scaffold_into_takes_snapshots_of_a_declared_state_alone() {
+    let src = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-state"));
+    scaffold_into(
+        &real_fs(),
+        &src,
+        &[
+            "shapes/common/v1/common.proto",
+            "shapes/catalog/v1/catalog.proto",
+            "shapes/order/v1/order.proto",
+        ],
+        &Protoc {
+            includes: Includes::embedded(&[&fixtures()]),
+            scratch: &scratch(),
+            program: Path::new("protoc"),
+        },
+        Existing::Keep,
+    )
+    .unwrap();
+    let order = std::fs::read_to_string(src.join("default_order.rs")).unwrap();
+    assert!(order.contains("fn snapshot(&self)"), "{order}");
+    let catalog = std::fs::read_to_string(src.join("default_catalog.rs")).unwrap();
+    assert!(!catalog.contains("fn snapshot(&self)"), "{catalog}");
 }

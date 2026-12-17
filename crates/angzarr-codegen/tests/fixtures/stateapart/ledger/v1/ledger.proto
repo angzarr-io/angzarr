@@ -1,0 +1,31 @@
+syntax = "proto3";
+
+// An aggregate anchored on a marker, its state declared in a package of its
+// own (decision 14.170): the inputs and events stay in this package, which
+// never moves when the state's package is versioned.
+package stateapart.ledger.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Ledger {
+  option (io.angzarr.v1.component) = {
+    component_name: "ledger"
+    aggregate: {
+      aggregate: "ledger"
+      state: "stateapart.ledger.state.v1.LedgerState"
+    }
+  };
+}
+
+message Post {
+  option (io.angzarr.v1.command) = {
+    component: "stateapart.ledger.v1.Ledger"
+    emits: ["stateapart.ledger.v1.Posted"]
+  };
+  int64 amount = 1;
+}
+
+message Posted {
+  option (io.angzarr.v1.event) = {component: "stateapart.ledger.v1.Ledger"};
+  int64 amount = 1;
+}

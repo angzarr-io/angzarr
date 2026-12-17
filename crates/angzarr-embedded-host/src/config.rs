@@ -37,9 +37,9 @@ use angzarr_embedded::{
     FailureSetting, HandlerFailures, OnHandlerFailure, OnRetryable, SnapshotPolicy,
 };
 pub use angzarr_embedded_host_config::{
-    loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, ComponentScaffold,
-    Expose, Fraction, HandlersConfig, HostConfig, Multiplier, OnFailure, RetryConfig,
-    SnapshotsConfig, StoreConfig, Supervision, CURRENT, FILE_NAME, FIXTURES, KEY, KIND,
+    loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
+    HandlersConfig, HostConfig, Multiplier, OnFailure, RetryConfig, SnapshotsConfig, StoreConfig,
+    Supervision, CURRENT, FILE_NAME, FIXTURES, KEY, KIND,
 };
 use coded_diagnostic::Report;
 

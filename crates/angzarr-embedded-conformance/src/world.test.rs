@@ -781,7 +781,8 @@ impl Coordinator {
     /// sidecar's rules end in, but those its build no longer has.
     pub(crate) fn aggregate_descriptor(&self, name: &str) -> ComponentDescriptor {
         let aggregate = &self.aggregates[name];
-        let state = Some(StateDescriptor {
+        // An empty state type declares none (decision 14.170).
+        let state = (!aggregate.state_type.is_empty()).then(|| StateDescriptor {
             type_name: aggregate.state_type.clone(),
         });
         let mut commands = aggregate.business.command_descriptors();

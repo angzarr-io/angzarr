@@ -51,9 +51,9 @@
 //!   which must be idempotent on its own result (there is no step cap).
 //! - [`TypeName`]: a message's package and name, as the generated
 //!   constants list them.
-//! - [`Snapshots`]: a generated aggregate's or process manager's anchor,
-//!   as its domain type, and its opt-in to snapshots: overriding
-//!   [`Snapshots::snapshot`] and [`Snapshots::restore`].
+//! - [`Snapshots`]: a generated aggregate's or process manager's state,
+//!   as its domain type, and its snapshots, [`Snapshots::snapshot`] and
+//!   [`Snapshots::restore`], written for a declared state.
 //! - The functions the generated adapters call, each stable and public,
 //!   so anything they write can be written by hand
 //!   (`src/hand_written.test.rs` registers an aggregate and a policy
@@ -1633,12 +1633,12 @@ impl TypeName {
     }
 }
 
-/// A generated aggregate's or process manager's anchor, as its domain
+/// A generated aggregate's or process manager's state, as its domain
 /// type, and whether it takes snapshots: every generated aggregate's and
 /// process manager's adapter implements it, and writes its
-/// [`State`](super::State) from it, the anchor's wire type its registered
-/// state type. An implementation that keeps both defaults takes no
-/// snapshots, and every load replays from the start:
+/// [`State`](super::State) from it. A component declaring no state
+/// (decision 14.170) keeps both defaults, takes no snapshots, and every
+/// load replays from the start:
 ///
 /// ```text
 /// impl Snapshots for Lamp {
@@ -1646,9 +1646,10 @@ impl TypeName {
 /// }
 /// ```
 ///
-/// One that overrides both opts in: it offers its state with every answer,
-/// which the kernel stores as the aggregate's storage policy says, and
-/// resumes a fresh instance from one (docs/design/snapshots.md):
+/// One declaring its state implements both through its interface: it
+/// offers its state with every answer, which the kernel stores as the
+/// aggregate's storage policy says, and resumes a fresh instance from one
+/// (docs/design/snapshots.md):
 ///
 /// ```text
 /// impl Snapshots for Wallet {
@@ -1667,11 +1668,12 @@ impl TypeName {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` names no anchor: a generated aggregate or process manager implements `Snapshots`",
     note = "`impl Snapshots for {Self} {{ type Anchor = ..; }}` names it and takes no snapshots; \
-            overriding `snapshot` and `restore` opts in"
+            a declared state implements `snapshot` and `restore`"
 )]
 pub trait Snapshots {
-    /// The component's anchor, as its domain type: its wire type is the
-    /// state type the component registers, and what a snapshot holds.
+    /// The component's state, as its domain type: its wire type is the
+    /// state type a component declaring it registers, and what a snapshot
+    /// holds.
     type Anchor: DomainMessage;
 
     /// The state as its anchor, offered with every answer; `None` offers

@@ -267,18 +267,9 @@ pub mod adapters {
     for Wallet<I> {}
     impl<I: crate::domain::Wallet> ::angzarr_embedded::markup::Ingests<RefundCaptured>
     for Wallet<I> {}
-    /// Its snapshots: the implementation's, as its interface takes them.
+    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
     impl<I: crate::domain::Wallet> ::angzarr_embedded::markup::Snapshots for Wallet<I> {
         type Anchor = crate::domain::WalletState;
-        fn snapshot(&self) -> Option<crate::domain::WalletState> {
-            crate::domain::Wallet::snapshot(&self.0)
-        }
-        fn restore(
-            &mut self,
-            anchor: crate::domain::WalletState,
-        ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::Wallet::restore(&mut self.0, anchor)
-        }
     }
     /// `buyin.v1.BuyInState`, delegating to `crate::domain::BuyIn` on its implementation, `crate::default_buy_in::DefaultBuyIn` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -404,18 +395,9 @@ pub mod adapters {
                 .collect()
         }
     }
-    /// Its snapshots: the implementation's, as its interface takes them.
+    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
     impl<I: crate::domain::BuyIn> ::angzarr_embedded::markup::Snapshots for BuyIn<I> {
         type Anchor = crate::domain::BuyInState;
-        fn snapshot(&self) -> Option<crate::domain::BuyInState> {
-            crate::domain::BuyIn::snapshot(&self.0)
-        }
-        fn restore(
-            &mut self,
-            anchor: crate::domain::BuyInState,
-        ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::BuyIn::restore(&mut self.0, anchor)
-        }
     }
     /// `buyin.v1.TableState`, delegating to `crate::domain::Table` on its implementation, `crate::default_table::DefaultTable` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -558,18 +540,9 @@ pub mod adapters {
     for Table<I> {}
     impl<I: crate::domain::Table> ::angzarr_embedded::markup::Decides<SeatPlayer>
     for Table<I> {}
-    /// Its snapshots: the implementation's, as its interface takes them.
+    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
     impl<I: crate::domain::Table> ::angzarr_embedded::markup::Snapshots for Table<I> {
         type Anchor = crate::domain::TableState;
-        fn snapshot(&self) -> Option<crate::domain::TableState> {
-            crate::domain::Table::snapshot(&self.0)
-        }
-        fn restore(
-            &mut self,
-            anchor: crate::domain::TableState,
-        ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::Table::restore(&mut self.0, anchor)
-        }
     }
     /// `buyin.v1.BuyInWalletPolicy`, delegating to `crate::domain::BuyInWalletPolicy` on its implementation, `crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]

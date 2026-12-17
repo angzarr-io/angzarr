@@ -149,20 +149,6 @@ fn each_rule_refuses_under_its_key() {
             "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
         ),
         (
-            named(Kind::Aggregate(AggregateDescriptor {
-                state: None,
-                ..aggregate()
-            })),
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
-        ),
-        (
-            named(Kind::ProcessManager(ProcessManagerDescriptor {
-                state: Some(StateDescriptor::default()),
-                ..process_manager()
-            })),
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
-        ),
-        (
             named(Kind::Policy(PolicyDescriptor {
                 input_aggregates: Vec::new(),
                 ..policy()

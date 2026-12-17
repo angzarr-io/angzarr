@@ -17,7 +17,6 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         env: BTreeMap::new(),
         inherit_env: true,
         expose: Default::default(),
-        scaffold: Default::default(),
         on_handler_failure: None,
         park_bound: None,
     }

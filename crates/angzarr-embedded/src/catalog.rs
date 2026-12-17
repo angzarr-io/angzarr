@@ -43,8 +43,9 @@ struct Described {
     /// The component's name in its application (`ComponentDescriptor.name`):
     /// what a check of its answers names it by.
     name: String,
-    /// The state's descriptor.
-    state: StateDescriptor,
+    /// The state's descriptor, if it declares one: none is never
+    /// snapshotted (decision 14.170).
+    state: Option<StateDescriptor>,
     /// The registered rules version.
     rules_version: String,
     /// A process manager's starting event types, by full name, as its
@@ -273,7 +274,8 @@ fn described(
     }
     Ok(Described {
         name: descriptor.name,
-        state: state.unwrap_or_default(),
+        // A state of no type is none.
+        state: state.filter(|s| !s.type_name.is_empty()),
         rules_version: descriptor.rules_version,
         starting,
         commands,
@@ -598,12 +600,14 @@ impl Catalog {
         }
     }
 
-    /// `aggregate`'s state descriptor, if registered: what [`check`](super::check)
-    /// reads capabilities from.
+    /// `aggregate`'s state descriptor, if it is registered and declares
+    /// one: what [`check`](super::check) reads capabilities from. `None`
+    /// for one declaring none, which is never snapshotted (decision
+    /// 14.170).
     pub fn state(&self, aggregate: &str) -> Option<StateDescriptor> {
         self.aggregates
             .get(aggregate)
-            .map(|listed| listed.described().state.clone())
+            .and_then(|listed| listed.described().state.clone())
     }
 
     /// `aggregate`'s registered rules version: what its events are stamped
@@ -801,7 +805,8 @@ impl Catalog {
     /// type URL ends in, is the registered state's (decision 14.101), and its rules version passes the default
     /// compatibility rule against the registered one ([`compatible`]). A
     /// snapshot that fails is not offered: the stream is replayed from its
-    /// events, never migrated.
+    /// events, never migrated. None of an aggregate declaring no state is
+    /// usable (decision 14.170).
     pub fn snapshot_usable(&self, aggregate: &str, snapshot: &Snapshot) -> bool {
         let Some(listed) = self.aggregates.get(aggregate) else {
             return false;
@@ -811,7 +816,8 @@ impl Catalog {
             && snapshot
                 .state
                 .as_ref()
-                .is_some_and(|s| type_name(&s.type_url) == described.state.type_name)
+                .zip(described.state.as_ref())
+                .is_some_and(|(s, registered)| type_name(&s.type_url) == registered.type_name)
     }
 
     /// The registered policies' names, in registration order: what a

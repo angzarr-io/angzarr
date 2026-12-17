@@ -112,7 +112,8 @@ pub(crate) struct ProcessManagerEntry {
     /// The rules version it is registered at: its answers must report it.
     pub(crate) rules_version: String,
     /// The full name of its state's type: the snapshots of its instances
-    /// it takes are of it (snapshots.md §3).
+    /// it takes are of it (snapshots.md §3). Empty for one declaring no
+    /// state, which is never snapshotted (decision 14.170).
     state_type: String,
     pub(crate) handler: Box<dyn DynProcessManagerHandler>,
 }
@@ -161,9 +162,17 @@ impl ProcessManagerEntry {
     /// rules version passing the compatibility rule against its own (§4),
     /// as an aggregate's is judged.
     pub(crate) fn snapshot_usable(&self, snapshot: &angzarr_proto::v1::Snapshot) -> bool {
-        let typed = (snapshot.state.as_ref())
-            .is_some_and(|s| super::payload::type_name(&s.type_url) == self.state_type);
+        let typed = self.snapshotted()
+            && (snapshot.state.as_ref())
+                .is_some_and(|s| super::payload::type_name(&s.type_url) == self.state_type);
         typed && super::catalog::compatible(&snapshot.rules_version, &self.rules_version)
+    }
+
+    /// Whether it declares a state, and so is snapshotted (decision
+    /// 14.170): one declaring none takes no snapshot, is never offered one
+    /// and is never cached.
+    pub(crate) fn snapshotted(&self) -> bool {
+        !self.state_type.is_empty()
     }
 
     /// Whether an event of `event_type` (its full name) may start an

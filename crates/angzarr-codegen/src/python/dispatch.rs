@@ -284,14 +284,14 @@ fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
     out.push_str(WIRE_EVENTS);
     let opening = format!(
         "\n\n{new}\n    rebuilder = _az.Rebuilder({})\n",
-        pb2_class(&component.anchor)
+        pb2_class(component.fold())
     );
     (out, opening)
 }
 
 /// A stateful component's folds, each registered with its rebuilder.
 fn folds(unit: &Unit) -> String {
-    let (state_to, state_from) = converters(&unit.component.anchor);
+    let (state_to, state_from) = converters(unit.component.fold());
     (unit.component.events.iter())
         .map(|event| fold_handler(event, &state_to, &state_from))
         .collect()
@@ -316,7 +316,7 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
         ));
         out.push_str(DECIDED);
     }
-    let (state_to, _) = converters(&component.anchor);
+    let (state_to, _) = converters(component.fold());
     out.push_str(&opening);
     out.push_str(&folds(unit));
     out.push('\n');
@@ -381,7 +381,7 @@ fn process_manager_dispatch(unit: &Unit, new: &str) -> String {
     let (mut out, opening) = rebuilder(unit, new);
     out.push_str(&outputs(unit));
     out.push_str(REACTION);
-    let (state_to, _) = converters(&component.anchor);
+    let (state_to, _) = converters(component.fold());
     out.push_str(&opening);
     out.push_str(&folds(unit));
     out.push('\n');

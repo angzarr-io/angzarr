@@ -24,13 +24,12 @@ mod scaffold;
 mod warnings;
 
 /// The host config's file name, `angzarr.yaml`, in an application's root:
-/// what [`app`] writes and [`host_scaffold`] reads.
+/// what [`app`] writes and [`lint_app`] reads.
 pub use angzarr_embedded_host_config::FILE_NAME as HOST_CONFIG;
 pub use app::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppLint,
     AppSeed, DomainCrate, Exposure, Linted, RetrySeed, app, app_layer, app_lint_samples,
-    child_components, host_scaffold, in_process_components, lint_app, manifest_domain_crate,
-    remote_aggregates,
+    child_components, in_process_components, lint_app, manifest_domain_crate, remote_aggregates,
 };
 pub use common::refusal_key;
 pub use descriptor::{Descriptor, descriptors, descriptors_rs};
@@ -117,8 +116,8 @@ pub use python::{
 };
 pub use register::{register, register_only, register_with};
 pub use scaffold::{
-    Completion, Existing, Notes, Owner, PinDrift, ScaffoldConfig, ScaffoldFile, adapters,
-    adapters_with, complete, markup_domain, markup_domain_with, scaffold, scaffold_with, stand_ins,
+    Completion, Existing, Notes, Owner, PinDrift, ScaffoldFile, adapters, adapters_with, complete,
+    markup_domain, markup_domain_with, scaffold, scaffold_with, stand_ins,
 };
 
 /// The modules of the prost types of `files`' packages, nested as the

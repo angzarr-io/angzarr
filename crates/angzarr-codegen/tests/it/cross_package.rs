@@ -6,8 +6,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, MarkupError, ScaffoldConfig, UseError, adapters_with, markup_domain_with,
-    register_with, scaffold_with,
+    CodegenError, MarkupError, UseError, adapters_with, markup_domain_with, register_with,
+    scaffold_with,
 };
 use common::{descriptors, squash};
 
@@ -138,14 +138,8 @@ fn test_a_policys_interface_adapter_and_registration_agree_on_its_layer() {
         register.contains("pubfnregister_route_policy<I:crate::domain::depot::RoutePolicy>"),
         "{register}"
     );
-    let scaffold = scaffold_with(
-        &set,
-        SPLIT,
-        &[("split.v1", "crate::wire")],
-        SPLIT_DOMAIN,
-        &ScaffoldConfig::default(),
-    )
-    .unwrap();
+    let scaffold =
+        scaffold_with(&set, SPLIT, &[("split.v1", "crate::wire")], SPLIT_DOMAIN).unwrap();
     let implementation = scaffold
         .iter()
         .find(|f| f.path == "default_route_policy.rs")
@@ -227,7 +221,7 @@ fn test_an_ordinary_generation_refuses_two_policies_of_one_name() {
     );
     // The scaffold would write both implementations to one file.
     assert_eq!(
-        scaffold_with(&set, TWIN, &wire, &domain, &ScaffoldConfig::default()).unwrap_err(),
+        scaffold_with(&set, TWIN, &wire, &domain).unwrap_err(),
         taken
     );
 }

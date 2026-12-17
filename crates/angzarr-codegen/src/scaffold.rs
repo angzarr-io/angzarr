@@ -5,9 +5,9 @@
 //! - the user's, written once into the source tree by `angzarr scaffold
 //!   rust`: per component its first implementation (`Default<Component>` in
 //!   `default_<component>.rs`, every
-//!   body `todo!()` but the `snapshot` and `restore` its configuration
-//!   selects ([`ScaffoldConfig`]), which take snapshots of the state it
-//!   holds) of the component's interface, importing nothing of
+//!   body `todo!()` but the `snapshot` and `restore` of a component
+//!   declaring its state, which take snapshots of the state it holds) of
+//!   the component's interface, importing nothing of
 //!   angzarr-embedded directly: their context types, `Failed`,
 //!   `RetryableStatus`, `Compensation` and `Bug` are the generated domain
 //!   layer's re-exports and its own (`Failed::retryable_bug(status, &bug)`
@@ -44,28 +44,19 @@ pub struct ScaffoldFile {
     /// project's root.
     pub path: String,
     /// The file as it is created: a user's implementation holds a stub of
-    /// every required method and of the optional ones it is created with.
+    /// every required method.
     pub source: String,
     pub owner: Owner,
-    /// A user's implementation's optional methods, by name: the refusal
-    /// callbacks its interface offers and never requires. Every other
-    /// method of `source` is required.
-    pub optional: Vec<String>,
-    /// The optional methods selected for it, by name: each is in `source`, and is added to an
-    /// existing file that lacks it.
-    pub selected: Vec<String>,
 }
 
 impl ScaffoldFile {
-    /// A file with no optional methods.
+    /// A file of `component`'s at `path`.
     pub(crate) fn new(component: String, path: String, source: String, owner: Owner) -> Self {
         ScaffoldFile {
             component,
             path,
             source,
             owner,
-            optional: Vec::new(),
-            selected: Vec::new(),
         }
     }
 }
@@ -93,7 +84,7 @@ pub enum Owner {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Completion {
     /// The file with the stubs added, when any is: `--missing`'s required
-    /// methods, and the selected optional ones.
+    /// methods.
     pub completed: Option<String>,
     pub notes: Notes,
 }
@@ -106,8 +97,6 @@ pub struct Notes {
     pub lacks: Vec<String>,
     /// Methods for a message the protos no longer declare there.
     pub obsolete: Vec<String>,
-    /// Optional methods its interface offers that it does not define.
-    pub optional: Vec<String>,
     /// A manifest's pins that are not this CLI's.
     pub drift: Vec<PinDrift>,
 }
@@ -135,60 +124,22 @@ pub struct PinDrift {
 /// A policy is scaffolded when an aggregate or a process manager of the
 /// descriptor set owns each of its sources and its `output_aggregate`.
 pub fn scaffold(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    scaffold_with(descriptor_set, files, &[], &[], &ScaffoldConfig::default())
-}
-
-/// What the scaffold writes beyond each component's required methods, per
-/// component: the host config's (`angzarr.yaml`) `component` entries'
-/// `scaffold` ([`host_scaffold`](crate::host_scaffold)).
-///
-/// ```yaml
-/// component:
-///   - name: orders
-///     kind: aggregate
-///     language: rust
-///     scaffold:
-///       snapshots: true
-/// ```
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ScaffoldConfig {
-    /// The aggregates and process managers, by component name
-    /// (`ComponentOptions.component_name`), whose implementation the
-    /// scaffold writes taking snapshots: overriding the interface's
-    /// `snapshot` and `restore` (angzarr-embedded's `markup::Snapshots`),
-    /// over the state it holds. Every other one keeps the interface's
-    /// defaults and takes none; its implementation may override them
-    /// later all the same, and `--missing` offers them.
-    pub snapshots: Vec<String>,
+    scaffold_with(descriptor_set, files, &[], &[])
 }
 
 /// [`scaffold`], each component's implementation importing its package's
 /// domain layer at the Rust path `aggregate` names for it, and holding a wire
 /// state at the path `wire` names (`crate::domain` and `crate::wire` for a
-/// package neither names), as [`markup_domain_with`] places them, and
-/// written as `config` says. A component `config` names that `files`
-/// declare as a policy or a projector is refused
-/// ([`UseError::ScaffoldNoComponent`]); one they do not declare is
-/// another crate's, and left to it.
+/// package neither names), as [`markup_domain_with`] places them.
 pub fn scaffold_with(
     descriptor_set: &[u8],
     files: &[&str],
     wire: &[(&str, &str)],
     domain: &[(&str, &str)],
-    config: &ScaffoldConfig,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files, ALL_KINDS)?;
     let pool = model::pool_components(descriptor_set)?;
     let paths = crate::Paths::of(wire, domain)?;
-    if let Some(stateless) = components
-        .iter()
-        .find(|c| !c.kind.is_stateful() && config.snapshots.contains(&c.component_name))
-    {
-        return Err(UseError::ScaffoldNoComponent {
-            component: stateless.component_name.clone(),
-        }
-        .into());
-    }
     let scaffolded: Vec<&Component> = (components.iter())
         .filter(|c| c.is_connected(&pool))
         .collect();
@@ -199,31 +150,19 @@ pub fn scaffold_with(
         let anchor = component.anchor.full_name().to_string();
         let home = home(component, &pool, Generation::Ordinary)?;
         let methods = interface_methods(component, &pool, home, &paths)?;
-        let selected =
-            component.kind.is_stateful() && config.snapshots.contains(&component.component_name);
-        let stubs: Vec<&Method> = methods
-            .iter()
-            .filter(|m| m.default.is_none() || selected)
-            .collect();
+        let stubs: Vec<&Method> = methods.iter().filter(|m| m.default.is_none()).collect();
         out.push(ScaffoldFile::new(
             anchor.clone(),
             format!("{obsolete}.rs"),
             String::new(),
             Owner::Obsolete,
         ));
-        let mut implementation = ScaffoldFile::new(
+        out.push(ScaffoldFile::new(
             anchor,
             format!("{}.rs", component.default_module()),
             impl_source(component, home, &stubs, wire, domain),
             Owner::User,
-        );
-        if component.kind.is_stateful() {
-            implementation.optional = SNAPSHOT_METHODS.map(String::from).to_vec();
-            if selected {
-                implementation.selected = implementation.optional.clone();
-            }
-        }
-        out.push(implementation);
+        ));
     }
     Ok(crate::headed_files(out))
 }
@@ -342,7 +281,7 @@ fn interface_methods(
         ComponentKind::Projector => projector_methods(component, paths),
         ComponentKind::Policy => policy_methods(component, pool, home, paths),
         ComponentKind::ProcessManager => process_manager_methods(component, pool, paths),
-        ComponentKind::Aggregate => Ok(aggregate_methods(component)),
+        ComponentKind::Aggregate => aggregate_methods(component, paths),
     }
 }
 
@@ -501,7 +440,7 @@ fn process_manager_methods(
         .into_iter()
         .chain(callback)
         .chain(folds)
-        .chain(snapshot_methods(component))
+        .chain(snapshot_methods(component, paths)?)
         .collect())
 }
 
@@ -552,7 +491,10 @@ pub(crate) fn sent_command_name(policy: &Component) -> String {
 /// returning its emits enum; a pure fold per event of the state
 /// (`apply_*(state, event, page)`: [`fold_params`]); then its snapshots
 /// ([`snapshot_methods`]).
-fn aggregate_methods(component: &Component) -> Vec<Method> {
+fn aggregate_methods(
+    component: &Component,
+    paths: &crate::Paths,
+) -> Result<Vec<Method>, CodegenError> {
     let decisions = component.inputs.iter().map(|input| {
         let ty = input.message.name();
         let out = decided(input);
@@ -598,27 +540,29 @@ fn aggregate_methods(component: &Component) -> Vec<Method> {
         default: (component.unfolded.contains(event.full_name()))
             .then(|| "let _ = (state, event, page);".to_string()),
     });
-    decisions
+    Ok(decisions
         .chain(folds)
-        .chain(snapshot_methods(component))
-        .collect()
+        .chain(snapshot_methods(component, paths)?)
+        .collect())
 }
 
-/// The names of an aggregate's or a process manager's snapshot methods:
-/// what its interface does not require, and its scaffold's configuration
-/// selects.
-const SNAPSHOT_METHODS: [&str; 2] = ["snapshot", "restore"];
-
-/// An aggregate's or a process manager's snapshots, over its anchor's
-/// domain type (its state): `snapshot` and `restore`, which angzarr-embedded's
-/// `markup::Snapshots` mirrors and its adapter delegates to. The interface's
-/// defaults take none; an implementation overriding both opts in. The
-/// scaffold, where its configuration selects them, writes them over the
-/// state it holds.
-fn snapshot_methods(component: &Component) -> Vec<Method> {
-    let state = component.anchor.name();
-    let root = crate::rust::RUNTIME;
-    vec![
+/// An aggregate's or a process manager's snapshots, over its declared
+/// state's domain type (decision 14.170), named at its package's layer in
+/// `paths` where that is not the component's: `snapshot` and `restore`,
+/// both required, which angzarr-embedded's `markup::Snapshots` mirrors and
+/// its adapter delegates to. The scaffold writes them over the state it
+/// holds. A component declaring no state has neither: it is never
+/// snapshotted.
+fn snapshot_methods(
+    component: &Component,
+    paths: &crate::Paths,
+) -> Result<Vec<Method>, CodegenError> {
+    let Some(state) = &component.state else {
+        return Ok(Vec::new());
+    };
+    let home = Home::Package(component.anchor.package_name());
+    let state = crate::rust::at_home_text(state, home, paths)?;
+    Ok(vec![
         Method {
             name: "snapshot".to_string(),
             receiver: "&self",
@@ -627,7 +571,7 @@ fn snapshot_methods(component: &Component) -> Vec<Method> {
             asynchronous: false,
             refused: false,
             body: Some("Some(self.state.clone())"),
-            default: Some("None".to_string()),
+            default: None,
         },
         Method {
             name: "restore".to_string(),
@@ -637,12 +581,9 @@ fn snapshot_methods(component: &Component) -> Vec<Method> {
             asynchronous: false,
             refused: false,
             body: Some("self.state = state;\n        Ok(())"),
-            default: Some(format!(
-                "let _ = state;\n        Err(Report::of(&::{root}::NotSnapshotted::of::<\n            \
-                 <{state} as ::{root}::markup::DomainMessage>::Wire,\n        >()))"
-            )),
+            default: None,
         },
-    ]
+    ])
 }
 
 /// A component's interface, as the domain layer declares it: a trait over
@@ -705,12 +646,11 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
          its implementation, `{default}` unless another is named) carries the \
          markup and calls it."
     );
-    let state = "`snapshot` and `restore` are its snapshots, its state as the anchor's \
-                 domain type, which angzarr-embedded stores as the anchor's wire type and \
-                 resumes a fresh implementation from (`markup::Snapshots`). Their defaults \
-                 take none; overriding both opts in.";
+    let state = "`snapshot` and `restore` are its snapshots, its state as its declared \
+                 state's domain type, which angzarr-embedded stores as that type's wire type \
+                 and resumes a fresh implementation from (`markup::Snapshots`).";
     let mut paragraphs = vec![head.as_str(), what];
-    if component.kind.is_stateful() {
+    if component.state.is_some() {
         paragraphs.push(state);
     }
     let mut out = String::new();
@@ -756,11 +696,12 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
 }
 
 /// A component's implementation, as the scaffold writes it: `methods`, its
-/// interface's required methods and the ones its configuration selects,
-/// over the state it holds. An aggregate's or a process manager's state is
-/// its anchor's domain type where that type has a `Default`, so a selected
-/// `snapshot` and `restore` clone and assign it; else the anchor's wire
-/// type, and their bodies, like every other, are `todo!()`.
+/// interface's required methods, over the state it holds. An aggregate's or
+/// a process manager's state is the domain type of what its events fold
+/// into ([`Component::fold`]), at its package's layer, where that type has
+/// a `Default`, so its declared state's `snapshot` and `restore` clone and
+/// assign it; else that message's wire type, and their bodies, like every
+/// other, are `todo!()`.
 fn impl_source(
     component: &Component,
     home: Home,
@@ -770,10 +711,15 @@ fn impl_source(
 ) -> String {
     let interface = &component.name;
     let name = component.default_impl();
-    let state = component.anchor.name();
-    let package = component.anchor.package_name();
-    let (wire, domain) = (rust_path(wire, package, WIRE), home.path(domain));
-    let held = component.kind.is_stateful() && crate::rust::has_default(&component.anchor);
+    let fold = component.fold();
+    let package = fold.package_name();
+    let wire_path = rust_path(wire, package, WIRE);
+    let state = match home.holds(package) {
+        true => fold.name().to_string(),
+        false => format!("{}::{}", rust_path(domain, package, DOMAIN), fold.name()),
+    };
+    let domain = home.path(domain);
+    let held = component.kind.is_stateful() && crate::rust::has_default(fold);
     let written = |m: &Method| m.body.filter(|_| held);
     let stubs = if methods.iter().any(|m| written(m).is_some()) {
         "each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`"
@@ -794,22 +740,22 @@ fn impl_source(
         out.push_str(&format!(
             "/// The projection the methods update.\n\
              #[derive(Clone, Debug, Default)]\n\
-             pub struct {name} {{\n    pub state: {wire}::{},\n}}\n\n",
+             pub struct {name} {{\n    pub state: {wire_path}::{},\n}}\n\n",
             component.anchor.name()
         ));
     } else if held {
         out.push_str(&format!(
-            "/// The state the `apply_` methods fold: the anchor's domain type.\n\
+            "/// The state the `apply_` methods fold: its domain type.\n\
              #[derive(Clone, Debug, Default)]\n\
              pub struct {name} {{\n    pub state: {state},\n}}\n\n"
         ));
     } else {
         out.push_str(&format!(
-            "/// The state the `apply_` methods fold: the anchor's wire type, as its\n\
+            "/// The state the `apply_` methods fold: its wire type, as its\n\
              /// domain type has no `Default`.\n\
              #[derive(Clone, Debug, Default)]\n\
-             pub struct {name} {{\n    pub state: {wire}::{},\n}}\n\n",
-            component.anchor.name()
+             pub struct {name} {{\n    pub state: {wire_path}::{},\n}}\n\n",
+            fold.name()
         ));
     }
     out.push_str(&format!("impl {interface} for {name} {{\n"));
@@ -857,9 +803,8 @@ pub(crate) struct Found {
 
 /// `existing`, the user's file for `fresh`'s component, against `fresh`: the
 /// required methods it lacks (added with `Existing::Complete`, else
-/// reported), the selected optional methods it lacks (added), the optional
-/// ones it does not define and the obsolete ones it has (reported), and
-/// nothing else changed. A method is present when the user's has one taking
+/// reported) and the obsolete ones it has (reported), and nothing else
+/// changed. A method is present when the user's has one taking
 /// the same message; one taking an input as `cmd` where the proto declares
 /// a fact (`fact`), or the reverse, is refused, the file left as it is. A
 /// file with nothing to complete (a manifest) is kept as it is.
@@ -981,25 +926,14 @@ pub(crate) fn judge(
                 });
             }
             Some(_) => {}
-            None if fresh.selected.contains(&method.name) => adding.push(i),
-            None if fresh.optional.contains(&method.name) => {}
             None if mode == Existing::Complete => adding.push(i),
             None => completion.notes.lacks.push(method.name.clone()),
         }
     }
-    let defined = |name: &str| user_methods.iter().any(|m| m.name == name);
-    let added = |name: &str| adding.iter().any(|&i| fresh_methods[i].name == name);
-    completion.notes.optional = fresh
-        .optional
-        .iter()
-        .filter(|name| !defined(name) && !added(name))
-        .cloned()
-        .collect();
     completion.notes.obsolete = user_methods
         .iter()
         .filter(|m| ours(m))
         .filter(|m| !fresh_methods.iter().any(|f| f.ty == m.ty))
-        .filter(|m| !fresh.optional.contains(&m.name))
         .map(|m| m.name.clone())
         .collect();
     Ok((adding, completion))
@@ -1812,25 +1746,25 @@ fn process_manager_adapter(
     })
 }
 
-/// An aggregate adapter's `markup::Snapshots`: its anchor's domain type (its
-/// state), and the interface's `snapshot` and `restore`, which take none
-/// unless the implementation overrides them. The markup writes the
-/// aggregate's or process manager's `State` from it, the anchor's wire type
-/// its registered state type and what a snapshot holds.
+/// An aggregate's or process manager's adapter's `markup::Snapshots`: the
+/// domain type of what its events fold into ([`Component::fold`]), and,
+/// for one declaring its state, the interface's `snapshot` and `restore`;
+/// one declaring none keeps the markup's defaults, which take none
+/// (decision 14.170). The markup writes the component's `State` from it,
+/// that type's wire type what a snapshot holds.
 fn snapshots(component: &Component, adapter: &Adapter, domain: &[(&str, &str)]) -> TokenStream {
     let Adapter {
         interface, head, ..
     } = adapter;
+    let fold = component.fold();
     let layer: syn::Path =
-        syn::parse_str(rust_path(domain, component.anchor.package_name(), DOMAIN))
-            .expect("a path that parses");
-    let state = ident(component.anchor.name());
+        syn::parse_str(rust_path(domain, fold.package_name(), DOMAIN)).expect("a path that parses");
+    let state = ident(fold.name());
     let root = root();
-    let snapshots = head.implement(
-        quote!(#root::markup::Snapshots),
+    // A component declaring no state keeps the markup's defaults: it
+    // offers no snapshot and restores none (decision 14.170).
+    let taken = component.state.is_some().then(|| {
         quote! {
-            type Anchor = #layer::#state;
-
             fn snapshot(&self) -> Option<#layer::#state> {
                 #interface::snapshot(&self.0)
             }
@@ -1838,10 +1772,22 @@ fn snapshots(component: &Component, adapter: &Adapter, domain: &[(&str, &str)]) 
             fn restore(&mut self, anchor: #layer::#state) -> Result<(), #root::markup::Report> {
                 #interface::restore(&mut self.0, anchor)
             }
+        }
+    });
+    let snapshots = head.implement(
+        quote!(#root::markup::Snapshots),
+        quote! {
+            type Anchor = #layer::#state;
+
+            #taken
         },
     );
+    let doc = match component.state {
+        Some(_) => " Its snapshots: the implementation's, as its interface takes them.",
+        None => " Its state's type: it declares none to snapshot, so it takes no snapshots.",
+    };
     quote! {
-        /// Its snapshots: the implementation's, as its interface takes them.
+        #[doc = #doc]
         #snapshots
     }
 }
@@ -2201,10 +2147,16 @@ pub fn markup_domain_with(
         let layer = packages
             .entry(home.package().unwrap_or_default().to_string())
             .or_default();
-        if component.kind.is_stateful() && component.name == component.anchor.name() {
+        // What its events fold into is a domain type: in its interface's
+        // layer, it may not take the interface's name.
+        let fold = component.fold();
+        if component.kind.is_stateful()
+            && component.name == fold.name()
+            && fold.package_name() == component.anchor.package_name()
+        {
             return Err(crate::error::ProtoError::StateName {
-                message: component.anchor.full_name().to_string(),
-                name: format!("{}State", component.anchor.name()),
+                message: fold.full_name().to_string(),
+                name: format!("{}State", fold.name()),
             }
             .into());
         }

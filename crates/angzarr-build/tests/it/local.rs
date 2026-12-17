@@ -17,9 +17,8 @@
 //! - `anchors-app`: the shapes fixtures' aggregates, in a crate whose
 //!   components are in two packages, each package's layer at its own
 //!   path: the generated adapters, register() and the scaffold of the day
-//!   (written as the app's host config configures it) type-checked; the
-//!   orders, whose scaffold takes snapshots, snapshot as their anchor's
-//!   wire type and resume from it, and the catalog takes none.
+//!   type-checked; the orders, declaring their state, snapshot as its wire
+//!   type and resume from it, and the catalog, declaring none, takes none.
 //! - `blackjack-app`: the blackjack example's protos (the spec's): the
 //!   generated layer and the scaffold of the day, `todo!()` bodies and all,
 //!   type-checked. `bare-app` is the same for an aggregate with no events. Nothing
@@ -43,8 +42,7 @@ use std::process::{Command, Output};
 
 use angzarr_build::{
     ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppSeed, Existing, Includes, LayerPaths, Protoc,
-    RetrySeed, ScaffoldConfig, Scaffolded, app_scaffold_into, host_scaffold, scaffold_into,
-    scaffold_with_into,
+    RetrySeed, Scaffolded, app_scaffold_into, scaffold_into, scaffold_with_into,
 };
 
 use test_dir::TestDir;
@@ -161,27 +159,17 @@ fn assert_complete_scaffold(
     let mut done = scaffold_into(&real_fs(), &src, protos, &protoc, Existing::Complete).unwrap();
     done.sort_by_key(|d| format!("{d:?}"));
     // Each is kept as it is, lacking nothing: every method is required
-    // (decision 14.76) but an aggregate's or a process manager's
-    // `snapshot` and `restore`, which its interface defaults, offered.
-    let kept: Vec<(PathBuf, Vec<String>, Vec<String>)> = done
+    // (decision 14.76), a declared state's snapshots too (decision 14.170).
+    let kept: Vec<(PathBuf, Vec<String>)> = done
         .into_iter()
         .filter_map(|d| match d {
-            Scaffolded::Kept { path, notes } => Some((path, notes.lacks, notes.optional)),
+            Scaffolded::Kept { path, notes } => Some((path, notes.lacks)),
             _ => None,
         })
         .collect();
-    let snapshots = ["snapshot", "restore"].map(String::from).to_vec();
-    let expected: Vec<(PathBuf, Vec<String>, Vec<String>)> = components
+    let expected: Vec<(PathBuf, Vec<String>)> = components
         .iter()
-        .zip(&kept)
-        .map(|(file, (_, _, optional))| {
-            let offered = if optional.is_empty() {
-                Vec::new()
-            } else {
-                snapshots.clone()
-            };
-            (src.join(file), Vec::new(), offered)
-        })
+        .map(|file| (src.join(file), Vec::new()))
         .collect();
     assert_eq!(kept, expected);
 }
@@ -268,11 +256,6 @@ fn write_scaffold(
             std::fs::remove_file(path).unwrap();
         }
     }
-    let host = app.join("angzarr.yaml");
-    let config = match host.exists() {
-        true => host_scaffold(&real_fs(), &host).unwrap(),
-        false => ScaffoldConfig::default(),
-    };
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
     let written = scaffold_with_into(
         &real_fs(),
@@ -285,7 +268,6 @@ fn write_scaffold(
         },
         Existing::Complete,
         &LayerPaths { wire, domain },
-        &config,
     )
     .unwrap();
     let mut files: Vec<String> = written
@@ -418,10 +400,10 @@ const SHAPES_DOMAIN: &[(&str, &str)] = &[
 
 /// `tests/local/anchors-app`: aggregates in a crate whose components are
 /// in two packages, each package's domain layer at its own path. The
-/// generated adapters and register() over the scaffold of the day, written
-/// as the app's host config configures it, type-check; then the orders'
-/// aggregate snapshots as its anchor's wire type and resumes from it, the
-/// catalog's takes none, and register() lists each as its anchor (the
+/// generated adapters and register() over the scaffold of the day
+/// type-check; then the orders' aggregate snapshots as its declared
+/// state's wire type and resumes from it, the catalog's, declaring none,
+/// takes none, and register() lists each with the state it declares (the
 /// app's tests).
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]

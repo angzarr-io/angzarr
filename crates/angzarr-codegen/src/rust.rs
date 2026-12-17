@@ -204,17 +204,19 @@ pub(crate) fn wiring_layer(items: &[String]) -> String {
     out
 }
 
-/// The `DomainMessage` impl of every aggregate's and process manager's
-/// anchor, and every input, refusal and event of the package's
-/// components this layer holds, each once.
+/// The `DomainMessage` impl of what every aggregate's and process
+/// manager's events fold into ([`crate::model::Component::fold`]), and
+/// every input, refusal and event of the package's components this layer
+/// holds, and of each state it holds of a component of another package,
+/// each once.
 fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     let mut items = TokenStream::new();
-    let mut messages: Vec<&MessageDescriptor> = Vec::new();
+    let mut messages: Vec<&MessageDescriptor> = package.states.iter().collect();
     for component in &package.components {
         let declared = component
             .kind
             .is_stateful()
-            .then_some(&component.anchor)
+            .then(|| component.fold())
             .into_iter()
             .chain(
                 component

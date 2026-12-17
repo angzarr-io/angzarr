@@ -128,7 +128,6 @@ fn in_process_aggregates_are_left_to_the_caller() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        scaffold: Default::default(),
         on_handler_failure: None,
         park_bound: None,
     };
@@ -499,7 +498,6 @@ fn the_python_player_comes_up_by_its_default_launch() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        scaffold: Default::default(),
         on_handler_failure: None,
         park_bound: None,
     };
@@ -1082,7 +1080,8 @@ fn a_policy_descriptor_without_an_output_aggregate_is_refused() {
 }
 
 /// C-0687, every row: each fault refused under its own reason, a valid
-/// descriptor of every kind accepted.
+/// descriptor of every kind accepted, an aggregate's or process manager's
+/// declaring no state among them (decision 14.170).
 #[test]
 fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
     use pb::component_descriptor::Kind;
@@ -1094,6 +1093,11 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             "{kind:?}"
         );
     }
+    let mut stateless = described(Aggregate);
+    if let Some(Kind::Aggregate(a)) = stateless.kind.as_mut() {
+        a.state = None;
+    }
+    assert_eq!(angzarr_embedded::validate_descriptor(&stateless), Ok(()));
     let reason = |kind, fault: Fault| {
         let mut descriptor = described(kind);
         fault(&mut descriptor);
@@ -1102,7 +1106,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             .map(|r| coded_diagnostic::Diagnostic::code(&r).to_string())
     };
     type Fault = fn(&mut pb::ComponentDescriptor);
-    let cases: [(pb::ComponentKind, Fault, &str); 10] = [
+    let cases: [(pb::ComponentKind, Fault, &str); 8] = [
         (
             Aggregate,
             |d| d.rules_version.clear(),
@@ -1129,24 +1133,6 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
                 }));
             },
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
-        ),
-        (
-            Aggregate,
-            |d| {
-                if let Some(Kind::Aggregate(a)) = d.kind.as_mut() {
-                    a.state = None;
-                }
-            },
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
-        ),
-        (
-            ProcessManager,
-            |d| {
-                if let Some(Kind::ProcessManager(pm)) = d.kind.as_mut() {
-                    pm.state = None;
-                }
-            },
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
         ),
         (
             ProcessManager,

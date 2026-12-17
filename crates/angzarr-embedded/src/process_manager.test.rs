@@ -2316,6 +2316,42 @@ fn a_process_managers_state_is_snapshotted_and_offered_with_its_next_step() {
     assert_eq!(stored.map(|s| s.plain_sequence()), Some(2));
 }
 
+/// A process manager declaring no state is never snapshotted (decision
+/// 14.170): a state its answer carries anyway is neither stored nor kept
+/// in the state cache, and each step is handed its instance's whole
+/// stream. Guards a snapshot or a cache fill that ignores the declaration.
+#[test]
+fn a_process_manager_declaring_no_state_is_never_snapshotted() {
+    let answers = Answers {
+        keeps_state: true,
+        ..Answers::default()
+    };
+    let handed = Arc::default();
+    let onboarding = Onboarding {
+        name: NAME,
+        answers,
+        handed: Arc::clone(&handed),
+    };
+    let mut stateless = descriptor(NAME, OPENED);
+    if let Some(component_descriptor::Kind::ProcessManager(pm)) = &mut stateless.kind {
+        pm.state = None;
+    }
+    let mut registry = crate::toys::registry();
+    registry
+        .described_process_manager(stateless, onboarding)
+        .unwrap();
+    let store = MemoryStore::new();
+    let cache = crate::StateCache::new(64 * 1024);
+    run_cached(&store, &registry, &cache, AccountCmd::Open, 1);
+    run_cached(&store, &registry, &cache, AccountCmd::Deposit(5), 2);
+    let stored = store.read_snapshot(sref(&instance(None))).ready().unwrap();
+    assert_eq!(stored, None);
+    let handed = handed.lock().unwrap().clone();
+    let history = handed[1].history.clone().unwrap_or_default();
+    assert_eq!((history.snapshot, history.pages.len()), (None, 1));
+    assert_eq!(cache.get(&instance(None)), None, "{cache:?}");
+}
+
 /// A snapshot of an instance under a rules version its registration does
 /// not take is never offered (snapshots.md §3, §4): the step is handed the
 /// instance's whole stream. Guards a snapshot offered on its type alone.

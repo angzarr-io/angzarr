@@ -803,10 +803,9 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
 ///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
+/// `snapshot` and `restore` are its snapshots, its state as its declared
+/// state's domain type, which angzarr-embedded stores as that type's wire type
+/// and resumes a fresh implementation from (`markup::Snapshots`).
 #[allow(clippy::result_large_err)]
 pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn place_order(
@@ -817,14 +816,7 @@ pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 
     fn apply_order_placed(state: &mut Self, event: &OrderPlaced, page: &PageContext<'_>);
 
-    fn snapshot(&self) -> Option<OrderState> {
-        None
-    }
+    fn snapshot(&self) -> Option<OrderState>;
 
-    fn restore(&mut self, state: OrderState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <OrderState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
+    fn restore(&mut self, state: OrderState) -> Result<(), Report>;
 }

@@ -21,6 +21,9 @@ pub struct Component {
     pub starting_types: Vec<String>,
     /// A policy's or process manager's `sends`.
     pub sends: Vec<String>,
+    /// An aggregate's or process manager's declared `state`, by full name
+    /// (decision 14.170); none declares none.
+    pub state: Option<String>,
 }
 
 /// A command's `CommandOptions`, or a fact's `FactOptions`.
@@ -114,6 +117,7 @@ fn component_option(c: &Component) -> String {
     for (key, value) in [
         ("aggregate", &c.aggregate),
         ("output_aggregate", &c.output_aggregate),
+        ("state", &c.state),
     ] {
         if let Some(value) = value {
             let _ = write!(arm, " {key}: \"{value}\"");

@@ -11,9 +11,6 @@ component:
     expose: loopback          # reachable through the host's listener from
                               # this machine; ip from the network; none (the
                               # default) from nowhere
-    scaffold:
-      snapshots: true         # `angzarr scaffold rust` writes its implementation
-                              # taking snapshots (false, the default: none)
   - name: policy-table-player
     kind: policy              # in-process too: main.rs registers it
     language: rust

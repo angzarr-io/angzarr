@@ -616,11 +616,6 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn list_item(
@@ -630,15 +625,4 @@ pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::c
     ) -> Result<ListItemEmits<Self>, Failed<ItemRefused>>;
 
     fn apply_item_listed(state: &mut Self, event: &ItemListed, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<CatalogState> {
-        None
-    }
-
-    fn restore(&mut self, state: CatalogState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <CatalogState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }

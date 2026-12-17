@@ -607,18 +607,21 @@ pub(crate) async fn decide(
         return Err(failed(command, undeclared, registry, dead_letters));
     }
     commuting(command, registry, &accepted.events).map_err(kernel)?;
-    if let Some(state) = &accepted.state {
-        let registered = registry
-            .catalog()
-            .state(aggregate)
-            .map(|s| s.type_name)
-            .unwrap_or_default();
-        if type_name(&state.type_url) != registered {
-            return dead_letter(KernelError::StateTypeMismatch {
-                stream: Box::new(identified.cover().clone()),
-                registered,
-                state_type: type_name(&state.type_url).to_string(),
-            });
+    let mut accepted = accepted;
+    match registry.catalog().state(aggregate) {
+        // Declaring no state, it is never snapshotted: a state answered
+        // anyway is not checked, written or cached (decision 14.170).
+        None => accepted.state = None,
+        Some(registered) => {
+            if let Some(state) = &accepted.state {
+                if type_name(&state.type_url) != registered.type_name {
+                    return dead_letter(KernelError::StateTypeMismatch {
+                        stream: Box::new(identified.cover().clone()),
+                        registered: registered.type_name,
+                        state_type: type_name(&state.type_url).to_string(),
+                    });
+                }
+            }
         }
     }
     let meta = request.context().event_meta(&rules_version);

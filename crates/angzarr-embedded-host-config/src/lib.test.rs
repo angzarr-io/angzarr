@@ -19,7 +19,6 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         env: BTreeMap::new(),
         inherit_env: true,
         expose: Expose::None,
-        scaffold: ComponentScaffold::default(),
         on_handler_failure: None,
         park_bound: None,
     }
@@ -68,8 +67,7 @@ fn refused_at(body: &str) -> (String, String) {
 /// The file is `angzarr.yaml`, of kind `angzarr-host-config`, stamped
 /// `schema_version`, at version 7 (owner rulings, 2026-10-31: one reader,
 /// `schema_version` an unsigned integer; 2026-11-01: supervision's health
-/// keys, then its reset window; then a component's scaffold and the
-/// store's snapshots; then the handlers' failure setting, decision
+/// keys, then its reset window; then the store's snapshots; then the handlers' failure setting, decision
 /// 14.163, then each event handler's own), reading every older version
 /// down to 0, a file with no stamp.
 #[test]
@@ -114,7 +112,6 @@ fn a_current_file_loads() {
     let config = HostConfig::from_yaml(documented.input, documented.name).unwrap();
     let mut table = aggregate("table", "rust");
     table.expose = Expose::Loopback;
-    table.scaffold = ComponentScaffold { snapshots: true };
     let mut policy = aggregate("policy-table-player", "rust");
     policy.kind = ComponentKindConfig::Policy;
     policy.on_handler_failure = Some(OnFailure::Halt);
@@ -777,39 +774,28 @@ fn the_store_snapshots_mapping_sets_each_aggregates_frequency() {
     }
 }
 
-/// A component's `scaffold.snapshots` says whether the scaffold writes its
-/// implementation taking snapshots: false by default; a key it does not
-/// know is refused.
+/// Whether a component is snapshotted is its proto's declared state
+/// (decision 14.170), never the host config's: a component entry naming
+/// `scaffold` is refused at it, an unknown key, not read and ignored.
 #[test]
-fn a_components_scaffold_says_whether_it_takes_snapshots() {
+fn a_component_entry_has_no_scaffold() {
     let entry = "component:\n  - name: table\n    kind: aggregate\n    language: rust\n";
-    assert_eq!(
-        read(entry).map(|c| c.components[0].scaffold),
-        Ok(ComponentScaffold { snapshots: false })
-    );
-    assert_eq!(
-        read(&format!("{entry}    scaffold:\n      snapshots: true\n"))
-            .map(|c| c.components[0].scaffold),
-        Ok(ComponentScaffold { snapshots: true })
-    );
-    let (_, path) = refused_at(&format!("{entry}    scaffold:\n      snapshot: true\n"));
-    assert!(path.starts_with("component[0].scaffold"), "{path}");
+    assert!(read(entry).is_ok());
+    let (_, path) = refused_at(&format!("{entry}    scaffold:\n      snapshots: true\n"));
+    assert!(path.starts_with("component[0]"), "{path}");
 }
 
-/// A version-3 file loads as version 4: the scaffold and the snapshots
-/// version 4 adds are left out, so each is its default, and every other
-/// key reads as it did.
+/// A version-3 file loads as version 4: the snapshots version 4 adds are
+/// left out, so they are their default, and every other key reads as it
+/// did.
 #[test]
-fn a_version_3_file_loads_with_the_scaffold_and_the_snapshots_defaulted() {
+fn a_version_3_file_loads_with_the_snapshots_defaulted() {
     let v3 = fixture("fixtures/v3-documented.yaml");
     let v4 = fixture("fixtures/v4-documented.yaml");
     let old = HostConfig::from_yaml(v3.input, v3.name).unwrap();
     let new = HostConfig::from_yaml(v4.input, v4.name).unwrap();
     assert_eq!(old.store.snapshots, SnapshotsConfig::default());
-    assert!(old.components.iter().all(|c| !c.scaffold.snapshots));
-    let mut components = new.components.clone();
-    components[0].scaffold = ComponentScaffold::default();
-    assert_eq!(old.components, components);
+    assert_eq!(old.components, new.components);
     assert_eq!(
         (old.supervision, old.handlers, old.retry, old.store.path),
         (new.supervision, new.handlers, new.retry, new.store.path)

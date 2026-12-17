@@ -54,9 +54,10 @@ pub enum ProtoError {
         name: String,
         command: String,
     },
-    /// The state `message` of an aggregate or a process manager does not
-    /// end in `State`: its component's interface, named for it less that
-    /// suffix, would take its own name. `name` is the one to give it.
+    /// What an aggregate's or a process manager's events fold into,
+    /// `message`, in its anchor's package, does not end in `State`: its
+    /// component's interface, named for its anchor less that suffix, would
+    /// take its name. `name` is the one to give it.
     StateName { message: String, name: String },
     /// A domain type `message` takes `name`, which the generated domain
     /// layer gives `component`'s interface or its facts' choice.

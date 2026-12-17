@@ -1,6 +1,7 @@
-// An aggregate whose anchor's domain type has no `Default` (a singular
+// An aggregate whose state's domain type has no `Default` (a singular
 // enum field, closed: its zero is no value), so its scaffold holds the
-// anchor's wire type; and a process manager, whose anchor does.
+// state's wire type; and a process manager, whose state does. Each
+// declares its anchor its state, so each is snapshotted (decision 14.170).
 syntax = "proto3";
 package gauge.v1;
 import "io/angzarr/v1/options.proto";
@@ -13,7 +14,7 @@ enum Mode {
 message GaugeState {
   option (io.angzarr.v1.component) = {
     component_name: "gauge"
-    aggregate: {aggregate: "gauge"}
+    aggregate: {aggregate: "gauge", state: "gauge.v1.GaugeState"}
   };
   Mode mode = 1;
 }
@@ -34,7 +35,11 @@ message SwitchedOn {
 message ReadingState {
   option (io.angzarr.v1.component) = {
     component_name: "pmg-reading"
-    process_manager: {aggregate: "reading", starting_types: ["gauge.v1.SwitchedOn"]}
+    process_manager: {
+      aggregate: "reading"
+      starting_types: ["gauge.v1.SwitchedOn"]
+      state: "gauge.v1.ReadingState"
+    }
   };
 
   uint32 readings = 1;

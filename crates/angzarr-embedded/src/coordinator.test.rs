@@ -1672,6 +1672,15 @@ mod rules_version {
 
     /// [`order`], its answer carrying a state of type `state`.
     fn stating(reported: &'static str, state: Option<&'static str>) -> Registry {
+        declaring(reported, state, Some("orders.v1.OrderState"))
+    }
+
+    /// [`stating`], `order` declaring the state `declared`, or none.
+    fn declaring(
+        reported: &'static str,
+        state: Option<&'static str>,
+        declared: Option<&'static str>,
+    ) -> Registry {
         let mut registry = Registry::new();
         registry
             .command_handler(
@@ -1683,8 +1692,8 @@ mod rules_version {
                     kind: Some(pb::component_descriptor::Kind::Aggregate(
                         pb::AggregateDescriptor {
                             aggregate: "order".to_string(),
-                            state: Some(pb::StateDescriptor {
-                                type_name: "orders.v1.OrderState".to_string(),
+                            state: declared.map(|declared| pb::StateDescriptor {
+                                type_name: declared.to_string(),
                             }),
                             commands: vec![crate::toys::emitting(
                                 "orders.v1.AddItem",
@@ -1767,6 +1776,39 @@ mod rules_version {
                 "nothing persisted"
             );
             assert_eq!(log.letters().len(), 1, "dead-lettered: {:?}", log.lines());
+        }
+    }
+
+    /// C-1260, decision 14.170: an aggregate declaring no state is never
+    /// snapshotted. A state its answer carries anyway, of any type, is not
+    /// held against it: its events are written, and no snapshot is
+    /// stored or kept in the state cache. Guards a state check, a
+    /// snapshot write or a cache fill that ignores the declaration.
+    #[test]
+    fn an_aggregate_declaring_no_state_is_never_snapshotted_or_cached() {
+        for answered in [
+            Some("/orders.v1.OrderState"),
+            Some("/orders.v1.Other"),
+            None,
+        ] {
+            let registry = declaring("1.4.2+build.7", answered, None);
+            let store = MemoryStore::new();
+            let cache = crate::StateCache::new(64 * 1024);
+            crate::Kernel::new(&registry)
+                .state_cache(cache.clone())
+                .handle_any(&store, add_item(), &at(10))
+                .ready()
+                .unwrap_or_else(|failure| panic!("{answered:?} is accepted: {failure:?}"));
+            assert_eq!(pages(&store, &cover("order", 1)).len(), 1, "{answered:?}");
+            assert_eq!(
+                store
+                    .read_snapshot(sref(&cover("order", 1)))
+                    .ready()
+                    .unwrap(),
+                None,
+                "{answered:?}"
+            );
+            assert_eq!(cache.held(), 0, "{answered:?}: {cache:?}");
         }
     }
 

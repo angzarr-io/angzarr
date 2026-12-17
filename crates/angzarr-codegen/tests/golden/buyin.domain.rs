@@ -1758,11 +1758,6 @@ impl ::angzarr_embedded::markup::DomainMessage for Seated {
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn deposit(
@@ -1800,17 +1795,6 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
     fn apply_captured(state: &mut Self, event: &Captured, page: &PageContext<'_>);
 
     fn apply_refunded(state: &mut Self, event: &Refunded, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<WalletState> {
-        None
-    }
-
-    fn restore(&mut self, state: WalletState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <WalletState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }
 
 /// What BuyIn sends, as its `sends` in the proto declares: the marker its `Managed` answers carry.
@@ -1918,11 +1902,6 @@ impl BuyInRefusal {
 /// same way: it cannot decline. Each `apply_` folds one of its own events into
 /// the state, and only assigns it; its `PageContext` says where and when the
 /// event was recorded.
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn held(
@@ -1949,17 +1928,6 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     fn apply_buy_in_held(state: &mut Self, event: &BuyInHeld, page: &PageContext<'_>);
 
     fn apply_buy_in_failed(state: &mut Self, event: &BuyInFailed, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<BuyInState> {
-        None
-    }
-
-    fn restore(&mut self, state: BuyInState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <BuyInState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }
 
 /// Table: the interface of `buyin.v1.TableState`, generated from its protos:
@@ -1974,11 +1942,6 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn join_table(
@@ -1996,17 +1959,6 @@ pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     fn apply_seat_requested(state: &mut Self, event: &SeatRequested, page: &PageContext<'_>);
 
     fn apply_seated(state: &mut Self, event: &Seated, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<TableState> {
-        None
-    }
-
-    fn restore(&mut self, state: TableState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <TableState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }
 
 /// What BuyInWalletPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.

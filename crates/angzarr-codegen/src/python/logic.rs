@@ -95,7 +95,7 @@ fn union(messages: &[prost_reflect::MessageDescriptor]) -> String {
 /// An aggregate's methods (see [`methods`]).
 fn aggregate_methods(unit: &Unit) -> Vec<Method> {
     let component = &unit.component;
-    let state = component.anchor.name();
+    let state = component.fold().name();
     let decisions = component.inputs.iter().map(|input| {
         let ty = input.message.name();
         let (param_name, todo) = if input.fact {
@@ -121,7 +121,7 @@ fn aggregate_methods(unit: &Unit) -> Vec<Method> {
 /// An aggregate's or a process manager's folds: one per event, from the
 /// state to the next state.
 fn folds(unit: &Unit) -> impl Iterator<Item = Method> + '_ {
-    let state = unit.component.anchor.name();
+    let state = unit.component.fold().name();
     unit.component.events.iter().map(move |event| {
         let ty = event.name();
         Method {
@@ -155,7 +155,7 @@ fn callback(unit: &Unit, state: Option<&str>, returns: String) -> Option<Method>
 
 /// A process manager's methods (see [`methods`]).
 fn process_manager_methods(unit: &Unit) -> Vec<Method> {
-    let state = unit.component.anchor.name();
+    let state = unit.component.fold().name();
     let reactions = unit.component.handles.iter().map(|event| {
         let ty = event.name();
         Method {
@@ -365,9 +365,8 @@ fn indented(text: &str) -> String {
 }
 
 /// The user's first implementation, as `default_<component>.py` is created: a stub of
-/// every method, and no optional or selected one to name
-/// ([`crate::ScaffoldFile`]).
-pub(super) fn implementation(unit: &Unit) -> (String, Vec<String>, Vec<String>) {
+/// every method.
+pub(super) fn implementation(unit: &Unit) -> String {
     let name = logic_name(unit);
     let stubs = methods(unit);
     let mut out = format!(
@@ -385,7 +384,7 @@ pub(super) fn implementation(unit: &Unit) -> (String, Vec<String>, Vec<String>) 
     ));
     let body: Vec<String> = stubs.iter().map(stub).collect();
     out.push_str(&body.join("\n"));
-    (out, Vec::new(), Vec::new())
+    out
 }
 
 /// An implementation method: its signature and a TODO body.

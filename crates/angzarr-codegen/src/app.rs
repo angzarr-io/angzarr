@@ -40,7 +40,7 @@ use serde::Deserialize;
 
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
-use crate::scaffold::{Owner, ScaffoldConfig, ScaffoldFile};
+use crate::scaffold::{Owner, ScaffoldFile};
 use crate::warnings::Warning;
 
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
@@ -256,20 +256,6 @@ pub fn app_layer(packages: &[String], domain: Option<&DomainCrate>) -> String {
 /// The manifest's `[package.metadata.angzarr.domain]`, if it has one.
 fn manifest_domain(text: &str) -> Result<Option<DomainCrate>, AppError> {
     Ok(manifest_angzarr(text)?.and_then(|a| a.domain))
-}
-
-/// The scaffold's configuration the host config `config` (`angzarr.yaml`)
-/// gives ([`ScaffoldConfig`]): the components whose entry's
-/// `scaffold.snapshots` is set, in the config's order. A config that does
-/// not load is [`AppError::Config`].
-pub fn host_scaffold(config: &str) -> Result<ScaffoldConfig, CodegenError> {
-    let snapshots = read(config)?
-        .components
-        .into_iter()
-        .filter(|c| c.scaffold.snapshots)
-        .map(|c| c.name)
-        .collect();
-    Ok(ScaffoldConfig { snapshots })
 }
 
 /// The manifest's `[package.metadata.angzarr]`: angzarr-build's own

@@ -1,5 +1,5 @@
-//! The lamp keeps its interface's `snapshot` and `restore`: it takes no
-//! snapshots, and refuses one.
+//! The lamp declares no state: it takes no snapshots, and refuses one
+//! (decision 14.170).
 
 use angzarr_embedded::coded_diagnostic::{Diagnostic as _, Report};
 use angzarr_embedded::testing::Ready as _;
@@ -11,11 +11,10 @@ use crate::domain::*;
 use crate::fixtures::*;
 use crate::wire;
 
-/// An implementation keeping its interface's defaults takes no snapshot:
-/// every load replays. Its state is registered as its anchor all the
-/// same.
+/// An aggregate declaring no state takes no snapshot: every load
+/// replays, and its descriptor registers no state type to snapshot.
 #[test]
-fn an_implementation_keeping_the_defaults_takes_no_snapshot() {
+fn an_aggregate_declaring_no_state_takes_no_snapshot() {
     let registry = registry();
     let mut lamp = stream::<adapters::Lamp>();
 
@@ -24,10 +23,7 @@ fn an_implementation_keeping_the_defaults_takes_no_snapshot() {
     assert_eq!(on, Ok(vec![any(SwitchedOn {})]));
     assert!(lamp.snapshot(&registry).is_none());
     assert_eq!(State::snapshot(lamp.state()), None);
-    assert_eq!(
-        registry.catalog().state("lamp").map(|s| s.type_name),
-        Some("surface.v1.LampState".to_string())
-    );
+    assert_eq!(registry.catalog().state("lamp"), None);
 }
 
 /// The default restore refuses a snapshot, naming the anchor, so a stream

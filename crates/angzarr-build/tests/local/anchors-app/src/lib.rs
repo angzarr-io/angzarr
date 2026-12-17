@@ -1,7 +1,8 @@
 //! Aggregates on angzarr-embedded, in a crate whose components are in
 //! two packages: each package's domain layer at its own path, the
 //! generated adapters and register() over the scaffold of the day, the
-//! orders taking snapshots as their anchor's wire type and the catalog none.
+//! orders taking snapshots as their declared state's wire type and the
+//! catalog, declaring none, none.
 
 pub mod wire {
     include!(concat!(env!("OUT_DIR"), "/angzarr-wire.rs"));

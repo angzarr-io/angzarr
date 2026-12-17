@@ -2269,11 +2269,6 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;
@@ -2305,17 +2300,6 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
     fn apply_cleared(state: &mut Self, event: &Cleared, page: &PageContext<'_>);
 
     fn apply_closed(state: &mut Self, event: &Closed, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<LedgerState> {
-        None
-    }
-
-    fn restore(&mut self, state: LedgerState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <LedgerState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }
 
 /// Audit: the interface of `kinds.v1.AuditState`, generated from its protos:
@@ -2330,11 +2314,6 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn run_audit(
@@ -2344,17 +2323,6 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     ) -> Result<RunAuditEmits<Self>, Failed<RunAuditRefuses>>;
 
     fn apply_audited(state: &mut Self, event: &Audited, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<AuditState> {
-        None
-    }
-
-    fn restore(&mut self, state: AuditState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <AuditState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }
 
 /// LedgerView: the interface of `kinds.v1.LedgerView`, generated from its

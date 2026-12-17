@@ -31,6 +31,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    given(r#"^the "(\w+)" aggregate declares no state$"#, |w, c| {
+        declares_no_state(w, c.arg(0));
+        done()
+    }),
+    then(r#"^no snapshot of order "([\w-]+)" is written$"#, |w, c| {
+        no_snapshot_written(w, c.arg(0));
+        done()
+    }),
     given(
         r#"^a process manager "(\w+)" registered with rules version "([^"]*)"$"#,
         |w, c| {
@@ -167,6 +175,24 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 fn registered_with(w: &mut Coordinator, aggregate: String, state_type: String, version: String) {
     w.aggregate(&aggregate).state_type = state_type;
     w.registered_at(&aggregate, &version);
+}
+
+/// `aggregate` declaring no state (C-1260, decision 14.170): its
+/// descriptor carries none. Its business code still answers a state.
+fn declares_no_state(w: &mut Coordinator, aggregate: String) {
+    w.aggregate(&aggregate).state_type = String::new();
+}
+
+/// No snapshot of `order` at its last event: the one stored before, if
+/// any, is all the store holds.
+fn no_snapshot_written(w: &mut Coordinator, order: String) {
+    let cover = order_named(w, &order);
+    let last = w.pages(&cover).len() as u64 - 1;
+    let stored = w.stored_snapshot(&cover);
+    assert!(
+        stored.as_ref().is_none_or(|s| s.plain_sequence() < last),
+        "{stored:?} at the last event, {last}"
+    );
 }
 
 fn process_manager_at(w: &mut Coordinator, name: String, version: String) {

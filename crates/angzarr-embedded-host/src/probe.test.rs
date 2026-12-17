@@ -380,7 +380,6 @@ fn client_pythons_child_shim_passes_every_step() {
         // uv needs the host's PATH and HOME.
         inherit_env: true,
         expose: Default::default(),
-        scaffold: Default::default(),
         on_handler_failure: None,
         park_bound: None,
     };

@@ -1,7 +1,7 @@
 syntax = "proto3";
 
 // The lamp: the smallest aggregate, a command that cannot refuse, and no
-// snapshots (its implementation keeps its interface's defaults). Aimed at a
+// snapshots (it declares no state, decision 14.170). Aimed at a
 // stream, it holds angzarr's own Cover as a field.
 package surface.v1;
 

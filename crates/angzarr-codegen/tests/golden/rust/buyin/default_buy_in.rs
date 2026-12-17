@@ -5,7 +5,7 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
+/// The state the `apply_` methods fold: its domain type.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultBuyIn {
     pub state: BuyInState,

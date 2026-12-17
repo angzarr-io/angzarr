@@ -3,9 +3,9 @@
 # (shapes.catalog.v1 and shapes.order.v1, each anchored on its state) and
 # one of types alone, each package's domain layer at its own path. The
 # generated adapters, register() and the scaffold of the day (written there
-# by the test, never committed) type-check; the orders, whose angzarr.yaml
-# entry sets `scaffold.snapshots`, snapshot as their anchor's wire type and
-# resume from it, and the catalog takes none. A workspace of its own,
+# by the test, never committed) type-check; the orders, which declare their
+# state, snapshot as its wire type and resume from it, and the catalog,
+# declaring none, takes none. A workspace of its own,
 # outside angzarr-build's. Its Cargo.lock is a build artifact, ignored.
 [package]
 name = "anchors-app"

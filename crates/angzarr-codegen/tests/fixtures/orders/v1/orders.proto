@@ -11,7 +11,7 @@ import "io/angzarr/v1/options.proto";
 message OrderState {
   option (io.angzarr.v1.component) = {
     component_name: "order"
-    aggregate: {aggregate: "order"}
+    aggregate: {aggregate: "order", state: "orders.v1.OrderState"}
   };
 
   string customer = 1;
