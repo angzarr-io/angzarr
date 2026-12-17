@@ -45,7 +45,8 @@ fn every_component_service_has_a_generated_client_and_server() {
             react => "React", react_to_refusal => "ReactToRefusal",
         }
         ProjectorService, projector_service_server::ProjectorServiceServer, projector_service_client::ProjectorServiceClient {
-            project => "Project",
+            project => "Project", positions => "Positions",
+            list_positions => "ListPositions", clear => "Clear",
         }
         UpcasterService, upcaster_service_server::UpcasterServiceServer, upcaster_service_client::UpcasterServiceClient {
             upcast => "Upcast",
@@ -142,6 +143,18 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
         (
             "ProjectorService.Project".to_string(),
             (h("ProjectRequest"), h("ProjectResponse")),
+        ),
+        (
+            "ProjectorService.Positions".to_string(),
+            (h("PositionsRequest"), h("PositionsResponse")),
+        ),
+        (
+            "ProjectorService.ListPositions".to_string(),
+            (h("ListPositionsRequest"), h("ListPositionsResponse")),
+        ),
+        (
+            "ProjectorService.Clear".to_string(),
+            (h("ClearRequest"), h("ClearResponse")),
         ),
         (
             "UpcasterService.Upcast".to_string(),
