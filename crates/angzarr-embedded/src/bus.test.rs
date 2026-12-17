@@ -1289,6 +1289,64 @@ async fn a_later_output_to_an_owed_target_waits_behind_it_while_another_target_l
     assert_eq!(received_cents(inner, 2), [0, 1], "recorded in order");
 }
 
+/// The owner's ruling: a served policy's output left owed after the
+/// kernel's retries is never reported as dead-lettered: it is logged
+/// under the relay's target as owed until it is resent, naming the
+/// policy, its target and its failure; a later output to that target,
+/// owed behind it unsent, is logged too. Guards an owed output reported
+/// only as an item passed, which reads as dead-lettered.
+#[tokio::test]
+async fn an_owed_output_is_logged_as_owed_until_it_is_resent() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = retrying_once(&registry);
+    let routed = crate::toys::bus_component(
+        Routed(|at| match at {
+            0 => vec![2, 2],
+            _ => vec![],
+        }),
+        "account",
+    );
+    // The outbox write lands; the first fact to account 2 fails, and its
+    // retry.
+    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(2);
+    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
+    let account = cover("account", 1);
+    let page = account_page(store.inner(), 0);
+    let logged = crate::testing::Logged::new();
+    let reacted = kernel.react_served(
+        &store,
+        entry_of(&routed),
+        (&account, 0),
+        (&page, None),
+        (at_clock(), crate::driver::Driver::Served),
+    );
+    let _reacted = logged.during(reacted).await;
+    let owed = logged.of(crate::log::RELAY);
+    let target = crate::error::cover_text(&cover("account", 2));
+    let said: Vec<_> = (owed.iter())
+        .map(|event| (event.field("message"), event.field("stream")))
+        .collect();
+    let target = Some(target.as_str());
+    assert_eq!(
+        said,
+        [
+            (Some("an output owed until it is resent"), target),
+            (
+                Some("an output owed behind an earlier owed output to its target"),
+                target
+            ),
+        ],
+        "{owed:?}"
+    );
+    assert_eq!(owed[0].field("component"), Some("routed"));
+    assert!(owed[0].field("reason").is_some(), "{owed:?}");
+    let pending = crate::Outbox::pending(store.inner(), 10).ready().unwrap();
+    assert_eq!(pending.len(), 2, "both owed: {pending:?}");
+}
+
 /// Account deposits to the ledger, translating each refusal into a payment
 /// of 0 cents, a fact of the account.
 struct Answering;
