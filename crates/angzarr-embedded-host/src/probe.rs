@@ -324,6 +324,7 @@ fn supervisor(
         spawn,
         time: Arc::new(crate::TokioTime::new()),
         observer: unobserved(),
+        metrics: None,
     })
 }
 
