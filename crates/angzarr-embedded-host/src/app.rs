@@ -823,9 +823,9 @@ impl<R: Stores> AppBuilder<R> {
         }
         let sampled = Sampled::at(app.core.time());
         let mut failed = Vec::new();
-        for key in at_start {
-            if let Err(failure) = app.resume_in(&key, &sampled).await {
-                failed.push((key, failure));
+        for key in &at_start {
+            if let Err(failure) = app.resume_in(key, &sampled).await {
+                failed.push((key.clone(), failure));
             }
         }
         app.resumed = failed;
@@ -846,7 +846,7 @@ impl<R: Stores> AppBuilder<R> {
                 }
             }
         }
-        app.lift_at_start(&sampled).await;
+        app.lift_at_start(&at_start, &sampled).await;
         app.conditions.clear(RuntimeCondition::Starting);
         Ok(app)
     }
@@ -1386,7 +1386,8 @@ impl<R: Stores> App<R> {
         off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
     }
 
-    /// Each handler of each store [`Stores::at_start`] names that its
+    /// Each handler of each store of `keys` (those the start resumed:
+    /// [`AppBuilder::resume_at_start`], by default [`Stores::at_start`]) that its
     /// letters hold within its park bound, caught up on every stream it
     /// is behind on ([`Kernel::lift_at_restart`]), kept for
     /// [`App::lifted`]: a halt lives only in memory, so a start lifts what
@@ -1394,10 +1395,10 @@ impl<R: Stores> App<R> {
     /// handler no letter holds is read nothing; one its letters still
     /// halt stays halted. Each lift is bounded: one through a bus whose
     /// serve ended on a store lost for good is answered at once.
-    async fn lift_at_start(&mut self, sampled: &Sampled) {
+    async fn lift_at_start(&mut self, keys: &[R::Key], sampled: &Sampled) {
         let mut lifted = Vec::new();
-        for key in self.stores.at_start() {
-            for handler in self.lift_in(&key, sampled).await {
+        for key in keys {
+            for handler in self.lift_in(key, sampled).await {
                 lifted.push((key.clone(), handler));
             }
         }
