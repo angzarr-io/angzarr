@@ -22,7 +22,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::{KernelError, Spawn};
+use angzarr_embedded::{KernelError, Spawn, Time};
 use angzarr_proto::v1 as pb;
 use angzarr_router::cpb;
 use angzarr_router::router::{
@@ -171,23 +171,31 @@ const STEPS: [Step; 5] = [
 /// `socket_dir` when it names one, else in `socket_dir`, as the host's
 /// are: [`crate::Host::launcher`]), its output routed by `output`, a
 /// copied stream copied on a task handed to `spawn`, the host's spawner,
-/// handing it `input`. Awaited on the caller's tokio runtime, with its
-/// timer, until the child has ended: it starts no runtime, no thread and
-/// no task of its own.
+/// handing it `input`. Its child brought up and stopped on `time`, the
+/// host's, given beside its spawner (its start limit, checks and stop
+/// graces). Awaited on the
+/// caller's tokio runtime until the child has ended: it starts no
+/// runtime, no thread and no task of its own.
 pub async fn probe(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
     socket_dir: &Path,
     output: Arc<dyn ChildOutput>,
-    spawn: Arc<dyn Spawn>,
+    (spawn, time): (Arc<dyn Spawn>, Arc<dyn Time>),
     input: Input,
 ) -> Probed {
     let mut steps = Vec::new();
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
     };
-    let routed = supervisor(component, languages, supervision, socket_dir, output, spawn);
+    let routed = supervisor(
+        component,
+        languages,
+        supervision,
+        socket_dir,
+        (output, spawn, time),
+    );
     let supervisor = match routed {
         Ok(supervisor) => supervisor,
         Err(refused) => {
@@ -289,14 +297,13 @@ fn failed_at(refused: &HostError) -> Step {
 }
 
 /// A supervisor of `component` that is never asked to restart it, its
-/// child's output routed by `output` and copied on `spawn`.
+/// child's output routed by `output` and copied on `spawn`, on `time`.
 fn supervisor(
     component: &ComponentConfig,
     languages: &Languages,
     supervision: &Supervision,
     given: &Path,
-    output: Arc<dyn ChildOutput>,
-    spawn: Arc<dyn Spawn>,
+    (output, spawn, time): (Arc<dyn ChildOutput>, Arc<dyn Spawn>, Arc<dyn Time>),
 ) -> Result<Supervisor, HostError> {
     let language =
         languages
@@ -322,8 +329,9 @@ fn supervisor(
         link: Default::default(),
         output,
         spawn,
-        time: Arc::new(crate::TokioTime::new()),
+        time,
         observer: unobserved(),
+        metrics: None,
     })
 }
 

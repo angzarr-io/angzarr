@@ -68,7 +68,10 @@ runtime is retired and to be brought back (README, "Retired").
   `wasm32-unknown-unknown` (`just wasm`, `just wasm-router`).
 - Only the root `Cargo.toml` profiles apply: `dev` and `test` build the
   workspace's crates at `opt-level` 0 and every dependency at 2, with `debug = 0`
-  (built for build speed); `release` is size-optimised with `panic = "abort"`. The `angzarr-project` rev moves only when the spec itself is bumped,
+  (built for build speed); `release` is size-optimised with `panic = "abort"`.
+  Every non-production build is `dev` or `test` (`build`, `build-portable`,
+  `wasm`, `wasm-router`); angzarr-build's `tests/local` apps, workspaces of
+  their own, repeat the `dev` and `test` profiles. The `angzarr-project` rev moves only when the spec itself is bumped,
   never in passing.
 - The codegen constants `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV` name a
   commit already on main: a generated app is an external consumer. Move them in

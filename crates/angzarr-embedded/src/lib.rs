@@ -196,7 +196,7 @@ pub use angzarr_bus;
 pub use angzarr_ports;
 /// The host's time: what the kernel waits, times and draws on
 /// ([`Kernel::time_with`]); and the curve every backoff waits on.
-pub use angzarr_ports::time::{Backoff, Inert, Time};
+pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
 pub use angzarr_ports::Spawn;
 /// A payload in memory, and the application's codec port: what the kernel
 /// hands its handlers typed, and what its generated [`MessageCodec`]
@@ -247,8 +247,8 @@ pub use handle::catch_up::{
 pub use handle::dlq_admin::{Deleted, DlqAdminError, Released, Replayed};
 pub use handle::restart_lift::Lifted;
 pub use handle::{
-    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_RACE_RUNS,
-    DEFAULT_WINDOW_CAP,
+    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_METRICS,
+    DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
 pub use managed::ProcessManager;

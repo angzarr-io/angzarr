@@ -6,7 +6,8 @@
 //! inside its transaction, whether by an error, a panic, or its future
 //! dropped between `BEGIN` and `COMMIT`, lands nothing, and the next write
 //! lands. A test holds a transaction open with the store's stall
-//! (`super::stall`), never with a sleep.
+//! (`super::stall`, the store's `Midway` as a test implements it), never
+//! with a sleep.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -53,10 +54,10 @@ fn spawn_append(
 #[tokio::test]
 async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = open(&path).await.unwrap();
+    let (store, stall) = open(&path).await.unwrap().stalled();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     {
         let doomed = [page(1, 2), page(2, 2)];
         let write = append(&store, s, 1, &doomed);
@@ -88,10 +89,11 @@ async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands
 #[tokio::test]
 async fn a_write_that_panics_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let s = stream(1);
     append(&*store, s, 0, &[page(0, 1)]).await.unwrap();
-    let held = store.stall.arm(Point::Write, Then::Panic);
+    let held = stall.arm(Point::Write, Then::Panic);
     let task = spawn_append(&store, 1, 1, vec![page(1, 2)]);
     held.reached.notified().await;
     held.release.notify_one();
@@ -110,9 +112,10 @@ async fn a_write_that_panics_inside_its_transaction_lands_nothing_and_the_next_l
 #[tokio::test]
 async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let s = stream(1);
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     let task = spawn_append(&store, 1, 0, vec![page(0, 1)]);
     held.reached.notified().await;
     task.abort();
@@ -129,12 +132,12 @@ async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands
 async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
     use angzarr_ports::Purge;
     let path = database();
-    let store = open(&path).await.unwrap();
+    let (store, stall) = open(&path).await.unwrap().stalled();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    let held = store.stall.arm(Point::Purge, Then::Continue);
+    let held = stall.arm(Point::Purge, Then::Continue);
     {
         let purge = store.purge(s, 2);
         tokio::pin!(purge);
@@ -155,10 +158,11 @@ async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
 #[tokio::test]
 async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let (s, t) = (stream(1), stream(2));
     append(&*store, t, 0, &[page(0, 1)]).await.unwrap();
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     let write = spawn_append(&store, 1, 0, vec![page(0, 2)]);
     held.reached.notified().await;
     let read = tokio::time::timeout(UNBLOCKED, store.read(t, 0, None)).await;
@@ -188,12 +192,13 @@ async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
 #[tokio::test]
 async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let (s, t) = (stream(1), stream(2));
     append(&*store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    let held = store.stall.arm(Point::Read, Then::Continue);
+    let held = stall.arm(Point::Read, Then::Continue);
     let reader = Arc::clone(&store);
     let read = tokio::spawn(async move { reader.read(stream(1), 1, Some(2)).await });
     held.reached.notified().await;
@@ -370,10 +375,11 @@ impl angzarr_ports::WriteLockHook for Told {
 #[tokio::test]
 async fn a_hooked_write_tells_its_hook_while_it_holds_the_write_lock() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     assert_eq!(store.lock_wait(), Some(super::BUSY_TIMEOUT));
     let told = Arc::new(Told::default());
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     let task = {
         let (store, told) = (Arc::clone(&store), Arc::clone(&told));
         tokio::spawn(async move {

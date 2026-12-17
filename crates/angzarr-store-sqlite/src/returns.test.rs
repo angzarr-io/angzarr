@@ -196,12 +196,13 @@ async fn a_call_answers_without_waiting_for_any_connection_on_its_way_back() {
     use crate::sqlite::stall::{Point, Then};
 
     let path = crate::test_database::database();
-    let store = Arc::new(crate::test_database::open(&path).await.unwrap());
+    let (store, stall) = crate::test_database::open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let stream = main_stream("tasks", 1);
     append(&*store, stream, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    let held = store.stall.arm(Point::Read, Then::Continue);
+    let held = stall.arm(Point::Read, Then::Continue);
     let reader = Arc::clone(&store);
     let read = tokio::spawn(async move { reader.read(stream, 0, Some(2)).await });
     held.reached.notified().await;

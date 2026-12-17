@@ -18,10 +18,10 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo};
-use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError};
+use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError, UnixTime};
 use file_system::{Fs, Open};
 use os::Mode;
 use prost_types::Timestamp;
@@ -31,9 +31,7 @@ use sqlx::Connection;
 
 use crate::connect::{Backer, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{
-    backup_unbacked, backup_uncreatable, migrations_pending, unavailable, SqlError,
-};
+use crate::error::{backup_uncreatable, migrations_pending, unavailable, SqlError};
 use crate::returns::Returns;
 use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
 use crate::statements;
@@ -129,8 +127,8 @@ fn installed_on(version: i64, text: &str) -> Result<Timestamp, StoreError> {
 /// sorts as it happened: prost-types' RFC 3339 text of its second, its
 /// separators dropped, then its milliseconds. Before the epoch is the
 /// epoch.
-pub(crate) fn utc_stamp(at: SystemTime) -> String {
-    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+pub(crate) fn utc_stamp(at: UnixTime) -> String {
+    let since = at.since_epoch();
     let second = Timestamp {
         seconds: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
         nanos: 0,
@@ -145,7 +143,7 @@ pub(crate) fn utc_stamp(at: SystemTime) -> String {
 /// Where a backup named for `path`, at level `applied`, taken at `at`, is
 /// written: `<path>.pre-<applied>-<UTC time>`, beside the store when
 /// `path` is the store's own file.
-pub(crate) fn backup_path(path: &Path, applied: u64, at: SystemTime) -> PathBuf {
+pub(crate) fn backup_path(path: &Path, applied: u64, at: UnixTime) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".pre-{applied}-{}", utc_stamp(at)));
     path.with_file_name(name)
@@ -250,7 +248,8 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
 }
 
 /// Where and how a migration backs a store up: on a connection of the
-/// store's read units, named for `at`, taken by `backer` (none: refused).
+/// store's read units, named for `at`, taken by `backer` (none: no
+/// backup is taken).
 #[derive(Clone, Copy)]
 pub(crate) struct Backing<'a> {
     reads: &'a SqlitePool,
@@ -277,12 +276,12 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
 /// Back the store up as `backing` says, as it stands, through a read
 /// unit's connection: the caller holds the write lock on another, with
 /// nothing written yet, so this reads the store as it was. Named by the
-/// backer's time, made on its filesystem; with no backer, refused
-/// (`angzarr-store-sqlite-backup-unbacked`), nothing made.
+/// backer's time, made on its filesystem; with no backer, none is
+/// taken and the migration goes on (the owner's ruling).
 async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(), StoreError> {
     let level = applied.iter().map(|r| r.version).max().unwrap_or(0);
     let Some(backer) = backing.backer else {
-        return Err(backup_unbacked(backing.at));
+        return Ok(());
     };
     let dest = backup_path(backing.at, level, backer.time.now());
     let mut conn = backing

@@ -660,8 +660,8 @@ impl Time for At {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        UNIX_EPOCH + std::time::Duration::from_millis(self.millis)
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from_since_epoch(std::time::Duration::from_millis(self.millis))
     }
 
     fn draw(&self) -> f64 {
@@ -699,18 +699,18 @@ fn a_sample_is_the_hosts_now_and_a_uuid_v7_of_it_from_its_draws() {
     );
 }
 
-/// Why: a host's clock may stand before the epoch (a test's, a broken
-/// one): sampling it must not panic or wrap, and a NaN draw must not
-/// either: the epoch, and no random bits.
+/// Why: a host's clock may stand at its floor, the epoch (a test's, a
+/// broken one), and its draw be NaN: sampling them must not panic or
+/// wrap: the epoch, and no random bits.
 #[test]
-fn a_sample_before_the_epoch_or_of_a_nan_draw_is_the_epoch() {
+fn a_sample_at_the_epoch_of_a_nan_draw_is_the_epoch() {
     struct Before;
     impl Time for Before {
         fn sleep(&self, _after: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
             Box::pin(std::future::ready(()))
         }
-        fn now(&self) -> std::time::SystemTime {
-            UNIX_EPOCH - std::time::Duration::from_secs(1)
+        fn now(&self) -> crate::UnixTime {
+            crate::UnixTime::EPOCH
         }
         fn draw(&self) -> f64 {
             f64::NAN

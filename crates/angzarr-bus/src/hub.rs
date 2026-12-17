@@ -27,9 +27,10 @@
 //!   as a delivery of the head's last event, so what both carry is handed
 //!   once.
 //! - **The restart cursor** (the owner's amendment of decision 14.166;
-//!   [`Hub::restarting`]): once a subscription whose positions the hub's
-//!   store keeps is attached, the hub reads what changed since the
-//!   change-feed cursor saved for it and catches up, as a triggered
+//!   [`Hub::restarting`]): the hub reads the change-feed cursor saved for
+//!   a subscription whose positions its store keeps before it opens the
+//!   subscription's transport; once attached, it reads what changed since
+//!   that cursor and catches up, as a triggered
 //!   catch-up, each stream of its scope past its mark, so an event
 //!   committed and never handed before a crash is handed at the next start
 //!   though its stream gets no other event. The cursor advances once
@@ -108,10 +109,11 @@
 //!   a triggered catch-up too, which the serve running the subscription
 //!   takes once its transport is attached. A serve that ends on a store
 //!   lost for good tells the standing, which answers every catch-up asked
-//!   with the loss: no serve of the bus runs again. A catch-up asked with
-//!   nobody waiting on it ([`Standing::ask`]) is filled again each time
-//!   its fill is held, after the hold's delay, as a broker redelivers a
-//!   held delivery.
+//!   with the loss: no serve of the bus runs again. A hub dropped answers
+//!   every catch-up asked of it with its component stopped. A catch-up
+//!   asked with nobody waiting on it ([`Standing::ask`]) is filled again
+//!   each time its fill is held, after the hold's delay, as a broker
+//!   redelivers a held delivery.
 
 use std::collections::BTreeMap;
 use std::future::{poll_fn, Future};
@@ -500,6 +502,15 @@ where
     }
 }
 
+/// A hub dropped serves nothing again: its standing answers every
+/// catch-up asked of it at once ([`Standing`]), never left waiting for a
+/// serve.
+impl<T, P, D: Dispatch, R> Drop for Hub<'_, T, P, D, R> {
+    fn drop(&mut self) {
+        self.standing.ended();
+    }
+}
+
 /// A stream as the hub tells streams apart.
 type Key = (String, Vec<u8>, Option<String>);
 
@@ -825,8 +836,9 @@ impl Drop for Taking<'_> {
 /// the start (decision 14.166): a stream is caught up through its lane
 /// when an event of it arrives, from its mark, or from 0 for a stream it
 /// holds none of; a broker's retention never bounds what it reaches.
-/// Beside the run, its restart cursor is followed ([`Serve::following`]):
-/// what changed since it is caught up once the transport is attached.
+/// Its restart cursor is read before the transport opens and followed
+/// beside the run ([`Serve::following`]): what changed since it is caught
+/// up once the transport is attached.
 async fn started<'s, T, P, D, R, F>(
     transport: &'s T,
     sink: &Subscribed<'_, 's, P, D, R, F>,

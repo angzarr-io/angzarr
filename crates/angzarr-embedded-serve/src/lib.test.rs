@@ -100,13 +100,22 @@ async fn served_app_of(
     let read_half = reads(store, exposed(&app), &app);
     let (commands, _) = served_app(app);
     let spawn: Arc<dyn Spawn> = Arc::new(TokioSpawn::current());
-    let served = edge(commands, read_half, Allowed(allowlist), spawn.clone());
+    let served = edge(
+        commands,
+        read_half,
+        Allowed(allowlist),
+        spawn.clone(),
+        Arc::new(angzarr_embedded_host::TokioTime::new()),
+    );
     let listener =
         Listener::tcp("127.0.0.1:0".parse().expect("an address")).declare(Arrival::Loopback);
-    let running = serve(Server::builder(spawn).listen(listener), served)
-        .bind()
-        .await
-        .expect("bound");
+    let running = serve(
+        Server::builder(spawn, Arc::new(angzarr_embedded_host::TokioTime::new())).listen(listener),
+        served,
+    )
+    .bind()
+    .await
+    .expect("bound");
     let addr = match running.bound().endpoints() {
         [BoundEndpoint::Tcp { addr, .. }] => *addr,
         other => panic!("one TCP endpoint: {other:?}"),

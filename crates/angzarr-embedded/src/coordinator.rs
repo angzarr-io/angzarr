@@ -369,7 +369,8 @@ pub(crate) async fn upcast(registry: &Registry, command: &Identified) -> Result<
 }
 
 /// The read half of step 3: the input's payload upcast, then the stream's
-/// history ([`read_history`]), its snapshot usable by the registry's rules.
+/// history ([`read_history`]), its snapshot usable by the registry's rules
+/// and read only for an aggregate declaring its state.
 pub(crate) async fn read<S: Store>(
     port: &mut StorePort<'_, S>,
     registry: &Registry,
@@ -377,7 +378,8 @@ pub(crate) async fn read<S: Store>(
 ) -> Result<Loaded, KernelError> {
     let current = upcast(registry, command).await;
     let usable = |s: &Snapshot| registry.snapshot_usable(command.aggregate(), s);
-    let (history, head) = read_history(port, command.cover(), usable).await?;
+    let snapshotted = registry.catalog().snapshotted(command.aggregate());
+    let (history, head) = read_history(port, command.cover(), snapshotted, usable).await?;
     Ok(Loaded {
         current,
         history,
@@ -387,17 +389,23 @@ pub(crate) async fn read<S: Store>(
 
 /// `stream`'s history and its head, as step 3 loads it: the state the
 /// port's cache holds of it, else the newest snapshot the store holds,
-/// either only if `usable` takes it, and the events after it. A snapshot
+/// either only if `usable` takes it, and the events after it. A component
+/// not `snapshotted` (one declaring no state, decision 14.170) has none:
+/// neither the cache nor the store is asked, and its stream is read from
+/// its first event. A snapshot
 /// at or past the head is not usable: the stream is read from 0, and the
 /// cache forgets it. A usable snapshot the store answered is kept in the
 /// cache (filled on demand, decision 14.166).
 pub(crate) async fn read_history<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
+    snapshotted: bool,
     usable: impl Fn(&Snapshot) -> bool,
 ) -> Result<(History, u64), KernelError> {
-    let snapshot = match port.cached_state(stream).filter(|s| usable(s)) {
+    let cached = snapshotted.then(|| port.cached_state(stream)).flatten();
+    let snapshot = match cached.filter(|s| usable(s)) {
         Some(cached) => Some(cached),
+        None if !snapshotted => None,
         None => {
             let stored = port.read_snapshot(stream).await;
             let stored = stored.map_err(KernelError::Store)?.filter(|s| usable(s));

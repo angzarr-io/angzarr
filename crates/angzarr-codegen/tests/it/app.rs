@@ -181,6 +181,35 @@ fn a_generated_manifest_depends_on_angzarr_proto_at_the_embedded_rev() {
     assert!(manifest.contains(&line), "{manifest}");
 }
 
+/// The owner's ruling: a generated app is a workspace of its own, which
+/// reads none of this repository's profiles, so its manifest carries the
+/// same `dev` and `test` profiles as the root `Cargo.toml` (its own crate
+/// unoptimised, every dependency at opt-level 2, built once and reused),
+/// and no `release` profile, which is the app's own choice. Guards a
+/// generated manifest that drifts from the root's profiles or sets release.
+#[test]
+fn a_generated_manifest_carries_the_roots_dev_and_test_profiles_and_no_release() {
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let manifest: toml::Table = file(&files, "Cargo.toml").source.parse().unwrap();
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
+    let root: toml::Table = std::fs::read_to_string(root).unwrap().parse().unwrap();
+    let profiles = |table: &toml::Table| table.get("profile").and_then(|p| p.as_table()).cloned();
+    let (generated, root) = (
+        profiles(&manifest).expect("profiles"),
+        profiles(&root).unwrap(),
+    );
+    for name in ["dev", "test"] {
+        assert_eq!(generated.get(name), root.get(name), "the {name} profile");
+    }
+    let dependencies = |profile: &str| generated[profile]["package"]["*"]["opt-level"].clone();
+    assert_eq!(dependencies("dev"), toml::Value::Integer(2));
+    assert_eq!(dependencies("test"), toml::Value::Integer(2));
+    assert!(
+        !generated.contains_key("release"),
+        "release is the app's own"
+    );
+}
+
 #[test]
 fn a_domain_crate_with_no_wire_path_has_no_wire_module() {
     let seeded = AppSeed {
@@ -404,6 +433,25 @@ fn the_generated_main_hands_the_host_its_runtimes_spawner() {
     ] {
         assert!(main.contains(handed), "{handed}:\n{main}");
     }
+}
+
+/// The generated main shuts the application down once its driver
+/// returns, whether the driver succeeded or not, and awaits it: the
+/// store `run` opened is closed then, its write-ahead log checkpointed,
+/// and the children stopped in order. A main that only drops the App
+/// leaves the WAL unmerged and the store's close unawaited.
+#[test]
+fn the_generated_main_shuts_the_application_down_after_its_driver() {
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let main = &file(&files, "src/main.rs").source;
+    let driven = main.find("let driven = driver::drive(&app).await;");
+    let stopped = main.find("let stopped = app.shutdown().await;");
+    let answered = main.find("driven?;");
+    assert!(
+        driven.is_some() && driven < stopped && stopped < answered,
+        "driven, then shut down, then answered:\n{main}"
+    );
+    assert!(main.contains("stopped.stores?;"), "{main}");
 }
 
 #[test]
@@ -1312,9 +1360,9 @@ fn the_default_manifest_pins_angzarr_build_in_its_own_repository() {
     let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
     let manifest = &file(&files, "Cargo.toml").source;
     let expected = format!(
-        "angzarr-build = {{ git = \"{ANGZARR_BUILD_GIT}\", rev = \"{ANGZARR_BUILD_REV}\" }}\n"
+        "\n[build-dependencies]\nangzarr-build = {{ git = \"{ANGZARR_BUILD_GIT}\", rev = \"{ANGZARR_BUILD_REV}\" }}\n"
     );
-    assert!(manifest.ends_with(&expected), "{manifest}");
+    assert!(manifest.contains(&expected), "{manifest}");
 }
 
 /// A pin is a full commit hash, never a branch or an abbreviation.

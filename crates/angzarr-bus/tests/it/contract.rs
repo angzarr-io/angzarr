@@ -102,8 +102,8 @@ impl angzarr_bus::Time for Soon {
         }
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> angzarr_ports::time::UnixTime {
+        angzarr_ports::time::UnixTime::EPOCH
     }
 
     fn draw(&self) -> f64 {
@@ -122,8 +122,8 @@ impl angzarr_bus::Time for Never {
         Box::pin(std::future::pending())
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> angzarr_ports::time::UnixTime {
+        angzarr_ports::time::UnixTime::EPOCH
     }
 
     fn draw(&self) -> f64 {
