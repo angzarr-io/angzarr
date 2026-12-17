@@ -27,6 +27,11 @@
 //!   next stream goes on), or [`CatchUpOutcome::Halted`] when the handler
 //!   is halted, which ends the call. This runtime keeps no operator
 //!   suspension, so it never answers SUSPENDED.
+//! - **From the start** ([`Kernel::catch_up_from_start`]; decision 14.172,
+//!   for owner review): a projector that keeps its own position is told
+//!   to clear the scope (`ProjectorService.Clear`), then caught up from
+//!   sequence 0; any other handler is refused, its positions never moving
+//!   back.
 //! - **A handler a bus serves** (one the registry does not hold, a bus's
 //!   subscription) is caught up through its bus
 //!   ([`angzarr_bus::Standing::catch_up`]): the serve that runs it hands
@@ -447,6 +452,61 @@ impl<'k> Kernel<'k> {
             }
         }
         Ok(answers)
+    }
+
+    /// CatchUp from the start (`CatchUpRequest.from_start`; decision
+    /// 14.172, for owner review): a projector that keeps its own position
+    /// told to clear `scope` (`ProjectorService.Clear`: the named stream;
+    /// every stream of `aggregate`'s; or, `Behind(None)`, all it holds),
+    /// under the store's identity, and only once it answered, caught up as
+    /// [`Kernel::catch_up`] does, each stream from sequence 0. Its rebuild:
+    /// angzarr never moves a position back, so a projector that ignores
+    /// what it holds is told to forget it first. Refused
+    /// [`CatchUpError::RequestInvalid`] (`from_start`) for any other
+    /// handler, whose positions angzarr keeps and never moves back, nothing
+    /// handed; a Clear that fails is [`CatchUpError::PositionUnanswered`],
+    /// nothing handed.
+    pub async fn catch_up_from_start<S: Store + ListStreams + Processed>(
+        &self,
+        store: &S,
+        component: &str,
+        scope: CatchUpScope,
+        sampled: &Sampled,
+    ) -> Result<Vec<StreamCaughtUp>, CatchUpError> {
+        let handler = self.handler_named(component)?;
+        let Some(keeper) = handler.keeper() else {
+            return Err(CatchUpError::RequestInvalid {
+                field: "from_start",
+            });
+        };
+        let (streams, all) = match &scope {
+            CatchUpScope::Stream(cover) => {
+                valid_stream(cover)?;
+                self.sources_read(component, Some(&cover.aggregate))?;
+                (vec![cover.clone()], false)
+            }
+            CatchUpScope::Behind(None) => (Vec::new(), true),
+            CatchUpScope::Behind(Some(aggregate)) => {
+                self.sources_read(component, Some(aggregate))?;
+                let listed = store.list_streams(Some(aggregate)).await;
+                let listed = listed.map_err(unavailable)?;
+                (listed.into_iter().map(|(cover, _)| cover).collect(), false)
+            }
+        };
+        let identity = store.identity().await.map_err(unavailable)?;
+        let clear = angzarr_router::cpb::ClearRequest {
+            streams,
+            all,
+            store: identity.map(|id| crate::kept::stamp(&id)),
+        };
+        keeper
+            .clear(&clear)
+            .await
+            .map_err(|error| CatchUpError::PositionUnanswered {
+                component: component.to_string(),
+                cause: coded_diagnostic::Report::of(&KernelError::Router(error)),
+            })?;
+        self.catch_up(store, component, scope, sampled).await
     }
 
     /// The event handler the registry runs as `component`, else the

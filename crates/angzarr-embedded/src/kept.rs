@@ -20,11 +20,18 @@
 //! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
 //!   with a [`KeptPositions`]).
 //!
-//! For the owner's review (decision 14.172), **the store's identity**:
-//! every inline and caught-up ask carries the store's identity
-//! ([`EventStore::identity`](angzarr_ports::EventStore::identity)), and a
-//! projector asked under another than the one it stamped clears itself
-//! before it answers. A bus's tracker asks under none: it holds no store.
+//! Two parts are for the owner's review (decision 14.172):
+//!
+//! - **The store's identity.** Every inline and caught-up ask carries the
+//!   store's identity ([`EventStore::identity`](angzarr_ports::EventStore::identity)),
+//!   and a projector asked under another than the one it stamped clears
+//!   itself before it answers. A bus's tracker asks under none: it holds
+//!   no store.
+//! - **Purge and rebuild.** A purge's tombstone is handed to it as any
+//!   event, from its answered position: it is the notice, and the
+//!   projector drops the stream's rows on it. A rebuild is
+//!   [`Kernel::catch_up_from_start`](super::Kernel::catch_up_from_start):
+//!   `Clear`, then a catch-up from sequence 0.
 //!
 //! A projector that cannot answer has failed, under
 //! `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`

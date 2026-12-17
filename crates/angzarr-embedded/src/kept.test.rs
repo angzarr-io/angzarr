@@ -40,6 +40,8 @@ struct Db {
     /// The store identity its positions are of, stamped beside them
     /// (decision 14.172, for owner review).
     stamped: Option<Vec<u8>>,
+    /// What each Clear asked it to clear: `None` for all, else the streams.
+    cleared: Vec<Option<Vec<Vec<u8>>>>,
 }
 
 impl Db {
@@ -168,8 +170,18 @@ impl PositionKeeper for Viewed {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         let mut db = self.db();
         db.stamp(req.store.as_ref());
-        db.view.clear();
-        db.positions.clear();
+        if req.all {
+            db.view.clear();
+            db.positions.clear();
+            db.cleared.push(None);
+        } else {
+            let rows: Vec<Vec<u8>> = req.streams.iter().map(row).collect();
+            for at in &rows {
+                db.view.remove(at);
+                db.positions.remove(at);
+            }
+            db.cleared.push(Some(rows));
+        }
         Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
     }
 }
@@ -205,9 +217,16 @@ impl crate::angzarr_router::router::ProjectorHandler for Viewed {
         let Some(next) = book.next_sequence.as_ref().map(|n| n.sequence) else {
             return Ok(cpb::ProjectResponse::default());
         };
-        // One transaction: the view and the position, together.
+        // One transaction: the view and the position, together. A purge's
+        // tombstone drops the stream's rows (decision 14.172, for owner
+        // review: the tombstone is the notice).
         let view = db.view.entry(row(&stream)).or_default();
-        view.extend(fresh.iter().map(|page| page.plain_sequence()));
+        for page in fresh {
+            match angzarr_ports::tombstone::is(page) {
+                true => view.clear(),
+                false => view.push(page.plain_sequence()),
+            }
+        }
         let last = next.checked_sub(1).max(held);
         if let Some(last) = last {
             db.positions.insert(row(&stream), (stream.clone(), last));
@@ -360,6 +379,97 @@ async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all()
     );
     let identity = store.identity().await.unwrap().unwrap();
     assert_eq!(viewed.db().stamped, Some(identity.as_bytes().to_vec()));
+}
+
+/// Owner review (decision 14.172, a purge's notice): a purge's tombstone
+/// is handed to a self-positioned projector as any event is, from its
+/// answered position, so it drops the stream's rows and records the
+/// tombstone's sequence in one commit; nothing is written for it in the
+/// store. Guards a purge that announces through angzarr's own position (a
+/// projector keeping its own would be handed nothing, or the tombstone
+/// with a position written for it), leaving the purged rows in its view.
+#[cfg(feature = "purge")]
+#[test]
+fn a_purges_tombstone_drops_a_self_positioned_projectors_rows() {
+    let store = MemoryStore::new();
+    let stream = cover("account", 1);
+    let viewed = Viewed::default();
+    let ours = viewing(&viewed);
+    for n in 1..=3 {
+        handled(&store, &ours, nth(n), n as i64);
+    }
+    assert_eq!(viewed.view(&stream), [0, 1, 2]);
+    let kernel = Kernel::new(&ours).on_retryable(no_retries());
+    let sampled = at(10);
+    let purged = kernel.purge(&store, crate::toys::sref(&stream), 3, &sampled);
+    assert_eq!(purged.ready().unwrap(), 3);
+    assert!(viewed.view(&stream).is_empty(), "its rows dropped");
+    assert_eq!(viewed.holds(&stream), Some(3), "the tombstone recorded");
+    assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
+}
+
+/// Owner review (decision 14.172, a rebuild that clears): a catch-up from
+/// the start tells a self-positioned projector to clear the stream, under
+/// the store's identity, before anything is handed, then hands it from 0;
+/// its view rebuilt whole. Guards a "replay from 0" that only redelivers:
+/// the projector, ignoring what it holds, would change nothing.
+#[test]
+fn a_catch_up_from_the_start_clears_a_self_positioned_projector_first() {
+    let store = MemoryStore::new();
+    let stream = cover("account", 1);
+    let viewed = Viewed::default();
+    let ours = viewing(&viewed);
+    for n in 1..=3 {
+        handled(&store, &ours, nth(n), n as i64);
+    }
+    viewed.db().view.insert(row(&stream), vec![99]);
+    let kernel = Kernel::new(&ours);
+    let scope = crate::CatchUpScope::Stream(stream.clone());
+    let caught = kernel
+        .catch_up_from_start(&store, VIEW, scope, &at(30))
+        .ready();
+    let answered: Vec<_> = caught
+        .unwrap()
+        .iter()
+        .map(|c| (c.from_position, c.position))
+        .collect();
+    assert_eq!(answered, [(None, 3)], "from 0 to the head");
+    assert_eq!(
+        viewed.db().cleared,
+        [Some(vec![row(&stream)])],
+        "the stream, cleared"
+    );
+    assert_eq!(viewed.view(&stream), [0, 1, 2], "rebuilt whole");
+}
+
+/// A catch-up from the start of a handler whose positions angzarr keeps is
+/// refused INVALID_ARGUMENT, field `from_start`, nothing handed: angzarr
+/// never moves its own positions back. Guards a rebuild that rewinds a
+/// store-tracked handler and hands a policy its history twice.
+#[test]
+fn a_catch_up_from_the_start_of_a_tracked_handler_is_refused() {
+    let store = MemoryStore::new();
+    let mut ours = registry();
+    ours.handler_projector(&["account"], Plain).unwrap();
+    handled(&store, &ours, nth(1), 1);
+    let kernel = Kernel::new(&ours);
+    let scope = crate::CatchUpScope::Behind(None);
+    let plain = "projector-account-plain";
+    let refused = kernel
+        .catch_up_from_start(&store, plain, scope, &at(30))
+        .ready();
+    let refused = refused.unwrap_err();
+    assert_eq!(
+        refused,
+        crate::CatchUpError::RequestInvalid {
+            field: "from_start"
+        }
+    );
+    assert_eq!(
+        position(&store, plain, &cover("account", 1)),
+        1,
+        "not moved back"
+    );
 }
 
 /// A catch-up hands a self-positioned projector each behind stream from
