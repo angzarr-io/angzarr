@@ -149,6 +149,13 @@ impl<'k> Kernel<'k> {
             .await
     }
 
+    /// What every outbox owner owes, resent: the host's resend, on its
+    /// own clock. Not yet: resends nothing.
+    pub async fn resend_owed<S: Store>(&self, store: &S) -> Result<(), KernelError> {
+        let _unsent = store;
+        Ok(())
+    }
+
     /// What opening a subscription answers of `relayed`, the owed work it
     /// relayed in `run`, once settled ([`Self::settled`]): a store failure,
     /// a relayed step's or one keeping the dead letters the steps raised,
