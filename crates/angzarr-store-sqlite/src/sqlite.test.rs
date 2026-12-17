@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_ports::contract::{
@@ -36,7 +36,8 @@ use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
 
-use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use super::{into_wal, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use crate::test_database::pause;
 use crate::test_database::{database, open, open_existing, open_in_memory, Database};
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
@@ -1433,14 +1434,6 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     assert_eq!(store.covers("tasks").await, Ok(vec![]));
     assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
     drop((store, writer));
-}
-
-#[tokio::test]
-async fn a_pause_lasts_as_long_as_it_says() {
-    let started = Instant::now();
-    pause(Duration::from_millis(30)).await;
-    assert!(started.elapsed() >= Duration::from_millis(30));
-    pause(Duration::ZERO).await;
 }
 
 /// Each way a database's applied migrations can disagree with this build's

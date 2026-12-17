@@ -451,65 +451,6 @@ pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, 
     })
 }
 
-#[cfg(test)]
-pub(crate) use pausing::pause;
-
-/// A pause, for the tests' racing writers.
-#[cfg(test)]
-mod pausing {
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::{Arc, Mutex, PoisonError};
-    use std::task::{Context, Poll, Waker};
-    use std::time::{Duration, Instant};
-
-    /// A future ready once `duration` has passed. The crate drives no
-    /// runtime and so has no timer to ask for: a thread sleeps the time out
-    /// and wakes the task.
-    pub(crate) fn pause(duration: Duration) -> Pause {
-        Pause {
-            until: Instant::now() + duration,
-            waker: None,
-        }
-    }
-
-    /// See [`pause`].
-    pub(crate) struct Pause {
-        until: Instant,
-        /// The task to wake, shared with the sleeping thread once it is
-        /// started.
-        waker: Option<Arc<Mutex<Option<Waker>>>>,
-    }
-
-    impl Future for Pause {
-        type Output = ();
-
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-            if Instant::now() >= self.until {
-                return Poll::Ready(());
-            }
-            let waker = Some(cx.waker().clone());
-            match &self.waker {
-                Some(shared) => *shared.lock().unwrap_or_else(PoisonError::into_inner) = waker,
-                None => {
-                    let shared = Arc::new(Mutex::new(waker));
-                    let woken = Arc::clone(&shared);
-                    let until = self.until;
-                    std::thread::spawn(move || {
-                        std::thread::sleep(until.saturating_duration_since(Instant::now()));
-                        let waker = woken.lock().unwrap_or_else(PoisonError::into_inner).take();
-                        if let Some(waker) = waker {
-                            waker.wake();
-                        }
-                    });
-                    self.waker = Some(shared);
-                }
-            }
-            Poll::Pending
-        }
-    }
-}
-
 /// A hold inside a transaction, for the tests that cancel, panic or race
 /// a call while it is between its `BEGIN` and its `COMMIT`: no timing.
 #[cfg(test)]
