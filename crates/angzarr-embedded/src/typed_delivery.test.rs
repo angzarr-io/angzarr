@@ -564,6 +564,11 @@ fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
         );
     }
     assert_eq!(codec.decodes(), 2, "once per event, not per subscription");
+    assert_eq!(
+        codec.encodes(),
+        0,
+        "the bytes each subscription's request holds are the ones read, never encoded again"
+    );
 }
 
 /// A SIMPLE call's resend is a DUPLICATE whose named projector is handed

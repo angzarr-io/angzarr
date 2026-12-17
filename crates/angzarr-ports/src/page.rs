@@ -68,7 +68,8 @@ impl Page {
 
     fn with(page: EventPage, event: impl FnOnce(Any) -> Message) -> Page {
         let body = page.body.map(|body| match body {
-            event_page::Body::Event(any) => PageBody::Event(event(any)),
+            // Kept beside the value: encoding the page again is free.
+            event_page::Body::Event(any) => PageBody::Event(event(any.clone()).decoded_from(any)),
             event_page::Body::MetaEvent(meta) => PageBody::MetaEvent(meta),
         });
         Page {
@@ -78,19 +79,20 @@ impl Page {
         }
     }
 
-    /// As bytes: its event encoded by `codec`, or as it is where it is
-    /// carried opaque. [`CodecError::Unencodable`] for a value of a type
-    /// the codec does not know.
+    /// As bytes: its event as the bytes it came with (decoded from them,
+    /// or carried opaque), else encoded by `codec`:
+    /// [`CodecError::Unencodable`] for a value of a type the codec does
+    /// not know.
     pub fn encoded(&self, codec: &dyn Codec) -> Result<EventPage, CodecError> {
         let body = match &self.body {
             None => None,
             Some(PageBody::MetaEvent(meta)) => Some(event_page::Body::MetaEvent(meta.clone())),
-            Some(PageBody::Event(message)) => {
-                Some(event_page::Body::Event(match message.as_opaque() {
+            Some(PageBody::Event(message)) => Some(event_page::Body::Event(
+                match message.as_opaque().or(message.bytes()) {
                     Some(any) => any.clone(),
                     None => codec.encode(message)?,
-                }))
-            }
+                },
+            )),
         };
         Ok(EventPage {
             meta: self.meta.clone(),

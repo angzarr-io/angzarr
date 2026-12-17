@@ -63,16 +63,36 @@ fn known() -> Any {
 }
 
 /// Why: a page decoded and encoded again must be the bytes the store holds
-/// (no persisted-format change), its event typed in between.
+/// (no persisted-format change), its event typed in between; and, as a
+/// page decoded keeps the bytes it came from, encoding it again costs no
+/// encode: a bus hands one page to each of its subscriptions, and each
+/// handler's request holds its bytes.
 #[test]
-fn test_a_known_event_is_decoded_to_its_value_and_encoded_to_its_bytes() {
+fn test_a_decoded_event_is_typed_and_encoded_again_to_its_bytes_without_an_encode() {
     let codec = Counted::default();
     let page = Page::decoded(stored(known()), &codec);
     assert_eq!(page.plain_sequence(), 4);
     let event = page.event().expect("an event");
     assert_eq!(event.downcast_ref::<Sequence>(), Some(&Sequence::at(9)));
-    assert_eq!(page.encoded(&codec), Ok(stored(known())));
+    for _ in 0..3 {
+        assert_eq!(page.encoded(&codec), Ok(stored(known())));
+    }
     assert_eq!(codec.decodes.load(Ordering::SeqCst), 1);
+    assert_eq!(codec.encodes.load(Ordering::SeqCst), 0);
+}
+
+/// Why: a value made in memory has no bytes to keep: it is encoded, once
+/// per encoding asked.
+#[test]
+fn test_a_value_made_in_memory_is_encoded() {
+    let codec = Counted::default();
+    let made = Message::new(Sequence::type_url(), Sequence::at(9));
+    let page = Page {
+        sequence: Some(Sequence::at(4)),
+        meta: None,
+        body: Some(PageBody::Event(made)),
+    };
+    assert_eq!(page.encoded(&codec), Ok(stored(known())));
     assert_eq!(codec.encodes.load(Ordering::SeqCst), 1);
 }
 
@@ -147,6 +167,11 @@ fn test_a_page_typed_in_memory_needs_no_decode() {
     assert!(page.event().and_then(Message::as_opaque).is_none());
     assert_eq!(page.encoded(&codec), Ok(stored(known())));
     assert_eq!(codec.decodes.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        codec.encodes.load(Ordering::SeqCst),
+        0,
+        "its bytes are the page's"
+    );
     let untyped = Page::typed(stored(known()), None);
     assert_eq!(untyped.event().and_then(Message::as_opaque), Some(&known()));
 }

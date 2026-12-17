@@ -29,10 +29,15 @@ pub type Typed = Arc<dyn StdAny + Send + Sync>;
 
 /// A payload in memory: its type URL (`/package.Name`, the type URL its
 /// bytes would carry) and its value, typed. Cloning it shares the value.
+///
+/// One decoded from bytes keeps them, privately ([`crate::Page`] keeps
+/// them so): put back into bytes, it is those bytes, no encode. Nothing
+/// reads them but the page's encoding; a payload's API takes no bytes.
 #[derive(Clone)]
 pub struct Message {
     type_url: String,
     value: Typed,
+    bytes: Option<Any>,
 }
 
 impl Message {
@@ -46,7 +51,22 @@ impl Message {
         Message {
             type_url: type_url.into(),
             value,
+            bytes: None,
         }
+    }
+
+    /// It, decoded from `any`: `any` kept as its bytes, if they are of its
+    /// type.
+    pub(crate) fn decoded_from(mut self, any: Any) -> Message {
+        if any.type_url == self.type_url {
+            self.bytes = Some(any);
+        }
+        self
+    }
+
+    /// The bytes it was decoded from, if it was.
+    pub(crate) fn bytes(&self) -> Option<&Any> {
+        self.bytes.as_ref()
     }
 
     /// Its type URL.
