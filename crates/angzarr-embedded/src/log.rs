@@ -77,6 +77,12 @@
 //!   one the change feed no longer keeps, its start's catch-up skipped)
 //!   is at error: its handler's chain waits on it.
 //!
+//! - a snapshot write the store refused: a snapshot is a cache, so the
+//!   step stands, but a refusal that recurs makes every load replay the
+//!   stream's whole history. At warn under [`SNAPSHOT`], naming the
+//!   stream ([`STREAM`]) and the store's failure: its code ([`REASON`])
+//!   and its code and args ([`ERROR`]).
+//!
 //! - a relayed step's own failure (not the store's, nor an upcaster
 //!   unreached, which are answered): opening a subscription, as each
 //!   serve and each drive does, relays what its policy or process manager
@@ -461,5 +467,18 @@ pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
         reason = %failure.code(),
         error = %failure,
         "a relayed step of owed output failed",
+    );
+}
+
+/// A snapshot of `stream` the store refused to write, `refused`, at warn
+/// under [`SNAPSHOT`]: the step stands, and the next load replays from
+/// the snapshot it finds.
+pub(crate) fn snapshot_refused(stream: &Cover, refused: &StoreError) {
+    tracing::warn!(
+        target: SNAPSHOT,
+        stream = %cover_text(stream),
+        reason = %refused.code(),
+        error = %refused,
+        "a snapshot write refused by the store",
     );
 }
