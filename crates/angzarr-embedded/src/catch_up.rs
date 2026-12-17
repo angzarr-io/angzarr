@@ -665,6 +665,8 @@ impl<'k> Kernel<'k> {
             return Ok(ran);
         }
         let standing = bus.standing();
+        // Its turn over the store: no call's drive hands the stream with it.
+        let _turn = self.memory().turn().await;
         let asked = standing.catch_up(name, cover.clone(), ran.head);
         let driving = bus.drive_served(angzarr_bus::Since::After(&since), |_| {});
         // Boxed: a bus's drive is a large future, and a catch-up is

@@ -279,6 +279,8 @@ impl<'k> Driven<'k> {
             None => angzarr_bus::Since::Restart,
         };
         let (told, reports) = (self.told, self.reports);
+        // Its turn over the store: no other drive hands a stream with it.
+        let _turn = kernel.memory().turn().await;
         let report = move |report: &angzarr_bus::Report<'_>| {
             if let Some(reports) = reports {
                 reports.keep(report);

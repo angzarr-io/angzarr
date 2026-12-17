@@ -24,11 +24,9 @@
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)),
 //! never answered to the call.
 //!
-//! **Turns.** Concurrent calls, and a triggered catch-up, drive at once:
-//! each hand takes its turn on its handler and stream in the runtime's
-//! memory (angzarr-embedded's `Bus::driven`), so a handler is handed each
-//! event of a stream once, and a call never waits for a drive over other
-//! streams.
+//! **Turns.** Every drive over a store takes its turn
+//! (`angzarr_embedded::RuntimeMemory::turn`): concurrent calls, and a
+//! triggered catch-up, drive one at a time, so each event is handed once.
 //!
 //! **Start.** [`AppBuilder::start`](crate::AppBuilder::start) drives the
 //! restart read: what changed since each subscription's restart cursor,
@@ -65,6 +63,7 @@ pub(crate) async fn drive<S>(
 where
     S: Store + Outbox + Processed + Changes + FeedCursors + MaybeSync,
 {
+    let memory = std::sync::Arc::clone(&held.memory);
     let kernel = core.kernel(held);
     // A drive is never polled: the bus's timer is unused.
     let host = BusHost::new(
@@ -86,6 +85,9 @@ where
         None => Since::Restart,
     };
     let told = core.report();
+    // Its turn over the store (`RuntimeMemory::turn`): no other drive, a
+    // concurrent call's or a triggered catch-up's, hands a stream with it.
+    let _turn = memory.turn().await;
     let driven = bus.drive(since, |report| told(&Report::Served(report)));
     driven.await.map(drop).map_err(Undriven::Failed)
 }

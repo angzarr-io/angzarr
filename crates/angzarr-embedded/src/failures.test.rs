@@ -194,20 +194,18 @@ fn each_halt_and_its_clearing_is_gauged_once() {
 
 /// Why: two drives over one store in the sync configuration (a call's and
 /// a triggered catch-up's, or two calls') each hand a stream from its
-/// mark; run at once, both would hand one handler the same events. A
-/// drive's turn is the handler's on the stream: a second turn on the same
-/// pair waits, forced here by polling it while the first is held, and
-/// takes it once the first ends.
+/// mark; run at once, both hand the same events. A drive's turn is the
+/// store's alone: the second waits, forced here by polling it while the
+/// first is held, and takes its turn once the first ends.
 #[test]
 fn a_drive_waits_for_the_turn_before_it_to_end() {
     let memory = RuntimeMemory::new();
-    let stream = account(1);
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    let first = std::pin::pin!(memory.turn("p", &stream));
+    let first = std::pin::pin!(memory.turn());
     let std::task::Poll::Ready(first) = first.poll(&mut cx) else {
         panic!("no drive holds the turn: the first takes it");
     };
-    let mut second = std::pin::pin!(memory.turn("p", &stream));
+    let mut second = std::pin::pin!(memory.turn());
     assert!(
         second.as_mut().poll(&mut cx).is_pending(),
         "the first holds it"
@@ -215,39 +213,4 @@ fn a_drive_waits_for_the_turn_before_it_to_end() {
     assert!(second.as_mut().poll(&mut cx).is_pending(), "still held");
     drop(first);
     assert!(second.as_mut().poll(&mut cx).is_ready(), "its turn now");
-}
-
-/// Why: a turn over the whole store queued every concurrent call behind
-/// each other's drives (16 callers: 0.6 to 2.9 s for a 70 ms call). A
-/// turn held on one handler and stream never keeps a drive from another
-/// stream, another edition of it, or another handler of it.
-#[test]
-fn a_turn_never_waits_for_one_on_another_stream_or_handler() {
-    let memory = RuntimeMemory::new();
-    let stream = account(1);
-    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-    let held = std::pin::pin!(memory.turn("p", &stream));
-    let std::task::Poll::Ready(_held) = held.poll(&mut cx) else {
-        panic!("no drive holds the turn: the first takes it");
-    };
-    let edition = Cover {
-        edition: Some("e".to_string()),
-        ..account(1)
-    };
-    let others = [("p", account(2)), ("q", account(1)), ("p", edition)];
-    for (handler, other) in &others {
-        let turn = std::pin::pin!(memory.turn(handler, other));
-        assert!(turn.poll(&mut cx).is_ready(), "{handler} on {other:?}");
-    }
-}
-
-/// Account stream `n`.
-fn account(n: u8) -> Cover {
-    Cover {
-        aggregate: "account".to_string(),
-        root: Some(angzarr_proto::v1::Uuid {
-            value: vec![n; 16].into(),
-        }),
-        edition: None,
-    }
 }

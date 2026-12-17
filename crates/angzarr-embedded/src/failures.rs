@@ -152,29 +152,22 @@ pub struct RuntimeMemory {
     /// number it was given: what a triggered catch-up of a bus-served
     /// handler is asked through ([`Kernel::catch_up`](crate::Kernel::catch_up)).
     served: Mutex<Served>,
-    /// The handlers and streams a driven step holds the turn on
-    /// ([`RuntimeMemory::turn`]), and the signal each turn's end rings.
-    driving: Mutex<BTreeSet<Turned>>,
+    /// Whether a drive over the store has its turn ([`RuntimeMemory::turn`]),
+    /// and the signal its end rings.
+    driving: Mutex<bool>,
     turned: CommitSignal,
 }
 
-/// A handler and a stream, as a turn names them: the stream by its
-/// aggregate, root and edition.
-type Turned = (String, String, Vec<u8>, Option<String>);
-
-/// A driven step's turn on a handler and a stream
-/// ([`RuntimeMemory::turn`]): held from before the step reads where the
-/// handler is on the stream until the handler's position has moved past
-/// what it handed; the next step's on that pair once dropped.
+/// A drive's turn over a store ([`RuntimeMemory::turn`]): held while the
+/// drive runs, the next drive's once dropped.
 #[must_use = "the turn ends when it is dropped"]
-pub(crate) struct DriveTurn<'m> {
+pub struct DriveTurn<'m> {
     memory: &'m RuntimeMemory,
-    turned: Turned,
 }
 
 impl Drop for DriveTurn<'_> {
     fn drop(&mut self) {
-        self.memory.driving_lock().remove(&self.turned);
+        *self.memory.driving_lock() = false;
         self.memory.turned.notify();
     }
 }
@@ -211,37 +204,25 @@ impl RuntimeMemory {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn driving_lock(&self) -> MutexGuard<'_, BTreeSet<Turned>> {
+    fn driving_lock(&self) -> MutexGuard<'_, bool> {
         self.driving.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `handler`'s next turn on `stream`, once no other driven step holds
-    /// it (decision 14.171, the sync configuration): every bus driven over
-    /// the store (a call's, a start's, a triggered catch-up's) hands each
-    /// event in its turn on the event's handler and stream, so two drives
-    /// never hand one stream to one handler at once, and each event is
-    /// handed once, as one served hub's lane hands it. Drives over other
-    /// streams, or to other handlers, never wait for it. A served bus takes
-    /// none: its own lanes order it. Waits on no clock: woken when a turn
-    /// ends.
-    pub(crate) async fn turn(&self, handler: &str, stream: &Cover) -> DriveTurn<'_> {
-        let turned: Turned = (
-            handler.to_string(),
-            stream.aggregate.clone(),
-            stream
-                .root
-                .as_ref()
-                .map(|root| root.value.to_vec())
-                .unwrap_or_default(),
-            stream.edition.clone(),
-        );
+    /// The store's next drive turn, once no other drive over it holds one
+    /// (decision 14.171, the sync configuration): every bus driven over
+    /// the store (a call's, a start's, a triggered catch-up's) runs in its
+    /// turn, so two never hand one stream at once, and each event is handed
+    /// once, as one served hub hands it. A served bus takes none: its own
+    /// lanes order it. Waits on no clock: woken when the turn before ends.
+    pub async fn turn(&self) -> DriveTurn<'_> {
         loop {
             let ended = self.turned.wait();
-            if self.driving_lock().insert(turned.clone()) {
-                return DriveTurn {
-                    memory: self,
-                    turned,
-                };
+            {
+                let mut driving = self.driving_lock();
+                if !*driving {
+                    *driving = true;
+                    return DriveTurn { memory: self };
+                }
             }
             ended.await;
         }
