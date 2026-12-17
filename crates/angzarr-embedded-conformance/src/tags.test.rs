@@ -371,17 +371,16 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
     why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
 };
 
-/// Decision 14.171's delivery configurations (delivery_configurations.feature,
-/// C-1265 to C-1273): its Background (an order aggregate, an inventory
-/// aggregate naming a refusal, three projectors and a policy) and its steps
-/// (a configuration a scenario runs in, switched mid-scenario, over a
-/// broker among them) are not bound by this runner yet. Its rules are held
-/// by angzarr-embedded's own tests (`driven_kernel.test.rs`, `fed.test.rs`,
-/// `bus.test.rs`) and angzarr-embedded-host's (`driven.test.rs`,
-/// `bus.test.rs`), and by this runner's served and driven worlds.
-const UNBOUND_DELIVERY_CONFIGURATIONS: Tag = Tag {
-    name: "unbound_delivery_configurations",
-    why: "delivery_configurations.feature's Background and steps (a configuration run, switched, or over a broker) are not bound by this runner yet; angzarr-embedded's and angzarr-embedded-host's own tests hold decision 14.171's driven and served rules",
+/// Decision 14.171's delivery configurations, over a broker
+/// (delivery_configurations.feature's rows that run or switch to one): the
+/// sync inline and async in-process rows are bound
+/// (`steps/delivery_configurations.test.rs`), these are not. A broker here
+/// is NATS (angzarr-bus-nats, a server the runner would spawn from the
+/// pinned nats-server): binding it makes angzarr-bus-nats and its NATS
+/// client dependencies of this runner, which they are not.
+const UNBOUND_OVER_A_BROKER: Tag = Tag {
+    name: "unbound_delivery_over_a_broker",
+    why: "delivery_configurations.feature's over-a-broker rows: a broker here is NATS (angzarr-bus-nats), not a dependency of this runner; its sync inline and async in-process rows are bound",
 };
 
 /// Decision 14.168's event receiver scenarios (event_receiver.feature):
@@ -565,20 +564,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0841", NO_CLOUDEVENTS),
     ("C-0842", NO_CLOUDEVENTS),
     // delivery_configurations.feature
-    ("C-1265#1", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1265#2", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1265#3", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1266#1", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1266#2", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1266#3", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1267", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1268", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1269#1", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1269#2", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1270", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1271", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1272", UNBOUND_DELIVERY_CONFIGURATIONS),
-    ("C-1273", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1265#3", UNBOUND_OVER_A_BROKER),
+    ("C-1266#2", UNBOUND_OVER_A_BROKER),
+    ("C-1266#3", UNBOUND_OVER_A_BROKER),
     // readiness.feature
     // A replay recorded applied or failed is the DLQ admin's; deleting a
     // letter from the store is bound (C-1131).

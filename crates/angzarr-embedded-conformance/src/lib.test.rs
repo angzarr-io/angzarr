@@ -50,6 +50,8 @@ mod conflict;
 mod dead_letters;
 #[path = "steps/deliveries.test.rs"]
 mod deliveries;
+#[path = "steps/delivery_configurations.test.rs"]
+pub(crate) mod delivery_configurations;
 #[path = "steps/edition_admin.test.rs"]
 pub(crate) mod edition_admin;
 #[path = "steps/edition_life.test.rs"]
@@ -101,7 +103,7 @@ mod streams;
 #[path = "steps/subscriptions.test.rs"]
 pub(crate) mod subscriptions;
 #[path = "steps/sync_modes.test.rs"]
-mod sync_modes;
+pub(crate) mod sync_modes;
 #[path = "steps/upcasting.test.rs"]
 mod upcasting;
 #[path = "steps/versions.test.rs"]
@@ -173,6 +175,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         conflict::STEPS,
         dead_letters::STEPS,
         deliveries::STEPS,
+        delivery_configurations::STEPS,
         edition_admin::STEPS,
         edition_life::STEPS,
         editions::STEPS,

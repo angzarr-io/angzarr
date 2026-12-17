@@ -399,7 +399,7 @@ fn no_projection_nothing_persisted(w: &mut Coordinator) {
 
 /// One projection of `projector`, of the input's stream, its position
 /// past the input's event: it projected what the call recorded.
-fn one_projection_covering(w: &mut Coordinator, projector: String) {
+pub(crate) fn one_projection_covering(w: &mut Coordinator, projector: String) {
     let [projection] = w.projections.as_slice() else {
         panic!("one projection: {:?}", w.projections);
     };

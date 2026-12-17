@@ -157,7 +157,7 @@ async fn kept_ids(
 
 /// `name`'s letters about `cover`'s stream replayed through the DLQ admin,
 /// each replay's outcome.
-async fn replayed(w: &mut Coordinator, name: &str, cover: &Cover) -> Vec<ReplayOutcome> {
+pub(crate) async fn replayed(w: &mut Coordinator, name: &str, cover: &Cover) -> Vec<ReplayOutcome> {
     let registry = w.registry();
     let mut outcomes = Vec::new();
     for letter in kept_ids(w, name, Some(std::slice::from_ref(cover))).await {

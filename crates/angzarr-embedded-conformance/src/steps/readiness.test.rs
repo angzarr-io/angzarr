@@ -803,9 +803,13 @@ fn projects_both(w: &mut Coordinator, name: String) {
     );
 }
 
+/// `name`'s business code fixed: an inline projector's, or a policy's
+/// (delivery_configurations.feature's).
 fn no_longer_fails(w: &mut Coordinator, name: String) {
-    let inline = inline_named(w, &name).expect("the projector");
-    inline.failing.lock().unwrap().clear();
+    match inline_named(w, &name) {
+        Some(inline) => inline.failing.lock().unwrap().clear(),
+        None => crate::tests::delivery_configurations::mended(w, &name),
+    }
 }
 
 fn projects_the_event(w: &mut Coordinator, name: String, order: String) {

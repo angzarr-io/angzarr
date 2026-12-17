@@ -2602,7 +2602,8 @@ impl<'k> Run<'k> {
     /// ([`Run::past_bug`]); but past the trigger whatever that says when
     /// the handler could not parse its input ([`route::is_unparseable`]:
     /// its trigger, or a process manager's history), which fails the same
-    /// on every run.
+    /// on every run. Driven, a retryable failure is not retried and never
+    /// dead-lettered: its work stays owed (decisions 14.165 and 14.171).
     async fn reacted<S: Store, T, Call>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -2626,6 +2627,8 @@ impl<'k> Run<'k> {
             Err(error) => error,
         };
         let retried = self.policy_retried(&error);
+        // Driven, a transient failure is owed, never lettered.
+        let owed = !self.driver.retries() && self.transient(&error);
         let moves = match route::is_unparseable(&error) {
             true => Moves::Past,
             false => Moves::BySetting,
@@ -2633,9 +2636,10 @@ impl<'k> Run<'k> {
         let failure = route::report(&error);
         let error = KernelError::Router(error);
         let (payload, cause) = (Payload::RejectedEvents(book.clone()), Cause::Kernel(&error));
-        match retried {
-            true => write_at_cap(self.letters, payload, component, cause, retries),
-            false => dead_letter::write(self.letters, payload, component, cause),
+        match (owed, retried) {
+            (true, _) => {}
+            (false, true) => write_at_cap(self.letters, payload, component, cause, retries),
+            (false, false) => dead_letter::write(self.letters, payload, component, cause),
         }
         self.moved(port, position, moves).await?;
         Err(match retried {
@@ -2671,6 +2675,13 @@ impl<'k> Run<'k> {
 
     /// Whether a policy's own call failing with `error` is run again: a
     /// policy's call is a step's, whose caller is the kernel ([`Run::retried`]).
+    /// Whether an event handler's own `error` is of a class a retry may
+    /// mend, whether or not retrying is on.
+    fn transient(&self, error: &angzarr_router::error::CodedError) -> bool {
+        let failure = Failure::Kernel(KernelError::Router(error.clone()));
+        Self::retryable(&failure, Caller::Kernel)
+    }
+
     fn policy_retried(&self, error: &angzarr_router::error::CodedError) -> bool {
         self.retried(
             &Failure::Kernel(KernelError::Router(error.clone())),

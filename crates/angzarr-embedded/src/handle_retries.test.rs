@@ -3,7 +3,9 @@
 //! up to `max_retries` times and then dead-lettered with its retries;
 //! with retrying off (a retry budget of zero), it is reported at once. A
 //! failure's class decides which are retryable. A reaction's failure is
-//! the bus's report, never the call's answer (decision 14.171).
+//! the bus's report, never the call's answer (decision 14.171); driven
+//! (sync inline), nothing is retried and a transient failure is owed,
+//! never lettered.
 
 use crate::toys::Declares as _;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -1093,4 +1095,65 @@ async fn a_store_damaged_mid_step_is_neither_retried_nor_dead_lettered() {
         "its position past with its outbox write, the output owed"
     );
     held_without_a_letter(&step);
+}
+
+/// A policy whose business code is away: every event it is handed fails
+/// it retryably, each counted.
+#[derive(Default)]
+struct AwayPolicy {
+    handed: Arc<AtomicUsize>,
+}
+
+impl crate::Policy for AwayPolicy {
+    type Sources = Account;
+    type Target = crate::toys::Ledger;
+
+    fn on_event(
+        &self,
+        _: &crate::markup::Received<'_>,
+        _: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+        self.handed.fetch_add(1, SeqCst);
+        Err(crate::markup::Bug::retryable(
+            RetryableStatus::Unavailable,
+            "toy-away",
+            [],
+        ))
+    }
+}
+
+impl crate::toys::DeclaredPolicy for AwayPolicy {
+    const NAME: &'static str = "away";
+    const SENDS: &'static [crate::markup::TypeName] =
+        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
+/// Why: run sync inline (driven), a reaction's transient failure is owed,
+/// never dead-lettered (decisions 14.165 and 14.171,
+/// delivery_configurations.feature C-1269): nothing in a call retries,
+/// and a letter for a failure a retry may mend would count against the
+/// policy as one to replay. Retrying on, the driven call hands the event
+/// once, writes no letter, keeps the position at the event and holds the
+/// stream in the runtime's memory.
+#[tokio::test]
+async fn a_driven_policys_transient_failure_is_owed_and_never_lettered() {
+    let store = MemoryStore::new();
+    let mut registry = registry();
+    let away = AwayPolicy::default();
+    let handed = Arc::clone(&away.handed);
+    registry.declared_policy(away).unwrap();
+    let log = MemoryDeadLetters::new();
+    let retry = OnRetryable {
+        max_retries: 3,
+        ..OnRetryable::default()
+    };
+    let driven = Driven::new(Kernel::new(&registry).log_with(&log).on_retryable(retry));
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let answered = driven.handle::<Account, _>(&store, book, &at(10)).await;
+    assert!(answered.is_ok(), "the call's own answer");
+    assert_eq!(handed.load(SeqCst), 1, "handed once, never retried");
+    assert_eq!(log.letters().len(), 0, "never lettered");
+    let account = cover("account", 1);
+    assert_eq!(crate::toys::position(&store, "away", &account), 0, "owed");
+    assert_eq!(driven.held_in_memory("away"), [account], "held");
 }

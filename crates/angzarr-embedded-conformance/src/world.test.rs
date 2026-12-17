@@ -198,6 +198,9 @@ pub(crate) struct Coordinator {
     /// What catch_up.feature's arrivals, start and operator calls came to
     /// (decision 14.166).
     pub(crate) caught: crate::tests::catch_up::Caught,
+    /// delivery_configurations.feature's: the configuration a scenario
+    /// runs in, switched mid-scenario.
+    pub(crate) configured: crate::tests::delivery_configurations::Configured,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -376,6 +379,7 @@ impl Coordinator {
             started: Default::default(),
             lost: Default::default(),
             caught: Default::default(),
+            configured: Default::default(),
         }
     }
 
@@ -733,7 +737,7 @@ impl Coordinator {
                 .unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
         self.readied.register_inline(&mut registry);
-        if self.caught.inline {
+        if self.caught.inline || self.configured.registered {
             self.register_projectors(&mut registry);
         }
         for def in &self.policies {
@@ -909,7 +913,9 @@ impl Coordinator {
     pub(crate) async fn handle_sync(&mut self, input: impl Into<Input>, projectors: &[String]) {
         let input = input.into();
         let mut registry = self.registry();
-        self.register_projectors(&mut registry);
+        if !self.configured.registered {
+            self.register_projectors(&mut registry);
+        }
         let sampled = self.samples.next_sample();
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
