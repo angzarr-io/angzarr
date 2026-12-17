@@ -15,11 +15,17 @@
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, or whichever of the
-//!   first three comes first).
+//!   first three comes first). [`FaultyStore::after_park_marks`]: what
+//!   happens between a park-marks read and its answer reaching the reader,
+//!   which then holds a stale answer.
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
 //!   purged mid-read.
+//! - **Positions kept off** ([`FaultyStore::forbid_positions`]): every
+//!   read, listing or write of a named handler's positions is recorded
+//!   ([`PositionTouch`]), for a test of a handler whose positions the store
+//!   must never hold (a projector keeping its own, decision 14.172).
 //!
 //! The wrapper has these ports of the inner store's, each where the inner
 //! store has it, passed through: the base ones ([`EventStore`],
@@ -142,6 +148,22 @@ impl WriteRecord {
     }
 }
 
+/// A call on the positions of a handler a test forbade them to
+/// ([`FaultyStore::forbid_positions`]): passed through, and recorded.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum PositionTouch {
+    /// Its position on `stream` read ([`PositionStore::position`]).
+    Read { handler: String, stream: Cover },
+    /// Every position it holds listed ([`Processed::processed`]).
+    Listed { handler: String },
+    /// A write of its marks on `streams` made, landed or not
+    /// ([`EventStore::write`]).
+    Marked {
+        handler: String,
+        streams: Vec<Cover>,
+    },
+}
+
 /// An interleaving, armed.
 struct Hook<S> {
     at: At,
@@ -174,7 +196,16 @@ struct Script<S> {
     hollow: bool,
     units: u32,
     unit_pages: u32,
+    /// The handlers whose positions are forbidden, and each call on them.
+    forbidden: BTreeSet<String>,
+    touches: Vec<PositionTouch>,
+    /// Awaited by the next park-marks read once it has read, before it
+    /// answers ([`FaultyStore::after_park_marks`]).
+    after_park_marks: Option<Meantime>,
 }
+
+/// What happens while a read's answer is on its way: awaited once.
+type Meantime = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 impl<S> Default for Script<S> {
     fn default() -> Self {
@@ -197,6 +228,9 @@ impl<S> Default for Script<S> {
             hollow: false,
             units: 0,
             unit_pages: 0,
+            forbidden: BTreeSet::new(),
+            touches: Vec::new(),
+            after_park_marks: None,
         }
     }
 }
@@ -333,6 +367,14 @@ impl<S> FaultyStore<S> {
         });
     }
 
+    /// The next park-marks read ([`DeadLetterStore::park_marks`]) reads
+    /// the store underneath, then awaits `meantime` before it answers what
+    /// it read: whatever `meantime` lets happen lands after the read, so
+    /// the reader holds an answer the store no longer has.
+    pub fn after_park_marks(&self, meantime: impl Future<Output = ()> + Send + 'static) {
+        self.script().after_park_marks = Some(Box::pin(meantime));
+    }
+
     /// Whether every interleaving set to run `at` has run.
     pub fn ran(&self, at: At) -> bool {
         !self.script().hooks.iter().any(|hook| hook.at == at)
@@ -342,6 +384,25 @@ impl<S> FaultyStore<S> {
     /// is (`false`): what a stream purged mid-read can look like.
     pub fn hollow(&self, hollow: bool) {
         self.script().hollow = hollow;
+    }
+
+    /// `handler`'s positions forbidden from now: every read, listing or
+    /// write of them still made, and recorded ([`FaultyStore::position_touches`]).
+    pub fn forbid_positions(&self, handler: &str) {
+        self.script().forbidden.insert(handler.to_string());
+    }
+
+    /// Every call made on a forbidden handler's positions, in order.
+    pub fn position_touches(&self) -> Vec<PositionTouch> {
+        self.script().touches.clone()
+    }
+
+    /// `touch` recorded, if its handler's positions are forbidden.
+    fn touched(&self, handler: &str, touch: impl FnOnce() -> PositionTouch) {
+        let mut script = self.script();
+        if script.forbidden.contains(handler) {
+            script.touches.push(touch());
+        }
     }
 
     /// Every write made so far, in order, landed or not.
@@ -479,6 +540,11 @@ impl<S: EventStore> FaultyStore<S> {
         hook: Option<&dyn crate::WriteLockHook>,
     ) -> Result<Written, StoreError> {
         self.interleave(At::Write);
+        if !write.marks.is_empty() {
+            let streams = write.marks.iter().map(|m| m.stream.to_cover()).collect();
+            let handler = write.owner.to_string();
+            self.touched(write.owner, || PositionTouch::Marked { handler, streams });
+        }
         let index = {
             let mut script = self.script();
             script.writes.push(WriteRecord::of(&write));
@@ -623,6 +689,10 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
 impl<S: PositionStore> PositionStore for FaultyStore<S> {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.interleave(At::Position);
+        self.touched(key.handler, || PositionTouch::Read {
+            handler: key.handler.to_string(),
+            stream: key.stream.to_cover(),
+        });
         self.inner.position(key).await
     }
 }
@@ -715,6 +785,9 @@ impl<S: ListStreams> ListStreams for FaultyStore<S> {
 
 impl<S: Processed> Processed for FaultyStore<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.touched(handler, || PositionTouch::Listed {
+            handler: handler.to_string(),
+        });
         self.inner.processed(handler).await
     }
 }
@@ -812,7 +885,12 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     }
 
     async fn park_marks(&self, owner: &str) -> Result<Vec<crate::ParkMark>, StoreError> {
-        self.inner.park_marks(owner).await
+        let read = self.inner.park_marks(owner).await;
+        let meantime = self.script().after_park_marks.take();
+        if let Some(meantime) = meantime {
+            meantime.await;
+        }
+        read
     }
 }
 
