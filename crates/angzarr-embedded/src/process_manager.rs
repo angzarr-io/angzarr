@@ -379,7 +379,8 @@ impl Run<'_> {
         response: cpb::ProcessManagerResponse,
         refused: Option<&angzarr_proto::v1::Uuid>,
     ) -> Result<Managed, KernelError> {
-        let state = response.state;
+        // One declaring no state is never snapshotted (decision 14.170).
+        let state = response.state.filter(|_| manager.snapshotted());
         if response.rules_version != manager.rules_version {
             return Err(KernelError::RulesVersionMismatch {
                 stream: Box::new(instance.clone()),

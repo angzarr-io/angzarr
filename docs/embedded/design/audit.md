@@ -413,18 +413,20 @@ pub trait State: Default + Clone + Send + 'static {
 }
 ```
 
-The anchor's full name is the state type the component registers:
-`Registry::register::<D>` lists it in the catalog by the descriptor it is
-handed, the one its proto generates, as angzarr's `registry.register::<D>()` fills
-`ComponentDescriptor.state`. A state opts into snapshots by overriding
-both methods; one keeping the defaults offers none and restores none, so
-its streams are always replayed, a snapshot an earlier build stored
-ignored. The state is a domain type and the anchor the prost message: a
+The state type a component registers is the state its proto declares
+(decision 14.170): `Registry::register::<D>` lists it in the catalog by the
+descriptor it is handed, the one its proto generates, as angzarr's
+`registry.register::<D>()` fills `ComponentDescriptor.state`. A component
+declaring a state is snapshotted, its state implementing both methods; one
+declaring none registers no state type and is never snapshotted or cached,
+a state it answers dropped, and a state keeping the defaults offers none
+and restores none: either way its streams are always replayed, a snapshot
+an earlier build stored ignored. The state is a domain type and the anchor the prost message: a
 snapshot that decodes but is not a valid state (`restore` refuses it) is
 not offered, and the stream is replayed (`Stream::resume`, handed one
 directly, reports it unreadable, `PayloadError::Invalid`). A state that is itself
 a prost message is its own anchor. A generated aggregate implements
-`markup::Snapshots` (the same two methods over the anchor's domain type),
+`markup::Snapshots` (the same two methods over its declared state's domain type),
 and the markup writes its `State`; the test fixtures write it by hand
 (`src/toys.test.rs`).
 

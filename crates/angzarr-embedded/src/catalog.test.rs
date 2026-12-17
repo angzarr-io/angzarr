@@ -202,7 +202,6 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
             "ANGZARR_REASON_DUPLICATE_COMPONENT",
             "ANGZARR_REASON_MISSING_RULES_VERSION",
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
             "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
             "ANGZARR_REASON_REMOTE_SOURCE",

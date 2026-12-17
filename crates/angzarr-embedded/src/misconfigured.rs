@@ -44,9 +44,6 @@ pub enum Misconfigured {
     /// or sends to (decision 14.157):
     /// `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`.
     DescriptorNotItsComponent { component: String, kind: String },
-    /// An aggregate or process manager with no state (or a state with no
-    /// type): `ANGZARR_REASON_MISSING_STATE_TYPE`.
-    MissingStateType { component: String, kind: String },
     /// A policy or a projector that names no aggregate it reads: there is no
     /// wildcard aggregate (decision 14.53). `ANGZARR_REASON_NO_INPUT_AGGREGATE`.
     NoInputAggregate { component: String, kind: String },
@@ -156,7 +153,6 @@ impl Diagnostic for Misconfigured {
             M::DescriptorNoKind { .. } => AngzarrReason::DescriptorNoKind,
             M::DescriptorNoAggregate { .. } => AngzarrReason::DescriptorNoAggregate,
             M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
-            M::MissingStateType { .. } => AngzarrReason::MissingStateType,
             M::NoInputAggregate { .. } => AngzarrReason::NoInputAggregate,
             M::PolicyNoOutputAggregate { .. } => AngzarrReason::PolicyNoOutputAggregate,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
@@ -197,7 +193,6 @@ impl Diagnostic for Misconfigured {
             | M::PolicyNoOutputAggregate { component } => vec![text(args::COMPONENT, component)],
             M::DescriptorNoAggregate { component, kind }
             | M::DescriptorNotItsComponent { component, kind }
-            | M::MissingStateType { component, kind }
             | M::NoInputAggregate { component, kind } => vec![
                 text(args::COMPONENT, component),
                 text(args::COMPONENT_KIND, kind),
@@ -275,8 +270,10 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
 /// `descriptor`, held to the coordinator's rules
 /// (docs/design/component-descriptors.md §4), in order: a rules version; a
 /// kind of component dispatched to, so neither none nor the upcaster arm,
-/// a sidecar's (decision 14.155); an aggregate's or a process manager's aggregate and state type; a
-/// policy's input and output aggregates; a projector's input aggregates. The one
+/// a sidecar's (decision 14.155); an aggregate's or a process manager's
+/// aggregate; a policy's input and output aggregates; a projector's input
+/// aggregates. A state is never required: one declaring none is never
+/// snapshotted (decision 14.170). The one
 /// check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
 pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
@@ -288,14 +285,14 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             component: component(),
         });
     }
-    let (aggregate, state) = match &descriptor.kind {
+    let aggregate = match &descriptor.kind {
         None | Some(Kind::Upcaster(_)) => {
             return Err(Misconfigured::DescriptorNoKind {
                 component: component(),
             })
         }
-        Some(Kind::Aggregate(a)) => (&a.aggregate, a.state.as_ref()),
-        Some(Kind::ProcessManager(pm)) => (&pm.aggregate, pm.state.as_ref()),
+        Some(Kind::Aggregate(a)) => &a.aggregate,
+        Some(Kind::ProcessManager(pm)) => &pm.aggregate,
         Some(Kind::Policy(policy)) => {
             if policy.input_aggregates.is_empty() {
                 return Err(Misconfigured::NoInputAggregate {
@@ -322,12 +319,6 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
     };
     if aggregate.is_empty() {
         return Err(Misconfigured::DescriptorNoAggregate {
-            component: component(),
-            kind: kind_name(),
-        });
-    }
-    if state.is_none_or(|s| s.type_name.is_empty()) {
-        return Err(Misconfigured::MissingStateType {
             component: component(),
             kind: kind_name(),
         });

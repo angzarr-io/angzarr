@@ -640,10 +640,6 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             component: component(),
             kind: kind(v1::ComponentKind::Policy),
         },
-        Misconfigured::MissingStateType {
-            component: component(),
-            kind: kind(v1::ComponentKind::Aggregate),
-        },
         Misconfigured::NoInputAggregate {
             component: "balances".to_string(),
             kind: kind(v1::ComponentKind::Projector),

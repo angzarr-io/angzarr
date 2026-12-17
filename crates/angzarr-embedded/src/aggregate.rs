@@ -13,16 +13,19 @@ use angzarr_router::PageContext;
 /// a snapshot of it holds.
 ///
 /// Snapshots are a framework optimisation, never business data
-/// (docs/design/snapshots.md): a state opts in by overriding
-/// [`State::snapshot`] and [`State::restore`], and offers itself with every
-/// answer; the kernel stores what is offered as the aggregate's
+/// (docs/design/snapshots.md). An aggregate is snapshotted only if its
+/// descriptor declares a state (decision 14.170): its state then
+/// implements [`State::snapshot`] and [`State::restore`], and offers itself
+/// with every answer; the kernel stores what is offered as the aggregate's
 /// [`SnapshotPolicy`](super::SnapshotPolicy) says, and starts a load from
 /// it only when [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)
-/// passes it and the state restores it. A state that keeps both defaults
-/// offers none and restores none, so its streams are always replayed from
-/// the start, a snapshot an earlier build of it stored ignored. angzarr's generator
-/// (`angzarr_build`) writes the impl, through
-/// [`markup::Snapshots`](super::markup::Snapshots).
+/// passes it and the state restores it. One declaring none is never
+/// snapshotted or cached, whatever its state offers, and a state that
+/// keeps both defaults offers none and restores none: either way its
+/// streams are always replayed from the start, a snapshot an earlier build
+/// of it stored ignored. angzarr's generator (`angzarr_build`) writes the
+/// impl, through [`markup::Snapshots`](super::markup::Snapshots), over the
+/// declared state.
 pub trait State: Default + Clone + Send + 'static {
     /// The component's anchor, the prost message the state is registered
     /// and snapshotted as.
