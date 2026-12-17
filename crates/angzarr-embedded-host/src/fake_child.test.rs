@@ -897,6 +897,7 @@ impl ComponentService for Fake {
                     .filter(|d| !d.is_empty())
                     .collect(),
                 accepts_resequenced: false,
+                keeps_position: false,
             }),
             kind::PROCESS_MANAGER => Kind::ProcessManager(pb::ProcessManagerDescriptor {
                 aggregate: aggregate.clone(),
@@ -1112,6 +1113,29 @@ impl ProjectorService for Fake {
             projection: None,
             preview: None,
         }))
+    }
+
+    // The fake's projector keeps no position of its own (decision
+    // 14.172): the runtime keeps it, and never asks.
+    async fn positions(
+        &self,
+        _: Request<cpb::PositionsRequest>,
+    ) -> Result<Response<cpb::PositionsResponse>, Status> {
+        Err(Status::unimplemented("keeps no position of its own"))
+    }
+
+    async fn list_positions(
+        &self,
+        _: Request<cpb::ListPositionsRequest>,
+    ) -> Result<Response<cpb::ListPositionsResponse>, Status> {
+        Err(Status::unimplemented("keeps no position of its own"))
+    }
+
+    async fn clear(
+        &self,
+        _: Request<cpb::ClearRequest>,
+    ) -> Result<Response<cpb::ClearResponse>, Status> {
+        Err(Status::unimplemented("keeps no position of its own"))
     }
 }
 

@@ -96,6 +96,7 @@ fn seeing(seen: &Seen) -> Registry {
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["table".to_string()],
             accepts_resequenced: false,
+            keeps_position: false,
         })),
     };
     (registry.described_projector(descriptor, seen.clone())).expect("the projector registers");

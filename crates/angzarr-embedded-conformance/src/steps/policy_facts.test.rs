@@ -5,8 +5,10 @@
 
 use std::collections::BTreeMap;
 
+use angzarr_embedded::angzarr_ports::{EventStore as _, StreamRef};
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::ids::reaction_id;
+use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{
     command_page, event_meta, fact_cause, fact_page, AngzarrDeadLetter, ComponentKind, EventPage,
@@ -372,7 +374,24 @@ pub(crate) fn follows_the_setting(w: &Coordinator, policy: &str) {
         angzarr_embedded::OnHandlerFailure::Skip => {
             assert!(position > at, "past the trigger at {at}: {position}");
         }
-        setting => assert_eq!(position, at, "parked at the trigger, {setting:?}"),
+        // As far as the outbox write lets it (decisions 14.168 and
+        // 14.171): parked by its park mark where the position is, at the
+        // trigger for a failure found before the write, past it for one
+        // found after the write moved it.
+        setting => {
+            let parked_where = [at, at + 1];
+            assert!(
+                parked_where.contains(&position),
+                "{position} not at or past {at}, {setting:?}"
+            );
+            let stream = StreamRef::try_from(&cover).expect("a stream");
+            let letters = (w.store.letter_reads()).expect("the store keeps letters");
+            let parked = angzarr_embedded::angzarr_ports::parked(letters, policy, stream);
+            assert!(
+                parked.ready().expect("read"),
+                "parked by its park mark, {setting:?}"
+            );
+        }
     }
 }
 

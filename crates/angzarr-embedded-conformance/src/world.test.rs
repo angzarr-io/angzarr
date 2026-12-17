@@ -947,6 +947,7 @@ impl Coordinator {
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: projected.aggregates.clone(),
                     accepts_resequenced: false,
+                    keeps_position: false,
                 })),
             };
             registry

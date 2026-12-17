@@ -480,9 +480,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" run inline, whose failure setting is (SKIP|PARK|HALT)$"#,
+        r#"^a policy "(\w+)" translating from "([\w-]+)" to "([\w-]+)" that is served, whose failure setting is (SKIP|PARK|HALT)$"#,
         |w, c| {
-            inline_policy_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
+            served_policy_with_setting(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
@@ -508,8 +508,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the stream order "([\w-]+)" is parked at the (\w+) event for "(\w+)"$"#,
-        |w, c| Box::pin(async move { parked_at(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+        r#"^the stream order "([\w-]+)" is parked past the (\w+) event for "(\w+)"$"#,
+        |w, c| Box::pin(async move { parked_past(w, c.arg(0), c.arg(1), c.arg(2)).await }),
     ),
     then(
         r#"^the (\w+) command is dead-lettered as rejected_command with reason (\w+), and an alert is raised$"#,
@@ -1124,7 +1124,9 @@ fn policy_sending_with_setting(
 
 /// Run inline, as every policy here is; the command it sends for the
 /// trigger is `ReserveStock`, for "inventory" "inv-7".
-fn inline_policy_with_setting(
+/// The policy `name`, under its setting `said`: the feature runs on a
+/// served bus ([`crate::served`]), where a setting applies.
+fn served_policy_with_setting(
     w: &mut Coordinator,
     name: String,
     from: String,
@@ -1188,10 +1190,12 @@ fn lettered_with_destinations_reason(w: &mut Coordinator) {
     assert!(!w.alerts().is_empty(), "an alert");
 }
 
-async fn parked_at(w: &mut Coordinator, order: String, event: String, name: String) {
+/// Parked by its park mark where the outbox write left the position: just
+/// past `event` (decisions 14.168 and 14.171).
+async fn parked_past(w: &mut Coordinator, order: String, event: String, name: String) {
     let cover = w.cover("order", &order);
     let at = sequence_of(w, &cover, &event);
-    assert_eq!(w.position(&name, &cover), at, "at {event}");
+    assert_eq!(w.position(&name, &cover), at + 1, "past {event}");
     let stream = StreamRef::try_from(&cover).expect("a stream");
     let letters = (w.store.letter_reads()).expect("the store keeps letters");
     let parked = angzarr_embedded::angzarr_ports::parked(letters, &name, stream);

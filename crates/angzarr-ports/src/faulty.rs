@@ -546,6 +546,14 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
     fn name(&self) -> &str {
         self.inner.name()
     }
+
+    /// The identity of the store underneath.
+    fn identity(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<angzarr_proto::uuid::Uuid>, StoreError>>
+           + crate::send::MaybeSend {
+        self.inner.identity()
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {

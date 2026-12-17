@@ -80,3 +80,7 @@ writer-wedged = a write to the store { $store } has held its write lock past the
 ## The dead-letter admin (handle::dlq_admin).
 
 dead-letter-not-replayable = dead letter { $id } holding { $payload } is ahead of its handler, which would be handed it again: replay it once its handler has reached it, or delete it
+
+## A projector that keeps its own position (kept.rs; decision 14.172).
+
+positions-unlisted = the projector, which keeps its own position, could not list it: { $code }

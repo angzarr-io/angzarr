@@ -36,7 +36,7 @@ use crate::rows;
 use crate::schema::{
     Backfills, BulkLoad, Chain, Changes, DeadLetterReplays, DeadLetters, Events, Feed, FeedCursors,
     Keyed, Outbox, ParkMarks, Positions, PragmaDataVersion, PragmaIntegrityCheck, RuntimeState,
-    Snapshots, SqliteMaster, SqlxMigrations, WireStamp,
+    Snapshots, SqliteMaster, SqlxMigrations, StoreIdentity, WireStamp,
 };
 use crate::Dialect;
 
@@ -1214,6 +1214,23 @@ pub(crate) fn feed() -> SelectStatement {
         .column(Feed::Identity)
         .expr(Func::coalesce([scalar(last_change()), literal(0)]))
         .from(Feed::Table)
+        .to_owned()
+}
+
+/// Row `(identity)`: the store's identity (migration 0017).
+pub(crate) fn store_identity() -> SelectStatement {
+    Query::select()
+        .column(StoreIdentity::Identity)
+        .from(StoreIdentity::Table)
+        .to_owned()
+}
+
+/// The store's identity made again (an import's): sixteen random bytes,
+/// SQLite's own.
+pub(crate) fn remint_identity() -> UpdateStatement {
+    Query::update()
+        .table(StoreIdentity::Table)
+        .value(StoreIdentity::Identity, Expr::cust("randomblob(16)"))
         .to_owned()
 }
 

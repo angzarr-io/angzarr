@@ -100,6 +100,7 @@ fn projector_descriptor(name: &str, sources: &[&str]) -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: names(sources.iter().copied()),
             accepts_resequenced: false,
+            keeps_position: false,
         })),
     }
 }

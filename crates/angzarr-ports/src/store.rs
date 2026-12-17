@@ -366,6 +366,17 @@ pub trait EventStore: MaybeSend + MaybeSync {
     fn name(&self) -> &str {
         UNNAMED_STORE
     }
+
+    /// The store's identity (decision 14.172, for owner review): a UUID
+    /// minted when the store was created and minted again by an
+    /// [`Import`], so the history under it is told apart from any other
+    /// store's, a fresh one's or an import's. A projector that keeps its
+    /// own position is asked under it, and clears itself when asked under
+    /// another. By default none: a store that keeps no identity answers
+    /// none, and its projectors are asked under none.
+    fn identity(&self) -> impl Future<Output = Result<Option<Uuid>, StoreError>> + MaybeSend {
+        async { Ok(None) }
+    }
 }
 
 /// What a store that names itself nothing is named ([`EventStore::name`]).
@@ -1329,6 +1340,9 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     }
     fn name(&self) -> &str {
         (**self).name()
+    }
+    fn identity(&self) -> impl Future<Output = Result<Option<Uuid>, StoreError>> + MaybeSend {
+        (**self).identity()
     }
 }
 

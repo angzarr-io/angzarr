@@ -118,6 +118,7 @@ mod failures;
 mod fixture;
 mod handle;
 mod hatch;
+mod kept;
 pub mod log;
 mod managed;
 pub mod markup;
@@ -257,6 +258,7 @@ pub use handle::{
     DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
+pub use kept::KeptPositions;
 pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
@@ -356,6 +358,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
     samples.push(Box::new(policy::OutputNoBody));
+    samples.push(Box::new(kept::PositionsUnlisted {
+        code: "balances-db-closed".to_string(),
+    }));
     samples.push(Box::new(bus::Stopped::of("bookkeeping", &sample_stream())));
     // The escape hatch's refusals, under their spec keys (decision
     // 14.157): a hand-written component's descriptor not found,
@@ -524,6 +529,12 @@ fn kernel_samples() -> Vec<KernelError> {
             projector: "balances".to_string(),
             cause: Report::of(&DeadlinePassed {
                 deadline: std::time::Duration::from_secs(30),
+            }),
+        },
+        KernelError::PositionUnanswered {
+            projector: "balances".to_string(),
+            cause: Report::of(&kept::PositionsUnlisted {
+                code: "balances-db-closed".to_string(),
             }),
         },
     ]

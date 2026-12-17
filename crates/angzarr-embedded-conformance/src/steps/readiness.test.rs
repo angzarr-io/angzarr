@@ -230,6 +230,7 @@ impl Readied {
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: vec![projector.source.clone()],
                     accepts_resequenced: false,
+                    keeps_position: false,
                 })),
             };
             registry
@@ -345,6 +346,33 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^"(\w+)" failed with a retryable status on an event of order "([\w-]+)", and its position stayed$"#,
         |w, c| Box::pin(async move { failed_retryable(w, c.arg(0), c.arg(1)).await }),
+    ),
+    given(
+        r#"^the runtime stopped, with no later event of order "[\w-]+" committed$"#,
+        |w, _| {
+            stopped(w);
+            done()
+        },
+    ),
+    when(r"^the runtime starts$", |w, _| Box::pin(starts(w))),
+    then(r#"^"(\w+)" projects the event it failed on$"#, |w, c| {
+        projects_the_failed(w, c.arg(0));
+        done()
+    }),
+    given(
+        r#"^a policy "(\w+)" from aggregate "([\w-]+)" to aggregate "([\w-]+)" that is run inline$"#,
+        |w, c| {
+            policy(w, c.arg(0), c.arg(1), c.arg(2));
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)"'s reaction failed INTERNAL on an event of order "([\w-]+)", which was dead-lettered, and its position stayed$"#,
+        |w, c| {
+            Box::pin(async move {
+                failed_on_an_event(w, c.arg(0), c.arg(1), String::new()).await;
+            })
+        },
     ),
     given(r"^the runtime has restarted$", |w, _| {
         Box::pin(crate::tests::handler_failure::restarts(w))
@@ -496,7 +524,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(?:"(\w+)"|it) reports (\w+(?: and \w+)?)(?: condition)?(?: and no other condition)?, with (\d+) unreplayed letters?(?: and (\d+) undelivered outputs?)?(?: and order "([\w-]+)" among its held streams)?$"#,
+        r#"^(?:"(\w+)"|it) reports (\w+(?: and \w+)?)(?: condition)?(?: and no other condition| and not halted)?, with (\d+) unreplayed letters?(?: and (\d+) undelivered outputs?)?(?: and order "([\w-]+)" among its held streams)?$"#,
         |w, c| {
             reports(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
             done()
@@ -743,6 +771,10 @@ async fn failed_retryable(w: &mut Coordinator, name: String, order: String) {
         .lock()
         .unwrap()
         .push((cover.clone(), unavailable));
+    // The runtime had started: its start's read keeps each receiver's
+    // place in the change feed, which a later start reads from.
+    let store = crate::tests::catch_up::Counted::over(w.store.clone());
+    crate::tests::catch_up::restart_read(w, &store).await;
     w.begin();
     w.record(&cover, EVENT, None).await;
     assert_eq!(w.position(&name, &cover), 0, "its position stayed");
@@ -798,8 +830,34 @@ fn no_letter_no_condition(w: &mut Coordinator, name: String) {
 
 /// Registered in the kernel's registry: run inline, in its trigger's
 /// chain, with no subscription.
+/// Run inline, nothing is retried within the call (decision 14.171).
 fn inline_projector(w: &mut Coordinator, name: String, source: String) {
-    run_inline(w, &name, &source);
+    inline_unretried(w, name, source);
+}
+
+/// The runtime stopped: its memory, and the holds it kept, gone with it.
+fn stopped(w: &mut Coordinator) {
+    w.memory = std::sync::Arc::default();
+}
+
+/// The runtime started (decision 14.171): a handler run inline gets the
+/// restart cursor as a served one does, its start reading what changed.
+async fn starts(w: &mut Coordinator) {
+    w.caught.restarting = true;
+    crate::tests::handler_failure::restarts(w).await;
+}
+
+/// The held stream's event, projected after its failure.
+fn projects_the_failed(w: &mut Coordinator, name: String) {
+    let inline = inline_named(w, &name).expect("the projector");
+    let held = (w.readied.held.first())
+        .expect("the stream it failed on")
+        .clone();
+    let projected: Vec<_> = (inline.projected.lock().unwrap().iter())
+        .filter(|(stream, _)| *stream == held)
+        .map(|(_, event)| event.clone())
+        .collect();
+    assert_eq!(projected, [EVENT], "the event it failed on, once");
 }
 
 /// The projector `name` of `source`, run inline: registered in the

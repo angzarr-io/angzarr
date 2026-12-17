@@ -326,6 +326,7 @@ pub fn projector_descriptor<S: AsRef<str>>(
             crate::v1::ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.as_ref().to_string()).collect(),
                 accepts_resequenced: false,
+                keeps_position: false,
             },
         )),
     }

@@ -493,6 +493,98 @@ fn a_dyn_twin_is_its_component_again() {
     );
 }
 
+// --- a projector keeping its own position (decision 14.172) -----------------
+
+/// A keeper answering one fixed position for every stream asked.
+struct Kept {
+    at: u64,
+}
+
+impl crate::router::PositionKeeper for Kept {
+    fn positions<'a>(
+        &'a self,
+        req: &'a cpb::PositionsRequest,
+    ) -> crate::send::BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>> {
+        let positions = (req.streams.iter())
+            .map(|stream| cpb::StreamPosition {
+                stream: Some(stream.clone()),
+                sequence: Some(pb::Sequence::at(self.at)),
+            })
+            .collect();
+        Box::pin(std::future::ready(Ok(cpb::PositionsResponse { positions })))
+    }
+    fn list_positions<'a>(
+        &'a self,
+        _req: &'a cpb::ListPositionsRequest,
+    ) -> crate::send::BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>> {
+        Box::pin(std::future::ready(
+            Ok(cpb::ListPositionsResponse::default()),
+        ))
+    }
+    fn clear<'a>(
+        &'a self,
+        _req: &'a cpb::ClearRequest,
+    ) -> crate::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
+        Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
+    }
+}
+
+/// A projector answering `keeper` as its own position.
+struct SelfPositioned {
+    keeper: Kept,
+}
+
+impl ProjectorHandler for SelfPositioned {
+    fn name(&self) -> &str {
+        "kept"
+    }
+    async fn dispatch(
+        &self,
+        _req: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        Ok(cpb::ProjectResponse::default())
+    }
+    fn keeper(&self) -> Option<&dyn crate::router::PositionKeeper> {
+        Some(&self.keeper)
+    }
+}
+
+// Decision 14.172: the opt-in is the projector's. One that says nothing
+// keeps no position of its own, so the runtime tracks it as before; a
+// default that answered a keeper would have the runtime ask a projector
+// that stores nothing, and hand it every stream from 0.
+#[test]
+fn test_a_projector_keeps_no_position_of_its_own_unless_it_answers_a_keeper() {
+    let plain: Box<dyn DynProjectorHandler> =
+        Box::new(ProjectorDispatch::new("p", || ()).finish(|_, _| Ok(any_of_type("p"))));
+    assert!(ProjectorHandler::keeper(&plain).is_none());
+    assert!(DynProjectorHandler::keeper(&*plain).is_none());
+}
+
+// Decision 14.172: a runtime holds every projector boxed, so the keeper must
+// come through the box and the object-safe twin, or a self-positioned
+// projector would be tracked by the runtime after all.
+#[test]
+fn test_a_boxed_projector_answers_its_own_keeper() {
+    let kept: Box<dyn DynProjectorHandler> = Box::new(SelfPositioned {
+        keeper: Kept { at: 7 },
+    });
+    let keeper = ProjectorHandler::keeper(&kept).expect("its keeper");
+    let asked = cpb::PositionsRequest {
+        streams: vec![pb::Cover {
+            aggregate: "order".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let answered = now(keeper.positions(&asked)).expect("answered");
+    assert_eq!(answered.positions.len(), 1);
+    assert_eq!(
+        answered.positions[0].sequence.as_ref().map(|s| s.sequence),
+        Some(7)
+    );
+}
+
 // --- the registration descriptor (types.proto ComponentDescriptor) -----------
 
 fn ledger(version: &str) -> AggregateDispatch<LedgerState> {

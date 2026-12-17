@@ -274,6 +274,7 @@ fn described(name: &str, sources: &[String]) -> ComponentDescriptor {
             angzarr_embedded::v1::ProjectorDescriptor {
                 input_aggregates: sources.to_vec(),
                 accepts_resequenced: false,
+                keeps_position: false,
             },
         )),
     }

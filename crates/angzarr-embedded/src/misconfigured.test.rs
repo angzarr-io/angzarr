@@ -53,6 +53,7 @@ fn projector() -> ProjectorDescriptor {
     ProjectorDescriptor {
         input_aggregates: vec!["cart".to_string()],
         accepts_resequenced: false,
+        keeps_position: false,
     }
 }
 
@@ -167,6 +168,7 @@ fn each_rule_refuses_under_its_key() {
             named(Kind::Projector(ProjectorDescriptor {
                 input_aggregates: Vec::new(),
                 accepts_resequenced: false,
+                keeps_position: false,
             })),
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
         ),
@@ -180,6 +182,7 @@ fn a_refusal_names_the_component_and_its_kind() {
     let refusal = validate_descriptor(&named(Kind::Projector(ProjectorDescriptor {
         input_aggregates: Vec::new(),
         accepts_resequenced: false,
+        keeps_position: false,
     })))
     .unwrap_err();
     assert_eq!(

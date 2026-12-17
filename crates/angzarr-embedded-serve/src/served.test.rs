@@ -147,6 +147,7 @@ fn summary_descriptor() -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec![AGGREGATE.to_string()],
             accepts_resequenced: false,
+            keeps_position: false,
         })),
     }
 }

@@ -10,6 +10,8 @@
 //!   scenario drives, so its scenario cannot pass.
 //! - `unbound_*`: angzarr-embedded may well satisfy it, but no step binding
 //!   drives it yet, so its scenario cannot pass.
+//! - `pending_*`: the spec decided it, and its build is under way on a
+//!   branch not yet merged; the tag goes when that branch lands.
 //!
 //! No kind promises a pass. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
@@ -268,19 +270,6 @@ const UNBOUND_FAILURE_SETTING: Tag = Tag {
     why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for every event handler; this scenario's outbox relay or destination decode failure is not bound yet",
 };
 
-/// A policy's output rejected as the policy's own failure under PARK
-/// (C-1167's rows, C-1068, C-1076): under decision 14.171 the step writes
-/// its position and its outbox together, then relays, so the rejection is
-/// found after the write, and the stream parks at the position as found,
-/// past the trigger, by decision 14.168's park mark. The runtime does
-/// that; the pinned spec still words these rows with the position at the
-/// trigger. The 14.171 spec (spec/bus-everything c9e8793) amends them to
-/// the position past; rebound when its pin moves.
-const PENDING_SPEC_PARKED_PAST: Tag = Tag {
-    name: "pending_14_171_spec_parked_past",
-    why: "the runtime parks the stream at the position as found, past the trigger (decisions 14.168 and 14.171); the pinned spec still words these rows with the position at the trigger, amended by the 14.171 spec, whose pin has not moved",
-};
-
 /// The DLQ admin (decisions 14.132 and 14.162), served in process and
 /// held by angzarr-embedded's own tests (`dlq_admin.test.rs`), not yet
 /// bound to this scenario: its admin store is set up as a distributed
@@ -336,6 +325,17 @@ const UNBOUND_SUSPENSION: Tag = Tag {
     why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
 };
 
+/// A projector that keeps its own position (decision 14.172): built in
+/// angzarr-embedded (`kept.rs`, its tests `kept.test.rs`: no position
+/// written for it, a book that did not commit handed again and applied
+/// once, handed from its answer, handed nothing while it cannot answer, a
+/// bus serving it from its own marks), but no step binding drives a
+/// self-positioned projector yet.
+const UNBOUND_OWN_POSITION: Tag = Tag {
+    name: "unbound_projector_own_position",
+    why: "a self-positioned projector (decision 14.172) is built and unit-tested, but no step binding drives one yet",
+};
+
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. Readiness itself is read through
 /// the host, `App::readiness` (readiness.feature).
@@ -369,6 +369,19 @@ const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
 const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
     name: "unbound_admin_application",
     why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
+};
+
+/// Decision 14.171's delivery configurations (delivery_configurations.feature,
+/// C-1265 to C-1273): its Background (an order aggregate, an inventory
+/// aggregate naming a refusal, three projectors and a policy) and its steps
+/// (a configuration a scenario runs in, switched mid-scenario, over a
+/// broker among them) are not bound by this runner yet. Its rules are held
+/// by angzarr-embedded's own tests (`driven_kernel.test.rs`, `fed.test.rs`,
+/// `bus.test.rs`) and angzarr-embedded-host's (`driven.test.rs`,
+/// `bus.test.rs`), and by this runner's served and driven worlds.
+const UNBOUND_DELIVERY_CONFIGURATIONS: Tag = Tag {
+    name: "unbound_delivery_configurations",
+    why: "delivery_configurations.feature's Background and steps (a configuration run, switched, or over a broker) are not bound by this runner yet; angzarr-embedded's and angzarr-embedded-host's own tests hold decision 14.171's driven and served rules",
 };
 
 /// Decision 14.168's event receiver scenarios (event_receiver.feature):
@@ -497,9 +510,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
     ("C-1166#4", SPACED_PLACEHOLDER),
-    ("C-1167#1", PENDING_SPEC_PARKED_PAST),
-    ("C-1167#2", PENDING_SPEC_PARKED_PAST),
-    ("C-1167#3", PENDING_SPEC_PARKED_PAST),
     ("C-1168", UNBOUND_FAILURE_SETTING),
     // handler_suspension.feature
     ("C-1176", UNBOUND_SUSPENSION),
@@ -522,13 +532,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1097", UNBOUND_DLQ_ADMIN),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),
-    ("C-1068", PENDING_SPEC_PARKED_PAST),
     ("C-1145#1", UNBOUND),
     ("C-1145#2", UNBOUND_FAILURE_SETTING),
     ("C-1145#3", UNBOUND_FAILURE_SETTING),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
-    ("C-1076", PENDING_SPEC_PARKED_PAST),
     // process_manager_delivery.feature
     ("C-1000", DIVERGENCE_RELAY_READS_TRIGGER),
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
@@ -539,10 +547,39 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1236", UNBOUND_PM_PIPELINE),
     ("C-1237", UNBOUND_PM_PIPELINE),
     // processed_state.feature
+    // decision 14.171's scenarios and those it amends
+    // projector_own_position.feature
+    ("C-1274", UNBOUND_OWN_POSITION),
+    ("C-1275", UNBOUND_OWN_POSITION),
+    ("C-1276", UNBOUND_OWN_POSITION),
+    ("C-1277", UNBOUND_OWN_POSITION),
+    ("C-1278", UNBOUND_OWN_POSITION),
+    ("C-1279", UNBOUND_OWN_POSITION),
+    ("C-1280", UNBOUND_OWN_POSITION),
+    ("C-1281", UNBOUND_OWN_POSITION),
+    ("C-1282", UNBOUND_OWN_POSITION),
+    ("C-1283", UNBOUND_OWN_POSITION),
+    ("C-1284#1", UNBOUND_OWN_POSITION),
+    ("C-1284#2", UNBOUND_OWN_POSITION),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
     ("C-0842", NO_CLOUDEVENTS),
+    // delivery_configurations.feature
+    ("C-1265#1", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1265#2", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1265#3", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1266#1", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1266#2", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1266#3", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1267", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1268", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1269#1", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1269#2", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1270", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1271", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1272", UNBOUND_DELIVERY_CONFIGURATIONS),
+    ("C-1273", UNBOUND_DELIVERY_CONFIGURATIONS),
     // readiness.feature
     // A replay recorded applied or failed is the DLQ admin's; deleting a
     // letter from the store is bound (C-1131).

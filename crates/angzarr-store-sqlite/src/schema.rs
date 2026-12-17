@@ -131,6 +131,13 @@ pub(crate) enum Feed {
     Identity,
 }
 
+/// The store's identity (migration 0017), one row.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum StoreIdentity {
+    Table,
+    Identity,
+}
+
 /// Each follower's place in the change feed (migration 0015), by key.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum FeedCursors {

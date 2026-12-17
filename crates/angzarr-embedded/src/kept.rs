@@ -1,0 +1,251 @@
+//! A projector that keeps its own position (decision 14.172;
+//! docs/design/projectors.md §7).
+//!
+//! A projector whose view lives in a database of its own may keep, per
+//! stream, the last sequence it applied, in the transaction that writes its
+//! view, and ignore any page at or below it: angzarr-router's
+//! [`PositionKeeper`], which it answers through
+//! [`ProjectorHandler::keeper`](angzarr_router::router::ProjectorHandler::keeper).
+//! The runtime then keeps NO position for it: nothing under its name in the
+//! store is a position, and nothing is cached between asks. Wherever the
+//! runtime needs its position it asks:
+//!
+//! - **inline** ([`Kernel::handle`](super::Kernel::handle)): before it hands
+//!   a committed book, one stream asked ([`next_of`]); after the projector
+//!   answers, nothing is written but the call's dead letters;
+//! - **on a bus**: its subscription's tracker is [`KeptPositions`], which
+//!   lists the projector's positions where a serve reads its marks and
+//!   records nothing after it answers. [`Bus`](super::Bus) gives a
+//!   self-positioned projector's subscription this tracker itself;
+//! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
+//!   with a [`KeptPositions`]).
+//!
+//! Two parts are for the owner's review (decision 14.172):
+//!
+//! - **The store's identity.** Every inline and caught-up ask carries the
+//!   store's identity ([`EventStore::identity`](angzarr_ports::EventStore::identity)),
+//!   and a projector asked under another than the one it stamped clears
+//!   itself before it answers. A bus's tracker asks under none: it holds
+//!   no store.
+//! - **Purge and rebuild.** A purge's tombstone is handed to it as any
+//!   event, from its answered position: it is the notice, and the
+//!   projector drops the stream's rows on it. A rebuild is
+//!   [`Kernel::catch_up_from_start`](super::Kernel::catch_up_from_start):
+//!   `Clear`, then a catch-up from sequence 0.
+//!
+//! A projector that cannot answer has failed, under
+//! `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`
+//! ([`KernelError::PositionUnanswered`]): nothing is handed to it, and its
+//! silence is never read as "never seen".
+
+use std::sync::Arc;
+
+use angzarr_bus::Positions;
+use angzarr_ports::{Arg, BoxFuture, Cause, StoreError};
+use angzarr_proto::v1::Cover;
+use angzarr_router::cpb;
+use angzarr_router::error::CodedError;
+use angzarr_router::router::{DynProjectorHandler, PositionKeeper, ProjectorHandler};
+
+use coded_diagnostic::Report;
+
+use super::error::KernelError;
+use super::projector::key;
+
+/// The next sequence a self-positioned projector `name` is owed on `stream`,
+/// as `keeper` answers asked under the store's identity `store` (decision
+/// 14.172, for owner review: a projector asked under another identity than
+/// the one it stamped clears itself first): one past the last sequence it
+/// applied, 0 for a stream it has never seen. Its failure is
+/// [`KernelError::PositionUnanswered`].
+pub(crate) async fn next_of(
+    name: &str,
+    (keeper, store): (&dyn PositionKeeper, Option<angzarr_proto::uuid::Uuid>),
+    stream: &Cover,
+) -> Result<u64, KernelError> {
+    let request = cpb::PositionsRequest {
+        streams: vec![stream.clone()],
+        store: store.map(|id| stamp(&id)),
+    };
+    match keeper.positions(&request).await {
+        Ok(answered) => Ok(next_in(&answered.positions, stream)),
+        Err(error) => Err(unanswered(name, &error)),
+    }
+}
+
+/// The store's identity as a position ask carries it.
+pub(crate) fn stamp(id: &angzarr_proto::uuid::Uuid) -> angzarr_proto::v1::Uuid {
+    angzarr_proto::v1::Uuid::from_bytes(*id.as_bytes())
+}
+
+/// The next sequence `positions` answer for `stream`: one past its last
+/// applied sequence, 0 where none is answered.
+fn next_in(positions: &[cpb::StreamPosition], stream: &Cover) -> u64 {
+    let ours =
+        |held: &&cpb::StreamPosition| (held.stream.as_ref()).is_some_and(|s| key(s) == key(stream));
+    (positions.iter().find(ours))
+        .and_then(|held| held.sequence.as_ref())
+        .map_or(0, |sequence| sequence.sequence + 1)
+}
+
+/// `name`'s failure to say where it is, `error` its own.
+fn unanswered(name: &str, error: &CodedError) -> KernelError {
+    KernelError::PositionUnanswered {
+        projector: name.to_string(),
+        cause: Report::of(&KernelError::Router(error.clone())),
+    }
+}
+
+/// A self-positioned projector's positions, as a bus's tracker reads them
+/// ([`Positions`]): its marks are what it lists (`ListPositions`, every
+/// page), each one past the last sequence it applied; a mark recorded after
+/// it answers is nothing, since it committed its position with its view;
+/// and it is never atomic with outputs, so a projector's alone. Nothing is
+/// held between reads.
+pub struct KeptPositions {
+    projector: Arc<dyn DynProjectorHandler>,
+}
+
+impl KeptPositions {
+    /// The positions `projector` keeps; `None` if it keeps none (its
+    /// [`keeper`](ProjectorHandler::keeper) answers none).
+    pub fn of(projector: Arc<dyn DynProjectorHandler>) -> Option<KeptPositions> {
+        projector.keeper()?;
+        Some(KeptPositions { projector })
+    }
+
+    /// Every position the projector lists, page after page, as marks.
+    async fn listed(&self) -> Result<Vec<(Cover, u64)>, StoreError> {
+        let Some(keeper) = self.projector.keeper() else {
+            return Ok(Vec::new());
+        };
+        let mut marks = Vec::new();
+        let mut page_token = String::new();
+        loop {
+            let request = cpb::ListPositionsRequest {
+                page_token,
+                ..Default::default()
+            };
+            let page = (keeper.list_positions(&request).await).map_err(|error| unlisted(&error))?;
+            marks.extend((page.positions.into_iter()).filter_map(as_mark));
+            if page.next_page_token.is_empty() {
+                return Ok(marks);
+            }
+            page_token = page.next_page_token;
+        }
+    }
+}
+
+/// A listed position as a mark: its stream, one past its sequence; none
+/// for an entry naming no stream or no sequence (never seen).
+fn as_mark(held: cpb::StreamPosition) -> Option<(Cover, u64)> {
+    Some((held.stream?, held.sequence?.sequence + 1))
+}
+
+/// A projector's failure to list its positions, as a tracker reports one: a
+/// transient store failure (its tracker could not answer, so the serve
+/// reads its marks again), its cause [`PositionsUnlisted`].
+fn unlisted(error: &CodedError) -> StoreError {
+    let code = ("code", Arg::Str(error.code.clone()));
+    StoreError::transient(Cause::new(UNLISTED, [code]))
+}
+
+/// The code of [`PositionsUnlisted`].
+const UNLISTED: &str = coded_diagnostic::code!("positions-unlisted");
+
+/// A self-positioned projector could not list its positions: `code` its own
+/// failure's code. What a [`KeptPositions`] reports as its store failure's
+/// cause.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct PositionsUnlisted {
+    pub(crate) code: String,
+}
+
+impl std::fmt::Display for PositionsUnlisted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for PositionsUnlisted {}
+
+impl coded_diagnostic::Diagnostic for PositionsUnlisted {
+    fn code(&self) -> &str {
+        UNLISTED
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("code", self.code.as_str().into())]
+    }
+}
+
+impl Positions for KeptPositions {
+    fn atomic_with_outputs(&self) -> bool {
+        false
+    }
+
+    fn record<'a>(
+        &'a self,
+        _name: &'a str,
+        _stream: &'a Cover,
+        _moved: (u64, u64),
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn marks<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(self.listed())
+    }
+}
+
+/// `subscription` as a bus serves it: a projector's that keeps its own
+/// position tracked by [`KeptPositions`] over it, whatever tracker it
+/// named; any other unchanged.
+pub(crate) fn tracked<Q>(
+    subscription: angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, Q>,
+) -> angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, Q> {
+    let keeps = match subscription.handler() {
+        angzarr_bus::Handler::Projector { projector, .. } => {
+            ProjectorHandler::keeper(projector).is_some()
+        }
+        angzarr_bus::Handler::Policy(_) => false,
+    };
+    if !keeps {
+        return subscription;
+    }
+    let (handler, credit, _named) = subscription.into_parts();
+    let angzarr_bus::Handler::Projector { scope, projector } = handler else {
+        unreachable!("only a projector keeps its own position");
+    };
+    let shared: Arc<dyn DynProjectorHandler> = Arc::from(projector);
+    let positions = KeptPositions {
+        projector: shared.clone(),
+    };
+    let served: Box<dyn DynProjectorHandler> = Box::new(Shared(shared));
+    angzarr_bus::Subscription::projector(scope, credit, served).positions(Arc::new(positions))
+}
+
+/// A projector held shared, so its subscription's handler and its
+/// [`KeptPositions`] are the one projector.
+struct Shared(Arc<dyn DynProjectorHandler>);
+
+impl ProjectorHandler for Shared {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    async fn dispatch(
+        &self,
+        req: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        self.0.dispatch(req).await
+    }
+
+    fn keeper(&self) -> Option<&dyn PositionKeeper> {
+        self.0.keeper()
+    }
+}
+
+#[cfg(test)]
+#[path = "kept.test.rs"]
+mod tests;
