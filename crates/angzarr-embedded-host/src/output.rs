@@ -65,18 +65,29 @@ pub(crate) fn stdio(route: Route) -> (Stdio, Option<Pin<Box<dyn AsyncWrite + Sen
     }
 }
 
-/// Copies `read`, a child's stream, into `writer` until it ends, on a task
-/// handed to `spawn`, the host's spawner: drained from the launch, so the
-/// child never blocks on a full pipe while the writer takes what it is
-/// given. Nothing is spawned for a stream that is not copied.
+/// Copies `read`, the `stream` of the child of `component`, into `writer`
+/// until it ends, on a task handed to `spawn`, the host's spawner: drained
+/// from the launch, so the child never blocks on a full pipe while the
+/// writer takes what it is given. Nothing is spawned for a stream that is
+/// not copied. A copy that fails ends, closing the child's pipe, and is
+/// logged (`angzarr_embedded::log::child_output_failed`).
 pub(crate) fn copied(
     spawn: &dyn Spawn,
+    (component, stream): (&str, Stream),
     read: Option<impl AsyncRead + Send + Unpin + 'static>,
     writer: Option<Pin<Box<dyn AsyncWrite + Send>>>,
 ) {
     if let (Some(mut read), Some(mut writer)) = (read, writer) {
+        let component = component.to_string();
         spawn.spawn(Box::pin(async move {
-            let _ = tokio::io::copy(&mut read, &mut writer).await;
+            if let Err(error) = tokio::io::copy(&mut read, &mut writer).await {
+                let output = match stream {
+                    Stream::Stdout => "stdout",
+                    Stream::Stderr => "stderr",
+                };
+                let text = error.to_string();
+                angzarr_embedded::log::child_output_failed(&component, output, &text);
+            }
         }));
     }
 }

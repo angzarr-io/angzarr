@@ -748,6 +748,36 @@ async fn a_store_keeps_its_identity_and_an_import_makes_another() {
     assert_ne!(after, before, "an import makes it again");
 }
 
+/// Why (silent-error audit F2): an identity row that is not a UUID's
+/// sixteen bytes (its CHECK bypassed: damage) is the store's damage, never
+/// "no identity". A store answering none for it would have its
+/// self-positioned projectors asked under none, so they could no longer
+/// tell this history from another's, and the damage would go unreported.
+#[tokio::test]
+async fn an_identity_row_not_sixteen_bytes_is_damage_not_no_identity() {
+    let path = database();
+    open(&path).await.unwrap().close().await.unwrap();
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&*path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "PRAGMA ignore_check_constraints = ON; UPDATE store_identity SET identity = x'010203'",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let store = open(&path).await.unwrap();
+
+    let read = store.identity().await;
+    let Err(StoreError::Damaged { cause }) = read else {
+        panic!("damage, not {read:?}");
+    };
+    assert_eq!(cause.code, code!("bad-identity"));
+}
+
 #[tokio::test]
 async fn reopening_a_migrated_file_migrates_nothing_twice() {
     let path = database();

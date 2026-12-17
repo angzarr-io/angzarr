@@ -553,7 +553,7 @@ impl Default for Seams {
             window_cap: None,
             may_block: true,
             rejoin: crate::bus::REJOIN,
-            serve_report: crate::bus::unheard(),
+            serve_report: crate::bus::logged(crate::bus::unheard()),
         }
     }
 }
@@ -616,13 +616,16 @@ impl<R: Stores> AppBuilder<R> {
     /// each item, and each failure a serve ends on before it rejoins
     /// (decision 14.164; angzarr-project's `health.md` §6), so none is
     /// discarded ([`crate::bus::Report`]). Called on the serve's task, as
-    /// each happens: it must not block. Until given, told nothing (each
-    /// failure is still logged and counted).
+    /// each happens: it must not block. Until given, told nothing. Whether
+    /// given or not, each failure a serve ends on is logged
+    /// (`angzarr_embedded::log::serve_failed`) and counted
+    /// (`angzarr.serve_failed`), and each item failed and each subscription
+    /// not started is logged (`angzarr_embedded::log::BUS`; not counted).
     pub fn on_serve_report(
         mut self,
         report: impl Fn(&crate::bus::Report<'_>) + Send + Sync + 'static,
     ) -> AppBuilder<R> {
-        self.seams.serve_report = Arc::new(report);
+        self.seams.serve_report = crate::bus::logged(Arc::new(report));
         self
     }
 
@@ -1374,7 +1377,7 @@ impl<R: Stores> App<R> {
             Ok(store) => angzarr_embedded::angzarr_ports::Changes::changes_cursor(&store).await,
             Err(failure) => Err(failure),
         };
-        read.map_err(|failure| self.drive_failed(&KernelError::Store(failure)))
+        read.map_err(|failure| self.drive_failed(key, &KernelError::Store(failure)))
             .ok()
     }
 
@@ -1394,23 +1397,29 @@ impl<R: Stores> App<R> {
         let store = match self.observed_store(key).await {
             Ok(store) => store,
             Err(failure) => {
-                self.drive_failed(&KernelError::Store(failure));
+                self.drive_failed(key, &KernelError::Store(failure));
                 return None;
             }
         };
         let driven = crate::driven::drive(&self.core, &store, self.held_of(key), since, excused);
         let undriven = driven.await.err()?;
         if let crate::driven::Undriven::Failed(failure) = &undriven {
-            self.drive_failed(failure);
+            self.drive_failed(key, failure);
         }
         Some(undriven)
     }
 
-    /// A drive's own failure, logged and told to the host's report
-    /// callback as a serve's is.
-    fn drive_failed(&self, failure: &KernelError) {
+    /// A drive's own failure over the store of `key`, logged, counted
+    /// (`angzarr.serve_failed`, through the kernel's metrics) and told to
+    /// the host's report callback as a serve's is.
+    fn drive_failed(&self, key: &R::Key, failure: &KernelError) {
         let subscriptions = [String::from("sync-inline")];
         angzarr_embedded::log::serve_failed(&subscriptions[0], failure);
+        let kernel = self.core.kernel(self.held_of(key));
+        let reason = coded_diagnostic::Diagnostic::code(failure).to_string();
+        kernel
+            .measured_by()
+            .serve_failed(&subscriptions[0], &reason);
         (self.core.report())(&crate::bus::Report::ServeFailed {
             subscriptions: &subscriptions,
             failure,

@@ -654,6 +654,80 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
     drop(app.shutdown().await);
 }
 
+/// The host's spawner on the test's runtime, each task it is handed
+/// recording its log events into one capture.
+struct LoggedSpawn(angzarr_embedded::testing::Logged);
+
+impl angzarr_embedded::Spawn for LoggedSpawn {
+    fn spawn(&self, task: angzarr_embedded::angzarr_ports::BoxFuture<'static, ()>) {
+        tokio::spawn(self.0.during(task));
+    }
+}
+
+/// Why (silent-error audit F1): an item a bus-run handler fails is
+/// reported by the serve only to the host's report callback, which a host
+/// that gave none leaves told nothing; under SKIP its letter is kept, but
+/// under the in-place retry a held item had no record at all. Each item
+/// failed is logged under the bus's target whatever the callback, naming
+/// the subscription, the stream and what became of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
+    let store = MemoryStore::new();
+    let logged = angzarr_embedded::testing::Logged::new();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Broken);
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(store.clone()), registered)
+        .spawn_on(Arc::new(LoggedSpawn(logged.clone())))
+        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
+        .bus_from_store(Duration::from_millis(10))
+        .start()
+        .await
+        .expect("the bus serves");
+    served(app.standing(), &[BROKEN]).await;
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+    until(|| !letters(&store, &cover("table")).is_empty()).await;
+    until(|| !logged.of(angzarr_embedded::log::BUS).is_empty()).await;
+
+    let failed = logged.of(angzarr_embedded::log::BUS);
+    assert_eq!(failed[0].level.to_string(), "WARN", "{failed:?}");
+    assert_eq!(failed[0].field("subscription"), Some(BROKEN));
+    assert_eq!(failed[0].field("outcome"), Some("passed"));
+    assert!(failed[0].field("reason").is_some(), "{failed:?}");
+    drop(app.shutdown().await);
+}
+
+/// Why (silent-error audit F1, the driven side): an App given no bus
+/// drives its receivers at each call, and what the drive reports of an
+/// item that failed went only to the host's report callback, as a serve's
+/// did. It is logged under the bus's target too, whatever the callback.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_a_driven_handler_failed_is_logged_with_no_report_callback() {
+    let store = MemoryStore::new();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Broken);
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(store.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the App starts");
+    let logged = angzarr_embedded::testing::Logged::new();
+    let at = sampled(1);
+    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    logged
+        .during(call)
+        .await
+        .expect("the call's own decision stands");
+
+    let failed = logged.of(angzarr_embedded::log::BUS);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].field("subscription"), Some(BROKEN));
+    app.shutdown().await;
+}
+
 /// The store's own transport, polled on the runtime's timer: what
 /// [`Flaky`] delivers from once it is up.
 type Polled = angzarr_embedded::angzarr_bus::StoreTransport<
@@ -1089,6 +1163,103 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
     );
     app.shutdown().await;
     writer.shutdown().await;
+}
+
+/// Why (silent-error audit F2): the App's bus is served under its
+/// store's identity (decision 14.172), what each self-positioned projector
+/// is asked under. A failed read of it was taken as "no identity", the bus
+/// served under none, silently: such a projector could no longer tell this
+/// history from another's, and might clear itself. The failure refuses the
+/// start, as the store's other failures at start do, naming it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_of_the_stores_identity_refuses_the_buss_start() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    faulty.fail_identity(1);
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Seen::default());
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let started = App::builder(Arc::new(faulty.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .bus_over(Flaky::over(&store, 0))
+        .start()
+        .await;
+
+    let Err(Misconfigured::StoreRefused { cause }) = started else {
+        panic!("the start is refused on the store's failure");
+    };
+    assert!(
+        matches!(cause, angzarr_embedded::StoreError::Unavailable { .. }),
+        "{cause:?}"
+    );
+}
+
+/// Why (silent-error audit F2): an App given no bus drives its receivers
+/// at each call under the store's identity. A failed read of it was taken
+/// as "no identity" and the drive run under none, silently. The drive
+/// fails instead: logged as a serve's failure, its work left owed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_of_the_stores_identity_fails_a_calls_drive_logged() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let seen = Seen::default();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(seen.clone());
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(faulty.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the App starts");
+    faulty.fail_identity(1);
+    let logged = angzarr_embedded::testing::Logged::new();
+    let at = sampled(1);
+    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    logged
+        .during(call)
+        .await
+        .expect("the call's own decision stands");
+
+    let failed = logged.of(angzarr_embedded::log::SERVE);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(seen.pages().is_empty(), "nothing driven under no identity");
+    app.shutdown().await;
+}
+
+/// Why (silent-error audit F11): a serve's failure is logged and counted
+/// (`angzarr.serve_failed`), so an operator's alert on the count fires; a
+/// sync-inline drive's failure, told to the same report callback and the
+/// same log, was not counted, so the alert never fired for an App given
+/// no bus. It is counted once, under the drive's subscription name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_drive_is_counted_as_a_serve_failure() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Seen::default());
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(faulty.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .metrics(metrics.clone())
+        .start()
+        .await
+        .expect("the App starts");
+    faulty.fail_identity(1);
+    let at = sampled(1);
+    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    call.await.expect("the call's own decision stands");
+
+    let unavailable =
+        angzarr_embedded::KernelError::Store(angzarr_embedded::StoreError::transient(
+            angzarr_embedded::angzarr_ports::Cause::new(angzarr_ports::faulty::INJECTED, []),
+        ));
+    let reason = coded_diagnostic::Diagnostic::code(&unavailable).to_string();
+    assert_eq!(metrics.serve_failures("sync-inline", &reason), 1);
+    app.shutdown().await;
 }
 
 /// What the App's bus over `store` (faulty, for the App alone) hands its

@@ -53,7 +53,9 @@ use sqlx::{Connection, Database, Row, Sqlite, Transaction};
 use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
-use crate::error::{damaged, no_data_version, unavailable, undecodable, Damage, SqlError};
+use crate::error::{
+    bad_identity, damaged, no_data_version, unavailable, undecodable, Damage, SqlError,
+};
 use crate::returns::Taken;
 use crate::statements::StoredKey;
 use crate::{rows, statements, Dialect, Integrity};
@@ -1311,14 +1313,15 @@ impl EventStore for SqliteStore {
     }
 
     /// The identity migration 0017 made, or the last import made again:
-    /// one read.
+    /// one read. One not sixteen bytes long is damage.
     async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
         self.conn
             .moment(async |moment| {
                 let rows = moment.rows(statements::store_identity()).await?;
                 let row = rows.first().ok_or_else(no_data_version)?;
                 let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-                Ok(Uuid::from_slice(&bytes).ok())
+                let identity = Uuid::from_slice(&bytes);
+                identity.map(Some).map_err(|_| bad_identity(bytes.len()))
             })
             .await
     }

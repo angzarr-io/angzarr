@@ -46,7 +46,9 @@
 //! and told to the host's report callback
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)),
 //! as [`Report::ServeFailed`], beside what each serve reports of its items
-//! ([`Report::Served`]). A serve that ends on a store lost for good is
+//! ([`Report::Served`]): of those, each item failed and each subscription
+//! not started is logged too (`angzarr_embedded::log::BUS`), whatever the
+//! callback ([`logged`]). A serve that ends on a store lost for good is
 //! reported and never rejoined: that would serve again on the lost
 //! connection (`health.md` §5); the runtime's STORE_LOST takes its liveness
 //! down, and the restart that mends the store serves the bus again.
@@ -272,6 +274,26 @@ pub(crate) fn unheard() -> OnReport {
     Arc::new(|_: &Report<'_>| {})
 }
 
+/// `host`, the host's report callback, each report it is told of an item
+/// that failed or a subscription not started logged first
+/// (`angzarr_embedded::log::item_failed`, `angzarr_embedded::log::unstarted`),
+/// so neither rests on the callback: a host that gave none is told nothing.
+/// A serve's own failure is logged where it is counted ([`Rejoin`]).
+pub(crate) fn logged(host: OnReport) -> OnReport {
+    Arc::new(move |report: &Report<'_>| {
+        match report {
+            Report::Served(angzarr_bus::Report::Failed(failed)) => {
+                angzarr_embedded::log::item_failed(failed);
+            }
+            Report::Served(angzarr_bus::Report::Unstarted(unstarted)) => {
+                angzarr_embedded::log::unstarted(unstarted);
+            }
+            Report::Served(angzarr_bus::Report::Handled { .. }) | Report::ServeFailed { .. } => {}
+        }
+        host(report);
+    })
+}
+
 /// What a bus's serve ends with: what it served, or why it stopped.
 pub(crate) type Ended = Result<Served, KernelError>;
 
@@ -406,9 +428,21 @@ pub(crate) fn observed<S>(store: Arc<S>, core: &Core, watch: Arc<WriteWatch>) ->
 }
 
 /// `store`'s identity, what a self-positioned projector is asked under
-/// (decision 14.172): none if the store cannot say.
-pub(crate) async fn identity<S: Store>(store: &S) -> Option<angzarr_proto::uuid::Uuid> {
-    store.identity().await.ok().flatten()
+/// (decision 14.172): none only for a store that keeps none. A read that
+/// fails is the store's failure, never no identity: a projector asked
+/// under none could not tell this history from another's.
+pub(crate) async fn identity<S: Store>(
+    store: &S,
+) -> Result<Option<angzarr_proto::uuid::Uuid>, StoreError> {
+    store.identity().await
+}
+
+/// A bus's start `told` it is refused for `misconfigured` (a receiver
+/// the bus refuses, or the store's failure to say its identity), and its
+/// serve ended, having served nothing.
+fn refused(told: oneshot::Sender<Subscribed>, misconfigured: Misconfigured) -> Ended {
+    drop(told.send(Err(misconfigured)));
+    Ok(Served::default())
 }
 
 /// The serve of a bus over `transport`, on `store`, each subscription the
@@ -423,6 +457,10 @@ where
     Box::new(move |core, held, watch, stop, told| {
         Box::pin(async move {
             let store = observed(store, &core, watch);
+            let identified = match identity(&store).await {
+                Ok(identified) => identified,
+                Err(cause) => return refused(told, Misconfigured::StoreRefused { cause }),
+            };
             let kernel = core.kernel(held);
             let host = BusHost::new(
                 &store,
@@ -432,7 +470,7 @@ where
                 Following::FullScan,
             )
             .restarting(&store, &store)
-            .identified(identity(&store).await)
+            .identified(identified)
             .paused_by(core.conditions());
             let paused = Paused {
                 transport: Reported(transport),
@@ -441,10 +479,7 @@ where
             let mut bus = Bus::over(Pumped::new(paused), host);
             let names = match bus.registered() {
                 Ok(names) => names,
-                Err(refused) => {
-                    drop(told.send(Err(refused)));
-                    return Ok(Served::default());
-                }
+                Err(misconfigured) => return refused(told, misconfigured),
             };
             let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);
@@ -473,6 +508,10 @@ where
     Box::new(move |core, held, watch, stop, told| {
         Box::pin(async move {
             let store = observed(store, &core, watch);
+            let identified = match identity(&store).await {
+                Ok(identified) => identified,
+                Err(cause) => return refused(told, Misconfigured::StoreRefused { cause }),
+            };
             let kernel = core.kernel(held);
             let host = BusHost::new(
                 &store,
@@ -482,7 +521,7 @@ where
                 Following::Changes(&store),
             )
             .restarting(&store, &store)
-            .identified(identity(&store).await)
+            .identified(identified)
             .paused_by(core.conditions());
             let own = StoreTransport::new(&store, core.time(), every, Following::Changes(&store))
                 .pushed_by(&store);
@@ -493,10 +532,7 @@ where
             let mut bus = Bus::over(Pumped::new(paused), host);
             let names = match bus.registered() {
                 Ok(names) => names,
-                Err(refused) => {
-                    drop(told.send(Err(refused)));
-                    return Ok(Served::default());
-                }
+                Err(misconfigured) => return refused(told, misconfigured),
             };
             let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);

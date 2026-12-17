@@ -64,15 +64,56 @@
 //!   the failure: its code ([`REASON`]) and its code and args ([`ERROR`]).
 //!   It rejoins by itself; the failure is never discarded.
 //!
+//! - what a bus serve or drive reports of an item that failed, or of a
+//!   subscription it could not start (`angzarr_bus::Report`), whatever the
+//!   host's report callback does with it: under [`BUS`], naming the
+//!   subscription ([`SUBSCRIPTION`]) and the failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]). An item failed names
+//!   its stream ([`STREAM`]), its sequence ([`SEQUENCE`], when it has one)
+//!   and what became of it ([`OUTCOME`]: `held`, handed again after its
+//!   retry delay, and `passed`, dead-lettered and passed, at warn;
+//!   `dead_lettered`, dead-lettered with its stream held, at error). A
+//!   subscription not started (its marks unread, or its restart cursor
+//!   one the change feed no longer keeps, its start's catch-up skipped)
+//!   is at error: its handler's chain waits on it.
+//!
+//! - a write the medium refused, kept for its retry (decision 14.164),
+//!   that its retry abandoned: the store refused it for good (neither
+//!   unavailable, lost nor damaged). Its caller was answered at its first
+//!   failure; at warn under [`RETENTION`], naming the store's failure:
+//!   its code ([`REASON`]) and its code and args ([`ERROR`]).
+//!
+//! - a snapshot write the store refused: a snapshot is a cache, so the
+//!   step stands, but a refusal that recurs makes every load replay the
+//!   stream's whole history. At warn under [`SNAPSHOT`], naming the
+//!   stream ([`STREAM`]) and the store's failure: its code ([`REASON`])
+//!   and its code and args ([`ERROR`]).
+//!
+//! - a relayed step's own failure (not the store's, nor an upcaster
+//!   unreached, which are answered): opening a subscription, as each
+//!   serve and each drive does, relays what its policy or process manager
+//!   left owed in the outbox, and a step's own failure is answered `Ok`,
+//!   dead-lettered or left owed again. At warn under [`RELAY`], naming the
+//!   owner ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its
+//!   code and args ([`ERROR`]).
+//!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
 //!   14.164): at error under [`CHILD`], naming the component
 //!   ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its code
 //!   and args ([`ERROR`]). The host stops it and launches none.
 //!
+//! - a copy of a host's child's output into the host's writer that
+//!   failed (decision 14.164's child supervision): the copy ends, closing
+//!   the child's pipe, so its next write may end it. At error under
+//!   [`CHILD`], naming the component ([`COMPONENT`]), the stream
+//!   ([`OUTPUT`]: `stdout` or `stderr`) and the writer's text
+//!   (`ext_err_txt`).
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
+use angzarr_bus::{Failed, Outcome, Unstarted};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
@@ -97,6 +138,15 @@ pub const PUBLISH: &str = "angzarr_embedded::publish";
 pub const STORE: &str = "angzarr_embedded::store";
 /// The target of a bus serve that ended on a failure.
 pub const SERVE: &str = "angzarr_embedded::serve";
+/// The target of what a bus reports of an item that failed, or of a
+/// subscription it could not start.
+pub const BUS: &str = "angzarr_embedded::bus";
+/// The target of a kept write its retry abandoned.
+pub const RETENTION: &str = "angzarr_embedded::retention";
+/// The target of a snapshot write the store refused.
+pub const SNAPSHOT: &str = "angzarr_embedded::snapshot";
+/// The target of a relayed owed step's own failure.
+pub const RELAY: &str = "angzarr_embedded::relay";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The subscriptions a serve that failed served, a [`SERVE`] field.
@@ -120,10 +170,14 @@ pub const HEAD: &str = "head";
 /// The field naming the commuting pairs matched: `window~answered`, each
 /// pair once, `, ` between them.
 pub const PAIRS: &str = "pairs";
+/// The field naming an event's sequence in its stream.
+pub const SEQUENCE: &str = "sequence";
 /// The field naming a fact's full type name.
 pub const FACT_TYPE: &str = "fact_type";
 /// The field naming a fact's id.
 pub const FACT_ID: &str = "fact_id";
+/// The field naming a child's output stream: `stdout` or `stderr`.
+pub const OUTPUT: &str = "output";
 /// The field naming why: the failure's code.
 pub const REASON: &str = "reason";
 /// The field naming a process manager.
@@ -137,8 +191,9 @@ pub const AGGREGATE: &str = "aggregate";
 /// The field naming what the store held where a refused write expected
 /// [`EXPECTED`]: the stream's length, or the reader's position.
 pub const ACTUAL: &str = "actual";
-/// The field naming what became of a step whose write was refused:
-/// `covered`, `answered`, `rerun` or `given_up`.
+/// The field naming what became of a step whose write was refused
+/// (`covered`, `answered`, `rerun` or `given_up`), or of an item a bus
+/// reports failed (`held`, `passed` or `dead_lettered`).
 pub const OUTCOME: &str = "outcome";
 /// The field naming the first sequence of the events a publish given up
 /// carried.
@@ -365,5 +420,106 @@ pub fn serve_failed(subscriptions: &str, failure: &dyn Diagnostic) {
         reason = %failure.code(),
         error = %failure,
         "a bus serve ended on a failure, and rejoins",
+    );
+}
+
+/// `failed`, an item a bus reported failed, under [`BUS`]: at error when
+/// it was dead-lettered with its stream held, at warn otherwise.
+pub fn item_failed(failed: &Failed) {
+    let (outcome, level) = match failed.outcome {
+        Outcome::Held => ("held", tracing::Level::WARN),
+        Outcome::Passed => ("passed", tracing::Level::WARN),
+        Outcome::DeadLettered => ("dead_lettered", tracing::Level::ERROR),
+    };
+    let stream = cover_text(&failed.stream);
+    let sequence = failed.sequence.map(|n| n.to_string()).unwrap_or_default();
+    if level == tracing::Level::ERROR {
+        tracing::error!(
+            target: BUS,
+            subscription = %failed.subscription,
+            stream = %stream,
+            sequence = %sequence,
+            outcome,
+            reason = %failed.cause.code(),
+            error = %failed.cause,
+            "a bus item failed",
+        );
+        return;
+    }
+    tracing::warn!(
+        target: BUS,
+        subscription = %failed.subscription,
+        stream = %stream,
+        sequence = %sequence,
+        outcome,
+        reason = %failed.cause.code(),
+        error = %failed.cause,
+        "a bus item failed",
+    );
+}
+
+/// `unstarted`, a subscription a bus reported it could not start, at
+/// error under [`BUS`]: the bus goes on trying.
+pub fn unstarted(unstarted: &Unstarted) {
+    let subscription = match unstarted {
+        Unstarted::MarksUnread { subscription, .. }
+        | Unstarted::CursorOverflowed { subscription } => subscription,
+    };
+    tracing::error!(
+        target: BUS,
+        subscription = %subscription,
+        reason = %unstarted.code(),
+        error = %unstarted,
+        "a bus subscription not started",
+    );
+}
+
+/// A relayed step of `owner`'s owed output that failed on its own,
+/// `failure`, at warn under [`RELAY`]: answered `Ok`, dead-lettered or
+/// left owed again.
+pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
+    tracing::warn!(
+        target: RELAY,
+        component = %owner,
+        reason = %failure.code(),
+        error = %failure,
+        "a relayed step of owed output failed",
+    );
+}
+
+/// A snapshot of `stream` the store refused to write, `refused`, at warn
+/// under [`SNAPSHOT`]: the step stands, and the next load replays from
+/// the snapshot it finds.
+pub(crate) fn snapshot_refused(stream: &Cover, refused: &StoreError) {
+    tracing::warn!(
+        target: SNAPSHOT,
+        stream = %cover_text(stream),
+        reason = %refused.code(),
+        error = %refused,
+        "a snapshot write refused by the store",
+    );
+}
+
+/// A copy of the `output` (`stdout` or `stderr`) of the host's child of
+/// `component` that failed, the writer's text `ext_err_txt`, at error under
+/// [`CHILD`]: the copy ends, closing the child's pipe.
+pub fn child_output_failed(component: &str, output: &str, ext_err_txt: &str) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        output = %output,
+        ext_err_txt = %ext_err_txt,
+        "a copy of a child's output failed: the child's pipe is closed",
+    );
+}
+
+/// A kept write its retry abandoned, the store refusing it with `refused`,
+/// at warn under [`RETENTION`].
+pub(crate) fn kept_write_abandoned(refused: &StoreError) {
+    tracing::warn!(
+        target: RETENTION,
+        reason = %refused.code(),
+        error = %refused,
+        "a kept write abandoned: the store refused its retry",
     );
 }

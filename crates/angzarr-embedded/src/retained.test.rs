@@ -180,3 +180,32 @@ async fn a_busy_store_keeps_nothing() {
     assert!(answered.is_err());
     assert!(retention.pending().is_empty());
 }
+
+/// Why (silent-error audit F8): a kept write whose retry the store
+/// refuses for good (not unavailable, lost or damaged: here a write that
+/// no longer continues its stream) is abandoned, its caller answered long
+/// before, and nothing said why it was dropped. Each is logged at warn
+/// under the retention's target, naming the stream and the store's
+/// failure.
+#[tokio::test]
+async fn a_kept_write_its_retry_abandons_is_logged() {
+    let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+    store.fail([Fault::Error(full()), Fault::Discontinuous]);
+    let retention = Retention::new();
+    let pages = [page(0, 7)];
+    let _ = Retained::new(Arc::clone(&store), &retention)
+        .write(Write::append("order", stream(), 0, &pages))
+        .await;
+    assert_eq!(retention.pending().len(), 1, "kept");
+    let logged = crate::testing::Logged::new();
+    let waited = Waited::default();
+    let retry = retention.retry(&*store, &waited, BACKOFF, None);
+    logged.during(retry).await;
+
+    assert!(retention.pending().is_empty(), "abandoned");
+    let abandoned = logged.of(crate::log::RETENTION);
+    assert_eq!(abandoned.len(), 1, "{abandoned:?}");
+    assert_eq!(abandoned[0].level.to_string(), "WARN");
+    let discontinuous = abandoned[0].field("reason");
+    assert!(discontinuous.is_some(), "{abandoned:?}");
+}

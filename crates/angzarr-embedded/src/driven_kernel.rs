@@ -263,8 +263,9 @@ impl<'k> Driven<'k> {
         let kernel = &self.kernel;
         // A drive is never polled: the bus's timer is unused.
         let following = angzarr_bus::Following::FullScan;
-        // A store that cannot say its identity asks under none.
-        let identity = store.identity().await.ok().flatten();
+        // A read that fails is the store's failure: never a drive under
+        // no identity.
+        let identity = store.identity().await.map_err(KernelError::Store)?;
         let host = Host::new(store, kernel, kernel.time(), Duration::MAX, following);
         let mut host = host.restarting(store, store).identified(identity);
         if let Some((projectors, stream)) = excused {

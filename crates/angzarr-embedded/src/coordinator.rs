@@ -884,7 +884,7 @@ pub(crate) struct Decided {
 /// the events since `since`, the snapshot the write's load started from.
 /// A snapshot is a cache: the events are committed already, so a failed
 /// write fails nothing, and the next load replays from the snapshot it
-/// finds.
+/// finds; the failure is logged ([`crate::log::snapshot_refused`]).
 pub(crate) async fn write_snapshot<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
@@ -897,7 +897,9 @@ pub(crate) async fn write_snapshot<S: Store>(
     }
     let due = snapshot.filter(|s| policy.due(&stream.aggregate, since, s.plain_sequence()));
     if let Some(snapshot) = due {
-        let _ = port.write_snapshot(stream, &snapshot).await;
+        if let Err(refused) = port.write_snapshot(stream, &snapshot).await {
+            crate::log::snapshot_refused(stream, &refused);
+        }
     }
 }
 

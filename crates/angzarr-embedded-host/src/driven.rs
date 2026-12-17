@@ -75,6 +75,7 @@ where
         Following::FullScan,
     );
     let identity = crate::bus::identity(store).await;
+    let identity = identity.map_err(|cause| Undriven::Failed(KernelError::Store(cause)))?;
     let mut host = host.restarting(store, store).identified(identity);
     if let Some((projectors, stream)) = excused {
         host = host.excusing(projectors, stream);

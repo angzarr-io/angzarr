@@ -291,3 +291,25 @@ fn a_lost_or_damaged_store_is_answered_under_its_own_key() {
         ]
     );
 }
+
+/// Why (silent-error audit F2): a catch-up drives the handler under the
+/// store's identity, and a failed read of it was taken as "no identity",
+/// so a self-positioned projector was asked under none. It is the store's
+/// failure, answered as `handler_at` answers the same read:
+/// `StoreUnavailable`, nothing handed.
+#[test]
+fn a_failed_read_of_the_stores_identity_fails_the_catch_up() {
+    let (registry, store) = behind_on_two();
+    let faulty = angzarr_ports::faulty::FaultyStore::new(store.clone());
+    faulty.fail_identity(1);
+    let kernel = Kernel::new(&registry);
+    let one = CatchUpScope::Stream(cover("account", 1));
+    let caught = (kernel.catch_up(&faulty, "bookkeeping", one, &at(30))).ready();
+
+    let failed = caught.expect_err("the identity could not be read");
+    assert!(
+        matches!(failed, CatchUpError::StoreUnavailable { .. }),
+        "{failed:?}"
+    );
+    assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 0);
+}

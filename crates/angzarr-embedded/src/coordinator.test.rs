@@ -2027,3 +2027,33 @@ mod forks {
         assert!(!untyped.forked_in(&edition));
     }
 }
+
+/// Why (silent-error audit F7): a snapshot is a cache, so a write of one
+/// the store refuses fails nothing, but a refusal that recurs (a backend
+/// that rejects its size, a malformed stream) makes every load replay the
+/// stream's whole history, and nothing said so. Each refusal is logged at
+/// warn under the snapshot target, naming the stream and the store's
+/// failure; the step stands.
+#[test]
+fn a_snapshot_write_the_store_refuses_is_logged_and_the_step_stands() {
+    use crate::toys::{cover, opened, registry};
+    let registry = registry();
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    let refused = crate::StoreError::MalformedStream {
+        stream: Box::new(cover("account", 1)),
+    };
+    let reason = coded_diagnostic::Diagnostic::code(&refused).to_string();
+    store.fail_snapshot_write_with(1, refused);
+    let logged = crate::testing::Logged::new();
+    tracing::dispatcher::with_default(&logged.dispatch(), || opened(&store, &registry, 1, 5));
+
+    let refusals = logged.of(crate::log::SNAPSHOT);
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    assert_eq!(refusals[0].level, tracing::Level::WARN);
+    assert!(refusals[0].field("stream").is_some(), "{refusals:?}");
+    assert_eq!(refusals[0].field("reason"), Some(reason.as_str()));
+    assert_eq!(
+        crate::toys::pages(store.inner(), &cover("account", 1)).len(),
+        2
+    );
+}

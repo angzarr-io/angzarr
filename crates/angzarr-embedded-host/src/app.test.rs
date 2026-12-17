@@ -3171,3 +3171,74 @@ mod wedge {
             .unwrap();
     }
 }
+
+/// What a host's report callback stored by `builder` is told of a
+/// subscription not started, `unstarted`, and the events it logged.
+async fn told_unstarted(
+    builder: &AppBuilder<Arc<angzarr_embedded::angzarr_ports::memory::MemoryStore>>,
+    unstarted: &angzarr_embedded::angzarr_bus::Unstarted,
+) -> Vec<angzarr_embedded::testing::LoggedEvent> {
+    let logged = angzarr_embedded::testing::Logged::new();
+    let report = angzarr_embedded::angzarr_bus::Report::Unstarted(unstarted);
+    let told = async { (builder.seams.serve_report)(&crate::bus::Report::Served(&report)) };
+    logged.during(told).await;
+    logged.of(angzarr_embedded::log::BUS)
+}
+
+/// Why (silent-error audit F1): a subscription the bus cannot start (its
+/// marks unread, or its restart cursor one the change feed no longer
+/// keeps, its start's catch-up skipped) stalls its handler's chain, and
+/// the bus reports it only to the host's report callback, which a host
+/// that gave none leaves told nothing. Each is logged at error under the
+/// bus's target whatever the callback, naming the subscription and the
+/// reason.
+#[tokio::test]
+async fn a_subscription_not_started_is_logged_at_error_with_no_report_callback() {
+    use angzarr_embedded::angzarr_bus::Unstarted;
+    let builder = App::builder(
+        Arc::new(angzarr_embedded::angzarr_ports::memory::MemoryStore::new()),
+        Registry::new(),
+    );
+    let unread = Unstarted::MarksUnread {
+        subscription: "projector-table-seen".to_string(),
+        ext_err_txt: "unreadable".to_string(),
+    };
+    let overflowed = Unstarted::CursorOverflowed {
+        subscription: "policy-table-seating".to_string(),
+    };
+    for (unstarted, subscription) in [
+        (&unread, "projector-table-seen"),
+        (&overflowed, "policy-table-seating"),
+    ] {
+        let logged = told_unstarted(&builder, unstarted).await;
+        assert_eq!(logged.len(), 1, "{logged:?}");
+        assert_eq!(logged[0].level.to_string(), "ERROR");
+        assert_eq!(logged[0].field("subscription"), Some(subscription));
+        assert_eq!(
+            logged[0].field("reason"),
+            Some(coded_diagnostic::Diagnostic::code(unstarted))
+        );
+    }
+}
+
+/// Why (silent-error audit F1): a host's own report callback replaces
+/// none of the log: it is told the report, and the report is logged too.
+#[tokio::test]
+async fn a_hosts_report_callback_is_told_and_the_unstarted_is_still_logged() {
+    use angzarr_embedded::angzarr_bus::Unstarted;
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = Arc::clone(&told);
+    let builder = App::builder(
+        Arc::new(angzarr_embedded::angzarr_ports::memory::MemoryStore::new()),
+        Registry::new(),
+    )
+    .on_serve_report(move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    });
+    let overflowed = Unstarted::CursorOverflowed {
+        subscription: "policy-table-seating".to_string(),
+    };
+    let logged = told_unstarted(&builder, &overflowed).await;
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
