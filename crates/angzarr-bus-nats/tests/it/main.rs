@@ -4,5 +4,6 @@
 mod app;
 mod codec;
 mod contract;
+mod feed;
 mod server;
 mod stream;

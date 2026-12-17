@@ -1418,19 +1418,25 @@ fn under_skip_a_call_reacts_to_its_own_event_after_a_passed_catch_up() {
     assert_eq!(position(&store, "unlucky", &cover("account", 1)), 3);
 }
 
-/// Removes every letter `store` keeps about `stream`, and moves every
-/// position on it past what it held: an operator's delete (the DLQ
-/// admin's, which moves the position past the deleted letter's event),
-/// through the store.
-fn delete_letters(store: &MemoryStore, registry: &crate::Registry, stream: &crate::v1::Cover) {
-    crate::toys::caught_up(store, registry, stream);
-    let kept = crate::DeadLetterStore::dead_letters(store, sref(stream))
-        .ready()
-        .unwrap();
-    let keys: Vec<_> = kept.iter().map(|l| l.key().unwrap()).collect();
-    crate::DeadLetterStore::remove_dead_letters(store, &keys)
-        .ready()
-        .unwrap();
+/// Every letter `store` keeps about `stream` deleted through `kernel`'s
+/// DLQ admin, as an operator deletes it (decision 14.168: the position
+/// moved past its event, its park mark gone, its handler's halt re-derived
+/// and, lifted, the handler caught up). What the last delete caught up.
+fn delete_letters(
+    kernel: &Kernel<'_>,
+    store: &MemoryStore,
+    stream: &crate::v1::Cover,
+) -> Option<Vec<crate::StreamCaughtUp>> {
+    let kept = kernel.list_dead_letters(store, None, usize::MAX).ready();
+    let mut caught = None;
+    for letter in kept.unwrap() {
+        if &letter.letter.stream != stream {
+            continue;
+        }
+        let deleted = kernel.delete_dead_letter(store, letter.id, &at(40)).ready();
+        caught = deleted.unwrap().caught_up.map(Result::unwrap);
+    }
+    caught
 }
 
 /// Decision 14.165: a halt clears itself only when every letter holding
@@ -1484,7 +1490,8 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
         "re-derived: two letters still call for it"
     );
 
-    delete_letters(&store, &registry, &cover("account", 1));
+    let caught = delete_letters(&running, &store, &cover("account", 1));
+    assert_eq!(caught, None, "still halted: nothing caught up");
     let lucky_at = position(&store, "unlucky", &cover("account", 3));
     let _lucky = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
     assert_eq!(
@@ -1495,8 +1502,8 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
     assert!(running.halted("unlucky", 1));
     assert!(!kernel().halted("unlucky", 1), "a restart lifts it early");
 
-    delete_letters(&store, &registry, &cover("account", 2));
-    let caught = triggered(&running, &store, "unlucky", &at(32));
+    let caught = delete_letters(&running, &store, &cover("account", 2));
+    let caught = caught.expect("the halt lifted: caught up");
     assert!(
         caught
             .iter()
@@ -1592,6 +1599,86 @@ fn a_handlers_own_setting_overrides_the_applications() {
         "held under its own HALT, not moved past under the application's SKIP"
     );
     assert!(kernel.halted("unlucky", 1));
+}
+
+/// Decisions 14.164 and 14.165: asking whether a handler is halted (what a
+/// host's readiness reads) changes nothing. A readiness read lands before
+/// each of the call's writes, the one that parks the failing stream among
+/// them, each counting the park marks then in the store: none, until that
+/// write. Guards a read that, seeing no mark while the halt is already
+/// decided, clears it and gauges `angzarr.handler_halted` 0 for a handler
+/// its own failure is halting.
+#[test]
+fn a_readiness_read_before_the_park_mark_lands_neither_clears_nor_gauges_the_halt() {
+    use angzarr_ports::metrics::{Measure, Recorder};
+    use std::sync::{Arc, Mutex};
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let registry: &'static crate::Registry = Box::leak(Box::new(registry));
+    let halt = crate::FailureSetting {
+        mode: OnHandlerFailure::Halt,
+        park_bound: crate::DEFAULT_PARK_BOUND,
+    };
+    let own: &'static crate::HandlerFailures = Box::leak(Box::new(
+        crate::HandlerFailures::new().component("unlucky", halt),
+    ));
+    let recorder: &'static Recorder = Box::leak(Box::new(Recorder::new()));
+    let memory = Arc::new(crate::RuntimeMemory::new());
+    let log = MemoryDeadLetters::new();
+    let reports = crate::testing::Reports::new();
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(registry)
+            .log_with(&log)
+            .handler_failures(own)
+            .metrics(recorder)
+            .remember_in(memory.clone()),
+    )
+    .reporting_to(&reports);
+    let store = Recording::default();
+    opened(store.inner(), &plain, 1, 0);
+    crate::toys::caught_up(store.inner(), registry, &cover("account", 1));
+    // Marks seen by each read, in order.
+    let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
+    let hooks = 8;
+    for nth in 1..=hooks {
+        let (memory, seen) = (memory.clone(), seen.clone());
+        store.before_nth(angzarr_ports::faulty::At::Write, nth, move |inner| {
+            let account = cover("account", 1);
+            let marks = crate::DeadLetterStore::park_mark(inner, "unlucky", sref(&account));
+            let held = marks.ready().unwrap().len();
+            let readiness = Kernel::new(registry)
+                .handler_failures(own)
+                .metrics(recorder)
+                .remember_in(memory);
+            let _halted = readiness.halted("unlucky", held);
+            seen.lock().unwrap().push(held);
+        });
+    }
+    let failed = kernel
+        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .ready();
+    let failed = reported(failed, &reports, "unlucky");
+    assert_eq!(failed.outcome, angzarr_bus::Outcome::Held);
+    let writes = store.writes().len();
+    assert!(
+        writes < hooks as usize,
+        "a read before every write: {writes}"
+    );
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), writes);
+    assert_eq!(seen.last(), Some(&0), "the last read before the park mark");
+    let account = cover("account", 1);
+    let marks = crate::DeadLetterStore::park_mark(store.inner(), "unlucky", sref(&account));
+    assert_eq!(marks.ready().unwrap().len(), 1, "parked by its write");
+    assert!(memory.is_halted("unlucky"), "halted, no read clearing it");
+    let gauged: Vec<bool> = (recorder.measures().into_iter())
+        .filter_map(|m| match m {
+            Measure::HandlerHalted { halted, .. } => Some(halted),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(gauged, [true], "halted once, never cleared");
 }
 
 /// A stream parked under PARK stays parked under a kernel whose setting

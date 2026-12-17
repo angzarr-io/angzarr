@@ -571,12 +571,13 @@ fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
     );
 }
 
-/// A SIMPLE call's resend is a DUPLICATE whose named projector is handed
-/// the command's events again, read back from the store: decoded once
+/// A SIMPLE call's resend is a DUPLICATE whose named projector, still
+/// behind the command's events (the first call was not SIMPLE, and no bus
+/// was driven), is handed them read back from the store: decoded once
 /// through the codec and handed typed, as any event read back is, never
 /// left to the projector to decode.
 #[test]
-fn a_resends_named_projector_is_handed_the_events_again_typed() {
+fn a_resends_named_projector_behind_the_events_is_handed_them_typed() {
     let store = MemoryStore::default();
     let codec = Counted::default();
     let seen = Seen::default();
@@ -593,22 +594,29 @@ fn a_resends_named_projector_is_handed_the_events_again_typed() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    for n in [1, 2] {
+    let sampled_at = |n: i64| {
         let (book, sampled) = tally(3, 1);
-        let sampled = Sampled {
-            now: Timestamp {
-                seconds: n,
-                nanos: 0,
-            },
-            ..sampled
+        let now = Timestamp {
+            seconds: n,
+            nanos: 0,
         };
-        let handled = runtime.block_on(kernel.handle_sync(&store, book, &names, &sampled));
-        assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
-    }
+        (book, Sampled { now, ..sampled })
+    };
+    let (book, sampled) = sampled_at(1);
+    let handled = runtime.block_on(kernel.handle_any(&store, book, &sampled));
+    assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
     assert_eq!(
         *seen.lock().unwrap(),
-        [(3, Made::ByItsHandler, true), (3, Made::Decoded, true)],
-        "handed as made, then again as read back, typed"
+        [] as [(i64, Made, bool); 0],
+        "no projector run by the call"
+    );
+    let (book, sampled) = sampled_at(2);
+    let handled = runtime.block_on(kernel.handle_sync(&store, book, &names, &sampled));
+    assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(3, Made::Decoded, true)],
+        "handed as read back, typed"
     );
     assert_eq!(codec.decodes(), 1);
 }

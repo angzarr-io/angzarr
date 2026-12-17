@@ -840,3 +840,38 @@ async fn a_forbidden_handlers_every_position_call_is_recorded_and_no_others() {
         ]
     );
 }
+
+/// Why: a reader that reads park marks and then another source (a bus's
+/// held streams) is only right if it never pairs a stale park-marks
+/// answer with a fresher read of the other: its test needs the store to
+/// change between the read and its answer, deterministically. The next
+/// park-marks read answers what the store held when it read, though a
+/// park lands before it answers; the read after it answers the park.
+#[tokio::test]
+async fn a_park_marks_read_answers_what_it_read_before_its_meantime() {
+    use angzarr_ports::Park;
+    let store = FaultyStore::new(MemoryStore::new());
+    let underneath = store.clone();
+    store.after_park_marks(async move {
+        let letters = [dead_letter(
+            stream(),
+            DeadLetterAt::Sequence(0),
+            "toy-handler",
+            1,
+        )];
+        let parks = [Park {
+            stream: stream(),
+            letter: 0,
+        }];
+        let write = Write {
+            dead_letters: &letters,
+            parks: &parks,
+            ..Write::by("toy-handler")
+        };
+        underneath.inner().write(write).await.unwrap();
+    });
+    let stale = store.park_marks("toy-handler").await.unwrap();
+    assert!(stale.is_empty(), "read before the park landed");
+    let fresh = store.park_marks("toy-handler").await.unwrap();
+    assert_eq!(fresh.len(), 1, "the meantime ran once, and its park landed");
+}

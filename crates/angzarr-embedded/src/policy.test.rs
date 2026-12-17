@@ -386,6 +386,53 @@ fn a_refusal_reads_back_its_command_and_its_typed_object() {
     );
 }
 
+/// Why (silent-error audit F14): a refused command or refusal of the
+/// type a compensating policy reads whose bytes do not decode is a bug in
+/// the payload, not "another type". `command` and `refusal` answer `None`
+/// for both, so the policy skips its compensation without a word;
+/// `try_command` and `try_refusal` answer the decode error, and `Ok(None)`
+/// only for another type.
+#[test]
+fn a_refusal_whose_payload_does_not_decode_is_its_error() {
+    let mut corrupt_command = record();
+    corrupt_command.value = vec![0xff, 0xff, 0xff].into();
+    let mut corrupt_refusal = crate::pack(&crate::toys::ToyRefusal {
+        code: "toy-ledger-too-large".to_string(),
+    });
+    corrupt_refusal.value = vec![0xff, 0xff, 0xff].into();
+    let command = CommandBook {
+        cover: Some(ledger_in(None)),
+        page: Some(crate::v1::CommandPage {
+            payload: Some(corrupt_command),
+            ..crate::v1::CommandPage::default()
+        }),
+    };
+    let refused = Refused::new(
+        command,
+        corrupt_refusal,
+        trigger_at(2),
+        EventMeta::default(),
+    );
+
+    let command = refused.try_command::<crate::toys::domain::Record>();
+    assert!(
+        matches!(command, Err(crate::PayloadError::Decode { .. })),
+        "{command:?}"
+    );
+    let refusal = refused.try_refusal::<crate::toys::domain::Refusal>();
+    assert!(
+        matches!(refusal, Err(crate::PayloadError::Decode { .. })),
+        "{refusal:?}"
+    );
+    let other = refused.try_command::<crate::toys::domain::Refusal>();
+    assert!(matches!(other, Ok(None)), "another type is none: {other:?}");
+    assert_eq!(
+        refused.command::<crate::toys::domain::Record>(),
+        None,
+        "the Option reader still answers none"
+    );
+}
+
 /// What [`Witness`] was handed: each trigger's whole metadata.
 static WITNESSED: std::sync::Mutex<Vec<crate::v1::EventMeta>> = std::sync::Mutex::new(Vec::new());
 

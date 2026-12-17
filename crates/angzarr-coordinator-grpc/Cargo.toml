@@ -62,6 +62,10 @@ tonic-health = "0.14"
 # A response body leased for as long as it lives (tonic's own body trait,
 # already in the lock).
 http-body = "1"
+# The workspace's: a listener that ends while the server runs has no caller
+# to answer, so it is a `tracing` event (`LISTENER`), for whatever
+# subscriber the host installs (none, no output).
+tracing = { workspace = true }
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

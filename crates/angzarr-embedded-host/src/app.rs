@@ -83,7 +83,7 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Served, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{held_at_failure, Holds};
+use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, LetterCount};
 use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
@@ -2091,8 +2091,10 @@ where
     /// records ([`Kernel::held_in_memory`]; decision 14.165); either way it
     /// is HALTED from when the streams its letters hold reach its failure
     /// setting's halt until none does ([`Kernel::halted`]; decisions 14.163
-    /// and 14.165); an aggregate's is empty. `None` for a name no component
-    /// of the App has.
+    /// and 14.165); an aggregate's is empty. A served handler's held
+    /// streams and its letters are read as one state: a hold is never
+    /// answered beside park marks read before it. `None` for a name no
+    /// component of the App has.
     pub async fn readiness_in(
         &self,
         key: &R::Key,
@@ -2108,28 +2110,48 @@ where
             .filter(|_| receiver)
             .map(|bus| (&bus.standing, kind));
         let store = self.opened(key).await?;
-        let letters = store.letter_counts().await?.of(component);
-        // The streams its letters hold, a parked stream among them, and so
-        // whether its failure setting halts it (decision 14.163).
-        let aggregates = self.registry().catalog().aggregates();
-        let mut held = held_at_failure(&store, component, aggregates).await?;
-        let kernel = self.kernel_in(key);
-        let halted = kernel.halted(component, held.len());
-        Ok(Some(match on_bus {
-            Some((standing, kind)) => standing.readiness(component, kind, letters, halted),
-            None => {
-                for stream in kernel.held_in_memory(component) {
-                    if !held.contains(&stream) {
-                        held.push(stream);
-                    }
+        let Some((standing, kind)) = on_bus else {
+            let (letters, mut held, halted) = self.halts_in(key, &store, component).await?;
+            for stream in self.kernel_in(key).held_in_memory(component) {
+                if !held.contains(&stream) {
+                    held.push(stream);
                 }
-                let holds = Holds {
-                    streams: held,
-                    halted,
-                };
-                letters.readiness(component, kind, holds)
             }
-        }))
+            let holds = Holds {
+                streams: held,
+                halted,
+            };
+            return Ok(Some(letters.readiness(component, kind, holds)));
+        };
+        loop {
+            // The bus holds a stream only once the park mark its failure
+            // wrote has landed: a hold read before the store has its mark
+            // in the store's answer. A hold or release landing between
+            // the two reads is read again, never answered beside marks
+            // read before it (a held stream not yet halted).
+            let before = standing.held(component);
+            let (letters, _, halted) = self.halts_in(key, &store, component).await?;
+            let ready = standing.readiness(component, kind, letters, halted);
+            if ready.held_streams == before {
+                return Ok(Some(ready));
+            }
+        }
+    }
+
+    /// Component `component`'s letters counted in `store`, the store of
+    /// `key`, the streams its letters hold (a parked stream among them),
+    /// and so whether its failure setting halts it (decision 14.163).
+    async fn halts_in(
+        &self,
+        key: &R::Key,
+        store: &R::Store,
+        component: &str,
+    ) -> Result<(LetterCount, Vec<Cover>, bool), StoreError> {
+        let letters = store.letter_counts().await?.of(component);
+        let aggregates = self.registry().catalog().aggregates();
+        let held = held_at_failure(store, component, aggregates).await?;
+        let halted = self.kernel_in(key).halted(component, held.len());
+        Ok((letters, held, halted))
     }
 
     /// Component `component`'s readiness once it differs from `last`: at

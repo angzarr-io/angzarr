@@ -119,6 +119,21 @@
 //!   ([`OUTPUT`]: `stdout` or `stderr`) and the writer's text
 //!   (`ext_err_txt`).
 //!
+//! - a dead letter the store refused to keep where no caller is left to
+//!   answer the refusal (a self-positioned projector's, decision 14.172:
+//!   its position is its own, already past the event, so the letter is
+//!   the event's one record): at error under [`LETTER`], naming the
+//!   component ([`COMPONENT`]), the stream ([`STREAM`]), the letter's
+//!   place ([`SEQUENCE`], or the command's id under `command_id`) and the
+//!   store's failure: its code ([`REASON`]) and its code and args
+//!   ([`ERROR`]). The host's dead-letter log, when it has one, has the
+//!   letter too.
+//!
+//! - a host's child whose kill, the last step of its stop, failed (an
+//!   orphan may be left holding its socket): its stop still ends
+//!   `Killed`. At error under [`CHILD`], naming the component
+//!   ([`COMPONENT`]) and the kill's text (`ext_err_txt`).
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -158,6 +173,9 @@ pub const RETENTION: &str = "angzarr_embedded::retention";
 pub const SNAPSHOT: &str = "angzarr_embedded::snapshot";
 /// The target of a relayed owed step's own failure.
 pub const RELAY: &str = "angzarr_embedded::relay";
+/// The target of a dead letter the store refused to keep, with no
+/// caller to answer it.
+pub const LETTER: &str = "angzarr_embedded::letter";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The subscriptions a serve that failed served, a [`SERVE`] field.
@@ -545,5 +563,36 @@ pub(crate) fn kept_write_abandoned(refused: &StoreError) {
         reason = %refused.code(),
         error = %refused,
         "a kept write abandoned: the store refused its retry",
+    );
+}
+
+/// The kill of the host's child of `component` that failed, the kill's
+/// text `ext_err_txt`, at error under [`CHILD`]: the stop ends `Killed`,
+/// and the child may be left running.
+pub fn child_kill_failed(component: &str, ext_err_txt: &str) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        ext_err_txt = %ext_err_txt,
+        "a child's kill failed: it may be left running",
+    );
+}
+
+/// `letter`, a dead letter the store refused to keep with `refused`, at
+/// error under [`LETTER`]: no caller is left to answer the refusal.
+pub(crate) fn letter_not_kept(letter: &angzarr_ports::DeadLetter, refused: &StoreError) {
+    let (sequence, command_id) = match letter.at {
+        angzarr_ports::DeadLetterAt::Sequence(at) => (at.to_string(), String::new()),
+        angzarr_ports::DeadLetterAt::Command(id) => (String::new(), id.to_string()),
+    };
+    tracing::error!(
+        target: LETTER,
+        component = %letter.letter.source_component,
+        stream = %cover_text(&letter.stream),
+        sequence = %sequence,
+        command_id = %command_id,
+        reason = %refused.code(),
+        error = %refused,
+        "a dead letter the store refused to keep",
     );
 }

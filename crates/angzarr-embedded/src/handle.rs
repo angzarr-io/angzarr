@@ -689,31 +689,33 @@ impl<'k> Kernel<'k> {
     }
 
     /// Projector `name`'s stream `stream` held at its letter (decisions
-    /// 14.163 and 14.168): the halt alerted when the letter halts it, then
-    /// the letter kept, where its run starts, parking the stream in the
-    /// same write; the position is not moved. A letter not kept leaves the
-    /// run owed, handed again.
+    /// 14.163 and 14.168): the letter kept, where its run starts, parking
+    /// the stream in the same write, then the halt alerted when the letter
+    /// halts it; the position is not moved. A letter not kept leaves the
+    /// run owed, handed again, and halts nothing.
     async fn held_at_letter<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         name: &str,
         stream: &Cover,
     ) -> Result<(), StoreError> {
-        alert_halt(self.halts_of(name), self.registry, port, (name, stream)).await;
         let park = Parking {
             handler: name,
             stream,
         };
-        port.park_letters(None, Some(park)).await
+        port.park_letters(None, Some(park)).await?;
+        alert_halt(self.halts_of(name), self.registry, port, name).await;
+        Ok(())
     }
 
     /// Whether event handler `component`, `held` of its streams parked (its
     /// park marks), is halted (decisions 14.163, 14.165 and 14.168): from
     /// when they reach its failure setting's halt until none is parked.
-    /// What a host reports as HALTED.
+    /// What a host reports as HALTED. A read: it changes no halt, whenever
+    /// it is asked.
     pub fn halted(&self, component: &str, held: usize) -> bool {
         let setting = self.failure_setting(component);
-        (self.memory).halted(component, (setting, held), self.metrics)
+        (self.memory).halted(component, (setting, held))
     }
 
     /// The streams event handler `component`, run inline, holds in memory
@@ -1043,7 +1045,9 @@ impl<'k> Kernel<'k> {
     /// fails, or outlasts the deadline ([`Kernel::sync_within`]), fails the
     /// call [`KernelError::SyncProjectionFailed`] with its decision
     /// committed; resent with the same command id, the call is a DUPLICATE
-    /// whose named projectors are handed the command's events again.
+    /// whose named projectors are handed the command's events from their
+    /// positions: one past them is handed nothing, its projection covering
+    /// them by its position alone.
     pub async fn handle_sync<S: Store>(
         &self,
         store: &S,
@@ -1164,10 +1168,11 @@ impl<'k> Kernel<'k> {
         match origin {
             Origin::Duplicate(events) => {
                 // A SIMPLE call's named projectors are handed the
-                // command's own events again, and waited for again.
+                // command's own events from their positions, and waited
+                // for again; one past them is handed nothing.
                 let committed = Committed {
                     steps: &run.recorded.steps,
-                    again: Some(&events),
+                    duplicate: Some(&events),
                 };
                 self.project_waited(committed, port, letters, waited).await;
                 Ok(Handled::Duplicate(events, Vec::new()))
@@ -1320,7 +1325,7 @@ impl<'k> Kernel<'k> {
         };
         let committed = Committed {
             steps: &steps,
-            again: None,
+            duplicate: None,
         };
         self.project_waited(committed, port, letters, waited).await;
         Ok(handled)
@@ -1351,7 +1356,7 @@ impl<'k> Kernel<'k> {
                         .as_ref()
                         .is_some_and(|c| entry.sources.contains(&c.aggregate))
             };
-            let books = committed.again.into_iter().chain(committed.steps);
+            let books = committed.duplicate.into_iter().chain(committed.steps);
             let books: Vec<&EventBook> = books.filter(ours).collect();
             self.project_named(port, entry, &books, letters, waited)
                 .await;
@@ -1402,9 +1407,11 @@ impl<'k> Kernel<'k> {
     /// next commit or a resume ([`Via::owed`]). A projector whose stream
     /// is parked, or which is halted, is handed nothing
     /// ([`Self::projector_stopped`]): the book stays owed, and a SIMPLE
-    /// call naming it fails ([`Via::stopped`]). A SIMPLE call's named
-    /// projector, `via` [`Via::Named`], is handed a book at or below its
-    /// position again ([`Via::again`]): the call waits on its answer.
+    /// call naming it fails ([`Via::stopped`]). No projector is handed a
+    /// book again: one at the book's end or past it, a SIMPLE call's named
+    /// projector among them (another caller's drive may have handed it
+    /// first), is handed nothing, and a named one's projection covers the
+    /// book by its position ([`Via::past`]).
     async fn project_committed<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -1419,20 +1426,14 @@ impl<'k> Kernel<'k> {
             return Ok(());
         };
         let (first, end) = (first.plain_sequence(), last.plain_sequence() + 1);
-        // An inline projector past the book has been handed it: nothing
-        // to stop. A named one is handed it again, so is asked first.
-        let inline = matches!(via, Via::Inline);
-        let asks = |held: u64| held < end || !inline;
+        // A projector past the book has been handed it: nothing to stop,
+        // and nothing to hand.
         let held = match self.projector_at(port, entry, cover).await {
             Err(Unknown::Unanswered(error)) => return self.unanswered((entry, book), &error, via),
             Err(Unknown::Store(owed)) => return via.owed((entry, book), owed),
-            Ok(held) if asks(held) && self.projector_stopped(port, entry, (cover, held)).await => {
+            Ok(held) if held >= end => return via.past(entry, book),
+            Ok(held) if self.projector_stopped(port, entry, (cover, held)).await => {
                 return via.stopped(entry, book);
-            }
-            Ok(held) if held >= end => {
-                // Typed as the call holds them, or decoded once.
-                let handed = port.handed(cover, &book.pages);
-                return via.again(entry, (book, handed)).await;
             }
             Ok(held) if held < first => match port.read_from(cover, held).await {
                 Ok(slice) => {
@@ -1626,9 +1627,11 @@ impl<'k> Kernel<'k> {
         }
         if passed && entry.handler.keeper().is_some() {
             // It committed its own position with its view (decision
-            // 14.172): only the call's letters are written.
-            let _owed = port
-                .write_letters(Some((cover, next.saturating_sub(1))))
+            // 14.172): only the call's letters are written, and a letter
+            // the store refuses is the event's one record, so it is
+            // logged as not kept.
+            let _logged = port
+                .keep_letters(Some((cover, next.saturating_sub(1))))
                 .await;
         } else if passed {
             let advance = Advance {
@@ -1722,11 +1725,11 @@ enum Unknown {
 
 /// What a call's projectors are handed: each step's committed book, and,
 /// for a SIMPLE call's named projectors only, a duplicate's own events
-/// first (`again`), which they project again.
+/// first (`duplicate`), handed from each one's position as any book is.
 #[derive(Clone, Copy)]
 struct Committed<'c> {
     steps: &'c [EventBook],
-    again: Option<&'c EventBook>,
+    duplicate: Option<&'c EventBook>,
 }
 
 /// How a projector is handed a book, through the one hand and mark
@@ -1785,25 +1788,16 @@ impl<'w> Via<'_, 'w> {
         }
     }
 
-    /// A book at or below the projector's position: an inline projector
-    /// was handed it (by another instance) and is not handed it again; a
-    /// named one is, unmarked, as the call waits on its answer (a resend's
-    /// DUPLICATE among them), its payloads in memory as `handed` holds
-    /// them.
-    async fn again(
-        &mut self,
-        entry: &ProjectorEntry,
-        (book, handed): (&EventBook, Handed),
-    ) -> Result<(), Report> {
-        match self {
-            Via::Inline => Ok(()),
-            Via::Named { waited, kept } => {
-                let book = (book, handed);
-                waited
-                    .project(&entry.name, &*entry.handler, book, *kept)
-                    .await
-            }
+    /// A book at or below the projector's position, which it was handed
+    /// (by another caller's drive, another instance, or the call a resend
+    /// repeats): no projector is handed it again (the Captain's ruling). A
+    /// named one's projection covers the book by its position, when the
+    /// call keeps its answer to the book ([`Waited::covered`]).
+    fn past(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
+        if let Via::Named { waited, kept: true } = self {
+            waited.covered(&entry.name, book);
         }
+        Ok(())
     }
 }
 
@@ -2775,7 +2769,6 @@ impl<'k> Run<'k> {
         }
         for advance in held {
             let trigger = advance.next.saturating_sub(1);
-            self.alert_halt(port, advance.handler, advance.stream).await;
             let park = Parking {
                 handler: advance.handler,
                 stream: advance.stream,
@@ -2783,6 +2776,7 @@ impl<'k> Run<'k> {
             port.park_letters(Some((advance.stream, trigger)), Some(park))
                 .await
                 .map_err(store)?;
+            self.alert_halt(port, advance.handler).await;
             if trigger > advance.held {
                 let up = Advance {
                     next: trigger,
@@ -2794,29 +2788,23 @@ impl<'k> Run<'k> {
         Ok(())
     }
 
-    /// Alert that `handler` halts at the failure about to hold `stream`
-    /// (decision 14.163): under HALT, always; under PARK, when its parked
-    /// streams other than `stream` already fill its park bound. The halt
-    /// is kept in the runtime's memory from then on (decision 14.165). Read
-    /// before the failure's letter is kept; a store that cannot say is no
-    /// alert.
-    async fn alert_halt<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        handler: &str,
-        stream: &Cover,
-    ) {
-        alert_halt(self.halts(handler), self.registry, port, (handler, stream)).await;
+    /// Alert that `handler` halts at the failure whose letter has just
+    /// parked a stream (decision 14.163): under HALT, always; under PARK,
+    /// when its parked streams pass its park bound. The halt is kept in the
+    /// runtime's memory from then on (decision 14.165). Read after the
+    /// failure's letter is kept; a store that cannot say is no alert.
+    async fn alert_halt<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
+        alert_halt(self.halts(handler), self.registry, port, handler).await;
     }
 
     /// The stream `handler`'s failure found after its outbox write parks,
     /// as its failure setting says (decision 14.168, event-receivers.md
-    /// §5): the trigger's, placed at `at`, under PARK and HALT, its halt
-    /// alerted as at any failure that holds; none under SKIP. Its
-    /// position is already past the trigger, and stays there.
-    pub(super) async fn parked_after<'c, S: Store>(
+    /// §5): the trigger's, placed at `at`, under PARK and HALT; none under
+    /// SKIP. Its position is already past the trigger, and stays there.
+    /// The write that parks it alerts its halt after
+    /// ([`Run::alert_halt`]), as at any failure that holds.
+    pub(super) fn parked_after<'c>(
         &self,
-        port: &mut StorePort<'_, S>,
         handler: &str,
         at: Option<(&'c Cover, u64)>,
     ) -> Option<&'c Cover> {
@@ -2824,7 +2812,6 @@ impl<'k> Run<'k> {
         if self.failure_of(handler).mode == OnHandlerFailure::Skip {
             return None;
         }
-        self.alert_halt(port, handler, stream).await;
         Some(stream)
     }
 
@@ -3288,28 +3275,29 @@ async fn stopped_by<S: Store>(
     let held = port
         .held_streams(handler, &registry.sources_of(handler))
         .await?;
-    Ok((halts.memory).halted(handler, (halts.setting, held.len()), halts.metrics))
+    Ok((halts.memory).halted(handler, (halts.setting, held.len())))
 }
 
-/// Alert that `handler` halts at the failure about to hold `stream`, as
-/// `halts` says (decision 14.163): under HALT, always; under PARK, when its
-/// held streams other than `stream` already fill its park bound. The halt
-/// is kept in the runtime's memory from then on (decision 14.165). Read
-/// before the failure's letter is kept; a store that cannot say is no
-/// alert.
+/// Alert that `handler` halts at the failure whose letter has just parked
+/// a stream, as `halts` says (decision 14.163): under HALT, always; under
+/// PARK, when its parked streams pass its park bound. The halt is kept in
+/// the runtime's memory from then on (decision 14.165). Read after the
+/// failure's letter is kept, so the halt is never in memory before the
+/// mark that makes it: a read between them would find the halt and no
+/// mark. A store that cannot say is no alert.
 async fn alert_halt<S: Store>(
     halts: Halts<'_>,
     registry: &Registry,
     port: &mut StorePort<'_, S>,
-    (handler, stream): (&str, &Cover),
+    handler: &str,
 ) {
     let sources = registry.sources_of(handler);
     let Ok(held) = port.held_streams(handler, &sources).await else {
         return;
     };
-    let others = held.iter().filter(|held| *held != stream).count();
-    if (halts.memory).halted(handler, (halts.setting, others + 1), halts.metrics) {
-        log::halted(handler, halts.setting.park_bound.get(), others + 1);
+    let parked = held.len();
+    if (halts.memory).raise(handler, (halts.setting, parked), halts.metrics) {
+        log::halted(handler, halts.setting.park_bound.get(), parked);
     }
 }
 
