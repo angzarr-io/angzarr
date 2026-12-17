@@ -480,7 +480,12 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             backoff: retry.backoff,
         });
         let reads = StoreRead::new(host.store).decoding(codec);
-        let mut hub = Hub::reading(transport, host.store, dispatch, reads, host.time);
+        // Its drives take the store's turns, kept in the kernel's memory:
+        // every bus driven over the store, and a SIMPLE call's hand, take
+        // the same (a serve takes none).
+        let turns = host.kernel.memory().turns();
+        let hub = Hub::reading(transport, host.store, dispatch, reads, host.time);
+        let mut hub = hub.turning(turns);
         if let Some((changes, cursors)) = host.restart {
             hub = hub.restarting(changes, cursors);
         }
@@ -510,7 +515,9 @@ impl<'h, S: Store + Outbox> Bus<'h, S, Undelivered> {
     /// A bus with no subscription that no task serves: driven by each call
     /// ([`Bus::drive`]; decision 14.171), its change feed the host's
     /// restart ([`Host::restarting`]). Its transport delivers nothing:
-    /// a drive reads the feed itself.
+    /// a drive reads the feed itself. Drives over one store run at once,
+    /// each taking the store's turn of a receiver on a stream where it
+    /// reads the receiver's position ([`angzarr_bus::Hub::turning`]).
     pub fn driven(host: Host<'h, S>) -> Bus<'h, S, Undelivered> {
         Bus::over(Undelivered, host)
     }

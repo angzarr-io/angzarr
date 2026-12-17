@@ -245,7 +245,7 @@ pub use error::{
     StepError, UpcastError, UpcasterUndescribed,
 };
 pub use failures::{
-    DriveTurn, FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
+    FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::{

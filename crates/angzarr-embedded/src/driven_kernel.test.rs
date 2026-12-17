@@ -175,3 +175,225 @@ async fn a_served_drive_with_retrying_off_goes_quiet_after_one_attempt_with_a_le
         "then its setting (PARK, the default) parks it"
     );
 }
+
+/// A projector of the account keeping each (root's last byte, sequence)
+/// it is handed, in order; while `closed` holds, the step handed the
+/// event at `gated` (a root's last byte, a sequence) parks before it
+/// answers, until the test opens it. What a slow reader looks like to the
+/// drives racing it: one mid-step on its stream, forced.
+#[derive(Clone, Default)]
+struct Gate {
+    gated: (u8, u64),
+    closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    parked: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handed: std::sync::Arc<std::sync::Mutex<Vec<(u8, u64)>>>,
+}
+
+impl Gate {
+    /// Gating the event at `sequence` of account `root`, closed.
+    fn at(root: u8, sequence: u64) -> Gate {
+        let gate = Gate {
+            gated: (root, sequence),
+            ..Gate::default()
+        };
+        gate.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+        gate
+    }
+
+    fn open(&self) {
+        self.closed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn parked(&self) -> bool {
+        self.parked.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn handed(&self) -> Vec<(u8, u64)> {
+        self.handed.lock().unwrap().clone()
+    }
+}
+
+impl crate::angzarr_router::router::ProjectorHandler for Gate {
+    fn name(&self) -> &str {
+        "gate"
+    }
+
+    async fn dispatch(
+        &self,
+        request: &crate::angzarr_router::cpb::ProjectRequest,
+    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, crate::angzarr_router::error::CodedError>
+    {
+        let book = request.events.clone().unwrap_or_default();
+        let cover = book.cover.unwrap_or_default();
+        let root = cover.root.and_then(|root| root.value.last().copied());
+        let root = root.unwrap_or_default();
+        for page in &book.pages {
+            let sequence = page.sequence.as_ref().map_or(0, |at| at.sequence);
+            if (root, sequence) == self.gated {
+                let closed = &self.closed;
+                std::future::poll_fn(|_| match closed.load(std::sync::atomic::Ordering::SeqCst) {
+                    true => {
+                        self.parked.store(true, std::sync::atomic::Ordering::SeqCst);
+                        std::task::Poll::Pending
+                    }
+                    false => std::task::Poll::Ready(()),
+                })
+                .await;
+            }
+            self.handed.lock().unwrap().push((root, sequence));
+        }
+        Ok(Default::default())
+    }
+}
+
+/// `future` polled with a waker that wakes nothing, at most `polls`
+/// times, until it is ready: in-memory store and toys, nothing it awaits
+/// is woken from outside, so pending after them is blocked, never slow.
+fn polled<F: std::future::Future>(
+    mut future: std::pin::Pin<&mut F>,
+    polls: usize,
+) -> std::task::Poll<F::Output> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    for _ in 0..polls {
+        if let std::task::Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return std::task::Poll::Ready(out);
+        }
+    }
+    std::task::Poll::Pending
+}
+
+/// How many polls a blocked call is given: far more than a call over the
+/// in-memory store needs to finish.
+const POLLS: usize = 1_000;
+
+/// Why: concurrent sync calls on different streams over one store must
+/// not wait on each other's drives (the regression a consumer reported:
+/// 16 callers queued behind one another's drives, 0.6 to 2.9 s for a
+/// 70 ms call). A reader parked mid-step on account 1 holds the first
+/// call's drive; a call on account 2 commits, its drive hands account 2,
+/// and it returns while the first is still parked. Forced: the park is a
+/// gate the test opens, never a timing.
+#[tokio::test]
+async fn a_call_never_waits_for_a_drive_parked_on_another_stream() {
+    let store = MemoryStore::new();
+    let mut registry = crate::toys::registry();
+    let gate = Gate::at(1, 0);
+    registry
+        .handler_projector(&["account"], gate.clone())
+        .unwrap();
+    let driven = Driven::new(Kernel::new(&registry));
+    let mut samples = Samples::starting_at(10);
+    let (first, second) = (samples.next_sample(), samples.next_sample());
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let mut parked = std::pin::pin!(driven.handle::<Account, _>(&store, book, &first));
+    assert!(polled(parked.as_mut(), POLLS).is_pending());
+    assert!(
+        gate.parked(),
+        "the first call's drive is parked on account 1"
+    );
+
+    let book = command(cover("account", 2), AccountCmd::Open.to_any()).id(2);
+    let mut other = std::pin::pin!(driven.handle::<Account, _>(&store, book, &second));
+    let answered = polled(other.as_mut(), POLLS);
+    assert!(
+        answered.is_ready(),
+        "the call on account 2 returns while account 1's drive is parked"
+    );
+    assert_eq!(gate.handed(), [(2, 0)], "its drive handed account 2");
+
+    gate.open();
+    let std::task::Poll::Ready(answer) = polled(parked.as_mut(), POLLS) else {
+        panic!("the first call returns once its reader answers");
+    };
+    answer.expect("handled");
+    let mut handed = gate.handed();
+    handed.sort_unstable();
+    assert_eq!(handed, [(1, 0), (2, 0)], "each event handed once");
+}
+
+/// Why: C-1218's guarantee, kept by whatever lets unrelated drives run at
+/// once: two drives over one stream never hand its events twice or out
+/// of order. A reader is parked mid-step on account 1's first event by
+/// the first call's drive; a second call commits account 1's next event
+/// and drives. Its drive waits for the parked step on that stream and
+/// hands only what is still owed, so once both return each event was
+/// handed once, in sequence order.
+#[tokio::test]
+async fn two_drives_over_one_stream_hand_each_event_once_in_order() {
+    let store = MemoryStore::new();
+    let mut registry = crate::toys::registry();
+    let gate = Gate::at(1, 0);
+    registry
+        .handler_projector(&["account"], gate.clone())
+        .unwrap();
+    let driven = Driven::new(Kernel::new(&registry));
+    let mut samples = Samples::starting_at(10);
+    let (first, second) = (samples.next_sample(), samples.next_sample());
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let mut parked = std::pin::pin!(driven.handle::<Account, _>(&store, book, &first));
+    assert!(polled(parked.as_mut(), POLLS).is_pending());
+    assert!(
+        gate.parked(),
+        "the first call's drive is parked on account 1"
+    );
+
+    let deposit = AccountCmd::Deposit(5).to_any();
+    let book = command(cover("account", 1), deposit).id(2).expecting(1);
+    let mut same = std::pin::pin!(driven.handle::<Account, _>(&store, book, &second));
+    assert!(
+        polled(same.as_mut(), POLLS).is_pending(),
+        "the second call's drive waits for the step parked on its stream"
+    );
+    assert_eq!(gate.handed(), [], "nothing of account 1 handed meanwhile");
+
+    gate.open();
+    let std::task::Poll::Ready(answer) = polled(parked.as_mut(), POLLS) else {
+        panic!("the first call returns once its reader answers");
+    };
+    answer.expect("handled");
+    let std::task::Poll::Ready(answer) = polled(same.as_mut(), POLLS) else {
+        panic!("the second call returns once the stream is free");
+    };
+    answer.expect("handled");
+    assert_eq!(gate.handed(), [(1, 0), (1, 1)], "each once, in order");
+}
+
+/// Why: a SIMPLE call hands the projectors it names its own events in the
+/// call, from their positions, and another call's drive hands the same
+/// projectors every stream the feed names since its cursor: the call's
+/// stream included, when the call committed after that cursor. Racing,
+/// both read the projector's position before either moves it, and it is
+/// handed the call's event twice. Forced: the call's own hand parks in
+/// the projector, the other drive runs meanwhile; once the park is opened
+/// the projector was handed the event once.
+#[tokio::test]
+async fn a_simple_calls_own_hand_and_a_concurrent_drive_hand_its_event_once() {
+    let store = MemoryStore::new();
+    let mut registry = crate::toys::registry();
+    let gate = Gate::at(1, 0);
+    registry
+        .handler_projector(&["account"], gate.clone())
+        .unwrap();
+    let driven = Driven::new(Kernel::new(&registry));
+    let sampled = Samples::starting_at(10).next_sample();
+    let before = cursor(&store).await;
+    let named = ["gate".to_string()];
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let mut simple = std::pin::pin!(driven.handle_sync(&store, book, &named, &sampled));
+    assert!(polled(simple.as_mut(), POLLS).is_pending());
+    assert!(gate.parked(), "the call's own hand is parked on account 1");
+
+    let mut drive = std::pin::pin!(driven.drive(&store, before, None));
+    let _driving = polled(drive.as_mut(), POLLS);
+    gate.open();
+    let std::task::Poll::Ready(answer) = polled(simple.as_mut(), POLLS) else {
+        panic!("the call returns once its projector answers");
+    };
+    answer.expect("projected");
+    let std::task::Poll::Ready(drove) = polled(drive.as_mut(), POLLS) else {
+        panic!("the other drive returns once the stream is free");
+    };
+    drove.expect("driven");
+    assert_eq!(gate.handed(), [(1, 0)], "handed once");
+}

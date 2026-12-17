@@ -8,8 +8,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use angzarr_embedded::angzarr_bus::{Outcome, Report};
 use angzarr_embedded::angzarr_router::cpb;
-use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::error::{CodedError, HandlerError, RetryableStatus};
+use angzarr_embedded::angzarr_router::policy::{self, PolicyDispatch};
 use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, ProjectorDescriptor, ReadinessCondition,
@@ -21,6 +23,7 @@ use crate::bus::tests::{
     cover, pages, registry, sampled, seating, seating_descriptor, send, SAT_DOWN, SEATED,
 };
 use crate::App;
+use angzarr_embedded::Any;
 
 const VIEW: &str = "projector-seating-view";
 
@@ -196,5 +199,100 @@ async fn a_simple_calls_drive_never_hands_a_named_projector_its_events_again() {
     // The call hands the named view the table from its position: the owed
     // Seated, then the call's own; its drive hands neither again.
     assert_eq!(seated(&seen), 2, "the owed, then the call's: {seen:?}");
+    drop(app.shutdown().await);
+}
+
+/// The seating policy, its first `failing` steps answering UNAVAILABLE
+/// (retryable), each step counted.
+fn flaky_seating(failing: Arc<Mutex<u32>>, steps: Arc<Mutex<u32>>) -> PolicyDispatch {
+    PolicyDispatch::new(seating_descriptor().name, "player")
+        .sending(["test.player.v1.SitDown"])
+        .on_event("table", SEATED, move |_, page| {
+            *steps.lock().unwrap() += 1;
+            let mut failing = failing.lock().unwrap();
+            if *failing > 0 {
+                *failing -= 1;
+                let unavailable = RetryableStatus::Unavailable;
+                let away = CodedError::retryable_bug(unavailable, "toy-seating-away", []);
+                return Err(HandlerError::Coded(away));
+            }
+            let root = page.cover.and_then(|c| c.root.clone());
+            let sit = Any {
+                type_url: "/test.player.v1.SitDown".to_string(),
+                value: Default::default(),
+            };
+            Ok(vec![policy::command(root, sit)])
+        })
+}
+
+/// What the host's report callback was told of each driven item's
+/// failure: its subscription, its stream's aggregate and what became of it.
+#[derive(Clone, Default)]
+struct Told(Arc<Mutex<Vec<(String, String, Outcome)>>>);
+
+impl Told {
+    fn told(&self, report: &crate::bus::Report<'_>) {
+        if let crate::bus::Report::Served(Report::Failed(failed)) = report {
+            let said = (
+                failed.subscription.clone(),
+                failed.stream.aggregate.clone(),
+                failed.outcome,
+            );
+            self.0.lock().unwrap().push(said);
+        }
+    }
+
+    fn all(&self) -> Vec<(String, String, Outcome)> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+/// Why: the second report from the consumer, a policy chain that stopped
+/// after one step with nothing logged. A driven policy's transient
+/// failure is owed, never lettered (decision 14.171), and not run again
+/// until its stream's next event or the next start: a later call on
+/// another stream does not run it. That stop must never be silent (the
+/// owner's ruling): the host's report callback is told the policy's
+/// failure, held, on the table, and the policy's readiness names the
+/// stream it holds.
+#[tokio::test]
+async fn a_driven_policys_transient_failure_is_told_to_the_host_and_stays_owed() {
+    let store = MemoryStore::new();
+    let (failing, steps) = (Arc::new(Mutex::new(1)), Arc::new(Mutex::new(0)));
+    let mut registry = registry();
+    let flaky = flaky_seating(failing, steps.clone());
+    (registry.described_policy(seating_descriptor(), flaky)).unwrap();
+    let told = Told::default();
+    let hears = told.clone();
+    let app = App::builder(Arc::new(store.clone()), registry)
+        .spawn_on(crate::counted::current())
+        .on_serve_report(move |report| hears.told(report))
+        .start()
+        .await
+        .expect("it starts");
+    let policy = seating_descriptor().name;
+    let at = sampled(1);
+    let answer = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    answer.await.expect("the caller's answer is its decision");
+    assert_eq!(
+        pages(&store, &cover("player")).len(),
+        0,
+        "the chain stopped"
+    );
+    let held = (policy.clone(), "table".to_string(), Outcome::Held);
+    assert_eq!(told.all(), std::slice::from_ref(&held), "the host is told");
+    let ready = app.readiness(&policy).await.unwrap().expect("a component");
+    assert!(ready.held_streams.contains(&cover("table")), "{ready:?}");
+    assert_eq!(ready.unreplayed_letters, 0, "owed, never lettered");
+
+    let other = sampled(2);
+    let answer = app.handle(send("player", 2, "test.player.v1.SitDown"), &other);
+    answer.await.expect("handled");
+    assert_eq!(
+        *steps.lock().unwrap(),
+        1,
+        "an unrelated call runs no owed step"
+    );
+    assert_eq!(told.all(), [held], "nothing more to tell");
     drop(app.shutdown().await);
 }

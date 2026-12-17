@@ -281,6 +281,23 @@ fn nth(n: u128) -> CommandBook {
     command(cover("account", 1), payload.to_any()).id(n)
 }
 
+/// Why: where a projector is on a stream is read once per hand, by the
+/// bus deciding what to hand, and passed down with the item; a second read
+/// in the dispatch doubles every self-positioned projector's queries (one
+/// per event per projector, a database round trip each). Three calls on
+/// account 1, each driven: three events handed, three asks.
+#[test]
+fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once() {
+    let store = MemoryStore::new();
+    let viewed = Viewed::default();
+    let ours = viewing(&viewed);
+    for n in 1..=3 {
+        handled(&store, &ours, nth(n), n as i64);
+    }
+    assert_eq!(viewed.handed(), [0, 1, 2], "each event handed once");
+    assert_eq!(viewed.db().asked, 3, "one ask per hand");
+}
+
 /// Why (decision 14.172): a projector that keeps its own position commits
 /// it with its view; a second copy in the store would disagree with it
 /// after any crash between the two commits, so none is written.

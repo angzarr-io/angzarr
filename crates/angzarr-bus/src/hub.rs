@@ -138,6 +138,7 @@ use super::served::{Outcome, Unstarted};
 use super::standing::{Asked, Filled, Standing};
 use super::store::ChangeSource;
 use super::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Transport};
+use super::turns::Turns;
 use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
 
 #[path = "restart.rs"]
@@ -374,6 +375,8 @@ pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
     /// The change feed and the cursors kept, once told
     /// ([`Hub::restarting`]).
     restart: Option<Restart<'h>>,
+    /// The turns its drives take, once told ([`Hub::turning`]).
+    turns: Option<&'h Turns>,
 }
 
 impl<'h, T, P: EventRead, D: Dispatch> Hub<'h, T, P, D> {
@@ -410,6 +413,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             pools: Vec::new(),
             standing: Standing::new(),
             restart: None,
+            turns: None,
         }
     }
 
@@ -433,6 +437,19 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
         cursors: &'h dyn CursorKeep,
     ) -> Self {
         self.restart = Some(Restart { changes, cursors });
+        self
+    }
+
+    /// Each drive ([`Hub::drive`], [`Hub::drive_served`]) hands a
+    /// subscription a stream in its turn in `turns`, the store's, shared
+    /// by every hub driven over it ([`Turns`]): the turn taken before the
+    /// subscription's mark on the stream is read, the mark read afresh in
+    /// it, and held while the stream is handed from that mark, so drives
+    /// over one store run at once and hand no event twice. Until told, a
+    /// drive takes no turn and reads each mark once, as the one driver over
+    /// its store. A serve takes none: its lanes order it.
+    pub fn turning(mut self, turns: &'h Turns) -> Self {
+        self.turns = Some(turns);
         self
     }
 
@@ -534,6 +551,7 @@ where
             standing: &self.standing,
             restart: self.restart,
             driven: false,
+            turns: None,
         };
         let standing = &self.standing;
         let serving = serve(&self.transport, shared, &self.pools, stop, report);
@@ -731,6 +749,8 @@ struct Shared<'s, P, D, R> {
     /// delay or dead-lettered, and the hub's own problems are not waited
     /// out in place.
     driven: bool,
+    /// The turns a drive takes ([`Hub::turning`]); none in a serve.
+    turns: Option<&'s Turns>,
 }
 
 impl<P: EventStore + Processed, D, R> Shared<'_, P, D, R> {

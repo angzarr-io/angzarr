@@ -61,7 +61,9 @@
 //!   its reactions and their reactions handed before it returns. A drive
 //!   retries, backs off and dead-letters nothing: a failure leaves its work
 //!   owed, handed again at its stream's next event or the next start
-//!   ([`Since`]). There is no driven hub over a broker.
+//!   ([`Since`]). Drives over one store run at once, each taking the turn
+//!   of a subscription on a stream ([`Turns`], [`Hub::turning`]) where it
+//!   reads the mark it hands from. There is no driven hub over a broker.
 //! - **A purged stream** is no special case: its tombstone
 //!   ([`angzarr_ports::tombstone`]) is an event delivered at its sequence, a
 //!   projector's reset and nothing a policy is called for.
@@ -116,6 +118,7 @@ mod stop;
 mod store;
 mod subscription;
 mod transport;
+mod turns;
 
 #[cfg(feature = "contract")]
 pub mod contract;
@@ -140,6 +143,7 @@ pub use transport::{
     Body, Delivery, Feed, Opening, OrderingKey, Publish, PullTransport, Settle, Sink, Start,
     Transport,
 };
+pub use turns::{Turn, Turns};
 
 /// The host's time, which the bus waits on and draws its jitter from, and
 /// the backoff curve its retry policy and patience wait on.
