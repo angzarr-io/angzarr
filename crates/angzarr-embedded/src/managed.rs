@@ -18,12 +18,11 @@
 use std::sync::Arc;
 
 use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ComponentKind, EventRef};
-use angzarr_proto::Any;
 use angzarr_router::error::Bug;
 use angzarr_router::process_manager::{ProcessManagerDispatch, Reaction};
 
 use super::aggregate::State;
-use super::markup::PolicyContext;
+use super::markup::{PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
 use super::policy::{no_refusal_handler, EventSources, Refused};
@@ -65,11 +64,11 @@ pub trait ProcessManager: State + Sync {
     /// Pure, as an aggregate's `apply` is.
     fn apply(state: &mut Self, event: &Self::Event, page: &PageContext<'_>);
 
-    /// Its answer to `event`, an event of a source, packed, on its state as
-    /// folded so far: its own events, packed, and its outputs, each a root
+    /// Its answer to `event`, an event of a source as it is received (typed
+    /// when the kernel holds it), on its state as folded so far: its own events, packed, and its outputs, each a root
     /// and a payload in the arm its type declares; `None` for an event it
     /// does not handle; or its bug, fatal or retryable.
-    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Reaction>, Bug>;
+    fn on_event(&self, event: &Received<'_>, ctx: &PolicyContext) -> Result<Option<Reaction>, Bug>;
 
     /// angzarr's `ProcessManagerService.ReactToRefusal`, its ONE refusal
     /// callback, for the refusal of a command it sent, on its state as
@@ -128,7 +127,8 @@ pub(crate) fn described<P: ProcessManager>(
                 sequence: Some(page.sequence),
             };
             let ctx = PolicyContext::of(trigger, page.meta.cloned().unwrap_or_default());
-            (state.on_event(event, &ctx))
+            let typed = super::route::handed(&page.sequence, &event.type_url);
+            (state.on_event(&Received::of(event, typed), &ctx))
                 .map(Option::unwrap_or_default)
                 .map_err(angzarr_router::error::HandlerError::from)
         });

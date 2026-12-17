@@ -175,6 +175,13 @@ impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyCommand {
             }
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            ApprovalsSchedulerPolicyCommand::Schedule(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -206,6 +213,13 @@ impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyRefusal {
         match self {
             ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }

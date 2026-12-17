@@ -1,0 +1,482 @@
+//! Typed delivery: an event travels from its commit to the handlers in
+//! this process as the value its aggregate made, never encoded or decoded
+//! on the way; bytes exist only in the store. What the store gives back
+//! (events a call did not commit itself) is decoded once, through the
+//! application's codec, however many handlers it reaches.
+//!
+//! Why: decoding every event once per handler, and re-reading what a call
+//! just committed, is work the in-process path never needs (owner's
+//! rulings on typed delivery). Each test proves its claim twice: the
+//! event's domain value carries a field its wire message does not, so a
+//! handler sees whether it was handed the value made or a decoded copy;
+//! and the application's codec is counted.
+
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use angzarr_ports::memory::MemoryStore;
+use angzarr_ports::{Codec, CodecError, Message};
+use angzarr_proto::v1::{
+    command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, PolicyDescriptor,
+    ProjectorDescriptor, Uuid,
+};
+use angzarr_proto::Any;
+use angzarr_router::aggregate::AggregateDispatch;
+use prost_types::Timestamp;
+
+use crate::markup::{
+    self, AsyncProjector, Bug, Commands, Context, Decides, DomainMessage, Failed, Policy,
+    PolicyContext, Projecting, ProjectionContext, Received, Routed, TypeName, Unrefusable,
+};
+use crate::{
+    Aggregate, Answer, Handled, Kernel, MessageCodec, Payload, PayloadError, Registry, Sampled,
+    State, WireError,
+};
+
+mod wire {
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct Tally {
+        #[prost(int64, tag = "1")]
+        pub by: i64,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct Tallied {
+        #[prost(int64, tag = "1")]
+        pub by: i64,
+    }
+
+    #[derive(Clone, PartialEq, ::prost::Message)]
+    pub struct TallyState {}
+
+    impl ::prost::Name for Tally {
+        const NAME: &'static str = "Tally";
+        const PACKAGE: &'static str = "toy.typed.v1";
+    }
+
+    impl ::prost::Name for Tallied {
+        const NAME: &'static str = "Tallied";
+        const PACKAGE: &'static str = "toy.typed.v1";
+    }
+
+    impl ::prost::Name for TallyState {
+        const NAME: &'static str = "TallyState";
+        const PACKAGE: &'static str = "toy.typed.v1";
+    }
+}
+
+/// Where a `Tallied` a handler holds came from: the aggregate's handler
+/// (the value it made) or a decode. Not on the wire, so a decoded one
+/// can only say [`Made::Decoded`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Made {
+    ByItsHandler,
+    Decoded,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Tally {
+    by: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Tallied {
+    by: i64,
+    made: Made,
+}
+
+impl DomainMessage for Tally {
+    type Wire = wire::Tally;
+
+    fn to_wire(&self) -> wire::Tally {
+        wire::Tally { by: self.by }
+    }
+
+    fn from_wire(wire: wire::Tally) -> Result<Self, WireError> {
+        Ok(Tally { by: wire.by })
+    }
+}
+
+impl DomainMessage for Tallied {
+    type Wire = wire::Tallied;
+
+    fn to_wire(&self) -> wire::Tallied {
+        wire::Tallied { by: self.by }
+    }
+
+    fn from_wire(wire: wire::Tallied) -> Result<Self, WireError> {
+        Ok(Tallied {
+            by: wire.by,
+            made: Made::Decoded,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+enum TallyCommand {
+    Tally(Tally),
+}
+
+impl Payload for TallyCommand {
+    fn to_any(&self) -> Any {
+        let TallyCommand::Tally(command) = self;
+        markup::pack_message(command)
+    }
+
+    fn to_message(&self) -> Message {
+        let TallyCommand::Tally(command) = self;
+        markup::message_of(command)
+    }
+
+    fn from_any(any: &Any) -> Result<Self, PayloadError> {
+        match markup::decode_message::<Tally>(any)? {
+            Some(command) => Ok(TallyCommand::Tally(command)),
+            None => Err(PayloadError::UnknownType {
+                type_url: any.type_url.clone(),
+            }),
+        }
+    }
+
+    fn type_urls() -> Vec<String> {
+        vec![markup::type_url_of::<Tally>()]
+    }
+}
+
+#[derive(Clone, Debug)]
+enum TallyEvent {
+    Tallied(Tallied),
+}
+
+impl From<Tallied> for TallyEvent {
+    fn from(event: Tallied) -> Self {
+        TallyEvent::Tallied(event)
+    }
+}
+
+impl Payload for TallyEvent {
+    fn to_any(&self) -> Any {
+        let TallyEvent::Tallied(event) = self;
+        markup::pack_message(event)
+    }
+
+    fn to_message(&self) -> Message {
+        let TallyEvent::Tallied(event) = self;
+        markup::message_of(event)
+    }
+
+    fn from_any(any: &Any) -> Result<Self, PayloadError> {
+        match markup::decode_message::<Tallied>(any)? {
+            Some(event) => Ok(TallyEvent::Tallied(event)),
+            None => Err(PayloadError::UnknownType {
+                type_url: any.type_url.clone(),
+            }),
+        }
+    }
+
+    fn type_urls() -> Vec<String> {
+        vec![markup::type_url_of::<Tallied>()]
+    }
+}
+
+/// A running tally: each `Tally` answered with one `Tallied`, made here.
+#[derive(Clone, Debug, Default)]
+struct Tallies;
+
+impl Tallies {
+    fn tally(&self, command: Tally, _: &Context) -> Result<Tallied, Failed<Unrefusable>> {
+        Ok(Tallied {
+            by: command.by,
+            made: Made::ByItsHandler,
+        })
+    }
+
+    fn descriptor() -> ComponentDescriptor {
+        ComponentDescriptor {
+            name: Tallies::NAME.to_string(),
+            rules_version: "v1".to_string(),
+            kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
+                aggregate: Tallies::NAME.to_string(),
+                state: Some(markup::state_descriptor::<wire::TallyState>()),
+                commands: vec![CommandDescriptor {
+                    type_name: TypeName::of::<wire::Tally>().full_name(),
+                    emits: vec![TypeName::of::<wire::Tallied>().full_name()],
+                    ..CommandDescriptor::default()
+                }],
+                ..AggregateDescriptor::default()
+            })),
+        }
+    }
+}
+
+impl State for Tallies {
+    type Anchor = wire::TallyState;
+}
+
+impl Aggregate for Tallies {
+    type State = Self;
+    type Command = TallyCommand;
+    type Fact = Infallible;
+    type Event = TallyEvent;
+    type Rejection = markup::TypedRefusal;
+
+    const NAME: &'static str = "tally";
+
+    fn apply(_: &mut Self, _: &TallyEvent, _: &crate::PageContext<'_>) {}
+}
+
+impl Routed for Tallies {
+    fn route(table: AggregateDispatch<Tallies>) -> AggregateDispatch<Tallies> {
+        table.on_command(
+            &TypeName::of::<wire::Tally>().full_name(),
+            |any, state, cctx| {
+                markup::run_command::<Tallies, Tally, _, _>(any, state, cctx, Tallies::tally)
+            },
+        )
+    }
+}
+
+impl Decides<Tally> for Tallies {}
+
+/// What a handler was handed: each `Tallied`'s amount, where its value
+/// came from, and whether it came typed (no decode in the handler).
+type Seen = Arc<Mutex<Vec<(i64, Made, bool)>>>;
+
+fn note(seen: &Seen, event: &Received<'_>) -> Result<(), Bug> {
+    let typed = event.message().is_some();
+    let read = event.read::<Tallied>().map_err(|e| {
+        use crate::markup::IntoBug as _;
+        coded_diagnostic::Report::of(&e).into_bug()
+    })?;
+    if let Some(tallied) = read {
+        seen.lock().unwrap().push((tallied.by, tallied.made, typed));
+    }
+    Ok(())
+}
+
+/// A policy that notes every event it is handed, and sends nothing.
+struct Noting(Seen);
+
+impl Policy for Noting {
+    type Sources = Tallies;
+    type Target = Tallies;
+
+    fn on_event(
+        &self,
+        event: &Received<'_>,
+        _: &PolicyContext,
+    ) -> Result<Option<Commands<Tallies>>, Bug> {
+        note(&self.0, event)?;
+        Ok(None)
+    }
+}
+
+/// A projector that notes every event it is handed.
+struct Watching(Seen);
+
+impl AsyncProjector for Watching {
+    fn project<'a>(
+        &'a mut self,
+        event: &'a Received<'a>,
+        _: &'a ProjectionContext,
+    ) -> Option<Projecting<'a>> {
+        let noted = note(&self.0, event);
+        Some(Box::pin(std::future::ready(noted)))
+    }
+}
+
+fn policy_descriptor(name: &str) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
+            input_aggregates: vec![Tallies::NAME.to_string()],
+            output_aggregate: Tallies::NAME.to_string(),
+            sends: Vec::new(),
+        })),
+    }
+}
+
+fn projector_descriptor(name: &str) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: "v1".to_string(),
+        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+            input_aggregates: vec![Tallies::NAME.to_string()],
+        })),
+    }
+}
+
+/// The application's codec, counting what goes through it.
+#[derive(Clone, Default)]
+struct Counted {
+    decodes: Arc<AtomicUsize>,
+    encodes: Arc<AtomicUsize>,
+}
+
+impl Counted {
+    fn codec() -> MessageCodec {
+        MessageCodec::new().message::<Tally>().message::<Tallied>()
+    }
+
+    fn decodes(&self) -> usize {
+        self.decodes.load(Ordering::SeqCst)
+    }
+
+    fn encodes(&self) -> usize {
+        self.encodes.load(Ordering::SeqCst)
+    }
+}
+
+impl Codec for Counted {
+    fn decode(&self, any: &Any) -> Result<Message, CodecError> {
+        self.decodes.fetch_add(1, Ordering::SeqCst);
+        Counted::codec().decode(any)
+    }
+
+    fn encode(&self, message: &Message) -> Result<Any, CodecError> {
+        self.encodes.fetch_add(1, Ordering::SeqCst);
+        Counted::codec().encode(message)
+    }
+}
+
+/// The tally at the one root, `Tally { by }` sent to it as command `n`.
+fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
+    let book = CommandBook {
+        cover: Some(Cover {
+            aggregate: Tallies::NAME.to_string(),
+            root: Some(Uuid::from_bytes([0x5a; 16])),
+            edition: None,
+        }),
+        page: Some(CommandPage {
+            payload: Some(markup::pack_message(&Tally { by })),
+            provenance: Some(command_page::Provenance::Client(ClientProvenance {
+                handling: None,
+            })),
+            ..CommandPage::default()
+        }),
+    };
+    let sampled = Sampled {
+        now: Timestamp {
+            seconds: i64::from(n),
+            nanos: 0,
+        },
+        command_id: Uuid::from_bytes([n; 16]),
+    };
+    (book, sampled)
+}
+
+/// `book` handled by `registry`'s kernel over `store`, accepted.
+fn handle(registry: &Registry, store: &MemoryStore, (book, sampled): (CommandBook, Sampled)) {
+    let kernel = Kernel::new(registry);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let handled = runtime.block_on(kernel.handle::<Tallies, _>(store, book, &sampled));
+    assert!(
+        matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
+        "{handled:?}"
+    );
+}
+
+/// The tally alone: nothing handed its events.
+fn tally_alone() -> Registry {
+    let mut registry = Registry::new();
+    registry
+        .aggregate(Tallies::descriptor(), Tallies::default)
+        .expect("the tally registers");
+    registry
+}
+
+/// The tally, two policies and a projector on its events, each noting
+/// what it is handed into its own list, read back through `codec`.
+fn tally_handled(codec: &Counted, seen: [&Seen; 3]) -> Registry {
+    let mut registry = tally_alone();
+    registry
+        .policy(policy_descriptor("tally-one"), Noting(Arc::clone(seen[0])))
+        .expect("the first policy registers");
+    registry
+        .policy(policy_descriptor("tally-two"), Noting(Arc::clone(seen[1])))
+        .expect("the second policy registers");
+    registry
+        .projector(
+            projector_descriptor("tally-view"),
+            Watching(Arc::clone(seen[2])),
+        )
+        .expect("the projector registers");
+    registry.codec(codec.clone());
+    registry
+}
+
+/// An event a call commits reaches every handler in this process as the
+/// value its aggregate made: no handler decodes it, and nothing goes
+/// through the codec, neither an encode nor a decode.
+#[test]
+fn a_committed_event_reaches_the_handlers_in_process_without_an_encode_or_a_decode() {
+    let codec = Counted::default();
+    let seen: [Seen; 3] = Default::default();
+    let registry = tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]);
+    let store = MemoryStore::default();
+    handle(&registry, &store, tally(3, 1));
+    for (handler, seen) in ["tally-one", "tally-two", "tally-view"].iter().zip(&seen) {
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(3, Made::ByItsHandler, true)],
+            "{handler} is handed the value made, typed"
+        );
+    }
+    assert_eq!((codec.decodes(), codec.encodes()), (0, 0));
+}
+
+/// Events read back from the store (committed before the handlers were
+/// there) are decoded through the codec once each, however many handlers
+/// they reach, and handed to each typed; the event the call commits is
+/// handed as made.
+#[test]
+fn events_read_back_from_the_store_are_decoded_once_each_not_once_per_handler() {
+    let store = MemoryStore::default();
+    let alone = tally_alone();
+    handle(&alone, &store, tally(1, 1));
+    handle(&alone, &store, tally(2, 2));
+
+    let codec = Counted::default();
+    let seen: [Seen; 3] = Default::default();
+    let registry = tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]);
+    handle(&registry, &store, tally(3, 3));
+
+    let expected = [
+        (1, Made::Decoded, true),
+        (2, Made::Decoded, true),
+        (3, Made::ByItsHandler, true),
+    ];
+    for (handler, seen) in ["tally-one", "tally-two", "tally-view"].iter().zip(&seen) {
+        assert_eq!(*seen.lock().unwrap(), expected, "{handler}");
+    }
+    assert_eq!(
+        codec.decodes(),
+        2,
+        "once per event read back, not per handler"
+    );
+    assert_eq!(codec.encodes(), 0);
+}
+
+/// Without a codec, an event read back is handed as bytes, and the
+/// handler that reads it decodes it: what a registry the host gave no
+/// codec does.
+#[test]
+fn without_a_codec_an_event_read_back_is_handed_as_bytes_the_handler_decodes() {
+    let store = MemoryStore::default();
+    handle(&tally_alone(), &store, tally(1, 1));
+
+    let seen: Seen = Seen::default();
+    let mut registry = tally_alone();
+    registry
+        .policy(policy_descriptor("tally-one"), Noting(Arc::clone(&seen)))
+        .expect("the policy registers");
+    handle(&registry, &store, tally(2, 2));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(1, Made::Decoded, false), (2, Made::ByItsHandler, true)]
+    );
+}

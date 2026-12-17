@@ -80,6 +80,10 @@ macro_rules! payload {
                 pack(self)
             }
 
+            fn to_message(&self) -> crate::Message {
+                crate::Message::new(self.to_any().type_url, self.clone())
+            }
+
             fn from_any(any: &Any) -> Result<Self, PayloadError> {
                 unpack(any)
             }

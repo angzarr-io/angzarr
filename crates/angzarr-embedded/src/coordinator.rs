@@ -51,6 +51,7 @@ use angzarr_proto::v1::{
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
 
+use angzarr_ports::Message;
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
 use prost_types::Timestamp;
@@ -569,9 +570,11 @@ pub(crate) async fn decide(
         .ok_or_else(|| kernel(unknown_aggregate(aggregate)))?;
     let history = upcast_history(command, registry).await.map_err(kernel)?;
     let request = handle_request(command, &history, sampled.now);
-    // The handler's own refusal, as it made it, when it is in process:
-    // kept beside the refusal's object for the caller to match.
-    let (answered, kept) = route::catching(|| request.dispatch(handler)).await;
+    // The handler's own refusal and events, as it made them, when it is in
+    // process: the refusal kept beside its object for the caller to
+    // match, the events beside their bytes for the handlers they are
+    // handed to.
+    let (answered, caught) = route::catching(|| request.dispatch(handler)).await;
     let answered = answered
         .map_err(route::from_handler)
         .map_err(|error| failed(command, error, registry, dead_letters))?;
@@ -600,7 +603,9 @@ pub(crate) async fn decide(
             if let Err(undeclared) = declared(command, registry, &refusal) {
                 return Err(failed(command, undeclared, registry, dead_letters));
             }
-            return Err(Failure::Rejected(Rejected::of(refusal).kept(kept)));
+            return Err(Failure::Rejected(
+                Rejected::of(refusal).kept(caught.refusal),
+            ));
         }
     };
     if let Err(undeclared) = emitted(command, &request, registry, &accepted.events) {
@@ -625,8 +630,10 @@ pub(crate) async fn decide(
         }
     }
     let meta = request.context().event_meta(&rules_version);
+    let typed = typed_as(&accepted.events, caught.events);
     let mut decided = stamped(accepted, rules_version, command.head, &meta);
     decided.history = history;
+    decided.typed = typed;
     Ok(decided)
 }
 
@@ -809,6 +816,21 @@ fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &Eve
         pages,
         snapshot,
         history: Vec::new(),
+        typed: Vec::new(),
+    }
+}
+
+/// `typed`, the events a handler in this process made, as the answer's
+/// `events` list them: each its own, when they are the same events in the
+/// same order (each typed one under its packed one's type URL); else none
+/// (a handler in another process, or a hand-written one that offers
+/// none), each event handed on as bytes.
+fn typed_as(events: &[Any], typed: Vec<Message>) -> Vec<Option<Message>> {
+    let same = typed.len() == events.len()
+        && (events.iter().zip(&typed)).all(|(any, message)| any.type_url == message.type_url());
+    match same {
+        true => typed.into_iter().map(Some).collect(),
+        false => Vec::new(),
     }
 }
 
@@ -824,6 +846,9 @@ pub(crate) struct Decided {
     /// The history it was decided on, as its aggregate's upcast port
     /// answered it: every page, meta-events among them.
     pub(crate) history: Vec<EventPage>,
+    /// The events as their handler made them, typed, each page's in order;
+    /// empty when it made none here.
+    pub(crate) typed: Vec<Option<Message>>,
 }
 
 /// Keep `snapshot` as `stream`'s latest state in the port's cache, then

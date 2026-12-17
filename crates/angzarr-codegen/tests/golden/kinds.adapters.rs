@@ -577,10 +577,10 @@ pub mod adapters {
     for LedgerView<I> {
         fn project<'a>(
             &'a mut self,
-            event: &'a ::angzarr_embedded::Any,
+            event: &'a ::angzarr_embedded::markup::Received<'a>,
             ctx: &'a ::angzarr_embedded::markup::ProjectionContext,
         ) -> ::core::option::Option<::angzarr_embedded::markup::Projecting<'a>> {
-            match ::angzarr_embedded::markup::decode_message::<Posted>(event) {
+            match event.read::<Posted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -599,7 +599,7 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            match ::angzarr_embedded::markup::decode_message::<Audited>(event) {
+            match event.read::<Audited>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -652,10 +652,10 @@ pub mod adapters {
     for Tally<I> {
         fn project<'a>(
             &'a mut self,
-            event: &'a ::angzarr_embedded::Any,
+            event: &'a ::angzarr_embedded::markup::Received<'a>,
             ctx: &'a ::angzarr_embedded::markup::ProjectionContext,
         ) -> ::core::option::Option<::angzarr_embedded::markup::Projecting<'a>> {
-            match ::angzarr_embedded::markup::decode_message::<Posted>(event) {
+            match event.read::<Posted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -674,7 +674,7 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            match ::angzarr_embedded::markup::decode_message::<Noted>(event) {
+            match event.read::<Noted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -746,7 +746,7 @@ pub mod adapters {
         }
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<
@@ -756,7 +756,7 @@ pub mod adapters {
             >,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<Noted>(event) {
+            match event.read::<Noted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,

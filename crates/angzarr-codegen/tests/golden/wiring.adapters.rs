@@ -68,7 +68,7 @@ pub mod adapters {
         }
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<
@@ -78,9 +78,7 @@ pub mod adapters {
             >,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<
-                ::wa::domain::ApprovalRequested,
-            >(event) {
+            match event.read::<::wa::domain::ApprovalRequested>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,
@@ -130,7 +128,7 @@ pub mod adapters {
         type Target = ::wa::domain::ApprovalsOutput;
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<
@@ -140,9 +138,7 @@ pub mod adapters {
             >,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<
-                ::ws::domain::Fired,
-            >(event) {
+            match event.read::<::ws::domain::Fired>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,

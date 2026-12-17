@@ -328,13 +328,13 @@ pub mod adapters {
         }
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<::angzarr_embedded::markup::Reaction>,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<Held>(event) {
+            match event.read::<Held>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     let answer = crate::domain::BuyIn::held(&self.0, &event, ctx);
                     return ::angzarr_embedded::markup::managed_answer(
@@ -350,7 +350,7 @@ pub mod adapters {
                     );
                 }
             }
-            match ::angzarr_embedded::markup::decode_message::<SeatRequested>(event) {
+            match event.read::<SeatRequested>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     let answer = crate::domain::BuyIn::seat_requested(
                         &self.0,
@@ -574,7 +574,7 @@ pub mod adapters {
         type Target = WalletOutput;
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<
@@ -584,7 +584,7 @@ pub mod adapters {
             >,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<BuyInHeld>(event) {
+            match event.read::<BuyInHeld>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,
@@ -653,7 +653,7 @@ pub mod adapters {
         }
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<
@@ -663,7 +663,7 @@ pub mod adapters {
             >,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<Captured>(event) {
+            match event.read::<Captured>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,

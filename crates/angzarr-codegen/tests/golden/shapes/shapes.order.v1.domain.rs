@@ -564,6 +564,13 @@ impl ::angzarr_embedded::Payload for OrderCommand {
             }
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            OrderCommand::PlaceOrder(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -668,6 +675,13 @@ impl ::angzarr_embedded::Payload for OrderEvent {
         match self {
             OrderEvent::OrderPlaced(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            OrderEvent::OrderPlaced(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -788,6 +802,19 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
     ) -> Result<Self, ::angzarr_embedded::WireError> {
         OrderPlaced::try_from(wire)
     }
+}
+/// This layer's messages, each its domain type, added to `codec`:
+/// what the application's codec (`codec()`, beside `register`) knows
+/// of them, to decode what it reads back and what a byte transport
+/// carries.
+pub fn codec_messages(
+    codec: ::angzarr_embedded::MessageCodec,
+) -> ::angzarr_embedded::MessageCodec {
+    codec
+        .message::<OrderState>()
+        .message::<PlaceOrder>()
+        .message::<OrderRefused>()
+        .message::<OrderPlaced>()
 }
 
 /// Order: the interface of `shapes.order.v1.OrderState`, generated from its

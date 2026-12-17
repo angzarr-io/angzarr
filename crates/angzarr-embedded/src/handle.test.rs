@@ -231,9 +231,10 @@ impl crate::Policy for Deeper {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(recorded) = <ledger::Recorded as crate::Payload>::from_any(event) else {
             return Ok(None);
         };
@@ -1019,9 +1020,10 @@ impl crate::Policy for DepositsOnly {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
         else {
@@ -2105,7 +2107,7 @@ impl crate::Policy for SweepNine {
 
     fn on_event(
         &self,
-        _: &crate::Any,
+        _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
         let root = cover("account", 9).root.unwrap();
@@ -2182,7 +2184,7 @@ impl crate::Policy for AnsweringBookkeeping {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
@@ -2218,7 +2220,7 @@ impl crate::Policy for UnansweringBookkeeping {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)

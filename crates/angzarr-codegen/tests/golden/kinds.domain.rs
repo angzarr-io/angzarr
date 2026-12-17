@@ -740,6 +740,19 @@ impl ::angzarr_embedded::Payload for LedgerCommand {
             LedgerCommand::Raw(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            LedgerCommand::Post(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerCommand::Open(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerCommand::Four(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerCommand::Maybe(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerCommand::MaybeBoth(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            LedgerCommand::Batch(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerCommand::Raw(value) => ::angzarr_embedded::markup::message_of(value),
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -1297,6 +1310,12 @@ impl ::angzarr_embedded::Payload for LedgerFact {
             LedgerFact::Swept(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            LedgerFact::Arrived(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerFact::Swept(value) => ::angzarr_embedded::markup::message_of(value),
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -1359,6 +1378,14 @@ impl ::angzarr_embedded::Payload for LedgerEvent {
             LedgerEvent::Closed(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            LedgerEvent::Posted(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerEvent::Noted(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerEvent::Cleared(value) => ::angzarr_embedded::markup::message_of(value),
+            LedgerEvent::Closed(value) => ::angzarr_embedded::markup::message_of(value),
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -1414,6 +1441,13 @@ impl ::angzarr_embedded::Payload for AuditCommand {
         match self {
             AuditCommand::RunAudit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            AuditCommand::RunAudit(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -1520,6 +1554,11 @@ impl ::angzarr_embedded::Payload for AuditEvent {
     fn to_any(&self) -> ::angzarr_embedded::Any {
         match self {
             AuditEvent::Audited(value) => ::angzarr_embedded::markup::pack_message(value),
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            AuditEvent::Audited(value) => ::angzarr_embedded::markup::message_of(value),
         }
     }
     fn from_any(
@@ -2256,6 +2295,37 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
         Audited::try_from(wire)
     }
 }
+/// This layer's messages, each its domain type, added to `codec`:
+/// what the application's codec (`codec()`, beside `register`) knows
+/// of them, to decode what it reads back and what a byte transport
+/// carries.
+pub fn codec_messages(
+    codec: ::angzarr_embedded::MessageCodec,
+) -> ::angzarr_embedded::MessageCodec {
+    codec
+        .message::<LedgerState>()
+        .message::<Post>()
+        .message::<PostRefused>()
+        .message::<Unreasoned>()
+        .message::<Listed>()
+        .message::<Elsewhere>()
+        .message::<Mislabeled>()
+        .message::<Open>()
+        .message::<Four>()
+        .message::<Maybe>()
+        .message::<MaybeBoth>()
+        .message::<Batch>()
+        .message::<Raw>()
+        .message::<Arrived>()
+        .message::<Swept>()
+        .message::<Posted>()
+        .message::<Noted>()
+        .message::<Cleared>()
+        .message::<Closed>()
+        .message::<AuditState>()
+        .message::<RunAudit>()
+        .message::<Audited>()
+}
 
 /// Ledger: the interface of `kinds.v1.LedgerState`, generated from its protos:
 /// its first implementation, `DefaultLedger`, is yours (`angzarr scaffold rust`
@@ -2405,6 +2475,13 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
             }
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            LedgerAuditPolicyCommand::RunAudit(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -2445,6 +2522,16 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyRefusal {
             }
             LedgerAuditPolicyRefusal::Unreasoned(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            LedgerAuditPolicyRefusal::PostRefused(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            LedgerAuditPolicyRefusal::Unreasoned(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }

@@ -41,11 +41,17 @@
 //! code (`ANGZARR_REASON_EDITION_NOT_FORKED`): a client is answered, a
 //! reaction is dead-lettered. The kernel creates no edition.
 
-use angzarr_proto::v1::{Cover, EventPage, Snapshot, Uuid};
+use angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot, Uuid};
+
+use std::collections::HashMap;
+
+use angzarr_ports::{Codec, Message};
+use angzarr_proto::Any;
 
 use super::dead_letter::CallLetters;
 use super::log::{self, Lost};
 use super::publish::Publishing;
+use super::route::Handed;
 use super::state_cache::StateCache;
 
 pub use angzarr_ports::{
@@ -207,6 +213,9 @@ pub(crate) struct StorePort<'s, S> {
     publish: Option<Publishing<'s>>,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
+    /// The call's events in memory, typed: what it committed, as their
+    /// handlers made them, and what it read back and decoded once.
+    typed: Typed<'s>,
 }
 
 impl<'s, S> StorePort<'s, S> {
@@ -220,7 +229,51 @@ impl<'s, S> StorePort<'s, S> {
             letters,
             publish,
             cache: None,
+            typed: Typed::default(),
         }
+    }
+
+    /// This port, decoding what it reads back through `codec`, the
+    /// application's, when it has one.
+    pub(crate) fn decoding(mut self, codec: Option<&'s dyn Codec>) -> StorePort<'s, S> {
+        self.typed.codec = codec;
+        self
+    }
+
+    /// `pages`, committed on `stream`, kept typed as `messages` (each
+    /// page's in order, `None` for one held as bytes alone).
+    pub(crate) fn keep_typed(
+        &mut self,
+        stream: &Cover,
+        pages: &[EventPage],
+        messages: &[Option<Message>],
+    ) {
+        for (page, message) in pages.iter().zip(messages) {
+            if let Some(message) = message {
+                let at = page.sequence.unwrap_or_default();
+                self.typed.keep(stream, &at, message.clone());
+            }
+        }
+    }
+
+    /// The typed payloads of `pages`, events of `stream` a handler is
+    /// handed: each as the call holds it in memory, or, read back from the
+    /// store, decoded once through the application's codec and kept for
+    /// every other handler it is handed to. A page no codec reads (none,
+    /// or bytes it refuses) is handed as bytes alone, which the handler
+    /// decodes, failing as it would.
+    pub(crate) fn handed(&mut self, stream: &Cover, pages: &[EventPage]) -> Handed {
+        let mut handed = Handed::default();
+        for page in pages {
+            let Some(any) = angzarr_router::page_event(page) else {
+                continue;
+            };
+            let at = page.sequence.unwrap_or_default();
+            if let Some(message) = self.typed.read(stream, &at, any) {
+                handed.push(&at, message);
+            }
+        }
+        handed
     }
 
     /// This port, keeping the streams' latest states in `cache`.
@@ -591,6 +644,55 @@ impl<S: Store> StorePort<'_, S> {
         Ok((pending.into_iter())
             .filter(|entry| entry.origin == owner)
             .collect())
+    }
+}
+
+/// A call's events in memory, typed, by stream, sequence and type URL:
+/// those it committed, as their handlers made them, and those it read back
+/// and decoded once through `codec`, the application's, when it has one.
+#[derive(Default)]
+struct Typed<'s> {
+    codec: Option<&'s dyn Codec>,
+    held: HashMap<(StreamKey, (u64, u32), String), Message>,
+}
+
+/// A stream, as a key: its aggregate, edition and root.
+type StreamKey = (String, Option<String>, Vec<u8>);
+
+fn stream_key(stream: &Cover) -> StreamKey {
+    let root = stream.root.as_ref().map(|root| root.value.to_vec());
+    (
+        stream.aggregate.clone(),
+        stream.edition.clone(),
+        root.unwrap_or_default(),
+    )
+}
+
+impl Typed<'_> {
+    /// `message`, the payload of `stream`'s event (or part) at `at`.
+    fn keep(&mut self, stream: &Cover, at: &Sequence, message: Message) {
+        let key = (
+            stream_key(stream),
+            (at.sequence, at.sub),
+            message.type_url().to_string(),
+        );
+        self.held.insert(key, message);
+    }
+
+    /// The payload `any` of `stream`'s event (or part) at `at`, typed: as
+    /// held, or decoded through the codec and held from then on.
+    fn read(&mut self, stream: &Cover, at: &Sequence, any: &Any) -> Option<Message> {
+        let key = (
+            stream_key(stream),
+            (at.sequence, at.sub),
+            any.type_url.clone(),
+        );
+        if let Some(message) = self.held.get(&key) {
+            return Some(message.clone());
+        }
+        let message = self.codec?.decode(any).ok()?;
+        self.held.insert(key, message.clone());
+        Some(message)
     }
 }
 

@@ -34,7 +34,7 @@ struct Gated {
 impl AsyncProjector for Gated {
     fn project<'a>(
         &'a mut self,
-        _: &'a angzarr_proto::Any,
+        _: &'a crate::markup::Received<'a>,
         _: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         let (open, projected) = (self.open.clone(), self.projected.clone());
@@ -253,7 +253,7 @@ struct Witness(Arc<std::sync::Mutex<Vec<crate::v1::EventMeta>>>);
 impl AsyncProjector for Witness {
     fn project<'a>(
         &'a mut self,
-        _: &'a angzarr_proto::Any,
+        _: &'a crate::markup::Received<'a>,
         ctx: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         self.0.lock().unwrap().push(ctx.meta().clone());
@@ -282,7 +282,7 @@ struct Failing {
 impl AsyncProjector for Failing {
     fn project<'a>(
         &'a mut self,
-        _: &'a angzarr_proto::Any,
+        _: &'a crate::markup::Received<'a>,
         _: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         if self.retryable {

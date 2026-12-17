@@ -1092,7 +1092,7 @@ impl crate::Policy for Answering {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -2219,7 +2219,7 @@ impl crate::Policy for Echoing {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -2276,7 +2276,7 @@ impl crate::Policy for Unanswering {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -3692,7 +3692,7 @@ impl crate::Policy for Rerouting {
 
     fn on_event(
         &self,
-        _: &crate::Any,
+        _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
         let deposit = AccountCmd::Deposit(1);

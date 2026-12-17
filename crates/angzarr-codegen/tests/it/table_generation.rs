@@ -146,10 +146,7 @@ fn test_adapters_mark_up_the_ledger_projectors_each_for_its_source_aggregate() {
         };
         assert_eq!(projector.input_aggregates, [source]);
     }
-    for projector in [
-        "decode_message::<RoundSettled>(event)",
-        "decode_message::<FundsHeld>(event)",
-    ] {
+    for projector in ["event.read::<RoundSettled>()", "event.read::<FundsHeld>()"] {
         let projector: String = projector.split_whitespace().collect();
         assert!(flat.contains(&projector), "{projector}:\n{source}");
     }
@@ -273,7 +270,9 @@ fn test_generated_register_composes_with_a_hand_written_component() {
     let stub = "pub mod router { pub trait ProjectorHandler {} }\n\
                 pub mod v1 { pub struct ComponentDescriptor; }\n\
                 pub struct Misconfigured;\n\
+                pub struct MessageCodec; impl MessageCodec { pub fn new() -> MessageCodec { MessageCodec } }\n\
                 pub struct Registry; impl Registry {\n\
+                    pub fn codec(&mut self, _codec: MessageCodec) -> &mut Self { self }\n\
                     pub fn described_projector(&mut self, _descriptor: crate::v1::ComponentDescriptor, _p: impl crate::router::ProjectorHandler + 'static) -> Result<&mut Self, Misconfigured> { Ok(self) }\n\
                 }";
     if let Err(diagnostics) = compile_with_stub(stub, &app) {

@@ -246,7 +246,8 @@ impl<'k> Kernel<'k> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
-        let (error, retryable) = match project_once(name, handler, &request).await {
+        let handed = Handed::default();
+        let (error, retryable) = match project_once(name, handler, &request, &handed).await {
             Ok(()) => return Ok(()),
             Err(failed) => failed,
         };

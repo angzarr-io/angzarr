@@ -130,7 +130,7 @@ use super::policy::{
     refusal_answered, Order,
 };
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
-use super::route::{self, Rejected};
+use super::route::{self, Handed, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
 use super::state_cache::StateCache;
 use super::store::StreamRef;
@@ -555,7 +555,9 @@ impl<'k> Kernel<'k> {
         store: &'s S,
         letters: &'s CallLetters<'s>,
     ) -> StorePort<'s, S> {
-        StorePort::new(store, letters, self.publishing()).cached(self.cache.as_ref())
+        StorePort::new(store, letters, self.publishing())
+            .cached(self.cache.as_ref())
+            .decoding(self.registry.decoder())
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
@@ -1667,13 +1669,17 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), Report> {
         let raised = letters.count();
         let inline = matches!(via, Via::Inline);
+        // The events' typed payloads: held by the call, or decoded once.
+        let typed = port.handed(cover, &book.pages);
         let handed = match (book.pages.is_empty(), via) {
             (true, _) => Ok(()),
             (false, Via::Inline) => {
+                let book = (book, &typed);
                 self.project_book(&entry.name, &*entry.handler, book, letters)
                     .await
             }
             (false, Via::Named { waited, kept }) => {
+                let book = (book, typed);
                 waited
                     .project(&entry.name, &*entry.handler, book, *kept)
                     .await
@@ -1718,7 +1724,7 @@ impl<'k> Kernel<'k> {
         &self,
         name: &str,
         handler: &dyn DynProjectorHandler,
-        book: &EventBook,
+        (book, handed): (&EventBook, &Handed),
         letters: &CallLetters<'_>,
     ) -> Result<(), Report> {
         let request = cpb::ProjectRequest {
@@ -1726,7 +1732,7 @@ impl<'k> Kernel<'k> {
         };
         let mut retries = 0;
         loop {
-            let (error, retryable) = match project_once(name, handler, &request).await {
+            let (error, retryable) = match project_once(name, handler, &request, handed).await {
                 Ok(()) => return Ok(()),
                 Err(failed) => failed,
             };
@@ -1845,6 +1851,7 @@ impl<'w> Via<'_, 'w> {
         match self {
             Via::Inline => Ok(()),
             Via::Named { waited, kept } => {
+                let book = (book, Handed::default());
                 waited
                     .project(&entry.name, &*entry.handler, book, *kept)
                     .await
@@ -2061,12 +2068,14 @@ struct Tries {
 /// bug ([`route::from_handler`]), only a retryable bug
 /// ([`Class::BugRetryable`]) may be run again. The failure, and whether
 /// it may.
-async fn project_once(
+pub(crate) async fn project_once(
     name: &str,
     handler: &dyn DynProjectorHandler,
     request: &cpb::ProjectRequest,
+    handed: &Handed,
 ) -> Result<(), (angzarr_router::error::CodedError, bool)> {
-    let error = match super::sync::guarded_dispatch(name, handler, request).await {
+    let dispatched = super::sync::guarded_dispatch(name, handler, request, handed.clone());
+    let error = match dispatched.await {
         Ok(_) => return Ok(()),
         Err(error) => error,
     };
@@ -2440,6 +2449,7 @@ impl<'k> Run<'k> {
             port.write(&cover, head, &pages, &[])
                 .await
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
+            port.keep_typed(&cover, &pages, &decided.typed);
             let since = contextual.snapshot_sequence();
             write_snapshot(port, &cover, decided.snapshot, since, self.snapshots).await;
         }
@@ -2911,7 +2921,14 @@ impl<'k> Run<'k> {
     where
         Call: std::future::Future<Output = Result<T, angzarr_router::error::CodedError>>,
     {
-        let (reacted, retries) = self.retrying(react).await;
+        // The events' typed payloads, beside the call: what the call holds
+        // in memory, or decodes once, for every handler it is handed to.
+        let handed = (book.cover.as_ref())
+            .map(|cover| port.handed(cover, &book.pages))
+            .unwrap_or_default();
+        let mut react = react;
+        let typed = || route::handing(handed.clone(), &mut react);
+        let (reacted, retries) = self.retrying(typed).await;
         let error = match reacted {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
@@ -3432,6 +3449,7 @@ impl<'k> Run<'k> {
         port.write(&cover, head, &pages, positions)
             .await
             .map_err(store)?;
+        port.keep_typed(&cover, &pages, &decided.typed);
         let since = contextual.snapshot_sequence();
         write_snapshot(port, &cover, snapshot, since, self.snapshots).await;
         self.recorded

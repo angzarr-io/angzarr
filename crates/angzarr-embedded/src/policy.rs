@@ -54,7 +54,7 @@ use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Input, Malformed};
 use super::dead_letter::{self, Cause, Component, DeadLetterLog};
 use super::hatch::DescribedPolicy;
-use super::markup::{Commands, DomainMessage, PolicyContext};
+use super::markup::{Commands, DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
 
@@ -524,7 +524,7 @@ pub trait Policy: Send + Sync + 'static {
     /// one is reacted to again first, to the kernel's cap.
     fn on_event(
         &self,
-        event: &Any,
+        event: &Received<'_>,
         ctx: &PolicyContext,
     ) -> Result<Option<Commands<Self::Target>>, Bug>;
 
@@ -887,8 +887,9 @@ fn dispatch<P: Policy>(policy: P, target: &str) -> PolicyDispatch {
                 sequence: Some(page.sequence),
             };
             let ctx = PolicyContext::of(trigger, page.meta.cloned().unwrap_or_default());
+            let typed = super::route::handed(&page.sequence, &event.type_url);
             let outputs = policy
-                .on_event(event, &ctx)
+                .on_event(&Received::of(event, typed), &ctx)
                 .map_err(angzarr_router::error::HandlerError::from)?
                 .map_or_else(Vec::new, Commands::into_outputs);
             Ok(outputs)

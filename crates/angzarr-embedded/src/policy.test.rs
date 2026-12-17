@@ -399,9 +399,10 @@ impl crate::Policy for Witness {
 
     fn on_event(
         &self,
-        _event: &crate::Any,
+        _event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+        let _event = _event.any();
         WITNESSED.lock().unwrap().push(ctx.meta().clone());
         Ok(None)
     }
@@ -436,9 +437,10 @@ impl crate::Policy for Both {
 
     fn on_event(
         &self,
-        _event: &crate::Any,
+        _event: &crate::markup::Received<'_>,
         _ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+        let _event = _event.any();
         Ok(None)
     }
 }

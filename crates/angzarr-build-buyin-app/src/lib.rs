@@ -28,3 +28,7 @@ pub mod default_wallet_table_policy;
 #[cfg(test)]
 #[path = "fixtures.test.rs"]
 mod fixtures;
+
+#[cfg(test)]
+#[path = "codec.test.rs"]
+mod codec_test;
