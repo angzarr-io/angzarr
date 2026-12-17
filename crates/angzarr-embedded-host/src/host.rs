@@ -1476,8 +1476,7 @@ impl Supervisor {
         if let Some(Ok(_)) = self.within(grace, child.wait()).await {
             return ChildExit::Terminated;
         }
-        let _ = child.kill().await;
-        ChildExit::Killed
+        killed(&self.aggregate, child.kill().await)
     }
 
     /// `work`'s output, or `None` once `grace` has passed on the host's
@@ -1638,6 +1637,13 @@ pub(crate) async fn describe(
         .describe(describe)
         .await?;
     Ok(described.into_inner())
+}
+
+/// How the stop of the child of `component` ended at its last step, its
+/// kill answering `kill`: [`ChildExit::Killed`].
+fn killed(component: &str, kill: std::io::Result<()>) -> ChildExit {
+    let _ = (component, kill);
+    ChildExit::Killed
 }
 
 #[cfg(test)]
