@@ -16,7 +16,7 @@ use angzarr_bus::{
     drain_to_heads, stop, Body, Bus, Credit, Feed, Opening, Pages, PullTransport, Recover,
     Recovered, Report as Reported, Resolve, Served, Settle, StorePages, Subscription,
 };
-use angzarr_ports::{BoxFuture, Cause};
+use angzarr_ports::{BoxFuture, Cause, Changes, FeedCursors};
 
 use super::*;
 
@@ -2406,4 +2406,95 @@ async fn a_carried_fork_starts_its_edition_there() {
         [fork, fork + 1],
         "the edition's own: its fork, then its event"
     );
+}
+
+// ---------------------------------------------------------------- the restart cursor
+
+/// Another stream of `AGGREGATE`.
+fn other_stream() -> Cover {
+    Cover {
+        root: Some(angzarr_proto::v1::Uuid::from_bytes([2; 16])),
+        ..stream()
+    }
+}
+
+/// The owner's amendment of decision 14.166 (C-1263): a start reads only
+/// what changed since the subscription's saved change-feed cursor. A
+/// stream committed before its first serve, behind and never written
+/// again, is not handed at a restart (its cost would be a scan of every
+/// stream); one written while no serve ran is, with no further event.
+#[tokio::test(start_paused = true)]
+async fn a_restart_hands_only_what_changed_since_the_saved_cursor() {
+    let rig = Rig::with(3).await;
+    let memory = rig.run.memory();
+    let mut first = rig
+        .hub(transport_of(&rig.run, &Soon))
+        .restarting(memory, memory);
+    rig.project(&mut first, "projector", 1);
+    let standing = first.standing();
+    serve(&mut first, || standing.is("projector")).await;
+    drop(first);
+    let saved = memory.feed_cursor("projector").await.unwrap();
+    assert!(saved.is_some(), "a first serve saves the feed's position");
+    for _ in 0..2 {
+        Harness::append(&rig.run, &other_stream()).await;
+    }
+    let mut second = rig
+        .hub(transport_of(&rig.run, &Soon))
+        .restarting(memory, memory);
+    rig.project(&mut second, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut second, move || spy.handed().len() >= 2).await;
+    assert_eq!(rig.spy.handed_of(&other_stream()), [0, 1], "what changed");
+    assert!(rig.spy.handed_of(&stream()).is_empty(), "nothing older");
+    assert_eq!(rig.position("projector").await, 0);
+    let now = memory.changes_cursor().await.unwrap();
+    let kept = memory.feed_cursor("projector").await.unwrap();
+    assert_eq!(kept, Some(now), "advanced once nothing up to it is owed");
+}
+
+/// The owner's amendment of decision 14.166 (C-1264): a saved cursor the
+/// feed no longer keeps cannot say what changed; the start reports it and
+/// hands nothing, never listing every stream, and the cursor moves to the
+/// feed's position so the next restart is covered again.
+#[tokio::test(start_paused = true)]
+async fn an_overflowed_cursor_is_reported_and_nothing_is_scanned() {
+    let rig = Rig::with(3).await;
+    let memory = rig.run.memory();
+    let foreign = angzarr_ports::ChangeCursor::at(u64::MAX, 0);
+    memory
+        .keep_feed_cursor("projector", &foreign)
+        .await
+        .unwrap();
+    let mut hub = rig
+        .hub(transport_of(&rig.run, &Soon))
+        .restarting(memory, memory);
+    rig.project(&mut hub, "projector", 1);
+    let reported = Arc::new(AtomicBool::new(false));
+    let told = reported.clone();
+    let report = move |report: &Reported<'_>| {
+        if let Reported::Unstarted(angzarr_bus::Unstarted::CursorOverflowed { subscription }) =
+            report
+        {
+            told.store(subscription == "projector", Ordering::SeqCst);
+        }
+    };
+    let seen = reported.clone();
+    let served = serve_stopped(&mut hub, stop(), report, move || {
+        seen.load(Ordering::SeqCst)
+    })
+    .await;
+    let overflowed = angzarr_bus::Unstarted::CursorOverflowed {
+        subscription: "projector".to_string(),
+    };
+    assert_eq!(served.unstarted(), [overflowed], "reported once");
+    assert!(rig.spy.handed().is_empty(), "nothing scanned or handed");
+    assert_eq!(
+        rig.probe.recovers.load(Ordering::SeqCst),
+        0,
+        "no stream read"
+    );
+    let now = memory.changes_cursor().await.unwrap();
+    let kept = memory.feed_cursor("projector").await.unwrap();
+    assert_eq!(kept, Some(now), "moved to the feed's position");
 }

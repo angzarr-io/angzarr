@@ -348,6 +348,20 @@ const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
     why: "a projector is handed a stream's owed events as one book, and a failure holds the stream at the book's first event, not at the event that failed inside it",
 };
 
+/// The restart cursor is the bus's: a subscription served on the kernel's
+/// bus (`angzarr_embedded::Bus`) reads, at its serve's start, what changed
+/// since its saved change-feed cursor and catches up each stream of its
+/// scope past its position (angzarr-bus's contract,
+/// `an_event_committed_with_the_serve_down_is_handed_at_the_next_start`).
+/// This runner's handlers run inline, in the command chain: an inline
+/// handler's work owed after a crash keeps decision 14.166's rule, run
+/// when its stream's next event arrives or at a catch-up an operator
+/// triggers, so a start (`Kernel::resume`) reads no change feed.
+const DIVERGENCE_INLINE_RESTART: Tag = Tag {
+    name: "divergence_inline_restart",
+    why: "the restart cursor is a bus-served subscription's: this runner's handlers run inline, whose owed work after a crash waits for the stream's next event or a triggered catch-up, so the kernel's start reads no change feed",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // answer_declarations.feature
@@ -373,6 +387,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
+    ("C-1262", DIVERGENCE_INLINE_RESTART),
+    ("C-1263", DIVERGENCE_INLINE_RESTART),
+    ("C-1264", DIVERGENCE_INLINE_RESTART),
     ("C-1217#2", DIVERGENCE_BOOK_HELD_AT_START),
     ("C-1217#3", DIVERGENCE_BOOK_HELD_AT_START),
     // concurrency.feature

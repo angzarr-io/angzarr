@@ -37,7 +37,15 @@ fn an_unstarted_subscription_is_its_code_and_args_with_its_message() {
     );
     let (name, text) = crate::EN_US;
     assert_eq!(name, "angzarr-bus");
-    let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = vec![Box::new(unread())];
+    let overflowed = Unstarted::CursorOverflowed {
+        subscription: "projector".to_string(),
+    };
+    assert_eq!(
+        overflowed.to_string(),
+        "angzarr-bus-cursor-overflowed subscription=projector"
+    );
+    let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> =
+        vec![Box::new(unread()), Box::new(overflowed)];
     assert_eq!(coded_diagnostic::catalog::check(name, text, &samples), []);
 }
 

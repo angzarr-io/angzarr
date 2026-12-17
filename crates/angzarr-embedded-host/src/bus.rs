@@ -81,7 +81,7 @@ use angzarr_embedded::angzarr_bus::{
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
+use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::{ComponentKind, RuntimeCondition};
 use angzarr_embedded::{
@@ -457,6 +457,7 @@ where
         + Watch
         + CommitNotify
         + Changes
+        + FeedCursors
         + Send
         + Sync
         + 'static,
@@ -471,7 +472,8 @@ where
                 core.time(),
                 every,
                 Following::Changes(&store),
-            );
+            )
+            .restarting(&store, &store);
             let own = StoreTransport::new(&store, core.time(), every, Following::Changes(&store))
                 .pushed_by(&store);
             let paused = Paused {
