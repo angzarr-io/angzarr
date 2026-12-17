@@ -976,12 +976,19 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
          /// Runs the application, then its driver, on tokio's runtime (the App is\n\
          /// async, on the caller's). That runtime is the host's executor: angzarr\n\
          /// hands the tasks it starts to its spawner and starts no runtime of its\n\
-         /// own. Dropping the application stops the children.\n\
+         /// own. Once the driver returns, however it ends, the application is shut\n\
+         /// down and awaited: its bus drained, its children stopped, its store\n\
+         /// closed (its write-ahead log checkpointed). The driver's failure comes\n\
+         /// first, then the store's.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
              let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());\n    \
              let app = angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register).await?;\n    \
-             driver::drive(&app).await\n\
+             let driven = driver::drive(&app).await;\n    \
+             let stopped = app.shutdown().await;\n    \
+             driven?;\n    \
+             stopped.stores?;\n    \
+             Ok(())\n\
          }}\n",
     )
 }
