@@ -46,7 +46,9 @@
 //! and told to the host's report callback
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)),
 //! as [`Report::ServeFailed`], beside what each serve reports of its items
-//! ([`Report::Served`]). A serve that ends on a store lost for good is
+//! ([`Report::Served`]): of those, each item failed and each subscription
+//! not started is logged too (`angzarr_embedded::log::BUS`), whatever the
+//! callback ([`logged`]). A serve that ends on a store lost for good is
 //! reported and never rejoined: that would serve again on the lost
 //! connection (`health.md` §5); the runtime's STORE_LOST takes its liveness
 //! down, and the restart that mends the store serves the bus again.
@@ -270,6 +272,26 @@ pub(crate) type OnReport = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
 /// The report callback of a host that gave none: told nothing.
 pub(crate) fn unheard() -> OnReport {
     Arc::new(|_: &Report<'_>| {})
+}
+
+/// `host`, the host's report callback, each report it is told of an item
+/// that failed or a subscription not started logged first
+/// (`angzarr_embedded::log::item_failed`, `angzarr_embedded::log::unstarted`),
+/// so neither rests on the callback: a host that gave none is told nothing.
+/// A serve's own failure is logged where it is counted ([`Rejoin`]).
+pub(crate) fn logged(host: OnReport) -> OnReport {
+    Arc::new(move |report: &Report<'_>| {
+        match report {
+            Report::Served(angzarr_bus::Report::Failed(failed)) => {
+                angzarr_embedded::log::item_failed(failed);
+            }
+            Report::Served(angzarr_bus::Report::Unstarted(unstarted)) => {
+                angzarr_embedded::log::unstarted(unstarted);
+            }
+            Report::Served(angzarr_bus::Report::Handled { .. }) | Report::ServeFailed { .. } => {}
+        }
+        host(report);
+    })
 }
 
 /// What a bus's serve ends with: what it served, or why it stopped.

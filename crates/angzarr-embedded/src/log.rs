@@ -86,6 +86,7 @@
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
+use angzarr_bus::{Failed, Outcome, Unstarted};
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Diagnostic;
@@ -384,5 +385,56 @@ pub fn serve_failed(subscriptions: &str, failure: &dyn Diagnostic) {
         reason = %failure.code(),
         error = %failure,
         "a bus serve ended on a failure, and rejoins",
+    );
+}
+
+/// `failed`, an item a bus reported failed, under [`BUS`]: at error when
+/// it was dead-lettered with its stream held, at warn otherwise.
+pub fn item_failed(failed: &Failed) {
+    let (outcome, level) = match failed.outcome {
+        Outcome::Held => ("held", tracing::Level::WARN),
+        Outcome::Passed => ("passed", tracing::Level::WARN),
+        Outcome::DeadLettered => ("dead_lettered", tracing::Level::ERROR),
+    };
+    let stream = cover_text(&failed.stream);
+    let sequence = failed.sequence.map(|n| n.to_string()).unwrap_or_default();
+    if level == tracing::Level::ERROR {
+        tracing::error!(
+            target: BUS,
+            subscription = %failed.subscription,
+            stream = %stream,
+            sequence = %sequence,
+            outcome,
+            reason = %failed.cause.code(),
+            error = %failed.cause,
+            "a bus item failed",
+        );
+        return;
+    }
+    tracing::warn!(
+        target: BUS,
+        subscription = %failed.subscription,
+        stream = %stream,
+        sequence = %sequence,
+        outcome,
+        reason = %failed.cause.code(),
+        error = %failed.cause,
+        "a bus item failed",
+    );
+}
+
+/// `unstarted`, a subscription a bus reported it could not start, at
+/// error under [`BUS`]: the bus goes on trying.
+pub fn unstarted(unstarted: &Unstarted) {
+    let subscription = match unstarted {
+        Unstarted::MarksUnread { subscription, .. }
+        | Unstarted::CursorOverflowed { subscription } => subscription,
+    };
+    tracing::error!(
+        target: BUS,
+        subscription = %subscription,
+        reason = %unstarted.code(),
+        error = %unstarted,
+        "a bus subscription not started",
     );
 }

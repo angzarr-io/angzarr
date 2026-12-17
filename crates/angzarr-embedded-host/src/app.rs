@@ -553,7 +553,7 @@ impl Default for Seams {
             window_cap: None,
             may_block: true,
             rejoin: crate::bus::REJOIN,
-            serve_report: crate::bus::unheard(),
+            serve_report: crate::bus::logged(crate::bus::unheard()),
         }
     }
 }
@@ -616,13 +616,16 @@ impl<R: Stores> AppBuilder<R> {
     /// each item, and each failure a serve ends on before it rejoins
     /// (decision 14.164; angzarr-project's `health.md` §6), so none is
     /// discarded ([`crate::bus::Report`]). Called on the serve's task, as
-    /// each happens: it must not block. Until given, told nothing (each
-    /// failure is still logged and counted).
+    /// each happens: it must not block. Until given, told nothing. Whether
+    /// given or not, each failure a serve ends on is logged
+    /// (`angzarr_embedded::log::serve_failed`) and counted
+    /// (`angzarr.serve_failed`), and each item failed and each subscription
+    /// not started is logged (`angzarr_embedded::log::BUS`; not counted).
     pub fn on_serve_report(
         mut self,
         report: impl Fn(&crate::bus::Report<'_>) + Send + Sync + 'static,
     ) -> AppBuilder<R> {
-        self.seams.serve_report = Arc::new(report);
+        self.seams.serve_report = crate::bus::logged(Arc::new(report));
         self
     }
 
