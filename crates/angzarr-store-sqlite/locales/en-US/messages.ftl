@@ -16,6 +16,8 @@ connection-lost = a connection the store held was lost, and the store opens no o
 bad-root = a stored root of { $length } bytes, not a UUID's 16
 bad-dead-letter-place = a dead letter's stored place of kind { $kind } and { $length } bytes is neither a sequence nor a command id
 bad-replay-outcome = a dead letter's stored replay outcome { $outcome } is no replay outcome
+backup-unbacked = the backup { $path } is due before a migration, and no backer was given to take it
+bad-installed-on = the migration ledger's installed_on of migration { $version } is not a time: { $installed_on }
 damaged =
     the database file is damaged: { $first }{ $more ->
         [0] {""}

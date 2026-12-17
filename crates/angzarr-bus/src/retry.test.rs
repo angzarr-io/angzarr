@@ -9,10 +9,12 @@ use super::*;
 fn policy() -> RetryPolicy {
     RetryPolicy {
         cap: Some(2),
-        initial: Duration::from_millis(100),
-        multiplier: 2.0,
-        max: Duration::from_millis(300),
-        jitter: 0.5,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(100),
+            multiplier: 2.0,
+            max: Duration::from_millis(300),
+            jitter: 0.5,
+        },
     }
 }
 
@@ -63,14 +65,20 @@ fn jitter_moves_a_delay_either_side_by_up_to_its_part() {
 #[test]
 fn a_hold_is_never_immediate_whatever_the_policy_says() {
     let zero = RetryPolicy {
-        initial: Duration::ZERO,
-        max: Duration::ZERO,
+        backoff: crate::Backoff {
+            initial: Duration::ZERO,
+            max: Duration::ZERO,
+            ..policy().backoff
+        },
         ..policy()
     };
     assert_eq!(zero.after(0, 0.0), RetryPolicy::MIN_DELAY);
     assert_eq!(zero.after(5, 0.9), RetryPolicy::MIN_DELAY);
     let full_jitter = RetryPolicy {
-        jitter: 1.0,
+        backoff: crate::Backoff {
+            jitter: 1.0,
+            ..policy().backoff
+        },
         ..policy()
     };
     assert_eq!(
@@ -102,9 +110,9 @@ fn the_default_policy_backs_off_from_a_second_to_a_minute_and_never_gives_up() {
 #[test]
 fn patience_waits_grow_to_their_ceiling_and_the_budget_is_a_share_of_the_ack_wait() {
     let patience = Patience::default();
-    assert_eq!(patience.wait(0), Duration::from_millis(100));
-    assert_eq!(patience.wait(1), Duration::from_millis(200));
-    assert_eq!(patience.wait(40), Duration::from_secs(5));
+    assert_eq!(patience.wait(0, 0.0), Duration::from_millis(100));
+    assert_eq!(patience.wait(1, 0.0), Duration::from_millis(200));
+    assert_eq!(patience.wait(40, 1.0), Duration::from_secs(5), "unjittered");
     assert_eq!(patience.budget(None), None, "no ack wait, no bound");
     assert_eq!(
         patience.budget(Some(Duration::from_secs(30))),
@@ -130,7 +138,10 @@ fn patience_waits_grow_to_their_ceiling_and_the_budget_is_a_share_of_the_ack_wai
 #[test]
 fn a_nan_or_an_endless_delay_in_the_policy_never_panics() {
     let nan_jitter = RetryPolicy {
-        jitter: f64::NAN,
+        backoff: crate::Backoff {
+            jitter: f64::NAN,
+            ..policy().backoff
+        },
         ..policy()
     };
     assert_eq!(nan_jitter.after(0, 0.0), Duration::from_millis(100));
@@ -140,14 +151,24 @@ fn a_nan_or_an_endless_delay_in_the_policy_never_panics() {
         "a NaN draw moves nothing"
     );
     let nan_multiplier = RetryPolicy {
-        multiplier: f64::NAN,
+        backoff: crate::Backoff {
+            multiplier: f64::NAN,
+            ..policy().backoff
+        },
         ..policy()
     };
-    assert_eq!(nan_multiplier.after(1, 0.5), Duration::from_millis(300));
+    assert_eq!(
+        nan_multiplier.after(1, 0.5),
+        Duration::from_millis(100),
+        "a NaN multiplier is one"
+    );
     let endless = RetryPolicy {
-        initial: Duration::from_secs(1),
-        max: Duration::MAX,
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: Duration::from_secs(1),
+            max: Duration::MAX,
+            jitter: 0.0,
+            ..policy().backoff
+        },
         ..policy()
     };
     assert_eq!(endless.after(200, 0.0), Duration::MAX, "the longest");
@@ -168,32 +189,49 @@ fn a_nan_or_an_endless_wait_in_the_patience_never_panics() {
         Some(Duration::ZERO)
     );
     let endless = Patience {
-        max: Duration::MAX,
+        backoff: crate::Backoff {
+            max: Duration::MAX,
+            ..Patience::default().backoff
+        },
         share: 1.0,
-        ..Patience::default()
     };
-    assert_eq!(endless.wait(200), Duration::MAX, "the longest");
+    assert_eq!(endless.wait(200, 0.5), Duration::MAX, "the longest");
     assert_eq!(
         endless.budget(Some(Duration::MAX)),
         Some(Duration::MAX),
         "all of the ack wait"
     );
     let nan_multiplier = Patience {
-        multiplier: f64::NAN,
+        backoff: crate::Backoff {
+            multiplier: f64::NAN,
+            ..Patience::default().backoff
+        },
         ..Patience::default()
     };
-    assert_eq!(nan_multiplier.wait(1), Duration::from_secs(5));
+    assert_eq!(
+        nan_multiplier.wait(1, 0.5),
+        Duration::from_millis(100),
+        "a NaN multiplier is one"
+    );
 }
 
 /// A timer that has fired by the time it is asked, or never fires.
 struct Fired(bool);
 
-impl Timer for Fired {
-    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
+impl Time for Fired {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         match self.0 {
             true => Box::pin(ready(())),
             false => Box::pin(pending()),
         }
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
     }
 }
 

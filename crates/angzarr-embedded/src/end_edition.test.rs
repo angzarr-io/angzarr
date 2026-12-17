@@ -15,7 +15,7 @@ use crate::angzarr_router::error::GrpcCode;
 use crate::toys::prelude::*;
 use crate::toys::{at, cover, cover_in, fork};
 use crate::v1::{EventMeta, Sequence};
-use crate::{Kernel, KernelError, OnRetryable, Wait};
+use crate::{Kernel, KernelError, OnRetryable, Time};
 
 /// An edition store that fails its first `failing` `end_edition` calls
 /// with `error`, then ends as `inner` does: a store down for now, or a
@@ -45,8 +45,8 @@ impl Editions for Flaky {
 #[derive(Default)]
 struct Waits(Mutex<Vec<Duration>>);
 
-impl Wait for Waits {
-    fn wait(
+impl Time for Waits {
+    fn sleep(
         &self,
         backoff: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -56,6 +56,10 @@ impl Wait for Waits {
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -168,14 +172,14 @@ fn a_retryable_failure_is_retried_within_the_call() {
     };
     let registry = crate::toys::registry();
     let waits = Waits::default();
-    let kernel = Kernel::new(&registry).wait_with(&waits);
+    let kernel = Kernel::new(&registry).time_with(&waits);
     let ended_now = kernel.end_edition(&store, "what-if", &at(7)).ready();
     assert_eq!(ended_now.unwrap(), 2);
     assert_eq!(store.calls.load(Ordering::SeqCst), 3);
     let retry = OnRetryable::default();
     assert_eq!(
         *waits.0.lock().unwrap(),
-        vec![retry.backoff(0, 0.0), retry.backoff(1, 0.0)]
+        vec![retry.backoff.delay(0, 0.0), retry.backoff.delay(1, 0.0)]
     );
     assert!(ended(&inner, &cover_in("account", 1, "what-if")));
 }
@@ -198,7 +202,7 @@ fn at_the_retry_cap_the_store_failure_is_answered() {
         max_retries: 2,
         ..OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry).wait_with(&waits).on_retryable(retry);
+    let kernel = Kernel::new(&registry).time_with(&waits).on_retryable(retry);
     let failed = kernel.end_edition(&store, "what-if", &at(7)).ready();
     assert!(
         matches!(failed, Err(KernelError::Store(ref e)) if *e == down),
@@ -248,7 +252,7 @@ fn a_race_lost_at_the_retry_cap_is_answered_unavailable() {
             ..OnRetryable::default()
         };
         let waits = Waits::default();
-        let kernel = Kernel::new(&registry).wait_with(&waits).on_retryable(retry);
+        let kernel = Kernel::new(&registry).time_with(&waits).on_retryable(retry);
         let failed = kernel.end_edition(&store, "what-if", &at(7)).ready();
         assert_eq!(store.calls.load(Ordering::SeqCst), 3, "retried: {race:?}");
         let error = failed.expect_err("a stream left unended");

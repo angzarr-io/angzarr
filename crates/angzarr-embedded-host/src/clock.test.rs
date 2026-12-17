@@ -1,12 +1,14 @@
-//! A clock a test moves itself: what a supervisor's health checks run on
-//! in a test ([`Hooks::clock`](crate::host::Hooks)), so a check interval,
-//! a check's deadline and an unhealthy child's grace pass when the test
-//! says, never by waiting for them.
+//! A clock a test moves itself: the host's time a supervisor runs on in a
+//! test ([`Launcher::time_with`](crate::Launcher::time_with), through
+//! [`Hooks::clock`](crate::hooks::Hooks)), so a check interval, a check's
+//! deadline, an unhealthy child's grace and a restart delay pass when the
+//! test says, never by waiting for them.
 //!
-//! Time starts at zero and stands still. [`ManualClock::sleep`] ends once
-//! the clock has reached its end; [`ManualClock::advance`] moves the clock
-//! on, but only once something sleeps past now, so a test that advances
-//! is never ahead of the supervisor it drives.
+//! Time starts at the epoch and stands still. A sleep ends once the clock
+//! has reached its end, counted from when the sleep was made;
+//! [`ManualClock::advance`] moves the clock on, but only once something
+//! sleeps past now, so a test that advances is never ahead of the
+//! supervisor it drives. Its draw is the one it was made with.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -18,6 +20,8 @@ const SAFETY_NET: Duration = Duration::from_secs(20);
 
 pub(crate) struct ManualClock {
     now: tokio::sync::watch::Sender<Duration>,
+    /// What every draw is.
+    draw: f64,
     /// The end of every sleep not yet over, by its id.
     sleepers: Mutex<Vec<(u64, Duration)>>,
     slept: Condvar,
@@ -25,9 +29,17 @@ pub(crate) struct ManualClock {
 }
 
 impl ManualClock {
+    /// A clock drawing the middle of every range: a backoff's delay as
+    /// its curve has it.
     pub(crate) fn new() -> Arc<ManualClock> {
+        ManualClock::drawing(0.5)
+    }
+
+    /// A clock drawing `draw` every time.
+    pub(crate) fn drawing(draw: f64) -> Arc<ManualClock> {
         Arc::new(ManualClock {
             now: tokio::sync::watch::channel(Duration::ZERO).0,
+            draw,
             sleepers: Mutex::new(Vec::new()),
             slept: Condvar::new(),
             next_id: std::sync::atomic::AtomicU64::new(0),
@@ -35,13 +47,12 @@ impl ManualClock {
     }
 
     /// The time since the clock started.
-    pub(crate) fn now(&self) -> Duration {
+    pub(crate) fn elapsed(&self) -> Duration {
         *self.now.borrow()
     }
 
-    /// Ends once the clock has moved `duration` on from now.
-    pub(crate) async fn sleep(&self, duration: Duration) {
-        let end = self.now() + duration;
+    /// Ends once the clock has reached `end`.
+    async fn until(&self, end: Duration) {
         let id = (self.next_id).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.lock().push((id, end));
         self.slept.notify_all();
@@ -52,7 +63,7 @@ impl ManualClock {
 
     /// Moves the clock `by` on, once something sleeps past now.
     pub(crate) fn advance(&self, by: Duration) {
-        let now = self.now();
+        let now = self.elapsed();
         let (sleepers, waited) = self
             .slept
             .wait_timeout_while(self.lock(), SAFETY_NET, |sleepers| {
@@ -79,6 +90,22 @@ impl ManualClock {
 struct Awake<'a> {
     clock: &'a ManualClock,
     id: u64,
+}
+
+impl angzarr_embedded::Time for ManualClock {
+    /// Ends once the clock has moved `after` on from now, when it is made.
+    fn sleep(&self, after: Duration) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+        let end = self.elapsed().saturating_add(after);
+        Box::pin(self.until(end))
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + self.elapsed()
+    }
+
+    fn draw(&self) -> f64 {
+        self.draw
+    }
 }
 
 impl Drop for Awake<'_> {

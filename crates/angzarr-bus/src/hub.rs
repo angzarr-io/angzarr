@@ -50,7 +50,7 @@
 //!   skipped, and no grace period.
 //! - **A hold keeps its not-before**: a held sequence is not handed again
 //!   before its retry delay, whatever else of its stream arrives: the lane
-//!   keeps a wait on the [`Timer`] started when the sequence was held. A
+//!   keeps a wait on the [`Time`] started when the sequence was held. A
 //!   fill that reaches the sequence earlier waits it out (stoppable), or, if
 //!   the delay is longer than the transport's ack wait share, answers its
 //!   waiting deliveries held for the delay. The retry cap thus counts
@@ -110,10 +110,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_ports::jitter::hasher_draw;
 use angzarr_ports::{is_fork, tombstone};
 use angzarr_ports::{
     BoxFuture, CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, Processed, StoreError,
+    Time,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
@@ -124,9 +124,7 @@ use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
 use super::served::{Outcome, Unstarted};
 use super::standing::{Asked, Filled, Standing};
-use super::transport::{
-    Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Timer, Transport,
-};
+use super::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Transport};
 use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
 
 /// The code of a missing sequence's failure, as served.
@@ -297,15 +295,6 @@ impl<P, Q> Pool<P, Q> {
     }
 }
 
-/// A jitter draw: `Send` and `Sync` on every target but wasm32, where the
-/// application's randomness (a browser's) need be neither.
-trait DrawFn: Fn() -> f64 + MaybeSend + MaybeSync {}
-
-impl<F: Fn() -> f64 + MaybeSend + MaybeSync> DrawFn for F {}
-
-/// The jitter draw.
-type Draw<'h> = Box<dyn DrawFn + 'h>;
-
 /// The generic bus over `T`, its positions in `P`, its events read through
 /// `R`. See the module.
 pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
@@ -314,8 +303,7 @@ pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
     dispatch: D,
     reads: R,
     retry: RetryPolicy,
-    draw: Draw<'h>,
-    timer: Box<dyn Timer + 'h>,
+    timer: Box<dyn Time + 'h>,
     patience: Patience,
     pools: Vec<Pool<D::Projector, D::Policy>>,
     standing: Standing,
@@ -325,14 +313,9 @@ impl<'h, T, P: EventRead, D: Dispatch> Hub<'h, T, P, D> {
     /// Subscriptions delivered by `transport`, their positions and events
     /// in one local store (which recovers and resolves too), their handlers
     /// reached through `dispatch`, waiting on `timer`; held as
-    /// [`RetryPolicy::default`] says, never given up, its jitter drawn by
-    /// [`hasher_draw`], until told ([`Hub::retrying`]).
-    pub fn new(
-        transport: T,
-        store: &'h P,
-        dispatch: D,
-        timer: impl Timer + 'h,
-    ) -> Hub<'h, T, P, D> {
+    /// [`RetryPolicy::default`] says, never given up, its jitter drawn
+    /// from `timer`, until told ([`Hub::retrying`]).
+    pub fn new(transport: T, store: &'h P, dispatch: D, timer: impl Time + 'h) -> Hub<'h, T, P, D> {
         Hub::reading(transport, store, dispatch, StoreRead::new(store), timer)
     }
 }
@@ -347,7 +330,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
         positions: &'h P,
         dispatch: D,
         reads: R,
-        timer: impl Timer + 'h,
+        timer: impl Time + 'h,
     ) -> Self {
         Hub {
             transport,
@@ -355,7 +338,6 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             dispatch,
             reads,
             retry: RetryPolicy::default(),
-            draw: Box::new(hasher_draw),
             timer: Box::new(timer),
             patience: Patience::default(),
             pools: Vec::new(),
@@ -364,15 +346,10 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     }
 
     /// Held deliveries retried as `retry` says, each delay's jitter drawn
-    /// by `draw` (uniform in `[0, 1)`): the host's randomness. Until told,
-    /// [`RetryPolicy::default`] drawn by [`hasher_draw`].
-    pub fn retrying(
-        mut self,
-        retry: RetryPolicy,
-        draw: impl Fn() -> f64 + MaybeSend + MaybeSync + 'h,
-    ) -> Self {
+    /// from its time ([`Time::draw`]): the host's randomness. Until told,
+    /// [`RetryPolicy::default`].
+    pub fn retrying(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
-        self.draw = Box::new(draw);
         self
     }
 
@@ -467,7 +444,6 @@ where
             dispatch: &self.dispatch,
             reads: &self.reads,
             retry: self.retry,
-            draw: &*self.draw,
             timer: &*self.timer,
             patience: self.patience,
             budget: self.patience.budget(self.transport.ack_wait()),
@@ -638,9 +614,9 @@ struct Shared<'s, P, D, R> {
     dispatch: &'s D,
     reads: &'s R,
     retry: RetryPolicy,
-    draw: &'s dyn DrawFn,
-    /// What the hub waits on where it retries its own problems.
-    timer: &'s dyn Timer,
+    /// The host's time: what the hub waits on where it retries its own
+    /// problems and holds a sequence, and draws each delay's jitter from.
+    timer: &'s dyn Time,
     patience: Patience,
     /// What the waits of one stream may add up to: a part of the
     /// transport's ack wait, if it has one.
@@ -1364,7 +1340,7 @@ where
             let state = run.lock();
             state.waited.get(&key(stream)).copied().unwrap_or_default()
         };
-        let mut step = self.shared.patience.wait(waited.tries);
+        let mut step = (self.shared.patience).wait(waited.tries, self.shared.timer.draw());
         if let Some(budget) = self.shared.budget {
             let left = budget.saturating_sub(waited.spent);
             if left.is_zero() {
@@ -1380,7 +1356,7 @@ where
 
     /// Wait `step` on the timer, unless the serve is stopped first.
     async fn slept(&self, step: Duration) -> bool {
-        self.until(self.shared.timer.after(step)).await
+        self.until(self.shared.timer.sleep(step)).await
     }
 
     /// Wait for `sleep`, unless the serve is stopped first.
@@ -1565,7 +1541,7 @@ where
     /// with the returned settle come back after it.
     fn held(&self, at: usize, stream: &Cover, attempt: u32) -> Settle {
         let after = self.after(attempt);
-        let until = self.shared.timer.after(after);
+        let until = self.shared.timer.sleep(after);
         self.runs[at].with_lane(stream, |lane| lane.hold = Some(Hold { after, until }));
         Settle::Held { after: Some(after) }
     }
@@ -1606,7 +1582,7 @@ where
 
     /// The delay before attempt `attempt`'s retry.
     fn after(&self, attempt: u32) -> Duration {
-        self.shared.retry.after(attempt, (self.shared.draw)())
+        self.shared.retry.after(attempt, self.shared.timer.draw())
     }
 
     /// Answer every delivery waiting on `stream` as `settle`: the stream is
@@ -1743,7 +1719,7 @@ where
     /// `asked` run and answered ([`Serve::filled`]); asked again if the
     /// serve drops it first. One nobody waits on ([`Asked::renewed`]) is
     /// filled again each time its fill is held, once the hold's delay has
-    /// passed on the hub's timer, as a broker redelivers a held delivery:
+    /// passed on the host's time, as a broker redelivers a held delivery:
     /// nothing else would, for a fill held where the delay outlasts the
     /// transport's ack wait is answered with no report.
     async fn requested(&self, asked: Asked) {
@@ -1760,7 +1736,7 @@ where
         let mut filled = self.filled(at, &stream, head).await;
         while let (true, Settle::Held { after }) = (renewed, filled.settle) {
             let after = after.unwrap_or_else(|| self.after(0));
-            if !self.until(self.shared.timer.after(after)).await {
+            if !self.until(self.shared.timer.sleep(after)).await {
                 // Stopped: asked again of the next serve, as it is dropped.
                 return;
             }
@@ -1825,9 +1801,10 @@ where
                 }
                 Err(error) => error,
             };
-            let step = patience.wait(tries);
+            let step = patience.wait(tries, self.shared.timer.draw());
+            let ceiling = patience.backoff.base(tries) >= patience.backoff.max;
             tries = tries.saturating_add(1);
-            if !reported && step >= patience.max {
+            if !reported && ceiling {
                 reported = true;
                 let unstarted = Unstarted::MarksUnread {
                     subscription: run.pool.name.clone(),

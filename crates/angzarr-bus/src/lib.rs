@@ -128,10 +128,13 @@ pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
 pub use subscription::{Credit, Handler, Scope, Subscription};
 pub use transport::{
-    Body, Delivery, Feed, Opening, OrderingKey, Publish, PullTransport, Settle, Sink, Start, Timer,
+    Body, Delivery, Feed, Opening, OrderingKey, Publish, PullTransport, Settle, Sink, Start,
     Transport,
 };
 
+/// The host's time, which the bus waits on and draws its jitter from, and
+/// the backoff curve its retry policy and patience wait on.
+pub use angzarr_ports::{Backoff, Time};
 /// The ports' bounds that differ by target, as the bus uses them.
 pub use angzarr_ports::{MaybeSend, MaybeSync};
 /// The wire types, as the bus names them.

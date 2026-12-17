@@ -356,24 +356,10 @@ impl crate::host::Host {
     pub(crate) fn start_with(
         config: HostConfig,
         sockets: &std::path::Path,
-        hooks: crate::host::Hooks,
+        hooks: crate::hooks::Hooks,
     ) -> Result<crate::host::Host, crate::error::HostError> {
         let launcher = crate::host::Host::launcher(config, sockets);
-        runtime().block_on(launcher.hooks(hooks).start())
-    }
-
-    /// [`Host::start_with`], its restart backoff's jitter drawn by `draw`
-    /// as a host gives its randomness ([`Launcher::drawing`]).
-    ///
-    /// [`Launcher::drawing`]: crate::host::Launcher::drawing
-    pub(crate) fn start_drawing(
-        config: HostConfig,
-        sockets: &std::path::Path,
-        hooks: crate::host::Hooks,
-        draw: std::sync::Arc<crate::wait::Draw>,
-    ) -> Result<crate::host::Host, crate::error::HostError> {
-        let launcher = crate::host::Host::launcher(config, sockets).drawing(draw);
-        runtime().block_on(launcher.hooks(hooks).start())
+        runtime().block_on(hooks.on(launcher).start())
     }
 
     /// [`Host::shutdown`](crate::host::Host::shutdown), awaited on the
@@ -478,7 +464,7 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
             terminate_grace_ms: 3_000,
             call_timeout_ms: 20_000,
             // No test waits for a check: one that is about checks holds
-            // the supervisor's clock (`Hooks::clock`) and moves it itself.
+            // the supervisor's time (`Hooks::clock`) and moves it itself.
             health_check_interval_ms: NonZeroU64::new(3_600_000).unwrap(),
             health_check_deadline_ms: NonZeroU64::new(3_600_000).unwrap(),
             unhealthy_grace_ms: 3_600_000,

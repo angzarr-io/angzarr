@@ -10,6 +10,7 @@ use angzarr_router::router::CommandHandler;
 use super::*;
 use crate::config::ComponentConfig;
 use crate::fake_child::{self, aggregate, config, mode, SOCKETS};
+use crate::hooks::Hooks;
 use crate::remote::is_retryable;
 use test_dir::{OnPanic, TestDir, TestFile};
 
@@ -972,8 +973,8 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
-        draw: crate::host::default_draw(),
-        hooks: Hooks::default(),
+        time: Arc::new(crate::TokioTime::new()),
+        observer: crate::host::unobserved(),
     }
 }
 
@@ -1278,8 +1279,8 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
-        draw: crate::host::default_draw(),
-        hooks: Hooks::default(),
+        time: Arc::new(crate::TokioTime::new()),
+        observer: crate::host::unobserved(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);
     let first = described(pb::ComponentKind::Aggregate);
@@ -1534,7 +1535,7 @@ impl OnTheClock {
         // scenario gives one (C-1202): one failure is down.
         config.supervision.liveness_failure_threshold = std::num::NonZeroU32::MIN;
         adjusted(&mut config);
-        let clock = crate::clock::ManualClock::new();
+        let clock = crate::clock::ManualClock::drawing(draw);
         let (judge, judged) = mpsc::channel();
         let (fail, relaunch_failed) = mpsc::channel();
         let (misconfigure, misconfigured) = mpsc::channel();
@@ -1549,8 +1550,7 @@ impl OnTheClock {
             restart_delayed: Some(delay),
             ..more
         };
-        let draw = Arc::new(move || draw);
-        let host = Host::start_drawing(config, &sockets, hooks, draw).expect("the host starts");
+        let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
         OnTheClock {
             host,
             clock,
@@ -1793,7 +1793,7 @@ fn each_restart_for_liveness_waits_longer_than_the_one_before() {
 }
 
 /// C-1205: the restart backoff's jitter is drawn from the randomness the
-/// host gives its launcher ([`crate::Launcher::drawing`]), not one only a
+/// host gives its launcher (its time, [`crate::Launcher::time_with`]), not one only a
 /// test can replace, and moves each delay either side of the backoff's by
 /// up to a fifth by default: the host's fixed draw gives exact delays, the
 /// least at 0, the most near 1.
@@ -2321,8 +2321,9 @@ fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
 /// `invoice`) is refused under `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`,
 /// naming the component and its kind, and stopped; the component stays
 /// registered as its first child described it. The refusal is told to the
-/// test's supervision hook; nothing is relaunched within the test, its
-/// backoff an hour.
+/// host's observer, and the next launch waits the restart backoff on the
+/// host's time (told to the observer too); nothing is relaunched within
+/// the test, its backoff an hour.
 #[test]
 fn a_restarted_child_describing_another_component_is_refused() {
     use crate::vitals::Verdict;
@@ -2344,6 +2345,7 @@ fn a_restarted_child_describing_another_component_is_refused() {
     );
     let supervised = OnTheClock::configured(child, 3, |config| {
         config.supervision.initial_backoff_ms = AN_HOUR;
+        config.supervision.max_backoff_ms = AN_HOUR;
     });
     let (mut fake, _) = control.accept().unwrap();
     let first = supervised.handler().descriptor();
@@ -2356,6 +2358,12 @@ fn a_restarted_child_describing_another_component_is_refused() {
     let refused = (supervised.relaunch_failed)
         .recv_timeout(Duration::from_secs(20))
         .expect("the new child is refused");
+    // The next launch waits the restart backoff on the host's time, told
+    // to its observer, never on a timer of the supervisor's own.
+    let delay = (supervised.delays)
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the relaunch waits the restart backoff");
+    assert_eq!(delay, Duration::from_millis(AN_HOUR.get()));
     assert_eq!(
         refused.code(),
         "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT"

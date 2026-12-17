@@ -374,10 +374,12 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         OnRetryable {
             max_retries: 5,
             max_race_runs: std::num::NonZeroU32::new(4).unwrap(),
-            initial_backoff: Duration::from_millis(50),
-            multiplier: 3.0,
-            max_backoff: Duration::from_millis(1_000),
-            jitter: 0.5,
+            backoff: angzarr_embedded::Backoff {
+                initial: Duration::from_millis(50),
+                multiplier: 3.0,
+                max: Duration::from_millis(1_000),
+                jitter: 0.5,
+            },
         }
     );
     drop(app);
@@ -1698,30 +1700,6 @@ mod resume {
             })
     }
 
-    /// A resume is sampled at the wall clock, its id a UUIDv7 of the same
-    /// instant (version 7, the RFC 9562 variant, the instant's
-    /// milliseconds first).
-    #[test]
-    fn a_resume_is_sampled_at_the_wall_clock() {
-        let before = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let sampled = super::super::started_at();
-        let after = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let at = std::time::Duration::new(sampled.now.seconds as u64, sampled.now.nanos as u32);
-        assert!(before <= at && at <= after, "{before:?} {at:?} {after:?}");
-        let id = sampled.command_id.value.to_vec();
-        assert_eq!(id.len(), 16);
-        let mut ms = [0u8; 8];
-        ms[2..].copy_from_slice(&id[..6]);
-        assert_eq!(u64::from_be_bytes(ms), at.as_millis() as u64);
-        assert_eq!(id[6], 0x70, "version 7");
-        assert_eq!(id[8], 0x80, "the RFC 9562 variant");
-        assert!(id[7] == 0 && id[9..].iter().all(|b| *b == 0), "{id:?}");
-    }
-
     /// Why: a start's cost must not grow with the store (decision
     /// 14.166), so policy work a crash left owed is not run at start: it
     /// waits, and a catch-up the host triggers in process runs it.
@@ -1835,6 +1813,49 @@ mod parts {
                     .unwrap_or_default()
             })
             .collect()
+    }
+
+    /// A time standing at one instant, drawing one value.
+    struct Standing;
+
+    impl angzarr_embedded::Time for Standing {
+        fn sleep(
+            &self,
+            _after: std::time::Duration,
+        ) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+            Box::pin(std::future::ready(()))
+        }
+
+        fn now(&self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123)
+        }
+
+        fn draw(&self) -> f64 {
+            0.375
+        }
+    }
+
+    /// Why: what the App samples for itself (a resume at start) and what it
+    /// hands a caller that holds no sample is its host's time, never the
+    /// wall clock or randomness of its own: a host on a time it controls
+    /// (a test's, a replay's) sees its own now, and an id minted from its
+    /// own draws.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_app_samples_its_hosts_time() {
+        let app = App::builder(Arc::new(MemoryStore::new()), Registry::new())
+            .spawn_on(crate::counted::current())
+            .time_with(Arc::new(Standing))
+            .start()
+            .await
+            .expect("the app starts");
+        assert_eq!(app.sample(), Sampled::at(&Standing));
+        assert_eq!(
+            app.sample().now,
+            angzarr_embedded::Timestamp {
+                seconds: 1_700_000_000,
+                nanos: 123_000_000
+            }
+        );
     }
 
     /// An app from its parts runs on the store it is given, a MemoryStore
@@ -2806,10 +2827,14 @@ mod wedge {
         go: Arc<tokio::sync::Notify>,
     }
 
-    impl Wait for Held {
-        fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()> {
+    impl Time for Held {
+        fn sleep(&self, backoff: Duration) -> BoxFuture<'_, ()> {
             self.waits.lock().unwrap().push(backoff);
             Box::pin(self.go.notified())
+        }
+
+        fn now(&self) -> std::time::SystemTime {
+            std::time::SystemTime::UNIX_EPOCH
         }
 
         fn draw(&self) -> f64 {
@@ -2842,7 +2867,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(Arc::new(store.clone()), registry)
                 .spawn_on(crate::counted::current())
-                .wait_with(Arc::new(held.clone()))
+                .time_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -2939,7 +2964,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(LockedTenants::default(), registry)
                 .spawn_on(crate::counted::current())
-                .wait_with(Arc::new(held.clone()))
+                .time_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -2995,7 +3020,7 @@ mod wedge {
         parts_meeting(&mut registry);
         let app = App::builder(Arc::clone(&store), registry)
             .spawn_on(crate::counted::current())
-            .wait_with(Arc::new(held.clone()))
+            .time_with(Arc::new(held.clone()))
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,
                 ..angzarr_embedded::OnRetryable::default()

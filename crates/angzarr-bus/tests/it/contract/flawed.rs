@@ -179,13 +179,16 @@ impl Broken {
         };
         let retry = match self.is(Flaw::HoldsBugs) {
             true => RetryPolicy {
-                initial: Duration::from_millis(1),
-                max: Duration::from_millis(1),
+                backoff: angzarr_bus::Backoff {
+                    initial: Duration::from_millis(1),
+                    max: Duration::from_millis(1),
+                    ..retry().backoff
+                },
                 ..retry()
             },
             false => retry(),
         };
-        Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps).retrying(retry, || 0.0)
+        Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps).retrying(retry)
     }
 }
 
@@ -657,7 +660,7 @@ impl Harness for Broken {
     }
 
     fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
-        let timer: &'static dyn Timer = match wake {
+        let timer: &'static dyn Time = match wake {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
         };

@@ -464,8 +464,8 @@ impl Released {
     }
 }
 
-impl crate::Wait for Released {
-    fn wait(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+impl crate::Time for Released {
+    fn sleep(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
         let nth = {
             let mut asked = self.asked.lock().unwrap();
             asked.push(backoff);
@@ -482,6 +482,10 @@ impl crate::Wait for Released {
     fn draw(&self) -> f64 {
         self.draw
     }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
 }
 
 /// Two retries, from 10 ms, doubling, at most 1 s apart, each wait moved
@@ -489,10 +493,12 @@ impl crate::Wait for Released {
 fn two_retries() -> crate::OnRetryable {
     crate::OnRetryable {
         max_retries: 2,
-        initial_backoff: Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: Duration::from_secs(1),
-        jitter: 0.5,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(10),
+            multiplier: 2.0,
+            max: Duration::from_secs(1),
+            jitter: 0.5,
+        },
         ..crate::OnRetryable::default()
     }
 }
@@ -508,7 +514,7 @@ fn publishing<'a>(
     Publishing {
         to: broker,
         retry,
-        wait,
+        time: wait,
         metrics,
     }
 }
@@ -647,7 +653,10 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
     );
     let retry = crate::OnRetryable {
         max_retries: 3,
-        max_backoff: Duration::from_millis(30),
+        backoff: crate::Backoff {
+            max: Duration::from_millis(30),
+            ..two_retries().backoff
+        },
         ..two_retries()
     };
     let log = crate::MemoryDeadLetters::new();
@@ -669,7 +678,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
         [7_500, 15_000, 22_500],
         "10, 20, then 30 (the max) ms, each less a quarter"
     );
-    let backoffs: Vec<Duration> = (0..3).map(|n| retry.backoff(n, 0.25)).collect();
+    let backoffs: Vec<Duration> = (0..3).map(|n| retry.backoff.delay(n, 0.25)).collect();
     assert_eq!(wait.asked(), backoffs, "the kernel's own backoff");
 }
 

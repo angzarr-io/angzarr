@@ -153,7 +153,10 @@ impl TransportHarness for Served {
     }
 
     fn transport(&self, carry: Carry) -> Self::Transport<'_> {
-        Brokerish::new(SubscribeTransport::new(&self.remote), carry)
+        Brokerish::new(
+            SubscribeTransport::new(&self.remote, Arc::new(crate::on_tokio::OnTokio::new())),
+            carry,
+        )
     }
 
     async fn append(&self, stream: &Cover) {

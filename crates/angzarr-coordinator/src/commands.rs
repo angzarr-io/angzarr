@@ -74,7 +74,8 @@ pub trait Commands: MaybeSend + MaybeSync {
     }
 
     /// `EndEdition`: every stream of edition `name` ended, all or none
-    /// ([`angzarr_coordinator_base::end_edition`] is the store side).
+    /// (the store side is its `Editions::end_edition`, retried within the
+    /// call, edition-meta-events.md §4).
     fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Self::Failure>> {
         let _ = name;
         unimplemented("end_edition")

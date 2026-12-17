@@ -9,28 +9,18 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use angzarr_ports::jitter::jittered;
-use angzarr_ports::BoxFuture;
-
-use super::transport::Timer;
+use angzarr_ports::jitter::fraction;
+use angzarr_ports::{Backoff, BoxFuture, Time};
 
 /// How a held delivery is retried: `cap` attempts (none: never given up),
-/// the `n`th retry waiting `initial` times `multiplier` to the `n`, at most
-/// `max`, then moved at random either side by up to `jitter` (0 to 1) of
-/// it ([`jittered`]).
+/// each retry's delay on its `backoff` curve
+/// ([`Backoff::delay`]), at least [`RetryPolicy::MIN_DELAY`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RetryPolicy {
     /// Retries before it is given up (dead-lettered); `None`: never.
     pub cap: Option<u32>,
-    /// The first retry's delay.
-    pub initial: Duration,
-    /// Each retry's delay over the one before.
-    pub multiplier: f64,
-    /// The longest delay before its jitter.
-    pub max: Duration,
-    /// How far each delay is moved at random either side, as a fraction
-    /// of it, 0 to 1.
-    pub jitter: f64,
+    /// The delays between them.
+    pub backoff: Backoff,
 }
 
 impl Default for RetryPolicy {
@@ -51,10 +41,12 @@ impl Default for RetryPolicy {
     fn default() -> Self {
         RetryPolicy {
             cap: None,
-            initial: Duration::from_secs(1),
-            multiplier: 2.0,
-            max: Duration::from_secs(60),
-            jitter: 0.2,
+            backoff: Backoff {
+                initial: Duration::from_secs(1),
+                multiplier: 2.0,
+                max: Duration::from_secs(60),
+                jitter: 0.2,
+            },
         }
     }
 }
@@ -72,23 +64,10 @@ impl RetryPolicy {
     pub const MIN_DELAY: Duration = Duration::from_millis(1);
 
     /// The delay before the retry after attempt `attempt`, `draw` uniform
-    /// in `[0, 1)`: the base delay, at most `max`, moved either side by up
-    /// to `jitter` of it ([`jittered`]: a draw of 0 the least, 0.5 none),
-    /// at least [`RetryPolicy::MIN_DELAY`]. A NaN `jitter` or `draw` moves
-    /// nothing, and a NaN `multiplier` is `max`.
+    /// in `[0, 1)`: its backoff's ([`Backoff::delay`]: a draw of 0 the
+    /// least, 0.5 none), at least [`RetryPolicy::MIN_DELAY`].
     pub fn after(&self, attempt: u32, draw: f64) -> Duration {
-        let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
-        let base = self.initial.as_secs_f64() * self.multiplier.powi(exponent);
-        let base = at_most(base.min(self.max.as_secs_f64()).max(0.0), self.max);
-        jittered(base, self.jitter, draw).max(Self::MIN_DELAY)
-    }
-}
-
-/// `x` as a fraction, 0 to 1: NaN is none.
-fn fraction(x: f64) -> f64 {
-    match x.is_nan() {
-        true => 0.0,
-        false => x.clamp(0.0, 1.0),
+        self.backoff.delay(attempt, draw).max(Self::MIN_DELAY)
     }
 }
 
@@ -106,26 +85,23 @@ fn at_most(secs: f64, max: Duration) -> Duration {
 /// the broker's delivery limit (JetStream `MaxDeliver`, RabbitMQ quorum
 /// `delivery-limit`, SQS `maxReceiveCount`) for an event no handler failed.
 ///
-/// The `n`th wait is `initial` times `multiplier` to the `n`, at most `max`.
-/// The waits of one stream add up to at most `share` of the transport's
+/// The `n`th wait is on its `backoff` curve ([`Backoff::delay`]). The
+/// waits of one stream add up to at most `share` of the transport's
 /// declared ack wait ([`Transport::ack_wait`](crate::Transport::ack_wait)):
 /// past that the broker redelivers on its own, so the delivery is let go
 /// (held for the retry policy's first delay) rather than left to expire. A
 /// transport with no ack wait is retried until the serve is stopped.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Patience {
-    /// The first wait.
-    pub initial: Duration,
-    /// Each wait over the one before.
-    pub multiplier: f64,
-    /// The longest wait.
-    pub max: Duration,
+    /// The waits.
+    pub backoff: Backoff,
     /// How much of the ack wait the waits of one stream may use, 0 to 1.
     pub share: f64,
 }
 
 impl Default for Patience {
-    /// A tenth of a second, doubling to five, half the ack wait.
+    /// A tenth of a second, doubling to five, unjittered, half the ack
+    /// wait.
     ///
     /// A store that hiccups (a gRPC reconnect, a lock wait) is mended in
     /// tens to hundreds of milliseconds, so the first retry is soon; the
@@ -139,21 +115,22 @@ impl Default for Patience {
     /// handler and the settlement that follow the fill.
     fn default() -> Self {
         Patience {
-            initial: Duration::from_millis(100),
-            multiplier: 2.0,
-            max: Duration::from_secs(5),
+            backoff: Backoff {
+                initial: Duration::from_millis(100),
+                multiplier: 2.0,
+                max: Duration::from_secs(5),
+                jitter: 0.0,
+            },
             share: 0.5,
         }
     }
 }
 
 impl Patience {
-    /// The `n`th wait (from 0). A NaN `multiplier` is `max`.
-    pub fn wait(&self, n: u32) -> Duration {
-        let exponent = i32::try_from(n).unwrap_or(i32::MAX);
-        let wait = self.initial.as_secs_f64() * self.multiplier.powi(exponent);
-        let longest = self.max.as_secs_f64();
-        at_most(wait.min(longest).max(0.0), self.max)
+    /// The `n`th wait (from 0), `draw` uniform in `[0, 1)`
+    /// ([`Backoff::delay`]).
+    pub fn wait(&self, n: u32, draw: f64) -> Duration {
+        self.backoff.delay(n, draw)
     }
 
     /// What the waits of one stream may add up to, given a transport's
@@ -175,9 +152,9 @@ impl<K> Default for Delayed<'_, K> {
 }
 
 impl<'t, K> Delayed<'t, K> {
-    /// Hold `key` for `after` on `timer`.
-    pub fn hold<W: Timer + ?Sized>(&mut self, key: K, after: Duration, timer: &'t W) {
-        self.held.push((key, timer.after(after)));
+    /// Hold `key` for `after` on `timer`, counted from now.
+    pub fn hold<W: Time + ?Sized>(&mut self, key: K, after: Duration, timer: &'t W) {
+        self.held.push((key, timer.sleep(after)));
     }
 
     /// Whether anything is held.

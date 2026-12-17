@@ -37,7 +37,7 @@ where
 
     /// OK only when every stream of the edition has ended; UNAVAILABLE and
     /// the caller calls again otherwise (the command half's to retry inside
-    /// the call: `angzarr_coordinator_base::end_edition`).
+    /// the call, edition-meta-events.md §4).
     async fn end_edition(
         &self,
         request: Request<EndEditionRequest>,

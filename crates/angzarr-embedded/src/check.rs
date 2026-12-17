@@ -31,7 +31,9 @@
 //! deployment's to enforce, not the kernel's (decision 14.119).
 
 use std::fmt;
+use std::time::UNIX_EPOCH;
 
+use angzarr_ports::Time;
 use angzarr_proto::ids::{self, UuidError};
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventRef,
@@ -185,6 +187,7 @@ impl Diagnostic for Malformed {
 
 /// What the application supplies for one input and its whole chain: the
 /// kernel has no clock and no randomness, so it stays deterministic.
+/// [`Sampled::at`] samples the host's [`Time`].
 #[derive(Clone, PartialEq, Debug)]
 pub struct Sampled {
     /// The instant: every event of the chain is recorded at it, or at its
@@ -194,6 +197,40 @@ pub struct Sampled {
     /// input: its command id if a client's command arrives without one
     /// (and so its correlation, if it supplies none). Unused otherwise.
     pub command_id: Uuid,
+}
+
+impl Sampled {
+    /// A sample of the host's `time`: its now, and a UUIDv7 (RFC 9562) of
+    /// that now to the millisecond, its random bits drawn from it
+    /// ([`Time::draw`]). Before the epoch is the epoch.
+    pub fn at(time: &dyn Time) -> Sampled {
+        let now = time.now();
+        let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let millis = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
+        let mut random = [0_u8; 12];
+        for chunk in random.chunks_exact_mut(4) {
+            chunk.copy_from_slice(&drawn_bits(time.draw()).to_be_bytes());
+        }
+        let mut bits = [0_u8; 10];
+        bits.copy_from_slice(&random[..10]);
+        let id = angzarr_proto::uuid::Builder::from_unix_timestamp_millis(millis, &bits);
+        Sampled {
+            now: Timestamp::from(now),
+            command_id: Uuid::from(id.into_uuid()),
+        }
+    }
+}
+
+/// A draw uniform in `[0, 1)` as 32 uniform bits: outside it, the nearer
+/// end; NaN, none.
+fn drawn_bits(draw: f64) -> u32 {
+    let draw = if draw.is_nan() {
+        0.0
+    } else {
+        draw.clamp(0.0, 1.0)
+    };
+    // A cast from a float saturates: a draw of 1 is every bit.
+    (draw * 4_294_967_296.0) as u32
 }
 
 /// A command's provenance, checked: a client's, with the expected

@@ -254,7 +254,7 @@ async fn impatient(path: &std::path::Path) -> SqliteStore {
     SqliteStore::on(
         crate::connect::file(
             options,
-            Backups::At(path.to_path_buf()),
+            Backups::At(path.to_path_buf(), Some(crate::test_database::backer())),
             &crate::connect::Settings::default(),
         )
         .await

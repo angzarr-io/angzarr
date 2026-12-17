@@ -420,10 +420,12 @@ fn capped() -> OnRetryable {
     OnRetryable {
         max_retries: 3,
         max_race_runs: crate::DEFAULT_RACE_RUNS,
-        initial_backoff: std::time::Duration::from_millis(10),
-        multiplier: 3.0,
-        max_backoff: std::time::Duration::from_millis(50),
-        jitter: 0.5,
+        backoff: crate::Backoff {
+            initial: std::time::Duration::from_millis(10),
+            multiplier: 3.0,
+            max: std::time::Duration::from_millis(50),
+            jitter: 0.5,
+        },
     }
 }
 
@@ -452,10 +454,12 @@ fn retrying_is_on_by_default() {
         OnRetryable {
             max_retries: 3,
             max_race_runs: crate::DEFAULT_RACE_RUNS,
-            initial_backoff: Duration::from_millis(100),
-            multiplier: 2.0,
-            max_backoff: Duration::from_secs(5),
-            jitter: 0.2,
+            backoff: crate::Backoff {
+                initial: Duration::from_millis(100),
+                multiplier: 2.0,
+                max: Duration::from_secs(5),
+                jitter: 0.2,
+            },
         }
     );
 }
@@ -476,7 +480,7 @@ fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready()
@@ -508,7 +512,7 @@ fn no_retries_turns_retrying_off() {
             max_retries: 0,
             ..capped()
         })
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -534,7 +538,7 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
             max_retries: 0,
             ..capped()
         })
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .record_any(
             &store,
@@ -580,7 +584,7 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
-            .wait_with(&waits)
+            .time_with(&waits)
             .on_handler_failure(setting);
         let held =
             open_then_deposit(&kernel, &store).expect_err("the policy's step is unreachable");
@@ -609,7 +613,7 @@ fn a_success_within_the_cap_writes_nothing_extra() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let handled = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -684,7 +688,7 @@ fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -804,7 +808,7 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
-            .wait_with(&waits);
+            .time_with(&waits);
         let failed = kernel
             .handle_any(&store, record_to_ledger(3), &at(9))
             .ready();
@@ -1232,7 +1236,7 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let failure = kernel
         .handle_any(&store, open(), &at(9))
         .ready()
@@ -1438,7 +1442,7 @@ fn probe_failure(seat: i64) -> HandlerError {
 
 /// A handler's retryable bug is retried up to the cap, each wait the
 /// backoff moved by its jitter (a quarter off, here), through the
-/// injected `Wait`; then the caller
+/// injected `Time`; then the caller
 /// gets it as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with its cause, under
 /// its status, `Recovery::Retry`. The caller is waiting, so nothing is
 /// dead-lettered, and nothing is written.
@@ -1451,7 +1455,7 @@ fn a_handlers_retryable_bug_is_retried_to_the_cap_then_handed_back() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
 
     let failed = opening(&kernel, &store, 3).expect_err("still down after the cap");
 
@@ -1488,7 +1492,7 @@ fn a_success_within_the_cap_writes_once_and_nothing_extra() {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
-            .wait_with(&waits);
+            .time_with(&waits);
 
         let handled = opening(&kernel, &store, 3);
 

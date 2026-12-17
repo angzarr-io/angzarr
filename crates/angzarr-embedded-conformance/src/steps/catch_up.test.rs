@@ -452,15 +452,7 @@ async fn delivers_again(w: &mut Coordinator, sequence: u64, order: String) {
     let projector: Box<dyn DynProjectorHandler> = Box::new(projected.recording(name));
     let registry = w.registry();
     let kernel = w.kernel(&registry);
-    let clock = angzarr_embedded::Timestamp::default;
-    let host = Host::new(
-        &w.store,
-        &kernel,
-        &clock,
-        &w.waits,
-        EVERY,
-        Following::FullScan,
-    );
+    let host = Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);
     let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
     let credit = Credit::new(NonZeroUsize::MIN);
     let subscription = Subscription::projector(Scope::aggregate("order"), credit, projector);

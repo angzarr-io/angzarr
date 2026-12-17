@@ -51,8 +51,8 @@ fn replayed(store: &impl EventStore) -> crate::toys::account::AccountState {
 #[derive(Default)]
 struct Waits(std::sync::Mutex<Vec<std::time::Duration>>);
 
-impl crate::Wait for Waits {
-    fn wait(
+impl crate::Time for Waits {
+    fn sleep(
         &self,
         backoff: std::time::Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -62,6 +62,10 @@ impl crate::Wait for Waits {
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -76,10 +80,12 @@ fn three_runs() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
         max_race_runs: std::num::NonZeroU32::new(3).unwrap(),
-        initial_backoff: std::time::Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: std::time::Duration::from_secs(1),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: std::time::Duration::from_millis(10),
+            multiplier: 2.0,
+            max: std::time::Duration::from_secs(1),
+            jitter: 0.0,
+        },
     }
 }
 
@@ -485,7 +491,7 @@ fn a_shape_that_makes_nothing_sends_nothing_and_answers_its_value() {
 fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
     let registry = registry();
     let waits = Waits::default();
-    let kernel = Kernel::new(&registry).wait_with(&waits);
+    let kernel = Kernel::new(&registry).time_with(&waits);
     let other = Kernel::new(&registry);
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
@@ -521,7 +527,7 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
     let waits = Waits::default();
     let kernel = Kernel::new(&registry)
         .on_retryable(three_runs())
-        .wait_with(&waits);
+        .time_with(&waits);
     let other = Kernel::new(&registry);
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
@@ -565,7 +571,7 @@ fn a_shaped_load_that_fails_retryably_is_tried_again() {
     let waits = Waits::default();
     let kernel = Kernel::new(&registry)
         .on_retryable(three_runs())
-        .wait_with(&waits);
+        .time_with(&waits);
     let store = Recording::default();
     opened(&store, &registry, 1, 40);
     store.fail_read(1);
@@ -586,7 +592,7 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
     let waits = Waits::default();
     let kernel = Kernel::new(&registry)
         .on_retryable(three_runs())
-        .wait_with(&waits);
+        .time_with(&waits);
     let store = Recording::default();
     opened(&store, &registry, 1, 40);
     for n in 0..3 {

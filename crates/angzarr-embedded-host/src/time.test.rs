@@ -1,5 +1,6 @@
-//! The App's default [`Wait`]: on the host's tokio timer, with no thread of
-//! its own, its randomness the host's when handed.
+//! The App's default [`Time`]: on the host's tokio timer, with no thread of
+//! its own, its randomness the host's when handed, its clock the wall
+//! clock moved on by tokio's.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,9 +16,9 @@ use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Timestamp, Wait};
+use angzarr_embedded::{Any, Failure, KernelError, Registry, Sampled, Time, Timestamp};
 
-use super::TokioWait;
+use super::TokioTime;
 use crate::described::Described as _;
 use crate::App;
 
@@ -64,11 +65,11 @@ fn waits_pending_together_start_no_thread_and_end_on_the_hosts_clock() {
 /// in its own process.
 fn waits_pending_together() {
     let runtime = paused();
-    let wait = TokioWait::new();
+    let wait = TokioTime::new();
     runtime.block_on(async {
         let before = threads();
         let mut waits: Vec<_> = (0..100)
-            .map(|_| wait.wait(Duration::from_secs(30)))
+            .map(|_| wait.sleep(Duration::from_secs(30)))
             .collect();
         for pending in &mut waits {
             assert!(poll_once(pending.as_mut()).is_pending(), "not yet due");
@@ -84,6 +85,44 @@ fn waits_pending_together() {
     });
 }
 
+/// Why: a wait counts from when it is made, not from when it is first
+/// polled: the bus starts a held sequence's not-before beside its
+/// redelivery and first polls it when the redelivery arrives, so a wait
+/// that started at its first poll would wait a second delay there. A wait
+/// made, then polled only once its delay has passed on the host's clock,
+/// is done at that first poll.
+#[test]
+fn a_wait_polled_first_after_its_delay_is_done_at_once() {
+    let runtime = paused();
+    let wait = TokioTime::new();
+    runtime.block_on(async {
+        let mut made = wait.sleep(Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        assert!(
+            poll_once(made.as_mut()).is_ready(),
+            "the delay passed since the wait was made"
+        );
+    });
+}
+
+/// Why: a supervisor measures a child's grace, and the App stamps each
+/// step, on the host's clock: it moves on with the runtime's (so a paused
+/// test runtime moves it exactly), never backwards when the system clock
+/// is set.
+#[test]
+fn the_clock_moves_on_with_the_runtimes() {
+    let runtime = paused();
+    runtime.block_on(async {
+        let time = TokioTime::new();
+        let before = time.now();
+        tokio::time::advance(Duration::from_secs(7)).await;
+        assert_eq!(
+            time.now().duration_since(before).ok(),
+            Some(Duration::from_secs(7))
+        );
+    });
+}
+
 /// Why: jitter keeps many failed calls from retrying together, so its
 /// randomness must be real on every host; a host whose own (or whose
 /// platform's) the default cannot draw hands its own (finding F28), and
@@ -92,7 +131,7 @@ fn waits_pending_together() {
 fn a_hosts_randomness_is_what_the_wait_draws() {
     let draws = [0.25, 0.75];
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let wait = TokioWait::drawing(Arc::new(move || {
+    let wait = TokioTime::drawing(Arc::new(move || {
         draws[next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) % 2]
     }));
     assert_eq!([wait.draw(), wait.draw(), wait.draw()], [0.25, 0.75, 0.25]);
@@ -102,7 +141,7 @@ fn a_hosts_randomness_is_what_the_wait_draws() {
 /// hasher, uniform in `[0, 1)` and not one value over and over.
 #[test]
 fn by_default_the_wait_draws_uniform_values_in_the_unit_interval() {
-    let wait = TokioWait::default();
+    let wait = TokioTime::default();
     let draws: Vec<f64> = (0..500).map(|_| wait.draw()).collect();
     assert!(draws.iter().all(|d| (0.0..1.0).contains(d)), "{draws:?}");
     let distinct: std::collections::BTreeSet<u64> = draws.iter().map(|d| d.to_bits()).collect();

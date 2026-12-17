@@ -30,7 +30,7 @@ kernel is the crate root (`angzarr_embedded::Kernel`).
 
 The kernel also hosts angzarr core's bus (`angzarr-bus`, normative:
 angzarr-project's `docs/design/bus-interface.md`): `Bus`, built on a `Host`
-(the store, the kernel, a `Clock`, a timer and an optional push), serves
+(the store, the kernel, the host's `Time` and an optional push), serves
 projector subscriptions and policies (`BusPolicy`) from the store, over its
 own transport (`StoreFed`) or any other (`Bus::over`), and angzarr core's
 bus conformance suite holds it to the interface.

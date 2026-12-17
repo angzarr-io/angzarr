@@ -28,6 +28,10 @@ sea-query-binder = { version = "0.7", features = ["sqlx-sqlite"] }
 # sqlx's pool, a handle's connections, needs a tokio runtime with its
 # timer (an acquire times out on it).
 sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio", "migrate", "macros"] }
+# The host's filesystem a backup before a migration is made on
+# (`connect::Backer`): rust-support's seam, and its file modes.
+file-system.workspace = true
+os.workspace = true
 
 # The conformance suite, run on this store under tokio; and the coordinators'
 # read engine (angzarr-reads), run over it (`reads_engine.test.rs`): a store

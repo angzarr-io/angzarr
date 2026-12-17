@@ -553,8 +553,11 @@ fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
     // The bus's cap is the kernel's retries; none is no cap.
     w.retry = OnRetryable {
         max_retries: 0,
-        initial_backoff: Duration::from_millis(1),
-        max_backoff: Duration::from_millis(1),
+        backoff: angzarr_embedded::Backoff {
+            initial: Duration::from_millis(1),
+            max: Duration::from_millis(1),
+            ..w.retry.backoff
+        },
         ..w.retry
     };
 }
@@ -596,8 +599,11 @@ fn projector_fails(w: &mut Coordinator, name: &str, order: &str, failure: CodedE
     failing.lock().unwrap().push((cover, failure));
     w.retry = OnRetryable {
         max_retries: 1,
-        initial_backoff: Duration::from_millis(1),
-        max_backoff: Duration::from_millis(1),
+        backoff: angzarr_embedded::Backoff {
+            initial: Duration::from_millis(1),
+            max: Duration::from_millis(1),
+            ..w.retry.backoff
+        },
         ..w.retry
     };
     w.readied.letters += 1;

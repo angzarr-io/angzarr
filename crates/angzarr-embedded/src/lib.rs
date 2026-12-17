@@ -187,6 +187,9 @@ pub use angzarr_bus;
 /// this crate forwards under their own codes ([`KernelError::Store`]), is
 /// `angzarr_ports::EN_US`.
 pub use angzarr_ports;
+/// The host's time: what the kernel waits, times and draws on
+/// ([`Kernel::time_with`]); and the curve every backoff waits on.
+pub use angzarr_ports::time::{Backoff, Inert, Time};
 pub use angzarr_ports::Spawn;
 /// angzarr-proto, angzarr's wire types (`io.angzarr.v1`, whose messages
 /// are also [`v1`], and [`ids`]), re-exported so an application names the
@@ -206,7 +209,7 @@ pub use angzarr_router::PageContext;
 #[cfg(feature = "sqlite")]
 pub use angzarr_store_sqlite;
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
-pub use bus::{Bus, BusPolicy, Clock, Host, KernelDispatch, StoreFed};
+pub use bus::{Bus, BusPolicy, Host, KernelDispatch, StoreFed};
 pub use catalog::{Catalog, Description};
 pub use check::{
     check, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed, Sampled,
@@ -232,7 +235,7 @@ pub use handle::catch_up::{
 pub use handle::dlq_admin::{Deleted, DlqAdminError, Released, Replayed};
 pub use handle::restart_lift::Lifted;
 pub use handle::{
-    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, Wait, DEFAULT_RACE_RUNS,
+    hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_RACE_RUNS,
     DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;

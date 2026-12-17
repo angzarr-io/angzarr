@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     Admitted, Answer, Dispatch, Handler, Hub, Item, Patience, PullTransport, Pumped, Recover,
-    Recovered, Resolve, RetryPolicy, Scope, StoreRead, Timer,
+    Recovered, Resolve, RetryPolicy, Scope, StoreRead, Time,
 };
 
 /// A subscription a bus refuses: a second of a name, or a policy whose
@@ -376,14 +376,24 @@ impl<R: Resolve<Error = StoreError>> Resolve for Faulted<'_, R> {
     }
 }
 
-/// A timer on tokio's clock: the hub's own waits, where it retries what it
+/// A time on tokio's clock: the hub's own waits, where it retries what it
 /// could not read. On a paused clock they end when everything else is idle.
+/// It draws 0, the least of every jittered delay, so a run's delays are
+/// exact.
 #[derive(Clone, Copy)]
 pub struct Sleeps;
 
-impl Timer for Sleeps {
-    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
+impl Time for Sleeps {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
         Box::pin(tokio::time::sleep(after))
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
     }
 }
 
@@ -394,10 +404,12 @@ pub const CAP: u32 = 2;
 pub fn retry() -> RetryPolicy {
     RetryPolicy {
         cap: Some(CAP),
-        initial: Duration::from_millis(1),
-        multiplier: 1.0,
-        max: Duration::from_millis(1),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(1),
+            multiplier: 1.0,
+            max: Duration::from_millis(1),
+            jitter: 0.0,
+        },
     }
 }
 
@@ -478,7 +490,7 @@ impl<L: Live> ReferenceRun<L> {
     pub fn hub<T>(&self, transport: T, carry: Carry) -> ReferenceBus<'_, T, L::Error> {
         let carried = Brokerish::new(Pumped::new(transport), carry);
         let hub = Hub::reading(carried, &self.store, self.reference(), self.reads(), Sleeps);
-        hub.retrying(retry(), || 0.0).patient(self.live.patience())
+        hub.retrying(retry()).patient(self.live.patience())
     }
 
     /// The reads that recover and resolve for the bus.

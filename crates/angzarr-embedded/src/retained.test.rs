@@ -5,7 +5,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus::RetryPolicy;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, Cause, EventStore, StoreError, StreamRef, Uuid, Write};
@@ -19,8 +18,8 @@ use super::*;
 #[derive(Clone, Default)]
 struct Waited(Arc<Mutex<Vec<Duration>>>);
 
-impl Wait for Waited {
-    fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()> {
+impl Time for Waited {
+    fn sleep(&self, backoff: Duration) -> BoxFuture<'_, ()> {
         self.0.lock().unwrap().push(backoff);
         Box::pin(std::future::ready(()))
     }
@@ -28,11 +27,14 @@ impl Wait for Waited {
     fn draw(&self) -> f64 {
         0.5
     }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
 }
 
 /// gRPC's connection backoff, with no jitter drawn.
-const BACKOFF: RetryPolicy = RetryPolicy {
-    cap: None,
+const BACKOFF: crate::Backoff = crate::Backoff {
     initial: Duration::from_secs(1),
     multiplier: 1.6,
     max: Duration::from_secs(120),

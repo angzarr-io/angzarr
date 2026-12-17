@@ -16,10 +16,12 @@
 //! or give it up (so, past its component's restart limit: it stays down). A child whose health answers
 //! a name NOT_FOUND, or UNIMPLEMENTED, breaks the protocol ([`Answer::Unserved`]).
 //!
-//! The checks run on a [`Clock`]: tokio's, or in a test one the test moves
-//! itself.
+//! The checks run on a [`Clock`]: the host's time
+//! ([`Launcher::time_with`](crate::Launcher::time_with)), in a test one
+//! the test moves itself.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use tonic::transport::Channel;
 use tonic_health::pb::health_check_response::ServingStatus;
@@ -27,10 +29,12 @@ use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
 
 use crate::config::Supervision;
+use angzarr_embedded::angzarr_ports::BoxFuture;
+use angzarr_embedded::{Backoff, Time};
 
 /// What the supervisor does with a child whose health it has just seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     /// Healthy: its calls are sent to it.
     Up,
     /// Unhealthy, within its grace: it is sent no call.
@@ -130,72 +134,54 @@ impl Vitals {
     }
 }
 
-/// The restart backoff's delay `attempt` (0 the first), after gRPC's
-/// connection backoff (decision 14.164; `health.md` §8): `supervision`'s
-/// `initial_backoff_ms` times its `restart_backoff_multiplier` to the
-/// `attempt`, at most its `max_backoff_ms`, then moved either side by up
-/// to its `restart_backoff_jitter`'s fraction of that at random
-/// ([`angzarr_embedded::angzarr_ports::jitter::jittered`], every backoff's jitter),
-/// `draw` uniform in `[0, 1)` (0 the least, 0.5 none), to the
-/// millisecond.
+/// `supervision`'s restart backoff as the curve every backoff waits on,
+/// after gRPC's connection backoff (decision 14.164; `health.md` §8):
+/// from its `initial_backoff_ms`, times its `restart_backoff_multiplier`
+/// each restart, at most its `max_backoff_ms`, jittered by its
+/// `restart_backoff_jitter`.
+pub(crate) fn restart_backoff(supervision: &Supervision) -> Backoff {
+    Backoff {
+        initial: Duration::from_millis(supervision.initial_backoff_ms.get()),
+        multiplier: supervision.restart_backoff_multiplier.get(),
+        max: Duration::from_millis(supervision.max_backoff_ms.get()),
+        jitter: supervision.restart_backoff_jitter.get(),
+    }
+}
+
+/// The restart backoff's delay `attempt` (0 the first): its curve's
+/// ([`restart_backoff`], [`Backoff::delay`]), `draw` uniform in `[0, 1)`
+/// (0 the least, 0.5 none), to the millisecond.
 pub(crate) fn restart_delay(supervision: &Supervision, attempt: u32, draw: f64) -> Duration {
-    let initial = supervision.initial_backoff_ms.get() as f64;
-    let max = supervision.max_backoff_ms.get() as f64;
-    let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
-    let multiplier = supervision.restart_backoff_multiplier.get();
-    let base = (initial * multiplier.powi(exponent)).min(max) / 1_000.0;
-    let base = Duration::try_from_secs_f64(base).unwrap_or(Duration::MAX);
-    let jitter = supervision.restart_backoff_jitter.get();
-    let delay = angzarr_embedded::angzarr_ports::jitter::jittered(base, jitter, draw);
+    let delay = restart_backoff(supervision).delay(attempt, draw);
     // In whole milliseconds, as every supervision time is; a cast from a
     // float saturates, so no delay overflows.
     Duration::from_millis((delay.as_secs_f64() * 1_000.0).round() as u64)
 }
 
-/// What a supervisor's checks run on: tokio's clock, or in a test a clock
-/// the test moves itself.
+/// What a supervisor's checks run on: the host's time, read as the time
+/// since the clock was made.
 #[derive(Clone)]
 pub(crate) struct Clock {
-    started: tokio::time::Instant,
-    #[cfg(test)]
-    manual: Option<std::sync::Arc<crate::clock::ManualClock>>,
+    time: Arc<dyn Time>,
+    started: SystemTime,
 }
 
 impl Clock {
-    /// Tokio's clock, from now.
-    pub(crate) fn tokio() -> Clock {
-        Clock {
-            started: tokio::time::Instant::now(),
-            #[cfg(test)]
-            manual: None,
-        }
+    /// `time`'s clock, from now.
+    pub(crate) fn of(time: Arc<dyn Time>) -> Clock {
+        let started = time.now();
+        Clock { time, started }
     }
 
-    /// The clock a test moves itself.
-    #[cfg(test)]
-    pub(crate) fn manual(clock: std::sync::Arc<crate::clock::ManualClock>) -> Clock {
-        Clock {
-            manual: Some(clock),
-            ..Clock::tokio()
-        }
-    }
-
-    /// The time since the clock started.
+    /// The time since the clock started (none, should the host's clock
+    /// stand before it).
     pub(crate) fn now(&self) -> Duration {
-        #[cfg(test)]
-        if let Some(manual) = &self.manual {
-            return manual.now();
-        }
-        self.started.elapsed()
+        (self.time.now().duration_since(self.started)).unwrap_or_default()
     }
 
-    /// Ends once `duration` has passed on the clock.
-    pub(crate) async fn sleep(&self, duration: Duration) {
-        #[cfg(test)]
-        if let Some(manual) = &self.manual {
-            return manual.sleep(duration).await;
-        }
-        tokio::time::sleep(duration).await
+    /// Ends once `duration` has passed on the clock, counted from now.
+    pub(crate) fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
+        self.time.sleep(duration)
     }
 }
 

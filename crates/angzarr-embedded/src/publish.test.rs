@@ -104,14 +104,18 @@ fn every_step_is_published_after_its_commit_in_commit_order() {
 #[derive(Default)]
 struct Waits(Mutex<Vec<Duration>>);
 
-impl crate::Wait for Waits {
-    fn wait(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+impl crate::Time for Waits {
+    fn sleep(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
         self.0.lock().unwrap().push(backoff);
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -128,15 +132,18 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
     let (log, waits, measured) = (MemoryDeadLetters::new(), Waits::default(), Measured::new());
     let retry = crate::OnRetryable {
         max_retries: 1,
-        initial_backoff: Duration::from_millis(5),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(5),
+            jitter: 0.0,
+            ..crate::OnRetryable::default().backoff
+        },
         ..crate::OnRetryable::default()
     };
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .publish_to(&recorder)
         .on_retryable(retry)
-        .wait_with(&waits)
+        .time_with(&waits)
         .metrics(&measured);
     let before = pages(&store, &cover("account", 1)).len();
     let logged = crate::testing::Logged::new();

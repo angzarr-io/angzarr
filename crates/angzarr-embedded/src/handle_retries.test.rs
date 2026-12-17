@@ -29,10 +29,12 @@ fn deposit(n: u128, cents: i64) -> crate::v1::CommandBook {
 fn two_retries() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
-        initial_backoff: Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: Duration::from_secs(1),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(10),
+            multiplier: 2.0,
+            max: Duration::from_secs(1),
+            jitter: 0.0,
+        },
         ..OnRetryable::default()
     }
 }
@@ -73,8 +75,8 @@ impl Waits {
     }
 }
 
-impl crate::Wait for Waits {
-    fn wait(
+impl crate::Time for Waits {
+    fn sleep(
         &self,
         backoff: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -84,6 +86,10 @@ impl crate::Wait for Waits {
 
     fn draw(&self) -> f64 {
         self.draw
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -138,7 +144,7 @@ fn through_projector(
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(retry)
-        .wait_with(&waits);
+        .time_with(&waits);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -259,7 +265,7 @@ fn through_policy(
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(retry)
-        .wait_with(&waits);
+        .time_with(&waits);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -475,7 +481,7 @@ fn a_policys_fact_its_destinations_bug_fails_is_parked_there_at_the_cap_and_the_
     let log = crate::MemoryDeadLetters::new();
     let handled = Kernel::new(&registry)
         .on_retryable(two_retries())
-        .wait_with(&waits)
+        .time_with(&waits)
         .log_with(&log)
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
@@ -587,7 +593,7 @@ fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
     let log = crate::MemoryDeadLetters::new();
     let _ = Kernel::new(&registry)
         .on_retryable(two_retries())
-        .wait_with(&waits)
+        .time_with(&waits)
         .log_with(&log)
         .handle::<Account, _>(
             &store,
@@ -672,7 +678,7 @@ fn against_ledger_answering(
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(retry)
-        .wait_with(&waits);
+        .time_with(&waits);
     let store = MemoryStore::new();
     opened(&store, &self::registry(), 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -828,7 +834,7 @@ fn through_refusal(
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(retry)
-        .wait_with(&waits);
+        .time_with(&waits);
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let _answered = kernel
@@ -931,7 +937,7 @@ fn against_a_store_failing(error: crate::StoreError) -> MidStep {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(two_retries())
-        .wait_with(&waits);
+        .time_with(&waits);
     let store = FaultyStore::new(MemoryStore::new());
     opened(store.inner(), &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));

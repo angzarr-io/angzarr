@@ -28,21 +28,37 @@ const AGGREGATE: &str = "stored";
 /// longer one never does.
 struct Clock;
 
-impl Timer for Clock {
-    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
+impl Time for Clock {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
         match after <= Duration::from_millis(1) {
             true => Box::pin(tokio::task::yield_now()),
             false => Box::pin(std::future::pending()),
         }
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
     }
 }
 
 /// A timer on which nothing ever passes.
 struct Frozen;
 
-impl Timer for Frozen {
-    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
+impl Time for Frozen {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::pending())
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
     }
 }
 
@@ -128,7 +144,7 @@ async fn open<'t, S, W>(
 ) -> StoreFeed<'t, S, W>
 where
     S: angzarr_ports::ReadStore + angzarr_ports::Processed + angzarr_ports::Watch,
-    W: Timer + ?Sized,
+    W: Time + ?Sized,
 {
     open_at(transport, scope, instances, &[]).await
 }
@@ -142,7 +158,7 @@ async fn open_at<'t, S, W>(
 ) -> StoreFeed<'t, S, W>
 where
     S: angzarr_ports::ReadStore + angzarr_ports::Processed + angzarr_ports::Watch,
-    W: Timer + ?Sized,
+    W: Time + ?Sized,
 {
     let opening = Opening {
         name: NAME,

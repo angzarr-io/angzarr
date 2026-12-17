@@ -43,8 +43,8 @@ pub fn hasher_draw() -> f64 {
     (bits >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// `x` as a fraction, 0 to 1: NaN is none.
-fn fraction(x: f64) -> f64 {
+/// `x` as a fraction, 0 to 1 (outside it, the nearer end): NaN is none.
+pub fn fraction(x: f64) -> f64 {
     match x.is_nan() {
         true => 0.0,
         false => x.clamp(0.0, 1.0),

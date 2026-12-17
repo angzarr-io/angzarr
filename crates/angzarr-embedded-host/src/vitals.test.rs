@@ -225,7 +225,7 @@ fn the_restart_backoff_grows_by_its_multiplier_to_its_cap_jittered() {
 #[test]
 fn a_manual_clock_moves_when_the_test_moves_it() {
     let manual = crate::clock::ManualClock::new();
-    let clock = Clock::manual(manual.clone());
+    let clock = Clock::of(manual.clone());
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()

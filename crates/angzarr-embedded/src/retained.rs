@@ -35,16 +35,13 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use angzarr_bus::RetryPolicy;
 use angzarr_ports::{
-    Append, DeadLetter, EventStore, Head, LetterId, ListStreams, Mark, OutboxEntry, PositionKey,
-    PositionStore, Processed, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid,
-    Write, WriteLockHook, Written,
+    Append, Backoff, DeadLetter, EventStore, Head, LetterId, ListStreams, Mark, OutboxEntry,
+    PositionKey, PositionStore, Processed, Slice, SnapshotStore, StoreError, StreamRef, Time,
+    Unavailability, Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
-
-use crate::Wait;
 
 /// A write, owned: what a [`Retention`] keeps of one the medium refused.
 #[derive(Clone, Debug, PartialEq)]
@@ -195,21 +192,22 @@ impl Retention {
     }
 
     /// Retries the kept writes on `store`, in the order kept, until none
-    /// is kept: each wait `backoff.after(attempt)` on `wait`, the host's
-    /// timer (`cap` not read), back to the first once a write is done;
+    /// is kept: each wait `backoff`'s delay `attempt` on `wait`, the
+    /// host's time ([`Time::backoff`]), back to the first once a write is
+    /// done;
     /// each write made with `hook`, when given, as its write lock hook.
     /// Ends at once when none is kept; drops every kept write when the
     /// store is found lost or damaged.
     pub async fn retry<S: EventStore>(
         &self,
         store: &S,
-        wait: &dyn Wait,
-        backoff: RetryPolicy,
+        wait: &dyn Time,
+        backoff: Backoff,
         hook: Option<&dyn WriteLockHook>,
     ) {
         let mut attempt = 0_u32;
         while let Some(write) = self.front() {
-            wait.wait(backoff.after(attempt, wait.draw())).await;
+            wait.backoff(&backoff, attempt).await;
             match retried(store, &write, hook).await {
                 Retried::Done => {
                     self.kept().pop_front();

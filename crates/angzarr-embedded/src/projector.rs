@@ -53,9 +53,9 @@ use angzarr_router::router::ProjectorHandler;
 
 use super::catalog::Catalog;
 use super::error::KernelError;
-use super::handle::Wait;
 use super::misconfigured::Misconfigured;
 use super::store::{ReadStore, ReadUnit, Slice, Store, StoreError, StreamRef};
+use angzarr_ports::Time;
 
 /// A projector caught up from a store: every stream of its sources, an
 /// edition's forked stream as a stream of its own, handed what it has not
@@ -427,14 +427,14 @@ impl<P: ProjectorHandler> CatchUp<P> {
     }
 
     /// Follow the store: [`CatchUp::step_if_changed`], then wait `every`
-    /// on `wait` (the caller's timer), again and again while `more`, asked
+    /// on `wait` (the caller's time), again and again while `more`, asked
     /// after each poll with what that step did (`None`: nothing changed),
     /// says so. Returns when it does not, or at a store error.
     pub async fn follow<S: ReadStore + Store + Changes>(
         &mut self,
         store: &S,
         catalog: &Catalog,
-        wait: &dyn Wait,
+        wait: &dyn Time,
         every: std::time::Duration,
         mut more: impl FnMut(Option<&Caught>) -> bool,
     ) -> Result<(), KernelError> {
@@ -443,7 +443,7 @@ impl<P: ProjectorHandler> CatchUp<P> {
             if !more(caught.as_ref()) {
                 return Ok(());
             }
-            wait.wait(every).await;
+            wait.sleep(every).await;
         }
     }
 

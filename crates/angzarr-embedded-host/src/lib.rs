@@ -99,8 +99,8 @@ pub mod remote;
 pub mod rpc;
 pub mod spawn;
 pub mod stores;
+pub mod time;
 pub(crate) mod vitals;
-pub mod wait;
 mod wedged;
 #[cfg(not(unix))]
 mod without_unix;
@@ -116,7 +116,7 @@ pub use config::{
 pub use coordinator::RemoteCoordinator;
 pub use error::{Embedded, HostError};
 pub use exposure::{Arrival, NotExposed, Unserved};
-pub use host::{runtime_socket_dir, ChildExit, Host, Launcher};
+pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
@@ -125,7 +125,7 @@ pub use remote::{
 };
 pub use spawn::TokioSpawn;
 pub use stores::Stores;
-pub use wait::{Draw, TokioWait};
+pub use time::TokioTime;
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's diagnostics. The text of
@@ -164,6 +164,9 @@ pub(crate) mod followed;
 #[cfg(test)]
 #[path = "clock.test.rs"]
 pub(crate) mod clock;
+#[cfg(test)]
+#[path = "hooks.test.rs"]
+pub(crate) mod hooks;
 
 #[cfg(test)]
 #[path = "served.test.rs"]

@@ -402,7 +402,7 @@ fn started_retrying(
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(two_retries())
-        .wait_with(&waits);
+        .time_with(&waits);
     let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), &sampled(2)));
     (answered, log.letters(), waits.waited(), store)
 }
@@ -480,13 +480,11 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
     let kernel = Kernel::new(&registry)
         .on_retryable(two_retries())
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-        .wait_with(&waits);
-    let clock = || at(50);
+        .time_with(&waits);
     let every = Duration::from_secs(3600);
     let host = Host::new(
         store,
         &kernel,
-        &clock,
         &waits,
         every,
         angzarr_bus::Following::FullScan,

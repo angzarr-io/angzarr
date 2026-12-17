@@ -41,7 +41,7 @@ angzarr code starts its own runtime.
 ### 2.1 The command path: `Kernel::handle` and `Kernel::record`
 
 - `Kernel<'k>` borrows everything it uses:
-  - `&'k Registry`, `&'k dyn DeadLetterLog`, `&'k dyn Wait`,
+  - `&'k Registry`, `&'k dyn DeadLetterLog`, `&'k dyn Time`,
     `&'k SnapshotPolicy`, `Option<&'k dyn Publishes>` and `&'k dyn Metrics`;
   - the store, as a generic `&S: Store` on each call.
   - Nothing it holds is `'static`, so none of it can move into a spawned task.
@@ -179,10 +179,10 @@ angzarr code starts its own runtime.
   on a task it starts with tokio itself (`tokio::spawn`, hyper-util's
   `TokioExecutor`, a `JoinSet`), so on the runtime the listener's task runs
   on: tonic's server builder has no executor to give.
-- **Threads angzarr starts itself:** `ThreadWait::wait` (`handle.rs`), a
-  `std::thread::spawn` per backoff, the kernel's default `Wait` on native;
-  and angzarr-store-sqlite's `sqlite.rs`. Neither is a runtime. A component
-  on tasks takes the host's `Wait` instead (§3, Q7).
+- **Threads angzarr starts itself:** angzarr-store-sqlite's `sqlite.rs`.
+  It is not a runtime. The kernel's waits are on the host's `Time`
+  (angzarr-ports' `time`; the kernel's default, `Inert`, waits for
+  nothing), and a component on tasks takes it too (§3, Q7).
 
 ### 2.3 Shared state that crosses a component boundary
 
@@ -282,11 +282,11 @@ remove.
   answered at once, never queued and never blocked. Shed, not block, as
   Akka's non-blocking bounded mailbox and Orleans' load shedding do (§7). The
   spec text is drafted in §4.
-- **Q7. The host supplies `Wait`.** A component's deadlines and backoff are
-  timed on the `Wait` it is started with (`Dispatcher::start(spawn, wait)`),
-  and there is no default: `NoWait` completes at once, so a deadline timed
-  on it would pass at once. The tokio-timer `Wait` is angzarr-embedded-host's
-  `TokioWait` (`wait.rs`).
+- **Q7. The host supplies `Time`.** A component's deadlines and backoff are
+  timed on the `Time` it is started with (`Dispatcher::start(spawn, time)`),
+  and there is no default: `Inert` completes every sleep at once, so a
+  deadline timed on it would pass at once. The tokio-timer `Time` is
+  angzarr-embedded-host's `TokioTime` (`time.rs`).
 - **Q8. Catch-up.** `Kernel::resume` goes: each task catches up from its own
   marks at start. `CatchUp` stays, with its public API: the
   `angzarr_bus::Positions` trait and subscriber-supplied trackers
@@ -333,7 +333,7 @@ Each is shown to the owner before it lands.
 1. `Kernel<'k>` (borrowed) becomes an owned or `Arc`-held runtime.
    - It is started with a `Spawn`, owns its tasks, and returns local clients.
    - `Kernel::new(&registry)` and the borrowing builder setters (`log_with`,
-     `wait_with`, `metrics`, `publish_to`) take `Arc<dyn ..>`.
+     `time_with`, `metrics`, `publish_to`) take `Arc<dyn ..>`.
    - Affects the App, the conformance crates and ctxloom.
 2. `Handled`, `Recorded` and `Failure`: Handle answers its own stream;
    `Downstream` and `Projection` are removed (D5).
@@ -400,7 +400,7 @@ the next free decision, the key's the next free value of `AngzarrReason`):
   `Handle::spawn`.
 - `BoxFuture` and `MaybeSend` make the spawned future `Send` only off wasm.
 - The channels are executor-free and wasm-safe (`futures-channel`).
-- Deadlines and backoff use the `Wait` the host supplies (Q7).
+- Deadlines and backoff use the `Time` the host supplies (Q7).
 - tonic's stubs compile for wasm32 (checked for angzarr-proto-component
   `services`), but they need `Send`; hence D2's twins.
 - On wasm there is one thread, so "N instances" interleave cooperatively.
@@ -429,7 +429,7 @@ green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
   - `Deadline` (`NONE`, `within(Duration)`);
   - `Dispatcher::new(component, Arc<S>, key_of: fn(&Request) -> OrderingKey)`,
     `.inbox(capacity)`, `.credit(instances)`,
-    `.start(Arc<dyn Spawn>, Arc<dyn Wait>) -> Running`;
+    `.start(Arc<dyn Spawn>, Arc<dyn Time>) -> Running`;
   - `Running::client() -> LocalClient`, `Running::stop() -> BoxFuture<'static, ()>`;
   - `LocalClient::call(request, Deadline) -> BoxFuture<'static, Result<Response, CodedError>>`
     (`Clone`);
@@ -449,7 +449,7 @@ green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
 | `local.test.rs::two_requests_for_one_stream_run_in_order_on_one_instance` | per-key FIFO, one key on one instance, whatever the credit |
 | `local.test.rs::requests_for_distinct_streams_run_together_up_to_the_credit` | distinct keys in parallel up to `credit`; a freed instance takes the next key |
 | `local.test.rs::a_caller_that_drops_its_call_cancels_the_handler` | dropping the call drops the handler's future; the key's instance is free again |
-| `local.test.rs::a_call_past_its_deadline_answers_deadline_exceeded` | the deadline is timed on the host's `Wait` (one `wait(span)`); the answer is `grpc: DeadlineExceeded` under `DEADLINE_PASSED` (Q12); the handler's future dropped |
+| `local.test.rs::a_call_past_its_deadline_answers_deadline_exceeded` | the deadline is timed on the host's `Time` (one `sleep(span)`); the answer is `grpc: DeadlineExceeded` under `DEADLINE_PASSED` (Q12); the handler's future dropped |
 | `local.test.rs::a_stopped_dispatcher_finishes_in_flight_and_refuses_new_calls` | `stop` refuses new calls at once (`Unavailable`, `COMPONENT_STOPPED`, `component` arg; Q13), answers what was accepted (Q16), ends when every task has ended (`LocalPool::live() == 0`) |
 | `local.test.rs::a_call_is_a_static_send_future_that_borrows_nothing` | the call future is `Send + 'static` and outlives its client (compile-time) |
 | `spawn.test.rs::a_components_tasks_are_spawned_only_through_the_hosts_spawner` | `start` spawns exactly 1 + `credit` tasks through the host's `Spawn`, a call spawns none, nothing runs until the host's executor runs |
@@ -458,7 +458,7 @@ green. They are on branch `test/gloomy-s0-interfaces`. They need, as stubs:
 
 The shared fixture is `local_fixture.test.rs`: `Gated` (a `Serve` whose
 requests wait on gates the test opens, recording started, finished and
-dropped), `ManualTimer` (the host's `Wait`, fired by the test) and
+dropped), `ManualTimer` (the host's `Time`, fired by the test) and
 `poll_once`.
 
 The deadline and stop tests above state the keys Q12, Q13 and Q16 settled;
@@ -473,7 +473,7 @@ they are brought to those keys when S2 takes them to main.
   `BoxFuture` is `Send` only off wasm. No executor dependency.
 - **angzarr-embedded-host:**
   - `TokioSpawn` (`TokioSpawn::new(Handle)`, `TokioSpawn::current()`),
-    beside `TokioWait`;
+    beside `TokioTime`;
   - `Launcher::spawn_on(Arc<dyn Spawn>)`; the tokio runtime remains what the
     child I/O needs, which is native only;
   - the copies of a child's output, the App's bus and the config's blocking
@@ -522,7 +522,7 @@ they are brought to those keys when S2 takes them to main.
     cancellation and drops the handler's future, as tonic drops a server
     future on a client's cancel, until the store write begins (Q11);
   - a deadline passed answers `DEADLINE_PASSED`, DEADLINE_EXCEEDED, timed on
-    the host's `Wait` (Q7, Q12);
+    the host's `Time` (Q7, Q12);
   - a stopped component answers `COMPONENT_STOPPED`, UNAVAILABLE (Q13);
   - stop drains: what was accepted is served, new calls are refused (Q16).
 - **Dependency:** `futures-channel` (§3, the channels).

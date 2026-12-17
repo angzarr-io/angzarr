@@ -781,8 +781,8 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
 struct Idle;
 
 #[cfg(feature = "purge")]
-impl crate::Wait for Idle {
-    fn wait(
+impl crate::Time for Idle {
+    fn sleep(
         &self,
         _: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -791,6 +791,10 @@ impl crate::Wait for Idle {
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -817,11 +821,9 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
     }
     let stream = StreamRef::try_from(&purged).unwrap();
     store.purge(stream, 2).await.unwrap();
-    let clock = || toys::instant(50);
     let host = crate::Host::new(
         &store,
         &kernel,
-        &clock,
         &Idle,
         Duration::from_secs(3600),
         angzarr_bus::Following::FullScan,

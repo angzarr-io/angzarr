@@ -33,7 +33,7 @@
 //!     .spawn_on(spawn)                          // required: its executor
 //!     .publish_to(bus)
 //!     .metrics(meter)
-//!     .wait_with(timer)
+//!     .time_with(timer)
 //!     .start()
 //!     .await?;                                  // the store resumed; a bus refused fails it
 //! app.handle(book, &sampled).await;
@@ -80,7 +80,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Publish, PullTransport, RetryPolicy, Served, Standing};
+use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Served, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds};
@@ -88,13 +88,13 @@ use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
-use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, Lifted, StreamCaughtUp};
 use angzarr_embedded::{
-    CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
-    HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
-    Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache, StoreError,
-    StreamRef, Wait, WriteWatch, WriteWatches,
+    Backoff, CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting,
+    Handled, HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable,
+    Publishes, Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache,
+    StoreError, StreamRef, Time, WriteWatch, WriteWatches,
 };
+use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, Lifted, StreamCaughtUp};
 use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
 use angzarr_store_sqlite::SqliteStore;
@@ -108,7 +108,7 @@ use crate::error::HostError;
 use crate::exposure::{Arrival, NotExposed, Unserved};
 use crate::host::{ChildExit, Host};
 use crate::stores::Stores;
-use crate::wait::TokioWait;
+use crate::time::TokioTime;
 
 /// Runs the application the config at `config` describes: reads it
 /// (`angzarr.yaml`, strictly: [`crate::config::parse`]), starts its remote
@@ -193,7 +193,8 @@ pub async fn run_with(
     let opened = match config.store.in_memory {
         true => angzarr_store_sqlite::connect::in_memory(&Default::default()).await,
         false => {
-            angzarr_store_sqlite::connect::to_write(&config.store.path, &Default::default()).await
+            let settings = backed_up();
+            angzarr_store_sqlite::connect::to_write(&config.store.path, &settings).await
         }
     }
     .map(SqliteStore::over);
@@ -293,31 +294,24 @@ impl Configured {
     }
 }
 
-/// What a resume at start is sampled at: the wall clock, and a UUIDv7 of
-/// it (RFC 9562, its random bits zero), which a resume never uses: its
-/// steps' command ids are derived from their triggers.
-fn started_at() -> Sampled {
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let ms = since.as_millis() as u64;
-    let mut id = [0u8; 16];
-    id[..6].copy_from_slice(&ms.to_be_bytes()[2..]);
-    id[6] = 0x70;
-    id[8] = 0x80;
-    Sampled {
-        now: angzarr_embedded::Timestamp {
-            seconds: since.as_secs() as i64,
-            nanos: since.subsec_nanos() as i32,
-        },
-        command_id: angzarr_embedded::v1::Uuid::from_bytes(id),
+/// The settings `run` opens its store with: the store's defaults, its
+/// backup before a migration taken on the host's time (tokio's,
+/// [`TokioTime`]) and the operating system's filesystem, whose relative
+/// paths (a config's store path) are the process's, as SQLite's are.
+fn backed_up() -> angzarr_store_sqlite::connect::Settings {
+    let fs = match std::env::current_dir() {
+        Ok(cwd) => file_system::Os::new(os::host(), &cwd),
+        Err(why) => Ok(file_system::Os::without_cwd(os::host(), why)),
+    };
+    let fs = fs.unwrap_or_else(|why| file_system::Os::without_cwd(os::host(), why));
+    let backer = angzarr_store_sqlite::connect::Backer {
+        time: Arc::new(TokioTime::new()),
+        fs: Arc::new(fs),
+    };
+    angzarr_store_sqlite::connect::Settings {
+        backer: Some(backer),
+        ..Default::default()
     }
-}
-
-/// The wall clock's instant: what a step the App's bus serves is recorded
-/// at.
-pub(crate) fn now() -> angzarr_embedded::Timestamp {
-    started_at().now
 }
 
 /// The `kind` a process manager is refused exposure under: not a
@@ -498,7 +492,7 @@ async fn stopped(host: Host, error: HostError) -> HostError {
 
 /// An [`App`] being built from its parts: its registry, its [`Stores`],
 /// and the kernel's settings, each the kernel's default until set, as
-/// [`Kernel`]'s are, but its timer: [`TokioWait`], the host runtime's.
+/// [`Kernel`]'s are, but its time: [`TokioTime`], the host runtime's.
 /// [`AppBuilder::start`] starts it.
 pub struct AppBuilder<R: Stores> {
     host: Host,
@@ -532,11 +526,11 @@ pub struct AppBuilder<R: Stores> {
 }
 
 /// The kernel's ports and settings an [`App`] passes it, each the kernel's
-/// own until set ([`AppBuilder`]), but its timer: [`TokioWait`].
+/// own until set ([`AppBuilder`]), but its time: [`TokioTime`].
 #[derive(Clone)]
 struct Seams {
     log: Option<Arc<dyn DeadLetterLog>>,
-    wait: Arc<dyn Wait>,
+    time: Arc<dyn Time>,
     metrics: Option<Arc<dyn Metrics>>,
     publish: Option<Arc<dyn Publishes + Send + Sync>>,
     sync_deadline: Option<Option<Duration>>,
@@ -544,19 +538,16 @@ struct Seams {
     may_block: bool,
     /// The backoff a bus serve that ended on a failure rejoins on
     /// ([`AppBuilder::rejoin_on`]).
-    rejoin: RetryPolicy,
+    rejoin: Backoff,
     /// The host's report callback ([`AppBuilder::on_serve_report`]).
     serve_report: crate::bus::OnReport,
-    /// The backoff a write the medium refused is retried on
-    /// ([`AppBuilder::retry_kept_on`]).
-    kept: RetryPolicy,
 }
 
 impl Default for Seams {
     fn default() -> Seams {
         Seams {
             log: None,
-            wait: Arc::new(TokioWait::new()),
+            time: Arc::new(TokioTime::new()),
             metrics: None,
             publish: None,
             sync_deadline: None,
@@ -564,7 +555,6 @@ impl Default for Seams {
             may_block: true,
             rejoin: crate::bus::REJOIN,
             serve_report: crate::bus::unheard(),
-            kept: crate::bus::REJOIN,
         }
     }
 }
@@ -583,40 +573,28 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// How the kernel waits out a backoff and draws its jitter
-    /// ([`Kernel::wait_with`]): until given, [`TokioWait`], on the timer
-    /// of the host's tokio runtime, with no thread of its own. Its draw is
-    /// the host's randomness for every backoff of the App's: the kernel's
-    /// retries, its bus's held deliveries, its rejoin and its kept writes
-    /// ([`TokioWait::drawing`] gives the host's own).
-    pub fn wait_with(mut self, wait: Arc<dyn Wait>) -> AppBuilder<R> {
-        self.seams.wait = wait;
+    /// The host's time ([`Time`]): what the kernel waits out a backoff
+    /// and times a SIMPLE call on ([`Kernel::time_with`]), what its bus
+    /// waits on and stamps a served step with, and what its wedge watch
+    /// ticks on. Until given, [`TokioTime`], on the timer of the host's
+    /// tokio runtime, with no thread of its own. Its draw is the host's
+    /// randomness for every backoff of the App's: the kernel's retries,
+    /// its bus's held deliveries, its rejoin and its kept writes
+    /// ([`TokioTime::drawing`] gives the host's own).
+    pub fn time_with(mut self, time: Arc<dyn Time>) -> AppBuilder<R> {
+        self.seams.time = time;
         self
     }
 
     /// The backoff its bus's serve rejoins on when it ends on a failure
-    /// (decision 14.164; angzarr-project's `health.md` §6): each wait
-    /// `initial` times `multiplier` to the attempt, at most `max`, moved
-    /// up to `jitter` of it either side at random from the draw of
-    /// [`AppBuilder::wait_with`]'s wait, waited out on its timer, and back
-    /// to the first once a rejoined serve receives a message. `cap` is not
-    /// read: a serve rejoins until stopped. Until given, gRPC's connection
-    /// backoff (`crate::bus::REJOIN`).
-    pub fn rejoin_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
-        self.seams.rejoin = backoff;
-        self
-    }
-
-    /// The backoff a write the store's medium refused is retried on until
-    /// it lands (decision 14.164; angzarr-project's `health.md` §4): each
-    /// wait `initial` times `multiplier` to the attempt, at most `max`,
-    /// moved up to `jitter` of it either side at random from the draw of
-    /// [`AppBuilder::wait_with`]'s wait, on its timer, back to the first
-    /// once a kept write is done. `cap` is not read: a kept write is
-    /// retried until it lands. Until given, gRPC's connection backoff
+    /// (decision 14.164; angzarr-project's `health.md` §6): each wait the
+    /// curve's delay for the attempt ([`Backoff::delay`]), its jitter drawn
+    /// from [`AppBuilder::time_with`]'s time and waited out on it, and back
+    /// to the first once a rejoined serve receives a message. A serve
+    /// rejoins until stopped. Until given, gRPC's connection backoff
     /// (`crate::bus::REJOIN`).
-    pub fn retry_kept_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
-        self.seams.kept = backoff;
+    pub fn rejoin_on(mut self, backoff: Backoff) -> AppBuilder<R> {
+        self.seams.rejoin = backoff;
         self
     }
 
@@ -770,7 +748,8 @@ impl<R: Stores> AppBuilder<R> {
     /// retried, the host's children stopped and its stores closed again
     /// first (decision 14.164, C-1194). Then the outbox entries a crash
     /// left unsent in each of those stores are sent
-    /// ([`Kernel::resume`]) at [`started_at`], listing no stream and
+    /// ([`Kernel::resume`]) sampled from the host's time
+    /// ([`App::sample`]), listing no stream and
     /// reading no history (decision 14.166). What
     /// else a crash left owed is run when an event of its stream next
     /// arrives, or at a catch-up an operator triggers
@@ -842,7 +821,7 @@ impl<R: Stores> AppBuilder<R> {
             app.shutdown().await;
             return Err(Misconfigured::StoreRefused { cause });
         }
-        let sampled = started_at();
+        let sampled = Sampled::at(app.core.time());
         let mut failed = Vec::new();
         for key in at_start {
             if let Err(failure) = app.resume_in(&key, &sampled).await {
@@ -1100,7 +1079,7 @@ fn registered(
 
 impl<R: Stores> App<R> {
     /// An application from its parts: `registry` and `stores`, the kernel's
-    /// settings its defaults (its timer [`TokioWait`]), no remote components, no
+    /// settings its defaults (its time [`TokioTime`]), no remote components, no
     /// dead-letter log (the store keeps the letters), until the builder is
     /// told otherwise; and no spawner, which it must be given
     /// ([`AppBuilder::spawn_on`]).
@@ -1222,7 +1201,7 @@ impl Core {
             .remember_in(held.memory)
             .on_retryable(self.retry)
             .snapshot_policy(&self.snapshots)
-            .wait_with(&*seams.wait);
+            .time_with(&*seams.time);
         if let Some(log) = &seams.log {
             kernel = kernel.log_with(&**log);
         }
@@ -1249,9 +1228,9 @@ impl Core {
         self.conditions.clone()
     }
 
-    /// The wait the kernel's retries take.
-    pub(crate) fn wait(&self) -> &dyn Wait {
-        &*self.seams.wait
+    /// The host's time, which the kernel's retries take.
+    pub(crate) fn time(&self) -> &dyn Time {
+        &*self.seams.time
     }
 
     /// How its bus's serve rejoins after a failure, measuring through
@@ -1259,7 +1238,7 @@ impl Core {
     pub(crate) fn rejoin<'k>(&'k self, kernel: &Kernel<'k>) -> crate::bus::Rejoin<'k> {
         crate::bus::Rejoin {
             backoff: self.seams.rejoin,
-            wait: self.wait(),
+            time: self.time(),
             metrics: kernel.measured_by(),
             report: &*self.seams.serve_report,
         }
@@ -1267,6 +1246,15 @@ impl Core {
 }
 
 impl<R: Stores> App<R> {
+    /// A sample of the host's time ([`AppBuilder::time_with`]) for one
+    /// input and its chain: its now, and a UUIDv7 of it from its draws
+    /// ([`Sampled::at`]). What the App samples for itself (a resume at
+    /// start), and what a caller samples a call with when it holds no
+    /// sample of its own.
+    pub fn sample(&self) -> Sampled {
+        Sampled::at(self.core.time())
+    }
+
     /// The store of `key`, as [`Stores::store`] opens it, watched from
     /// then on ([`App::watched_store`]).
     async fn opened(&self, key: &R::Key) -> Result<R::Store, StoreError> {
@@ -1294,8 +1282,8 @@ impl<R: Stores> App<R> {
             .zip(self.spawn.as_ref())
             .map(|(lock_wait, spawn)| {
                 let bound = angzarr_embedded::wedge_bound(lock_wait, self.factor);
-                let wait = Arc::clone(&self.core.seams.wait);
-                crate::wedged::start(Arc::clone(&watch), wait, bound, &**spawn)
+                let time = Arc::clone(&self.core.seams.time);
+                crate::wedged::start(Arc::clone(&watch), time, bound, &**spawn)
             });
         watched.push(Watched {
             key: key.clone(),
@@ -1344,8 +1332,9 @@ impl<R: Stores> App<R> {
     /// The writes `retention` keeps for the store of `key` retried, when it
     /// keeps one and none is being retried: on a task handed to the host's
     /// spawner, through the store observed (so a retry that commits clears
-    /// UNWRITABLE), on the host's timer and the kept writes' backoff
-    /// ([`AppBuilder::retry_kept_on`]). Decision 14.164; `health.md` §4.
+    /// UNWRITABLE), on the host's time and gRPC's connection backoff
+    /// (`crate::bus::REJOIN`), until it lands. Decision 14.164; `health.md`
+    /// §4.
     async fn retry_kept(&self, key: &R::Key, retention: &Arc<Retention>) {
         let Some(spawn) = &self.spawn else {
             return;
@@ -1358,10 +1347,11 @@ impl<R: Stores> App<R> {
             retention.retry_abandoned();
             return;
         };
-        let wait = Arc::clone(&self.core.seams.wait);
-        let backoff = self.core.seams.kept;
+        let time = Arc::clone(&self.core.seams.time);
         spawn.spawn(Box::pin(async move {
-            retention.retry(&store, &*wait, backoff, None).await;
+            retention
+                .retry(&store, &*time, crate::bus::REJOIN, None)
+                .await;
         }));
     }
 

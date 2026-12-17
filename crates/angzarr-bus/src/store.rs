@@ -29,7 +29,7 @@
 //!   stream: a stream's next event is delivered only once its last is
 //!   settled.
 //! - **Held**: a delivery settled held is delivered again once its delay
-//!   has passed on the caller's [`Timer`], or with none at the next poll;
+//!   has passed on the caller's [`Time`], or with none at the next poll;
 //!   nothing later of its stream is delivered meanwhile.
 //! - **Attempts are not counted** ([`Delivery::attempt`] is `None`): the
 //!   bus counts them, in memory, so after a restart a poison event's count
@@ -40,7 +40,7 @@
 //!   restart, so a mark stays valid across a purge, a restart included: a
 //!   feed opened at a purged stream's mark delivers its tombstone first.
 //! - **Woken by a commit** (the store's [`CommitNotify`], armed before each
-//!   read), and by the poll on the caller's [`Timer`], comparing the
+//!   read), and by the poll on the caller's [`Time`], comparing the
 //!   store's [`Watch`] token: a store without push has the poll alone.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,19 +52,17 @@ use std::time::Duration;
 
 use angzarr_ports::{
     BoxFuture, ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitSignal, CommitWait,
-    ReadStore, ReadUnit, StoreError, StreamRef, Watch, CHANGES_PAGE,
+    ReadStore, ReadUnit, StoreError, StreamRef, Time, Watch, CHANGES_PAGE,
 };
 use angzarr_proto::v1::Cover;
 
 use super::credit::CreditGate;
 use super::retry::Delayed;
-use super::transport::{
-    Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Start, Timer,
-};
+use super::transport::{Body, Delivery, Feed, Opening, OrderingKey, PullTransport, Settle, Start};
 use super::Scope;
 
 /// The store as a transport, polled on a `W`. See the module.
-pub struct StoreTransport<'s, S, W: ?Sized = dyn Timer> {
+pub struct StoreTransport<'s, S, W: ?Sized = dyn Time> {
     store: &'s S,
     timer: &'s W,
     every: Duration,
@@ -132,7 +130,7 @@ pub enum Following<'s> {
     FullScan,
 }
 
-impl<'s, S, W: Timer + ?Sized> StoreTransport<'s, S, W> {
+impl<'s, S, W: Time + ?Sized> StoreTransport<'s, S, W> {
     /// Deliveries from `store`, polled every `every` on `timer`, learning
     /// what a commit changed as `following` says.
     pub fn new(
@@ -164,7 +162,7 @@ pub struct StoreToken {
     sequence: u64,
 }
 
-impl<S: ReadStore + Watch, W: Timer + ?Sized> PullTransport for StoreTransport<'_, S, W> {
+impl<S: ReadStore + Watch, W: Time + ?Sized> PullTransport for StoreTransport<'_, S, W> {
     type Token = StoreToken;
     type Error = StoreError;
     type Feed<'t>
@@ -417,7 +415,7 @@ async fn listed<S: ReadStore>(
 }
 
 /// One subscription's deliveries from the store.
-pub struct StoreFeed<'t, S, W: ?Sized = dyn Timer> {
+pub struct StoreFeed<'t, S, W: ?Sized = dyn Time> {
     transport: &'t StoreTransport<'t, S, W>,
     scope: Scope,
     state: Mutex<State>,
@@ -444,7 +442,7 @@ enum Woken {
     Settled,
 }
 
-impl<S: ReadStore + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
+impl<S: ReadStore + Watch, W: Time + ?Sized> StoreFeed<'_, S, W> {
     fn lock(&self) -> MutexGuard<'_, State> {
         // Nothing panics under the lock with the state half-changed.
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -622,13 +620,13 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> StoreFeed<'_, S, W> {
     }
 }
 
-impl<S: ReadStore + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_, S, W> {
+impl<S: ReadStore + Watch, W: Time + ?Sized> Feed for StoreFeed<'_, S, W> {
     type Token = StoreToken;
     type Error = StoreError;
 
     async fn next(&self) -> Result<(StoreToken, Box<Delivery>), StoreError> {
         let transport = self.transport;
-        let mut timer = transport.timer.after(transport.every);
+        let mut timer = transport.timer.sleep(transport.every);
         let mut check = Check::Nothing;
         loop {
             // Armed before reading: a settlement after this resolves it. A
@@ -657,7 +655,7 @@ impl<S: ReadStore + Watch, W: Timer + ?Sized> Feed for StoreFeed<'_, S, W> {
             match self.woken(&mut timer, &mut settled).await {
                 Woken::Commit | Woken::Settled => {}
                 Woken::Tick => {
-                    timer = transport.timer.after(transport.every);
+                    timer = transport.timer.sleep(transport.every);
                     self.release(None);
                     check = match transport.following {
                         Following::Changes(_) => Check::Refresh,

@@ -1,6 +1,8 @@
 //! angzarr-ports on SQLite: the one SQLite adapter angzarr-embedded and angzarr both
 //! use (plan ruling 10). A leaf: it depends on angzarr-ports and SQL, and
-//! on nothing of angzarr-embedded. Its tests also take rust-support's
+//! on nothing of angzarr-embedded; and on rust-support's `file-system` and
+//! `os`, the host's filesystem a backup before a migration is made on
+//! ([`connect::Backer`]). Its tests also take rust-support's
 //! `test-dir` (a dev-dependency): a test's database file lives in a
 //! `TestDir` of its own, removed with its WAL files when the guard drops,
 //! on a pass and on a panic alike (`test_database.test.rs`).
@@ -40,7 +42,9 @@
 //! [`connect::Settings`]'s `migrate` says) and
 //! [`Backup`](angzarr_ports::Backup) (`VACUUM INTO`, and before every
 //! migration and undo, where the connections say: beside the store, as
-//! [`connect`] makes them). A store opens no connection: it reads and
+//! [`connect`] makes them, named by the host's time and made on its
+//! filesystem, the host's [`connect::Backer`], without which such a
+//! migration is refused). A store opens no connection: it reads and
 //! writes with the host's ([`SqliteConnections`], sqlx pools, one
 //! connection for a store in memory), which [`connect`] makes for a host
 //! that wants them made as the store's guarantees want, every one at

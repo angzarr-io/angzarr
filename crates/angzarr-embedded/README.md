@@ -17,7 +17,7 @@ SQLite store too (`angzarr_embedded::angzarr_store_sqlite`) with the
 itself.
 
 The kernel also hosts angzarr core's bus (`Bus`, on a `Host`: the store, the
-kernel, a `Clock`, a timer and an optional push): it serves projectors and
+kernel, the host's `Time` and an optional push): it serves projectors and
 policies (`BusPolicy`) from the store, over its own transport or any other
 (`Bus::over`), held to angzarr-bus's conformance suite
 (angzarr-project's `docs/design/bus-interface.md`).

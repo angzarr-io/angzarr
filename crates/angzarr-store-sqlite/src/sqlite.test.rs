@@ -413,7 +413,7 @@ mod shared_handles_notify {
 /// Two stores over the same connections to one new file at `path`, as a
 /// host shares them between the stores it wants woken together.
 async fn sharing(path: &Path) -> (SqliteStore, SqliteStore) {
-    let held = crate::connect::to_write(path, &crate::connect::Settings::default())
+    let held = crate::connect::to_write(path, &crate::test_database::settings())
         .await
         .unwrap();
     (SqliteStore::over(held.clone()), SqliteStore::over(held))
@@ -1877,8 +1877,8 @@ async fn checking_a_read_only_store_waits_on_no_writer() {
     let mut read_only = SqliteStore::on(
         crate::connect::file(
             options,
-            crate::Backups::At(path.to_path_buf()),
-            &crate::connect::Settings::default(),
+            crate::Backups::At(path.to_path_buf(), Some(crate::test_database::backer())),
+            &crate::test_database::settings(),
         )
         .await
         .unwrap(),
@@ -1987,7 +1987,7 @@ async fn a_check_that_cannot_run_is_a_failure_not_damage() {
     let checked = match crate::connect::file(
         options,
         crate::Backups::Skip,
-        &crate::connect::Settings::default(),
+        &crate::test_database::settings(),
     )
     .await
     {
@@ -2284,8 +2284,8 @@ async fn impatient(path: &Path) -> SqliteStore {
     SqliteStore::on(
         crate::connect::file(
             options,
-            crate::Backups::At(path.to_path_buf()),
-            &crate::connect::Settings::default(),
+            crate::Backups::At(path.to_path_buf(), Some(crate::test_database::backer())),
+            &crate::test_database::settings(),
         )
         .await
         .unwrap(),
@@ -3277,7 +3277,7 @@ impl Places {
 /// `migrator`, and close it.
 async fn with_content(path: &Path, migrator: &'static Migrator) {
     let store = SqliteStore::on(
-        crate::migrations::open_writing(path, migrator, true, &crate::connect::Settings::default())
+        crate::migrations::open_writing(path, migrator, true, &crate::test_database::settings())
             .await
             .unwrap(),
         migrator,
@@ -3389,7 +3389,7 @@ impl angzarr_ports::contract::OpenFixture for Opens {
 
     async fn open(&self, at: &PathBuf) -> Result<SqliteStore, StoreError> {
         if self.reading {
-            crate::migrations::open_reading(at, self.migrator, &crate::connect::Settings::default())
+            crate::migrations::open_reading(at, self.migrator, &crate::test_database::settings())
                 .await
                 .map(|held| SqliteStore::on(held.expect("the store is there"), self.migrator))
         } else {
@@ -3397,7 +3397,7 @@ impl angzarr_ports::contract::OpenFixture for Opens {
                 at,
                 self.migrator,
                 true,
-                &crate::connect::Settings::default(),
+                &crate::test_database::settings(),
             )
             .await
             .map(|held| SqliteStore::on(held, self.migrator))
@@ -3563,7 +3563,7 @@ async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
     let before = raw_ledger(&at).await;
     let refusing = Settings {
         migrate: Migrate::Refuse,
-        ..Settings::default()
+        ..crate::test_database::settings()
     };
     let written = to_write(&at, &refusing).await.map(drop);
     let read = to_read(&at, &refusing).await.map(drop);
@@ -3575,7 +3575,7 @@ async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
     }
     assert_eq!(raw_ledger(&at).await, before, "nothing applied");
     assert_eq!(backups_of(&at), Vec::<PathBuf>::new(), "no backup taken");
-    to_write(&at, &Settings::default())
+    to_write(&at, &crate::test_database::settings())
         .await
         .unwrap()
         .close()
@@ -3597,7 +3597,7 @@ async fn a_backup_before_a_migration_goes_where_the_host_says() {
     let (into, skipped) = (opens.older().await, opens.older().await);
     let into_dir = Settings {
         backups: Backup::Into(dir.clone()),
-        ..Settings::default()
+        ..crate::test_database::settings()
     };
     to_write(&into, &into_dir).await.unwrap().close().await;
     assert_eq!(backups_of(&into), Vec::<PathBuf>::new(), "none beside it");
@@ -3605,11 +3605,49 @@ async fn a_backup_before_a_migration_goes_where_the_host_says() {
     assert_eq!(backups_of(&moved).len(), 1, "one in the host's directory");
     let skipping = Settings {
         backups: Backup::Skip,
-        ..Settings::default()
+        ..crate::test_database::settings()
     };
     to_write(&skipped, &skipping).await.unwrap().close().await;
     assert_eq!(backups_of(&skipped), Vec::<PathBuf>::new(), "none taken");
     assert_eq!(backups_of(&moved).len(), 1, "and none in the directory");
+}
+
+/// Why: the backup before a migration is named by the host's time and
+/// made on its filesystem, never the store's own clock or disk: given
+/// none, the store takes none and is not migrated (a migration without
+/// its backup is what the backup is there to prevent), refused naming the
+/// backup due, and left as it was.
+#[tokio::test]
+async fn a_backup_with_no_backer_refuses_the_migration_and_changes_nothing() {
+    use crate::connect::{to_write, Settings};
+    use angzarr_ports::contract::OpenFixture;
+    let opens = Opens::new(&MIGRATOR, false);
+    let older = opens.older().await;
+    let before = std::fs::read(&older).unwrap();
+    let unbacked = Settings {
+        backer: None,
+        ..crate::test_database::settings()
+    };
+    let Err(StoreError::BackupUncreatable { cause, target }) = to_write(&older, &unbacked).await
+    else {
+        panic!("not refused for want of a backer");
+    };
+    assert_eq!(cause.code, code!("backup-unbacked"));
+    assert_eq!(target, older.display().to_string());
+    assert_eq!(backups_of(&older), Vec::<PathBuf>::new(), "none taken");
+    assert_eq!(std::fs::read(&older).unwrap(), before, "nothing changed");
+    let backed = to_write(&older, &crate::test_database::settings())
+        .await
+        .unwrap();
+    backed.close().await;
+    let names: Vec<String> = (backups_of(&older).iter())
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(
+        names[0].ends_with("-20261031T214507.042Z"),
+        "named by the host's time: {names:?}"
+    );
 }
 
 /// This build's set is the migrator's, none with a down, so no undo past

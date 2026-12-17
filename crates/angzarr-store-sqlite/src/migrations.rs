@@ -22,14 +22,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo};
 use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError};
+use file_system::{Fs, Open};
+use os::Mode;
 use prost_types::Timestamp;
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
 use sqlx::Connection;
 
-use crate::connect::{Journal, Migrate as Migrating, Settings};
+use crate::connect::{Backer, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{backup_uncreatable, migrations_pending, unavailable};
+use crate::error::{
+    backup_unbacked, backup_uncreatable, migrations_pending, unavailable, SqlError,
+};
 use crate::returns::Returns;
 use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
 use crate::statements;
@@ -90,82 +94,52 @@ pub(crate) async fn ledger(
         .fetch_all(&mut *conn)
         .await
         .map_err(opening)?;
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(
-            |(version, description, installed_on, success, checksum, nanos)| AppliedMigration {
-                version: version as u64,
-                description,
-                checksum,
-                success,
-                installed_on: timestamp(&installed_on),
-                execution_time: Duration::from_nanos(nanos.max(0) as u64),
+            |(version, description, installed, success, checksum, nanos)| {
+                Ok(AppliedMigration {
+                    version: version as u64,
+                    description,
+                    checksum,
+                    success,
+                    installed_on: installed_on(version, &installed)?,
+                    execution_time: Duration::from_nanos(nanos.max(0) as u64),
+                })
             },
         )
-        .collect())
+        .collect()
 }
 
-/// SQLite's `YYYY-MM-DD HH:MM:SS`, UTC, as a timestamp; the epoch for
-/// anything else.
-fn timestamp(text: &str) -> Timestamp {
-    let field = |range: std::ops::Range<usize>| text.get(range).and_then(|s| s.parse::<i64>().ok());
-    let parts = (
-        field(0..4),
-        field(5..7),
-        field(8..10),
-        field(11..13),
-        field(14..16),
-        field(17..19),
-    );
-    let seconds = match parts {
-        (Some(y), Some(mo), Some(d), Some(h), Some(mi), Some(s)) => {
-            days_from_civil(y, mo, d) * 86_400 + h * 3_600 + mi * 60 + s
+/// The ledger's `installed_on` of migration `version`, SQLite's
+/// `CURRENT_TIMESTAMP` (`YYYY-MM-DD HH:MM:SS`, UTC), as a timestamp, read
+/// by prost-types' RFC 3339 reading (which takes a space for the `T` and
+/// no offset as UTC); anything else is a ledger the store cannot read,
+/// refused as damage naming it.
+fn installed_on(version: i64, text: &str) -> Result<Timestamp, StoreError> {
+    text.parse::<Timestamp>().map_err(|_| StoreError::Damaged {
+        cause: SqlError::BadInstalledOn {
+            version: version as u64,
+            installed_on: text.to_string(),
         }
-        _ => 0,
-    };
-    Timestamp { seconds, nanos: 0 }
-}
-
-/// Days since 1970-01-01 of the proleptic Gregorian date (Howard
-/// Hinnant's `days_from_civil`).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// The date of `days` since 1970-01-01 (Hinnant's `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
+        .cause(),
+    })
 }
 
 /// `at` as a backup's name gives it: `YYYYMMDDTHHMMSS.mmmZ`, UTC, which
-/// sorts as it happened.
+/// sorts as it happened: prost-types' RFC 3339 text of its second, its
+/// separators dropped, then its milliseconds. Before the epoch is the
+/// epoch.
 pub(crate) fn utc_stamp(at: SystemTime) -> String {
     let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let seconds = since.as_secs() as i64;
-    let (year, month, day) = civil_from_days(seconds.div_euclid(86_400));
-    let of_day = seconds.rem_euclid(86_400);
-    format!(
-        "{year:04}{month:02}{day:02}T{:02}{:02}{:02}.{:03}Z",
-        of_day / 3_600,
-        of_day % 3_600 / 60,
-        of_day % 60,
-        since.subsec_millis()
-    )
+    let second = Timestamp {
+        seconds: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
+        nanos: 0,
+    };
+    let text = second.to_string();
+    let compact: String = (text.trim_end_matches('Z').chars())
+        .filter(|c| !matches!(c, '-' | ':'))
+        .collect();
+    format!("{compact}.{:03}Z", since.subsec_millis())
 }
 
 /// Where a backup named for `path`, at level `applied`, taken at `at`, is
@@ -178,12 +152,51 @@ pub(crate) fn backup_path(path: &Path, applied: u64, at: SystemTime) -> PathBuf 
 }
 
 /// Copy the database `conn` reads to `dest`, as one moment of it, by
-/// `VACUUM INTO`, which runs on a read-only connection. `dest` is made
-/// first, empty, with `create_new`, so something already there, empty or
-/// not, refuses the backup at once and nothing is overwritten (`VACUUM
-/// INTO` writes into an empty file as into a new one); on Unix it is made
-/// its owner's alone (0600), since it holds every event of the store. A
-/// copy that fails removes the file it made.
+/// `VACUUM INTO`, which runs on a read-only connection, the file made on
+/// `fs`, the host's filesystem ([`Backer::fs`]): made first, empty, only
+/// if missing, so something already there, empty or not, refuses the
+/// backup at once and nothing is overwritten (`VACUUM INTO` writes into an
+/// empty file as into a new one); its owner's alone (0600, where the
+/// filesystem sets modes), since it holds every event of the store; then
+/// written where `fs` says it is on disk. A copy that fails removes the
+/// file it made.
+pub(crate) async fn vacuum_into_on(
+    conn: &mut SqliteConnection,
+    fs: &dyn Fs,
+    dest: &Path,
+) -> Result<(), StoreError> {
+    match fs.open(dest, Open::CreateNew(Mode::from_bits(0o600))) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(StoreError::BackupExists {
+                target: dest.display().to_string(),
+            })
+        }
+        Err(error) => return Err(backup_uncreatable(dest, &error)),
+    }
+    let real = fs.real_path(dest);
+    let into = match real.as_ref().map(|real| real.to_str()) {
+        Ok(Some(into)) => into,
+        Ok(None) => {
+            let _ = fs.remove_file(dest);
+            let error = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
+            return Err(backup_uncreatable(dest, &error));
+        }
+        Err(error) => {
+            let _ = fs.remove_file(dest);
+            return Err(backup_uncreatable(dest, error));
+        }
+    };
+    if let Err(error) = sqlx::query("VACUUM INTO ?").bind(into).execute(conn).await {
+        // The file is this call's own, made above: nothing else is removed.
+        let _ = fs.remove_file(dest);
+        return Err(opening(error));
+    }
+    Ok(())
+}
+
+/// [`vacuum_into_on`] the operating system's filesystem: a backup to a
+/// target the caller names ([`Backup::backup`]).
 pub(crate) async fn vacuum_into(
     conn: &mut SqliteConnection,
     dest: &Path,
@@ -237,12 +250,13 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
 }
 
 /// Where and how a migration backs a store up: on a connection of the
-/// store's read units, named for `at`.
+/// store's read units, named for `at`, taken by `backer` (none: refused).
 #[derive(Clone, Copy)]
 pub(crate) struct Backing<'a> {
     reads: &'a SqlitePool,
     returns: &'a Arc<Returns>,
     at: &'a Path,
+    backer: Option<&'a Backer>,
 }
 
 /// How `connections` back their store up: none in memory, or when they
@@ -250,10 +264,11 @@ pub(crate) struct Backing<'a> {
 pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
     let held = connections.held();
     match &held.backups {
-        Backups::At(at) if !held.in_memory => Some(Backing {
+        Backups::At(at, backer) if !held.in_memory => Some(Backing {
             reads: &held.reads,
             returns: &held.returns,
             at,
+            backer: backer.as_ref(),
         }),
         _ => None,
     }
@@ -261,19 +276,21 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
 
 /// Back the store up as `backing` says, as it stands, through a read
 /// unit's connection: the caller holds the write lock on another, with
-/// nothing written yet, so this reads the store as it was.
+/// nothing written yet, so this reads the store as it was. Named by the
+/// backer's time, made on its filesystem; with no backer, refused
+/// (`angzarr-store-sqlite-backup-unbacked`), nothing made.
 async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(), StoreError> {
     let level = applied.iter().map(|r| r.version).max().unwrap_or(0);
+    let Some(backer) = backing.backer else {
+        return Err(backup_unbacked(backing.at));
+    };
+    let dest = backup_path(backing.at, level, backer.time.now());
     let mut conn = backing
         .returns
         .acquire(backing.reads)
         .await
         .map_err(unavailable)?;
-    vacuum_into(
-        &mut conn,
-        &backup_path(backing.at, level, SystemTime::now()),
-    )
-    .await
+    vacuum_into_on(&mut conn, &*backer.fs, &dest).await
 }
 
 /// Run `migrator`'s pending migrations at or below `target` on `conn`,
@@ -394,7 +411,7 @@ pub(crate) async fn open_writing(
 ) -> Result<SqliteConnections, StoreError> {
     let connections = crate::connect::file(
         writing_options(path, create, settings),
-        settings.backups.of(path),
+        settings.backups.of(path, settings.backer.as_ref()),
         settings,
     )
     .await?;
@@ -431,7 +448,7 @@ pub(crate) async fn open_reading(
     }
     let connections = crate::connect::file(
         reading_options(path, settings),
-        settings.backups.of(path),
+        settings.backups.of(path, settings.backer.as_ref()),
         settings,
     )
     .await?;

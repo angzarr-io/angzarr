@@ -183,6 +183,8 @@ fn every_cause_has_this_crates_code_once() {
             code!("bad-root"),
             code!("bad-dead-letter-place"),
             code!("bad-replay-outcome"),
+            code!("backup-unbacked"),
+            code!("bad-installed-on"),
         ]
     );
     assert_eq!(

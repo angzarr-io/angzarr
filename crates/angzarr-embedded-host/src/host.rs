@@ -12,7 +12,7 @@
 //! same backoff, growing with each restart for liveness its component has
 //! counted (decision 14.164, C-1205; [`crate::vitals::restart_delay`]: 1 s,
 //! times 1.6 each, at most 120 s, each the config's to set, jittered up to
-//! a fifth either side from the host's randomness, [`Launcher::drawing`]),
+//! a fifth either side from the host's randomness, [`Launcher::time_with`]),
 //! up to its limit;
 //! while it is down its handler's dispatch is retryable
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
@@ -91,7 +91,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::{Misconfigured, Registry, Spawn};
+use angzarr_embedded::angzarr_ports::BoxFuture;
+use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
 use angzarr_proto::v1 as pb;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
@@ -108,8 +109,9 @@ use crate::remote::{
 #[cfg(unix)]
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
-use crate::vitals::{asked, restart_delay, Answer, Clock, Verdict, Vitals};
-use crate::wait::Draw;
+use crate::time::TokioTime;
+pub use crate::vitals::Verdict;
+use crate::vitals::{asked, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
@@ -162,16 +164,17 @@ pub struct Host {
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
 /// directory its host gave for the children's sockets, the languages it
-/// knows, the spawner its tasks are handed to, and the randomness its
-/// restart backoff draws its jitter from, each the default until set.
+/// knows, the spawner its tasks are handed to, and the host's time its
+/// restart backoff waits on and draws its jitter from, each the default
+/// until set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
     languages: Languages,
     spawn: Option<Arc<dyn Spawn>>,
     output: Arc<dyn ChildOutput>,
-    draw: Arc<Draw>,
-    hooks: Hooks,
+    time: Arc<dyn Time>,
+    observer: Observer,
 }
 
 impl Launcher {
@@ -200,19 +203,24 @@ impl Launcher {
         self
     }
 
-    /// The randomness its supervisors' restart backoff draws its jitter
-    /// from (C-1205): `draw`, uniform in `[0, 1)`, 0 the least delay, 0.5
-    /// the backoff's own, near 1 the most. Until given,
-    /// [`angzarr_embedded::hasher_draw`].
-    pub fn drawing(mut self, draw: Arc<Draw>) -> Launcher {
-        self.draw = draw;
+    /// The host's time ([`Time`]), which its supervisors run on: their
+    /// health checks' intervals, deadlines and graces, a child's start
+    /// limit, and the restart backoff, which waits on it and draws its
+    /// jitter from it (C-1205): a draw uniform in `[0, 1)`, 0 the least
+    /// delay, 0.5 the backoff's own, near 1 the most. Until given, a
+    /// [`TokioTime`].
+    pub fn time_with(mut self, time: Arc<dyn Time>) -> Launcher {
+        self.time = time;
         self
     }
 
-    /// Its supervisors held at `hooks`' points.
-    #[cfg(test)]
-    pub(crate) fn hooks(mut self, hooks: Hooks) -> Launcher {
-        self.hooks = hooks;
+    /// The host's observer of its supervisors, told of each child what
+    /// happens to it ([`SupervisorEvent`]): among others why a child
+    /// launched again failed, why a running one was stopped as
+    /// misconfigured, and each restart delay. Each is logged whether or
+    /// not it is observed. Until given, none.
+    pub fn observed_by(mut self, observer: Observer) -> Launcher {
+        self.observer = observer;
         self
     }
 
@@ -231,17 +239,11 @@ impl Launcher {
         let launched = Launched {
             spawn,
             output: self.output,
-            draw: self.draw,
-            hooks: self.hooks,
+            time: self.time,
+            observer: self.observer,
         };
         Host::started(self.config, &self.socket_dir, &self.languages, launched).await
     }
-}
-
-/// The randomness a host's supervisors draw from until it gives its own:
-/// [`angzarr_embedded::hasher_draw`].
-pub(crate) fn default_draw() -> Arc<Draw> {
-    Arc::new(angzarr_embedded::hasher_draw)
 }
 
 /// A component the host launches: its `component` entry's name and kind,
@@ -297,8 +299,8 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
 struct Launched {
     spawn: Arc<dyn Spawn>,
     output: Arc<dyn ChildOutput>,
-    draw: Arc<Draw>,
-    hooks: Hooks,
+    time: Arc<dyn Time>,
+    observer: Observer,
 }
 
 /// What a remote component is handed back as, by its kind.
@@ -366,8 +368,8 @@ impl Host {
             languages: Languages::builtin(),
             spawn: None,
             output: Arc::new(ToStderr),
-            draw: default_draw(),
-            hooks: Hooks::default(),
+            time: Arc::new(TokioTime::new()),
+            observer: unobserved(),
         }
     }
 
@@ -380,8 +382,8 @@ impl Host {
     }
 
     /// The host of `config`'s remote components, each supervisor handed to
-    /// `launched`'s spawner, its child's output routed by its output, and
-    /// held at its hooks' points.
+    /// `launched`'s spawner, its child's output routed by its output, on
+    /// its time and told to its observer.
     async fn started(
         config: HostConfig,
         given: &Path,
@@ -391,8 +393,8 @@ impl Host {
         let Launched {
             spawn,
             output,
-            draw,
-            hooks,
+            time,
+            observer,
         } = launched;
         let remote = remote_components(&config, languages)?;
         let socket_dir = socket_dir(config.supervision.socket_dir.as_deref(), given)?;
@@ -420,8 +422,8 @@ impl Host {
                 link: link.clone(),
                 output: output.clone(),
                 spawn: spawn.clone(),
-                draw: draw.clone(),
-                hooks: hooks.clone(),
+                time: time.clone(),
+                observer: observer.clone(),
             };
             spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
@@ -959,7 +961,7 @@ async fn ready(
     child: &mut Child,
     socket: &Path,
     supervision: &Supervision,
-    (clock, hooks, spawn): (&Clock, &Hooks, &Arc<dyn Spawn>),
+    (clock, observer, spawn): (&Clock, &Observer, &Arc<dyn Spawn>),
     ready_at_any: bool,
 ) -> Result<(tonic::transport::Channel, ServingStatus), HostError> {
     let limit = Duration::from_millis(supervision.handshake_timeout_ms);
@@ -993,7 +995,8 @@ async fn ready(
                 }
                 Answer::Status(status) => {
                     seen = Some(status);
-                    hooks.starting(status);
+                    let starting = SupervisorEvent::Starting(status.as_str_name());
+                    observer(component, &starting).await;
                 }
                 Answer::Unserved(code) => return Err(not_serving(Some(code))),
                 // A failed check: connected again at the next turn.
@@ -1013,134 +1016,49 @@ async fn ready(
     }
 }
 
-/// Where a test holds every supervisor, to force an interleaving rather
-/// than wait for it: none outside the tests.
-#[derive(Clone, Default)]
-pub(crate) struct Hooks {
-    /// Awaited by a supervisor once it has told `start` its first child is
-    /// up, before it does anything else.
-    #[cfg(test)]
-    reported_up: Option<Arc<tokio::sync::Notify>>,
-    /// Told, by a supervisor, each health status it has acted on: `true`
-    /// once it has published its child's connection, `false` once it has
-    /// withdrawn it.
-    #[cfg(test)]
-    applied: Option<std::sync::mpsc::Sender<bool>>,
-    /// The clock a supervisor's health checks run on, which the test
-    /// moves; tokio's when unset.
-    #[cfg(test)]
-    clock: Option<Arc<crate::clock::ManualClock>>,
-    /// Told, by a supervisor, each verdict it reaches on its child's health
-    /// once it is up (a check's, or its health watch's), once it has acted
-    /// on it: published or withdrawn the child, or stopped it.
-    #[cfg(test)]
-    judged: Option<std::sync::mpsc::Sender<crate::vitals::Verdict>>,
-    /// Awaited by a supervisor once a running child has ended (exited, or
-    /// stopped for its liveness), before it launches another.
-    #[cfg(test)]
-    relaunching: Option<Arc<tokio::sync::Notify>>,
-    /// Told, by a supervisor, each child process it has launched, as it
-    /// launches it.
-    #[cfg(test)]
-    launched: Option<std::sync::mpsc::Sender<()>>,
-    /// Told, by a starting child's readiness, each health status a check
-    /// answers before it is ready.
-    #[cfg(test)]
-    starting: Option<std::sync::mpsc::Sender<ServingStatus>>,
-    /// Told, by a supervisor, why a child it launched again (once its first
-    /// came up) did not come up or was refused, once it has stopped it.
-    #[cfg(test)]
-    relaunch_failed: Option<std::sync::mpsc::Sender<HostError>>,
-    /// Told, by a supervisor, why it stopped a running child that breaks
-    /// the protocol, once it has stopped it.
-    #[cfg(test)]
-    misconfigured: Option<std::sync::mpsc::Sender<HostError>>,
-    /// Told, by a supervisor, the delay before each restart for liveness,
-    /// as it begins to wait it out.
-    #[cfg(test)]
-    restart_delayed: Option<std::sync::mpsc::Sender<Duration>>,
+/// What a supervisor tells its host's observer
+/// ([`Launcher::observed_by`]), each as it happens, of the child of
+/// the component it supervises: the observer's future is awaited before
+/// the supervisor goes on, so an observer may hold it (a test forcing an
+/// interleaving).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SupervisorEvent<'a> {
+    /// A child process was launched.
+    Launched,
+    /// A starting child's readiness check answered this status, by its
+    /// grpc.health.v1 name, before it was ready.
+    Starting(&'static str),
+    /// The first child came up, and the host's start was told.
+    ReportedUp,
+    /// The child's connection was published (`true`) or withdrawn.
+    Applied(bool),
+    /// A verdict on a running child's health, acted on.
+    Judged(Verdict),
+    /// A running child ended (it exited, or was stopped for its
+    /// liveness): another is launched next.
+    Relaunching,
+    /// A child launched again (once its first came up) did not come up,
+    /// or was refused, and is stopped: why. Another is launched after the
+    /// restart backoff's delay.
+    RelaunchFailed(&'a HostError),
+    /// A running child that breaks the protocol was stopped, and none is
+    /// launched again: why.
+    Misconfigured(&'a HostError),
+    /// The restart backoff's delay before the next launch, as the
+    /// supervisor begins to wait it out.
+    RestartDelayed(Duration),
 }
 
-impl Hooks {
-    /// A restart's `delay`, told to a test that listens for it.
-    fn restart_delayed(&self, delay: Duration) {
-        #[cfg(test)]
-        if let Some(told) = &self.restart_delayed {
-            let _ = told.send(delay);
-        }
-        #[cfg(not(test))]
-        let _ = delay;
-    }
+/// A host's observer of its supervisors ([`Launcher::observed_by`]): told
+/// the component's name and what happened to its child.
+pub type Observer =
+    Arc<dyn for<'a> Fn(&str, &SupervisorEvent<'a>) -> BoxFuture<'static, ()> + Send + Sync>;
 
-    /// The clock the supervisor's health checks run on.
-    fn clock(&self) -> Clock {
-        #[cfg(test)]
-        if let Some(clock) = &self.clock {
-            return Clock::manual(clock.clone());
-        }
-        Clock::tokio()
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn judged(&self, verdict: Verdict) {
-        #[cfg(test)]
-        if let Some(judged) = &self.judged {
-            let _ = judged.send(verdict);
-        }
-    }
-
-    async fn reported_up(&self) {
-        #[cfg(test)]
-        if let Some(hold) = &self.reported_up {
-            hold.notified().await;
-        }
-    }
-
-    async fn relaunching(&self) {
-        #[cfg(test)]
-        if let Some(hold) = &self.relaunching {
-            hold.notified().await;
-        }
-    }
-
-    fn launched(&self) {
-        #[cfg(test)]
-        if let Some(launched) = &self.launched {
-            let _ = launched.send(());
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn starting(&self, status: ServingStatus) {
-        #[cfg(test)]
-        if let Some(starting) = &self.starting {
-            let _ = starting.send(status);
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn relaunch_failed(&self, error: &HostError) {
-        #[cfg(test)]
-        if let Some(failed) = &self.relaunch_failed {
-            let _ = failed.send(error.clone());
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn misconfigured(&self, error: &HostError) {
-        #[cfg(test)]
-        if let Some(told) = &self.misconfigured {
-            let _ = told.send(error.clone());
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn applied(&self, serving: bool) {
-        #[cfg(test)]
-        if let Some(applied) = &self.applied {
-            let _ = applied.send(serving);
-        }
-    }
+/// The observer a launcher has until given one: it is told everything and
+/// does nothing.
+pub(crate) fn unobserved() -> Observer {
+    Arc::new(|_: &str, _: &SupervisorEvent<'_>| Box::pin(std::future::ready(())))
 }
 
 /// How a running child's supervision ended ([`Supervisor::watch`]).
@@ -1168,10 +1086,11 @@ pub(crate) struct Supervisor {
     pub(crate) output: Arc<dyn ChildOutput>,
     /// The host's spawner, which runs the copies of the child's output.
     pub(crate) spawn: Arc<dyn Spawn>,
-    /// The host's randomness, the restart backoff's jitter
-    /// ([`Launcher::drawing`]).
-    pub(crate) draw: Arc<Draw>,
-    pub(crate) hooks: Hooks,
+    /// The host's time, its checks', start limit's and restart backoff's
+    /// ([`Launcher::time_with`]).
+    pub(crate) time: Arc<dyn Time>,
+    /// The host's observer ([`Launcher::observed_by`]).
+    pub(crate) observer: Observer,
 }
 
 impl Supervisor {
@@ -1185,7 +1104,7 @@ impl Supervisor {
         let mut up = Some(up);
         // The restarts that failed in a row: the restart backoff's attempt.
         let mut failed: u32 = 0;
-        let clock = self.hooks.clock();
+        let clock = Clock::of(self.time.clone());
         let mut vitals = Vitals::new(&self.supervision);
         loop {
             // A stop already told is heeded before a child is launched
@@ -1215,19 +1134,19 @@ impl Supervisor {
                     self.serve(child.serving(), &child.channel).await;
                     if let Some(up) = up.take() {
                         let _ = up.send(Ok(child.descriptor.clone()));
-                        self.hooks.reported_up().await;
+                        self.told(SupervisorEvent::ReportedUp).await;
                     }
                     vitals.launched();
                     match self.watch(&mut child, &mut stop, &mut vitals, &clock).await {
                         Ended::Stopped(exit) => return exit,
                         // Restarted at once (child-protocol.md §8): the
                         // backoff is for a child that fails to come up.
-                        Ended::Exited => self.hooks.relaunching().await,
+                        Ended::Exited => self.told(SupervisorEvent::Relaunching).await,
                         // Restarted after the restart backoff's delay, the
                         // longer the more restarts for liveness are
                         // counted (C-1205).
                         Ended::Unhealthy => {
-                            self.hooks.relaunching().await;
+                            self.told(SupervisorEvent::Relaunching).await;
                             let attempt = vitals.restarts().saturating_sub(1);
                             if !self.waited_out(attempt, &clock, &mut stop).await {
                                 return ChildExit::NotRunning;
@@ -1245,28 +1164,34 @@ impl Supervisor {
                         let _ = up.send(Err(error));
                         return ChildExit::NotRunning;
                     }
-                    self.hooks.relaunch_failed(&error);
-                    let wait = restart_delay(&self.supervision, failed, (self.draw)());
                     failed = failed.saturating_add(1);
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = &mut stop => return ChildExit::NotRunning,
+                    angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed, &error);
+                    self.told(SupervisorEvent::RelaunchFailed(&error)).await;
+                    if !self.waited_out(failed - 1, &clock, &mut stop).await {
+                        return ChildExit::NotRunning;
                     }
                 }
             }
         }
     }
 
+    /// `event`, of this supervisor's child, told to the host's observer,
+    /// and its future awaited.
+    async fn told(&self, event: SupervisorEvent<'_>) {
+        (self.observer)(&self.aggregate, &event).await;
+    }
+
     /// The restart backoff's delay `attempt` ([`restart_delay`]) waited
-    /// out on `clock`, the host's: `false` once `stop` is told instead.
+    /// out on `clock`, the host's time: `false` once `stop` is told
+    /// instead.
     async fn waited_out(
         &self,
         attempt: u32,
         clock: &Clock,
         stop: &mut oneshot::Receiver<()>,
     ) -> bool {
-        let delay = restart_delay(&self.supervision, attempt, (self.draw)());
-        self.hooks.restart_delayed(delay);
+        let delay = restart_delay(&self.supervision, attempt, self.time.draw());
+        self.told(SupervisorEvent::RestartDelayed(delay)).await;
         tokio::select! {
             biased;
             _ = &mut *stop => false,
@@ -1331,7 +1256,7 @@ impl Supervisor {
             if ended.is_some() {
                 self.stopped(child).await;
             }
-            self.hooks.judged(verdict);
+            self.told(SupervisorEvent::Judged(verdict)).await;
             if let Some(ended) = ended {
                 return ended;
             }
@@ -1363,7 +1288,7 @@ impl Supervisor {
         };
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
-        self.hooks.misconfigured(&error);
+        self.told(SupervisorEvent::Misconfigured(&error)).await;
         Ended::GivenUp
     }
 
@@ -1442,7 +1367,7 @@ impl Supervisor {
             }
             false => self.set_channel(Err(causes::NOT_SERVING)),
         }
-        self.hooks.applied(serving);
+        self.told(SupervisorEvent::Applied(serving)).await;
     }
 
     /// Sets the child's connection; withdrawn, an upcaster sidecar's
@@ -1559,12 +1484,12 @@ impl Supervisor {
             kind: format!("{:?}", e.kind()),
             ext_err_txt: e.to_string(),
         })?;
-        self.hooks.launched();
+        self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
         copied(&*self.spawn, child.stdout.take(), stdout_into);
         copied(&*self.spawn, child.stderr.take(), stderr_into);
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
-        let clock = self.hooks.clock();
+        let clock = Clock::of(self.time.clone());
         let sidecar = self.kind == ComponentKindConfig::Upcaster;
         let reached = async {
             let (channel, checked) = ready(
@@ -1572,7 +1497,7 @@ impl Supervisor {
                 &mut child,
                 &socket,
                 &self.supervision,
-                (&clock, &self.hooks, &self.spawn),
+                (&clock, &self.observer, &self.spawn),
                 sidecar,
             )
             .await?;

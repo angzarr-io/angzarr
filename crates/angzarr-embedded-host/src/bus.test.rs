@@ -729,7 +729,7 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
 type Polled = angzarr_embedded::angzarr_bus::StoreTransport<
     'static,
     MemoryStore,
-    dyn angzarr_embedded::Wait + 'static,
+    dyn angzarr_embedded::Time + 'static,
 >;
 
 /// A transport down for its first opens (each refused, as a broker that
@@ -746,8 +746,8 @@ impl Flaky {
         // Leaked, for the test's life: the store transport borrows its
         // store and its timer.
         let store: &'static MemoryStore = Box::leak(Box::new(store.clone()));
-        let timer: &'static dyn angzarr_embedded::Wait =
-            Box::leak(Box::new(crate::wait::TokioWait::new()));
+        let timer: &'static dyn angzarr_embedded::Time =
+            Box::leak(Box::new(crate::TokioTime::new()));
         let up = Polled::new(
             store,
             timer,
@@ -767,7 +767,7 @@ impl angzarr_embedded::angzarr_bus::PullTransport for Flaky {
     type Feed<'t> = angzarr_embedded::angzarr_bus::StoreFeed<
         'static,
         MemoryStore,
-        dyn angzarr_embedded::Wait + 'static,
+        dyn angzarr_embedded::Time + 'static,
     >;
 
     async fn open(
@@ -808,14 +808,18 @@ struct Held {
     go: Arc<tokio::sync::Notify>,
 }
 
-impl angzarr_embedded::Wait for Held {
-    fn wait(&self, backoff: Duration) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+impl angzarr_embedded::Time for Held {
+    fn sleep(&self, backoff: Duration) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
         self.waits.lock().unwrap().push(backoff);
         Box::pin(self.go.notified())
     }
 
     fn draw(&self) -> f64 {
         0.25
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -841,7 +845,7 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
     let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
-        .wait_with(Arc::new(held.clone()))
+        .time_with(Arc::new(held.clone()))
         .metrics(metrics.clone())
         .bus_over(Flaky::over(&store, 2), [subscription])
         .start()
@@ -895,8 +899,7 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
         Box::new(seen.clone());
     let subscription =
         Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
-    let backoff = angzarr_embedded::angzarr_bus::RetryPolicy {
-        cap: None,
+    let backoff = angzarr_embedded::Backoff {
         initial: Duration::from_millis(30),
         multiplier: 1.0,
         max: Duration::from_millis(30),
@@ -904,7 +907,7 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
     };
     let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
-        .wait_with(Arc::new(held.clone()))
+        .time_with(Arc::new(held.clone()))
         .rejoin_on(backoff)
         .bus_over(Flaky::over(&store, 1), [subscription])
         .start()
@@ -969,7 +972,7 @@ async fn the_hosts_serve_report_callback_is_told_each_failure_and_each_item() {
     let told = reports.clone();
     let app = App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
-        .wait_with(Arc::new(held.clone()))
+        .time_with(Arc::new(held.clone()))
         .on_serve_report(move |report| told.told(report))
         .bus_over(Flaky::over(&store, 1), [subscription])
         .start()
@@ -1163,7 +1166,7 @@ async fn served_seen(
     let told = reports.clone();
     App::builder(Arc::new(store.clone()), registry())
         .spawn_on(crate::counted::current())
-        .wait_with(Arc::new(held.clone()))
+        .time_with(Arc::new(held.clone()))
         .on_serve_report(move |report| told.told(report))
         .bus_over(Flaky::over(store.inner(), 0), [subscription])
         .start()

@@ -3,7 +3,7 @@ name = "angzarr-coordinator-base"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "The coordinators' shared vocabulary and the pipeline's rules, transport-free: Code, Coded and Refusal, the Upcast port and its drivers, Wait, Answer and Answered, the all-or-retry EndEdition driver, and the rules (conflict modes, the race and window caps, declaration checks, the edition-ended skip)"
+description = "The coordinators' shared vocabulary and the pipeline's rules, transport-free: Code, Coded and Refusal, the Upcast port and its drivers, Answer and Answered, and the rules (conflict modes, the race and window caps, declaration checks, the edition-ended skip)"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
