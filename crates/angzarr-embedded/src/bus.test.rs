@@ -266,7 +266,7 @@ fn work(
 }
 
 /// Command `id` depositing `cents` into account `n`.
-fn deposit(store: &impl crate::Store, registry: &Registry, n: u128, id: u128, cents: i64) {
+fn deposit(store: &impl crate::toys::Fed, registry: &Registry, n: u128, id: u128, cents: i64) {
     crate::toys::handle::<Account>(
         store,
         registry,

@@ -1067,9 +1067,12 @@ pub(crate) fn status_of_kernel(error: &KernelError) -> angzarr_proto::google::rp
 }
 
 /// [`status_of_kernel`] of a policy step's failure: a rejection
-/// FAILED_PRECONDITION, the policy's own failure INTERNAL.
+/// FAILED_PRECONDITION, the policy's own failure INTERNAL, and so is a
+/// malformed book the kernel refused of it: the policy's bug
+/// ([`StepError::recovery`]), never its caller's invalid input.
 pub(crate) fn status_of_step(error: &StepError) -> angzarr_proto::google::rpc::Code {
     match error {
+        StepError::Kernel(KernelError::Malformed(_)) => angzarr_proto::google::rpc::Code::Internal,
         StepError::Kernel(error) => status_of_kernel(error),
         StepError::Rejected(_) => angzarr_proto::google::rpc::Code::FailedPrecondition,
         StepError::PolicyFailed(_) => angzarr_proto::google::rpc::Code::Internal,

@@ -27,11 +27,53 @@ pub struct Driven<'k> {
     kernel: Kernel<'k>,
     served: bool,
     told: Option<&'k Told>,
+    reports: Option<&'k Reports>,
 }
 
 /// A host's observer of what each drive reports, as a serve reports it:
 /// a reaction's failure, no caller's answer, is seen here.
 pub type Told = dyn Fn(&angzarr_bus::Report<'_>) + Send + Sync;
+
+/// The failures each drive of a [`Driven`] reported, kept in the order
+/// reported ([`Driven::reporting_to`]): where a test reads a reaction's
+/// failure, its cause and the status a caller of the step would have been
+/// answered, since a call's answer is its own decision alone.
+#[derive(Default)]
+pub struct Reports(std::sync::Mutex<Vec<angzarr_bus::Failed>>);
+
+impl Reports {
+    /// Nothing reported yet.
+    pub fn new() -> Reports {
+        Reports::default()
+    }
+
+    /// `report` kept, if it is a failure.
+    pub fn keep(&self, report: &angzarr_bus::Report<'_>) {
+        if let angzarr_bus::Report::Failed(failed) = report {
+            self.locked().push((*failed).clone());
+        }
+    }
+
+    /// Every failure reported, in order.
+    pub fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.locked().clone()
+    }
+
+    /// The failures of subscription `name`, in order.
+    pub fn of(&self, name: &str) -> Vec<angzarr_bus::Failed> {
+        let failed = self.locked();
+        (failed.iter())
+            .filter(|failed| failed.subscription == name)
+            .cloned()
+            .collect()
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, Vec<angzarr_bus::Failed>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 impl<'k> Driven<'k> {
     /// `kernel`, its receivers fed by the bus ([`Kernel::fed_by_bus`]),
@@ -41,6 +83,7 @@ impl<'k> Driven<'k> {
             kernel: kernel.fed_by_bus(),
             served: false,
             told: None,
+            reports: None,
         }
     }
 
@@ -51,12 +94,20 @@ impl<'k> Driven<'k> {
             kernel: kernel.fed_by_bus(),
             served: true,
             told: None,
+            reports: None,
         }
     }
 
     /// Each drive's reports told to `told`, the host's observer.
     pub fn told(mut self, told: &'k Told) -> Driven<'k> {
         self.told = Some(told);
+        self
+    }
+
+    /// Each drive's failures kept in `reports`, beside what
+    /// [`Driven::told`] is told.
+    pub fn reporting_to(mut self, reports: &'k Reports) -> Driven<'k> {
+        self.reports = Some(reports);
         self
     }
 
@@ -177,6 +228,25 @@ impl<'k> Driven<'k> {
         answered
     }
 
+    /// [`Kernel::purge`], then the drive: the tombstone handed to the
+    /// projectors by the bus, as a commit's events are.
+    pub async fn purge<S>(
+        &self,
+        store: &S,
+        stream: crate::StreamRef<'_>,
+        expected: u64,
+        sampled: &Sampled,
+    ) -> Result<u64, Failure<Infallible>>
+    where
+        S: Store + Outbox + Processed + Changes + FeedCursors + angzarr_ports::Purge,
+    {
+        let since = cursor(store).await;
+        let purged = self.kernel.purge(store, stream, expected, sampled).await;
+        // A drive's own failure is never the caller's (an App reports it).
+        let _undriven = self.drive(store, since, None).await;
+        purged
+    }
+
     /// The bus over `store` driven from `since` (the restart read, when
     /// `None`) until it is quiet: its failure, if it met one. Panics on a
     /// registry whose receivers the bus refuses. A call
@@ -207,8 +277,11 @@ impl<'k> Driven<'k> {
             Some(cursor) => angzarr_bus::Since::After(cursor),
             None => angzarr_bus::Since::Restart,
         };
-        let told = self.told;
+        let (told, reports) = (self.told, self.reports);
         let report = move |report: &angzarr_bus::Report<'_>| {
+            if let Some(reports) = reports {
+                reports.keep(report);
+            }
             if let Some(told) = told {
                 told(report);
             }

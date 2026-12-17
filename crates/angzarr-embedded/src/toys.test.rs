@@ -1721,10 +1721,12 @@ pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
 
 // ---------------------------------------------------------------- running
 
-/// Handle `book` through the kernel over `store`, with the registry's
-/// policies and no projections, logging dead letters to nowhere the test reads.
+/// Handle `book` through the kernel over `store`, its reactions run on the
+/// bus sync inline as an App given no bus runs them
+/// ([`crate::testing::Driven`]), logging dead letters to nowhere the test
+/// reads.
 pub fn handle<D: Aggregate>(
-    store: &impl Store,
+    store: &impl Fed,
     registry: &Registry,
     book: CommandBook,
     sampled: &Sampled,
@@ -1733,13 +1735,14 @@ pub fn handle<D: Aggregate>(
     let kernel = crate::Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries());
-    kernel.handle::<D, _>(store, book, sampled).ready()
+    let driven = crate::testing::Driven::new(kernel);
+    driven.handle::<D, _>(store, book, sampled).ready()
 }
 
 /// Record `book` through the kernel over `store`, as [`handle`] handles a
 /// command.
 pub fn record<D: Aggregate>(
-    store: &impl Store,
+    store: &impl Fed,
     registry: &Registry,
     book: ReferenceBook,
     sampled: &Sampled,
@@ -1748,7 +1751,28 @@ pub fn record<D: Aggregate>(
     let kernel = crate::Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries());
-    kernel.record::<D, _>(store, book, sampled).ready()
+    let driven = crate::testing::Driven::new(kernel);
+    driven.record::<D, _>(store, book, sampled).ready()
+}
+
+/// A store a bus is fed from: its outbox, its positions, its change feed
+/// and its restart cursors ([`crate::testing::Driven`]).
+pub trait Fed:
+    Store
+    + crate::Outbox
+    + angzarr_ports::Processed
+    + angzarr_ports::Changes
+    + angzarr_ports::FeedCursors
+{
+}
+
+impl<S> Fed for S where
+    S: Store
+        + crate::Outbox
+        + angzarr_ports::Processed
+        + angzarr_ports::Changes
+        + angzarr_ports::FeedCursors
+{
 }
 
 /// What an accepted command came to. Panics on a refusal.
@@ -1896,7 +1920,7 @@ pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
 
 /// An open account `n` holding `cents`, through the kernel: commands 1 and
 /// 2 (open, then deposit) at seconds 10 and 11.
-pub fn opened(store: &impl Store, registry: &Registry, n: u128, cents: i64) {
+pub fn opened(store: &impl Fed, registry: &Registry, n: u128, cents: i64) {
     handle::<Account>(
         store,
         registry,
@@ -2032,6 +2056,21 @@ impl crate::toys::DeclaredPolicy for Undecodable {
     const NAME: &'static str = "undecodable";
     const SENDS: &'static [crate::markup::TypeName] =
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+}
+
+/// The one failure the drives reported of subscription `name`
+/// ([`crate::testing::Reports`]): where a reaction's failure is read, its
+/// cause and the status a caller of the step would have been answered.
+#[track_caller]
+pub fn one_failure(reports: &crate::testing::Reports, name: &str) -> angzarr_bus::Failed {
+    let failed = reports.of(name);
+    assert_eq!(
+        failed.len(),
+        1,
+        "one failure of {name}: {:?}",
+        reports.failed()
+    );
+    failed.into_iter().next().unwrap()
 }
 
 /// The one letter of `letters`.
