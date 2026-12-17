@@ -33,6 +33,8 @@ struct Db {
     crash_before_commit: Option<u64>,
     /// Its database cannot be opened: every position query fails.
     closed: bool,
+    /// Its business code is broken: every book fails, a bug, until mended.
+    broken: bool,
     /// How many position queries it was asked.
     asked: usize,
     /// Every sequence it was handed, applied or ignored, in order.
@@ -200,6 +202,9 @@ impl crate::angzarr_router::router::ProjectorHandler for Viewed {
         let mut db = self.db();
         db.handed
             .extend(book.pages.iter().map(EventPage::plain_sequence));
+        if db.broken {
+            return Err(CodedError::bug("toy-view-down", []));
+        }
         let held = db.positions.get(&row(&stream)).map(|(_, at)| *at);
         let fresh: Vec<&EventPage> = (book.pages.iter())
             .filter(|page| held.is_none_or(|held| page.plain_sequence() > held))
@@ -713,3 +718,8 @@ async fn a_self_positioned_registry_projector_keeps_its_own_position_driven_or_s
         assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
     }
 }
+
+/// Every path the runtime moves a self-positioned projector on, run with
+/// the store's positions for it forbidden.
+#[path = "kept_off.test.rs"]
+mod off;
