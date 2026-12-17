@@ -180,6 +180,12 @@ pub use status::{
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};
 
+/// The `tracing` target of a listener that ended: at error, naming the
+/// listener (`listener`), whether the server was still running
+/// (`early`) and tonic's text (`ext_err_txt`, empty for a listener whose
+/// connections ended).
+pub const LISTENER: &str = "angzarr_coordinator_grpc::listener";
+
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,
 /// its ids under the crate's package name; `coded_diagnostic::build`).
