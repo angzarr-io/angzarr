@@ -142,7 +142,8 @@ impl<'k> Kernel<'k> {
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters);
         let relayed = run.relay_owed_of(&mut port, owner).await;
-        self.settled_on_open(run, &mut port, relayed).await
+        self.settled_on_open(run, (&mut port, owner.name()), relayed)
+            .await
     }
 
     /// What opening a subscription answers of `relayed`, the owed work it
@@ -152,11 +153,12 @@ impl<'k> Kernel<'k> {
     /// everywhere"); and an upcaster that could not be reached, UNAVAILABLE
     /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, what needed it left owed
     /// (upcasting.md §5), once the letters are kept. A step's own failure
-    /// is the kernel's, dead-lettered or left owed, and answered `Ok`.
+    /// is the kernel's, dead-lettered or left owed, answered `Ok` and
+    /// logged ([`crate::log::relay_failed`]), naming `owner`.
     async fn settled_on_open<S: Store>(
         &self,
         run: Run<'_>,
-        port: &mut StorePort<'_, S>,
+        (port, owner): (&mut StorePort<'_, S>, &str),
         relayed: Result<(), Failed>,
     ) -> Result<(), KernelError> {
         let failed = match self.settled(run, port, relayed).await {
@@ -171,7 +173,11 @@ impl<'k> Kernel<'k> {
                     ..
                 },
             )) => Some(error),
-            _ => None,
+            Some(own) => {
+                crate::log::relay_failed(owner, &own);
+                None
+            }
+            None => None,
         };
         port.write_letters(None).await.map_err(KernelError::Store)?;
         unreached.map_or(Ok(()), Err)

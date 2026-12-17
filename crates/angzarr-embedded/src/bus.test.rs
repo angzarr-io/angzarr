@@ -1104,7 +1104,7 @@ async fn a_pending_outbox_entry_is_relayed_when_the_policy_is_next_served() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
     let registry = registry();
-    opened(store.inner(), &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+    opened(store.inner(), &registry, 1, 5);
     let kernel = kernel(&registry);
     // The first event's outbox write lands, its relay's step does not.
     store.fail([Fault::Sound, Fault::Unavailable]);
@@ -3592,7 +3592,7 @@ async fn an_owed_output_is_sent_when_the_process_manager_is_next_served() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
     let registry = registry();
-    opened(store.inner(), &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+    opened(store.inner(), &registry, 1, 5);
     let kernel = kernel(&registry);
     // The step's write lands, its output's step does not.
     store.fail([Fault::Sound, Fault::Unavailable]);

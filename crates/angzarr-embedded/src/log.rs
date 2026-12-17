@@ -77,6 +77,14 @@
 //!   one the change feed no longer keeps, its start's catch-up skipped)
 //!   is at error: its handler's chain waits on it.
 //!
+//! - a relayed step's own failure (not the store's, nor an upcaster
+//!   unreached, which are answered): opening a subscription, as each
+//!   serve and each drive does, relays what its policy or process manager
+//!   left owed in the outbox, and a step's own failure is answered `Ok`,
+//!   dead-lettered or left owed again. At warn under [`RELAY`], naming the
+//!   owner ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its
+//!   code and args ([`ERROR`]).
+//!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
 //!   14.164): at error under [`CHILD`], naming the component
@@ -438,5 +446,18 @@ pub fn unstarted(unstarted: &Unstarted) {
         reason = %unstarted.code(),
         error = %unstarted,
         "a bus subscription not started",
+    );
+}
+
+/// A relayed step of `owner`'s owed output that failed on its own,
+/// `failure`, at warn under [`RELAY`]: answered `Ok`, dead-lettered or
+/// left owed again.
+pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
+    tracing::warn!(
+        target: RELAY,
+        component = %owner,
+        reason = %failure.code(),
+        error = %failure,
+        "a relayed step of owed output failed",
     );
 }
