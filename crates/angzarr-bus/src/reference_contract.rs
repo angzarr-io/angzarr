@@ -156,15 +156,15 @@ where
             Ok(()) => Answer::Handled,
             // Driven, a failure is owed: never passed; a bug dead-lettered
             // all the same (14.171 Q1).
-            Err(Failing::Retryable(report)) if item.driven => Answer::Held(report),
+            Err(Failing::Retryable(report)) if item.driven => Answer::Held(report.into()),
             Err(Failing::Bug(report)) if item.driven => {
                 self.letters.fetch_add(1, Ordering::SeqCst);
-                Answer::Held(report)
+                Answer::Held(report.into())
             }
-            Err(Failing::Retryable(report)) if !item.last => Answer::Held(report),
+            Err(Failing::Retryable(report)) if !item.last => Answer::Held(report.into()),
             Err(Failing::Retryable(report) | Failing::Bug(report)) => {
                 self.letters.fetch_add(1, Ordering::SeqCst);
-                Answer::Passed(report)
+                Answer::Passed(report.into())
             }
         }
     }
@@ -181,12 +181,12 @@ where
             // position stays (14.171 Q1).
             Err(report) if item.driven => {
                 self.letters.fetch_add(1, Ordering::SeqCst);
-                return Answer::Held(report);
+                return Answer::Held(report.into());
             }
             Err(report) => {
                 self.letters.fetch_add(1, Ordering::SeqCst);
                 return match self.output(name, &position, None).await {
-                    Ok(()) => Answer::Passed(report),
+                    Ok(()) => Answer::Passed(report.into()),
                     Err(error) => Answer::held_or_lost(error),
                 };
             }

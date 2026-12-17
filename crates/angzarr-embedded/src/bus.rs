@@ -66,7 +66,6 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{tombstone, Time};
 use angzarr_proto::v1::{ComponentDescriptor, ComponentKind, Cover};
 use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProcessManagerHandler};
-use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
 use super::check::Sampled;
@@ -728,7 +727,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             let next = item.sequence + 1;
             let pages = vec![item.page.clone()];
             match project_request(catalog, item.stream, pages, next).await {
-                Err(error) => return Answer::Held(Report::of(&error)),
+                Err(error) => return Answer::Held(crate::error::fault_of_kernel(&error)),
                 Ok(request) => {
                     let book = request.events.unwrap_or_default();
                     // A fork page is never handed, but its sequence counts.
@@ -819,7 +818,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if let Some(cause) = failure.lost_cause() {
             return Answer::Lost(cause.clone());
         }
-        let failure = Report::of(&failure);
+        let failure = crate::error::fault_of(&failure);
         let at = match StreamRef::try_from(item.stream) {
             Ok(stream) => {
                 let position = PositionKey {

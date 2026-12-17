@@ -126,6 +126,7 @@ use angzarr_ports::{
     BoxFuture, CommitSignal, EventRead, EventStore, MaybeSend, MaybeSync, Processed, StoreError,
     Time,
 };
+use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::{Diagnostic, Report as Cause};
 
@@ -186,6 +187,39 @@ pub struct Item<'a> {
     pub page: &'a EventPage,
 }
 
+/// Why a handler's step failed, as it answered: its cause (its own reason
+/// and args) and its status, the gRPC code its answer carried; none for a
+/// failure no handler answered (a store's, the hub's own). Reported as
+/// it is ([`Failed`]): a host's observer sees what a caller of the step
+/// would have been answered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fault {
+    /// Its reason and args.
+    pub cause: Cause,
+    /// The status it was answered with.
+    pub status: Option<Code>,
+}
+
+impl Fault {
+    /// `cause`, answered with `status`.
+    pub fn of(cause: Cause, status: Code) -> Fault {
+        Fault {
+            cause,
+            status: Some(status),
+        }
+    }
+}
+
+impl From<Cause> for Fault {
+    /// A failure no handler answered: no status.
+    fn from(cause: Cause) -> Fault {
+        Fault {
+            cause,
+            status: None,
+        }
+    }
+}
+
 /// A handler's answer, as the hub settles it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {
@@ -193,9 +227,9 @@ pub enum Answer {
     Handled,
     /// Failed and dead-lettered (its letter kept): the position moves past
     /// it all the same.
-    Passed(Cause),
+    Passed(Fault),
     /// Failed and held: the position stays, and it is delivered again.
-    Held(Cause),
+    Held(Fault),
     /// Not handed, its handler stopped (its stream parked, or the handler
     /// halted): the delivery is settled and dropped, the position stays
     /// where it was, and nothing of the stream is handed until a catch-up
@@ -220,7 +254,7 @@ impl Answer {
     pub fn held_or_lost(error: StoreError) -> Answer {
         match error {
             StoreError::Lost { cause } => Answer::Lost(cause),
-            error => Answer::Held(Cause::of(&error)),
+            error => Answer::Held(Cause::of(&error).into()),
         }
     }
 }
@@ -1044,9 +1078,10 @@ where
         at: usize,
         stream: &Cover,
         sequence: Option<u64>,
-        cause: Cause,
+        fault: impl Into<Fault>,
         outcome: Outcome,
     ) {
+        let Fault { cause, status } = fault.into();
         // A handler's failure (or a miss) that keeps the position holds
         // its stream until the position moves; the hub's own failure, at
         // no sequence, holds none.
@@ -1062,6 +1097,7 @@ where
             stream: stream.clone(),
             sequence,
             cause,
+            status,
             outcome,
         };
         self.report(&Report::Failed(&failed));
@@ -1511,8 +1547,8 @@ where
         let answer = self.hand(at, item).await;
         drop(slot);
         let settle = match answer {
-            Answer::Held(cause) => {
-                self.holds(at, stream, (sequence, attempt), cause, waiters);
+            Answer::Held(fault) => {
+                self.holds(at, stream, (sequence, attempt), fault, waiters);
                 return Ok(false);
             }
             Answer::Dropped => {
@@ -1544,10 +1580,10 @@ where
         at: usize,
         stream: &Cover,
         (sequence, attempt): (u64, u32),
-        cause: Cause,
+        fault: Fault,
         waiters: Vec<Waiter>,
     ) {
-        self.fail(at, stream, Some(sequence), cause, Outcome::Held);
+        self.fail(at, stream, Some(sequence), fault, Outcome::Held);
         self.runs[at].attempted(stream, sequence);
         let held = self.held(at, stream, attempt);
         for waiter in waiters {
@@ -1596,8 +1632,8 @@ where
         run.moved.fetch_add(1, Ordering::SeqCst);
         self.shared.standing.release(&run.pool.name, stream);
         match answer {
-            Answer::Passed(cause) => {
-                self.fail(at, stream, Some(sequence), cause, Outcome::Passed);
+            Answer::Passed(fault) => {
+                self.fail(at, stream, Some(sequence), fault, Outcome::Passed);
                 Ok(Settle::DeadLettered)
             }
             _ => {

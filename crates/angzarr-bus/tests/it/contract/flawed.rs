@@ -368,7 +368,7 @@ impl Flawed<'_> {
                 Answer::Held(cause)
             }
             (Some(Flaw::LostHeld), Answer::Lost(cause)) => {
-                Answer::Held(Report::of(&StoreError::Lost { cause }))
+                Answer::Held(Report::of(&StoreError::Lost { cause }).into())
             }
             (_, answer) => answer,
         }
@@ -452,7 +452,7 @@ impl Dispatch for Flawed<'_> {
                     sequence: Some(angzarr_proto::v1::Sequence::at(item.sequence)),
                 };
                 match policy.react.react(&trigger).await {
-                    Err(cause) => Answer::Held(cause),
+                    Err(cause) => Answer::Held(cause.into()),
                     Ok(_) => self.inner.react(policy, name, item).await,
                 }
             }

@@ -54,8 +54,11 @@ pub struct Failed {
     pub stream: Cover,
     /// The event's sequence.
     pub sequence: Option<u64>,
-    /// Why.
+    /// Why: the failing step's own reason and args.
     pub cause: Cause,
+    /// The status the failing step answered (a caller of it would have
+    /// been answered so); none for a failure no handler answered.
+    pub status: Option<angzarr_proto::google::rpc::Code>,
     /// What became of it.
     pub outcome: Outcome,
 }

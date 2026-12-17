@@ -300,3 +300,56 @@ async fn the_same_registration_runs_served() {
     );
     assert_eq!(position(&store, "bookkeeping", &cover("account", 1)), 1);
 }
+
+/// A projector whose view is away: every book is UNAVAILABLE, its own
+/// reason `toy-view-away`.
+struct Away;
+
+impl crate::angzarr_router::router::ProjectorHandler for Away {
+    fn name(&self) -> &str {
+        "away"
+    }
+
+    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
+        let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
+        Err(CodedError::retryable_bug(unavailable, "toy-view-away", []))
+    }
+}
+
+/// Why: a reaction's failure is no longer the caller's answer (decision
+/// 14.171); a host sees it in the bus's reports, its observer. So the
+/// report says what the inline answer said: the failing step's reason
+/// and its status, here UNAVAILABLE with the handler's unhandled error,
+/// `toy-view-away` its cause.
+#[tokio::test]
+async fn a_failure_report_carries_the_failing_steps_reason_and_status() {
+    use angzarr_proto::google::rpc::Code;
+    let (store, letters) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let mut registry = crate::toys::registry();
+    registry.handler_projector(&["account"], Away).unwrap();
+    let kernel = fed(&registry, &letters);
+    let bus = bus(&store, &kernel);
+    let cursor = store.changes_cursor().await.unwrap();
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let answer = kernel.handle::<Account, _>(&store, book, &at(11)).await;
+    assert!(answer.ok().is_some());
+    let failed = Arc::new(Mutex::new(Vec::<angzarr_bus::Failed>::new()));
+    let told = Arc::clone(&failed);
+    let report = move |report: &angzarr_bus::Report<'_>| {
+        if let angzarr_bus::Report::Failed(failed) = report {
+            told.lock()
+                .unwrap()
+                .push(angzarr_bus::Failed::clone(failed));
+        }
+    };
+    bus.drive(Since::After(&cursor), report)
+        .await
+        .expect("driven");
+    let failed = failed.lock().unwrap().clone();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].status, Some(Code::Unavailable));
+    let cause = &failed[0].cause;
+    let code = coded_diagnostic::Diagnostic::code(cause);
+    assert_eq!(code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert!(format!("{cause:?}").contains("toy-view-away"), "{cause:?}");
+}

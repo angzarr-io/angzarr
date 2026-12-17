@@ -22,5 +22,5 @@ fn a_lost_store_under_a_step_answers_lost_with_its_cause() {
 fn any_other_store_failure_under_a_step_answers_held() {
     let transient = StoreError::transient(cause());
     let answer = Answer::held_or_lost(transient.clone());
-    assert_eq!(answer, Answer::Held(Cause::of(&transient)));
+    assert_eq!(answer, Answer::Held(Cause::of(&transient).into()));
 }

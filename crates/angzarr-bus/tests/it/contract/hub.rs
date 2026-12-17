@@ -200,7 +200,7 @@ impl Spy {
             }
         } || self.failing_always.load(Ordering::SeqCst);
         if fails {
-            return Answer::Held(Report::new("angzarr-bus-test-held"));
+            return Answer::Held(Report::new("angzarr-bus-test-held").into());
         }
         let mut seen = self.seen.lock().unwrap();
         seen.handed.push((item.sequence, marker));

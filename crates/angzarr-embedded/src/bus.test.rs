@@ -2564,8 +2564,8 @@ fn served_first_under(
         (at(30).now, crate::driver::Driver::Served),
     );
     let failure = served.ready().err().map(|answer| match answer {
-        angzarr_bus::Answer::Passed(report) => (report, true),
-        angzarr_bus::Answer::Held(report) => (report, false),
+        angzarr_bus::Answer::Passed(fault) => (fault.cause, true),
+        angzarr_bus::Answer::Held(fault) => (fault.cause, false),
         other => panic!("a projector's own failure is passed or held: {other:?}"),
     });
     (failure, log.letters())
@@ -4092,7 +4092,11 @@ fn a_store_failure_under_a_served_step_is_lost_only_when_the_store_is() {
     let transient = StoreError::transient(cause());
     let held = crate::handle::served::store_failed(transient.clone());
     let report = coded_diagnostic::Report::of(&crate::KernelError::Store(transient));
-    assert_eq!(held, Answer::Held(report));
+    let unavailable = angzarr_proto::google::rpc::Code::Unavailable;
+    assert_eq!(
+        held,
+        Answer::Held(angzarr_bus::Fault::of(report, unavailable))
+    );
 }
 
 /// Decision 14.164: the kernel's dispatch answers the bus [`Answer::Lost`]

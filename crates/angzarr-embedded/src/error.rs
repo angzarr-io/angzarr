@@ -1033,3 +1033,71 @@ impl Diagnostic for UpcastError {
 #[cfg(test)]
 #[path = "error.test.rs"]
 mod tests;
+
+/// The status a failure stands for on the wire, as its caller would be
+/// answered: the router's own where the kernel gives one
+/// ([`KernelError::as_coded`]), else its recovery's (a malformed input
+/// INVALID_ARGUMENT, a business refusal FAILED_PRECONDITION, a retryable
+/// failure UNAVAILABLE, a bug INTERNAL). What a bus's failure report
+/// carries of a step that failed with no caller left (decision 14.171).
+pub(crate) fn status_of_kernel(error: &KernelError) -> angzarr_proto::google::rpc::Code {
+    match error {
+        KernelError::Router(coded) => wire(coded.grpc),
+        error => match error.as_coded() {
+            Some(coded) => wire(coded.grpc),
+            None => by_recovery(error.recovery()),
+        },
+    }
+}
+
+/// [`status_of_kernel`] of a policy step's failure: a rejection
+/// FAILED_PRECONDITION, the policy's own failure INTERNAL.
+pub(crate) fn status_of_step(error: &StepError) -> angzarr_proto::google::rpc::Code {
+    match error {
+        StepError::Kernel(error) => status_of_kernel(error),
+        StepError::Rejected(_) => angzarr_proto::google::rpc::Code::FailedPrecondition,
+        StepError::PolicyFailed(_) => angzarr_proto::google::rpc::Code::Internal,
+    }
+}
+
+/// The status recovery `recovery` stands for.
+fn by_recovery(recovery: Recovery) -> angzarr_proto::google::rpc::Code {
+    use angzarr_proto::google::rpc::Code;
+    match recovery {
+        Recovery::Invalid => Code::InvalidArgument,
+        Recovery::Business => Code::FailedPrecondition,
+        Recovery::Retry => Code::Unavailable,
+        Recovery::Bug => Code::Internal,
+    }
+}
+
+/// The router's status as the wire's code.
+fn wire(code: angzarr_router::error::GrpcCode) -> angzarr_proto::google::rpc::Code {
+    use angzarr_proto::google::rpc::Code;
+    Code::try_from(code as i32).unwrap_or(Code::Unknown)
+}
+
+/// `failure`, a served step's that no caller is left to be answered, as a
+/// bus's fault: a step down the chain's own error (its reason and status,
+/// not the chain's wrapper), else the kernel's.
+pub(crate) fn fault_of<R>(failure: &Failure<R>) -> angzarr_bus::Fault
+where
+    Failure<R>: Diagnostic,
+{
+    match failure {
+        Failure::Downstream(downstream) => angzarr_bus::Fault::of(
+            Report::of(&downstream.error),
+            status_of_step(&downstream.error),
+        ),
+        Failure::Kernel(error) => {
+            angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))
+        }
+        failure => angzarr_bus::Fault::of(Report::of(failure), by_recovery(failure.recovery())),
+    }
+}
+
+/// A kernel's failure in a served step, as a bus's fault: its reason and
+/// its status ([`status_of_kernel`]).
+pub(crate) fn fault_of_kernel(error: &KernelError) -> angzarr_bus::Fault {
+    angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))
+}

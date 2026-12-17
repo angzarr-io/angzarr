@@ -259,7 +259,11 @@ impl<'k> Kernel<'k> {
                         let cover = book.cover.clone().unwrap_or_default();
                         self.memory.hold(name, &cover);
                         let passed = crate::sync::DeadlinePassed { deadline };
-                        return Err(BusAnswer::Held(Report::of(&passed)));
+                        let code = angzarr_proto::google::rpc::Code::DeadlineExceeded;
+                        return Err(BusAnswer::Held(angzarr_bus::Fault::of(
+                            Report::of(&passed),
+                            code,
+                        )));
                     }
                 }
             }
@@ -281,7 +285,7 @@ impl<'k> Kernel<'k> {
             Err(failed) => failed,
         };
         let error = KernelError::Router(error);
-        let failure = Report::of(&error);
+        let failure = crate::error::fault_of_kernel(&error);
         // A retryable failure is held while retries remain; driven, none
         // do, and it is kept by no letter (see `crate::driver`).
         if retryable && (!last || !driver.moves_past()) {
@@ -304,7 +308,7 @@ impl<'k> Kernel<'k> {
             };
         }
         let mut port = self.port(store, &letters);
-        let passes = self.projector_passes(name, &failure);
+        let passes = self.projector_passes(name, &failure.cause);
         if let (false, Some((stream, _))) = (passes, at) {
             let halts = self.halts_of(name);
             alert_halt(halts, self.registry, &mut port, (name, stream)).await;
@@ -439,7 +443,7 @@ fn trigger_of(delivered: &Identified) -> EventRef {
 pub(crate) fn store_failed(error: StoreError) -> BusAnswer {
     match error {
         StoreError::Lost { cause } => BusAnswer::Lost(cause),
-        error => BusAnswer::Held(Report::of(&KernelError::Store(error))),
+        error => BusAnswer::Held(crate::error::fault_of_kernel(&KernelError::Store(error))),
     }
 }
 

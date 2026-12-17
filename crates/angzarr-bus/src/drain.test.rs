@@ -63,6 +63,7 @@ fn failed(subscription: &str, stream: &Cover, sequence: u64, outcome: Outcome) -
         stream: stream.clone(),
         sequence: Some(sequence),
         cause: Cause::new("angzarr-bus-test-failed"),
+        status: None,
         outcome,
     }
 }

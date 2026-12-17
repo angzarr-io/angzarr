@@ -15,6 +15,7 @@ fn failed(subscription: &str, sequence: Option<u64>) -> Failed {
         },
         sequence,
         cause: Cause::new("angzarr-bus-test-failed"),
+        status: None,
         outcome: Outcome::Held,
     }
 }
