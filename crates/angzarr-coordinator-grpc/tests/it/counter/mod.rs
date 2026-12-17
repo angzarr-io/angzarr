@@ -12,7 +12,7 @@ use angzarr_coordinator::{
     AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied,
     Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
 };
-use angzarr_coordinator_base::{Answer, Answered, Backoff, Code, Coded, Wait};
+use angzarr_coordinator_base::{Answer, Answered, Code, Coded};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Write};
@@ -169,19 +169,6 @@ fn projected(answered: Answered, projectors: Vec<String>) -> Synced {
     }
 }
 
-/// A timer on tokio's clock, with no jitter.
-struct Tokio;
-
-impl Wait for Tokio {
-    fn wait(&self, backoff: std::time::Duration) -> BoxFuture<'_, ()> {
-        Box::pin(tokio::time::sleep(backoff))
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
-}
-
 impl Commands for Counter {
     type Failure = Coded;
 
@@ -289,21 +276,12 @@ impl Commands for Counter {
     }
 
     fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
+        // The counter's store is in memory: nothing it answers is worth a
+        // retry inside the call, so its failure is answered as it converts.
         Box::pin(async move {
-            let backoff = Backoff {
-                attempts: 3,
-                first: std::time::Duration::from_millis(1),
-                jitter: 0.0,
-            };
-            angzarr_coordinator_base::end_edition(
-                &*self.store,
-                &name,
-                &EventMeta::default(),
-                &Tokio,
-                backoff,
-            )
-            .await
-            .map(|_| ())
+            let meta = EventMeta::default();
+            let ended = angzarr_ports::Editions::end_edition(&*self.store, &name, &meta).await;
+            ended.map(|_| ()).map_err(|error| Coded::from(&error))
         })
     }
 }
