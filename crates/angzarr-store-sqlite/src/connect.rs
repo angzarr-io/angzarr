@@ -446,13 +446,13 @@ async fn held(
 /// `Floating::return_to_pool` runs `after_release` and then a ping (to
 /// "flush anything time-sensitive like transaction rollbacks") before it
 /// releases the connection to the next caller. A future dropped inside
-/// `begin_with` itself, after its `BEGIN` ran and before the `Transaction`
-/// exists (it awaits a check that the `BEGIN` took), leaves a transaction
-/// nobody owns: the store queues a `ROLLBACK` behind it as it lets the
-/// connection go ([`crate::returns`]), and the ping, behind that, answers
-/// only once it has run. `after_release` here rolls back, and waits for,
-/// whatever is open as the connection comes back, so a rollback that fails
-/// has the pool close the connection (`close_hard`), and closing a
+/// `begin_with` itself is covered by sqlx: the `Transaction` exists, open,
+/// before its `BEGIN` is sent (sqlx-core 0.9.1, `Transaction::begin`), and
+/// a `BEGIN` whose answer is never read is rolled back by the connection's
+/// thread (sqlx-sqlite 0.9.1, `Command::Begin`). `after_release` here
+/// rolls back, and waits for, whatever is open as the connection comes
+/// back (a transaction a host's code began by hand), so a rollback that
+/// fails has the pool close the connection (`close_hard`), and closing a
 /// connection ends its transaction; the pool does not replace it (see
 /// [`held`]). A connection that comes back outside any transaction, every
 /// call that ran to its end, goes back on the ping alone: the rollback

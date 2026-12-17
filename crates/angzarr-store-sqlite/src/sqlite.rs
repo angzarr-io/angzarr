@@ -181,27 +181,19 @@ impl Conn {
     /// its whole transaction on a connection outside any.
     ///
     /// The dropped transaction's own `ROLLBACK`, queued on the connection's
-    /// thread, runs before this one. sqlx counts the transaction open
-    /// until a `ROLLBACK` of its own succeeds (sqlx-sqlite 0.8.6,
-    /// `Command::Rollback`), so where SQLite ended it first, and sqlx would
-    /// otherwise roll back a transaction that is not there at every later
-    /// take of the connection, one `BEGIN` gives sqlx's `ROLLBACK` a
-    /// transaction to end.
+    /// thread, runs before this one; where SQLite ended the transaction
+    /// first, sqlx's count of it ends there too (sqlx-sqlite 0.9.1,
+    /// `Command::Rollback`, outside any transaction), so the connection
+    /// comes out of the failure outside any. Where it does not (sqlx's
+    /// rollback failed with the transaction still open) and this one fails
+    /// too, that failure is answered.
     async fn rolled_back(&self, conn: &mut SqliteConnection) -> Result<(), StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
         // Fails, harmlessly, where the transaction has ended already.
-        sqlx::query("ROLLBACK").execute(&mut *conn).await.ok();
-        if <Sqlite as Database>::TransactionManager::get_transaction_depth(conn) > 0 {
-            self.sent.fetch_add(2, Ordering::Relaxed);
-            sqlx::query("BEGIN")
-                .execute(&mut *conn)
-                .await
-                .map_err(unavailable)?;
-            <Sqlite as Database>::TransactionManager::rollback(conn)
-                .await
-                .map_err(unavailable)?;
+        match sqlx::query("ROLLBACK").execute(&mut *conn).await {
+            Err(error) if conn.is_in_transaction() => Err(unavailable(error)),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// `body` in one deferred `BEGIN` on a connection of the calls' pool,

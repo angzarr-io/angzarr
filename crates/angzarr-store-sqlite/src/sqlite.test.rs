@@ -771,11 +771,11 @@ async fn a_write_holds_no_transaction_open_after_it_returns() {
     drop((a, b));
 }
 
-/// Leave on a connection of `store`'s what sqlx leaves behind when a call
-/// is cancelled inside `begin_with("BEGIN IMMEDIATE")`: the `BEGIN` ran,
-/// the driver counts the connection at depth 1, and no `Transaction`
-/// exists to roll it back; then give the connection back to the pool, as
-/// the dropped call does. No timing.
+/// Leave on a connection of `store`'s a transaction nobody owns: a
+/// `BEGIN IMMEDIATE` begun by hand, the driver counting the connection at
+/// depth 1, and no `Transaction` to roll it back; then give the
+/// connection back to the pool, as a host's code that let go of it would.
+/// No timing.
 async fn orphan(store: &SqliteStore) {
     let mut conn = store.connection().await.unwrap();
     <Sqlite as sqlx::Database>::TransactionManager::begin(
@@ -799,10 +799,9 @@ async fn orphaned(path: &Path) -> SqliteStore {
     store
 }
 
-/// A client that cancels a call drops the handler's future inside sqlx's
-/// `begin_with`, leaving a real `BEGIN IMMEDIATE` open on a connection with
-/// no owner: unended, it would hold the file's write lock and refuse every
-/// later `begin_with` on that connection ("attempted to call begin_with at
+/// Why: a connection given back holding a `BEGIN IMMEDIATE` nobody owns
+/// would, unended, hold the file's write lock and refuse every later
+/// `begin_with` on that connection ("attempted to call begin_with at
 /// non-zero transaction depth"). The pool rolls it back as the connection
 /// comes back, so the next write lands.
 #[tokio::test]
@@ -817,9 +816,9 @@ async fn a_write_after_an_orphaned_transaction_lands() {
     drop(reopened);
 }
 
-/// The same, reached the way a client reaches it: a write future dropped
-/// after each successive poll, so some drops fall inside `begin_with` and
-/// some elsewhere in the write. After every one the next write lands.
+/// Why: a client that cancels a call drops the handler's future at any
+/// point, some drops falling inside `begin_with` and some elsewhere in the
+/// write: after every one the next write lands.
 #[tokio::test]
 async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     let path = database();
@@ -857,6 +856,67 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     }
     assert!(finished, "the write ran to its end within the polls tried");
     drop(store);
+}
+
+/// Why: a call cancelled inside sqlx's `begin_with`, after its `BEGIN
+/// IMMEDIATE` ran and before its answer was read, must let go of the
+/// file's write lock by itself, with no later call on its connection: the
+/// store queues no rollback of its own as it lets a connection go
+/// (`returns::Taken`), and every other writer would wait on the lock until
+/// its busy timeout. sqlx 0.9 rolls such a `BEGIN` back on the
+/// connection's own thread (sqlx-sqlite 0.9.1, `Command::Begin`, its
+/// answer unacknowledged). Here the cancelled `BEGIN` is seen holding the
+/// lock before it is dropped, and the connection is never used again.
+#[tokio::test]
+async fn a_begin_cancelled_before_its_answer_lets_go_of_the_write_lock() {
+    let path = database();
+    let mut holder = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .connect()
+        .await
+        .unwrap();
+    let mut watcher = raw(&path).await;
+    sqlx::query("PRAGMA busy_timeout = 0")
+        .execute(&mut watcher)
+        .await
+        .unwrap();
+    {
+        let mut begin = std::pin::pin!(holder.begin_with("BEGIN IMMEDIATE"));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(begin.as_mut(), &mut cx).is_pending(),
+            "the BEGIN is sent, its answer unread"
+        );
+        while !write_lock_held(&mut watcher).await {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+    sqlx::query("PRAGMA busy_timeout = 5000")
+        .execute(&mut watcher)
+        .await
+        .unwrap();
+    watcher
+        .begin_with("BEGIN IMMEDIATE")
+        .await
+        .expect("the cancelled BEGIN let go of the write lock")
+        .rollback()
+        .await
+        .unwrap();
+    drop(holder);
+}
+
+/// Whether another connection holds the file's write lock, as `conn`
+/// (busy timeout 0) finds it: its own `BEGIN IMMEDIATE` refused busy.
+async fn write_lock_held(conn: &mut SqliteConnection) -> bool {
+    match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => {
+            tx.rollback().await.unwrap();
+            false
+        }
+        Err(sqlx::Error::Database(busy)) if busy.code().as_deref() == Some("5") => true,
+        Err(other) => panic!("not refused busy: {other}"),
+    }
 }
 
 /// Why: a connection given back to the pool inside a transaction nobody
