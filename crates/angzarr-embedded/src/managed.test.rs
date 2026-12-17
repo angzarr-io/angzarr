@@ -197,9 +197,11 @@ fn run(
     let page = book.page.as_mut().unwrap();
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(n));
-    let kernel = Kernel::new(registry)
-        .log_with(log)
-        .on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(registry)
+            .log_with(log)
+            .on_retryable(no_retries()),
+    );
     let _answered = kernel
         .handle::<Account, _>(store, book, &at(n as i64))
         .ready();

@@ -180,7 +180,7 @@ fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
         Some(GENERATED)
     );
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let Answer::Accepted(_) = kernel
         .handle::<Ledger, _>(&store, record_command(5), &at(1))
         .ready()
@@ -204,9 +204,11 @@ fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
     let registry = registry_with_ledger(&table);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries()),
+    );
     let failure = kernel
         .handle::<Ledger, _>(&store, record_command(5), &at(1))
         .ready()
@@ -227,9 +229,11 @@ fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
     let registry = registry_with_ledger(&table);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries()),
+    );
     let failure = kernel
         .handle::<Ledger, _>(&store, record_command(LEDGER_LIMIT + 1), &at(1))
         .ready()
@@ -323,7 +327,7 @@ fn a_hand_written_policy_runs_under_its_descriptors_name_sources_and_target() {
         ["bookkeeping"]
     );
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     for (seconds, book) in [(1, open()), (2, deposit(7))] {
         kernel
             .handle::<Account, _>(&store, book, &at(seconds))
@@ -430,7 +434,7 @@ fn a_hand_written_projector_is_named_and_sourced_by_its_descriptor() {
         ["balances"]
     );
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     kernel
         .handle::<Account, _>(&store, open(), &at(1))
         .ready()

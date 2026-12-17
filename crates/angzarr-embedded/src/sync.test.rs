@@ -234,7 +234,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     let view = View::held("balances", &barrier);
     let registry = with_views(&[&view]);
     let timer = Timer::never();
-    let kernel = Kernel::new(&registry).time_with(&timer);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).time_with(&timer));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -277,7 +277,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
 fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_once() {
     let (balances, audit) = (View::named("balances"), View::named("audit"));
     let registry = with_views(&[&audit, &balances]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances", "audit", "balances"]);
@@ -301,7 +301,7 @@ fn each_named_projector_answers_one_projection_a_name_listed_twice_waited_for_on
 fn a_projector_not_named_runs_as_handle_runs_it_and_answers_nothing() {
     let (balances, other) = (View::named("balances"), View::named("other"));
     let registry = with_views(&[&balances, &other]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -320,7 +320,7 @@ fn a_projector_that_answers_at_once_starts_no_timer() {
     let view = View::named("balances");
     let registry = with_views(&[&view]);
     let timer = Timer::firing();
-    let kernel = Kernel::new(&registry).time_with(&timer);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).time_with(&timer));
     let store = store();
 
     kernel
@@ -336,7 +336,7 @@ fn a_projector_that_answers_at_once_starts_no_timer() {
 fn a_duplicate_redelivery_answers_the_same_events_and_projections_and_waits_again() {
     let view = View::named("balances");
     let registry = with_views(&[&view]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -372,7 +372,7 @@ fn a_duplicate_redelivery_answers_the_same_events_and_projections_and_waits_agai
 fn a_handle_duplicate_still_runs_no_projector() {
     let view = View::named("balances");
     let registry = with_views(&[&view]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
@@ -418,7 +418,7 @@ fn refused(
 fn naming_no_projector_is_refused_before_anything_runs() {
     let view = View::named("balances");
     let registry = with_views(&[&view]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
 
     let failure = kernel
@@ -443,7 +443,7 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
     registry
         .handler_projector(&["ledger"], ledger_view.clone())
         .unwrap();
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
 
     for name in ["ledger-totals", "nobody"] {
@@ -471,7 +471,7 @@ fn naming_a_projector_not_subscribed_to_the_aggregate_is_refused_before_anything
 #[test]
 fn a_malformed_book_is_refused_as_handle_refuses_it() {
     let registry = with_views(&[&View::named("balances")]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
     let failure = kernel
         .handle_sync(
@@ -506,7 +506,7 @@ fn a_named_projector_that_fails_fails_the_call_its_decision_committed_and_a_rese
     view.fail_with(Some(view_store_down()));
     let registry = with_views(&[&view]);
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -646,7 +646,7 @@ fn a_named_projector_that_fails_is_tried_once() {
     let mut registry = registry();
     registry.handler_projector(&["account"], counting).unwrap();
     let timer = Timer::firing();
-    let kernel = Kernel::new(&registry).time_with(&timer);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).time_with(&timer));
     let store = store();
     kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
@@ -689,10 +689,12 @@ fn a_named_projector_still_running_at_the_deadline_fails_the_call_its_decision_c
     let log = MemoryDeadLetters::new();
     let timer = Timer::firing();
     let deadline = Duration::from_millis(250);
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .time_with(&timer)
-        .sync_within(Some(deadline));
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .time_with(&timer)
+            .sync_within(Some(deadline)),
+    );
     let store = store();
 
     let (names, sampled) = (names(&["balances"]), at(30));
@@ -721,7 +723,8 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     let view = View::held("balances", &barrier);
     let registry = with_views(&[&view]);
     let timer = Timer::firing();
-    let kernel = Kernel::new(&registry).time_with(&timer).sync_within(None);
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).time_with(&timer).sync_within(None));
     let store = store();
 
     let (names, sampled) = (names(&["balances"]), at(30));
@@ -756,9 +759,12 @@ fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
         None,
         "without the host's time the kernel times nothing"
     );
-    let set = Kernel::new(&registry).sync_within(Some(Duration::from_secs(2)));
+    let set = crate::testing::Driven::new(
+        Kernel::new(&registry).sync_within(Some(Duration::from_secs(2))),
+    );
     assert_eq!(set.sync_deadline(), Some(Duration::from_secs(2)));
-    let set_first = (Kernel::new(&registry).sync_within(None)).time_with(&timer);
+    let set_first =
+        crate::testing::Driven::new((Kernel::new(&registry).sync_within(None)).time_with(&timer));
     assert_eq!(set_first.sync_deadline(), None);
 }
 
@@ -766,7 +772,7 @@ fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
 fn a_decision_that_records_nothing_answers_an_empty_projection_for_each_name() {
     let view = View::named("balances");
     let registry = with_views(&[&view]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
     let nothing = command(cover("account", 1), AccountCmd::Sweep.to_any()).id(3);
 
@@ -796,7 +802,7 @@ fn handle_sync_is_a_send_future_over_a_send_store() {
         t
     }
     let registry = with_views(&[&View::named("balances")]);
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
     let names = names(&["balances"]);
     let synced = send(kernel.handle_sync(&store, deposit(3, 25), &names, &at(30)))
@@ -869,7 +875,7 @@ impl angzarr_router::router::ProjectorHandler for Panicking {
 fn a_named_projector_that_panics_fails_the_call_its_decision_committed() {
     let mut registry = registry();
     registry.handler_projector(&["account"], Panicking).unwrap();
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = store();
 
     let failure = kernel

@@ -477,7 +477,7 @@ async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
         }
     }
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = open(&path).await.unwrap();
     let resumed = kernel.resume(&store, &sampled(20)).await.unwrap();
     assert!(resumed.books().is_empty(), "a start runs nothing owed");
@@ -676,7 +676,7 @@ async fn a_starts_round_trips_do_not_grow_with_the_store() {
     registry.declared_policy(Bookkeeping).unwrap();
     let store = open_in_memory().await.unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let mut spent = Vec::new();
     let mut had = 0u128;
     for streams in [0u128, 20, 40] {
@@ -713,7 +713,7 @@ async fn the_behind_diagnostics_round_trips_grow_with_its_streams_not_their_even
     let plain = toys::registry();
     let store = open_in_memory().await.unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let behind = async |store: &SqliteStore| {
         let before = store.round_trips();
         let answered = kernel.behind_streams(store, "bookkeeping", None).await;
@@ -749,7 +749,7 @@ async fn a_resume_over_a_purged_stream_calls_no_policy_and_keeps_every_position(
     registry.declared_policy(Bookkeeping).unwrap();
     let store = open_in_memory().await.unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let [kept, purged] = [cover("account", 1), cover("account", 2)];
     for (n, account) in [&kept, &purged].into_iter().enumerate() {
         for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
@@ -810,7 +810,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_drains_past_its_t
     use angzarr_bus::Bus as _;
     let registry = toys::registry();
     let store = open_in_memory().await.unwrap();
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let purged = cover("account", 1);
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
         let book = toys::command(purged.clone(), cmd.to_any()).id(id);

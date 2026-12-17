@@ -362,7 +362,7 @@ fn a_letter_whose_component_is_not_running_is_replayed_failed_receiver_unknown()
     let parked = Parked::new(OnHandlerFailure::Park);
     let letter = parked.letter();
     let bare = registry();
-    let kernel = Kernel::new(&bare);
+    let kernel = crate::testing::Driven::new(Kernel::new(&bare));
     let replayed = (kernel.replay_dead_letter(&parked.store, letter.id, &at(30)))
         .ready()
         .unwrap();
@@ -1136,7 +1136,7 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     beside
         .handler_projector(&["account"], projector.clone())
         .unwrap();
-    let kernel = Kernel::new(&beside).on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(Kernel::new(&beside).on_retryable(no_retries()));
     let account = cover("account", 1);
     let keeper_at = position(&keeping.store, "keeper", &account);
     let kept = kernel

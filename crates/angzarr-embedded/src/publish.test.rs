@@ -83,7 +83,8 @@ fn every_step_is_published_after_its_commit_in_commit_order() {
     opened(&store, &registry, 1, 0);
     let recorder = Recorder::new(&store, false);
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).publish_to(&recorder);
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).publish_to(&recorder));
     let account_head = pages(&store, &cover("account", 1)).len() as u64;
     kernel
         .handle::<Account, _>(&store, deposit(), &at(30))
@@ -139,12 +140,14 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
         },
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .publish_to(&recorder)
-        .on_retryable(retry)
-        .time_with(&waits)
-        .metrics(&measured);
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .publish_to(&recorder)
+            .on_retryable(retry)
+            .time_with(&waits)
+            .metrics(&measured),
+    );
     let before = pages(&store, &cover("account", 1)).len();
     let logged = crate::testing::Logged::new();
     let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {

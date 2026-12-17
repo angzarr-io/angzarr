@@ -269,7 +269,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
     registry.declared_policy(Bookkeeping).unwrap();
     registry.declared_policy(Deeper).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -317,7 +317,7 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let metrics = angzarr_ports::metrics::Recorder::new();
-    let kernel = Kernel::new(&registry).metrics(&metrics);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).metrics(&metrics));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -352,7 +352,7 @@ fn a_command_to_an_edition_not_forked_is_refused_and_writes_nothing() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     let stream = cover_in("account", 1, "what-if");
     let open = command(stream.clone(), AccountCmd::Open.to_any());
@@ -608,7 +608,7 @@ fn a_hand_written_policy_translates_no_refusal() {
 fn a_book_for_another_aggregate_is_refused() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     let failure = kernel
         .handle::<Ledger, _>(
@@ -967,7 +967,7 @@ fn a_duplicate_runs_no_projector_and_commits_nothing() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &crate::toys::registry(), 1, 0);
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
@@ -1165,18 +1165,22 @@ fn a_kernel_parks_a_handlers_failure_by_default() {
     let park = crate::FailureSetting::default();
     assert_eq!(park.mode, OnHandlerFailure::Park);
     assert_eq!(park.park_bound.get(), 100);
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     assert_eq!(kernel.failure_setting("unlucky"), park);
-    let skip = Kernel::new(&registry).on_handler_failure(OnHandlerFailure::Skip);
+    let skip = crate::testing::Driven::new(
+        Kernel::new(&registry).on_handler_failure(OnHandlerFailure::Skip),
+    );
     assert_eq!(skip.failure_setting("unlucky").mode, OnHandlerFailure::Skip);
     let halt = crate::FailureSetting {
         mode: OnHandlerFailure::Halt,
         park_bound: std::num::NonZeroU32::new(3).unwrap(),
     };
     let own = crate::HandlerFailures::new().component("unlucky", halt);
-    let kernel = Kernel::new(&registry)
-        .on_handler_failure(OnHandlerFailure::Skip)
-        .handler_failures(&own);
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .on_handler_failure(OnHandlerFailure::Skip)
+            .handler_failures(&own),
+    );
     assert_eq!(kernel.failure_setting("unlucky"), halt);
     assert_eq!(kernel.failure_setting("other").mode, OnHandlerFailure::Skip);
 }
@@ -1450,9 +1454,11 @@ fn under_skip_one_call_hands_the_events_after_a_failure() {
     opened(&store, &plain, 1, 13);
     crate::toys::handle::<Account>(&store, &plain, deposit_to(1, 5), &at(20)).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(OnHandlerFailure::Skip);
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Skip),
+    );
     let caught = triggered(&kernel, &store, "unlucky", &at(30));
     assert_eq!(
         (caught.len(), caught[0].outcome, caught[0].dead_lettered),
@@ -1652,7 +1658,7 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
     let mut registry = registry();
     registry.declared_policy(DepositsOnly).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     for book in [
         command(cover("account", 1), AccountCmd::Open.to_any()).id(1),
@@ -1863,7 +1869,7 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
         .handler_projector(&["account"], two.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &crate::toys::registry(), 1, 7);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1897,7 +1903,7 @@ fn a_triggers_commands_are_indexed_in_target_order() {
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -2130,7 +2136,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     let mut registry = registry();
     registry.declared_policy(SweepNine).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = Recording::default();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     kernel
@@ -2258,7 +2264,7 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
         .declared_policy(AnsweringBookkeeping(std::sync::Arc::clone(&refusals)))
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     kernel
@@ -2620,7 +2626,7 @@ fn a_catch_up_runs_a_new_policy_over_its_sources_history() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 7);
     opened(&store, &plain, 2, 9);
@@ -2657,7 +2663,7 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     triggered(&kernel, &store, "bookkeeping", &at(30));
@@ -2677,9 +2683,11 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
 fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(crate::toys::no_retries());
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(crate::toys::no_retries()),
+    );
     let store = Recording::default();
     store.fail(failing(0, Fault::Unavailable));
     let failure = kernel
@@ -2783,7 +2791,7 @@ fn a_policy_steps_unavailable_store_is_run_again() {
 fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     use std::task::{Context, Poll, Waker};
     let registry = registry();
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let mut cx = Context::from_waker(Waker::noop());
     let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
     assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
@@ -2791,7 +2799,7 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     assert_eq!(kernel.time().now(), std::time::SystemTime::UNIX_EPOCH);
     assert_eq!(kernel.sync_deadline(), None);
     let waits = Waits::default();
-    let timed = Kernel::new(&registry).time_with(&waits);
+    let timed = crate::testing::Driven::new(Kernel::new(&registry).time_with(&waits));
     assert_eq!(timed.sync_deadline(), Some(crate::DEFAULT_SYNC_DEADLINE));
 }
 
@@ -2805,7 +2813,8 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = Kernel::new(&registry).log_with(&log).time_with(&waits);
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     store.fail(failing(
@@ -2846,7 +2855,8 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = Kernel::new(&registry).log_with(&log).time_with(&waits);
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     store.fail(failing(
@@ -4101,9 +4111,11 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(crate::toys::no_retries());
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(crate::toys::no_retries()),
+    );
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     // Armed at the first command's write, so it runs at its chain's first
@@ -4169,7 +4181,8 @@ fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
     use angzarr_ports::faulty::At;
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).on_retryable(crate::toys::no_retries()));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     // Armed at the first chain's position read; its writes after that are
@@ -4659,9 +4672,11 @@ fn resume_paying(store: &MemoryStore) {
     let mut registry = registry();
     registry.component_policy(PaymentToTwo, "account").unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(crate::toys::no_retries());
+    let kernel = crate::testing::Driven::new(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(crate::toys::no_retries()),
+    );
     let _caught = triggered(&kernel, store, "payment-to-two", &at(31));
 }
 
