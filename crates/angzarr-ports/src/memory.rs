@@ -42,7 +42,7 @@ use angzarr_proto::v1::{
 use prost::Message;
 use prost_types::Timestamp;
 
-use crate::changes::{ChangeCursor, Changed, Changes, StreamChange};
+use crate::changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait};
@@ -674,6 +674,8 @@ struct State {
     commands: Commands,
     /// The streams recently written or purged, for [`Changes`].
     changes: ChangeLog,
+    /// Each follower's place in the feed, by key ([`FeedCursors`]).
+    cursors: std::collections::BTreeMap<String, ChangeCursor>,
 }
 
 /// How many touches of streams a store keeps for [`Changes`]; a cursor
@@ -1186,6 +1188,20 @@ impl Changes for MemoryStore {
             })
             .collect();
         Ok(Changed::Streams { changes, next })
+    }
+}
+
+impl FeedCursors for MemoryStore {
+    /// Kept beside the feed, in memory: as non-durable as the feed it
+    /// names, gone with it.
+    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
+        Ok(self.lock().cursors.get(key).cloned())
+    }
+
+    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        state.cursors.insert(key.to_string(), cursor.clone());
+        Ok(())
     }
 }
 

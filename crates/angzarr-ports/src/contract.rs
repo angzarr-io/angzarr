@@ -145,6 +145,9 @@ use crate::tombstone;
 #[path = "changes_contract.rs"]
 pub mod changes;
 
+#[path = "cursors_contract.rs"]
+pub mod cursors;
+
 #[path = "runtime_store_contract.rs"]
 pub mod runtime_store;
 

@@ -120,7 +120,7 @@ pub mod faulty;
 #[cfg(feature = "memory")]
 pub mod memory;
 
-pub use changes::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
+pub use changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange, CHANGES_PAGE};
 pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
 pub use error::{Arg, Cause, Recovery, StoreError, Unavailability};
 pub use migrate::{
