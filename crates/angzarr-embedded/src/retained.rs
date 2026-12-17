@@ -361,6 +361,13 @@ impl<S: EventStore> EventStore for Retained<'_, S> {
     fn name(&self) -> &str {
         self.store.name()
     }
+
+    fn identity(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<angzarr_proto::uuid::Uuid>, StoreError>>
+           + angzarr_ports::MaybeSend {
+        self.store.identity()
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for Retained<'_, S> {

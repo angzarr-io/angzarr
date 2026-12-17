@@ -324,17 +324,21 @@ impl Handler<'_> {
 }
 
 /// The next sequence a self-positioned projector `component` is owed on
-/// each of `listed`'s streams, asked of `keeper` in one batch: one past
-/// the last sequence it answers; a stream it does not answer is absent
-/// (it holds none).
+/// each of `listed`'s streams, asked of `keeper` in one batch under the
+/// store's identity (decision 14.172, for owner review): one past the
+/// last sequence it answers; a stream it does not answer is absent (it
+/// holds none).
 async fn kept_positions(
     component: &str,
-    keeper: &dyn angzarr_router::router::PositionKeeper,
+    (keeper, store): (
+        &dyn angzarr_router::router::PositionKeeper,
+        Option<angzarr_proto::uuid::Uuid>,
+    ),
     listed: &[(Cover, u64)],
 ) -> Result<BTreeMap<Key, u64>, CatchUpError> {
     let request = angzarr_router::cpb::PositionsRequest {
         streams: listed.iter().map(|(cover, _)| cover.clone()).collect(),
-        ..Default::default()
+        store: store.map(|id| crate::kept::stamp(&id)),
     };
     let answered =
         keeper
@@ -361,7 +365,7 @@ impl<'k> Kernel<'k> {
     /// `aggregate`'s, when named) whose head is past its position, in the
     /// store's listing order. Lists the streams with their heads and reads
     /// the handler's positions once; no event is read.
-    pub async fn behind_streams<S: ListStreams + Processed>(
+    pub async fn behind_streams<S: angzarr_ports::EventStore + ListStreams + Processed>(
         &self,
         store: &S,
         component: &str,
@@ -387,7 +391,10 @@ impl<'k> Kernel<'k> {
                 .await
                 .map_err(unavailable)?;
             let positions = match keeper {
-                Some(keeper) => kept_positions(component, keeper, &listed).await?,
+                Some(keeper) => {
+                    let identity = store.identity().await.map_err(unavailable)?;
+                    kept_positions(component, (keeper, identity), &listed).await?
+                }
                 None => positions.clone(),
             };
             for (cover, head) in listed {
@@ -548,7 +555,10 @@ impl<'k> Kernel<'k> {
         cover: &Cover,
     ) -> Result<u64, CatchUpError> {
         match handler.keeper() {
-            Some(keeper) => (crate::kept::next_of(name, keeper, cover).await).map_err(unanswered),
+            Some(keeper) => {
+                let store = port.identity().await.map_err(unavailable)?;
+                (crate::kept::next_of(name, (keeper, store), cover).await).map_err(unanswered)
+            }
             None => port.position(name, cover).await.map_err(unavailable),
         }
     }

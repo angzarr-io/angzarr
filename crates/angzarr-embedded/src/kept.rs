@@ -20,6 +20,12 @@
 //! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
 //!   with a [`KeptPositions`]).
 //!
+//! For the owner's review (decision 14.172), **the store's identity**:
+//! every inline and caught-up ask carries the store's identity
+//! ([`EventStore::identity`](angzarr_ports::EventStore::identity)), and a
+//! projector asked under another than the one it stamped clears itself
+//! before it answers. A bus's tracker asks under none: it holds no store.
+//!
 //! A projector that cannot answer has failed, under
 //! `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`
 //! ([`KernelError::PositionUnanswered`]): nothing is handed to it, and its
@@ -40,22 +46,29 @@ use super::error::KernelError;
 use super::projector::key;
 
 /// The next sequence a self-positioned projector `name` is owed on `stream`,
-/// as `keeper` answers: one past the last sequence it applied, 0 for a
-/// stream it has never seen. Its failure is
+/// as `keeper` answers asked under the store's identity `store` (decision
+/// 14.172, for owner review: a projector asked under another identity than
+/// the one it stamped clears itself first): one past the last sequence it
+/// applied, 0 for a stream it has never seen. Its failure is
 /// [`KernelError::PositionUnanswered`].
 pub(crate) async fn next_of(
     name: &str,
-    keeper: &dyn PositionKeeper,
+    (keeper, store): (&dyn PositionKeeper, Option<angzarr_proto::uuid::Uuid>),
     stream: &Cover,
 ) -> Result<u64, KernelError> {
     let request = cpb::PositionsRequest {
         streams: vec![stream.clone()],
-        ..Default::default()
+        store: store.map(|id| stamp(&id)),
     };
     match keeper.positions(&request).await {
         Ok(answered) => Ok(next_in(&answered.positions, stream)),
         Err(error) => Err(unanswered(name, &error)),
     }
+}
+
+/// The store's identity as a position ask carries it.
+pub(crate) fn stamp(id: &angzarr_proto::uuid::Uuid) -> angzarr_proto::v1::Uuid {
+    angzarr_proto::v1::Uuid::from_bytes(*id.as_bytes())
 }
 
 /// The next sequence `positions` answer for `stream`: one past its last

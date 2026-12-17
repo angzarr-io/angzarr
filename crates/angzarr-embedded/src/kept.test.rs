@@ -37,6 +37,26 @@ struct Db {
     asked: usize,
     /// Every sequence it was handed, applied or ignored, in order.
     handed: Vec<u64>,
+    /// The store identity its positions are of, stamped beside them
+    /// (decision 14.172, for owner review).
+    stamped: Option<Vec<u8>>,
+}
+
+impl Db {
+    /// Asked under `store`: a projector whose positions are of another
+    /// store's history clears its view and positions first, then stamps
+    /// the identity it was asked under.
+    fn stamp(&mut self, store: Option<&crate::v1::Uuid>) {
+        let Some(store) = store else {
+            return;
+        };
+        let asked = store.value.to_vec();
+        if self.stamped.as_ref().is_some_and(|held| *held != asked) {
+            self.view.clear();
+            self.positions.clear();
+        }
+        self.stamped = Some(asked);
+    }
 }
 
 /// A projector keeping its own position in its own database ([`Db`]): it
@@ -110,6 +130,7 @@ impl PositionKeeper for Viewed {
             );
             return Box::pin(std::future::ready(Err(failed)));
         }
+        db.stamp(req.store.as_ref());
         let positions = (req.streams.iter())
             .filter_map(|stream| db.positions.get(&row(stream)))
             .map(|(stream, last)| cpb::StreamPosition {
@@ -122,11 +143,12 @@ impl PositionKeeper for Viewed {
 
     fn list_positions<'a>(
         &'a self,
-        _req: &'a cpb::ListPositionsRequest,
+        req: &'a cpb::ListPositionsRequest,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>>
     {
         let mut db = self.db();
         db.asked += 1;
+        db.stamp(req.store.as_ref());
         let positions = (db.positions.values())
             .map(|(stream, last)| cpb::StreamPosition {
                 stream: Some(stream.clone()),
@@ -142,9 +164,10 @@ impl PositionKeeper for Viewed {
 
     fn clear<'a>(
         &'a self,
-        _req: &'a cpb::ClearRequest,
+        req: &'a cpb::ClearRequest,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         let mut db = self.db();
+        db.stamp(req.store.as_ref());
         db.view.clear();
         db.positions.clear();
         Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
@@ -300,6 +323,45 @@ fn a_self_positioned_projector_is_handed_from_its_answered_position() {
     assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
 }
 
+/// Owner review (decision 14.172, the store's identity): a projector
+/// holding positions of another store's history (here stamped with an
+/// identity no store made), asked under this store's identity, clears its
+/// view and positions and is handed the stream from 0. Guards a runtime
+/// that asks without the identity, so that a projector carried across a
+/// replaced store (a fresh one, an import) answers "applied to 40" of a
+/// history that now holds other events, and silently skips them.
+#[tokio::test]
+async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all() {
+    let store = angzarr_store_sqlite::SqliteStore::over(
+        angzarr_store_sqlite::connect::in_memory(&Default::default())
+            .await
+            .unwrap(),
+    );
+    let without = registry();
+    let kernel = Kernel::new(&without);
+    for n in 1..=2 {
+        let sampled = at(n as i64);
+        (kernel.handle::<Account, _>(&store, nth(n), &sampled))
+            .await
+            .unwrap();
+    }
+    let stream = cover("account", 1);
+    let viewed = Viewed::default().applied(&stream, &[0, 1, 2, 3, 4]);
+    viewed.db().stamped = Some(vec![9; 16]);
+    let ours = viewing(&viewed);
+    let (kernel, sampled) = (Kernel::new(&ours), at(3));
+    (kernel.handle::<Account, _>(&store, nth(3), &sampled))
+        .await
+        .unwrap();
+    assert_eq!(
+        viewed.view(&stream),
+        [0, 1, 2],
+        "cleared, then handed from 0"
+    );
+    let identity = store.identity().await.unwrap().unwrap();
+    assert_eq!(viewed.db().stamped, Some(identity.as_bytes().to_vec()));
+}
+
 /// A catch-up hands a self-positioned projector each behind stream from
 /// the position it answers, finds it behind by asking it (the store holds
 /// no position for it), and answers its position as it ended by asking it
@@ -386,7 +448,7 @@ fn a_projector_that_cannot_answer_is_handed_nothing_until_it_does() {
 fn an_unanswered_position_is_coded_under_its_key() {
     let closed = Viewed::default();
     closed.db().closed = true;
-    let asked = super::next_of(VIEW, &closed, &cover("account", 1)).ready();
+    let asked = super::next_of(VIEW, (&closed, None), &cover("account", 1)).ready();
     let error = asked.expect_err("a closed database answers nothing");
     assert!(
         matches!(error, KernelError::PositionUnanswered { .. }),

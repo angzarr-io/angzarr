@@ -1310,6 +1310,19 @@ impl EventStore for SqliteStore {
         &self.name
     }
 
+    /// The identity migration 0017 made, or the last import made again:
+    /// one read.
+    async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
+        self.conn
+            .moment(async |moment| {
+                let rows = moment.rows(statements::store_identity()).await?;
+                let row = rows.first().ok_or_else(no_data_version)?;
+                let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
+                Ok(Uuid::from_slice(&bytes).ok())
+            })
+            .await
+    }
+
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted, the
@@ -2143,6 +2156,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         if !self.rows(statements::holds_any_row()).await?.is_empty() {
             return Err(StoreError::ImportTargetNotEmpty);
         }
+        self.execute(statements::remint_identity()).await?;
         self.execute(statements::bulk_load_begin()?).await?;
         for planned in &plan.streams {
             for chunk in planned.pages.chunks(IMPORT_CHUNK) {

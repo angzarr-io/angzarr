@@ -213,6 +213,38 @@ impl angzarr_ports::ListStreams for Broken {
     }
 }
 
+// The diagnostic reads the store's identity only for a projector keeping
+// its own position (decision 14.172); this store fails every call.
+impl angzarr_ports::EventStore for Broken {
+    async fn write(
+        &self,
+        _write: angzarr_ports::Write<'_>,
+    ) -> Result<angzarr_ports::Written, crate::StoreError> {
+        Err((self.0)())
+    }
+
+    async fn read(
+        &self,
+        _stream: angzarr_ports::StreamRef<'_>,
+        _from: u64,
+        _to: Option<u64>,
+    ) -> Result<angzarr_ports::Slice, crate::StoreError> {
+        Err((self.0)())
+    }
+
+    async fn find_command(
+        &self,
+        _stream: angzarr_ports::StreamRef<'_>,
+        _command_id: angzarr_ports::Uuid,
+    ) -> Result<Vec<crate::v1::EventPage>, crate::StoreError> {
+        Err((self.0)())
+    }
+
+    async fn covers(&self, _aggregate: &str) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
+        Err((self.0)())
+    }
+}
+
 impl angzarr_ports::Processed for Broken {
     async fn processed(
         &self,

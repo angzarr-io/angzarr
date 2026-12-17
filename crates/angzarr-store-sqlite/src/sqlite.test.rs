@@ -715,6 +715,39 @@ async fn what_was_written_survives_reopening_the_file() {
     drop(store);
 }
 
+/// A store's identity (decision 14.172, for owner review) is made once,
+/// when it is created, and read back the same across a reopen; another
+/// store's is another, and an import makes the importing store's again.
+/// A projector keeping its own position tells one history from another by
+/// it: an identity made per open would clear such a projector at every
+/// restart, and one an import kept would let it hold positions of a
+/// history the store no longer has.
+#[tokio::test]
+async fn a_store_keeps_its_identity_and_an_import_makes_another() {
+    use angzarr_ports::{Import, ImportRow};
+    let path = database();
+    let made = open(&path).await.unwrap().identity().await.unwrap();
+    assert!(made.is_some(), "made when the store is created");
+    let reopened = open(&path).await.unwrap();
+    assert_eq!(
+        reopened.identity().await.unwrap(),
+        made,
+        "kept across a reopen"
+    );
+    let other_path = database();
+    let other = open(&other_path).await.unwrap();
+    assert_ne!(other.identity().await.unwrap(), made, "another store's");
+    let before = other.identity().await.unwrap();
+    let rows = [ImportRow::Page {
+        stream: stream(1).to_cover(),
+        page: Box::new(page(0, 1)),
+    }];
+    other.import(&rows).await.unwrap();
+    let after = other.identity().await.unwrap();
+    assert!(after.is_some());
+    assert_ne!(after, before, "an import makes it again");
+}
+
 #[tokio::test]
 async fn reopening_a_migrated_file_migrates_nothing_twice() {
     let path = database();
@@ -1308,7 +1341,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(

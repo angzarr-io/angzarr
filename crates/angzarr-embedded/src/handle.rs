@@ -1596,8 +1596,11 @@ impl<'k> Kernel<'k> {
         cover: &Cover,
     ) -> Result<u64, Unknown> {
         match entry.handler.keeper() {
-            Some(keeper) => (super::kept::next_of(&entry.name, keeper, cover).await)
-                .map_err(Unknown::Unanswered),
+            Some(keeper) => {
+                let store = port.identity().await.map_err(Unknown::Store)?;
+                (super::kept::next_of(&entry.name, (keeper, store), cover).await)
+                    .map_err(Unknown::Unanswered)
+            }
             None => (port.position(&entry.name, cover).await).map_err(Unknown::Store),
         }
     }

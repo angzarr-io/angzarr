@@ -486,6 +486,12 @@ impl<S: Store> StorePort<'_, S> {
             .await
     }
 
+    /// The store's identity (decision 14.172, for owner review), what a
+    /// projector keeping its own position is asked under.
+    pub(crate) async fn identity(&self) -> Result<Option<angzarr_proto::uuid::Uuid>, StoreError> {
+        self.store.identity().await
+    }
+
     /// `handler`'s next sequence on `stream`.
     pub(crate) async fn position(
         &mut self,
