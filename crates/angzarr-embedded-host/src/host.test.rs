@@ -1945,7 +1945,13 @@ fn a_child_whose_health_does_not_serve_the_named_statuses_is_stopped_and_not_res
     );
     let (mut fake, _) = control.accept().unwrap();
     let first = pid_of(&supervised.handler());
+    assert!(supervised.applied(), "published as it came up");
     std::io::Write::write_all(&mut fake, b"n").unwrap();
+    // The child applies the byte on its own time; its liveness watch
+    // ends only once it has, and the supervisor withdraws it then. Only
+    // after that may the interval pass: a check run before the child
+    // applied it would find it SERVING, and the clock moves no further.
+    assert!(!supervised.applied(), "withdrawn: its liveness unserved");
     supervised.clock.advance(INTERVAL);
     let refused = supervised
         .misconfigured
