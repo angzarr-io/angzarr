@@ -78,6 +78,10 @@ pub const EN_US: (&str, &str) = (
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
 
+/// The `tracing` target of a message on the feed's subjects that it
+/// terminated, not one it can read.
+pub const TERMINATED: &str = "angzarr_bus_nats::terminated";
+
 /// How long the stream keeps a message by default: the feed is live, and
 /// a subscriber behind it is filled from the store when an event of the
 /// stream arrives.
