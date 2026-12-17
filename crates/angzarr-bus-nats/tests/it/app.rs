@@ -22,6 +22,7 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
 use angzarr_embedded_host::{App, TokioSpawn};
 use angzarr_ports::memory::MemoryStore;
+use angzarr_ports::FeedCursors;
 
 use crate::server;
 
@@ -152,8 +153,8 @@ async fn until(mut done: impl FnMut() -> bool) {
 
 /// Why: ctxloom's projectors move to the bus, over JetStream; the host must
 /// add NATS delivery with a builder call and never build or serve
-/// angzarr's bus. One event committed before the App starts is not handed
-/// at its start (decision 14.166); one committed after it is published to
+/// angzarr's bus. One event committed before the bus's first serve is not
+/// handed at its start (its restart cursor starts there); one committed after it is published to
 /// JetStream by the kernel and delivered from the feed, and its stream is
 /// filled from the store first: each reaches the bus-run projector once,
 /// in order, and shutdown drains the bus.
@@ -201,4 +202,80 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     let served = stopped.bus.expect("its bus").expect("served");
     assert!(served.failures().is_empty(), "{:?}", served.failures());
     assert_eq!(seen.sequences(), [0, 1], "each once");
+}
+
+/// An App serving `seen` on a bus over `nats`, on `store`.
+async fn served_over(
+    nats: NatsTransport,
+    store: &MemoryStore,
+    seen: &Seen,
+) -> App<Arc<MemoryStore>> {
+    let projector: Box<dyn DynProjectorHandler> = Box::new(seen.clone());
+    let credit = Credit::new(NonZeroUsize::MIN);
+    App::builder(Arc::new(store.clone()), registry())
+        .spawn_on(Arc::new(TokioSpawn::current()))
+        .bus_over(
+            nats,
+            [Subscription::projector(
+                Scope::aggregate("table"),
+                credit,
+                projector,
+            )],
+        )
+        .start()
+        .await
+        .expect("the app starts")
+}
+
+/// Waited for until `store` keeps a restart cursor for `name`, within a
+/// test's patience.
+async fn cursor_kept(store: &MemoryStore, name: &str) {
+    let waited = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let kept = store.feed_cursor(name).await.expect("the cursor reads");
+            if kept.is_some() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    waited.await.expect("its cursor kept in time");
+}
+
+/// Why: the owner's amendment of decision 14.166 holds for every
+/// transport, NATS included (C-1262): an App's bus over JetStream follows
+/// a restart cursor kept in its store, so an event committed and never
+/// published (a crash between the commit and its publish) is handed at
+/// the bus's next start, though its stream gets no other event. Without
+/// it the event waits for an operator for good. The crash is forced in
+/// order: the first serve's cursor is in the store before it stops, and
+/// the event is committed by an App with no bus, which publishes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_event_never_published_reaches_the_bus_over_jetstream_at_its_next_start() {
+    let server = NatsServer::start();
+    let client = async_nats::connect(server.url()).await.expect("connected");
+    let nats = NatsTransport::new(client, Settings::default());
+    nats.ensure_stream().await.expect("the stream");
+    let store = MemoryStore::new();
+    let seen = Seen::default();
+    let first = served_over(nats.clone(), &store, &seen).await;
+    cursor_kept(&store, "projector-table-seen").await;
+    first.shutdown().await;
+
+    let unpublished = App::builder(Arc::new(store.clone()), registry())
+        .spawn_on(Arc::new(TokioSpawn::current()))
+        .start()
+        .await
+        .expect("the app starts");
+    let (book, sampled) = seat(1);
+    unpublished.handle(book, &sampled).await.expect("handled");
+    unpublished.shutdown().await;
+    assert!(seen.sequences().is_empty(), "nothing handed while down");
+
+    let app = served_over(nats, &store, &seen).await;
+    until(|| seen.sequences() == [0]).await;
+    let stopped = app.shutdown().await;
+    let served = stopped.bus.expect("its bus").expect("served");
+    assert!(served.failures().is_empty(), "{:?}", served.failures());
+    assert_eq!(seen.sequences(), [0], "handed once");
 }

@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use angzarr_embedded::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::{
-    ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, Head,
-    ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore, Slice,
-    SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write, Written,
+    ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, FeedCursors,
+    Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore,
+    Slice, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write, Written,
 };
 use angzarr_store_sqlite::{connect, SqliteStore};
 
@@ -53,6 +53,17 @@ impl Changes for Followed {
     ) -> Result<Changed, StoreError> {
         self.since.fetch_add(1, Ordering::SeqCst);
         self.inner.changed_since(since, limit).await
+    }
+}
+
+/// Its cursors are SQLite's, uncounted: the bus's restart cursor.
+impl FeedCursors for Followed {
+    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
+        self.inner.feed_cursor(key).await
+    }
+
+    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
+        self.inner.keep_feed_cursor(key, cursor).await
     }
 }
 

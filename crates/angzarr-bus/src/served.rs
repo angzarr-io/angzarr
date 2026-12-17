@@ -75,6 +75,18 @@ pub enum Unstarted {
         /// The tracker's error, as it displays.
         ext_err_txt: String,
     },
+    /// Its restart cursor is one the store's change feed no longer keeps
+    /// (older than its retention, another store's, a restored backup's),
+    /// so what changed while no serve ran cannot be told: its start's
+    /// catch-up did not run. It is served live, its cursor moved to the
+    /// feed's position; what it is owed from before is found by the
+    /// diagnostic of behind streams and handed by a triggered catch-up,
+    /// never by a full scan (the owner's amendment of decision 14.166).
+    /// Reported once, at the start (or the advance) that met it.
+    CursorOverflowed {
+        /// The subscription's name.
+        subscription: String,
+    },
 }
 
 impl fmt::Display for Unstarted {
@@ -89,6 +101,7 @@ impl Diagnostic for Unstarted {
     fn code(&self) -> &str {
         match self {
             Unstarted::MarksUnread { .. } => code!("marks-unread"),
+            Unstarted::CursorOverflowed { .. } => code!("cursor-overflowed"),
         }
     }
 
@@ -101,6 +114,9 @@ impl Diagnostic for Unstarted {
                 ("subscription", Arg::Str(subscription.clone())),
                 ("ext_err_txt", Arg::Str(ext_err_txt.clone())),
             ],
+            Unstarted::CursorOverflowed { subscription } => {
+                vec![("subscription", Arg::Str(subscription.clone()))]
+            }
         }
     }
 }

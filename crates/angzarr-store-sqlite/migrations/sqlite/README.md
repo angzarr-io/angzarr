@@ -48,6 +48,7 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0012 | An outbox entry's trigger. |
 | 0013 | The runtime's operational state (`runtime_state`): suspensions. |
 | 0014 | A dead letter's id and its replays (`dead_letter_replays`). |
+| 0015 | Each follower's place in the change feed (`feed_cursors`): the bus's restart cursor. |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in

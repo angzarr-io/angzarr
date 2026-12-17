@@ -20,12 +20,23 @@
 //!   `bus-interface.md` §16.4): the transport is opened at the marks,
 //!   every other stream from now ([`Start::Now`]), so the feed is live only
 //!   and a broker's retention never bounds what a subscription reaches. A
-//!   serve's start lists no stream and reads no event: a stream is caught
-//!   up when an event of it arrives, its lane filling what lies between its
-//!   mark (0 for a stream it holds none of) and the event from the store
-//!   first, or when an operator triggers it ([`Standing::catch_up`]),
-//!   placed in the lane as a delivery of the head's last event, so what
-//!   both carry is handed once.
+//!   serve's start lists no stream: a stream is caught up when an event of
+//!   it arrives, its lane filling what lies between its mark (0 for a
+//!   stream it holds none of) and the event from the store first, or when
+//!   an operator triggers it ([`Standing::catch_up`]), placed in the lane
+//!   as a delivery of the head's last event, so what both carry is handed
+//!   once.
+//! - **The restart cursor** (the owner's amendment of decision 14.166;
+//!   [`Hub::restarting`]): the hub reads the change-feed cursor saved for
+//!   a subscription whose positions its store keeps before it opens the
+//!   subscription's transport; once attached, it reads what changed since
+//!   that cursor and catches up, as a triggered
+//!   catch-up, each stream of its scope past its mark, so an event
+//!   committed and never handed before a crash is handed at the next start
+//!   though its stream gets no other event. The cursor advances once
+//!   nothing up to it is owed; one the feed no longer keeps is reported
+//!   ([`Unstarted::CursorOverflowed`]), never answered by a full scan. Its
+//!   cost is the commits since the cursor. See `restart.rs`.
 //! - **Credit bounds the handler**, whatever handed the event (the feed,
 //!   a triggered catch-up): at most the instances at once.
 //! - **One event of a stream in its handler at a time, in order.**
@@ -124,8 +135,15 @@ use super::recovery::{Pages, Recover, Recovered, Resolve, StoreRead};
 use super::retry::{Patience, RetryPolicy};
 use super::served::{Outcome, Unstarted};
 use super::standing::{Asked, Filled, Standing};
+use super::store::ChangeSource;
 use super::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Transport};
 use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
+
+#[path = "restart.rs"]
+mod restart;
+
+pub use restart::CursorKeep;
+use restart::Restart;
 
 /// The code of a missing sequence's failure, as served.
 pub const MISSING: &str = "angzarr-bus-predecessor-missing";
@@ -307,6 +325,9 @@ pub struct Hub<'h, T, P, D: Dispatch, R = StoreRead<'h, P>> {
     patience: Patience,
     pools: Vec<Pool<D::Projector, D::Policy>>,
     standing: Standing,
+    /// The change feed and the cursors kept, once told
+    /// ([`Hub::restarting`]).
+    restart: Option<Restart<'h>>,
 }
 
 impl<'h, T, P: EventRead, D: Dispatch> Hub<'h, T, P, D> {
@@ -342,6 +363,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
             patience: Patience::default(),
             pools: Vec::new(),
             standing: Standing::new(),
+            restart: None,
         }
     }
 
@@ -350,6 +372,21 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
     /// [`RetryPolicy::default`].
     pub fn retrying(mut self, retry: RetryPolicy) -> Self {
         self.retry = retry;
+        self
+    }
+
+    /// Each subscription whose positions the hub's store keeps caught up
+    /// at its serve's start on what changed since its saved cursor in
+    /// `changes`, the store's change feed, its cursor kept in `cursors`
+    /// (the restart cursor; see the module). Until told, a start catches
+    /// nothing up, and an event committed while no serve ran waits for
+    /// its stream's next event or a triggered catch-up.
+    pub fn restarting(
+        mut self,
+        changes: &'h dyn ChangeSource,
+        cursors: &'h dyn CursorKeep,
+    ) -> Self {
+        self.restart = Some(Restart { changes, cursors });
         self
     }
 
@@ -449,6 +486,7 @@ where
             budget: self.patience.budget(self.transport.ack_wait()),
             stop: stop.clone(),
             standing: &self.standing,
+            restart: self.restart,
         };
         let standing = &self.standing;
         let serving = serve(&self.transport, shared, &self.pools, stop, report);
@@ -544,6 +582,11 @@ struct Run<'p, P, Q> {
     /// credit's instances, whatever handed them (its feed, a triggered
     /// catch-up).
     in_hand: AtomicUsize,
+    /// How many times one of its positions moved in this serve: what its
+    /// restart cursor's advance waits on.
+    moved: std::sync::atomic::AtomicU64,
+    /// Its restart cursor, as last read or kept.
+    cursor: Mutex<Option<angzarr_ports::ChangeCursor>>,
 }
 
 #[derive(Default)]
@@ -626,6 +669,8 @@ struct Shared<'s, P, D, R> {
     /// Where each subscription's attach and held streams are marked, and
     /// its triggered catch-ups asked.
     standing: &'s Standing,
+    /// The hub's restart, if it has one.
+    restart: Option<Restart<'s>>,
 }
 
 impl<P: EventStore + Processed, D, R> Shared<'_, P, D, R> {
@@ -691,6 +736,8 @@ where
             attached: AtomicBool::new(false),
             over: AtomicBool::new(false),
             in_hand: AtomicUsize::new(0),
+            moved: std::sync::atomic::AtomicU64::new(0),
+            cursor: Mutex::new(None),
         })
         .collect();
     let serve: Serve<'s, P, D, R, F> = Serve {
@@ -776,11 +823,13 @@ impl Drop for Taking<'_> {
 /// Run `sink`'s subscription on `transport`: its marks read first (retried
 /// in place until they are, or the serve is stopped, which starts nothing),
 /// then the transport opened at them, every stream it holds no mark for
-/// from now ([`Start::Now`]): the feed is live only. Nothing is listed or
-/// read at the start (decision 14.166): a stream is caught up through its
-/// lane when an event of it arrives, from its mark, or from 0 for a
-/// stream it holds none of; a broker's retention never bounds what it
-/// reaches.
+/// from now ([`Start::Now`]): the feed is live only. Nothing is listed at
+/// the start (decision 14.166): a stream is caught up through its lane
+/// when an event of it arrives, from its mark, or from 0 for a stream it
+/// holds none of; a broker's retention never bounds what it reaches.
+/// Its restart cursor is read before the transport opens and followed
+/// beside the run ([`Serve::following`]): what changed since it is caught
+/// up once the transport is attached.
 async fn started<'s, T, P, D, R, F>(
     transport: &'s T,
     sink: &Subscribed<'_, 's, P, D, R, F>,
@@ -807,7 +856,8 @@ where
         // stream arrives.
         unmarked: Start::Now,
     };
-    transport.run(opening, sink, stop).await?;
+    let running = transport.run(opening, sink, stop);
+    sink.serve.following(sink.at, running).await?;
     let over = &sink.serve.runs[sink.at].over;
     over.store(true, Ordering::SeqCst);
     sink.serve.bell.notify();
@@ -1510,6 +1560,7 @@ where
             lane.recorded = lane.recorded.max(sequence + 1);
             lane.hold = None;
         });
+        run.moved.fetch_add(1, Ordering::SeqCst);
         self.shared.standing.release(&run.pool.name, stream);
         match answer {
             Answer::Passed(cause) => {
