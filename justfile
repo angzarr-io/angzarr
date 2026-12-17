@@ -208,14 +208,13 @@ local-pins-checkout flag:
     @if [ "{{flag}}" = 1 ]; then just local-pins --reapply; fi
 
 # Module-level layer rules over the router crates and spool (archlint.toml,
-# tools/archlint).
+# tools/archlint), then CLAUDE.md's one-trait rule: no `pub trait` name
+# declared by more than one crate, over every crate but spool, whose
+# `MaybeSend` and `MaybeSync` copy angzarr-proto's on purpose (it depends on
+# no angzarr crate: archlint.toml's `spool-is-general`).
 archlint:
     cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance --package spool
-
-# Not in `lint` or `check` while the tree still violates it.
-# CLAUDE.md's one-trait rule: each `pub trait` name more than one crate declares
-archlint-duplicate-traits:
-    cargo run -q -p archlint -- --duplicate-traits
+    cargo metadata -q --no-deps --format-version 1 | jq -r '.packages[].name | select(. != "spool") | "--package", .' | xargs cargo run -q -p archlint -- --duplicate-traits
 
 # Not in `lint` or `check` while the tree still violates it.
 # CLAUDE.md's test-seam rule: each `#[cfg(test)]` field of a library struct

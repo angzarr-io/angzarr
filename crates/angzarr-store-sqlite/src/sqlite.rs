@@ -24,6 +24,7 @@
 use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::{
@@ -42,7 +43,7 @@ use angzarr_ports::{
     SnapshotStore, StoreError, StreamChange, StreamRef, Suspension, Uuid, Watch, WireStamp, Write,
     Written,
 };
-use angzarr_ports::{LockHeld, WriteLockHook};
+use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
 use prost_types::Timestamp;
 use sea_query_binder::SqlxBinder;
@@ -89,10 +90,9 @@ pub struct SqliteStore {
     migrator: &'static Migrator,
     /// Its name in the runtime's readiness ([`EventStore::name`]).
     name: String,
-    /// Where a test holds a transaction open, between its `BEGIN` and its
-    /// `COMMIT`.
-    #[cfg(test)]
-    pub(crate) stall: stall::Stall,
+    /// What a call's transaction tells as it reaches its [`Point`], between
+    /// its `BEGIN` and its `COMMIT`, and waits on: none of the store's own.
+    pub(crate) midway: Option<Arc<dyn Midway>>,
 }
 
 /// A handle's connections, the host's ([`SqliteConnections`]), so no call
@@ -321,8 +321,7 @@ impl SqliteStore {
             },
             migrator,
             name,
-            #[cfg(test)]
-            stall: stall::Stall::default(),
+            midway: None,
         }
     }
 
@@ -451,82 +450,32 @@ pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, 
     })
 }
 
-/// A hold inside a transaction, for the tests that cancel, panic or race
-/// a call while it is between its `BEGIN` and its `COMMIT`: no timing.
-#[cfg(test)]
-pub(crate) mod stall {
-    use std::sync::{Arc, Mutex, PoisonError};
-
-    use tokio::sync::Notify;
-
-    /// The transactions a test can hold.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(crate) enum Point {
-        /// A write's (`EventStore::write`), its rows inserted, not committed.
-        Write,
-        /// A read of more than one statement (`EventStore::read` of a
-        /// range), its pages read, the transaction still open.
-        Read,
-        /// A purge's, its rows deleted and its tombstone inserted.
-        #[cfg(feature = "purge")]
-        Purge,
-    }
-
-    /// What a held transaction does once it is let go.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(crate) enum Then {
-        /// Runs on to its end.
-        Continue,
-        /// Panics, still inside the transaction.
-        Panic,
-    }
-
-    /// The one hold armed, if any: the first transaction to reach its
-    /// point takes it, and every other passes.
-    #[derive(Default)]
-    pub(crate) struct Stall(Mutex<Option<(Point, Arc<Held>)>>);
-
-    /// A hold: `reached` once a transaction is held, `release` to let it go.
-    pub(crate) struct Held {
-        pub(crate) reached: Notify,
-        pub(crate) release: Notify,
-        then: Then,
-    }
-
-    impl Stall {
-        /// Hold the next transaction to reach `point`.
-        pub(crate) fn arm(&self, point: Point, then: Then) -> Arc<Held> {
-            let held = Arc::new(Held {
-                reached: Notify::new(),
-                release: Notify::new(),
-                then,
-            });
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((point, Arc::clone(&held)));
-            held
-        }
-
-        /// Hold here if a hold is armed at `point`.
-        pub(crate) async fn at(&self, point: Point) {
-            let taken = {
-                let mut armed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-                match armed.take() {
-                    Some((at, held)) if at == point => Some(held),
-                    other => {
-                        *armed = other;
-                        None
-                    }
-                }
-            };
-            let Some(held) = taken else {
-                return;
-            };
-            held.reached.notify_one();
-            held.release.notified().await;
-            assert!(held.then == Then::Continue, "held at {point:?} to panic");
-        }
-    }
+/// Where a call's transaction stands as it tells its [`Midway`]: its work
+/// done, between its `BEGIN` and its `COMMIT`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Point {
+    /// A write's (`EventStore::write`), its rows inserted, not committed.
+    Write,
+    /// A read of more than one statement (`EventStore::read` of a range),
+    /// its pages read, the transaction still open.
+    Read,
+    /// A purge's, its rows deleted and its tombstone inserted.
+    #[cfg(feature = "purge")]
+    Purge,
 }
+
+/// Told by a call's transaction as it reaches a [`Point`], and waited on
+/// there, before the transaction commits. A store has none of its own; a
+/// test's holds the transaction open to cancel, panic or race the call
+/// inside it (`stall.test.rs`), with no timing.
+pub(crate) trait Midway: Send + Sync {
+    /// The transaction is at `point`: it goes on once this ends.
+    fn reached(&self, point: Point) -> BoxFuture<'_, ()>;
+}
+
+#[cfg(test)]
+#[path = "stall.test.rs"]
+pub(crate) mod stall;
 
 /// Whether the database holds nothing committed: no table, index or
 /// anything else in its schema.
@@ -1212,6 +1161,14 @@ fn head_after(last: Option<&EventPage>) -> Head {
 }
 
 impl SqliteStore {
+    /// Tell the store's [`Midway`], if it has one, that a transaction is at
+    /// `point`, and wait on it.
+    async fn midway(&self, point: Point) {
+        if let Some(midway) = &self.midway {
+            midway.reached(point).await;
+        }
+    }
+
     /// One `BEGIN IMMEDIATE` transaction for `write`, `hook` told while
     /// it holds the write lock ([`EventStore::write`]).
     async fn write_with(
@@ -1248,8 +1205,7 @@ impl SqliteStore {
                 for letter in write.dead_letters {
                     ex.put_dead_letter(letter).await?;
                 }
-                #[cfg(test)]
-                self.stall.at(stall::Point::Write).await;
+                self.midway(Point::Write).await;
                 Ok(Written { next_sequence })
             })
             .await
@@ -1320,8 +1276,7 @@ impl EventStore for SqliteStore {
         self.conn
             .moment(async |moment| {
                 let slice = moment.read(stream, from, to).await?;
-                #[cfg(test)]
-                self.stall.at(stall::Point::Read).await;
+                self.midway(Point::Read).await;
                 Ok(slice)
             })
             .await
@@ -1442,8 +1397,7 @@ impl angzarr_ports::Purge for SqliteStore {
                 if deleted > 0 {
                     ex.touch(stream, true).await?;
                 }
-                #[cfg(test)]
-                self.stall.at(stall::Point::Purge).await;
+                self.midway(Point::Purge).await;
                 Ok(deleted)
             })
             .await
