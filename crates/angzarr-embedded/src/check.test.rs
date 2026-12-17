@@ -648,3 +648,77 @@ fn a_malformations_code_is_its_own_and_names_its_args() {
     );
     assert_eq!(Malformed::NoProvenance.args().len(), 0);
 }
+
+/// A time at `millis` past the epoch, drawing `draw` every time.
+struct At {
+    millis: u64,
+    draw: f64,
+}
+
+impl Time for At {
+    fn sleep(&self, _after: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        UNIX_EPOCH + std::time::Duration::from_millis(self.millis)
+    }
+
+    fn draw(&self) -> f64 {
+        self.draw
+    }
+}
+
+/// Why: a client's command arriving without an id is identified by the
+/// id its host samples (and correlated by it), so it must be a UUIDv7 of
+/// the host's now (RFC 9562: sortable by when it was minted), its random
+/// bits the host's draws, and the sample's instant the host's clock.
+#[test]
+fn a_sample_is_the_hosts_now_and_a_uuid_v7_of_it_from_its_draws() {
+    let at = At {
+        millis: 1_700_000_000_123,
+        draw: 0.25,
+    };
+    let sampled = Sampled::at(&at);
+    assert_eq!(
+        sampled.now,
+        Timestamp {
+            seconds: 1_700_000_000,
+            nanos: 123_000_000
+        }
+    );
+    let id =
+        angzarr_proto::uuid::Uuid::from_bytes(sampled.command_id.value[..].try_into().unwrap());
+    assert_eq!(id.get_version_num(), 7);
+    let (seconds, nanos) = id.get_timestamp().expect("a v7 has a time").to_unix();
+    assert_eq!((seconds, nanos), (1_700_000_000, 123_000_000));
+    let other = Sampled::at(&At { draw: 0.75, ..at });
+    assert_ne!(
+        other.command_id, sampled.command_id,
+        "its random bits are drawn"
+    );
+}
+
+/// Why: a host's clock may stand before the epoch (a test's, a broken
+/// one): sampling it must not panic or wrap, and a NaN draw must not
+/// either: the epoch, and no random bits.
+#[test]
+fn a_sample_before_the_epoch_or_of_a_nan_draw_is_the_epoch() {
+    struct Before;
+    impl Time for Before {
+        fn sleep(&self, _after: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+            Box::pin(std::future::ready(()))
+        }
+        fn now(&self) -> std::time::SystemTime {
+            UNIX_EPOCH - std::time::Duration::from_secs(1)
+        }
+        fn draw(&self) -> f64 {
+            f64::NAN
+        }
+    }
+    let sampled = Sampled::at(&Before);
+    let id =
+        angzarr_proto::uuid::Uuid::from_bytes(sampled.command_id.value[..].try_into().unwrap());
+    assert_eq!(id.get_version_num(), 7);
+    assert_eq!(id.get_timestamp().unwrap().to_unix(), (0, 0));
+}

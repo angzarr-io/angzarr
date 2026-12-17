@@ -66,6 +66,7 @@ use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProcessManage
 use coded_diagnostic::Report;
 use prost_types::Timestamp;
 
+use super::check::Sampled;
 use super::dead_letter::Component;
 use super::error::KernelError;
 use super::handle::served::store_failed;
@@ -467,14 +468,14 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         handler: &'a Handler<Self::Projector, BusPolicy>,
         _: &'a str,
     ) -> Result<(), KernelError> {
-        let now = Timestamp::from(self.time.now());
         match handler {
             Handler::Policy(BusPolicy { served }) => {
                 let owner = match served {
                     Served::Policy(entry) => OutboxOwner::Policy(entry),
                     Served::Manager(entry) => OutboxOwner::Manager(entry),
                 };
-                self.kernel.relay_served(self.store, owner, now).await
+                let sampled = Sampled::at(self.time);
+                self.kernel.relay_served(self.store, owner, sampled).await
             }
             Handler::Projector { .. } => Ok(()),
         }
@@ -562,15 +563,19 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }
-        let now = Timestamp::from(self.time.now());
+        let sampled = Sampled::at(self.time);
         let at = (item.stream, item.recorded);
         let reacted = match &policy.served {
             Served::Policy(entry) => {
-                let step = self.kernel.react_served(self.store, entry, at, page, now);
+                let step = self
+                    .kernel
+                    .react_served(self.store, entry, at, page, sampled);
                 step.await
             }
             Served::Manager(entry) => {
-                let step = self.kernel.manage_served(self.store, entry, at, page, now);
+                let step = self
+                    .kernel
+                    .manage_served(self.store, entry, at, page, sampled);
                 step.await
             }
         };

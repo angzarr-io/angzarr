@@ -253,27 +253,6 @@ impl Configured {
     }
 }
 
-/// What a resume at start is sampled at: the wall clock, and a UUIDv7 of
-/// it (RFC 9562, its random bits zero), which a resume never uses: its
-/// steps' command ids are derived from their triggers.
-fn started_at() -> Sampled {
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let ms = since.as_millis() as u64;
-    let mut id = [0u8; 16];
-    id[..6].copy_from_slice(&ms.to_be_bytes()[2..]);
-    id[6] = 0x70;
-    id[8] = 0x80;
-    Sampled {
-        now: angzarr_embedded::Timestamp {
-            seconds: since.as_secs() as i64,
-            nanos: since.subsec_nanos() as i32,
-        },
-        command_id: angzarr_embedded::v1::Uuid::from_bytes(id),
-    }
-}
-
 /// The `kind` a process manager is refused exposure under: not a
 /// Whether the component `name` is registered here as a process manager:
 /// an aggregate whose component name it is (decision 14.50), or a remote
@@ -692,7 +671,8 @@ impl<R: Stores> AppBuilder<R> {
     /// retried, the host's children stopped and its stores closed again
     /// first (decision 14.164, C-1194). Then the outbox entries a crash
     /// left unsent in each store [`Stores::at_start`] names are sent
-    /// ([`Kernel::resume`]) at [`started_at`], listing no stream and
+    /// ([`Kernel::resume`]) sampled from the host's time
+    /// ([`App::sample`]), listing no stream and
     /// reading no history (decision 14.166). What
     /// else a crash left owed is run when an event of its stream next
     /// arrives, or at a catch-up an operator triggers
@@ -754,7 +734,7 @@ impl<R: Stores> AppBuilder<R> {
             app.shutdown().await;
             return Err(Misconfigured::StoreRefused { cause });
         }
-        let sampled = started_at();
+        let sampled = Sampled::at(app.core.time());
         let mut failed = Vec::new();
         for key in app.stores.at_start() {
             if let Err(failure) = app.resume_in(&key, &sampled).await {
@@ -1178,6 +1158,15 @@ impl Core {
 }
 
 impl<R: Stores> App<R> {
+    /// A sample of the host's time ([`AppBuilder::time_with`]) for one
+    /// input and its chain: its now, and a UUIDv7 of it from its draws
+    /// ([`Sampled::at`]). What the App samples for itself (a resume at
+    /// start), and what a caller samples a call with when it holds no
+    /// sample of its own.
+    pub fn sample(&self) -> Sampled {
+        Sampled::at(self.core.time())
+    }
+
     /// The store of `key`, as [`Stores::store`] opens it, watched from
     /// then on ([`App::watched_store`]).
     async fn opened(&self, key: &R::Key) -> Result<R::Store, StoreError> {

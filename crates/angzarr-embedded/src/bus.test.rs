@@ -212,6 +212,15 @@ fn clock() -> crate::Timestamp {
     crate::toys::instant(50)
 }
 
+/// What a served step the tests take themselves is sampled at: the tests'
+/// clock, and no minted id (no step identifies a command by one).
+fn at_clock() -> crate::Sampled {
+    crate::Sampled {
+        now: clock(),
+        command_id: crate::v1::Uuid::default(),
+    }
+}
+
 /// The kernel the tests' buses run on: retries off, unless a test says.
 fn kernel(registry: &Registry) -> Kernel<'_> {
     Kernel::new(registry).on_retryable(no_retries())
@@ -1315,13 +1324,13 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
     let account = cover("account", 1);
     let opening = account_page(store.inner(), 0);
     let at = (&account, 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, clock())).await;
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, at_clock())).await;
     assert!(stepped.is_ok(), "past the opening");
     let page = account_page(store.inner(), 1);
     // The letter's write, the step's first, fails.
     store.fail([Fault::Unavailable]);
     let at = (&account, 1);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, at_clock())).await;
     // The letter parks the stream, so it is kept in the step itself, the
     // step's store failure its answer, the letter it could not keep named.
     let Err(crate::Failure::Downstream(downstream)) = &stepped else {
@@ -1376,7 +1385,7 @@ async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_inst
             entry_of(&unlucky),
             (&cover("account", 1), 1),
             &page,
-            clock(),
+            at_clock(),
         )
         .await;
     assert!(
@@ -1451,7 +1460,7 @@ async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
             entry_of(&bookkeeping),
             (&account, 1),
             &page,
-            clock(),
+            at_clock(),
         )
         .await;
     assert!(
@@ -1485,7 +1494,7 @@ async fn a_served_tombstones_mark_another_instance_covered_is_done() {
             entry_of(&bookkeeping),
             (&account, 1),
             &page,
-            clock(),
+            at_clock(),
         )
         .await;
     assert!(
@@ -1583,7 +1592,7 @@ async fn a_served_policys_meta_event_mark_another_instance_covered_is_done() {
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let page = crate::toys::fork_page(1);
     let at = (&cover("account", 1), 1);
-    let served = (kernel.react_served(&store, entry_of(&bookkeeping), at, &page, clock())).await;
+    let served = (kernel.react_served(&store, entry_of(&bookkeeping), at, &page, at_clock())).await;
     assert_covered(&store, "bookkeeping", served);
 }
 
@@ -1598,7 +1607,7 @@ async fn a_served_policy_with_no_outputs_another_instance_covered_is_done() {
     let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
     let page = account_page(store.inner(), 0);
     let at = (&cover("account", 1), 0);
-    let served = (kernel.react_served(&store, entry_of(&unlucky), at, &page, clock())).await;
+    let served = (kernel.react_served(&store, entry_of(&unlucky), at, &page, at_clock())).await;
     assert_covered(&store, "unlucky", served);
 }
 
@@ -1614,7 +1623,7 @@ async fn a_served_process_managers_meta_event_mark_another_instance_covered_is_d
     let served = served.unwrap();
     let page = crate::toys::fork_page(1);
     let at = (&cover("account", 1), 1);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
     assert_covered(&store, ONBOARDING, stepped);
     assert!(pm.handed.lock().unwrap().is_empty(), "never its trigger");
 }
@@ -1632,7 +1641,7 @@ async fn a_served_process_manager_with_no_instance_another_instance_covered_is_d
     let served = served.unwrap();
     let page = account_page(store.inner(), 1);
     let at = (&cover("account", 1), 1);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
     assert_covered(&store, ONBOARDING, stepped);
     assert!(
         pm.handed.lock().unwrap().is_empty(),
@@ -1654,7 +1663,7 @@ async fn a_served_process_managers_step_another_instance_covered_is_done_and_sen
     let served = served.unwrap();
     let page = account_page(store.inner(), 0);
     let at = (&cover("account", 1), 0);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
     assert_eq!(pm.handed.lock().unwrap().len(), 1, "it reacted");
     assert_covered(&store, ONBOARDING, stepped);
     let instance = onboarding_instance(store.inner());
@@ -1729,7 +1738,7 @@ async fn a_served_policy_moves_past_a_meta_event_or_tombstone_alone() {
         let served = crate::toys::bus_component(watching.clone(), "ledger");
         let at = (&cover("account", 1), 1);
         let stepped = kernel
-            .react_served(&store, entry_of(&served), at, &page, clock())
+            .react_served(&store, entry_of(&served), at, &page, at_clock())
             .await;
         if let Err(failure) = stepped {
             panic!("a meta-event's mark failed: {failure:?}");
@@ -1752,7 +1761,7 @@ async fn a_served_process_manager_moves_past_a_meta_event_alone() {
     let served = served.unwrap();
     let page = crate::toys::fork_page(1);
     let at = (&cover("account", 1), 1);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
     if let Err(failure) = stepped {
         panic!("a meta-event's mark failed: {failure:?}");
     }
@@ -1788,7 +1797,7 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
             entry_of(&bookkeeping),
             (&account, 0),
             &page,
-            clock(),
+            at_clock(),
         )
         .await;
     let wrote = store.writes();
@@ -3158,7 +3167,8 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
         let served = served.unwrap();
         let page = account_page(&store, 0);
         let at = (&cover("account", 1), 0);
-        let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, clock())).await;
+        let stepped =
+            (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
         assert!(stepped.is_err(), "{error}: its bug answered");
         assert_eq!(
             stored_letters(&store),
@@ -3259,7 +3269,7 @@ mod relayed_on_open {
         let page = account_page(store.inner(), sequence);
         store.fail([Fault::Sound, Fault::Unavailable]);
         let at = (&cover("account", 1), sequence);
-        let stepped = kernel.react_served(store, entry_of(served), at, &page, clock());
+        let stepped = kernel.react_served(store, entry_of(served), at, &page, at_clock());
         assert!(stepped.await.is_err(), "the relay failed");
         assert_eq!(pending(store.inner()), before + 1, "its entry pending");
     }
@@ -3278,7 +3288,7 @@ mod relayed_on_open {
         let page = pages(store.inner(), &account).remove(0);
         store.fail([Fault::Sound, Fault::Unavailable]);
         let stepped =
-            kernel.manage_served(store, manager_of(served), (&account, 0), &page, clock());
+            kernel.manage_served(store, manager_of(served), (&account, 0), &page, at_clock());
         assert!(stepped.await.is_err(), "the send failed");
         assert_eq!(pending(store.inner()), before + 1, "its output owed");
     }
@@ -3308,7 +3318,7 @@ async fn a_store_failure_relaying_a_pending_entry_is_answered() {
     relayed_on_open::pending_policy(&store, &kernel, &served, 0).await;
     store.fail([Fault::Unavailable]);
     let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), at_clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -3330,8 +3340,12 @@ async fn a_store_failure_sending_an_owed_output_is_answered() {
             .unwrap();
     relayed_on_open::owed_manager(&store, &kernel, &served, 1).await;
     store.fail([Fault::Unavailable]);
-    let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
+    let relayed = (kernel.relay_served(
+        &store,
+        OutboxOwner::Manager(manager_of(&served)),
+        at_clock(),
+    ))
+    .await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -3375,11 +3389,11 @@ async fn a_relayed_steps_own_failure_on_open_leaves_its_entry_pending() {
     let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
-    let stepped = kernel.react_served(&store, entry_of(&served), at, &page, clock());
+    let stepped = kernel.react_served(&store, entry_of(&served), at, &page, at_clock());
     assert!(stepped.await.is_err(), "the relay failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
     let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), at_clock())).await;
     assert_eq!(relayed, Ok(()), "a step's own failure is not answered");
     assert_eq!(relayed_on_open::pending(&store), 1, "still pending");
 }
@@ -3398,11 +3412,15 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
             .unwrap();
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
-    let stepped = kernel.manage_served(&store, manager_of(&served), at, &page, clock());
+    let stepped = kernel.manage_served(&store, manager_of(&served), at, &page, at_clock());
     assert!(stepped.await.is_err(), "the send failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
-    let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
+    let relayed = (kernel.relay_served(
+        &store,
+        OutboxOwner::Manager(manager_of(&served)),
+        at_clock(),
+    ))
+    .await;
     assert_eq!(relayed, Ok(()), "a step's own failure is not answered");
     assert_eq!(relayed_on_open::pending(&store), 1, "still owed");
 }
@@ -3462,13 +3480,13 @@ async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_ans
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
     let stepping = kernel(&down);
-    let stepped = stepping.react_served(&store, entry_of(&served), at, &page, clock());
+    let stepped = stepping.react_served(&store, entry_of(&served), at, &page, at_clock());
     assert!(stepped.await.is_err(), "the relay failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
     let awaiting = registry_awaiting_the_upcaster();
     let kernel = kernel(&awaiting);
     let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), at_clock())).await;
     assert!(upcaster_unavailable(&relayed), "{relayed:?}");
     assert_eq!(relayed_on_open::pending(&store), 1, "still pending");
     assert!(ledger_records(&store).is_empty());
@@ -3489,13 +3507,17 @@ async fn an_owed_output_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answ
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
     let stepping = kernel(&down);
-    let stepped = stepping.manage_served(&store, manager_of(&served), at, &page, clock());
+    let stepped = stepping.manage_served(&store, manager_of(&served), at, &page, at_clock());
     assert!(stepped.await.is_err(), "the send failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
     let awaiting = registry_awaiting_the_upcaster();
     let kernel = kernel(&awaiting);
-    let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
+    let relayed = (kernel.relay_served(
+        &store,
+        OutboxOwner::Manager(manager_of(&served)),
+        at_clock(),
+    ))
+    .await;
     assert!(upcaster_unavailable(&relayed), "{relayed:?}");
     assert_eq!(relayed_on_open::pending(&store), 1, "still owed");
     assert!(ledger_records(&store).is_empty());
@@ -3520,7 +3542,7 @@ async fn a_store_failure_after_a_steps_own_failure_relaying_pending_entries_is_a
     let kernel = kernel(&down_once);
     store.fail([Fault::Unavailable]);
     let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), clock())).await;
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), at_clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -3544,14 +3566,14 @@ async fn a_store_failure_clearing_a_relayed_entry_is_answered_and_leaves_it_pend
     relayed_on_open::pending_policy(&store, &kernel, &served, 0).await;
     store.fail_clear(1);
     let owner = || OutboxOwner::Policy(entry_of(&served));
-    let relayed = kernel.relay_served(&store, owner(), clock()).await;
+    let relayed = kernel.relay_served(&store, owner(), at_clock()).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
     );
     assert_eq!(relayed_on_open::pending(store.inner()), 1, "still pending");
     assert_eq!(ledger_records(store.inner()), [0], "its step landed");
-    let relayed = kernel.relay_served(&store, owner(), clock()).await;
+    let relayed = kernel.relay_served(&store, owner(), at_clock()).await;
     assert!(relayed.is_ok(), "{relayed:?}");
     assert_eq!(relayed_on_open::pending(store.inner()), 0, "cleared");
     assert_eq!(ledger_records(store.inner()), [0], "deduplicated");
@@ -3576,8 +3598,12 @@ async fn a_store_failure_after_a_steps_own_failure_sending_owed_outputs_is_answe
     let down_once = crate::toys::ledger_failing_first(unavailable);
     let kernel = kernel(&down_once);
     store.fail([Fault::Unavailable]);
-    let relayed =
-        (kernel.relay_served(&store, OutboxOwner::Manager(manager_of(&served)), clock())).await;
+    let relayed = (kernel.relay_served(
+        &store,
+        OutboxOwner::Manager(manager_of(&served)),
+        at_clock(),
+    ))
+    .await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -3605,11 +3631,12 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
     // its letter unkept.
     store.fail([Fault::Sound, Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
-    let stepped = kernel.react_served(&store, entry_of(&bad), at, &page, clock());
+    let stepped = kernel.react_served(&store, entry_of(&bad), at, &page, at_clock());
     assert!(stepped.await.is_err(), "its letter unkept");
     assert_eq!(relayed_on_open::pending(store.inner()), 1, "pending");
     store.fail([Fault::Unavailable]);
-    let relayed = (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&bad)), clock())).await;
+    let relayed =
+        (kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&bad)), at_clock())).await;
     assert!(
         matches!(relayed, Err(crate::KernelError::Store(_))),
         "the store's failure answered: {relayed:?}"
@@ -3644,7 +3671,7 @@ async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer()
     // second's write fails.
     store.fail([Fault::Sound, Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, at_clock())).await;
     assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
     assert_eq!(relayed_on_open::pending(store.inner()), 2, "both pending");
     for n in [0, 1] {
@@ -3717,7 +3744,7 @@ async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answ
     // fails before writing; the second's write fails.
     store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, clock())).await;
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, at_clock())).await;
     assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
     let pending = refused::pending(store.inner());
     let records = vec![refused::command_book(); 2];
@@ -3868,7 +3895,7 @@ async fn bookkeeping_reading_through(
         store.fail_read_with(nth, error.clone());
     }
     let at = (&account, 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, clock())).await;
+    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, at_clock())).await;
     let position = position(store.inner(), "bookkeeping", &account);
     let owed = crate::Outbox::pending(store.inner(), 10).await.unwrap();
     (

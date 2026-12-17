@@ -23,8 +23,8 @@ impl<'k> Kernel<'k> {
     /// outbox with the policy's position past the event, in one write; then
     /// relayed, and what they wrote settled (the targets' inline policies
     /// and the inline projectors), as after [`Kernel::handle`]. A framework
-    /// meta-event is never a trigger: its position is written alone. Every
-    /// step's instant is `now`. Failed before the write, the position is
+    /// meta-event is never a trigger: its position is written alone. The
+    /// step is `sampled` (its host's, [`Sampled::at`]). Failed before the write, the position is
     /// where the failure left it (past the event when its bug is
     /// dead-lettered and the kernel moves past bugs); failed in the relay,
     /// the position is past the event and an entry not done stays pending
@@ -39,9 +39,8 @@ impl<'k> Kernel<'k> {
         policy: &PolicyEntry,
         (source, recorded): (&Cover, u64),
         page: &EventPage,
-        now: prost_types::Timestamp,
+        sampled: Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
-        let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         let run = Run::new(self, &sampled, &letters);
@@ -121,7 +120,7 @@ impl<'k> Kernel<'k> {
     /// serves, left owed in the outbox (written with its position, not yet
     /// delivered: a crash, or a step that failed and may be run again),
     /// each as its step relays one, its trigger upcast as the step's was
-    /// ([`Run::relay_owed_of`]), at `now`, then settle what they wrote. An
+    /// ([`Run::relay_owed_of`]), `sampled`, then settle what they wrote. An
     /// entry whose trigger does not upcast stays owed, unrelayed
     /// (upcasting.md §5: what needs the upcaster stays queued). Only a
     /// store failure is answered, the relay's reads', one inside a relayed
@@ -134,9 +133,8 @@ impl<'k> Kernel<'k> {
         &self,
         store: &S,
         owner: OutboxOwner<'_>,
-        now: prost_types::Timestamp,
+        sampled: Sampled,
     ) -> Result<(), KernelError> {
-        let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters);
@@ -292,9 +290,8 @@ impl<'k> Kernel<'k> {
         manager: &ProcessManagerEntry,
         (source, recorded): (&Cover, u64),
         page: &EventPage,
-        now: prost_types::Timestamp,
+        sampled: Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
-        let sampled = sampled(now);
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters);
@@ -392,15 +389,6 @@ impl Run<'_> {
 /// The trigger `delivered`, a policy's reaction, answers.
 fn trigger_of(delivered: &Identified) -> EventRef {
     delivered.causation().cloned().unwrap_or_default()
-}
-
-/// What a served step samples: `now`, and no minted id (no command of its
-/// own is identified by one).
-fn sampled(now: prost_types::Timestamp) -> Sampled {
-    Sampled {
-        now,
-        command_id: angzarr_proto::v1::Uuid::default(),
-    }
 }
 
 /// What a bus is answered for a step that failed on `error`, a store
