@@ -77,6 +77,12 @@
 //!   one the change feed no longer keeps, its start's catch-up skipped)
 //!   is at error: its handler's chain waits on it.
 //!
+//! - a write the medium refused, kept for its retry (decision 14.164),
+//!   that its retry abandoned: the store refused it for good (neither
+//!   unavailable, lost nor damaged). Its caller was answered at its first
+//!   failure; at warn under [`RETENTION`], naming the store's failure:
+//!   its code ([`REASON`]) and its code and args ([`ERROR`]).
+//!
 //! - a snapshot write the store refused: a snapshot is a cache, so the
 //!   step stands, but a refusal that recurs makes every load replay the
 //!   stream's whole history. At warn under [`SNAPSHOT`], naming the
@@ -504,5 +510,16 @@ pub fn child_output_failed(component: &str, output: &str, ext_err_txt: &str) {
         output = %output,
         ext_err_txt = %ext_err_txt,
         "a copy of a child's output failed: the child's pipe is closed",
+    );
+}
+
+/// A kept write its retry abandoned, the store refusing it with `refused`,
+/// at warn under [`RETENTION`].
+pub(crate) fn kept_write_abandoned(refused: &StoreError) {
+    tracing::warn!(
+        target: RETENTION,
+        reason = %refused.code(),
+        error = %refused,
+        "a kept write abandoned: the store refused its retry",
     );
 }

@@ -261,12 +261,18 @@ async fn retried<S: EventStore>(
     }
 }
 
-/// What `error`, a retry's, makes of the kept write.
+/// What `error`, a retry's, makes of the kept write: tried again while the
+/// store cannot say; every kept write dropped on a store lost or damaged
+/// (its runtime condition says so, `crate::Observed`); else this write
+/// abandoned, logged ([`crate::log::kept_write_abandoned`]).
 fn failed(error: &StoreError) -> Retried {
     match error {
         StoreError::Unavailable { .. } => Retried::Again,
         StoreError::Lost { .. } | StoreError::Damaged { .. } => Retried::GiveUp,
-        _ => Retried::Done,
+        _ => {
+            crate::log::kept_write_abandoned(error);
+            Retried::Done
+        }
     }
 }
 
