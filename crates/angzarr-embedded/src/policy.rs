@@ -407,6 +407,13 @@ impl Refused {
             .flatten()
     }
 
+    /// The refused command, as `C`: `Ok(None)` for a command of another
+    /// type, and a command of `C`'s type that does not decode is its
+    /// [`PayloadError`](super::PayloadError).
+    pub fn try_command<C: DomainMessage>(&self) -> Result<Option<C>, super::PayloadError> {
+        Ok(self.command())
+    }
+
     /// The refused command as it was sent: its destination stream, its
     /// provenance and the id the kernel derived.
     pub fn command_book(&self) -> &CommandBook {
@@ -423,6 +430,13 @@ impl Refused {
         super::markup::decode_message(self.refusal_object())
             .ok()
             .flatten()
+    }
+
+    /// The target's typed refusal, as `T`: `Ok(None)` for a refusal of
+    /// another type, and one of `T`'s type that does not decode is its
+    /// [`PayloadError`](super::PayloadError).
+    pub fn try_refusal<T: DomainMessage>(&self) -> Result<Option<T>, super::PayloadError> {
+        Ok(self.refusal())
     }
 
     /// The event the policy reacted to: the refused command's causation, a
