@@ -2464,3 +2464,39 @@ fn a_new_cache_is_empty_until_a_step_loads_a_stream() {
     assert_eq!(history.snapshot.map(|s| s.plain_sequence()), Some(0));
     assert!(cache.held() >= 1, "{cache:?}");
 }
+
+/// Decision 14.171 with dlq-admin.md, replay (C-1159): a process manager
+/// a bus serves, parked at its failure, is replayed on the bus's step,
+/// not an inline chain the kernel no longer runs: the replay of its
+/// letter hands it the event once more, its event appended and its
+/// position moved past, recorded APPLIED. Guards a replay that runs
+/// nothing for a kernel fed by the bus and answers FAILED.
+#[tokio::test]
+async fn a_parked_process_managers_letter_replays_on_the_bus() {
+    let answers = Answers {
+        fails: Some(CodedError::bug("toy-broken", [])),
+        fails_times: Some(1),
+        ..Answers::default()
+    };
+    let (registry, handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(no_retries())
+        .on_handler_failure(crate::OnHandlerFailure::Park);
+    let driven = crate::testing::Driven::serving(kernel);
+    let open = to_account(AccountCmd::Open, 1, None);
+    let _answered = driven.handle::<Account, _>(&store, open, &at(1)).await;
+    let letter = one_kept(&driven, &store);
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 0, "parked");
+    let sampled = at(30);
+    let replayed = driven.replay_dead_letter(&store, letter.id, &sampled);
+    let replayed = replayed.await.unwrap().answer;
+    assert_eq!(
+        replayed.replay.outcome,
+        crate::angzarr_ports::ReplayOutcome::Applied
+    );
+    assert_eq!(handed.lock().unwrap().len(), 2, "handed once more");
+    assert_eq!(pages(&store, &instance(None)).len(), 1, "its event, once");
+    assert_eq!(position(&store, NAME, &cover("account", 1)), 1, "past it");
+}

@@ -18,6 +18,9 @@
 
 use std::fmt;
 
+use crate::driver::Driver;
+use crate::Outbox;
+
 use angzarr_ports::{
     Against, CountsAgainst, DeadLetterAt, DeadLetterStore, KeptLetter, LetterId, ListStreams, Mark,
     Processed, Replay, ReplayOutcome, Write,
@@ -233,7 +236,9 @@ impl<'k> Kernel<'k> {
     /// `ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN`, and the call
     /// succeeds. A replay that lands releases what the letter held
     /// ([`Released`]).
-    pub async fn replay_dead_letter<S: Store + DeadLetterStore + ListStreams + Processed>(
+    pub async fn replay_dead_letter<
+        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
+    >(
         &self,
         store: &S,
         id: LetterId,
@@ -268,7 +273,7 @@ impl<'k> Kernel<'k> {
     }
 
     /// `kept` redelivered, by its payload: the replay it came to.
-    async fn redeliver<S: Store + DeadLetterStore>(
+    async fn redeliver<S: Store + Outbox + DeadLetterStore>(
         &self,
         store: &S,
         kept: &KeptLetter,
@@ -317,7 +322,7 @@ impl<'k> Kernel<'k> {
     /// one step ([`Replaying`]). APPLIED when its position moved past
     /// them; else FAILED, with the failure the run raised again, kept-first
     /// under the letter's key and so only the replay's.
-    async fn rehand<S: Store>(
+    async fn rehand<S: Store + Outbox>(
         &self,
         store: &S,
         kept: &KeptLetter,
@@ -333,9 +338,16 @@ impl<'k> Kernel<'k> {
         });
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
-        let ran = replaying
-            .run_owed(&mut port, &letters, handler, &stream, sampled)
-            .await;
+        let projector = (self.registry.projectors().iter()).any(|entry| entry.name == handler);
+        let ran = match self.fed && !projector {
+            // A policy or process manager the bus feeds steps as the bus
+            // steps it (decision 14.171): there is no inline chain.
+            true => (replaying.owed_served(store, handler, &stream, sampled)).await,
+            false => {
+                let owed = replaying.run_owed(&mut port, &letters, handler, &stream, sampled);
+                owed.await
+            }
+        };
         let position = (port.position(handler, &stream).await).map_err(unavailable)?;
         if position >= held.past {
             return Ok(landed(ReplayOutcome::Applied, sampled));
@@ -484,6 +496,55 @@ impl<'k> Kernel<'k> {
         let kept = port.write_letters(None).await;
         settled.map_err(|(_, error)| Report::of(&error))?;
         kept.map_err(|e| Report::of(&e))
+    }
+
+    /// `handler`'s owed work on `stream`, a policy or process manager the
+    /// bus feeds: each event from its position handed to its served step
+    /// ([`Kernel::react_served`], [`Kernel::manage_served`]), the one the
+    /// bus runs, in order, until one fails. Its failure, as a report.
+    async fn owed_served<S: Store + Outbox>(
+        &self,
+        store: &S,
+        handler: &str,
+        stream: &Cover,
+        sampled: &Sampled,
+    ) -> Result<(), Report> {
+        let at = StreamRef::try_from(stream).map_err(|e| Report::of(&e))?;
+        let key = angzarr_ports::PositionKey {
+            handler,
+            stream: at,
+        };
+        let held = store.position(key).await.map_err(|e| Report::of(&e))?;
+        let pages = store
+            .read(at, held, None)
+            .await
+            .map_err(|e| Report::of(&e))?;
+        let policy = self
+            .registry
+            .all_policies()
+            .find(|entry| entry.name() == handler);
+        let manager = self
+            .registry
+            .all_managers()
+            .find(|entry| entry.name == handler);
+        let mut recorded = held;
+        for page in &pages.pages {
+            let step = (sampled.clone(), Driver::Served);
+            let stepped = match (policy, manager) {
+                (Some(entry), _) => {
+                    self.react_served(store, entry, (stream, recorded), page, step)
+                        .await
+                }
+                (None, Some(entry)) => {
+                    self.manage_served(store, entry, (stream, recorded), page, step)
+                        .await
+                }
+                (None, None) => return Ok(()),
+            };
+            stepped.map_err(|failure| Report::of(&failure))?;
+            recorded = page.plain_sequence() + 1;
+        }
+        Ok(())
     }
 
     /// What a letter of `handler`'s on `stream` released: its halt
