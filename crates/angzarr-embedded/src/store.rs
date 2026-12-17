@@ -45,7 +45,7 @@ use angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot, Uuid};
 
 use std::collections::HashMap;
 
-use angzarr_ports::{Codec, Message};
+use angzarr_ports::{Codec, Message, Page};
 use angzarr_proto::Any;
 
 use super::dead_letter::CallLetters;
@@ -216,6 +216,9 @@ pub(crate) struct StorePort<'s, S> {
     /// The call's events in memory, typed: what it committed, as their
     /// handlers made them, and what it read back and decoded once.
     typed: Typed<'s>,
+    /// The typed payloads of the next write's pages ([`StorePort::typing`]),
+    /// kept once it lands.
+    staged: Vec<Option<Message>>,
 }
 
 impl<'s, S> StorePort<'s, S> {
@@ -230,6 +233,7 @@ impl<'s, S> StorePort<'s, S> {
             publish,
             cache: None,
             typed: Typed::default(),
+            staged: Vec::new(),
         }
     }
 
@@ -238,6 +242,14 @@ impl<'s, S> StorePort<'s, S> {
     pub(crate) fn decoding(mut self, codec: Option<&'s dyn Codec>) -> StorePort<'s, S> {
         self.typed.codec = codec;
         self
+    }
+
+    /// The next write's pages typed as `messages` (each page's in order,
+    /// `None` for one held as bytes alone): kept, and published so, once
+    /// the write lands; dropped if it does not, for another writer's event
+    /// may then stand at those sequences.
+    pub(crate) fn typing(&mut self, messages: &[Option<Message>]) {
+        self.staged = messages.to_vec();
     }
 
     /// `pages`, committed on `stream`, kept typed as `messages` (each
@@ -320,19 +332,30 @@ impl<'s, S> StorePort<'s, S> {
     /// answers, so here is where a publish given up is decided, and
     /// reported, once: logged ([`log::publish_given_up`]) and counted
     /// (`Metrics::publish_failed`). Its events still reach a subscription
-    /// from the store (`crate::publish`).
-    async fn published(&self, stream: &Cover, pages: &[EventPage]) {
+    /// from the store (`crate::publish`). Each page is published in memory
+    /// ([`Page`]): typed as the call holds it, else decoded once through the
+    /// application's codec, else as its bytes.
+    async fn published(&mut self, stream: &Cover, pages: &[EventPage]) {
         let (Some(publishing), Some(first), Some(last)) =
             (self.publish, pages.first(), pages.last())
         else {
             return;
         };
-        if let Err(given_up) = publishing.committed(stream, pages).await {
+        let pages: Vec<Page> = (pages.iter())
+            .map(|page| {
+                let typed = angzarr_router::page_event(page).and_then(|any| {
+                    let at = page.sequence.unwrap_or_default();
+                    self.typed.read(stream, &at, any)
+                });
+                Page::typed(page.clone(), typed)
+            })
+            .collect();
+        if let Err(given_up) = publishing.committed(stream, &pages).await {
             let sequences = (first.plain_sequence(), last.plain_sequence());
             let failure = &*given_up.failure;
             log::publish_given_up(stream, sequences, given_up.attempts, failure);
             (publishing.metrics).publish_failed(&stream.aggregate, failure.code());
-        }
+        };
     }
 }
 
@@ -358,7 +381,9 @@ impl<S: Store> StorePort<'_, S> {
             expected,
             pages,
         );
+        let staged = std::mem::take(&mut self.staged);
         let written = self.store.write(write).await?;
+        self.keep_typed(stream, pages, &staged);
         // Committed: the write stands whatever the publish answers.
         self.published(stream, pages).await;
         if !positions.is_empty() {
@@ -579,8 +604,10 @@ impl<S: Store> StorePort<'_, S> {
             outbox,
             ..Write::by(owner)
         };
+        let staged = std::mem::take(&mut self.staged);
         let stepped = step_write(self.store, write).await?;
         if matches!(stepped, Stepped::Landed) {
+            self.keep_typed(stream, pages, &staged);
             // Committed: the write stands whatever the publish answers.
             self.published(stream, pages).await;
         }

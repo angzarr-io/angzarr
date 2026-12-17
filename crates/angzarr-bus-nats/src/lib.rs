@@ -26,6 +26,14 @@
 //!   from the store when a later event of its stream reveals the gap, or
 //!   at its next serve's catch-up.
 //!
+//! **Bytes stay inside.** The bus hands the adapter pages in memory
+//! ([`Page`]) and is handed pages in memory: the adapter encodes each page
+//! it publishes, and decodes each it delivers, through the application's
+//! codec ([`Codec`]), which the host hands it. On the server a message is
+//! the event page's protobuf, its event under its type URL; an event of a
+//! type the codec does not know travels as the bytes it came as
+//! ([`Page::decoded`]).
+//!
 //! **Settling.** Handled is `ack`, held `nak` with its delay, dead-lettered
 //! `term`. Attempts are not reported ([`Delivery::attempt`] is `None`): a
 //! session's consumer is new, so JetStream's count would restart with each
@@ -42,7 +50,7 @@
 //!   async-nats runs on tokio already.
 //! - `futures-util`: `StreamExt::next` over the consumer's messages, which
 //!   async-nats yields as a `futures` stream.
-//! - `prost`: an event's protobuf bytes, the message payload.
+//! - `prost`: an event page's protobuf bytes, the message payload.
 
 mod error;
 mod feed;
@@ -50,8 +58,10 @@ mod subject;
 
 use std::time::Duration;
 
-use angzarr_bus::{Opening, Publish, PullTransport, Start};
-use angzarr_proto::v1::{Cover, EventPage};
+use std::sync::Arc;
+
+use angzarr_bus::{Codec, DecodeOnce, Opening, Page, Publish, PullTransport, Start};
+use angzarr_proto::v1::Cover;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
 pub use async_nats::jetstream::stream::StorageType;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
@@ -130,24 +140,50 @@ impl Default for Settings {
 
 /// The bus's transport and publish side over one JetStream stream. See the
 /// crate.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct NatsTransport {
     context: jetstream::Context,
     settings: Settings,
+    /// The application's codec, and what it decoded: shared by every feed
+    /// (every subscription) and every clone, so an event each subscription
+    /// is delivered is decoded once.
+    decode: Arc<DecodeOnce<Arc<dyn Codec>>>,
+}
+
+/// Its settings: the context and the codec show nothing of use.
+impl std::fmt::Debug for NatsTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NatsTransport")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NatsTransport {
-    /// Over `client`'s JetStream, as `settings` say. The stream is made or
+    /// Over `client`'s JetStream, as `settings` say, each page encoded and
+    /// decoded through `codec`, the application's. The stream is made or
     /// brought to them by [`NatsTransport::ensure_stream`].
-    pub fn new(client: async_nats::Client, settings: Settings) -> NatsTransport {
-        NatsTransport::with_context(jetstream::new(client), settings)
+    pub fn new(
+        client: async_nats::Client,
+        settings: Settings,
+        codec: Arc<dyn Codec>,
+    ) -> NatsTransport {
+        NatsTransport::with_context(jetstream::new(client), settings, codec)
     }
 
     /// Over the JetStream `context` the host built (its domain or API
     /// prefix, for a leaf node or an account's JetStream), as `settings`
-    /// say.
-    pub fn with_context(context: jetstream::Context, settings: Settings) -> NatsTransport {
-        NatsTransport { context, settings }
+    /// say, through `codec`.
+    pub fn with_context(
+        context: jetstream::Context,
+        settings: Settings,
+        codec: Arc<dyn Codec>,
+    ) -> NatsTransport {
+        NatsTransport {
+            context,
+            settings,
+            decode: Arc::new(DecodeOnce::new(codec)),
+        }
     }
 
     /// Its settings.
@@ -262,22 +298,30 @@ impl Publish for NatsTransport {
     type Error = NatsError;
 
     /// Each page (a stored event, never an upcast part) to its stream's
-    /// subject, its payload the event's bytes and its message id the subject
-    /// and plain sequence; sent in order, then each
+    /// subject, its payload the page encoded through the codec and its
+    /// message id the subject and plain sequence; sent in order, then each
     /// publish's acknowledgement awaited: the server has stored them all.
-    async fn publish<'a>(
-        &'a self,
-        stream: &'a Cover,
-        pages: &'a [EventPage],
-    ) -> Result<(), NatsError> {
+    /// A page the codec cannot encode is refused before anything is sent.
+    async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [Page]) -> Result<(), NatsError> {
         let subject = subject::of(&self.settings.prefix, stream);
         let failed = |sequence: u64, error: &dyn std::fmt::Display| NatsError::Publish {
             subject: subject.clone(),
             sequence,
             ext_err_txt: error.to_string(),
         };
+        let unencodable = |page: &Page| NatsError::Unencodable {
+            subject: subject.clone(),
+            sequence: page.plain_sequence(),
+            type_url: (page.event()).map_or_else(String::new, |event| event.type_url().to_string()),
+        };
+        let encoded = (pages.iter())
+            .map(|page| {
+                page.encoded(&**self.decode.codec())
+                    .map_err(|_| unencodable(page))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut acks = Vec::with_capacity(pages.len());
-        for page in pages {
+        for page in encoded {
             let sequence = page.plain_sequence();
             let outgoing = PublishMessage::build()
                 .payload(page.encode_to_vec().into())

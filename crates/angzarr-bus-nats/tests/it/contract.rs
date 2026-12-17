@@ -55,7 +55,11 @@ impl NatsLive {
             let connected = scope.spawn(|| {
                 runtime.block_on(async {
                     let client = async_nats::connect(&url).await.expect("connected");
-                    let transport = NatsTransport::new(client, Settings::default());
+                    let transport = NatsTransport::new(
+                        client,
+                        Settings::default(),
+                        Arc::new(angzarr_bus::Opaque),
+                    );
                     transport.ensure_stream().await.expect("the stream");
                     transport
                 })
@@ -101,7 +105,11 @@ impl Live for NatsLive {
 
     fn committed<'a>(&'a self, stream: &'a Cover, pages: &'a [EventPage]) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            self.transport.publish(stream, pages).await.unwrap();
+            // The store's pages as the kernel hands them: in memory.
+            let pages: Vec<angzarr_bus::Page> = (pages.iter())
+                .map(|page| angzarr_bus::Page::decoded(page.clone(), &angzarr_bus::Opaque))
+                .collect();
+            self.transport.publish(stream, &pages).await.unwrap();
         })
     }
 

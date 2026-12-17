@@ -65,8 +65,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use angzarr_ports::{MaybeSend, MaybeSync};
-use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_ports::{MaybeSend, MaybeSync, Page};
+use angzarr_proto::v1::Cover;
 
 use super::{Credit, Scope, Stop};
 
@@ -95,11 +95,13 @@ impl OrderingKey {
     }
 }
 
-/// What a delivery carries of its event.
-#[derive(Clone, Debug, PartialEq)]
+/// What a delivery carries of its event: never bytes. A byte transport
+/// decodes what it carries inside its port, through the application's
+/// [`Codec`](angzarr_ports::Codec) ([`Page::decoded`]).
+#[derive(Clone, Debug)]
 pub enum Body {
-    /// The event itself.
-    Event(Box<EventPage>),
+    /// The event itself, in memory.
+    Event(Box<Page>),
     /// A reference: the delivery's stream and sequence, resolved by reading
     /// the event store there (a claim check, or a notification).
     Reference,
@@ -108,7 +110,7 @@ pub enum Body {
 /// One delivery of a subscription: everything the bus needs to place it.
 /// Its transport's handle (a Kafka offset, an AMQP delivery tag, a
 /// JetStream reply subject) is the transport's own, kept beside the call.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Delivery {
     /// The stream.
     pub stream: Cover,
@@ -271,7 +273,10 @@ pub trait Publish: MaybeSend + MaybeSync {
     type Error;
 
     /// Publish `pages`, committed on `stream`, in their order: one message
-    /// per stored sequence, keyed by [`OrderingKey::of`]`(stream)`.
+    /// per stored sequence, keyed by [`OrderingKey::of`]`(stream)`. Each
+    /// is in memory: a byte transport encodes it inside its port, through
+    /// the application's [`Codec`](angzarr_ports::Codec)
+    /// ([`Page::encoded`]).
     /// Resolves once the broker holds every one. Publishing a page again is
     /// harmless: the bus drops what its marks cover, and an adapter may
     /// drop it first by its broker's own dedup. A broker that will not take
@@ -280,7 +285,7 @@ pub trait Publish: MaybeSend + MaybeSync {
     fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        pages: &'a [EventPage],
+        pages: &'a [Page],
     ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend + 'a;
 }
 

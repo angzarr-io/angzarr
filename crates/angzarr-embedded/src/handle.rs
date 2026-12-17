@@ -2446,10 +2446,10 @@ impl<'k> Run<'k> {
         let decided = self.decided(&contextual).await?;
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
+            port.typing(&decided.typed);
             port.write(&cover, head, &pages, &[])
                 .await
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-            port.keep_typed(&cover, &pages, &decided.typed);
             let since = contextual.snapshot_sequence();
             write_snapshot(port, &cover, decided.snapshot, since, self.snapshots).await;
         }
@@ -3446,10 +3446,10 @@ impl<'k> Run<'k> {
             }
             return Ok(Stepped::Nothing);
         }
+        port.typing(&decided.typed);
         port.write(&cover, head, &pages, positions)
             .await
             .map_err(store)?;
-        port.keep_typed(&cover, &pages, &decided.typed);
         let since = contextual.snapshot_sequence();
         write_snapshot(port, &cover, snapshot, since, self.snapshots).await;
         self.recorded

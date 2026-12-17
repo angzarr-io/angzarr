@@ -226,15 +226,17 @@ async fn a_stream_delivered_and_then_purged_is_delivered_its_tombstone() {
     );
     let feed = open(&transport, &scope(), 1).await;
     let (token, first) = delivery(&feed).await;
-    assert_eq!((first.sequence, first.body), (0, Body::Reference));
+    assert_eq!(first.sequence, 0);
+    assert!(matches!(first.body, Body::Reference));
     feed.settle(token, Settle::Handled).await.unwrap();
     purge(&store, &stream(1)).await;
     let (_, next) = delivery(&feed).await;
     assert_eq!(
-        (next.stream, next.sequence, next.body),
-        (stream(1), 1, Body::Reference),
+        (next.stream, next.sequence),
+        (stream(1), 1),
         "the tombstone, at the next sequence"
     );
+    assert!(matches!(next.body, Body::Reference));
 }
 
 /// Why: a purged stream's tombstone stands at the sequence after the last

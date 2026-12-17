@@ -437,7 +437,7 @@ impl angzarr_embedded::angzarr_bus::Publish for Unopened {
     async fn publish<'a>(
         &'a self,
         _: &'a Cover,
-        _: &'a [EventPage],
+        _: &'a [angzarr_embedded::angzarr_bus::Page],
     ) -> Result<(), angzarr_embedded::StoreError> {
         Ok(())
     }
@@ -795,7 +795,7 @@ impl angzarr_embedded::angzarr_bus::Publish for Flaky {
     async fn publish<'a>(
         &'a self,
         _: &'a Cover,
-        _: &'a [EventPage],
+        _: &'a [angzarr_embedded::angzarr_bus::Page],
     ) -> Result<(), angzarr_embedded::StoreError> {
         Ok(())
     }

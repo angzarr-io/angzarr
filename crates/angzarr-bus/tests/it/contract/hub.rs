@@ -39,19 +39,26 @@ fn stream() -> Cover {
 }
 
 /// `page` with its event's type named `marker`.
-fn marked(mut page: EventPage, marker: &str) -> EventPage {
-    page.body = Some(event_page::Body::Event(Any {
-        type_url: marker.to_string(),
-        value: Default::default(),
-    }));
+fn marked(page: EventPage, marker: &str) -> angzarr_bus::Page {
+    let mut page = angzarr_bus::Page::decoded(page, &angzarr_bus::Opaque);
+    page.body = Some(angzarr_bus::PageBody::Event(angzarr_bus::Message::opaque(
+        Any {
+            type_url: marker.to_string(),
+            value: Default::default(),
+        },
+    )));
     page
 }
 
-fn marker_of(page: &EventPage) -> String {
-    match &page.body {
-        Some(event_page::Body::Event(any)) => any.type_url.clone(),
-        _ => String::new(),
-    }
+/// `page` as a bus carries it: every event opaque.
+fn carried(page: EventPage) -> angzarr_bus::Page {
+    angzarr_bus::Page::decoded(page, &angzarr_bus::Opaque)
+}
+
+fn marker_of(page: &angzarr_bus::Page) -> String {
+    page.event()
+        .map(|event| event.type_url().to_string())
+        .unwrap_or_default()
 }
 
 /// Pending a few times, waking itself, so what is polled beside it runs.
@@ -365,14 +372,16 @@ impl Pages for SpyPages<'_> {
                 continue;
             }
             if purged == Some(sequence) {
-                recovered.body = Body::Event(Box::new(angzarr_ports::tombstone::page(sequence)));
+                recovered.body =
+                    Body::Event(Box::new(carried(angzarr_ports::tombstone::page(sequence))));
             }
             if *self.probe.renumbers.lock().unwrap() == Some(sequence) {
                 recovered.sequence += 100;
             }
             if self.probe.marks.load(Ordering::SeqCst) {
                 if let Body::Event(page) = recovered.body {
-                    recovered.body = Body::Event(Box::new(marked(*page, "recovered")));
+                    let page = page.encoded(&angzarr_bus::Opaque).expect("opaque");
+                    recovered.body = Body::Event(Box::new(marked(page, "recovered")));
                 }
             }
             return Some(Ok(recovered));
@@ -387,7 +396,7 @@ impl Resolve for SpyReads<'_> {
         &self,
         stream: &Cover,
         sequence: u64,
-    ) -> Result<Option<EventPage>, StoreError> {
+    ) -> Result<Option<angzarr_bus::Page>, StoreError> {
         self.probe.resolves.fetch_add(1, Ordering::SeqCst);
         if self.probe.lost.load(Ordering::SeqCst) {
             return Err(lost());
@@ -407,7 +416,10 @@ impl Resolve for SpyReads<'_> {
         }
         let page = self.inner.resolve(stream, sequence).await?;
         Ok(match self.probe.marks.load(Ordering::SeqCst) {
-            true => page.map(|page| marked(page, "resolved")),
+            true => page.map(|page| {
+                let page = page.encoded(&angzarr_bus::Opaque).expect("opaque");
+                marked(page, "resolved")
+            }),
             false => page,
         })
     }
@@ -1314,8 +1326,13 @@ async fn a_carried_copy_of_a_purged_event_is_never_handed() {
     let copies = Harness::landed(&rig.run, &stream()).await;
     Harness::purge(&rig.run, &stream()).await;
     let tombstone = Harness::landed(&rig.run, &stream()).await;
-    let carried = (copies.into_iter().chain(tombstone))
-        .map(|page| (stream(), page.plain_sequence(), Body::Event(Box::new(page))));
+    let carried = (copies.into_iter().chain(tombstone)).map(|page| {
+        (
+            stream(),
+            page.plain_sequence(),
+            Body::Event(Box::new(carried(page))),
+        )
+    });
     let mut hub = rig.hub(Scripted::new(carried.collect::<Vec<_>>()));
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
@@ -2391,7 +2408,7 @@ async fn a_carried_fork_starts_its_edition_there() {
             (
                 edition(),
                 page.plain_sequence(),
-                Body::Event(Box::new(page)),
+                Body::Event(Box::new(carried(page))),
             )
         });
     let mut hub = rig.hub(Scripted::new(carried.collect::<Vec<_>>()));

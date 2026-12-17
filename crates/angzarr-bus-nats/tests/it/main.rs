@@ -2,6 +2,7 @@
 //! per subject, and the helpers they share.
 
 mod app;
+mod codec;
 mod contract;
 mod server;
 mod stream;

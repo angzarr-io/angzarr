@@ -2455,7 +2455,7 @@ mod hosted {
     use std::time::Duration;
 
     use angzarr_embedded::angzarr_ports::metrics::Recorder;
-    use angzarr_embedded::v1::{Cover, EventPage};
+    use angzarr_embedded::v1::Cover;
     use angzarr_embedded::Publishes;
     use angzarr_ports::memory::MemoryStore;
     use test_dir::TestFile;
@@ -2477,7 +2477,7 @@ mod hosted {
         fn publish_committed<'a>(
             &'a self,
             stream: &'a Cover,
-            _pages: &'a [EventPage],
+            _pages: &'a [angzarr_embedded::angzarr_bus::Page],
         ) -> angzarr_embedded::angzarr_ports::BoxFuture<
             'a,
             Result<(), Box<dyn angzarr_embedded::PublishFailure + 'a>>,

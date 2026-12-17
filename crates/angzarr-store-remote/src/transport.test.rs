@@ -87,11 +87,16 @@ fn books_with(queue: Vec<Delivery>, settings: SubscribeSettings) -> Books<'stati
         changed: Notify::new(),
         settings,
         time: Box::leak(Box::new(OnTokio::new())),
+        codec: &angzarr_bus::Opaque,
     }
 }
 
 fn received(aggregate: &str, sequence: u64) -> Delivery {
-    delivery(&cover(aggregate, 1), page(sequence, 1))
+    delivery(
+        &cover(aggregate, 1),
+        page(sequence, 1),
+        &angzarr_bus::Opaque,
+    )
 }
 
 /// Why: an edition forked after a run opened is a timeline no listing at
@@ -119,6 +124,7 @@ async fn a_run_subscribes_each_aggregate_once_on_every_timeline_from_its_own_mar
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     }
     .open(opening(&scope, &marks, Start::Beginning))
     .await
@@ -145,6 +151,7 @@ async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     }
     .open(opening(&scope, &marks, Start::Now))
     .await
@@ -169,6 +176,7 @@ async fn received_events_are_delivered_in_order_and_a_repeat_is_dropped() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -201,6 +209,7 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -234,6 +243,7 @@ async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -266,6 +276,7 @@ async fn a_refused_resubscription_ends_the_run_in_an_error() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -452,6 +463,7 @@ async fn a_subscription_ended_again_and_again_backs_off_then_ends_the_run_in_its
         store,
         settings,
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))

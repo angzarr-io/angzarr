@@ -94,6 +94,10 @@
 //! [`Message`] is a payload in memory, typed, and [`Codec`] what turns one
 //! into bytes and back, an application's (generated): typed in process,
 //! bytes only in the store and inside a byte transport ([`message`]).
+//! [`Page`] is an event page in memory, what a bus carries: a byte
+//! transport turns the store's pages into it and back through the codec,
+//! inside its port, and what the codec does not know travels as its bytes
+//! ([`Opaque`]).
 //!
 //! # Time
 //!
@@ -113,6 +117,7 @@ pub mod import;
 pub mod jitter;
 pub mod message;
 mod notify;
+mod page;
 mod readiness;
 mod runtime_store;
 mod send;
@@ -143,6 +148,7 @@ pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
+pub use page::{Opaque, Page, PageBody};
 pub use readiness::{
     held_at_failure, held_by_letters, letter_holds, Against, CountsAgainst, Holds, LetterCount,
     LetterCounts,

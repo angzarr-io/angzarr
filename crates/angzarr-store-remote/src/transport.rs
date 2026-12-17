@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime};
 use crate::remote::{cursor, unavailable};
 use crate::RemoteStore;
 use angzarr_bus::{
-    Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, RetryPolicy,
-    Settle, Sink, Start, Stop, Transport,
+    Body, Codec, Delivery, Feed, MaybeSend, Opaque, Opening, OrderingKey, Page, PullTransport,
+    Pumped, RetryPolicy, Settle, Sink, Start, Stop, Transport,
 };
 use angzarr_ports::{ListStreams, StoreError, Time};
 use angzarr_proto::v1::{Cover, EventBook};
@@ -130,6 +130,20 @@ impl<I: Interceptor + Clone + Send + Sync> SubscribeTransport<I> {
                 store: store.clone(),
                 settings,
                 time,
+                codec: Arc::new(Opaque),
+            }),
+        }
+    }
+
+    /// Each event received decoded through `codec`, the application's,
+    /// inside the transport: the bus is handed it in memory. Until told,
+    /// every event is carried as its bytes ([`Opaque`]).
+    pub fn decoding(self, codec: Arc<dyn Codec>) -> SubscribeTransport<I> {
+        let subscribed = self.pumped.into_inner();
+        SubscribeTransport {
+            pumped: Pumped::new(Subscribed {
+                codec,
+                ..subscribed
             }),
         }
     }
@@ -153,6 +167,7 @@ struct Subscribed<I> {
     store: RemoteStore<I>,
     settings: SubscribeSettings,
     time: Arc<dyn Time>,
+    codec: Arc<dyn Codec>,
 }
 
 impl<I: Interceptor + Clone + Send + Sync> PullTransport for Subscribed<I> {
@@ -184,6 +199,7 @@ impl<I: Interceptor + Clone + Send + Sync> PullTransport for Subscribed<I> {
             changed: Notify::new(),
             settings: self.settings,
             time: &*self.time,
+            codec: &*self.codec,
         };
         for at in 0..feed.aggregates.len() {
             feed.join(at).await?;
@@ -246,6 +262,8 @@ struct Books<'s, I> {
     /// The host's time: what a delay is waited out on and a backoff's
     /// jitter drawn from.
     time: &'s dyn Time,
+    /// What each event received is decoded through.
+    codec: &'s dyn Codec,
 }
 
 /// `after` past `now`, or, past the furthest time the clock holds (a
@@ -260,14 +278,14 @@ fn due(now: SystemTime, after: Duration) -> SystemTime {
     }
 }
 
-/// A delivery of `page` of `stream`.
-fn delivery(stream: &Cover, page: angzarr_proto::v1::EventPage) -> Delivery {
+/// A delivery of `page` of `stream`, decoded through `codec`.
+fn delivery(stream: &Cover, page: angzarr_proto::v1::EventPage, codec: &dyn Codec) -> Delivery {
     Delivery {
         key: OrderingKey::of(stream),
         stream: stream.clone(),
         sequence: page.plain_sequence(),
         attempt: None,
-        body: Body::Event(Box::new(page)),
+        body: Body::Event(Box::new(Page::decoded(page, codec))),
     }
 }
 
@@ -350,7 +368,9 @@ impl<I: Interceptor + Clone + Send + Sync> Books<'_, I> {
             }
             next = sequence + 1;
             new = true;
-            state.queue.push_back((delivery(&stream, page), None));
+            state
+                .queue
+                .push_back((delivery(&stream, page, self.codec), None));
         }
         state.received.insert(key, (stream, next));
         new

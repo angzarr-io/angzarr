@@ -480,3 +480,88 @@ fn without_a_codec_an_event_read_back_is_handed_as_bytes_the_handler_decodes() {
         [(1, Made::Decoded, false), (2, Made::ByItsHandler, true)]
     );
 }
+
+/// A timer that fires as soon as the runtime has run everything else:
+/// the bus's own waits end at once.
+struct Soon;
+
+impl crate::Time for Soon {
+    fn sleep(
+        &self,
+        _: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(tokio::task::yield_now())
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+}
+
+/// Events the bus hands its subscriptions from the store are decoded once
+/// each through the application's codec, inside the store's reader,
+/// whatever number of subscriptions reads them, and each subscription's
+/// handler is handed the value: none decodes it.
+#[test]
+fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
+    use angzarr_bus::Bus as _;
+
+    let store = MemoryStore::default();
+    let alone = tally_alone();
+    handle(&alone, &store, tally(1, 1));
+    handle(&alone, &store, tally(2, 2));
+    let codec = Counted::default();
+    let mut registry = tally_alone();
+    registry.codec(codec.clone());
+    let kernel = Kernel::new(&registry);
+    let seen: [Seen; 2] = Default::default();
+    let names = ["tally-one-view", "tally-two-view"];
+    let scope = angzarr_bus::Scope::aggregate(Tallies::NAME);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let host = crate::Host::new(
+            &store,
+            &kernel,
+            &Soon,
+            std::time::Duration::from_secs(3600),
+            angzarr_bus::Following::FullScan,
+        );
+        let mut bus = crate::Bus::new(host.pushed_by(&store));
+        for (name, seen) in names.iter().zip(&seen) {
+            let projector: Box<dyn angzarr_router::router::DynProjectorHandler> =
+                Box::new(markup::Projected::new(*name, Watching(Arc::clone(seen))));
+            let credit = angzarr_bus::Credit::new(std::num::NonZeroUsize::MIN);
+            bus.subscribe(angzarr_bus::Subscription::projector(
+                scope.clone(),
+                credit,
+                projector,
+            ))
+            .expect("subscribed");
+        }
+        let subscriptions: Vec<(&str, &angzarr_bus::Scope)> =
+            names.iter().map(|name| (*name, &scope)).collect();
+        let standing = bus.standing();
+        let drained = angzarr_bus::drain_to_heads(&store, &standing, &subscriptions);
+        let (stop, mut watching) = drained.await.expect("the heads");
+        let served = bus.serve(stop, move |report| watching(report));
+        tokio::time::timeout(std::time::Duration::from_secs(20), served)
+            .await
+            .expect("drained in time")
+            .expect("served");
+    });
+    for (name, seen) in names.iter().zip(&seen) {
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [(1, Made::Decoded, true), (2, Made::Decoded, true)],
+            "{name} is handed each value, typed"
+        );
+    }
+    assert_eq!(codec.decodes(), 2, "once per event, not per subscription");
+}

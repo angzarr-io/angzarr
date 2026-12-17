@@ -8,7 +8,7 @@
 //! served process manager's step is an inline one's, its events, position
 //! and outbox entries written in one write.
 
-use angzarr_ports::{tombstone, Outbox, OutboxEntry};
+use angzarr_ports::{tombstone, Message, Outbox, OutboxEntry};
 
 use angzarr_bus::Answer as BusAnswer;
 
@@ -38,11 +38,12 @@ impl<'k> Kernel<'k> {
         store: &S,
         policy: &PolicyEntry,
         (source, recorded): (&Cover, u64),
-        page: &EventPage,
+        (page, typed): (&EventPage, Option<&Message>),
         sampled: Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
+        port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let run = Run::new(self, &sampled, &letters);
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(&mut port, run, policy, marked)).await;
@@ -221,7 +222,8 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// A projector a bus serves (`name`, `handler`) handed `book` once,
+    /// A projector a bus serves (`name`, `handler`) handed `book` once, its
+    /// payloads in memory as `handed` holds them,
     /// its failure classed as an inline projector's is, by the one
     /// classifier ([`project_once`]: a panic or its own ABORTED is its
     /// bug): a retryable one held (the bus retries it, on its delay), but
@@ -239,14 +241,13 @@ impl<'k> Kernel<'k> {
         &self,
         store: &S,
         (name, handler): (&str, &dyn DynProjectorHandler),
-        book: &EventBook,
+        (book, handed): (&EventBook, Handed),
         (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
         now: prost_types::Timestamp,
     ) -> Result<(), BusAnswer> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
-        let handed = Handed::default();
         let (error, retryable) = match project_once(name, handler, &request, &handed).await {
             Ok(()) => return Ok(()),
             Err(failed) => failed,
@@ -290,11 +291,12 @@ impl<'k> Kernel<'k> {
         store: &S,
         manager: &ProcessManagerEntry,
         (source, recorded): (&Cover, u64),
-        page: &EventPage,
+        (page, typed): (&EventPage, Option<&Message>),
         sampled: Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
+        port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let mut run = Run::new(self, &sampled, &letters);
         if angzarr_router::page_event(page).is_none() {
             let position = Advance {
