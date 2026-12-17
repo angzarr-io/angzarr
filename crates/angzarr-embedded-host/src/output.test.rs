@@ -70,7 +70,12 @@ impl AsyncWrite for Full {
 async fn a_copy_of_a_childs_output_that_fails_is_logged() {
     let spawn = Kept::default();
     let read: &'static [u8] = b"a line of the child's\n";
-    copied(&spawn, Some(read), Some(Box::pin(Full)));
+    copied(
+        &spawn,
+        ("player", Stream::Stdout),
+        Some(read),
+        Some(Box::pin(Full)),
+    );
     let task = spawn.0.lock().unwrap().pop().expect("a copy spawned");
     let logged = angzarr_embedded::testing::Logged::new();
     logged.during(task).await;
@@ -78,6 +83,8 @@ async fn a_copy_of_a_childs_output_that_fails_is_logged() {
     let failed = logged.of(angzarr_embedded::log::CHILD);
     assert_eq!(failed.len(), 1, "{failed:?}");
     assert_eq!(failed[0].level.to_string(), "ERROR");
+    assert_eq!(failed[0].field("component"), Some("player"));
+    assert_eq!(failed[0].field("output"), Some("stdout"));
     assert!(
         failed[0]
             .field("ext_err_txt")

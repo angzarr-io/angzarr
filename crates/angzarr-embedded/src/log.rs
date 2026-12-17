@@ -97,6 +97,13 @@
 //!   ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its code
 //!   and args ([`ERROR`]). The host stops it and launches none.
 //!
+//! - a copy of a host's child's output into the host's writer that
+//!   failed (decision 14.164's child supervision): the copy ends, closing
+//!   the child's pipe, so its next write may end it. At error under
+//!   [`CHILD`], naming the component ([`COMPONENT`]), the stream
+//!   ([`OUTPUT`]: `stdout` or `stderr`) and the writer's text
+//!   (`ext_err_txt`).
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -161,6 +168,8 @@ pub const SEQUENCE: &str = "sequence";
 pub const FACT_TYPE: &str = "fact_type";
 /// The field naming a fact's id.
 pub const FACT_ID: &str = "fact_id";
+/// The field naming a child's output stream: `stdout` or `stderr`.
+pub const OUTPUT: &str = "output";
 /// The field naming why: the failure's code.
 pub const REASON: &str = "reason";
 /// The field naming a process manager.
@@ -480,5 +489,18 @@ pub(crate) fn snapshot_refused(stream: &Cover, refused: &StoreError) {
         reason = %refused.code(),
         error = %refused,
         "a snapshot write refused by the store",
+    );
+}
+
+/// A copy of the `output` (`stdout` or `stderr`) of the host's child of
+/// `component` that failed, the writer's text `ext_err_txt`, at error under
+/// [`CHILD`]: the copy ends, closing the child's pipe.
+pub fn child_output_failed(component: &str, output: &str, ext_err_txt: &str) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        output = %output,
+        ext_err_txt = %ext_err_txt,
+        "a copy of a child's output failed: the child's pipe is closed",
     );
 }

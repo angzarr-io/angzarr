@@ -1532,8 +1532,10 @@ impl Supervisor {
         })?;
         self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
-        copied(&*self.spawn, child.stdout.take(), stdout_into);
-        copied(&*self.spawn, child.stderr.take(), stderr_into);
+        let stdout_of = (self.aggregate.as_str(), Stream::Stdout);
+        copied(&*self.spawn, stdout_of, child.stdout.take(), stdout_into);
+        let stderr_of = (self.aggregate.as_str(), Stream::Stderr);
+        copied(&*self.spawn, stderr_of, child.stderr.take(), stderr_into);
         let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
         let clock = Clock::of(self.time.clone());
         let sidecar = self.kind == ComponentKindConfig::Upcaster;
