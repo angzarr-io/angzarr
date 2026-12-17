@@ -362,13 +362,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "angzarr-embedded-runner"
-version = "0.1.0"
-dependencies = [
- "coded-diagnostic",
-]
-
-[[package]]
 name = "angzarr-embedded-serve"
 version = "0.1.0"
 dependencies = [
