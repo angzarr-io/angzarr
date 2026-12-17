@@ -154,10 +154,11 @@ bench *filter:
 nats-server:
     @scripts/nats-server.sh
 
-# Build the crates that must run in a browser for wasm32-unknown-unknown.
+# Build the crates that must run in a browser for wasm32-unknown-unknown:
+# that they compile for it, so in the dev profile, never release's.
 #   rustup target add wasm32-unknown-unknown
 wasm:
-    cargo build --release --target wasm32-unknown-unknown --package angzarr-embedded
+    cargo build --target wasm32-unknown-unknown --package angzarr-embedded
 
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
@@ -224,9 +225,10 @@ archlint-duplicate-traits:
 lint-cfg-test-fields:
     cargo run -q -p archlint -- --cfg-test-fields
 
-# The router for the browser (wasm32-unknown-unknown).
+# The router for the browser (wasm32-unknown-unknown): that it compiles
+# for it, in the dev profile.
 wasm-router:
-    cargo build --release --target wasm32-unknown-unknown --package angzarr-router
+    cargo build --target wasm32-unknown-unknown --package angzarr-router
 
 # Run the router's wasm32 test (crates/angzarr-router/tests/it/wasm.rs:
 # components that are not Send, hosted and dispatched) under node with
@@ -289,7 +291,8 @@ _tests-ignored:
     exec "$root/gates/jobserver.sh" cargo nextest run --manifest-path "$root/Cargo.toml" --workspace --run-ignored only \
         --no-fail-fast --no-tests=fail "${terse[@]}" -E "not ($excluded)"
 
-# Build the crates that name an operating system, for the host the job runs on.
+# Build the crates that name an operating system, for the host the job runs
+# on, in the profile their tests run in (`test`), as `build` does.
 [no-exit-message]
 build-portable:
     #!/usr/bin/env bash
@@ -297,7 +300,7 @@ build-portable:
     args=()
     for crate in {{portable_crates}}; do args+=(--package "$crate"); done
     exec just _run build-portable "{{portable_crates}}" cargo \
-        cargo build -q --message-format=short --release "${args[@]}" --all-targets
+        cargo build -q --message-format=short --profile test "${args[@]}" --all-targets
 
 # Test them (the Windows and macOS CI jobs; Linux runs the whole workspace).
 [no-exit-message]
