@@ -190,7 +190,9 @@ impl<'k> Kernel<'k> {
     /// (`Write::removed_letters`); a letter that holds its handler's
     /// position moves the position past its events in the same write,
     /// never handing them (dlq-admin.md: the parked stream moves past
-    /// without the event). Then what it held is released ([`Released`]).
+    /// without the event), or, for a projector keeping its own position,
+    /// tells it to move past them (`ProjectorService.Advance`) before the
+    /// write. Then what it held is released ([`Released`]).
     /// Idempotent: an id with no letter is [`Deleted::NoEntry`].
     pub async fn delete_dead_letter<
         S: Store
@@ -216,8 +218,18 @@ impl<'k> Kernel<'k> {
         let held = self.held_at(store, &kept).await.map_err(unavailable)?;
         let ids = [id];
         // A projector keeping its own position (decision 14.172) has none
-        // in the store to move: its letter is removed alone.
+        // in the store to move: it is told to move past the letter's events
+        // itself, before the letter goes (a failure between the two leaves
+        // the letter, which its next ask settles), and the letter is
+        // removed alone.
         let tracked = self.kept(handler).is_none();
+        if let (Some(kept_by), Some(held)) = (self.kept(handler), &held) {
+            let identity = store.identity().await.map_err(unavailable)?;
+            let moved = (held.position, held.past);
+            let kept_by = kept_by.under(identity);
+            let advanced = kept_by.record(handler, &kept.letter.stream, moved);
+            advanced.await.map_err(unavailable)?;
+        }
         let marks: Vec<Mark<'_>> = (held.iter().filter(|_| tracked))
             .map(|held| Mark {
                 stream: held.stream,
