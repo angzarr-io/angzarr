@@ -260,6 +260,37 @@ fn a_replay_that_lands_hands_the_letter_and_what_waited_in_order() {
     );
 }
 
+/// Decision 14.168 (event-receivers.md §4, C-1239): a letter a replay of
+/// which landed is handled, so a second replay is recorded DUPLICATE beside
+/// the first, hands nothing and releases nothing. Guards a second replay
+/// handing the letter's events again (a projector applying them twice).
+#[test]
+fn a_second_replay_of_a_landed_letter_is_recorded_duplicate_and_hands_nothing() {
+    let parked = Parked::new(OnHandlerFailure::Park);
+    let letter = parked.letter();
+    parked.projector.mended();
+    let kernel = parked.kernel();
+    let first = (kernel.replay_dead_letter(&parked.store, letter.id, &at(30)))
+        .ready()
+        .unwrap();
+    assert_eq!(first.answer.replay.outcome, ReplayOutcome::Applied);
+    let handed = parked.projector.seen_on(&cover("account", 1));
+    let second = (kernel.replay_dead_letter(&parked.store, letter.id, &at(40)))
+        .ready()
+        .unwrap();
+    assert_eq!(second.answer.replay.outcome, ReplayOutcome::Duplicate);
+    assert_eq!(second.answer.replay.replayed_at, at(40).now);
+    assert!(second.caught_up.is_none(), "nothing released again");
+    assert_eq!(
+        parked.projector.seen_on(&cover("account", 1)),
+        handed,
+        "nothing handed again"
+    );
+    let kept = parked.letter();
+    let outcomes: Vec<_> = kept.replays.iter().map(|replay| replay.outcome).collect();
+    assert_eq!(outcomes, [ReplayOutcome::Applied, ReplayOutcome::Duplicate]);
+}
+
 /// Decision 14.162 (A4), C-1155/C-1160: a replay that fails again is
 /// recorded FAILED with the new failure as its why; the letter is kept as
 /// it was first (keep-first), no other is kept, and the stream stays
@@ -860,10 +891,10 @@ impl Keeping {
 
 /// dlq-admin.md §4, event entries: a policy that failed on an event and
 /// was moved past it (SKIP) is handed the event again by its replay, its
-/// command sent once; a second replay sends nothing twice (its command's
-/// id derives from the trigger, so the ledger answers it DUPLICATE), and
-/// the position stays past. Guards a policy's SKIP letter refused replay,
-/// or a replay that books the deposit twice.
+/// command sent once; a second replay is recorded DUPLICATE and hands
+/// nothing (decision 14.168), and the position stays past. Guards a
+/// policy's SKIP letter refused replay, or a replay that books the deposit
+/// twice.
 #[test]
 fn a_passed_policy_letters_replay_sends_its_command_once() {
     let keeping = Keeping::new();
@@ -878,7 +909,7 @@ fn a_passed_policy_letters_replay_sends_its_command_once() {
     assert_eq!(first.replay.outcome, ReplayOutcome::Applied);
     assert_eq!(keeping.recorded(), [2], "the deposit booked, once");
     let again = keeping.replay(letter.id, 31);
-    assert_eq!(again.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(again.replay.outcome, ReplayOutcome::Duplicate);
     assert_eq!(keeping.recorded(), [2], "never booked twice");
     assert_eq!(
         position(&keeping.store, "keeper", &cover("account", 1)),
@@ -892,8 +923,8 @@ fn a_passed_policy_letters_replay_sends_its_command_once() {
 /// dlq-admin.md §4, refusal entries (decision 14.151): a refusal callback
 /// that failed is run again by its letter's replay, handed the refused
 /// command as it was, and its answer sent: the replay recorded APPLIED,
-/// its command booked once, a second replay sending it nothing twice (its
-/// id derives from the refused command's), and no later run calling the
+/// its command booked once, a second replay recorded DUPLICATE without
+/// running the callback (decision 14.168), and no later run calling the
 /// callback again. Guards a refusal letter refused replay, a replay that
 /// re-sends the refused command in place of the callback, or one that
 /// books the translation twice.
@@ -919,7 +950,8 @@ fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() 
     assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "run again");
     assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked");
     let again = keeping.replay(letter.id, 31);
-    assert_eq!(again.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(again.replay.outcome, ReplayOutcome::Duplicate);
+    assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "not run again");
     assert_eq!(keeping.recorded(), [TRANSLATED], "never booked twice");
     let reacts = keeping.keeper.reacts.load(SeqCst);
     let kernel = keeping.kernel();
@@ -933,7 +965,7 @@ fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() 
     );
     assert_eq!(
         keeping.keeper.translations.load(SeqCst),
-        3,
+        2,
         "the callback not run again"
     );
     assert_eq!(keeping.letter().replays, [first.replay, again.replay]);

@@ -8,7 +8,9 @@
 //! stays, decision 14.165) is released by its delete, which moves the
 //! position past its events without handing them, and by a replay that
 //! lands (APPLIED or DUPLICATE), which hands them; a replay that fails
-//! again, or is still pending, releases nothing. A letter its handler was
+//! again, or is still pending, releases nothing. A letter a replay of
+//! which landed is handled: a second replay is recorded DUPLICATE and
+//! delivers nothing (decision 14.168). A letter its handler was
 //! moved past (SKIP) is handed to that handler alone once more, its
 //! position left past it; a refusal callback's letter runs that callback
 //! again, handed the refused command as it was. A halt is the runtime's
@@ -245,15 +247,21 @@ impl<'k> Kernel<'k> {
             return Err(DlqAdminError::Undecodable { why });
         }
         let handler = letter.source_component.as_str();
+        let handled = kept.replayed();
         let replay = match self.registry.kind_of(handler) {
             None => receiver_unknown(letter, sampled),
+            // A letter a replay of which landed is handled: the new replay
+            // is recorded DUPLICATE and nothing is delivered (decision
+            // 14.168; event-receivers.md §4).
+            Some(_) if handled => landed(ReplayOutcome::Duplicate, sampled),
             Some(_) => self.redeliver(store, &kept, sampled).await?,
         };
         let recorded = store.record_replay(id, &replay).await;
         if !recorded.map_err(unavailable)? {
             return Err(DlqAdminError::NotFound { id });
         }
-        let caught_up = match replay.outcome.landed() {
+        // A second replay released nothing: the first one did.
+        let caught_up = match replay.outcome.landed() && !handled {
             true => {
                 self.released(store, handler, &kept.letter.stream, sampled)
                     .await
