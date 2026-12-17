@@ -358,3 +358,42 @@ async fn two_drives_over_one_stream_hand_each_event_once_in_order() {
     answer.expect("handled");
     assert_eq!(gate.handed(), [(1, 0), (1, 1)], "each once, in order");
 }
+
+/// Why: a SIMPLE call hands the projectors it names its own events in the
+/// call, from their positions, and another call's drive hands the same
+/// projectors every stream the feed names since its cursor: the call's
+/// stream included, when the call committed after that cursor. Racing,
+/// both read the projector's position before either moves it, and it is
+/// handed the call's event twice. Forced: the call's own hand parks in
+/// the projector, the other drive runs meanwhile; once the park is opened
+/// the projector was handed the event once.
+#[tokio::test]
+async fn a_simple_calls_own_hand_and_a_concurrent_drive_hand_its_event_once() {
+    let store = MemoryStore::new();
+    let mut registry = crate::toys::registry();
+    let gate = Gate::at(1, 0);
+    registry
+        .handler_projector(&["account"], gate.clone())
+        .unwrap();
+    let driven = Driven::new(Kernel::new(&registry));
+    let sampled = Samples::starting_at(10).next_sample();
+    let before = cursor(&store).await;
+    let named = ["gate".to_string()];
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let mut simple = std::pin::pin!(driven.handle_sync(&store, book, &named, &sampled));
+    assert!(polled(simple.as_mut(), POLLS).is_pending());
+    assert!(gate.parked(), "the call's own hand is parked on account 1");
+
+    let mut drive = std::pin::pin!(driven.drive(&store, before, None));
+    let _driving = polled(drive.as_mut(), POLLS);
+    gate.open();
+    let std::task::Poll::Ready(answer) = polled(simple.as_mut(), POLLS) else {
+        panic!("the call returns once its projector answers");
+    };
+    answer.expect("projected");
+    let std::task::Poll::Ready(drove) = polled(drive.as_mut(), POLLS) else {
+        panic!("the other drive returns once the stream is free");
+    };
+    drove.expect("driven");
+    assert_eq!(gate.handed(), [(1, 0)], "handed once");
+}
