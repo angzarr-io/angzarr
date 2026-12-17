@@ -1183,9 +1183,13 @@ async fn served_seen(
 /// lost: the serve ends on it and is not rejoined (the host's timer is
 /// never asked for a backoff), the runtime reports STORE_LOST, taking its
 /// liveness down for the restart that mends it, and no letter is kept.
-/// After the restart (an App over the store again), which catches nothing
-/// up (decision 14.166), a catch-up an operator triggers hands the event
-/// again.
+/// The event is owed, never lost: the restart (an App over the store
+/// again) hands it again, exactly once. The restart cursor (the owner's
+/// amendment of decision 14.166) hands it by itself: the first serve saved
+/// its cursor before the commit and never advanced it, since its position
+/// write was refused, so the restart's serve finds the stream changed
+/// since the cursor and catches it up. A catch-up an operator triggers
+/// after that hands nothing more: the restart moved the position past it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again_after_a_restart() {
     use angzarr_embedded::angzarr_ports::Cause;
@@ -1234,12 +1238,19 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
     let restarted = served_seen(&faulty, &again, &held, &Reports::default()).await;
     let standing = restarted.standing().expect("it serves a bus");
     within(standing.wait("projector-table-seen")).await;
-    assert!(again.pages().is_empty(), "the restart caught nothing up");
+    until(|| !again.pages().is_empty()).await;
+    // The operator's catch-up goes through the stream's lane after the
+    // restart's, so its answer is a point after which nothing more of the
+    // stream is handed.
     let stream = angzarr_embedded::CatchUpScope::Stream(cover("table"));
     let at = sampled(2);
     let caught = restarted.catch_up(&(), "projector-table-seen", stream, &at);
     assert!(caught.await.is_ok(), "answered");
-    assert_eq!(again.pages().len(), 1, "handed again at the catch-up");
+    assert_eq!(
+        again.pages().len(),
+        1,
+        "handed again after the restart, once"
+    );
     restarted.shutdown().await;
     writer.shutdown().await;
 }
