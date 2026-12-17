@@ -39,9 +39,6 @@ pub enum UseError {
         expected: String,
         found: String,
     },
-    /// The scaffold's configuration names a component the protos declare
-    /// as a policy or a projector, which holds no state to snapshot.
-    ScaffoldNoComponent { component: String },
     /// Two policies of one generation, `first` and `second`, declared in
     /// two packages, generate items of one name, `name` (its trait, adapter
     /// and `register_<policy>`), which the generation's layers declare once:
@@ -72,7 +69,6 @@ impl Diagnostic for UseError {
             UseError::PythonNoAggregate { .. } => code!("python-no-aggregate"),
             UseError::ScaffoldImplNotFound { .. } => code!("scaffold-impl-not-found"),
             UseError::InputMismatch { .. } => AngzarrReason::HandlerKindMismatch.as_str_name(),
-            UseError::ScaffoldNoComponent { .. } => code!("scaffold-no-component"),
             UseError::PolicyNameTaken { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
         }
     }
@@ -103,7 +99,6 @@ impl Diagnostic for UseError {
                     (args::HANDLER_KIND, kind(found).into()),
                 ]
             }
-            E::ScaffoldNoComponent { component } => texts![component],
             E::PolicyNameTaken {
                 name,
                 first,
@@ -141,9 +136,6 @@ pub(super) fn samples() -> Vec<UseError> {
             message: text("message"),
             expected: text("input_kind"),
             found: text("handler_kind"),
-        },
-        E::ScaffoldNoComponent {
-            component: text("component"),
         },
         E::PolicyNameTaken {
             name: text("name"),

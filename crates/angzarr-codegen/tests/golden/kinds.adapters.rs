@@ -442,18 +442,9 @@ pub mod adapters {
     for Ledger<I> {}
     impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Ingests<Swept>
     for Ledger<I> {}
-    /// Its snapshots: the implementation's, as its interface takes them.
+    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
     impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Snapshots for Ledger<I> {
         type Anchor = crate::domain::LedgerState;
-        fn snapshot(&self) -> Option<crate::domain::LedgerState> {
-            crate::domain::Ledger::snapshot(&self.0)
-        }
-        fn restore(
-            &mut self,
-            anchor: crate::domain::LedgerState,
-        ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::Ledger::restore(&mut self.0, anchor)
-        }
     }
     /// `kinds.v1.AuditState`, delegating to `crate::domain::Audit` on its implementation, `crate::default_audit::DefaultAudit` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
@@ -550,18 +541,9 @@ pub mod adapters {
     }
     impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Decides<RunAudit>
     for Audit<I> {}
-    /// Its snapshots: the implementation's, as its interface takes them.
+    /// Its state's type: it declares none to snapshot, so it takes no snapshots.
     impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Snapshots for Audit<I> {
         type Anchor = crate::domain::AuditState;
-        fn snapshot(&self) -> Option<crate::domain::AuditState> {
-            crate::domain::Audit::snapshot(&self.0)
-        }
-        fn restore(
-            &mut self,
-            anchor: crate::domain::AuditState,
-        ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::Audit::restore(&mut self.0, anchor)
-        }
     }
     /// `kinds.v1.LedgerView`, delegating to `crate::domain::LedgerView` on its implementation, `crate::default_ledger_view::DefaultLedgerView` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]

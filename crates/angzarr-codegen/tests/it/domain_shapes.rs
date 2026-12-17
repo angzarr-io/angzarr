@@ -8,9 +8,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, Completion, Existing, Generated, Notes, ProtoError, ScaffoldConfig, ScaffoldFile,
-    UseError, adapters, adapters_with, complete, markup_domain, markup_domain_with, scaffold,
-    scaffold_with,
+    CodegenError, Completion, Existing, Generated, Notes, ProtoError, ScaffoldFile, UseError,
+    adapters, adapters_with, complete, markup_domain, markup_domain_with, scaffold, scaffold_with,
 };
 use common::*;
 
@@ -489,11 +488,11 @@ fn test_default_is_derived_where_every_field_has_one() {
 
 // region anchors and snapshots
 
-/// The gauge fixture: an aggregate whose anchor's domain type has no
-/// `Default`, and a process manager.
+/// The gauge fixture: an aggregate whose state's domain type has no
+/// `Default`, and a process manager, each declaring its anchor its state.
 const GAUGE: &[&str] = &["gauge/v1/gauge.proto"];
 
-/// An aggregate's anchor is its state: a domain type of its layer (its
+/// An aggregate anchored on its state: a domain type of its layer (its
 /// `Default` the empty state), a `DomainMessage` like an input or event,
 /// and its component's interface is the anchor less `State` (`Order`), so
 /// the two never collide.
@@ -578,31 +577,14 @@ fn test_an_aggregates_adapter_and_scaffold_name_its_interface() {
     );
 }
 
-/// The interface of an aggregate or a process manager ends with its
-/// snapshots over the anchor's domain type, `snapshot` and `restore`, which
-/// it does not require: their defaults take none, `restore`'s refusing the
-/// snapshot under angzarr-embedded's `NotSnapshotted`.
+/// The interface of an aggregate or a process manager declaring its state
+/// ends with its snapshots over that state's domain type, `snapshot` and
+/// `restore`, both required (decision 14.170).
 #[test]
-fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
+fn test_an_interface_requires_snapshots_of_its_declared_state() {
     let order = layer("shapes.order.v1");
-    let interface = order
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::Item::Trait(t) if t.ident == "Order" => Some(t),
-            _ => None,
-        })
-        .expect("the interface");
-    let methods: Vec<(String, Option<String>)> = interface
-        .items
-        .iter()
-        .filter_map(|i| match i {
-            syn::TraitItem::Fn(f) => Some((text(&f.sig), f.default.as_ref().map(text))),
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        methods,
+        interface_methods(&order, "Order"),
         [
             (
                 "fnplace_order(&self,cmd:&PlaceOrder,ctx:&Context,)->Result<PlaceOrderEmits<Self>,Failed<OrderRefused>>"
@@ -614,24 +596,16 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
                     .to_string(),
                 None
             ),
-            (
-                "fnsnapshot(&self)->Option<OrderState>".to_string(),
-                Some("{None}".to_string())
-            ),
+            ("fnsnapshot(&self)->Option<OrderState>".to_string(), None),
             (
                 "fnrestore(&mutself,state:OrderState)->Result<(),Report>".to_string(),
-                Some(
-                    "{let_=state;Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<\
-                     <OrderStateas::angzarr_embedded::markup::DomainMessage>::Wire,>()))}"
-                        .to_string()
-                )
+                None
             ),
         ]
     );
-    let doc = "`snapshot` and `restore` are its snapshots, its state as the anchor's domain \
-               type, which angzarr-embedded stores as the anchor's wire type and resumes a \
-               fresh implementation from (`markup::Snapshots`). Their defaults take none; \
-               overriding both opts in.";
+    let doc = "`snapshot` and `restore` are its snapshots, its state as its declared state's \
+               domain type, which angzarr-embedded stores as that type's wire type and resumes \
+               a fresh implementation from (`markup::Snapshots`).";
     let source = source("shapes.order.v1");
     assert!(
         flat(&source.replace("///", "")).contains(&flat(doc)),
@@ -639,10 +613,77 @@ fn test_an_interface_offers_snapshots_over_the_anchors_domain_type() {
     );
 }
 
+/// An aggregate declaring no state is never snapshotted: its interface has
+/// no snapshot method to write, and says nothing of snapshots.
+#[test]
+fn test_an_interface_of_a_component_declaring_no_state_has_no_snapshots() {
+    let catalog = layer("shapes.catalog.v1");
+    let names: Vec<String> = interface_methods(&catalog, "Catalog")
+        .into_iter()
+        .map(|(signature, _)| signature)
+        .collect();
+    assert!(
+        names
+            .iter()
+            .all(|n| !n.starts_with("fnsnapshot") && !n.starts_with("fnrestore")),
+        "{names:?}"
+    );
+    let source = source("shapes.catalog.v1");
+    assert!(!source.contains("`snapshot` and `restore`"), "{source}");
+}
+
+/// The methods of the trait `name` of `file`: each signature, flattened,
+/// with its default body, if any.
+fn interface_methods(file: &syn::File, name: &str) -> Vec<(String, Option<String>)> {
+    let interface = file
+        .items
+        .iter()
+        .find_map(|i| match i {
+            syn::Item::Trait(t) if t.ident == name => Some(t),
+            _ => None,
+        })
+        .expect("the interface");
+    interface
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            syn::TraitItem::Fn(f) => Some((text(&f.sig), f.default.as_ref().map(text))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The adapter's `markup::Snapshots` of the adapter `ty` in `file`.
+fn adapter_snapshots<'a>(file: &'a syn::File, ty: &str) -> &'a syn::ItemImpl {
+    file.items
+        .iter()
+        .find_map(|i| match i {
+            syn::Item::Impl(imp)
+                if text(&imp.self_ty) == ty
+                    && imp.trait_.as_ref().is_some_and(|(path, _)| {
+                        text(path) == "::angzarr_embedded::markup::Snapshots"
+                    }) =>
+            {
+                Some(imp)
+            }
+            _ => None,
+        })
+        .expect("the adapter's Snapshots")
+}
+
+/// The type `Anchor` of an adapter's `markup::Snapshots`.
+fn snapshots_anchor(snapshots: &syn::ItemImpl) -> Option<String> {
+    snapshots.items.iter().find_map(|i| match i {
+        syn::ImplItem::Type(t) => Some(text(&t.ty)),
+        _ => None,
+    })
+}
+
 /// An aggregate's adapter implements angzarr-embedded's `markup::Snapshots`
-/// over the anchor's domain type, delegating both methods to its
-/// interface, so it takes snapshots exactly when the implementation
-/// overrides them; its `State` is the anchor's wire type, through them.
+/// over its state's domain type, delegating both methods to its interface
+/// when it declares its state; one declaring none names its state's type
+/// and keeps the markup's defaults, which take no snapshot. Its `State` is
+/// that type's wire type, through them.
 #[test]
 fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
     let set = descriptors(SHAPES);
@@ -657,26 +698,11 @@ fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
         let expected: String = expected.split_whitespace().collect();
         assert!(flat.contains(&expected), "{expected}:\n{source}");
     }
-    let snapshots = file
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::Item::Impl(imp)
-                if text(&imp.self_ty) == "Order<I>"
-                    && imp.trait_.as_ref().is_some_and(|(path, _)| {
-                        text(path) == "::angzarr_embedded::markup::Snapshots"
-                    }) =>
-            {
-                Some(imp)
-            }
-            _ => None,
-        })
-        .expect("the adapter's Snapshots");
-    let anchor = snapshots.items.iter().find_map(|i| match i {
-        syn::ImplItem::Type(t) => Some(text(&t.ty)),
-        _ => None,
-    });
-    assert_eq!(anchor.as_deref(), Some("crate::domain::OrderState"));
+    let snapshots = adapter_snapshots(&file, "Order<I>");
+    assert_eq!(
+        snapshots_anchor(snapshots).as_deref(),
+        Some("crate::domain::OrderState")
+    );
     let bodies: Vec<(String, String)> = methods(snapshots)
         .into_iter()
         .map(|f| (text(&f.sig), text(&f.block)))
@@ -695,6 +721,12 @@ fn test_an_aggregates_adapter_takes_its_snapshots_through_its_interface() {
             ),
         ]
     );
+    let catalog = adapter_snapshots(&file, "Catalog<I>");
+    assert_eq!(
+        snapshots_anchor(catalog).as_deref(),
+        Some("crate::domain::CatalogState")
+    );
+    assert!(methods(catalog).is_empty());
 }
 
 /// The orders' implementation as the scaffold writes it.
@@ -705,26 +737,13 @@ fn default_order(files: &[ScaffoldFile]) -> &ScaffoldFile {
         .expect("the order's implementation")
 }
 
-/// The scaffold configuration naming the orders.
-fn orders() -> ScaffoldConfig {
-    ScaffoldConfig {
-        snapshots: vec!["orders".to_string()],
-    }
-}
-
-/// The snapshot methods, as the scaffold's files name them.
-fn snapshot_methods() -> Vec<String> {
-    ["snapshot", "restore"].map(String::from).to_vec()
-}
-
-/// An implementation the configuration names is written taking snapshots:
-/// `snapshot` and `restore` over the state it holds, the anchor's domain
-/// type, cloned and assigned, both selected. One it does not name keeps
-/// the interface's defaults: neither is written, both offered.
+/// The implementation of a component declaring its state is written
+/// taking snapshots: `snapshot` and `restore` over the state it holds, its
+/// declared state's domain type, cloned and assigned. One declaring none
+/// has neither.
 #[test]
-fn test_the_configured_scaffold_takes_snapshots_of_the_state_it_holds() {
-    let set = descriptors(SHAPES);
-    let files = scaffold_with(&set, SHAPES, &[], &[], &orders()).unwrap();
+fn test_the_scaffold_takes_snapshots_of_a_declared_state() {
+    let files = scaffold(&descriptors(SHAPES), SHAPES).unwrap();
     let order = default_order(&files);
     assert!(
         order.source.ends_with(
@@ -743,8 +762,6 @@ fn test_the_configured_scaffold_takes_snapshots_of_the_state_it_holds() {
         "{}",
         order.source
     );
-    assert_eq!(order.optional, snapshot_methods());
-    assert_eq!(order.selected, snapshot_methods());
     let catalog = files
         .iter()
         .find(|f| f.path == "default_catalog.rs")
@@ -755,15 +772,11 @@ fn test_the_configured_scaffold_takes_snapshots_of_the_state_it_holds() {
         catalog.source
     );
     assert!(!catalog.source.contains("fn restore"), "{}", catalog.source);
-    assert_eq!(catalog.optional, snapshot_methods());
-    assert!(catalog.selected.is_empty());
-    let plain = scaffold(&set, SHAPES).unwrap();
-    assert_eq!(default_order(&plain).source, catalog_like(&order.source));
 }
 
 /// `source` without its snapshot methods and their note: what an
-/// implementation the configuration does not name is.
-fn catalog_like(source: &str) -> String {
+/// implementation written before they were required is.
+fn without_snapshots(source: &str) -> String {
     let start = source.find("\n    fn snapshot(").expect("a snapshot");
     format!("{}}}\n", &source[..start]).replace(
         " each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`.",
@@ -771,68 +784,21 @@ fn catalog_like(source: &str) -> String {
     )
 }
 
-/// A configuration taking snapshots of a component the protos declare as
-/// a policy is refused, naming it: it holds no state. One the protos do not
-/// declare is another crate's, and changes nothing here.
-#[test]
-fn test_a_configuration_taking_snapshots_of_a_policy_is_refused() {
-    let set = descriptors(BUYIN);
-    let policy = ScaffoldConfig {
-        snapshots: vec!["wallet".to_string(), "policy-buyin-wallet".to_string()],
-    };
-    assert_eq!(
-        scaffold_with(&set, BUYIN, &[], &[], &policy),
-        Err(CodegenError::Use(UseError::ScaffoldNoComponent {
-            component: "policy-buyin-wallet".to_string()
-        })),
-    );
-    let elsewhere = ScaffoldConfig {
-        snapshots: vec!["nowhere".to_string()],
-    };
-    assert_eq!(
-        scaffold_with(&set, BUYIN, &[], &[], &elsewhere).unwrap(),
-        scaffold(&set, BUYIN).unwrap()
-    );
-    let config = ScaffoldConfig {
-        snapshots: vec!["wallet".to_string(), "pmg-buyin".to_string()],
-    };
-    let files = scaffold_with(&set, BUYIN, &[], &[], &config).unwrap();
-    let selected: Vec<(&str, usize)> = files
-        .iter()
-        .filter(|f| f.path.starts_with("default_"))
-        .map(|f| (f.path.as_str(), f.selected.len()))
-        .collect();
-    assert_eq!(
-        selected,
-        [
-            ("default_wallet.rs", 2),
-            ("default_buy_in.rs", 2),
-            ("default_table.rs", 0),
-            ("default_buy_in_wallet_policy.rs", 0),
-            ("default_wallet_table_policy.rs", 0),
-        ]
-    );
-}
-
-/// An anchor whose domain type has no `Default` is held as its wire type,
-/// at its package's wire path, and its configured snapshot methods are
-/// written `todo!()`, as every other: only the user knows its conversion.
-/// A process manager's anchor that has one is held and cloned as an
-/// aggregate's is.
+/// A declared state whose domain type has no `Default` is held as its wire
+/// type, at its package's wire path, and its snapshot methods are written
+/// `todo!()`, as every other: only the user knows its conversion. A process
+/// manager's that has one is held and cloned as an aggregate's is.
 #[test]
 fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
     let set = descriptors(GAUGE);
-    let config = ScaffoldConfig {
-        snapshots: vec!["gauge".to_string(), "pmg-reading".to_string()],
-    };
-    let files = scaffold_with(&set, GAUGE, &[("gauge.v1", "::gauge_proto")], &[], &config).unwrap();
+    let files = scaffold_with(&set, GAUGE, &[("gauge.v1", "::gauge_proto")], &[]).unwrap();
     let gauge = files
         .iter()
         .find(|f| f.path == "default_gauge.rs")
         .expect("the gauge's implementation");
     assert!(
         gauge.source.contains(
-            "/// The state the `apply_` methods fold: the anchor's wire type, as its\n\
+            "/// The state the `apply_` methods fold: its wire type, as its\n\
              /// domain type has no `Default`.\n#[derive(Clone, Debug, Default)]\n\
              pub struct DefaultGauge {\n    pub state: ::gauge_proto::GaugeState,\n}\n"
         ),
@@ -872,54 +838,45 @@ fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
     assert!(!derives(&file, "GaugeState").contains("Default"));
 }
 
-/// `--missing` adds the selected two to an implementation written before
-/// them, as the scaffold writes them, kept or completed alike; present,
-/// nothing is added and nothing is obsolete. Unselected, they are offered.
+/// The snapshot methods are required: an implementation written before
+/// its component declared its state lacks them, `--missing` adds them as
+/// the scaffold writes them, and kept, they are reported lacking.
 #[test]
-fn test_complete_adds_the_selected_snapshot_methods() {
-    let files = scaffold_with(&descriptors(SHAPES), SHAPES, &[], &[], &orders()).unwrap();
+fn test_complete_adds_the_required_snapshot_methods() {
+    let files = scaffold(&descriptors(SHAPES), SHAPES).unwrap();
     let fresh = default_order(&files);
-    let mine = catalog_like(&fresh.source);
-    for mode in [Existing::Keep, Existing::Complete] {
-        let completed = complete(fresh, &mine, mode).unwrap();
-        assert_eq!(
-            completed.completed.as_deref().map(|c| c.replace(
-                " each `todo!()`.",
-                " each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`."
-            )),
-            Some(fresh.source.clone()),
-            "{mode:?}"
-        );
-        assert_eq!(completed.notes, Notes::default(), "{mode:?}");
-    }
+    let mine = without_snapshots(&fresh.source);
+    let completed = complete(fresh, &mine, Existing::Complete).unwrap();
+    assert_eq!(
+        completed.completed.as_deref().map(|c| c.replace(
+            " each `todo!()`.",
+            " each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`."
+        )),
+        Some(fresh.source.clone()),
+    );
+    assert_eq!(completed.notes, Notes::default());
+    let kept = complete(fresh, &mine, Existing::Keep).unwrap();
+    assert_eq!(kept.completed, None);
+    assert_eq!(kept.notes.lacks, ["snapshot", "restore"]);
     let whole = complete(fresh, &fresh.source, Existing::Complete).unwrap();
     assert_eq!(whole, Completion::default());
-    let plain = scaffold(&descriptors(SHAPES), SHAPES).unwrap();
-    let kept = complete(default_order(&plain), &mine, Existing::Complete).unwrap();
-    assert_eq!(kept.completed, None);
-    assert_eq!(kept.notes.optional, snapshot_methods());
-    assert!(kept.notes.lacks.is_empty(), "{:?}", kept.notes);
 }
 
 /// A method of no message in the user's implementation that the interface
 /// does not have is reported obsolete, as a handler of a message the protos
-/// dropped is; its snapshot methods, which the interface offers, are not.
+/// dropped is; its snapshot methods, which the interface requires, are not.
 #[test]
 fn test_complete_reports_a_method_of_no_message_the_interface_lacks() {
-    let files = scaffold_with(&descriptors(SHAPES), SHAPES, &[], &[], &orders()).unwrap();
+    let files = scaffold(&descriptors(SHAPES), SHAPES).unwrap();
     let fresh = default_order(&files);
     let mine = fresh.source.replace(
         "    fn snapshot(&self)",
         "    fn checksum(&self) -> u32 {\n        0\n    }\n\n    fn snapshot(&self)",
     );
     assert_ne!(mine, fresh.source);
-    let plain = scaffold(&descriptors(SHAPES), SHAPES).unwrap();
-    for fresh in [fresh, default_order(&plain)] {
-        let kept = complete(fresh, &mine, Existing::Keep).unwrap();
-        assert_eq!(kept.notes.obsolete, ["checksum"]);
-        assert!(kept.notes.lacks.is_empty(), "{:?}", kept.notes);
-        assert!(kept.notes.optional.is_empty(), "{:?}", kept.notes);
-    }
+    let kept = complete(fresh, &mine, Existing::Keep).unwrap();
+    assert_eq!(kept.notes.obsolete, ["checksum"]);
+    assert!(kept.notes.lacks.is_empty(), "{:?}", kept.notes);
 }
 
 // endregion anchors and snapshots
@@ -982,14 +939,7 @@ fn test_adapters_of_one_layer_are_one_module() {
 /// Each component's scaffold imports its own package's layer.
 #[test]
 fn test_each_components_scaffold_imports_its_packages_layer() {
-    let files = scaffold_with(
-        &descriptors(SHAPES),
-        SHAPES,
-        WIRE,
-        DOMAIN,
-        &ScaffoldConfig::default(),
-    )
-    .unwrap();
+    let files = scaffold_with(&descriptors(SHAPES), SHAPES, WIRE, DOMAIN).unwrap();
     for f in files.iter().filter(|f| f.path.starts_with("default_")) {
         golden(&format!("rust/shapes/{}", f.path), &f.source);
     }
@@ -1013,14 +963,7 @@ fn test_each_components_scaffold_imports_its_packages_layer() {
 #[test]
 fn test_a_scaffolds_wire_state_is_at_its_packages_wire_path() {
     let set = descriptors(BUYIN);
-    let files = scaffold_with(
-        &set,
-        BUYIN,
-        BUYIN_WIRE,
-        &[("buyin.v1", "crate::buyin")],
-        &ScaffoldConfig::default(),
-    )
-    .unwrap();
+    let files = scaffold_with(&set, BUYIN, BUYIN_WIRE, &[("buyin.v1", "crate::buyin")]).unwrap();
     let wallet = files
         .iter()
         .find(|f| f.path == "default_wallet.rs")
@@ -1036,15 +979,12 @@ fn test_a_scaffolds_wire_state_is_at_its_packages_wire_path() {
         wallet.source
     );
     let plain = scaffold(&set, BUYIN).unwrap();
-    assert_eq!(
-        scaffold_with(&set, BUYIN, &[], &[], &ScaffoldConfig::default()).unwrap(),
-        plain
-    );
+    assert_eq!(scaffold_with(&set, BUYIN, &[], &[]).unwrap(), plain);
     // A path that is not a Rust path is refused, never taken as none
     // given.
     let unparsed = [("buyin.v1", "not a path")];
     assert!(matches!(
-        scaffold_with(&set, BUYIN, &unparsed, &[], &ScaffoldConfig::default()),
+        scaffold_with(&set, BUYIN, &unparsed, &[]),
         Err(CodegenError::Use(UseError::UnparsablePath { .. }))
     ));
 }

@@ -240,6 +240,17 @@ fn aggregate_arm(w: &mut Generator, name: String, state: String) {
     assert_eq!(aggregate.state.map(|s| s.type_name), Some(state));
 }
 
+/// An aggregate declaring no state is never snapshotted: its descriptor
+/// carries no state (C-1261, decision 14.170).
+#[then(regex = r#"^its aggregate arm carries aggregate "([\w-]+)" and no state$"#)]
+fn aggregate_arm_no_state(w: &mut Generator, name: String) {
+    let Some(Kind::Aggregate(aggregate)) = w.descriptor().kind else {
+        panic!("no aggregate arm");
+    };
+    assert_eq!(aggregate.aggregate, name);
+    assert_eq!(aggregate.state, None);
+}
+
 /// The name of the arm `kind` is.
 fn arm(kind: &Option<Kind>) -> &'static str {
     match kind {
@@ -261,11 +272,16 @@ fn only_policy(w: &mut Generator) {
 fn arm_is_set(w: &mut Generator, wanted: String, carrying: String) {
     let kind = w.descriptor().kind;
     assert_eq!(arm(&kind), wanted);
+    // A state is carried only where one is declared (decision 14.170):
+    // the rows name it where they expect it.
+    let state = |state: &Option<angzarr_proto::v1::StateDescriptor>| {
+        state.is_some() == carrying.contains("state")
+    };
     let carried = match kind {
-        Some(Kind::Aggregate(a)) => !a.aggregate.is_empty() && a.state.is_some(),
+        Some(Kind::Aggregate(a)) => !a.aggregate.is_empty() && state(&a.state),
         Some(Kind::ProcessManager(p)) => {
             !p.aggregate.is_empty()
-                && p.state.is_some()
+                && state(&p.state)
                 && (!carrying.contains("input_aggregates") || !p.input_aggregates.is_empty())
         }
         Some(Kind::Projector(_)) => carrying == "input_aggregates only",

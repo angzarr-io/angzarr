@@ -1,5 +1,5 @@
 //! DefaultLamp: the smallest aggregate. Its command cannot refuse, and it
-//! keeps its interface's `snapshot` and `restore`, so it takes no snapshots.
+//! declares no state, so it takes no snapshots (decision 14.170).
 //! It is aimed at a stream by its `Cover`, angzarr-proto's own type, and
 //! it keeps where and when it was lit, read from the page it folds.
 

@@ -10,7 +10,6 @@ no-wire-path = no Rust path is given for the prost types of package { $package }
 unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path
 no-domain-path = { $message } holds types of package { $package }, but no Rust path is given for its domain layer
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
-scaffold-no-component = the scaffold's configuration takes snapshots of { $component }, which the protos declare as a policy or a projector: it holds no state
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
 app-manifest = the manifest does not read as one: { $ext_err_txt }
 app-domain-path = the domain crate's { $path } is no Rust path: name it as Rust does (examples_proto, not examples-proto)

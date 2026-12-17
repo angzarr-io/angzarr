@@ -1,6 +1,6 @@
 # fixtures/v1-documented.yaml at version 7: `policy.on_bug` is `handlers.on_handler_failure`,
 # and the other steps add no key, so the park bound,
-# each health key, the reset window, the scaffold, the snapshots, the
+# each health key, the reset window, the snapshots, the
 # environment's inheritance and the start's polling and backoff are
 # their defaults.
 schema_version: 7

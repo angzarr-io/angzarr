@@ -169,13 +169,6 @@ fn test_the_users_files_import_nothing_from_the_runtime_directly() {
     }
 }
 
-/// An aggregate's snapshot methods, which its interface offers and does
-/// not require: reported optional where its scaffold's configuration
-/// selects neither.
-fn snapshots() -> Vec<String> {
-    ["snapshot", "restore"].map(String::from).to_vec()
-}
-
 /// `text` without whitespace, and without the trailing comma rustfmt puts
 /// before a closing parenthesis: signatures compare whatever way they wrap.
 fn flat(text: &str) -> String {
@@ -332,8 +325,6 @@ fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
         "{source}"
     );
     assert_eq!(source.matches("fn refused(").count(), 1, "{source}");
-    assert!(implementation.optional.is_empty());
-    assert!(implementation.selected.is_empty());
 }
 
 /// A target that cannot refuse needs no path (C-0861): no refusal choice,
@@ -958,7 +949,6 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_implementation() {
         completion.notes,
         Notes {
             obsolete: vec!["withdraw".to_string()],
-            optional: snapshots(),
             ..Notes::default()
         }
     );
@@ -981,7 +971,6 @@ fn test_complete_of_a_kept_file_reports_what_it_lacks_and_what_is_obsolete() {
         Notes {
             lacks: vec!["hold".to_string(), "apply_held".to_string()],
             obsolete: vec!["withdraw".to_string()],
-            optional: snapshots(),
             ..Notes::default()
         }
     );
@@ -1001,7 +990,6 @@ fn test_complete_adds_a_missing_refused_method() {
     let kept = complete(fresh, &mine, Existing::Keep).unwrap();
     assert_eq!(kept.completed, None);
     assert_eq!(kept.notes.lacks, ["refused"]);
-    assert!(kept.notes.optional.is_empty());
     let completed = complete(fresh, &mine, Existing::Complete)
         .unwrap()
         .completed
@@ -1094,8 +1082,6 @@ fn test_complete_of_a_manifest_reports_its_pins_that_drift() {
         path: "Cargo.toml".to_string(),
         source: "[dependencies]\nangzarr-embedded = { git = \"g\", rev = \"new\" }\nother = { git = \"o\", rev = \"x\" }\n".to_string(),
         owner: Owner::User,
-        optional: Vec::new(),
-        selected: Vec::new(),
     };
     let mine = "[dependencies]\nangzarr-embedded = { git = \"g\", rev = \"old\" }\nother = { path = \"../o\" }\n";
     let completion = complete(&fresh, mine, Existing::Complete).unwrap();

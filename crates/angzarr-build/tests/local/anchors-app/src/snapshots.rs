@@ -1,8 +1,7 @@
 //! The generated adapters' snapshots, through the scaffold of the day: the
-//! orders' implementation, whose host config entry sets
-//! `scaffold.snapshots` (`angzarr.yaml`), overrides its interface's
-//! `snapshot` and `restore`; the catalog's keeps their defaults and takes
-//! none. Each is registered as its anchor either way.
+//! orders declare their state, and their implementation writes its
+//! interface's `snapshot` and `restore`; the catalog declares none, has
+//! neither and takes none, and registers no state (decision 14.170).
 
 #[cfg(test)]
 mod tests {
@@ -61,26 +60,23 @@ mod tests {
         registry
     }
 
-    /// Each aggregate is registered as its anchor, whether it takes
-    /// snapshots or not.
+    /// An aggregate is registered with the state it declares; one
+    /// declaring none, with none.
     #[test]
-    fn each_aggregate_is_registered_as_its_anchor() {
+    fn each_aggregate_is_registered_with_its_declared_state() {
         let registry = registered();
         let state = |aggregate: &str| registry.catalog().state(aggregate).map(|s| s.type_name);
         assert_eq!(
             state("orders").as_deref(),
             Some("shapes.order.v1.OrderState")
         );
-        assert_eq!(
-            state("catalog").as_deref(),
-            Some("shapes.catalog.v1.CatalogState")
-        );
+        assert_eq!(state("catalog"), None);
     }
 
-    /// The scaffold the configuration names offers the orders' state as
-    /// its anchor's wire type, and restores it.
+    /// The scaffold of a declared state offers the orders' state as that
+    /// state's wire type, and restores it.
     #[test]
-    fn the_configured_scaffold_snapshots_its_state_as_the_anchors_wire_type() {
+    fn the_scaffold_snapshots_a_declared_state_as_its_wire_type() {
         let orders = placed();
         let snapshot: order_wire::OrderState = State::snapshot(&orders).expect("it offers one");
         assert_eq!(snapshot.skus, ["a", "b", "a"]);
@@ -95,12 +91,12 @@ mod tests {
         assert_eq!(onto.state, orders.state);
     }
 
-    /// The catalog keeps its interface's defaults: it offers no snapshot,
-    /// and refuses to restore one. A wire value its anchor's domain type
+    /// The catalog declares no state: it offers no snapshot, and refuses
+    /// to restore one. A wire value its anchor's domain type
     /// cannot hold (an item without its required price) is refused first,
     /// naming the field; either way the state is kept.
     #[test]
-    fn the_unconfigured_scaffold_takes_no_snapshot() {
+    fn an_aggregate_declaring_no_state_takes_no_snapshot() {
         let mut catalog = listed();
         assert_eq!(State::snapshot(&catalog), None);
         let before = catalog.state.clone();

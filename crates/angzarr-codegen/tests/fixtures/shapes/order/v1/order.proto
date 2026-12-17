@@ -1,7 +1,8 @@
 // Every shape the domain layer maps beyond scalars, lists and maps: another
 // package's types, angzarr's UUID (plain, optional, repeated and as an id
 // newtype), Duration, a oneof of each kind of arm, nested messages and a
-// nested enum; and a component anchored on its state.
+// nested enum; and a component anchored on its state, which it declares,
+// so it is snapshotted (decision 14.170).
 syntax = "proto3";
 package shapes.order.v1;
 
@@ -16,7 +17,7 @@ import "shapes/common/v1/common.proto";
 message OrderState {
   option (io.angzarr.v1.component) = {
     component_name: "orders"
-    aggregate: {aggregate: "orders"}
+    aggregate: {aggregate: "orders", state: "shapes.order.v1.OrderState"}
   };
 
   optional google.protobuf.Timestamp placed_at = 1;

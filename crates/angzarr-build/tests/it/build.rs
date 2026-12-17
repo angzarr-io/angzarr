@@ -5,9 +5,9 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Includes, LayerPaths, Out, Protoc, ScaffoldConfig, Scaffolded,
-    adapters_into, adapters_with_into, json_into, markup_domain_into, markup_domain_with_into,
-    register_with_into, scaffold_with_into, wire_into, wire_with_into,
+    BuildError, Existing, Includes, LayerPaths, Out, Protoc, Scaffolded, adapters_into,
+    adapters_with_into, json_into, markup_domain_into, markup_domain_with_into, register_with_into,
+    scaffold_with_into, wire_into, wire_with_into,
 };
 
 use test_dir::TestDir;
@@ -207,7 +207,6 @@ fn test_scaffold_with_into_imports_each_packages_layer_at_its_path() {
             wire: &[],
             domain: &domain,
         },
-        &ScaffoldConfig::default(),
     )
     .unwrap();
     assert!(

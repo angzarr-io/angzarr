@@ -3,8 +3,8 @@ syntax = "proto3";
 // The wallet: an aggregate of every shape a decision takes (one event,
 // several in order, any number, none, a continuation), a command that
 // refuses with one typed refusal and one that refuses with either of two,
-// a COMMUTATIVE command, and facts recorded, never refused. It takes
-// snapshots of its state.
+// a COMMUTATIVE command, and facts recorded, never refused. It declares
+// its anchor its state, so it takes snapshots of it (decision 14.170).
 package surface.v1;
 
 import "google/protobuf/timestamp.proto";
@@ -14,7 +14,7 @@ import "io/angzarr/v1/types.proto";
 message WalletState {
   option (io.angzarr.v1.component) = {
     component_name: "wallet"
-    aggregate: {aggregate: "wallet"}
+    aggregate: {aggregate: "wallet", state: "surface.v1.WalletState"}
   };
 
   bool open = 1;

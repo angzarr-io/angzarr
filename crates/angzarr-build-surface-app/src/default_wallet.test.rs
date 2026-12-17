@@ -3,7 +3,7 @@
 //! and apply in order; a `then` step decides on the state after the events
 //! before it and refuses the whole decision; replay and resume build from
 //! the registry's factory; its events carry the app's version; it
-//! snapshots as its anchor's wire type; and a COMMUTATIVE command is
+//! declares its anchor its state and snapshots as its wire type; and a COMMUTATIVE command is
 //! accepted stale.
 
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
@@ -296,8 +296,8 @@ mod registration {
 mod snapshot {
     use super::*;
 
-    /// An implementation overriding its interface's `snapshot` and
-    /// `restore` offers its state as its anchor's wire type, the state
+    /// An implementation of its interface's `snapshot` and `restore`
+    /// offers its state as its declared state's wire type, the state
     /// type it registers, and a stream resumed from it holds the same
     /// state.
     #[test]

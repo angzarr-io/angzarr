@@ -195,7 +195,6 @@ fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
     for gone in ["on_refused_", "PlayerRefusals", "optional"] {
         assert!(!implementation.contains(gone), "{gone}:\n{implementation}");
     }
-    assert!(file(&files, IMPL).optional.is_empty());
 }
 
 #[test]
@@ -520,8 +519,6 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
     // The user's helper is not the scaffold's; a fold of a message the
     // protos no longer declare is.
     assert_eq!(completion.notes.obsolete, ["apply_move_undone"]);
-    // An aggregate has no optional method to report.
-    assert_eq!(completion.notes.optional, Vec::<String>::new());
 }
 
 /// Kept, the file is never written: what it lacks is reported.

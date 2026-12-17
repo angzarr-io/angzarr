@@ -15,9 +15,6 @@
 //!     expose: loopback          # reachable through the host's listener from
 //!                               # this machine; ip from the network; none (the
 //!                               # default) from nowhere
-//!     scaffold:
-//!       snapshots: true         # `angzarr scaffold rust` writes its implementation
-//!                               # taking snapshots (false, the default: none)
 //!   - name: policy-table-player
 //!     kind: policy              # in-process too: main.rs registers it
 //!     language: rust
@@ -158,10 +155,10 @@ pub const CURRENT: u32 = 7;
 /// - **2 to 3**: `supervision` gains `unhealthy_reset_ms`, the healthy
 ///   window after which a component's restart count clears (decision
 ///   14.67), its default left in place as version 2's health keys were.
-/// - **3 to 4**: a `component` entry gains `scaffold` (whether `angzarr
-///   scaffold rust` writes its implementation taking snapshots), and
-///   `store` gains `snapshots` (how often an aggregate's snapshots are
-///   stored), each left at its default.
+/// - **3 to 4**: `store` gains `snapshots` (how often an aggregate's
+///   snapshots are stored), left at its default. Whether a component is
+///   snapshotted is no key here: its proto's declared state says
+///   (decision 14.170).
 /// - **4 to 5**: a `component` entry gains `inherit_env` (whether its child
 ///   inherits the host's environment; true, as a version-4 file's children
 ///   did), and `supervision` gains
@@ -594,11 +591,6 @@ pub struct ComponentConfig {
     /// Only an aggregate may be exposed.
     #[serde(default)]
     pub expose: Expose,
-    /// How `angzarr scaffold rust` writes its implementation (a Rust
-    /// aggregate's or process manager's): nothing beyond the required
-    /// methods by default.
-    #[serde(default)]
-    pub scaffold: ComponentScaffold,
     /// An event handler's own failure setting's mode (decision 14.163:
     /// every event handler has its own): `skip`, `park` or `halt`, in
     /// place of `handlers.on_handler_failure`; unset, that. Read for an
@@ -610,18 +602,6 @@ pub struct ComponentConfig {
     /// the config is loaded).
     #[serde(default)]
     pub park_bound: Option<NonZeroU32>,
-}
-
-/// A `component` entry's `scaffold`: what `angzarr scaffold rust` writes
-/// into its implementation beyond the required methods. Read by the
-/// scaffold alone, never by the host.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct ComponentScaffold {
-    /// Its implementation takes snapshots: the scaffold writes its
-    /// interface's `snapshot` and `restore` over the state it holds. An
-    /// implementation may override them later all the same.
-    pub snapshots: bool,
 }
 
 /// A `component` entry's `expose`: from how far a command may reach the

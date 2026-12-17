@@ -120,19 +120,10 @@ pub mod adapters {
         impl<
             I: crate::domain::catalog::Catalog,
         > ::angzarr_embedded::markup::Decides<ListItem> for Catalog<I> {}
-        /// Its snapshots: the implementation's, as its interface takes them.
+        /// Its state's type: it declares none to snapshot, so it takes no snapshots.
         impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::markup::Snapshots
         for Catalog<I> {
             type Anchor = crate::domain::catalog::CatalogState;
-            fn snapshot(&self) -> Option<crate::domain::catalog::CatalogState> {
-                crate::domain::catalog::Catalog::snapshot(&self.0)
-            }
-            fn restore(
-                &mut self,
-                anchor: crate::domain::catalog::CatalogState,
-            ) -> Result<(), ::angzarr_embedded::markup::Report> {
-                crate::domain::catalog::Catalog::restore(&mut self.0, anchor)
-            }
         }
     }
     pub use self::shapes_catalog_v1::*;

@@ -15,6 +15,7 @@ message FulfillmentState {
     process_manager: {
       aggregate: "fulfillment"
       starting_types: ["fulfillment.PaymentCleared"]
+      state: "fulfillment.FulfillmentState"
     }
   };
 

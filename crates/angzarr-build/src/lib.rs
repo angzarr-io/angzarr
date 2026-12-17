@@ -43,8 +43,7 @@ use os::Mode;
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
-    Existing, Exposure, Linted, Notes, PinDrift, ProtoInput, PythonApp, RetrySeed, ScaffoldConfig,
-    Warning,
+    Existing, Exposure, Linted, Notes, PinDrift, ProtoInput, PythonApp, RetrySeed, Warning,
 };
 
 /// This crate's en-US messages: its package name, and its catalog, each id
@@ -745,10 +744,7 @@ pub enum Scaffolded {
 /// required, a policy's refusal callback too). An absent file is
 /// written; an existing one is the user's, kept, or completed with
 /// `Existing::Complete`. Every file is decided before any is written, so a
-/// refusal writes none. It is written as the host config beside `src`
-/// configures it (`angzarr.yaml` in `src`'s parent, the crate's root:
-/// [`host_scaffold`]), and with no config there, as the default, every
-/// component keeping its interface's defaults.
+/// refusal writes none.
 pub fn scaffold_into(
     fs: &dyn Fs,
     src: &Path,
@@ -756,23 +752,7 @@ pub fn scaffold_into(
     protoc: &Protoc<'_>,
     existing: Existing,
 ) -> Result<Vec<Scaffolded>, BuildError> {
-    let beside = src
-        .parent()
-        .unwrap_or(Path::new(""))
-        .join(angzarr_codegen::HOST_CONFIG);
-    let config = match exists(fs, &beside)? {
-        true => host_scaffold(fs, &beside)?,
-        false => ScaffoldConfig::default(),
-    };
-    scaffold_with_into(
-        fs,
-        src,
-        protos,
-        protoc,
-        existing,
-        &LayerPaths::default(),
-        &config,
-    )
+    scaffold_with_into(fs, src, protos, protoc, existing, &LayerPaths::default())
 }
 
 /// Where a scaffolded implementation finds each package's generated
@@ -788,9 +768,8 @@ pub struct LayerPaths<'a> {
 }
 
 /// [`scaffold_into`], each component's implementation importing its
-/// package's domain layer and holding its wire state where `layers` says,
-/// and written as `config` says, a host config's [`host_scaffold`] (see
-/// `angzarr_codegen::scaffold_with`).
+/// package's domain layer and holding its wire state where `layers` says
+/// (see `angzarr_codegen::scaffold_with`).
 pub fn scaffold_with_into(
     fs: &dyn Fs,
     src: &Path,
@@ -798,21 +777,11 @@ pub fn scaffold_with_into(
     protoc: &Protoc<'_>,
     existing: Existing,
     layers: &LayerPaths<'_>,
-    config: &ScaffoldConfig,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    let files = angzarr_codegen::scaffold_with(&bytes, protos, layers.wire, layers.domain, config)
+    let files = angzarr_codegen::scaffold_with(&bytes, protos, layers.wire, layers.domain)
         .map_err(BuildError::Codegen)?;
     write_scaffold(fs, src, files, existing)
-}
-
-/// The scaffold's configuration the host config at `config` (an
-/// application's `angzarr.yaml`) gives: the aggregates and process
-/// managers whose `component` entry sets `scaffold.snapshots`, which the
-/// scaffold writes taking snapshots (see `angzarr_codegen::host_scaffold`).
-pub fn host_scaffold(fs: &dyn Fs, config: &Path) -> Result<ScaffoldConfig, BuildError> {
-    let text = read_text(fs, config)?;
-    angzarr_codegen::host_scaffold(&text).map_err(BuildError::Codegen)
 }
 
 /// The uv project of one Python aggregate (see

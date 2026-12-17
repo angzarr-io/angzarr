@@ -16,6 +16,9 @@ use super::text;
 pub enum MarkupError {
     /// A `(command)` or `(event)` names a component no message declares.
     UnknownComponent { message: String, component: String },
+    /// An aggregate's or a process manager's declared `state` names a
+    /// message the descriptor set lacks (decision 14.170).
+    UnknownState { component: String, state: String },
     /// A command's or a fact's `emits` names a message the descriptor set
     /// lacks.
     UnknownEmit { command: String, event: String },
@@ -145,9 +148,10 @@ impl MarkupError {
         use AngzarrReason as K;
         use MarkupError as E;
         match self {
-            E::UnknownComponent { .. } | E::UnknownEmit { .. } | E::UnknownRefusal { .. } => {
-                K::TypeReferenceUnresolved
-            }
+            E::UnknownComponent { .. }
+            | E::UnknownState { .. }
+            | E::UnknownEmit { .. }
+            | E::UnknownRefusal { .. } => K::TypeReferenceUnresolved,
             E::RootFieldType { .. } | E::RootOnNonInput { .. } | E::TwoRootFields { .. } => {
                 K::RootFieldUnusable
             }
@@ -195,6 +199,10 @@ impl MarkupError {
             E::UnknownComponent {
                 message,
                 component: type_name,
+            }
+            | E::UnknownState {
+                component: message,
+                state: type_name,
             }
             | E::UnknownEmit {
                 command: message,
@@ -271,6 +279,10 @@ pub(super) fn samples() -> Vec<MarkupError> {
         E::UnknownComponent {
             message: text("message"),
             component: text("type_name"),
+        },
+        E::UnknownState {
+            component: text("message"),
+            state: text("type_name"),
         },
         E::RootFieldType {
             message: text("message"),

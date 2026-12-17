@@ -120,7 +120,10 @@ fn with_state(
     state: String,
     input: String,
 ) {
-    w.declare(&name, &full(&state), kind_of(&words)).aggregate = Some(aggregate);
+    // The anchor is the state the component declares (decision 14.170).
+    let component = w.declare(&name, &full(&state), kind_of(&words));
+    component.aggregate = Some(aggregate);
+    component.state = Some(full(&state));
     if !input.is_empty() {
         w.input(&input, &name);
     }
@@ -136,11 +139,46 @@ fn in_package(w: &mut Generator, name: String, aggregate: String, package: Strin
     w.declare(&name, &anchor, "AGGREGATE").aggregate = Some(aggregate);
 }
 
+/// An aggregate component `name` owning `aggregate`, anchored on a marker
+/// in `package`, declaring its state `state`, a message of its own package
+/// (C-1257 to C-1259, decision 14.170).
+#[given(
+    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" in package "([\w.]+)" whose state is "([^"]+)"$"#
+)]
+fn marker_with_state(
+    w: &mut Generator,
+    name: String,
+    aggregate: String,
+    package: String,
+    state: String,
+) {
+    let anchor = format!("{package}.{}", crate::spec::world::anchor_of(&name));
+    let component = w.declare(&name, &anchor, "AGGREGATE");
+    component.aggregate = Some(aggregate);
+    component.state = Some(full(&state));
+    w.protos.message(&full(&state));
+}
+
+/// The message `name` absent from the protos: a declaration naming it
+/// names no message (C-1258).
+#[given(regex = r#"^no message "([^"]+)" is declared$"#)]
+fn undeclared(w: &mut Generator, name: String) {
+    w.protos.messages.remove(&full(&name));
+}
+
+/// An aggregate component declaring no state (C-1261, decision 14.170).
+#[given(
+    regex = r#"^an aggregate component "([\w-]+)" owning aggregate "([\w-]+)" that declares no state$"#
+)]
+fn no_state(w: &mut Generator, name: String, aggregate: String) {
+    w.component(&name, "AGGREGATE", &aggregate).aggregate = Some(aggregate.clone());
+}
+
 /// The command, fact or refusal `message` of `component`, in `package`, the
 /// package its name gives. A refusal is refused by a command of the
-/// component's own package (C-1111).
+/// component's own package (C-1111, C-1259).
 #[given(
-    regex = r#"^the (command|fact|refusal) "([^"]+)" of "([\w-]+)" is declared in package "(\w+)"$"#
+    regex = r#"^the (command|fact|refusal) "([^"]+)" of "([\w-]+)" is declared in package "([\w.]+)"$"#
 )]
 fn declared_in(
     w: &mut Generator,

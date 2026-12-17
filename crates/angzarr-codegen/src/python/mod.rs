@@ -372,11 +372,12 @@ impl<'a> Project<'a> {
         let stem = snake(&unit.component.name);
         let file =
             |path: String, source: String, owner: Owner| self.file(unit, path, source, owner);
-        let (source, optional, selected) = implementation(unit);
         let module = unit.component.default_module();
-        let mut implementation = file(format!("{src}/{module}.py"), source, Owner::User);
-        implementation.optional = optional;
-        implementation.selected = selected;
+        let implementation = file(
+            format!("{src}/{module}.py"),
+            implementation(unit),
+            Owner::User,
+        );
         vec![
             file(
                 format!("{gen_dir}/logic.py"),
@@ -593,7 +594,7 @@ fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
     let component = &unit.component;
     let mut roots = Vec::new();
     if component.kind != ComponentKind::Policy {
-        roots.push(component.anchor.clone());
+        roots.push(component.fold().clone());
     }
     for input in &component.inputs {
         roots.push(input.message.clone());

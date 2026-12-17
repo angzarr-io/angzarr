@@ -127,7 +127,6 @@ fn in_process_aggregates_are_left_to_the_caller() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        scaffold: Default::default(),
         on_handler_failure: None,
         park_bound: None,
     };
@@ -498,7 +497,6 @@ fn the_python_player_comes_up_by_its_default_launch() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        scaffold: Default::default(),
         on_handler_failure: None,
         park_bound: None,
     };

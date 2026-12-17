@@ -1013,7 +1013,6 @@ mod exposure {
             env: Default::default(),
             inherit_env: false,
             expose,
-            scaffold: Default::default(),
             on_handler_failure: None,
             park_bound: None,
         }
@@ -1207,7 +1206,6 @@ mod exposure_edges {
             env: Default::default(),
             inherit_env: false,
             expose,
-            scaffold: Default::default(),
             on_handler_failure: None,
             park_bound: None,
         }
@@ -1406,7 +1404,6 @@ mod listing {
             env: Default::default(),
             inherit_env: false,
             expose: Expose::None,
-            scaffold: Default::default(),
             on_handler_failure: None,
             park_bound: None,
         }
@@ -1668,7 +1665,6 @@ mod resume {
             env: Default::default(),
             inherit_env: false,
             expose: Expose::None,
-            scaffold: Default::default(),
             on_handler_failure: None,
             park_bound: None,
         }

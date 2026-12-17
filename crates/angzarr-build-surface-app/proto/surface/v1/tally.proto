@@ -2,7 +2,8 @@ syntax = "proto3";
 
 // The tally: declared here, implemented by hand on the untyped kernel
 // traits, and registered by its component name with its generated
-// descriptor.
+// descriptor. It declares its anchor its state, so it is snapshotted
+// (decision 14.170).
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
@@ -10,7 +11,7 @@ import "io/angzarr/v1/options.proto";
 message TallyState {
   option (io.angzarr.v1.component) = {
     component_name: "tally"
-    aggregate: {aggregate: "tally"}
+    aggregate: {aggregate: "tally", state: "surface.v1.TallyState"}
   };
 
   uint64 count = 1;

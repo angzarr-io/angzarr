@@ -72,9 +72,11 @@ pub(crate) fn build(
 /// `component`'s `ComponentDescriptor`, encoded: its name and the build's
 /// version, and in the arm of its kind what that kind has.
 fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
+    // Its declared state, the type it is snapshotted as; none for one
+    // declaring none, which is never snapshotted (decision 14.170).
     let state = || {
-        Some(StateDescriptor {
-            type_name: component.anchor.full_name().to_string(),
+        (component.state.as_ref()).map(|state| StateDescriptor {
+            type_name: state.full_name().to_string(),
         })
     };
     let kind = match component.kind {

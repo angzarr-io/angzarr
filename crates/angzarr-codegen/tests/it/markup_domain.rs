@@ -664,10 +664,9 @@ fn test_markup_domain_refuses_a_package_without_a_wire_path() {
 /// Rust paths refuses it, naming the package and the text it was given.
 #[test]
 fn test_every_entry_point_taking_rust_paths_refuses_one_that_does_not_parse() {
-    use angzarr_codegen::{ScaffoldConfig, adapters_with, policies, register_with, scaffold_with};
+    use angzarr_codegen::{adapters_with, policies, register_with, scaffold_with};
     let set = descriptors(&[SHOP]);
     let bad: &[(&str, &str)] = &[("shop.v1", "::shop-proto::v1")];
-    let config = ScaffoldConfig::default();
     let refusals = [
         ("markup_domain", markup_domain(&set, &[SHOP], bad).err()),
         (
@@ -676,11 +675,11 @@ fn test_every_entry_point_taking_rust_paths_refuses_one_that_does_not_parse() {
         ),
         (
             "scaffold_with's wire",
-            scaffold_with(&set, &[SHOP], bad, &[], &config).err(),
+            scaffold_with(&set, &[SHOP], bad, &[]).err(),
         ),
         (
             "scaffold_with's domain",
-            scaffold_with(&set, &[SHOP], &[], bad, &config).err(),
+            scaffold_with(&set, &[SHOP], &[], bad).err(),
         ),
         (
             "adapters_with",

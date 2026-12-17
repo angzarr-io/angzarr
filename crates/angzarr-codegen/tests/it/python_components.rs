@@ -1118,8 +1118,6 @@ fn test_an_aggregate_is_handed_no_pass_through_refusal() {
     let implementation = implementation(&files);
     assert!(!implementation.source.contains("on_refused"));
     assert!(!implementation.source.contains("optional"));
-    assert!(implementation.optional.is_empty());
-    assert!(implementation.selected.is_empty());
     let domain = source(&files, "/domain.py");
     for foreign in ["class SeatPlayer:", "class JoinTable:", "class TableFull:"] {
         assert!(!domain.contains(foreign), "{foreign}:\n{domain}");
@@ -1266,8 +1264,6 @@ fn test_a_callback_returns_a_choice_of_what_its_policy_sends() {
         &implementation.source,
         &["ctx: RefusalContext) -> list[tuple[bytes, RunAudit | Arrived]]:"],
     );
-    assert!(implementation.selected.is_empty());
-    assert!(implementation.optional.is_empty());
 }
 
 /// `--missing` keys a policy's one refusal callback by its name, not by the
