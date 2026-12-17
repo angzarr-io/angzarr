@@ -413,7 +413,7 @@ impl Rejoin<'_> {
 /// angzarr-project's `health.md` §3 to §5; [`Observed`]). A write the
 /// medium refuses is not kept for a retry: the bus holds the delivery and
 /// retries it in place.
-fn observed<S>(store: Arc<S>, core: &Core, watch: Arc<WriteWatch>) -> Observed<Arc<S>> {
+pub(crate) fn observed<S>(store: Arc<S>, core: &Core, watch: Arc<WriteWatch>) -> Observed<Arc<S>> {
     Observed::new(store, core.conditions()).watched(watch)
 }
 
@@ -589,4 +589,4 @@ impl Drop for Hosted {
 
 #[cfg(test)]
 #[path = "bus.test.rs"]
-mod tests;
+pub(crate) mod tests;

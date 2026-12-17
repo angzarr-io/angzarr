@@ -328,15 +328,19 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
     /// restart ([`Host::restarting`]) is the change feed it reads: without
     /// one, it drives nothing. Each settlement is reported to `report`, as
     /// a serve reports it.
-    pub async fn drive(
-        &self,
-        since: angzarr_bus::Since<'_>,
-        report: impl FnMut(&angzarr_bus::Report<'_>) + angzarr_bus::MaybeSend,
-    ) -> Result<angzarr_bus::Served, KernelError>
+    pub fn drive<'d, F>(
+        &'d self,
+        since: angzarr_bus::Since<'d>,
+        report: F,
+    ) -> impl Future<Output = Result<angzarr_bus::Served, KernelError>>
+           + angzarr_bus::MaybeSend
+           + use<'d, 'h, S, T, F>
     where
-        S: Processed,
+        S: Processed + angzarr_bus::MaybeSync,
+        T: angzarr_bus::MaybeSync,
+        F: FnMut(&angzarr_bus::Report<'_>) + angzarr_bus::MaybeSend + 'd,
     {
-        self.hub.drive(since, report).await
+        self.hub.drive(since, report)
     }
 
     /// A bus with no subscription, served on `host` (its push and its

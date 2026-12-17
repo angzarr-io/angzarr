@@ -27,8 +27,8 @@ use angzarr_ports::memory::MemoryStore;
 
 use crate::{App, BusSubscription};
 
-const SEATED: &str = "test.table.v1.Seated";
-const SAT_DOWN: &str = "test.player.v1.SatDown";
+pub(crate) const SEATED: &str = "test.table.v1.Seated";
+pub(crate) const SAT_DOWN: &str = "test.player.v1.SatDown";
 const NOTED: &str = "test.seating.v1.Noted";
 
 fn any(type_name: &str) -> Any {
@@ -42,7 +42,7 @@ fn root() -> Uuid {
     Uuid::from_bytes([0x0a; 16])
 }
 
-fn cover(aggregate: &str) -> Cover {
+pub(crate) fn cover(aggregate: &str) -> Cover {
     Cover {
         aggregate: aggregate.to_string(),
         root: Some(root()),
@@ -50,7 +50,7 @@ fn cover(aggregate: &str) -> Cover {
     }
 }
 
-fn sampled(n: u8) -> Sampled {
+pub(crate) fn sampled(n: u8) -> Sampled {
     Sampled {
         now: Timestamp {
             seconds: i64::from(n),
@@ -61,7 +61,7 @@ fn sampled(n: u8) -> Sampled {
 }
 
 /// Command `type_name` to `aggregate`'s stream, as a client sends it.
-fn send(aggregate: &str, n: u8, type_name: &str) -> CommandBook {
+pub(crate) fn send(aggregate: &str, n: u8, type_name: &str) -> CommandBook {
     CommandBook {
         cover: Some(cover(aggregate)),
         page: Some(CommandPage {
@@ -128,7 +128,7 @@ impl OneEvent {
 }
 
 /// The table (Seat, Seated) and the player (SitDown, SatDown), inline.
-fn registry() -> Registry {
+pub(crate) fn registry() -> Registry {
     let mut registry = Registry::new();
     let table = OneEvent {
         name: "Table",
@@ -180,7 +180,7 @@ const POLICY: &str = "saga-table-player";
 
 /// The policy from the table to the player: each Seated sits the player
 /// down.
-fn seating() -> PolicyDispatch {
+pub(crate) fn seating() -> PolicyDispatch {
     PolicyDispatch::new(POLICY, "player")
         .sending(["test.player.v1.SitDown"])
         .on_event("table", SEATED, |_, page| {
@@ -189,7 +189,7 @@ fn seating() -> PolicyDispatch {
         })
 }
 
-fn seating_descriptor() -> ComponentDescriptor {
+pub(crate) fn seating_descriptor() -> ComponentDescriptor {
     ComponentDescriptor {
         name: POLICY.to_string(),
         rules_version: "1".to_string(),
@@ -275,7 +275,7 @@ fn on_bus(seen: &Seen, usher: &Usher) -> Vec<BusSubscription> {
     ]
 }
 
-fn pages(store: &MemoryStore, stream: &Cover) -> Vec<EventPage> {
+pub(crate) fn pages(store: &MemoryStore, stream: &Cover) -> Vec<EventPage> {
     let stream = StreamRef::try_from(stream).unwrap();
     let read = futures_ready(store.read(stream, 0, None));
     read.unwrap().pages

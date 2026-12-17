@@ -48,8 +48,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_ports::{
-    ChangeCursor, Changed, Changes, EventStore, MaybeSend, PositionKey, PositionStore, Processed,
-    StoreError, StreamRef, CHANGES_PAGE,
+    ChangeCursor, Changed, Changes, EventStore, MaybeSend, MaybeSync, PositionKey, PositionStore,
+    Processed, StoreError, StreamRef, CHANGES_PAGE,
 };
 use angzarr_proto::v1::Cover;
 use coded_diagnostic::Report as Cause;
@@ -71,7 +71,7 @@ pub enum Since<'a> {
     Restart,
 }
 
-impl<T, P, D, R> Hub<'_, T, P, D, R>
+impl<T: MaybeSync, P, D, R> Hub<'_, T, P, D, R>
 where
     P: EventStore + Processed + PositionStore,
     D: Dispatch,
@@ -84,44 +84,45 @@ where
     /// its change feed ([`Hub::restarting`]) drives nothing. Ends with the
     /// error of a store lost for good, or of a change feed that cannot be
     /// read. See the module.
-    pub async fn drive(
-        &self,
-        since: Since<'_>,
-        report: impl FnMut(&Report<'_>) + MaybeSend,
-    ) -> Result<Served, D::Error> {
-        let Some(restart) = self.restart else {
-            return Ok(Served::default());
-        };
-        let (_handle, stop) = crate::stop();
-        let shared = Shared {
-            durable: DurablePositions::new(self.positions),
-            dispatch: &self.dispatch,
-            reads: &self.reads,
-            retry: self.retry,
-            timer: &*self.timer,
-            patience: self.patience,
-            budget: Some(Duration::ZERO),
-            stop,
-            standing: &self.standing,
-            restart: self.restart,
-            driven: true,
-        };
-        let serve = Serve::new(shared, &self.pools, report);
-        for run in &serve.runs {
-            run.attached.store(true, Ordering::SeqCst);
-        }
-        let driving = pin!(serve.driven(self.positions, since, restart));
-        let mut lost = pin!(serve.lost());
-        let mut driving = driving;
-        poll_fn(|cx| {
-            if let Poll::Ready(error) = lost.as_mut().poll(cx) {
-                return Poll::Ready(Err(error));
+    pub fn drive<'d>(
+        &'d self,
+        since: Since<'d>,
+        report: impl FnMut(&Report<'_>) + MaybeSend + 'd,
+    ) -> impl Future<Output = Result<Served, D::Error>> + MaybeSend + 'd {
+        async move {
+            let Some(restart) = self.restart else {
+                return Ok(Served::default());
+            };
+            let (_handle, stop) = crate::stop();
+            let shared = Shared {
+                durable: DurablePositions::new(self.positions),
+                dispatch: &self.dispatch,
+                reads: &self.reads,
+                retry: self.retry,
+                timer: &*self.timer,
+                patience: self.patience,
+                budget: Some(Duration::ZERO),
+                stop,
+                standing: &self.standing,
+                restart: self.restart,
+                driven: true,
+            };
+            let serve = Serve::new(shared, &self.pools, report);
+            for run in &serve.runs {
+                run.attached.store(true, Ordering::SeqCst);
             }
-            driving.as_mut().poll(cx)
-        })
-        .await?;
-        let served = std::mem::take(&mut *serve.total());
-        Ok(served)
+            let mut driving = pin!(serve.driven(self.positions, since, restart));
+            let mut lost = pin!(serve.lost());
+            poll_fn(|cx| {
+                if let Poll::Ready(error) = lost.as_mut().poll(cx) {
+                    return Poll::Ready(Err(error));
+                }
+                driving.as_mut().poll(cx)
+            })
+            .await?;
+            let served = std::mem::take(&mut *serve.total());
+            Ok(served)
+        }
     }
 }
 

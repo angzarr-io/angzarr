@@ -204,6 +204,12 @@ async fn a_downstream_failure_is_owed_and_handed_at_its_streams_next_event() {
     assert_eq!(seen.seen(), [("account".to_string(), 0)], "handed once");
     assert_eq!(position(&store, "seen", &cover("account", 1)), 0, "owed");
     assert!(letters.letters().is_empty(), "nothing dead-lettered");
+    let held = kernel.held_in_memory("seen");
+    assert_eq!(
+        held,
+        [cover("account", 1)],
+        "its readiness names the stream"
+    );
     seen.fail(false);
     call(&store, &kernel, &bus, (2, AccountCmd::Open, 2)).await;
     assert_eq!(
@@ -220,6 +226,7 @@ async fn a_downstream_failure_is_owed_and_handed_at_its_streams_next_event() {
         "the owed event first, then the new"
     );
     assert_eq!(position(&store, "seen", &cover("account", 1)), 2);
+    assert!(kernel.held_in_memory("seen").is_empty(), "nothing owed");
 }
 
 /// Decision 14.171 by 14.166 as amended: a driven runtime's start drives

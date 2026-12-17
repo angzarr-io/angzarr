@@ -90,6 +90,7 @@ pub mod app;
 pub mod bus;
 pub mod config;
 pub mod coordinator;
+mod driven;
 pub mod error;
 pub mod exposure;
 pub mod host;

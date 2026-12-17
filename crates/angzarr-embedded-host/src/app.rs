@@ -510,6 +510,9 @@ pub struct AppBuilder<R: Stores> {
     /// [`AppBuilder::bus_from_store`]), with the key of the store it
     /// serves: whose runtime memory its kernel shares (decision 14.165).
     bus: Option<(R::Key, crate::bus::Planned)>,
+    /// Its bus driven by each call, if it runs sync inline
+    /// ([`AppBuilder::run_sync_inline`]).
+    driven: Option<Arc<dyn crate::driven::Drives>>,
     /// The host's spawner ([`AppBuilder::spawn_on`]): none until given, and
     /// an application given none is refused at start.
     spawn: Option<Arc<dyn Spawn>>,
@@ -797,10 +800,12 @@ impl<R: Stores> AppBuilder<R> {
             cache: self.cache,
             conditions: self.conditions.clone(),
             watches: WriteWatches::new(self.conditions.clone()),
+            fed: self.driven.is_some(),
         });
         let mut app = App {
             host: self.host,
             bus: None,
+            driven: self.driven,
             core,
             stores: self.stores,
             exposed: self.exposed,
@@ -829,6 +834,10 @@ impl<R: Stores> AppBuilder<R> {
             }
         }
         app.resumed = failed;
+        if let Err(refused) = app.drive_at_start().await {
+            app.shutdown().await;
+            return Err(refused);
+        }
         if let Some((key, planned)) = self.bus {
             let held = app.held_of(&key);
             let watch = match app.watched_store(&key).await {
@@ -913,6 +922,7 @@ where
         <P as Publish>::Error: angzarr_embedded::PublishFailure,
     {
         self.seams.publish = Some(Arc::new(transport.clone()));
+        self.driven = None;
         let planned = crate::bus::Planned {
             launch: crate::bus::over(Arc::clone(&self.stores), transport),
             subscriptions: subscriptions.into_iter().collect(),
@@ -945,7 +955,30 @@ where
             launch: crate::bus::from_store(Arc::clone(&self.stores), every),
             subscriptions: subscriptions.into_iter().collect(),
         };
+        self.driven = None;
         self.bus = Some(((), planned));
+        self
+    }
+
+    /// Its registry's policies, process managers and projectors run sync
+    /// inline (decision 14.171; [`crate::driven`]): fed by the bus, which
+    /// no task serves, each call driving it until it is quiet, so every
+    /// reaction has run when the call returns, and a reaction's failure is
+    /// never the caller's, its work owed until its stream's next event or
+    /// the next start. The handlers are registered once, as a served bus
+    /// runs them: [`AppBuilder::bus_from_store`] or
+    /// [`AppBuilder::bus_over`] instead is the one call that serves them
+    /// on a task, the last of the three called the one that holds.
+    pub fn run_sync_inline(mut self) -> AppBuilder<Arc<S>>
+    where
+        S: angzarr_embedded::Watch
+            + angzarr_embedded::angzarr_ports::CommitNotify
+            + angzarr_embedded::angzarr_ports::Changes
+            + angzarr_embedded::angzarr_ports::FeedCursors,
+    {
+        let driven = crate::driven::DrivenOver(Arc::clone(&self.stores));
+        self.driven = Some(Arc::new(driven));
+        self.bus = None;
         self
     }
 }
@@ -984,6 +1017,9 @@ pub struct App<R: Stores = Arc<SqliteStore>> {
     host: Host,
     /// Its bus, while it serves one.
     bus: Option<crate::bus::Hosted>,
+    /// Its bus driven by each call, when it runs sync inline
+    /// ([`AppBuilder::run_sync_inline`], [`crate::driven`]).
+    driven: Option<Arc<dyn crate::driven::Drives>>,
     /// What its kernel is built of, shared with its bus's serve.
     core: Arc<Core>,
     stores: R,
@@ -1106,6 +1142,7 @@ impl<R: Stores> App<R> {
             cache: None,
             exposed: BTreeMap::new(),
             bus: None,
+            driven: None,
             spawn: None,
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
@@ -1179,6 +1216,9 @@ pub(crate) struct Core {
     /// The runtime's watches of its stores' writes, one per store
     /// ([`App::watched_store`], [`crate::wedged`]).
     watches: Arc<WriteWatches>,
+    /// Whether the registry's receivers are fed by the bus
+    /// ([`AppBuilder::run_sync_inline`]; `Kernel::fed_by_bus`).
+    fed: bool,
 }
 
 /// One store's wedge watch: the hook every write to it is made with, and
@@ -1230,7 +1270,15 @@ impl Core {
         if let Some(cache) = &self.cache {
             kernel = kernel.state_cache(cache.for_store(&held.store));
         }
+        if self.fed {
+            kernel = kernel.fed_by_bus();
+        }
         kernel
+    }
+
+    /// The host's report callback ([`AppBuilder::on_serve_report`]).
+    pub(crate) fn report(&self) -> &(dyn Fn(&crate::bus::Report<'_>) + Send + Sync) {
+        &*self.seams.serve_report
     }
 
     /// The runtime's own conditions, shared.
@@ -1250,7 +1298,7 @@ impl Core {
             backoff: self.seams.rejoin,
             time: self.time(),
             metrics: kernel.measured_by(),
-            report: &*self.seams.serve_report,
+            report: self.report(),
         }
     }
 }
@@ -1345,6 +1393,81 @@ impl<R: Stores> App<R> {
     /// UNWRITABLE), on the host's time and gRPC's connection backoff
     /// (`crate::bus::REJOIN`), until it lands. Decision 14.164; `health.md`
     /// §4.
+    /// The start's drive of a sync inline App ([`crate::driven`]): the
+    /// restart read, its bus refusing a receiver failing the start. A
+    /// failure of the drive itself is reported, as a call's is.
+    async fn drive_at_start(&self) -> Result<(), Misconfigured> {
+        let Some(at_start) = self.stores.at_start().into_iter().next() else {
+            return Ok(());
+        };
+        match self.drive_from(&at_start, None).await {
+            Some(crate::driven::Undriven::Refused(refused)) => Err(refused),
+            _ => Ok(()),
+        }
+    }
+
+    /// The change feed's cursor a call's drive starts after, read before
+    /// its commit, when the App runs sync inline: `None` else, or when the
+    /// store cannot say (the drive then runs at the stream's next event).
+    async fn drive_cursor(&self) -> Option<angzarr_embedded::angzarr_ports::ChangeCursor> {
+        let driven = self.driven.as_ref()?;
+        match driven.cursor().await {
+            Ok(cursor) => Some(cursor),
+            Err(failure) => {
+                self.drive_failed(&KernelError::Store(failure));
+                None
+            }
+        }
+    }
+
+    /// The bus of the store of `key` driven from `since` (the restart
+    /// read, when `None`) until it is quiet, if the App runs sync inline:
+    /// why it did not run, if it did not. A failure is reported, never the
+    /// caller's ([`crate::driven`]).
+    async fn drive_from(
+        &self,
+        key: &R::Key,
+        since: Option<&angzarr_embedded::angzarr_ports::ChangeCursor>,
+    ) -> Option<crate::driven::Undriven> {
+        let driven = self.driven.as_ref()?;
+        let watch = match self.watched_store(key).await {
+            Ok((_, watch)) => watch,
+            Err(failure) => {
+                self.drive_failed(&KernelError::Store(failure));
+                return None;
+            }
+        };
+        let held = (self.held_of(key), watch);
+        let undriven = driven.drive(&self.core, held, since).await.err()?;
+        if let crate::driven::Undriven::Failed(failure) = &undriven {
+            self.drive_failed(failure);
+        }
+        Some(undriven)
+    }
+
+    /// A drive's own failure, logged and told to the host's report
+    /// callback as a serve's is.
+    fn drive_failed(&self, failure: &KernelError) {
+        let subscriptions = [String::from("sync-inline")];
+        angzarr_embedded::log::serve_failed(&subscriptions[0], failure);
+        (self.core.report())(&crate::bus::Report::ServeFailed {
+            subscriptions: &subscriptions,
+            failure,
+        });
+    }
+
+    /// A call's drive after its kernel answered, from `cursor`, read
+    /// before its commit ([`App::drive_cursor`]).
+    async fn drive_after(
+        &self,
+        key: &R::Key,
+        cursor: Option<angzarr_embedded::angzarr_ports::ChangeCursor>,
+    ) {
+        if let Some(cursor) = cursor {
+            let _undriven = self.drive_from(key, Some(&cursor)).await;
+        }
+    }
+
     async fn retry_kept(&self, key: &R::Key, retention: &Arc<Retention>) {
         let Some(spawn) = &self.spawn else {
             return;
@@ -1516,12 +1639,14 @@ impl<R: Stores> App<R> {
         let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
+        let cursor = self.drive_cursor().await;
         let answered = off_worker(
             self.core.seams.may_block,
             kernel.handle_any(&store, book, sampled),
         )
         .await;
         self.retry_kept(key, &retention).await;
+        self.drive_after(key, cursor).await;
         answered
     }
 
@@ -1538,12 +1663,14 @@ impl<R: Stores> App<R> {
         let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
+        let cursor = self.drive_cursor().await;
         let answered = off_worker(
             self.core.seams.may_block,
             kernel.record_any(&store, book, sampled),
         )
         .await;
         self.retry_kept(key, &retention).await;
+        self.drive_after(key, cursor).await;
         answered
     }
 
@@ -1561,12 +1688,14 @@ impl<R: Stores> App<R> {
         let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
+        let cursor = self.drive_cursor().await;
         let answered = off_worker(
             self.core.seams.may_block,
             kernel.handle_sync(&store, book, projectors, sampled),
         )
         .await;
         self.retry_kept(key, &retention).await;
+        self.drive_after(key, cursor).await;
         answered
     }
 
@@ -1583,12 +1712,14 @@ impl<R: Stores> App<R> {
         let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
         let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
+        let cursor = self.drive_cursor().await;
         let answered = off_worker(
             self.core.seams.may_block,
             kernel.record_sync(&store, book, projectors, sampled),
         )
         .await;
         self.retry_kept(key, &retention).await;
+        self.drive_after(key, cursor).await;
         answered
     }
 

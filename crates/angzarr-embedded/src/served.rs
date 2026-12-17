@@ -247,7 +247,18 @@ impl<'k> Kernel<'k> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
-        let (error, retryable) = match project_once(name, handler, &request).await {
+        let projected = project_once(name, handler, &request).await;
+        if !driver.letters() {
+            // Driven, the stream is held in the runtime's memory while its
+            // work is owed (decision 14.165: no letter records it), so the
+            // projector's readiness names it.
+            let cover = book.cover.clone().unwrap_or_default();
+            match &projected {
+                Ok(()) => self.memory.release(name, &cover),
+                Err(_) => self.memory.hold(name, &cover),
+            }
+        }
+        let (error, retryable) = match projected {
             Ok(()) => return Ok(()),
             Err(failed) => failed,
         };
