@@ -1365,7 +1365,7 @@ impl<'k> Kernel<'k> {
         entry: &ProjectorEntry,
         (cover, end): (&Cover, u64),
     ) -> bool {
-        let at = port.position(&entry.name, cover).await;
+        let at = self.projector_at(port, entry, cover).await;
         at.is_ok_and(|at| at >= end)
     }
 
@@ -1553,7 +1553,9 @@ impl<'k> Kernel<'k> {
         // to stop. A named one is handed it again, so is asked first.
         let inline = matches!(via, Via::Inline);
         let asks = |held: u64| held < end || !inline;
-        let held = match port.position(&entry.name, cover).await {
+        let held = match self.projector_at(port, entry, cover).await {
+            Err(Unknown::Unanswered(error)) => return self.unanswered((entry, book), &error, via),
+            Err(Unknown::Store(owed)) => return via.owed((entry, book), owed),
             Ok(held) if asks(held) && self.projector_stopped(port, entry, (cover, held)).await => {
                 return via.stopped(entry, book);
             }
@@ -1579,10 +1581,47 @@ impl<'k> Kernel<'k> {
                 Err(owed) => return via.owed((entry, book), owed),
             },
             Ok(held) => held,
-            Err(owed) => return via.owed((entry, book), owed),
         };
         self.hand(port, entry, (cover, held, end), book, letters, via)
             .await
+    }
+
+    /// Where projector `entry` is on `cover`'s stream: its position in the
+    /// store, or, for one that keeps its own (decision 14.172), what it
+    /// answers when asked, the store holding none for it.
+    async fn projector_at<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        entry: &ProjectorEntry,
+        cover: &Cover,
+    ) -> Result<u64, Unknown> {
+        match entry.handler.keeper() {
+            Some(keeper) => (super::kept::next_of(&entry.name, keeper, cover).await)
+                .map_err(Unknown::Unanswered),
+            None => (port.position(&entry.name, cover).await).map_err(Unknown::Store),
+        }
+    }
+
+    /// `book`, which `entry`, keeping its own position, did not say where
+    /// it is to be handed from (`error`): handed nothing, so nothing is
+    /// handed out of its order, and owed. Run inline, its stream is held in
+    /// the runtime's memory, as a failure not retried is (decision 14.165),
+    /// and the call is not its failure; a named one's fails the call.
+    fn unanswered(
+        &self,
+        (entry, book): (&ProjectorEntry, &EventBook),
+        error: &KernelError,
+        via: &mut Via<'_, '_>,
+    ) -> Result<(), Report> {
+        match via {
+            Via::Inline => {
+                if let Some(cover) = &book.cover {
+                    self.memory.hold(&entry.name, cover);
+                }
+                Ok(())
+            }
+            Via::Named { waited, .. } => Err(waited.unanswered(&entry.name, book, error)),
+        }
     }
 
     /// `book`, behind which `entry`'s catch-up failed with `failure`:
@@ -1712,7 +1751,13 @@ impl<'k> Kernel<'k> {
         if lettered && !passed {
             let _owed = self.held_at_letter(port, &entry.name, cover).await;
         }
-        if passed {
+        if passed && entry.handler.keeper().is_some() {
+            // It committed its own position with its view (decision
+            // 14.172): only the call's letters are written.
+            let _owed = port
+                .write_letters(Some((cover, next.saturating_sub(1))))
+                .await;
+        } else if passed {
             let advance = Advance {
                 handler: &entry.name,
                 stream: cover,
@@ -1793,6 +1838,13 @@ impl<'k> Kernel<'k> {
         }
         Ok(checked)
     }
+}
+
+/// Why a projector's position is not known: the store could not say, or
+/// the projector, keeping its own (decision 14.172), did not answer.
+enum Unknown {
+    Store(StoreError),
+    Unanswered(KernelError),
 }
 
 /// What a call's projectors are handed: each step's committed book, and,

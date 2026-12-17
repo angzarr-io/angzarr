@@ -706,7 +706,8 @@ impl Registry {
         let (described, declared) = DescribedProjector::new(descriptor, projector)?;
         let name = router::ProjectorHandler::name(&described).to_string();
         self.reader_free(&name)?;
-        self.catalog.list_projector(&name, &declared)?;
+        let keeps = router::ProjectorHandler::keeper(&described).is_some();
+        self.catalog.list_projector(&name, &declared, keeps)?;
         self.projectors.push(ProjectorEntry {
             name,
             sources: declared.input_aggregates,

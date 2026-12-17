@@ -390,6 +390,34 @@ impl PolicyComponent for PolicyDispatch {
     }
 }
 
+/// A projector that keeps its own position (decision 14.172): per stream,
+/// the last sequence it applied, stored in the transaction that writes its
+/// view, any page at or below it ignored. The runtime keeps no position
+/// for it and asks it here wherever it needs one. Object-safe, its futures
+/// boxed: a projector answers it through [`ProjectorHandler::keeper`].
+pub trait PositionKeeper: MaybeSend + MaybeSync {
+    /// `ProjectorService.Positions`: where it is on each of a batch of
+    /// streams; a stream it has never seen is unanswered, or answered with
+    /// no sequence.
+    fn positions<'a>(
+        &'a self,
+        req: &'a cpb::PositionsRequest,
+    ) -> BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>>;
+    /// `ProjectorService.ListPositions`: one page of every position it
+    /// holds.
+    fn list_positions<'a>(
+        &'a self,
+        req: &'a cpb::ListPositionsRequest,
+    ) -> BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>>;
+    /// `ProjectorService.Clear`: its view and its positions on the streams
+    /// named, or on all, cleared before a rebuild hands them from their
+    /// start.
+    fn clear<'a>(
+        &'a self,
+        req: &'a cpb::ClearRequest,
+    ) -> BoxFuture<'a, Result<cpb::ClearResponse, CodedError>>;
+}
+
 /// A projector as the router sees it, whatever its projection type.
 ///
 /// Kernel-facing, as [`CommandHandler`] is: its dispatch is awaited, a
@@ -403,6 +431,12 @@ pub trait ProjectorHandler: MaybeSend + MaybeSync {
         &self,
         req: &cpb::ProjectRequest,
     ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend;
+    /// Its own position, when it keeps one (decision 14.172): the keeper
+    /// the runtime asks instead of keeping a position for it. None, by
+    /// default: the runtime tracks it.
+    fn keeper(&self) -> Option<&dyn PositionKeeper> {
+        None
+    }
 }
 
 /// [`ProjectorHandler`], object-safe: its future boxed. Every
@@ -416,6 +450,8 @@ pub trait DynProjectorHandler: MaybeSend + MaybeSync {
         &'a self,
         req: &'a cpb::ProjectRequest,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>>;
+    /// [`ProjectorHandler::keeper`].
+    fn keeper(&self) -> Option<&dyn PositionKeeper>;
 }
 
 impl<T: ProjectorHandler> DynProjectorHandler for T {
@@ -427,6 +463,9 @@ impl<T: ProjectorHandler> DynProjectorHandler for T {
         req: &'a cpb::ProjectRequest,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(ProjectorHandler::dispatch(self, req))
+    }
+    fn keeper(&self) -> Option<&dyn PositionKeeper> {
+        ProjectorHandler::keeper(self)
     }
 }
 
@@ -440,6 +479,9 @@ impl ProjectorHandler for dyn DynProjectorHandler + '_ {
     ) -> Result<cpb::ProjectResponse, CodedError> {
         DynProjectorHandler::dispatch(self, req).await
     }
+    fn keeper(&self) -> Option<&dyn PositionKeeper> {
+        DynProjectorHandler::keeper(self)
+    }
 }
 
 impl<T: ProjectorHandler + ?Sized> ProjectorHandler for Box<T> {
@@ -451,6 +493,9 @@ impl<T: ProjectorHandler + ?Sized> ProjectorHandler for Box<T> {
         req: &cpb::ProjectRequest,
     ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
         (**self).dispatch(req)
+    }
+    fn keeper(&self) -> Option<&dyn PositionKeeper> {
+        (**self).keeper()
     }
 }
 

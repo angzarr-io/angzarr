@@ -351,6 +351,19 @@ impl<'w> Waited<'w> {
         Report::of(self.keep(failed_at(name, book, cause), true))
     }
 
+    /// The call failed at the named projector `name` over `book`'s stream:
+    /// it keeps its own position and did not say where it is (decision
+    /// 14.172, `error`), so `book` stays owed. The call's failure, kept as
+    /// any named projector's is ([`Self::keep`]).
+    pub(crate) fn unanswered(
+        &mut self,
+        name: &str,
+        book: &EventBook,
+        error: &KernelError,
+    ) -> Report {
+        Report::of(self.keep(failed_at(name, book, Report::of(error)), false))
+    }
+
     /// The call failed at the named projector `name`, handed nothing of
     /// `book`'s stream: the stream parked for it, or it halted, by its
     /// failure setting (decision 14.163). Its cause names the projector and

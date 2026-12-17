@@ -1071,6 +1071,7 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
         pb::ComponentKind::Projector => Kind::Projector(pb::ProjectorDescriptor {
             input_aggregates: vec!["order".to_string()],
             accepts_resequenced: false,
+            keeps_position: false,
         }),
         _ => Kind::Aggregate(pb::AggregateDescriptor {
             aggregate: "order".to_string(),
@@ -1268,6 +1269,7 @@ fn a_restarted_child_must_describe_the_same_component() {
         kind: Some(Kind::Projector(pb::ProjectorDescriptor {
             input_aggregates: vec!["order".to_string(), "cart".to_string()],
             accepts_resequenced: false,
+            keeps_position: false,
         })),
         ..projector.clone()
     };

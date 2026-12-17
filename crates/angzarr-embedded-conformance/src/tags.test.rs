@@ -10,6 +10,8 @@
 //!   scenario drives, so its scenario cannot pass.
 //! - `unbound_*`: angzarr-embedded may well satisfy it, but no step binding
 //!   drives it yet, so its scenario cannot pass.
+//! - `pending_*`: the spec decided it, and its build is under way on a
+//!   branch not yet merged; the tag goes when that branch lands.
 //!
 //! No kind promises a pass. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
@@ -323,6 +325,27 @@ const UNBOUND_SUSPENSION: Tag = Tag {
     why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
 };
 
+/// Decision 14.171 (the bus feeds every embedded receiver; one hub, served
+/// or driven; sync inline's reactions run before the call returns, their
+/// failure owed and never the caller's, a failure setting ignored while
+/// inline) is in the spec but not yet on main: it is being built on its own
+/// branch, and these are its scenarios and the ones it amends.
+const PENDING_BUS_FOR_EVERYTHING: Tag = Tag {
+    name: "pending_14_171_bus_for_everything",
+    why: "decision 14.171 (the bus feeds every embedded receiver) is specified but not yet built on main; it lands with the bus-for-everything branch",
+};
+
+/// A projector that keeps its own position (decision 14.172): built in
+/// angzarr-embedded (`kept.rs`, its tests `kept.test.rs`: no position
+/// written for it, a book that did not commit handed again and applied
+/// once, handed from its answer, handed nothing while it cannot answer, a
+/// bus serving it from its own marks), but no step binding drives a
+/// self-positioned projector yet.
+const UNBOUND_OWN_POSITION: Tag = Tag {
+    name: "unbound_projector_own_position",
+    why: "a self-positioned projector (decision 14.172) is built and unit-tested, but no step binding drives one yet",
+};
+
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. Readiness itself is read through
 /// the host, `App::readiness` (readiness.feature).
@@ -538,6 +561,33 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1236", UNBOUND_PM_PIPELINE),
     ("C-1237", UNBOUND_PM_PIPELINE),
     // processed_state.feature
+    // decision 14.171's scenarios and those it amends
+    ("C-1147", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1148", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1167", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1208", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1265", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1266", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1267", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1268", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1269", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1270", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1271", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1272", PENDING_BUS_FOR_EVERYTHING),
+    ("C-1273", PENDING_BUS_FOR_EVERYTHING),
+    // projector_own_position.feature
+    ("C-1274", UNBOUND_OWN_POSITION),
+    ("C-1275", UNBOUND_OWN_POSITION),
+    ("C-1276", UNBOUND_OWN_POSITION),
+    ("C-1277", UNBOUND_OWN_POSITION),
+    ("C-1278", UNBOUND_OWN_POSITION),
+    ("C-1279", UNBOUND_OWN_POSITION),
+    ("C-1280", UNBOUND_OWN_POSITION),
+    ("C-1281", UNBOUND_OWN_POSITION),
+    ("C-1282", UNBOUND_OWN_POSITION),
+    ("C-1283", UNBOUND_OWN_POSITION),
+    ("C-1284#1", UNBOUND_OWN_POSITION),
+    ("C-1284#2", UNBOUND_OWN_POSITION),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
@@ -635,7 +685,7 @@ const TAGGED: &[(&str, Tag)] = &[
 /// The coordinator-contract tier's tags, of the three kinds.
 pub(crate) const TIER: Tier = Tier {
     name: "coordinator-contract",
-    kinds: &["divergence_", "unsupported_", "unbound"],
+    kinds: &["divergence_", "unsupported_", "unbound", "pending_"],
     tagged: TAGGED,
 };
 

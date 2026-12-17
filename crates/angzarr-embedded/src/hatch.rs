@@ -166,6 +166,10 @@ impl<P: ProjectorHandler> ProjectorHandler for DescribedProjector<P> {
     ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
         self.projector.dispatch(req)
     }
+
+    fn keeper(&self) -> Option<&dyn angzarr_router::router::PositionKeeper> {
+        self.projector.keeper()
+    }
 }
 
 #[cfg(test)]

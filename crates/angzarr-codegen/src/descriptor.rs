@@ -102,9 +102,12 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
             output_aggregate: component.output_aggregate.clone(),
             sends: component.sends.clone(),
         }),
+        // A generated projector keeps no position of its own: a projector
+        // that does (decision 14.172) is hand-written, answering its keeper.
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
             input_aggregates: component.sources.clone(),
             accepts_resequenced: component.accepts_resequenced,
+            keeps_position: false,
         }),
     };
     ComponentDescriptor {

@@ -395,12 +395,15 @@ where
     /// outputs in the store's one write. A projector may keep its positions
     /// in memory (`Subscription::ephemeral`): it is handed every stream from
     /// 0 each serve, nothing is stored under its name, and it must be
-    /// idempotent.
+    /// idempotent. A projector that keeps its own position (decision
+    /// 14.172) is its own tracker ([`KeptPositions`](super::KeptPositions)),
+    /// whatever tracker its subscription names: nothing is stored under its
+    /// name, and its marks are what it lists.
     fn subscribe(
         &mut self,
         subscription: angzarr_bus::Subscription<Self::Projector, BusPolicy>,
     ) -> Result<(), Misconfigured> {
-        self.hub.subscribe(subscription)
+        self.hub.subscribe(super::kept::tracked(subscription))
     }
 
     fn serve(

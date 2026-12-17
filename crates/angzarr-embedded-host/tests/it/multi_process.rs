@@ -1091,6 +1091,7 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["table".to_string()],
             accepts_resequenced: false,
+            keeps_position: false,
         })),
     };
     registry_a
