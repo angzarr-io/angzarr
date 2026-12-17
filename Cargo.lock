@@ -189,6 +189,7 @@ dependencies = [
  "prost",
  "test-dir",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

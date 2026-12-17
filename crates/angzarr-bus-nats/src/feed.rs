@@ -146,8 +146,9 @@ impl State {
 enum Read {
     /// A delivery of ours.
     Ours(Parked),
-    /// Not one this adapter publishes.
-    Foreign(jetstream::Message),
+    /// Not one this adapter publishes: its payload is no event page (the
+    /// decode's text) or its subject is not one of this adapter's (empty).
+    Foreign(jetstream::Message, String),
 }
 
 impl NatsFeed<'_> {
@@ -183,9 +184,12 @@ impl NatsFeed<'_> {
     fn read(&self, message: jetstream::Message) -> Read {
         let prefix = &self.transport.settings.prefix;
         let stream = subject::stream(prefix, &message.subject);
-        let page = EventPage::decode(message.payload.clone());
-        let (Some(stream), Ok(page)) = (stream, page) else {
-            return Read::Foreign(message);
+        let page = match EventPage::decode(message.payload.clone()) {
+            Ok(page) => page,
+            Err(error) => return Read::Foreign(message, error.to_string()),
+        };
+        let Some(stream) = stream else {
+            return Read::Foreign(message, String::new());
         };
         let sequence = page.plain_sequence();
         // In memory: decoded here, inside the port, once for every feed.
@@ -198,6 +202,19 @@ impl NatsFeed<'_> {
             body: Body::Event(Box::new(page)),
         };
         Read::Ours(Parked { message, delivery })
+    }
+
+    /// `message`, one it cannot read (`ext_err_txt` the decode's text,
+    /// empty for a subject not this adapter's), terminated: logged at warn
+    /// under [`crate::TERMINATED`].
+    fn terminated(&self, message: &jetstream::Message, ext_err_txt: &str) {
+        tracing::warn!(
+            target: crate::TERMINATED,
+            subject = %message.subject,
+            stream = %self.transport.settings.stream,
+            ext_err_txt = %ext_err_txt,
+            "a message the feed cannot read terminated",
+        );
     }
 
     /// Ack `message`, one the bus is not to be handed.
@@ -234,7 +251,8 @@ impl Feed for NatsFeed<'_> {
                 // Not an event this adapter published: the store, never the
                 // broker, is where events are, so it is terminated, not
                 // handed to the bus.
-                Read::Foreign(message) => {
+                Read::Foreign(message, ext_err_txt) => {
+                    self.terminated(&message, &ext_err_txt);
                     self.dismiss(&message, AckKind::Term).await?;
                     continue;
                 }

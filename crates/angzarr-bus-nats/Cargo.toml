@@ -25,6 +25,7 @@ coded-diagnostic = { workspace = true }
 futures-util = { version = "0.3", default-features = false }
 prost = "0.14"
 tokio = { version = "1", features = ["sync", "macros"] }
+tracing = { workspace = true }
 
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
