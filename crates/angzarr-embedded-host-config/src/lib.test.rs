@@ -563,26 +563,6 @@ fn a_park_bound_of_zero_is_refused_at_its_key() {
     );
 }
 
-/// The race re-run cap counts runs, the first included, and is at least
-/// one (decision 14.84): there is no mode that hands a lost race back
-/// unrun. So `max_race_runs: 0` is refused when the config is loaded, at
-/// its key, under a code of its own, never taken as 1 behind the
-/// operator's back (the owner's ruling). Guards a 0 meant as "never run
-/// again" silently run once and given up.
-#[test]
-fn a_max_race_runs_of_zero_is_refused_at_its_key() {
-    let runs = |body: &str| read(body).map(|c| c.retry.max_race_runs);
-    assert_eq!(runs("retry:\n  max_race_runs: 1\n"), Ok(1));
-    assert_eq!(runs(""), Ok(10));
-    assert_eq!(
-        refused_at("retry:\n  max_race_runs: 0\n"),
-        (
-            "angzarr-embedded-host-config-race-runs-zero".to_string(),
-            "retry.max_race_runs".to_string()
-        )
-    );
-}
-
 /// Every event handler has its own failure setting (decision 14.163): a
 /// `component` entry's `on_handler_failure` and `park_bound`, each unset
 /// unless given (the `handlers` mapping's then), a mode outside the

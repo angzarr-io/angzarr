@@ -279,6 +279,29 @@ mod strict {
         assert_eq!(default.store.wedged_write_factor, 3);
     }
 
+    /// The race re-run cap counts runs, the first included, and is at
+    /// least one (decision 14.84): there is no mode that hands a lost race
+    /// back unrun. So `retry.max_race_runs: 0` is refused when the config
+    /// is loaded, under the config's invalid key with a coded cause naming
+    /// the key, never taken as 1 behind the operator's back (the owner's
+    /// ruling); 1 loads, and the default is 10. Guards a 0 meant as "never
+    /// run again" silently run once and given up.
+    #[test]
+    fn a_max_race_runs_of_zero_is_refused_at_load() {
+        let cause = refused(&stamped("retry:\n  max_race_runs: 0\n"));
+        assert_eq!(cause.code(), "angzarr-embedded-host-race-runs-zero");
+        let args = cause.args();
+        assert!(
+            args.iter().any(|(name, arg)| *name == "key_path"
+                && matches!(arg, Arg::Str(path) if path == "retry.max_race_runs")),
+            "{args:?}"
+        );
+        let one = parse(&stamped("retry:\n  max_race_runs: 1\n"), "angzarr.yaml");
+        assert_eq!(one.unwrap().retry.max_race_runs, 1);
+        let default = parse(&stamped(""), "angzarr.yaml").unwrap();
+        assert_eq!(default.retry.max_race_runs, 10);
+    }
+
     /// The code of `cause`'s problem, and its key path if it has one.
     fn problem(cause: &Report) -> (String, Option<String>) {
         let args = cause.args();
