@@ -179,8 +179,8 @@ impl Time for Never {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from(clock())
     }
 }
 
@@ -196,8 +196,8 @@ impl Time for Soon {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from(clock())
     }
 }
 

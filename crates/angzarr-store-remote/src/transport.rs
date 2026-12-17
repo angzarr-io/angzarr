@@ -11,7 +11,7 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::remote::{cursor, unavailable};
 use crate::RemoteStore;
@@ -19,7 +19,7 @@ use angzarr_bus::{
     Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, RetryPolicy,
     Settle, Sink, Start, Stop, Transport,
 };
-use angzarr_ports::{ListStreams, StoreError, Time};
+use angzarr_ports::{ListStreams, StoreError, Time, UnixTime};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt, StreamMap};
@@ -223,7 +223,7 @@ struct State {
     /// Deliveries not yet handed out, in arrival order, each with the
     /// time, on the host's clock, before which it is not offered (a held
     /// one's delay).
-    queue: VecDeque<(Delivery, Option<SystemTime>)>,
+    queue: VecDeque<(Delivery, Option<UnixTime>)>,
     /// The streams with a delivery out, unsettled.
     out: BTreeSet<OrderingKey>,
     /// Each subscription's ends in a row (by index) with no new event
@@ -250,7 +250,7 @@ struct Books<'s, I> {
 
 /// `after` past `now`, or, past the furthest time the clock holds (a
 /// retry policy with no ceiling), as far as a time can be.
-fn due(now: SystemTime, after: Duration) -> SystemTime {
+fn due(now: UnixTime, after: Duration) -> UnixTime {
     let mut wait = after;
     loop {
         if let Some(when) = now.checked_add(wait) {
@@ -298,7 +298,7 @@ impl<I: Interceptor + Clone + Send + Sync> Books<'_, I> {
     /// The first queued delivery whose stream has none out and whose delay
     /// has passed, handed out; else, when one waits on its delay, the
     /// time the earliest becomes due.
-    fn ready(&self) -> Result<Delivery, Option<SystemTime>> {
+    fn ready(&self) -> Result<Delivery, Option<UnixTime>> {
         let now = self.time.now();
         let mut guard = self.state();
         let state = &mut *guard;
@@ -314,7 +314,7 @@ impl<I: Interceptor + Clone + Send + Sync> Books<'_, I> {
                     // Nothing of its stream is offered before it: a later
                     // event would have the hub recover this one at once.
                     backing_off.insert(queued.key.clone());
-                    due = Some(due.map_or(*when, |earliest: SystemTime| earliest.min(*when)));
+                    due = Some(due.map_or(*when, |earliest: UnixTime| earliest.min(*when)));
                 }
                 _ => {
                     found = Some(at);
@@ -404,7 +404,7 @@ impl<I: Interceptor + Clone + Send + Sync> Feed for Books<'_, I> {
             let delay = async {
                 match due {
                     Some(when) => {
-                        let left = when.duration_since(self.time.now()).unwrap_or_default();
+                        let left = when.duration_since(self.time.now());
                         self.time.sleep(left).await;
                     }
                     None => std::future::pending().await,

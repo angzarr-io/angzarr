@@ -116,10 +116,7 @@ fn the_clock_moves_on_with_the_runtimes() {
         let time = TokioTime::new();
         let before = time.now();
         tokio::time::advance(Duration::from_secs(7)).await;
-        assert_eq!(
-            time.now().duration_since(before).ok(),
-            Some(Duration::from_secs(7))
-        );
+        assert_eq!(time.now().duration_since(before), Duration::from_secs(7));
     });
 }
 

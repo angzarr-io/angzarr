@@ -185,8 +185,8 @@ impl angzarr_ports::Time for Standing {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH + BACKED_UP_AT
+    fn now(&self) -> angzarr_ports::time::UnixTime {
+        angzarr_ports::time::UnixTime::from_since_epoch(BACKED_UP_AT)
     }
 
     fn draw(&self) -> f64 {

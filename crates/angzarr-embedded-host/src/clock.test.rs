@@ -99,8 +99,8 @@ impl angzarr_embedded::Time for ManualClock {
         Box::pin(self.until(end))
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH + self.elapsed()
+    fn now(&self) -> angzarr_embedded::UnixTime {
+        angzarr_embedded::UnixTime::from_since_epoch(self.elapsed())
     }
 
     fn draw(&self) -> f64 {

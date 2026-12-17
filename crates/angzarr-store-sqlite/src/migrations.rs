@@ -18,10 +18,10 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo};
-use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError};
+use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError, UnixTime};
 use file_system::{Fs, Open};
 use os::Mode;
 use prost_types::Timestamp;
@@ -129,8 +129,8 @@ fn installed_on(version: i64, text: &str) -> Result<Timestamp, StoreError> {
 /// sorts as it happened: prost-types' RFC 3339 text of its second, its
 /// separators dropped, then its milliseconds. Before the epoch is the
 /// epoch.
-pub(crate) fn utc_stamp(at: SystemTime) -> String {
-    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+pub(crate) fn utc_stamp(at: UnixTime) -> String {
+    let since = at.since_epoch();
     let second = Timestamp {
         seconds: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
         nanos: 0,
@@ -145,7 +145,7 @@ pub(crate) fn utc_stamp(at: SystemTime) -> String {
 /// Where a backup named for `path`, at level `applied`, taken at `at`, is
 /// written: `<path>.pre-<applied>-<UTC time>`, beside the store when
 /// `path` is the store's own file.
-pub(crate) fn backup_path(path: &Path, applied: u64, at: SystemTime) -> PathBuf {
+pub(crate) fn backup_path(path: &Path, applied: u64, at: UnixTime) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".pre-{applied}-{}", utc_stamp(at)));
     path.with_file_name(name)

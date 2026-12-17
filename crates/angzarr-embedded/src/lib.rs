@@ -189,7 +189,7 @@ pub use angzarr_bus;
 pub use angzarr_ports;
 /// The host's time: what the kernel waits, times and draws on
 /// ([`Kernel::time_with`]); and the curve every backoff waits on.
-pub use angzarr_ports::time::{Backoff, Inert, Time};
+pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
 pub use angzarr_ports::Spawn;
 /// angzarr-proto, angzarr's wire types (`io.angzarr.v1`, whose messages
 /// are also [`v1`], and [`ids`]), re-exported so an application names the

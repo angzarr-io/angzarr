@@ -819,8 +819,8 @@ impl angzarr_embedded::Time for Held {
         0.25
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> angzarr_embedded::UnixTime {
+        angzarr_embedded::UnixTime::EPOCH
     }
 }
 

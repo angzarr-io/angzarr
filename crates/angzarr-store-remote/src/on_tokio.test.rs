@@ -6,11 +6,11 @@
 
 use std::time::{Duration, SystemTime};
 
-use angzarr_ports::{BoxFuture, Time};
+use angzarr_ports::{BoxFuture, Time, UnixTime};
 
 /// Tokio's time, from when it was made.
 pub struct OnTokio {
-    wall: SystemTime,
+    wall: UnixTime,
     origin: tokio::time::Instant,
 }
 
@@ -18,7 +18,7 @@ impl OnTokio {
     /// Tokio's time, from now.
     pub fn new() -> OnTokio {
         OnTokio {
-            wall: SystemTime::now(),
+            wall: UnixTime::from(SystemTime::now()),
             origin: tokio::time::Instant::now(),
         }
     }
@@ -36,8 +36,11 @@ impl Time for OnTokio {
         })
     }
 
-    fn now(&self) -> SystemTime {
-        self.wall + self.origin.elapsed()
+    fn now(&self) -> UnixTime {
+        let elapsed = self.origin.elapsed();
+        self.wall
+            .checked_add(elapsed)
+            .expect("a test's clock stays in range")
     }
 
     fn draw(&self) -> f64 {
