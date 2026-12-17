@@ -1104,7 +1104,7 @@ async fn a_pending_outbox_entry_is_relayed_when_the_policy_is_next_served() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
     let registry = registry();
-    opened(store.inner(), &registry, 1, 5);
+    opened(store.inner(), &registry, 1, crate::toys::LEDGER_LIMIT + 1);
     let kernel = kernel(&registry);
     // The first event's outbox write lands, its relay's step does not.
     store.fail([Fault::Sound, Fault::Unavailable]);
@@ -3592,7 +3592,7 @@ async fn an_owed_output_is_sent_when_the_process_manager_is_next_served() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = FaultyStore::new(MemoryStore::new());
     let registry = registry();
-    opened(store.inner(), &registry, 1, 5);
+    opened(store.inner(), &registry, 1, crate::toys::LEDGER_LIMIT + 1);
     let kernel = kernel(&registry);
     // The step's write lands, its output's step does not.
     store.fail([Fault::Sound, Fault::Unavailable]);
@@ -3709,6 +3709,52 @@ async fn a_store_failure_relaying_a_pending_entry_is_answered() {
     );
     assert_eq!(relayed_on_open::pending(store.inner()), 1, "still pending");
     assert!(ledger_records(store.inner()).is_empty());
+}
+
+/// Why (silent-error audit, the relay's quiet path): opening a
+/// subscription (each drive of an App given no bus opens its own) relays
+/// what its policy left owed, and a relayed step's own failure, unlike a
+/// store failure, is answered `Ok`: dead-lettered or left owed again. That
+/// it failed again reached no channel but the letter, when one was kept.
+/// Each is logged under the relay's target, naming the owner and the
+/// failure. Forced here by the ledger refusing the owed deposit, its
+/// first relay ended by the store before it was sent.
+#[tokio::test]
+async fn a_relayed_owed_steps_own_failure_is_logged() {
+    let registry = registry();
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    opened(store.inner(), &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+    let kernel = kernel(&registry);
+    let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
+    // Its step written, then every write of its relay refused by the
+    // store, retries and all: the entry stays owed.
+    let refused = std::iter::repeat_n(angzarr_ports::faulty::Fault::Unavailable, 64);
+    store.fail(std::iter::once(angzarr_ports::faulty::Fault::Sound).chain(refused));
+    let page = account_page(store.inner(), 1);
+    // The deposit, its policy's position at 0 (handed nothing yet).
+    let at = (&cover("account", 1), 0);
+    let stepped = kernel.react_served(
+        &store,
+        entry_of(&served),
+        at,
+        (&page, None),
+        (at_clock(), crate::driver::Driver::Served),
+    );
+    assert!(stepped.await.is_err(), "the relay's write failed");
+    store.fail([]);
+    assert_eq!(relayed_on_open::pending(store.inner()), 1, "its entry owed");
+    let logged = crate::testing::Logged::new();
+    let relayed = kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&served)), at_clock());
+    let relayed = logged.during(relayed).await;
+
+    assert!(
+        relayed.is_ok(),
+        "a step's own failure is answered Ok: {relayed:?}"
+    );
+    let failed = logged.of(crate::log::RELAY);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].field("component"), Some("bookkeeping"));
+    assert!(failed[0].field("reason").is_some(), "{failed:?}");
 }
 
 /// A store failure sending a process manager's owed output is answered,
