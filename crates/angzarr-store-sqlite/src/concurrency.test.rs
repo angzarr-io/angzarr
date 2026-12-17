@@ -430,3 +430,54 @@ async fn a_write_whose_transaction_sqlite_ended_leaves_its_connection_fit_for_th
     );
     assert_eq!(sequences(&store, s).await, [0]);
 }
+
+/// A rollback that fails, as a test's [`super::Rollback`]: SQLite gives no
+/// way to force one.
+struct FailingRollback;
+
+impl super::Rollback for FailingRollback {
+    fn rolled_back<'c>(
+        &'c self,
+        _conn: &'c mut sqlx::SqliteConnection,
+    ) -> angzarr_ports::BoxFuture<'c, Result<(), sqlx::Error>> {
+        Box::pin(async { Err(sqlx::Error::Io(std::io::Error::other("rollback refused"))) })
+    }
+}
+
+/// The codes of a diagnostic's `errors` list, in order; none if it has no
+/// such list.
+fn listed_codes(error: &dyn angzarr_ports::coded_diagnostic::Diagnostic) -> Vec<String> {
+    (error.args().into_iter())
+        .find_map(|(name, arg)| match arg {
+            angzarr_ports::coded_diagnostic::Arg::List(errors) if name == "errors" => {
+                Some(errors.iter().map(|e| e.code().to_string()).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Why: a write that fails and whose `ROLLBACK` then fails too has two
+/// errors, and the first is the real cause (here a conflict: re-read and
+/// run again). Answering the rollback's failure in its place loses that
+/// cause (audit finding F10): the answer carries every error, in the order
+/// they happened, the write's first.
+#[tokio::test]
+async fn a_failed_write_whose_rollback_fails_answers_both_errors_the_writes_first() {
+    let path = database();
+    let mut store = open(&path).await.unwrap();
+    let s = stream(1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    store.conn.rollback = Arc::new(FailingRollback);
+    let failed = append(&store, s, 0, &[page(0, 1)])
+        .await
+        .expect_err("the stream is at 1, not 0");
+    assert_eq!(
+        listed_codes(&failed),
+        [
+            "angzarr-ports-store-conflict",
+            "angzarr-ports-store-unavailable"
+        ],
+        "{failed}"
+    );
+}
