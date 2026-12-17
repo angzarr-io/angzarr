@@ -153,14 +153,14 @@ fn tokio_time() -> std::sync::Arc<dyn angzarr_ports::Time> {
 }
 
 /// The host's time standing at an instant, every wait on it already over.
-struct Passed(SystemTime);
+struct Passed(angzarr_ports::UnixTime);
 
 impl angzarr_ports::Time for Passed {
     fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> SystemTime {
+    fn now(&self) -> angzarr_ports::UnixTime {
         self.0
     }
 
@@ -176,7 +176,7 @@ impl angzarr_ports::Time for Passed {
 #[tokio::test]
 async fn a_calls_deadline_is_kept_on_the_hosts_time() {
     let arrived = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-    let time = std::sync::Arc::new(Passed(arrived));
+    let time = std::sync::Arc::new(Passed(angzarr_ports::UnixTime::from(arrived)));
     let response = answer(Deadline::new(Hung, Some(LONG), time), call(None)).await;
     assert_eq!(passed_at(&response), arrived + LONG);
 }

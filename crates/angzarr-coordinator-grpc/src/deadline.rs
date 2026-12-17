@@ -24,10 +24,10 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use angzarr_coordinator_base::Coded;
-use angzarr_ports::{BoxFuture, Time};
+use angzarr_ports::{BoxFuture, Time, UnixTime};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use tonic::body::Body;
 use tonic::codegen::{http, Service};
@@ -89,14 +89,14 @@ where
 fn cut_at<F>(
     answer: F,
     time: Arc<dyn Time>,
-    fell: SystemTime,
+    fell: UnixTime,
 ) -> BoxFuture<'static, Result<http::Response<Body>, Infallible>>
 where
     F: Future<Output = Result<http::Response<Body>, Infallible>> + Send + 'static,
 {
     let mut answer = Box::pin(answer);
     let mut timer = Box::pin(async move {
-        let left = fell.duration_since(time.now()).unwrap_or_default();
+        let left = fell.duration_since(time.now());
         time.sleep(left).await;
     });
     Box::pin(std::future::poll_fn(move |cx| {
@@ -109,7 +109,7 @@ where
 
 /// The answer to a call whose deadline, `fell`, passed:
 /// `ANGZARR_REASON_DEADLINE_PASSED` with the instant.
-fn deadline_passed(fell: SystemTime) -> http::Response<Body> {
+fn deadline_passed(fell: UnixTime) -> http::Response<Body> {
     let deadline = prost_types::Timestamp::from(fell).to_string();
     let coded = Coded::spec(
         AngzarrReason::DeadlinePassed,

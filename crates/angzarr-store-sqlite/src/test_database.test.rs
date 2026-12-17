@@ -209,8 +209,8 @@ impl angzarr_ports::Time for OnTokio {
         })
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH + BACKED_UP_AT
+    fn now(&self) -> angzarr_ports::UnixTime {
+        angzarr_ports::UnixTime::from_since_epoch(BACKED_UP_AT)
     }
 
     fn draw(&self) -> f64 {

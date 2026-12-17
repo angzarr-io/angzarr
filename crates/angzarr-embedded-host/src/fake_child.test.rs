@@ -1226,8 +1226,8 @@ impl angzarr_embedded::Time for Virtual {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        *self.now.lock().unwrap()
+    fn now(&self) -> angzarr_embedded::UnixTime {
+        angzarr_embedded::UnixTime::from(*self.now.lock().unwrap())
     }
 
     fn draw(&self) -> f64 {

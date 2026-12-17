@@ -221,8 +221,8 @@ impl Time for Elapsed {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH
+    fn now(&self) -> angzarr_ports::UnixTime {
+        angzarr_ports::UnixTime::EPOCH
     }
 
     fn draw(&self) -> f64 {

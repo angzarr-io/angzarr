@@ -36,8 +36,8 @@ impl Time for OnTokio {
         })
     }
 
-    fn now(&self) -> SystemTime {
-        self.wall + self.origin.elapsed()
+    fn now(&self) -> angzarr_ports::UnixTime {
+        angzarr_ports::UnixTime::from(self.wall + self.origin.elapsed())
     }
 
     fn draw(&self) -> f64 {
