@@ -46,7 +46,9 @@
 //!   through the bus's [`angzarr_bus::Standing`], which the kernel's
 //!   memory knows while the bus lives: the bus's serve hands the stream
 //!   through its lane, as an arriving event's catch-up hands it. A serve's
-//!   start catches nothing up (decision 14.166).
+//!   start catches up only what changed since each subscription's restart
+//!   cursor, once its host says where it is kept ([`Host::restarting`]);
+//!   without, nothing (decision 14.166, as the owner amended it).
 //! - **A store lost for good under an item's step** (its read of the
 //!   handler's letters, a policy's commit, a letter kept) is answered
 //!   [`Answer::Lost`], never held (decision 14.164): the bus ends its
@@ -208,6 +210,10 @@ pub struct Host<'h, S> {
     push: Option<&'h dyn CommitNotify>,
     following: angzarr_bus::Following<'h>,
     retry: Option<RetryPolicy>,
+    restart: Option<(
+        &'h dyn angzarr_bus::ChangeSource,
+        &'h dyn angzarr_bus::CursorKeep,
+    )>,
 }
 
 /// The instant a served policy's step is recorded at, and a served
@@ -238,6 +244,7 @@ impl<'h, S> Host<'h, S> {
             push: None,
             following,
             retry: None,
+            restart: None,
         }
     }
 
@@ -245,6 +252,21 @@ impl<'h, S> Host<'h, S> {
     /// still sees what the push does not (another process's commits).
     pub fn pushed_by(mut self, notify: &'h dyn CommitNotify) -> Host<'h, S> {
         self.push = Some(notify);
+        self
+    }
+
+    /// Each subscription the store keeps the positions of caught up at its
+    /// serve's start on what changed since its restart cursor in `changes`,
+    /// the store's change feed, kept in `cursors` (the owner's amendment of
+    /// decision 14.166; [`angzarr_bus::Hub::restarting`]): an event committed
+    /// and never handed before a crash is handed at the next start, over any
+    /// transport. Until told, a start catches nothing up.
+    pub fn restarting(
+        mut self,
+        changes: &'h dyn angzarr_bus::ChangeSource,
+        cursors: &'h dyn angzarr_bus::CursorKeep,
+    ) -> Host<'h, S> {
+        self.restart = Some((changes, cursors));
         self
     }
 
@@ -342,7 +364,10 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         });
         let wait = host.wait;
         let reads = StoreRead::new(host.store);
-        let hub = Hub::reading(transport, host.store, dispatch, reads, Waiting(wait));
+        let mut hub = Hub::reading(transport, host.store, dispatch, reads, Waiting(wait));
+        if let Some((changes, cursors)) = host.restart {
+            hub = hub.restarting(changes, cursors);
+        }
         let served = host.kernel.memory().served(hub.standing());
         Bus {
             hub: hub.retrying(policy, move || wait.draw()),

@@ -25,7 +25,7 @@
 //! store has it, passed through: the base ones ([`EventStore`],
 //! [`SnapshotStore`], [`PositionStore`]; [`EventStore`]'s hooked write
 //! and lock wait among them), [`Purge`](crate::Purge),
-//! [`Changes`], [`CommitNotify`], [`Watch`], [`ListStreams`],
+//! [`Changes`], [`FeedCursors`], [`CommitNotify`], [`Watch`], [`ListStreams`],
 //! [`Processed`], [`Outbox`], [`DeadLetterStore`] and [`ReadStore`].
 //! It has no other: not
 //! [`Editions`](crate::Editions) (nor so
@@ -49,7 +49,7 @@ use crate::store::{
     Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
-use crate::{Cause, ChangeCursor, Changed, Changes, StoreError, Uuid};
+use crate::{Cause, ChangeCursor, Changed, Changes, FeedCursors, StoreError, Uuid};
 
 /// How one write (or purge) goes wrong.
 #[derive(Clone, PartialEq, Debug)]
@@ -581,6 +581,18 @@ impl<S: crate::Purge> crate::Purge for FaultyStore<S> {
             true => Err(unavailable()),
             false => Ok(purged),
         }
+    }
+}
+
+/// The cursors underneath, forwarded, never failed: a fault is a write's,
+/// a read's or the feed's.
+impl<S: FeedCursors> FeedCursors for FaultyStore<S> {
+    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
+        self.inner.feed_cursor(key).await
+    }
+
+    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
+        self.inner.keep_feed_cursor(key, cursor).await
     }
 }
 

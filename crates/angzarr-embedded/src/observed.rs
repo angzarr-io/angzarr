@@ -46,9 +46,10 @@ use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, Head,
-    ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
-    Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
+    ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, FeedCursors,
+    Head, ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore,
+    ReadUnit, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write,
+    Written,
 };
 use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
 
@@ -306,6 +307,16 @@ impl<S: Changes> Changes for Observed<S> {
         limit: usize,
     ) -> Result<Changed, StoreError> {
         self.answered(self.store.changed_since(since, limit).await)
+    }
+}
+
+impl<S: FeedCursors> FeedCursors for Observed<S> {
+    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
+        self.answered(self.store.feed_cursor(key).await)
+    }
+
+    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
+        self.answered(self.store.keep_feed_cursor(key, cursor).await)
     }
 }
 

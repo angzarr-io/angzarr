@@ -942,6 +942,10 @@ where
     /// (`angzarr_bus::Following::Changes`, so a commit costs the bus the
     /// streams it touched, not every stream in scope), woken by its
     /// commits, and polled every `every` for what another process commits.
+    /// Each subscription the store keeps the positions of is caught up at
+    /// its serve's start on what changed since its restart cursor, kept in
+    /// the store (`angzarr_ports::FeedCursors`): an event committed and
+    /// never handed before a crash is handed at the next start.
     pub fn bus_from_store(
         mut self,
         every: Duration,
@@ -950,7 +954,8 @@ where
     where
         S: angzarr_embedded::Watch
             + angzarr_embedded::angzarr_ports::CommitNotify
-            + angzarr_embedded::angzarr_ports::Changes,
+            + angzarr_embedded::angzarr_ports::Changes
+            + angzarr_embedded::angzarr_ports::FeedCursors,
     {
         let planned = crate::bus::Planned {
             launch: crate::bus::from_store(Arc::clone(&self.stores), every),

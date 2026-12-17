@@ -225,7 +225,8 @@ impl Harness for Embedded {
             false => angzarr_bus::Following::FullScan,
         };
         let every = Duration::from_secs(1);
-        let host = Host::new(&self.store, &self.kernel, &clock, wait, every, following);
+        let host = Host::new(&self.store, &self.kernel, &clock, wait, every, following)
+            .restarting(self.memory(), self.memory());
         let store =
             StoreTransport::new(&self.store, wait, every, following).pushed_by(self.memory());
         let carried = Brokerish::new(Pumped::new(store), carry);
@@ -240,7 +241,8 @@ impl Harness for Embedded {
             &Soon,
             Duration::from_secs(1),
             angzarr_bus::Following::FullScan,
-        );
+        )
+        .restarting(self.memory(), self.memory());
         Bus::over(
             Brokerish::new(Pumped::new(transport), carry),
             host.retrying(retry()),

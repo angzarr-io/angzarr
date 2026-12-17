@@ -228,3 +228,11 @@ mod memory {
     use angzarr_ports::memory::MemoryStore;
     angzarr_ports::feed_cursors_contract!(#[tokio::test], MemoryStore::new());
 }
+
+/// The fault-injecting wrapper forwards the cursors untouched.
+#[cfg(feature = "faulty")]
+mod faulty {
+    use angzarr_ports::faulty::FaultyStore;
+    use angzarr_ports::memory::MemoryStore;
+    angzarr_ports::feed_cursors_contract!(#[tokio::test], FaultyStore::new(MemoryStore::new()));
+}
