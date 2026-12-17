@@ -48,7 +48,8 @@
 //! | [`deliveries_waiting_ahead_of_the_mark_stay_unsettled_and_are_never_nacked`] | credit, not a nack, bounds what waits ahead |
 //! | [`a_handlers_failure_is_the_one_hold_the_transport_sees`] | only a handler's failure raises an attempt |
 //! | [`a_held_delivery_never_comes_back_at_once`] | no zero-delay hold |
-//! | [`a_serve_catches_nothing_up_at_its_start`] | a start reads nothing; a stream caught up when an event of it arrives (decision 14.166) |
+//! | [`a_serve_catches_nothing_up_at_its_start`] | a first start reads nothing; a stream caught up when an event of it arrives (decision 14.166) |
+//! | [`an_event_committed_with_the_serve_down_is_handed_at_the_next_start`] | the restart cursor: what changed since it is handed at the next start, with no further event |
 //! | [`a_held_fill_holds_the_arriving_delivery_and_is_handed_again`] | a fill's held event holds the delivery that arrived, redelivered |
 //! | [`a_triggered_catch_up_hands_a_served_stream_to_its_head`] | an operator's catch-up through the stream's lane |
 //! | [`a_store_lost_for_good_answers_every_triggered_catch_up_with_the_loss`] | no catch-up waits for a serve that never comes (decision 14.164) |
@@ -196,8 +197,9 @@ pub trait Harness {
     /// makes, in the order it is scripted, carried as `carry` says.
     fn bus_over(&self, transport: Scripted, carry: Carry) -> Self::Scripted<'_>;
     /// Where `bus`'s subscriptions stand: what a check waits on to commit
-    /// once a subscription is served (a serve's start catches nothing up,
-    /// decision 14.166), and asks a triggered catch-up through.
+    /// once a subscription is served (a serve's start catches up only what
+    /// changed since its restart cursor, decision 14.166 as amended), and
+    /// asks a triggered catch-up through.
     fn standing(&self, bus: &Self::Bus<'_>) -> Standing;
     /// `sink` as the bus's projector named `name`.
     fn projector(&self, name: &str, sink: Arc<dyn Sink>) -> Self::Projector;
@@ -283,9 +285,9 @@ const SCRIPTED: &str = "angzarr-bus-contract-scripted-failure";
 // ---------------------------------------------------------------- checks
 
 /// A bus crashes with a stream's second event in its handler, the first
-/// recorded: re-served, it hands nothing until an event of the stream
-/// arrives, then the second again, the third and the new one, and nothing
-/// it recorded (decision 14.166).
+/// recorded: re-served, it hands the second again, the third and the new
+/// one, and nothing it recorded, whether its start's restart cursor or the
+/// new event's arrival catches the stream up.
 pub async fn a_crash_hands_again_exactly_what_the_stored_position_does_not_cover<H: Harness>(
     harness: H,
     carry: Carry,
@@ -1145,8 +1147,9 @@ pub async fn a_held_delivery_never_comes_back_at_once<H: Harness>(harness: H, ca
     }
 }
 
-/// Decision 14.166 (angzarr-project's `bus-interface.md` §16.4): a serve's
-/// start catches nothing up. Events committed before it are not handed at
+/// Decision 14.166 (angzarr-project's `bus-interface.md` §16.4): a first
+/// serve's start catches nothing up (its restart cursor is taken there, so
+/// what came before is no change since it). Events committed before it are not handed at
 /// its start, however long it runs; once an event of their stream
 /// arrives, the stream is handed from its position (0, for a subscription
 /// that holds none) to that event, in order, once each, and a stream no
@@ -1231,6 +1234,45 @@ pub async fn a_held_fill_holds_the_arriving_delivery_and_is_handed_again<H: Harn
     );
     assert_eq!(harness.position(PROBE, &a).await, 3);
     assert_eq!(harness.dead_letters().await, 0, "nothing dead-lettered");
+}
+
+/// The owner's amendment of decision 14.166: an event committed while no
+/// serve runs (a crash between its commit and its delivery, a publish
+/// lost) is handed at the next serve's start, though its stream never
+/// gets another event: the start reads what changed since the
+/// subscription's saved change-feed cursor. An alarm or an idle-close
+/// timer serves exactly such streams; without it, the event waits for an
+/// operator for good.
+pub async fn an_event_committed_with_the_serve_down_is_handed_at_the_next_start<H: Harness>(
+    harness: H,
+    carry: Carry,
+) {
+    let aggregates = harness.aggregates();
+    let a = stream(&aggregates.first, 1);
+    let scope = Scope::aggregate(&aggregates.first);
+    let first = Probe::new();
+    let mut bus = harness.bus(Wake::Poll, carry);
+    project(&harness, &mut bus, PROBE, scope.clone(), credit(1), &first);
+    let live = [(&a, 1)];
+    serve_live(&harness, &mut bus, "served", &[PROBE], &live, |t| {
+        t.handled >= 1
+    })
+    .await;
+    drop(bus);
+    append(&harness, &a, 1).await;
+    let probe = Probe::new();
+    let mut bus = harness.bus(Wake::Poll, carry);
+    project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
+    serve_live(&harness, &mut bus, "restarted", &[PROBE], &[], |t| {
+        t.handled >= 1
+    })
+    .await;
+    assert_eq!(
+        probe.handed(),
+        events(&a, 1..2),
+        "the event committed while down, with no other event"
+    );
+    assert_eq!(harness.position(PROBE, &a).await, 2);
 }
 
 /// Decision 14.166: a catch-up an operator triggers on a served
@@ -2018,6 +2060,7 @@ macro_rules! bus_contract {
             a_handlers_failure_is_the_one_hold_the_transport_sees,
             a_held_delivery_never_comes_back_at_once,
             a_serve_catches_nothing_up_at_its_start,
+            an_event_committed_with_the_serve_down_is_handed_at_the_next_start,
             a_held_fill_holds_the_arriving_delivery_and_is_handed_again,
             a_triggered_catch_up_hands_a_served_stream_to_its_head,
             a_store_lost_for_good_answers_every_triggered_catch_up_with_the_loss,
@@ -2481,8 +2524,8 @@ async fn served(standing: &Standing, names: &[&str]) {
 
 /// Serve `bus` as [`serve`] does, each of `live`'s streams committed its
 /// count of events once every one of `names` is served: what a check hands
-/// its subscriptions, as a serve's start catches nothing up (decision
-/// 14.166).
+/// its subscriptions, as a first serve's start catches nothing up
+/// (decision 14.166).
 async fn serve_live<H: Harness>(
     harness: &H,
     bus: &mut H::Bus<'_>,

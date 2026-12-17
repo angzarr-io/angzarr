@@ -474,10 +474,13 @@ impl<L: Live> ReferenceRun<L> {
 
     /// A hub over `transport`, pumped and carried as `carry` says: its
     /// positions in the faulty store, its recovery and resolution reading
-    /// the memory store beneath, a reader apart from the position store.
+    /// the memory store beneath, a reader apart from the position store,
+    /// its restart cursor followed on the memory store's feed and kept
+    /// there.
     pub fn hub<T>(&self, transport: T, carry: Carry) -> ReferenceBus<'_, T, L::Error> {
         let carried = Brokerish::new(Pumped::new(transport), carry);
         let hub = Hub::reading(carried, &self.store, self.reference(), self.reads(), Sleeps);
+        let hub = hub.restarting(self.memory(), self.memory());
         hub.retrying(retry(), || 0.0).patient(self.live.patience())
     }
 

@@ -123,6 +123,9 @@ enum Flaw {
     Unattached,
     /// A transport opened now starts every unmarked stream at its beginning.
     IgnoresNow,
+    // ---- restarting
+    /// The hub follows no restart cursor: a start catches nothing up.
+    Unrestarted,
 }
 
 /// The reference run, with a flaw. See the module.
@@ -185,7 +188,12 @@ impl Broken {
             },
             false => retry(),
         };
-        Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps).retrying(retry, || 0.0)
+        let hub = Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps);
+        let hub = match self.is(Flaw::Unrestarted) {
+            true => hub,
+            false => hub.restarting(self.run.memory(), self.run.memory()),
+        };
+        hub.retrying(retry, || 0.0)
     }
 }
 
@@ -1022,6 +1030,12 @@ mod bus_checks {
     async fn the_start_check_fails_a_bus_that_hands_what_came_before_at_its_start() {
         let check = kit::a_serve_catches_nothing_up_at_its_start;
         catches(Flaw::IgnoresNow, "its start handed nothing", check).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_restart_check_fails_a_bus_that_catches_nothing_up_at_its_start() {
+        let check = kit::an_event_committed_with_the_serve_down_is_handed_at_the_next_start;
+        catches(Flaw::Unrestarted, "restarted: timed out", check).await;
     }
 
     #[tokio::test(start_paused = true)]

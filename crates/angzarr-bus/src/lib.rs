@@ -116,7 +116,7 @@ use std::future::Future;
 
 pub use credit::CreditGate;
 pub use drain::drain_to_heads;
-pub use hub::{Admitted, Answer, Dispatch, Hub, Item, MISSING};
+pub use hub::{Admitted, Answer, CursorKeep, Dispatch, Hub, Item, MISSING};
 pub use lost::Lost;
 pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;

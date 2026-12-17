@@ -3,3 +3,4 @@
 # variables are its args.
 
 marks-unread = the marks of subscription { $subscription } cannot be read, so it has not started; they are read again until they can be: { $ext_err_txt }
+cursor-overflowed = the restart cursor of subscription { $subscription } is older than the store's change feed keeps, so what changed while no serve ran is unknown; it is served live from now, and what it is owed from before is for the diagnostic of behind streams and a triggered catch-up
