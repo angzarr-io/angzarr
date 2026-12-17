@@ -372,16 +372,18 @@ const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
     why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
 };
 
-/// Decision 14.168's receiver rules not built in angzarr-embedded yet:
-/// PARK as a park mark in the position store (a refusal callback's
-/// failure parking its trigger's stream, a release catching the stream up
-/// at once, a park kept across a restart), a replay's record making a
-/// second replay DUPLICATE, and the resequencing of a replay below the
-/// position (validated, warned, a projector's opt-in, held by a park).
-/// Parking is still read from the letters a stream keeps.
-const UNBUILT_RECEIVER: Tag = Tag {
-    name: "unbound_receiver_park_mark_and_resequencing",
-    why: "decision 14.168's park mark, DUPLICATE second replay and resequenced replay are not built in angzarr-embedded yet: parking is still read from the letters a stream keeps",
+/// Decision 14.168's event receiver scenarios (event_receiver.feature):
+/// built in angzarr-embedded (the park mark, release with an immediate
+/// catch-up, a park kept across a restart, a DUPLICATE second replay, a
+/// resequenced replay validated, warned, a projector's by its opt-in and
+/// held by a park) and held to it by angzarr-embedded's own tests
+/// (`dlq_admin.test.rs`, `restart_lift.test.rs`, `bus.test.rs`), but their
+/// Background (an inventory aggregate refusing StockShort, an order policy,
+/// a fulfillment process manager and an order projector) and their steps
+/// are not bound by this runner yet.
+const UNBOUND_RECEIVER: Tag = Tag {
+    name: "unbound_event_receiver",
+    why: "event_receiver.feature's Background and steps (an order policy, a fulfillment process manager and an order projector over an inventory aggregate) are not bound by this runner yet; angzarr-embedded's own tests hold decision 14.168's receiver rules",
 };
 
 /// Decision 14.168's process manager scenarios that need a step this
@@ -478,19 +480,19 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
     // event_receiver.feature
-    ("C-1238", UNBUILT_RECEIVER),
-    ("C-1239", UNBUILT_RECEIVER),
-    ("C-1240", UNBUILT_RECEIVER),
-    ("C-1241", UNBUILT_RECEIVER),
-    ("C-1242", UNBUILT_RECEIVER),
-    ("C-1243", UNBUILT_RECEIVER),
-    ("C-1244", UNBUILT_RECEIVER),
-    ("C-1245", UNBUILT_RECEIVER),
-    ("C-1247", UNBUILT_RECEIVER),
-    ("C-1248", UNBUILT_RECEIVER),
-    ("C-1249", UNBUILT_RECEIVER),
-    ("C-1250", UNBUILT_RECEIVER),
-    ("C-1246", UNBUILT_RECEIVER),
+    ("C-1238", UNBOUND_RECEIVER),
+    ("C-1239", UNBOUND_RECEIVER),
+    ("C-1240", UNBOUND_RECEIVER),
+    ("C-1241", UNBOUND_RECEIVER),
+    ("C-1242", UNBOUND_RECEIVER),
+    ("C-1243", UNBOUND_RECEIVER),
+    ("C-1244", UNBOUND_RECEIVER),
+    ("C-1245", UNBOUND_RECEIVER),
+    ("C-1247", UNBOUND_RECEIVER),
+    ("C-1248", UNBOUND_RECEIVER),
+    ("C-1249", UNBOUND_RECEIVER),
+    ("C-1250", UNBOUND_RECEIVER),
+    ("C-1246", UNBOUND_RECEIVER),
     // fact_flow.feature
     // handler_failure.feature
     ("C-1160#1", SPACED_PLACEHOLDER),
