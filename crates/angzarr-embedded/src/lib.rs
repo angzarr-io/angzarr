@@ -215,7 +215,7 @@ pub use angzarr_router::PageContext;
 #[cfg(feature = "sqlite")]
 pub use angzarr_store_sqlite;
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
-pub use bus::{Bus, BusPolicy, Host, KernelDispatch, StoreFed};
+pub use bus::{Bus, BusPolicy, Host, KernelDispatch, StoreFed, Undelivered};
 pub use catalog::{Catalog, Description};
 pub use check::{
     check, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed, Sampled,

@@ -351,6 +351,12 @@ impl<'k> Kernel<'k> {
             return Err(CatchUpError::RequestInvalid { field: "component" });
         }
         let named = || component.to_string();
+        // A receiver a served bus runs is caught up by its serve.
+        if let Some(standing) =
+            (self.memory().served_by(component)).filter(|_| self.is_fed_by_bus())
+        {
+            return Ok(Handler::Served(standing));
+        }
         let projector = (self.registry.projectors().iter()).find(|entry| entry.name == component);
         match (self.registry.kind_of(component), projector) {
             (Some(ComponentKind::Projector), Some(entry)) => Ok(Handler::Projector(entry)),

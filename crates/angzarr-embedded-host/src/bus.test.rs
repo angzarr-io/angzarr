@@ -5,11 +5,10 @@
 //! App's start, whichever way the bus is delivered; and shutdown drains
 //! the bus.
 
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Credit, Scope, Standing, Subscription};
+use angzarr_embedded::angzarr_bus::{Scope, Standing};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
@@ -22,10 +21,10 @@ use angzarr_embedded::v1::{
     ProcessManagerDescriptor, StateDescriptor, Uuid,
 };
 use angzarr_embedded::Timestamp;
-use angzarr_embedded::{Any, BusPolicy, EventStore, Misconfigured, Registry, Sampled, StreamRef};
+use angzarr_embedded::{Any, EventStore, Misconfigured, Registry, Sampled, StreamRef};
 use angzarr_ports::memory::MemoryStore;
 
-use crate::{App, BusSubscription};
+use crate::App;
 
 pub(crate) const SEATED: &str = "test.table.v1.Seated";
 pub(crate) const SAT_DOWN: &str = "test.player.v1.SatDown";
@@ -258,21 +257,56 @@ fn usher_descriptor() -> ComponentDescriptor {
     }
 }
 
-fn one() -> NonZeroUsize {
-    NonZeroUsize::MIN
+/// The table and the player, with the projector, the policy and the
+/// process manager registered: each on the bus the App hosts.
+fn on_bus(seen: &Seen, usher: &Usher) -> Registry {
+    let mut registry = registry();
+    (registry.described_policy(seating_descriptor(), seating())).unwrap();
+    (registry.described_process_manager(usher_descriptor(), usher.clone())).unwrap();
+    let projector = described("projector-table-seen", &["table".to_string()]);
+    (registry.described_projector(projector, seen.clone())).unwrap();
+    registry
 }
 
-/// The projector, the policy and the process manager, each on the bus.
-fn on_bus(seen: &Seen, usher: &Usher) -> Vec<BusSubscription> {
-    let policy = BusPolicy::described(seating_descriptor(), seating()).unwrap();
-    let manager = BusPolicy::process_manager(usher_descriptor(), usher.clone()).unwrap();
-    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
-        Box::new(seen.clone());
-    vec![
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector),
-        Subscription::policy(one(), policy),
-        Subscription::policy(one(), manager),
-    ]
+/// A projector's descriptor: `name`, of `sources`.
+fn described(name: &str, sources: &[String]) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Projector(
+            angzarr_embedded::v1::ProjectorDescriptor {
+                input_aggregates: sources.to_vec(),
+            },
+        )),
+    }
+}
+
+/// `projector`, a boxed one, as a registry takes a projector.
+struct Lent(Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler>);
+
+impl ProjectorHandler for Lent {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    async fn dispatch(
+        &self,
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        self.0.dispatch(request).await
+    }
+}
+
+/// The table and the player, with `projector` registered over `scope`:
+/// on the bus the App hosts.
+fn projecting(
+    projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler>,
+    scope: Scope,
+) -> Registry {
+    let mut registry = registry();
+    let descriptor = described(projector.name(), scope.aggregates());
+    (registry.described_projector(descriptor, Lent(projector))).unwrap();
+    registry
 }
 
 pub(crate) fn pages(store: &MemoryStore, stream: &Cover) -> Vec<EventPage> {
@@ -330,9 +364,9 @@ async fn until(mut done: impl FnMut() -> bool) {
 async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_manager() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(Arc::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), on_bus(&seen, &usher))
         .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .bus_from_store(Duration::from_millis(10))
         .start()
         .await
         .expect("the bus serves");
@@ -362,139 +396,6 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
     assert!(stopped.stores.is_ok());
 }
 
-/// The owner's ruling (2026-12-12): a refused bus fails the start, never
-/// an App running without its bus-run components. A component runs
-/// inline or on the bus, never both: a policy the registry holds is
-/// refused on the bus, and the start answers the bus's `Misconfigured`.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_subscription_the_bus_refuses_fails_the_start() {
-    let mut registry = registry();
-    registry
-        .described_policy(seating_descriptor(), seating())
-        .unwrap();
-    let (seen, usher) = (Seen::default(), Usher::default());
-    let started = App::builder(Arc::new(MemoryStore::new()), registry)
-        .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
-        .start()
-        .await;
-    assert_eq!(
-        started.err(),
-        Some(Misconfigured::ComponentRegistered {
-            component: POLICY.to_string()
-        })
-    );
-}
-
-/// The owner's ruling (detect at build): a bus projector named as a
-/// projector the registry runs inline would share its position, each
-/// skipping what the other handled. Starting the App refuses it: the
-/// start fails, rather than leaving an App with no bus.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_bus_projector_named_as_an_inline_projector_fails_the_start() {
-    use crate::described::Described as _;
-    let mut registry = registry();
-    registry
-        .handler_projector(&["table"], Seen::default())
-        .unwrap();
-    let (seen, usher) = (Seen::default(), Usher::default());
-    let started = App::builder(Arc::new(MemoryStore::new()), registry)
-        .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
-        .start()
-        .await;
-    assert_eq!(
-        started.err(),
-        Some(Misconfigured::ComponentRegistered {
-            component: "projector-table-seen".to_string()
-        })
-    );
-}
-
-/// A transport a bus is built over and never opens: the start that
-/// refuses a subscription refuses it before any feed is opened. Its one
-/// field counts the opens, to prove it.
-#[derive(Clone, Default)]
-struct Unopened(Arc<Mutex<usize>>);
-
-impl angzarr_embedded::angzarr_bus::PullTransport for Unopened {
-    type Token = ();
-    type Error = angzarr_embedded::StoreError;
-    type Feed<'t> = Never;
-
-    async fn open(
-        &self,
-        _: angzarr_embedded::angzarr_bus::Opening<'_>,
-    ) -> Result<Never, angzarr_embedded::StoreError> {
-        *self.0.lock().unwrap() += 1;
-        std::future::pending().await
-    }
-}
-
-impl angzarr_embedded::angzarr_bus::Publish for Unopened {
-    type Error = angzarr_embedded::StoreError;
-
-    async fn publish<'a>(
-        &'a self,
-        _: &'a Cover,
-        _: &'a [EventPage],
-    ) -> Result<(), angzarr_embedded::StoreError> {
-        Ok(())
-    }
-}
-
-/// The feed [`Unopened`] never gives.
-enum Never {}
-
-impl angzarr_embedded::angzarr_bus::Feed for Never {
-    type Token = ();
-    type Error = angzarr_embedded::StoreError;
-
-    async fn next(
-        &self,
-    ) -> Result<((), Box<angzarr_embedded::angzarr_bus::Delivery>), angzarr_embedded::StoreError>
-    {
-        match *self {}
-    }
-
-    async fn settle(
-        &self,
-        _: (),
-        _: angzarr_embedded::angzarr_bus::Settle,
-    ) -> Result<(), angzarr_embedded::StoreError> {
-        match *self {}
-    }
-
-    async fn close(self) -> Result<(), angzarr_embedded::StoreError> {
-        match self {}
-    }
-}
-
-/// The same rule for a bus over a transport the host hands in
-/// (`bus_over`, NATS in production): every bus-hosting builder fails the
-/// start on a refused subscription, before any feed is opened.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_subscription_refused_on_a_bus_over_a_transport_fails_the_start() {
-    let mut registry = registry();
-    registry
-        .described_policy(seating_descriptor(), seating())
-        .unwrap();
-    let (seen, usher) = (Seen::default(), Usher::default());
-    let transport = Unopened::default();
-    let started = App::builder(Arc::new(MemoryStore::new()), registry)
-        .spawn_on(crate::counted::current())
-        .bus_over(transport.clone(), on_bus(&seen, &usher))
-        .start()
-        .await;
-    assert_eq!(
-        started.err(),
-        Some(Misconfigured::ComponentRegistered {
-            component: POLICY.to_string()
-        })
-    );
-    assert_eq!(*transport.0.lock().unwrap(), 0, "no feed opened");
-}
-
 /// Why: the owner's ruling (2026-12-12): angzarr starts no task of its
 /// own. The App's bus is served on one task handed to the host's spawner,
 /// which the host counts; the App drains that task at shutdown and spawns
@@ -503,9 +404,9 @@ async fn a_subscription_refused_on_a_bus_over_a_transport_fails_the_start() {
 async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
     let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(Arc::new(MemoryStore::new()), registry())
+    let app = App::builder(Arc::new(MemoryStore::new()), on_bus(&seen, &usher))
         .spawn_on(counting.clone())
-        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .bus_from_store(Duration::from_millis(10))
         .start()
         .await
         .expect("the bus serves");
@@ -531,9 +432,9 @@ impl angzarr_embedded::Spawn for Dropping {
 #[should_panic(expected = "the host's spawner dropped the bus's serve before its end")]
 async fn a_bus_serve_the_hosts_executor_drops_fails_the_start_naming_it() {
     let (seen, usher) = (Seen::default(), Usher::default());
-    let _ = App::builder(Arc::new(MemoryStore::new()), registry())
+    let _ = App::builder(Arc::new(MemoryStore::new()), on_bus(&seen, &usher))
         .spawn_on(Arc::new(Dropping))
-        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .bus_from_store(Duration::from_millis(10))
         .start()
         .await;
 }
@@ -544,9 +445,9 @@ async fn a_bus_serve_the_hosts_executor_drops_fails_the_start_naming_it() {
 async fn dropping_the_app_stops_its_bus() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
-    let app = App::builder(Arc::new(store), registry())
+    let app = App::builder(Arc::new(store), on_bus(&seen, &usher))
         .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_millis(10), on_bus(&seen, &usher))
+        .bus_from_store(Duration::from_millis(10))
         .start()
         .await
         .expect("the bus serves");
@@ -628,10 +529,10 @@ async fn a_bus_from_a_store_with_a_change_feed_learns_each_commit_from_it() {
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(Told(told));
     let scope = Scope::aggregate("table");
-    let subscription = Subscription::projector(scope, Credit::new(one()), projector);
-    let app = App::builder(Arc::new(store), registry())
+    let registered = projecting(projector, scope);
+    let app = App::builder(Arc::new(store), registered)
         .spawn_on(crate::counted::current())
-        .bus_from_store(Duration::from_secs(3600), [subscription])
+        .bus_from_store(Duration::from_secs(3600))
         .start()
         .await
         .expect("the bus serves");
@@ -694,12 +595,12 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(Broken);
     let scope = Scope::of("table", &["player"]);
-    let subscription = Subscription::projector(scope, Credit::new(one()), projector);
-    let app = App::builder(Arc::new(store.clone()), registry())
+    let registered = projecting(projector, scope);
+    let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
         .park_bound(std::num::NonZeroU32::MIN)
-        .bus_from_store(Duration::from_millis(10), [subscription])
+        .bus_from_store(Duration::from_millis(10))
         .start()
         .await
         .expect("the bus serves");
@@ -843,13 +744,12 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
     let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(seen.clone());
-    let subscription =
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
-    let app = App::builder(Arc::new(store.clone()), registry())
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
         .time_with(Arc::new(held.clone()))
         .metrics(metrics.clone())
-        .bus_over(Flaky::over(&store, 2), [subscription])
+        .bus_over(Flaky::over(&store, 2))
         .start()
         .await
         .expect("the bus serves");
@@ -899,19 +799,18 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
     let held = Held::default();
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(seen.clone());
-    let subscription =
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let registered = projecting(projector, Scope::aggregate("table"));
     let backoff = angzarr_embedded::Backoff {
         initial: Duration::from_millis(30),
         multiplier: 1.0,
         max: Duration::from_millis(30),
         jitter: 0.0,
     };
-    let app = App::builder(Arc::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
         .time_with(Arc::new(held.clone()))
         .rejoin_on(backoff)
-        .bus_over(Flaky::over(&store, 1), [subscription])
+        .bus_over(Flaky::over(&store, 1))
         .start()
         .await
         .expect("the bus serves");
@@ -969,14 +868,13 @@ async fn the_hosts_serve_report_callback_is_told_each_failure_and_each_item() {
     let reports = Reports::default();
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(seen.clone());
-    let subscription =
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let registered = projecting(projector, Scope::aggregate("table"));
     let told = reports.clone();
-    let app = App::builder(Arc::new(store.clone()), registry())
+    let app = App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
         .time_with(Arc::new(held.clone()))
         .on_serve_report(move |report| told.told(report))
-        .bus_over(Flaky::over(&store, 1), [subscription])
+        .bus_over(Flaky::over(&store, 1))
         .start()
         .await
         .expect("the bus serves");
@@ -1074,15 +972,14 @@ async fn an_unwritable_runtimes_bus_hands_an_event_once_unwritable_clears() {
     let seen = Seen::default();
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(seen.clone());
-    let subscription =
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let registered = projecting(projector, Scope::aggregate("table"));
     let builder =
-        App::builder(Arc::new(store.clone()), registry()).spawn_on(crate::counted::current());
+        App::builder(Arc::new(store.clone()), registered).spawn_on(crate::counted::current());
     builder
         .runtime_conditions()
         .set(RuntimeCondition::Unwritable, None);
     let app = builder
-        .bus_over(Flaky::over(&store, 0), [subscription])
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
@@ -1118,13 +1015,11 @@ async fn a_bus_run_policys_write_the_medium_refuses_sets_unwritable() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
     let store = MemoryStore::new();
     let faulty = FaultyStore::new(store.clone());
-    let policy = BusPolicy::described(seating_descriptor(), seating()).unwrap();
-    let app = App::builder(Arc::new(faulty.clone()), registry())
+    let mut seated = registry();
+    (seated.described_policy(seating_descriptor(), seating())).unwrap();
+    let app = App::builder(Arc::new(faulty.clone()), seated)
         .spawn_on(crate::counted::current())
-        .bus_over(
-            Flaky::over(&store, 0),
-            [Subscription::policy(one(), policy)],
-        )
+        .bus_over(Flaky::over(&store, 0))
         .start()
         .await
         .expect("the bus serves");
@@ -1163,14 +1058,13 @@ async fn served_seen(
 ) -> App<Arc<angzarr_ports::faulty::FaultyStore<MemoryStore>>> {
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
         Box::new(seen.clone());
-    let subscription =
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let registered = projecting(projector, Scope::aggregate("table"));
     let told = reports.clone();
-    App::builder(Arc::new(store.clone()), registry())
+    App::builder(Arc::new(store.clone()), registered)
         .spawn_on(crate::counted::current())
         .time_with(Arc::new(held.clone()))
         .on_serve_report(move |report| told.told(report))
-        .bus_over(Flaky::over(store.inner(), 0), [subscription])
+        .bus_over(Flaky::over(store.inner(), 0))
         .start()
         .await
         .expect("the bus serves")

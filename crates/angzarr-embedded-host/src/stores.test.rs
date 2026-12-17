@@ -207,6 +207,56 @@ impl ListStreams for Closable {
     }
 }
 
+impl angzarr_embedded::Outbox for Closable {
+    async fn pending(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<angzarr_embedded::OutboxEntry>, StoreError> {
+        angzarr_embedded::Outbox::pending(&self.store, limit).await
+    }
+
+    async fn clear(
+        &self,
+        owner: &str,
+        ids: &[angzarr_embedded::angzarr_ports::Uuid],
+    ) -> Result<u64, StoreError> {
+        angzarr_embedded::Outbox::clear(&self.store, owner, ids).await
+    }
+}
+
+impl angzarr_embedded::angzarr_ports::Changes for Closable {
+    async fn changes_cursor(
+        &self,
+    ) -> Result<angzarr_embedded::angzarr_ports::ChangeCursor, StoreError> {
+        self.store.changes_cursor().await
+    }
+
+    async fn changed_since(
+        &self,
+        since: &angzarr_embedded::angzarr_ports::ChangeCursor,
+        limit: usize,
+    ) -> Result<angzarr_embedded::angzarr_ports::Changed, StoreError> {
+        self.store.changed_since(since, limit).await
+    }
+}
+
+impl angzarr_embedded::angzarr_ports::FeedCursors for Closable {
+    async fn feed_cursor(
+        &self,
+        key: &str,
+    ) -> Result<Option<angzarr_embedded::angzarr_ports::ChangeCursor>, StoreError> {
+        self.store.feed_cursor(key).await
+    }
+
+    async fn keep_feed_cursor(
+        &self,
+        key: &str,
+        cursor: &angzarr_embedded::angzarr_ports::ChangeCursor,
+    ) -> Result<(), StoreError> {
+        self.store.keep_feed_cursor(key, cursor).await
+    }
+}
+
 fn sampled() -> Sampled {
     Sampled {
         now: Timestamp {

@@ -1,5 +1,6 @@
-//! An App run sync inline (decision 14.171): its registry's receivers fed
-//! by the bus the caller's call drives, no task serving it. Every reaction
+//! An App with no bus wired runs sync inline (decision 14.171): its
+//! registry's receivers fed by the bus the caller's call drives, no task
+//! serving it. Every reaction
 //! has run when a call returns; a reaction's failure is not the caller's,
 //! its work owed and its readiness degraded, naming the stream, until the
 //! stream's next event or the next start hands it again.
@@ -78,10 +79,10 @@ fn registered(view: &View) -> Registry {
     registry
 }
 
+/// The App given no bus: its receivers run sync inline.
 async fn sync_inline(store: &MemoryStore, view: &View) -> App<Arc<MemoryStore>> {
     App::builder(Arc::new(store.clone()), registered(view))
         .spawn_on(crate::counted::current())
-        .run_sync_inline()
         .start()
         .await
         .expect("it starts")
@@ -159,23 +160,5 @@ async fn owed_work_is_handed_at_the_next_start() {
     // which the position answers once (14.171 Q1).
     assert!(ready.held_streams.is_empty(), "{ready:?}");
     assert!(ready.unreplayed_letters > 0, "{ready:?}");
-    drop(app.shutdown().await);
-}
-
-/// Decision 14.171: without a bus wired the receivers run sync inline,
-/// fed by the same bus as served: the call answers its decision once the
-/// view has run.
-#[tokio::test]
-async fn an_app_given_no_bus_runs_its_receivers_sync_inline() {
-    let (store, view) = (MemoryStore::new(), View::default());
-    let app = App::builder(Arc::new(store.clone()), registered(&view))
-        .spawn_on(crate::counted::current())
-        .start()
-        .await
-        .expect("it starts");
-    let at = sampled(1);
-    let answer = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
-    answer.await.expect("handled");
-    assert!(view.seen().iter().any(|t| t == SEATED));
     drop(app.shutdown().await);
 }

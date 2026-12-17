@@ -7,18 +7,16 @@
 //! retry delay, then dead-lettered at the cap and passed
 //! (dead_letter_queue.feature, C-0445).
 
-use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
+use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::DeadLetterLog;
-use angzarr_embedded_host::{App, BusSubscription, TokioSpawn};
+use angzarr_embedded_host::{App, TokioSpawn};
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, when, Binding, Captures as _};
@@ -88,15 +86,33 @@ const EVERY: Duration = Duration::from_millis(5);
 /// How long the scenario waits for the bus before it is a hang.
 const PATIENCE: Duration = Duration::from_secs(20);
 
-/// The scenario's projectors on the bus.
-fn subscriptions(w: &Coordinator) -> Vec<BusSubscription> {
-    (w.on_bus.iter())
-        .map(|on| {
-            let projector: Box<dyn DynProjectorHandler> = Box::new(on.clone());
-            let scope = Scope::aggregate(&on.source);
-            Subscription::projector(scope, Credit::new(NonZeroUsize::MIN), projector)
-        })
-        .collect()
+/// `projector` of `source`, registered into `registry`: on the bus of
+/// the App that hosts one.
+pub(crate) fn projected(
+    registry: &mut angzarr_embedded::Registry,
+    projector: impl ProjectorHandler + 'static,
+    source: &str,
+) {
+    use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, ProjectorDescriptor};
+    let name = projector.name().to_string();
+    let descriptor = ComponentDescriptor {
+        name: name.clone(),
+        rules_version: "conformance".to_string(),
+        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+            input_aggregates: vec![source.to_string()],
+        })),
+    };
+    (registry.described_projector(descriptor, projector))
+        .unwrap_or_else(|e| panic!("{name} registers: {e}"));
+}
+
+/// The scenario's registry with its projectors on the bus.
+fn on_bus(w: &Coordinator) -> angzarr_embedded::Registry {
+    let mut registry = w.registry();
+    for on in &w.on_bus {
+        projected(&mut registry, on.clone(), &on.source);
+    }
+    registry
 }
 
 /// The scenario's application, hosting its bus, an OrderCreated recorded
@@ -110,11 +126,11 @@ fn served_until_letters(w: &mut Coordinator, letters: usize, cover: &Cover) {
         .build()
         .expect("a runtime");
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
-    let app = App::builder(Arc::new(w.store.clone()), w.registry())
+    let app = App::builder(Arc::new(w.store.clone()), on_bus(w))
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
         .on_retryable(w.retry)
-        .bus_from_store(EVERY, subscriptions(w));
+        .bus_from_store(EVERY);
     let names: Vec<String> = w.on_bus.iter().map(|on| on.name.clone()).collect();
     runtime.block_on(async {
         let app = app.start().await.expect("the app starts");

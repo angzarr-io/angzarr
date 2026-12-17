@@ -1,10 +1,14 @@
 //! The App run sync inline (decision 14.171; angzarr-project's
 //! `bus-interface.md` §8, "One hub, two drivers"): its registry's
 //! policies, process managers and projectors fed by the bus, which no task
-//! serves; each call drives it until it is quiet
-//! ([`AppBuilder::run_sync_inline`](crate::AppBuilder::run_sync_inline)).
+//! serves; each call drives it until it is quiet.
 //! The handlers and their registration are the ones a served bus runs:
 //! sync and async are this driver choice alone.
+//!
+//! It is the configuration of an App given no bus
+//! ([`AppBuilder::bus_from_store`](crate::AppBuilder::bus_from_store) and
+//! [`AppBuilder::bus_over`](crate::AppBuilder::bus_over) serve the same
+//! receivers on a task instead).
 //!
 //! **A call.** The store's change feed is read for a cursor before the
 //! call's commit; once the kernel has answered, the bus is driven from it
@@ -26,14 +30,12 @@
 //! left owed is handed then, though its stream has no other event. A
 //! receiver the bus refuses fails the start.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Following, Since};
-use angzarr_embedded::angzarr_ports::{BoxFuture, ChangeCursor, Changes, FeedCursors};
+use angzarr_embedded::angzarr_bus::{Following, MaybeSync, Since};
+use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes, FeedCursors};
 use angzarr_embedded::{
-    Bus, CommitNotify, Host as BusHost, KernelError, Misconfigured, Outbox, Processed, ReadStore,
-    Store, StoreError, Watch, WriteWatch,
+    Bus, Host as BusHost, KernelError, Misconfigured, Observed, Outbox, Processed, Store,
 };
 
 use crate::app::{Core, Held};
@@ -45,66 +47,35 @@ pub(crate) enum Undriven {
     Failed(KernelError),
 }
 
-/// What drives the App's bus on a call, over its one store.
-pub(crate) trait Drives: Send + Sync {
-    /// The store's change feed now: what a call's drive starts after.
-    fn cursor(&self) -> BoxFuture<'_, Result<ChangeCursor, StoreError>>;
-
-    /// The bus over the store, every receiver of the registry subscribed,
-    /// driven from `since` (the start's restart read, when `None`) until
-    /// it is quiet.
-    fn drive<'a>(
-        &'a self,
-        core: &'a Core,
-        held: (Held, Arc<WriteWatch>),
-        since: Option<&'a ChangeCursor>,
-    ) -> BoxFuture<'a, Result<(), Undriven>>;
-}
-
-/// [`Drives`] over the App's one store.
-pub(crate) struct DrivenOver<S>(pub(crate) Arc<S>);
-
-impl<S> Drives for DrivenOver<S>
+/// The bus over `store`, every receiver of the registry subscribed, driven
+/// from `since` (the start's restart read, when `None`) until it is quiet.
+pub(crate) async fn drive<S>(
+    core: &Core,
+    store: &Observed<S>,
+    held: Held,
+    since: Option<&ChangeCursor>,
+) -> Result<(), Undriven>
 where
-    S: Store
-        + Outbox
-        + Processed
-        + ReadStore
-        + Watch
-        + CommitNotify
-        + Changes
-        + FeedCursors
-        + Send
-        + Sync
-        + 'static,
+    S: Store + Outbox + Processed + Changes + FeedCursors + MaybeSync,
 {
-    fn cursor(&self) -> BoxFuture<'_, Result<ChangeCursor, StoreError>> {
-        Box::pin(self.0.changes_cursor())
-    }
-
-    fn drive<'a>(
-        &'a self,
-        core: &'a Core,
-        (held, watch): (Held, Arc<WriteWatch>),
-        since: Option<&'a ChangeCursor>,
-    ) -> BoxFuture<'a, Result<(), Undriven>> {
-        Box::pin(async move {
-            let store = crate::bus::observed(Arc::clone(&self.0), core, watch);
-            let kernel = core.kernel(held);
-            // A drive is never polled: the bus's timer is unused.
-            let following = Following::Changes(&store);
-            let host = BusHost::new(&store, &kernel, core.time(), Duration::MAX, following);
-            let mut bus = Bus::new(host.restarting(&store, &store));
-            bus.registered().map_err(Undriven::Refused)?;
-            let since = match since {
-                Some(cursor) => Since::After(cursor),
-                None => Since::Restart,
-            };
-            let told = core.report();
-            let driven = bus.drive(since, |report| told(&Report::Served(report)));
-            driven.await.map(drop).map_err(Undriven::Failed)
-        })
-    }
+    let kernel = core.kernel(held);
+    // A drive is never polled: the bus's timer is unused.
+    let host = BusHost::new(
+        store,
+        &kernel,
+        core.time(),
+        Duration::MAX,
+        Following::FullScan,
+    );
+    let mut bus = Bus::driven(host.restarting(store, store));
+    bus.registered().map_err(Undriven::Refused)?;
+    let since = match since {
+        Some(cursor) => Since::After(cursor),
+        None => Since::Restart,
+    };
+    let told = core.report();
+    let driven = bus.drive(since, |report| told(&Report::Served(report)));
+    driven.await.map(drop).map_err(Undriven::Failed)
 }
 
 #[cfg(test)]

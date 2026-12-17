@@ -247,7 +247,24 @@ impl<'k> Kernel<'k> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
         };
-        let projected = project_once(name, handler, &request).await;
+        let projected = match (driver.moves_past(), self.sync_deadline()) {
+            // Driven, a projector is bounded by the SIMPLE deadline: one
+            // that has not answered by then holds its work owed, and the
+            // call returns.
+            (false, Some(deadline)) => {
+                let bounded = within(project_once(name, handler, &request), self.time, deadline);
+                match bounded.await {
+                    Some(projected) => projected,
+                    None => {
+                        let cover = book.cover.clone().unwrap_or_default();
+                        self.memory.hold(name, &cover);
+                        let passed = crate::sync::DeadlinePassed { deadline };
+                        return Err(BusAnswer::Held(Report::of(&passed)));
+                    }
+                }
+            }
+            _ => project_once(name, handler, &request).await,
+        };
         if !driver.moves_past() {
             // Driven, a stream whose failure no letter records is held in
             // the runtime's memory while its work is owed (decision
@@ -424,4 +441,21 @@ pub(crate) fn store_failed(error: StoreError) -> BusAnswer {
         StoreError::Lost { cause } => BusAnswer::Lost(cause),
         error => BusAnswer::Held(Report::of(&KernelError::Store(error))),
     }
+}
+
+/// `work`'s output, or `None` once `deadline` has passed on `time` first.
+async fn within<T>(
+    work: impl std::future::Future<Output = T>,
+    time: &dyn angzarr_ports::Time,
+    deadline: std::time::Duration,
+) -> Option<T> {
+    let mut work = std::pin::pin!(work);
+    let mut timer = time.sleep(deadline);
+    std::future::poll_fn(move |cx| {
+        if let std::task::Poll::Ready(out) = work.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(out));
+        }
+        timer.as_mut().poll(cx).map(|()| None)
+    })
+    .await
 }

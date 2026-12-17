@@ -390,6 +390,34 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
     }
 }
 
+impl<'h, S: Store + Outbox> Bus<'h, S, Undelivered> {
+    /// A bus with no subscription that no task serves: driven by each call
+    /// ([`Bus::drive`]; decision 14.171), its change feed the host's
+    /// restart ([`Host::restarting`]). Its transport delivers nothing:
+    /// a drive reads the feed itself.
+    pub fn driven(host: Host<'h, S>) -> Bus<'h, S, Undelivered> {
+        Bus::over(Undelivered, host)
+    }
+}
+
+/// The transport of a driven bus ([`Bus::driven`]): it delivers nothing,
+/// as a drive never runs a transport.
+pub struct Undelivered;
+
+impl angzarr_bus::Transport for Undelivered {
+    type Error = StoreError;
+
+    async fn run<'a, K: angzarr_bus::Sink>(
+        &'a self,
+        _: angzarr_bus::Opening<'a>,
+        _: &'a K,
+        stop: angzarr_bus::Stop,
+    ) -> Result<(), StoreError> {
+        stop.fired().await;
+        Ok(())
+    }
+}
+
 impl<S, T> angzarr_bus::Bus for Bus<'_, S, T>
 where
     S: Store + Outbox + Processed,
@@ -435,7 +463,8 @@ where
     S: Store + Outbox + Processed,
     T: Transport<Error = StoreError>,
 {
-    /// Subscribe every event receiver of the kernel's registry (decision
+    /// Subscribe every event receiver of the kernel's registry, answering
+    /// the names subscribed (decision
     /// 14.171): each policy and process manager over its sources, one at a
     /// time, and each projector over its sources, the registry's own
     /// handlers under their own names, so their positions are the ones a
@@ -445,7 +474,7 @@ where
     /// ([`Kernel::fed_by_bus`](super::Kernel::fed_by_bus);
     /// [`Misconfigured::ComponentRegistered`]): a receiver is run in one
     /// place.
-    pub fn registered(&mut self) -> Result<(), Misconfigured> {
+    pub fn registered(&mut self) -> Result<Vec<String>, Misconfigured> {
         use angzarr_bus::Bus as _;
         let registry = self.kernel.registry();
         let one = std::num::NonZeroUsize::MIN;
@@ -473,7 +502,12 @@ where
                 scope, credit, projector,
             ))?;
         }
-        Ok(())
+        Ok(self
+            .hub
+            .subscriptions()
+            .into_iter()
+            .map(|(name, _)| name.to_string())
+            .collect())
     }
 }
 

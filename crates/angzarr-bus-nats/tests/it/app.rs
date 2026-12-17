@@ -4,20 +4,17 @@
 //! builds, serves and stops the bus (the owner's ruling, 2026-12-11). Over
 //! a real nats-server ([`NatsServer`]).
 
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus::{Credit, Scope, Subscription};
 use angzarr_bus_nats::{NatsTransport, Settings};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{
-    CommandHandler, DynProjectorHandler, ProjectorHandler,
-};
+use angzarr_embedded::angzarr_router::router::{CommandHandler, ProjectorHandler};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
-    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, ProjectorDescriptor,
+    StateDescriptor, Uuid,
 };
 use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
 use angzarr_embedded_host::{App, TokioSpawn};
@@ -85,6 +82,21 @@ fn registry() -> Registry {
     registry
         .command_handler("table", Table, descriptor)
         .expect("the table registers");
+    registry
+}
+
+/// The table and `seen`, a projector of it, registered as every
+/// configuration registers it: one call puts it on the bus.
+fn seeing(seen: &Seen) -> Registry {
+    let mut registry = registry();
+    let descriptor = ComponentDescriptor {
+        name: "projector-table-seen".to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+            input_aggregates: vec!["table".to_string()],
+        })),
+    };
+    (registry.described_projector(descriptor, seen.clone())).expect("the projector registers");
     registry
 }
 
@@ -175,18 +187,9 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     before.shutdown().await;
 
     let seen = Seen::default();
-    let projector: Box<dyn DynProjectorHandler> = Box::new(seen.clone());
-    let credit = Credit::new(NonZeroUsize::MIN);
-    let app = App::builder(Arc::new(store), registry())
+    let app = App::builder(Arc::new(store), seeing(&seen))
         .spawn_on(Arc::new(TokioSpawn::current()))
-        .bus_over(
-            nats,
-            [Subscription::projector(
-                Scope::aggregate("table"),
-                credit,
-                projector,
-            )],
-        )
+        .bus_over(nats)
         .start()
         .await
         .expect("the app starts");
@@ -210,18 +213,9 @@ async fn served_over(
     store: &MemoryStore,
     seen: &Seen,
 ) -> App<Arc<MemoryStore>> {
-    let projector: Box<dyn DynProjectorHandler> = Box::new(seen.clone());
-    let credit = Credit::new(NonZeroUsize::MIN);
-    App::builder(Arc::new(store.clone()), registry())
+    App::builder(Arc::new(store.clone()), seeing(seen))
         .spawn_on(Arc::new(TokioSpawn::current()))
-        .bus_over(
-            nats,
-            [Subscription::projector(
-                Scope::aggregate("table"),
-                credit,
-                projector,
-            )],
-        )
+        .bus_over(nats)
         .start()
         .await
         .expect("the app starts")

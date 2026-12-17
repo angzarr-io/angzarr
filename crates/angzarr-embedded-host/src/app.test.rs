@@ -2031,10 +2031,11 @@ mod parts {
     }
 
     /// The store keeps a policy's dead letter (it is a DeadLetterStore),
-    /// the call answers it, and the log the application supplied gets its
-    /// line.
+    /// and the log the application supplied gets its line; the call is
+    /// answered its own decision, a reaction's failure never the caller's
+    /// (decision 14.171).
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_store_keeps_a_policys_dead_letter_and_the_call_answers_it() {
+    async fn the_store_keeps_a_policys_dead_letter_and_the_call_answers_its_decision() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
@@ -2045,18 +2046,15 @@ mod parts {
             .start()
             .await
             .expect("the app starts");
-        let failure = app
-            .handle(meet("left", 1), &sampled(1))
-            .await
-            .expect_err("the policy's bug fails the call");
-        assert_eq!(failure.dead_letters().len(), 1, "{failure:?}");
+        let answer = app.handle(meet("left", 1), &sampled(1)).await;
+        assert!(answer.is_ok(), "the policy's bug is not the caller's");
         let left = cover("left", 1);
         let kept = app
             .store()
             .dead_letters(StreamRef::try_from(&left).unwrap())
             .await
             .unwrap();
-        assert_eq!(kept, failure.dead_letters(), "kept as answered");
+        assert_eq!(kept.len(), 1, "kept");
         assert_eq!(log.lines().len(), 1, "and logged");
     }
 
@@ -2085,11 +2083,11 @@ mod parts {
             .start()
             .await
             .expect("the app starts");
-        let failure = app.handle(meet("left", 1), &sampled(1)).await;
-        let letters = failure
-            .expect_err("the policy's bug")
-            .dead_letters()
-            .to_vec();
+        let answer = app.handle(meet("left", 1), &sampled(1)).await;
+        assert!(answer.is_ok(), "the policy's bug is not the caller's");
+        let left = cover("left", 1);
+        let stream = StreamRef::try_from(&left).unwrap();
+        let letters = app.store().dead_letters(stream).await.unwrap();
         let degraded = app
             .readiness("left-right")
             .await
@@ -2116,11 +2114,11 @@ mod parts {
         );
     }
 
-    /// Why: a handler run inline that holds a stream at a failure (its
-    /// position kept at the trigger it dead-lettered, PARK)
-    /// reports it as its error (decision 14.161): DEGRADED once, the
-    /// stream among its held streams, never BEHIND, its letter count the
-    /// letter alone.
+    /// Why: a handler run sync inline that holds a stream at a failure
+    /// (its position kept at the trigger it dead-lettered, its work owed:
+    /// decision 14.171, the setting ignored) reports it as its error
+    /// (decision 14.161): DEGRADED once, the stream among its held streams,
+    /// never BEHIND, its letter count the letter alone.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_inline_policy_holding_a_stream_at_its_failure_reports_it_degraded() {
         use angzarr_embedded::v1::ReadinessCondition;
@@ -2133,8 +2131,8 @@ mod parts {
             .start()
             .await
             .expect("the app starts");
-        let failure = app.handle(meet("left", 1), &sampled(1)).await;
-        let _ = failure.expect_err("the policy's bug");
+        let answer = app.handle(meet("left", 1), &sampled(1)).await;
+        assert!(answer.is_ok(), "the policy's bug is not the caller's");
         let held = app
             .readiness("left-right")
             .await
@@ -2224,13 +2222,41 @@ mod parts {
         assert_eq!(held.unreplayed_letters, 0, "no letter records it");
     }
 
+    /// Once `name` is current on `app`'s served bus: its feed is read
+    /// from before what is committed next.
+    async fn current(app: &App<Arc<MemoryStore>>, name: &str) {
+        let standing = app.standing().expect("it serves a bus");
+        let waited = tokio::time::timeout(std::time::Duration::from_secs(20), standing.wait(name));
+        waited.await.expect("current in time");
+    }
+
+    /// `name`'s readiness once its served bus has held a stream of it:
+    /// woken by each change, never polled.
+    async fn served_change(
+        app: &App<Arc<MemoryStore>>,
+        name: &str,
+    ) -> angzarr_embedded::v1::ComponentReadiness {
+        let held = async {
+            let mut now = app.readiness(name).await.unwrap().expect("a component");
+            while now.held_streams.is_empty() {
+                let changed = app.readiness_change(name, &now).await.unwrap();
+                now = changed.expect("a component");
+            }
+            now
+        };
+        let held = tokio::time::timeout(std::time::Duration::from_secs(20), held);
+        held.await.expect("in time")
+    }
+
     /// Why: a handler its failure setting halts reports HALTED (decision
-    /// 14.163), beside the DEGRADED its held stream reports inline: under
-    /// HALT its first failure halts it, and a host watching readiness must
-    /// see that the handler handles no stream, not just the one held. Its
-    /// halt follows its letters: PARK within its bound is not HALTED.
+    /// 14.163), beside the DEGRADED its held stream reports: under HALT
+    /// its first failure halts it, and a host watching readiness must see
+    /// that the handler handles no stream, not just the one held. Its halt
+    /// follows its letters: PARK within its bound is not HALTED. A setting
+    /// is followed where the bus is served (decision 14.171: sync inline
+    /// ignores it).
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_inline_policy_its_setting_halts_reports_halted() {
+    async fn a_served_policy_its_setting_halts_reports_halted() {
         use angzarr_embedded::v1::ReadinessCondition;
         use angzarr_embedded::OnHandlerFailure;
         for (setting, expected) in [
@@ -2246,16 +2272,14 @@ mod parts {
             let app = App::builder(Arc::new(MemoryStore::new()), registry)
                 .spawn_on(crate::counted::current())
                 .on_handler_failure(setting)
+                .bus_from_store(std::time::Duration::from_millis(10))
                 .start()
                 .await
                 .expect("the app starts");
-            let failure = app.handle(meet("left", 1), &sampled(1)).await;
-            let _ = failure.expect_err("the policy's bug");
-            let ready = app
-                .readiness("left-right")
-                .await
-                .unwrap()
-                .expect("a policy");
+            current(&app, "left-right").await;
+            let answer = app.handle(meet("left", 1), &sampled(1)).await;
+            assert!(answer.is_ok(), "the policy's bug is not the caller's");
+            let ready = served_change(&app, "left-right").await;
             let mut found = conditions(&ready);
             found.sort_by_key(|c| *c as i32);
             assert_eq!(found, expected, "{setting:?}");
@@ -2267,7 +2291,8 @@ mod parts {
     /// never drains the runtime, since one handler in trouble must not
     /// stop every command; and since no probe shows its halt, the gauge of
     /// halted handlers counts it. Guards a halt that sets a runtime
-    /// condition, and one that only its log shows.
+    /// condition, and one that only its log shows. Halted by its setting,
+    /// which a served bus follows (decision 14.171).
     #[tokio::test(flavor = "multi_thread")]
     async fn a_halted_handler_is_gauged_and_never_drains_the_runtime() {
         use angzarr_embedded::OnHandlerFailure;
@@ -2279,11 +2304,14 @@ mod parts {
             .spawn_on(crate::counted::current())
             .metrics(metrics.clone())
             .on_handler_failure(OnHandlerFailure::Halt)
+            .bus_from_store(std::time::Duration::from_millis(10))
             .start()
             .await
             .expect("the app starts");
-        let failure = app.handle(meet("left", 1), &sampled(1)).await;
-        let _ = failure.expect_err("the policy's bug halts it");
+        current(&app, "left-right").await;
+        let answer = app.handle(meet("left", 1), &sampled(1)).await;
+        assert!(answer.is_ok(), "the policy's bug is not the caller's");
+        let _halted = served_change(&app, "left-right").await;
         assert_eq!(metrics.halted("left-right"), Some(true));
         app.handle(meet("left", 2), &sampled(2))
             .await
@@ -2812,6 +2840,56 @@ mod wedge {
             aggregate: Option<&str>,
         ) -> Result<Vec<(Cover, u64)>, StoreError> {
             self.store.list_streams(aggregate).await
+        }
+    }
+
+    impl angzarr_embedded::Outbox for Locked {
+        async fn pending(
+            &self,
+            limit: usize,
+        ) -> Result<Vec<angzarr_embedded::OutboxEntry>, StoreError> {
+            angzarr_embedded::Outbox::pending(&self.store, limit).await
+        }
+
+        async fn clear(
+            &self,
+            owner: &str,
+            ids: &[angzarr_embedded::angzarr_ports::Uuid],
+        ) -> Result<u64, StoreError> {
+            angzarr_embedded::Outbox::clear(&self.store, owner, ids).await
+        }
+    }
+
+    impl angzarr_embedded::angzarr_ports::Changes for Locked {
+        async fn changes_cursor(
+            &self,
+        ) -> Result<angzarr_embedded::angzarr_ports::ChangeCursor, StoreError> {
+            self.store.changes_cursor().await
+        }
+
+        async fn changed_since(
+            &self,
+            since: &angzarr_embedded::angzarr_ports::ChangeCursor,
+            limit: usize,
+        ) -> Result<angzarr_embedded::angzarr_ports::Changed, StoreError> {
+            self.store.changed_since(since, limit).await
+        }
+    }
+
+    impl angzarr_embedded::angzarr_ports::FeedCursors for Locked {
+        async fn feed_cursor(
+            &self,
+            key: &str,
+        ) -> Result<Option<angzarr_embedded::angzarr_ports::ChangeCursor>, StoreError> {
+            self.store.feed_cursor(key).await
+        }
+
+        async fn keep_feed_cursor(
+            &self,
+            key: &str,
+            cursor: &angzarr_embedded::angzarr_ports::ChangeCursor,
+        ) -> Result<(), StoreError> {
+            self.store.keep_feed_cursor(key, cursor).await
         }
     }
 

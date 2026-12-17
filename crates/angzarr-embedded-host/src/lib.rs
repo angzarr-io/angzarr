@@ -109,7 +109,6 @@ mod without_unix;
 /// The host config's schema crate, whose types [`config`] re-exports.
 pub use angzarr_embedded_host_config;
 pub use app::{run, run_with, run_with_languages, App, AppBuilder, Configured, RunApp, Shutdown};
-pub use bus::BusSubscription;
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,

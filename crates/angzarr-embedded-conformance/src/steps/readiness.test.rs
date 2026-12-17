@@ -18,26 +18,23 @@
 //! shutdown, and well.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
 use angzarr_embedded::angzarr_ports::{DeadLetter, EventStore, OutboxEntry, Write};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
+use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, CommandBook, CommandPage, ComponentDescriptor,
     ComponentReadiness, Cover, EventRef, Produced, ProjectorDescriptor, ReadinessCondition,
     Sequence,
 };
 use angzarr_embedded::{
-    BusPolicy, DeadLetterLog, DeadLetterStore, FailureSetting, OnHandlerFailure, OnRetryable,
-    StreamRef,
+    DeadLetterLog, DeadLetterStore, FailureSetting, OnHandlerFailure, OnRetryable, StreamRef,
 };
-use angzarr_embedded_host::{App, BusSubscription, TokioSpawn};
+use angzarr_embedded_host::{App, TokioSpawn};
 use prost::{Message as _, Name as _};
 use tokio::sync::Notify;
 
@@ -1059,21 +1056,20 @@ async fn command_dead_lettered(w: &mut Coordinator, name: String, inventory: Str
     w.record(&cover, EVENT, None).await;
 }
 
-/// The scenario's application, its registry the world's less the
-/// policies on the bus, its bus every projector and bus policy.
-fn subscriptions(w: &Coordinator) -> Vec<BusSubscription> {
-    let one = NonZeroUsize::MIN;
-    let projectors = (w.readied.projectors.iter()).map(|p| {
-        let projector: Box<dyn DynProjectorHandler> = Box::new(p.clone());
-        let credit = Credit::new(NonZeroUsize::new(2).expect("two"));
-        Subscription::projector(Scope::aggregate(&p.source), credit, projector)
-    });
-    let policies = (w.readied.bus_policies.iter()).map(|name| {
+/// The scenario's registry: the world's, with every projector and bus
+/// policy on the bus. Whether the App serves a bus.
+fn on_bus(w: &Coordinator) -> (angzarr_embedded::Registry, bool) {
+    let mut registry = w.registry();
+    for p in &w.readied.projectors {
+        crate::tests::bus_delivery::projected(&mut registry, p.clone(), &p.source);
+    }
+    for name in &w.readied.bus_policies {
         let (descriptor, policy) = w.policy_parts(name);
-        let policy = BusPolicy::described(descriptor, policy).expect("the policy is described");
-        Subscription::policy(one, policy)
-    });
-    projectors.chain(policies).collect()
+        (registry.described_policy(descriptor, policy))
+            .unwrap_or_else(|e| panic!("{name} registers: {e}"));
+    }
+    let served = !(w.readied.projectors.is_empty() && w.readied.bus_policies.is_empty());
+    (registry, served)
 }
 
 fn asked(w: &mut Coordinator, name: String) {
@@ -1166,7 +1162,8 @@ fn app_of(
     runtime: &tokio::runtime::Runtime,
 ) -> angzarr_embedded_host::AppBuilder<Arc<angzarr_embedded::testing::MemoryStore>> {
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
-    let mut builder = App::builder(Arc::new(w.store.clone()), w.registry())
+    let (registry, served) = on_bus(w);
+    let mut builder = App::builder(Arc::new(w.store.clone()), registry)
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
         .on_retryable(w.retry);
@@ -1174,9 +1171,8 @@ fn app_of(
         builder = builder.on_handler_failure(OnHandlerFailure::Park);
     }
     builder = builder.handler_failures(w.failures.clone());
-    let subscriptions = subscriptions(w);
-    if !subscriptions.is_empty() {
-        builder = builder.bus_from_store(EVERY, subscriptions);
+    if served {
+        builder = builder.bus_from_store(EVERY);
     }
     builder
 }

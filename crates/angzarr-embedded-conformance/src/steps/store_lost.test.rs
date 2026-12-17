@@ -4,16 +4,14 @@
 //! over the scenario's store, made to fail through angzarr-ports'
 //! `FaultyStore`, then an App over the store again, the restart.
 
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Credit, Scope, Subscription};
 use angzarr_embedded::angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_embedded::angzarr_ports::{Cause, Changes, CommitNotify};
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{DynProjectorHandler, ProjectorHandler};
+use angzarr_embedded::angzarr_router::router::ProjectorHandler;
 use angzarr_embedded::v1::{Cover, RuntimeCondition};
 use angzarr_embedded::{DeadLetterLog, DeadLetterStore, StoreError, StreamRef};
 use angzarr_embedded_host::{App, TokioSpawn};
@@ -134,14 +132,13 @@ where
         + 'static,
 {
     let log: Arc<dyn DeadLetterLog> = w.log.clone();
-    let handler: Box<dyn DynProjectorHandler> = Box::new(projector.clone());
-    let one = Credit::new(NonZeroUsize::MIN);
-    let subscription = Subscription::projector(Scope::aggregate(source), one, handler);
-    let builder = App::builder(Arc::new(store), w.registry())
+    let mut registry = w.registry();
+    crate::tests::bus_delivery::projected(&mut registry, projector.clone(), source);
+    let builder = App::builder(Arc::new(store), registry)
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())))
         .dead_letter_log(log)
         .on_retryable(w.retry)
-        .bus_from_store(EVERY, [subscription]);
+        .bus_from_store(EVERY);
     builder.start().await.expect("the app starts")
 }
 

@@ -5,17 +5,17 @@
 //! [`AppBuilder::bus_from_store`](crate::AppBuilder::bus_from_store)). The
 //! host never builds or drives angzarr's bus itself.
 //!
-//! What runs on the bus is what a [`BusSubscription`] says: a projector
-//! (angzarr-router's `DynProjectorHandler`, boxed) over its scope, or a
-//! policy or process manager ([`BusPolicy`]), never one the registry runs
-//! inline (refused), its position kept as an inline one's is. The rules are
-//! angzarr-embedded's bus's (`angzarr_embedded::Bus`): never both inline and
-//! on the bus, positions shared, a policy whose positions are kept in
-//! memory refused.
+//! What runs on the bus is every event receiver of the App's registry:
+//! its projectors, policies and process managers, registered once and run
+//! unchanged whether the bus is served (here) or driven by each call (an
+//! App given no bus, [`crate::driven`]; decision 14.171), their positions
+//! the bus's under their own names. The rules are angzarr-embedded's bus's
+//! (`angzarr_embedded::Bus::registered`): a policy whose positions are
+//! kept in memory refused.
 //!
 //! **Lifecycle.** [`AppBuilder::start`](crate::AppBuilder::start) resumes
-//! the inline work owed first, then builds the bus over the App's one
-//! store and kernel, subscribes every subscription (a refusal fails the
+//! the work owed first, then builds the bus over the App's one
+//! store and kernel, subscribes every receiver (a refusal fails the
 //! start with the bus's `Misconfigured`, the App stopped again) and
 //! hands its serve to the host's spawner
 //! ([`AppBuilder::spawn_on`](crate::AppBuilder::spawn_on)): no thread,
@@ -69,7 +69,6 @@
 //! its cause `angzarr-embedded-host-bus-transport`: the transport's code
 //! and its own text as data.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -77,15 +76,14 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
-    self, Backoff, Delivery, Feed, Following, Handler, Lost as _, MaybeSend, Opening,
-    PullTransport, Pumped, Served, Settle, Standing, Stop, StopHandle, StoreTransport,
-    Subscription,
+    self, Backoff, Delivery, Feed, Following, Lost as _, MaybeSend, Opening, PullTransport, Pumped,
+    Served, Settle, Standing, Stop, StopHandle, StoreTransport,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
-use angzarr_embedded::v1::{ComponentKind, RuntimeCondition};
+use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox,
     Processed, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
@@ -95,11 +93,6 @@ use tokio::sync::oneshot;
 
 use crate::app::{Core, Held};
 use crate::spawn::{spawned, Joined};
-
-/// One component the App's bus serves: a projector over its scope, or a
-/// policy or process manager over its sources
-/// ([`Subscription::projector`], [`Subscription::policy`]).
-pub type BusSubscription = Subscription<Box<dyn DynProjectorHandler>, BusPolicy>;
 
 /// What a transport's failure is, as the store's `Unavailable`'s cause.
 const TRANSPORT: &str = "angzarr-embedded-host-bus-transport";
@@ -291,7 +284,6 @@ pub(crate) type Launch = Box<
             Arc<Core>,
             Held,
             Arc<WriteWatch>,
-            Vec<BusSubscription>,
             Stop,
             oneshot::Sender<Subscribed>,
         ) -> std::pin::Pin<Box<dyn Future<Output = Ended> + Send>>
@@ -299,8 +291,8 @@ pub(crate) type Launch = Box<
         + Sync,
 >;
 
-/// Every subscription subscribed on `bus`, then `told` how they came out,
-/// then the bus served until `stop`, rejoined after each failure
+/// `bus`, its registry's receivers subscribed as `names` (`told` so), served
+/// until `stop`, rejoined after each failure
 /// ([`Rejoin`]) but a store lost for good: a rejoin would serve again on
 /// the connection that cannot be trusted, a retry in place (decision
 /// 14.164, `health.md` section 5), so the serve ends on it, reported, and
@@ -308,7 +300,7 @@ pub(crate) type Launch = Box<
 /// liveness down for the restart that mends it.
 async fn serve<B>(
     mut bus: B,
-    subscriptions: Vec<BusSubscription>,
+    names: Vec<String>,
     (standing, rejoin): (Standing, Rejoin<'_>),
     stop: Stop,
     told: oneshot::Sender<Subscribed>,
@@ -321,13 +313,6 @@ where
         Error = KernelError,
     >,
 {
-    let names: Vec<String> = kinds(&subscriptions).into_keys().collect();
-    for subscription in subscriptions {
-        if let Err(refused) = bus.subscribe(subscription) {
-            drop(told.send(Err(refused)));
-            return Ok(Served::default());
-        }
-    }
     drop(told.send(Ok(standing)));
     let mut attempt = 0;
     loop {
@@ -426,7 +411,7 @@ where
     P: PullTransport + Send + Sync + 'static,
     P::Error: Diagnostic,
 {
-    Box::new(move |core, held, watch, subscriptions, stop, told| {
+    Box::new(move |core, held, watch, stop, told| {
         Box::pin(async move {
             let store = observed(store, &core, watch);
             let kernel = core.kernel(held);
@@ -442,10 +427,17 @@ where
                 transport: Reported(transport),
                 conditions: core.conditions(),
             };
-            let bus = Bus::over(Pumped::new(paused), host);
+            let mut bus = Bus::over(Pumped::new(paused), host);
+            let names = match bus.registered() {
+                Ok(names) => names,
+                Err(refused) => {
+                    drop(told.send(Err(refused)));
+                    return Ok(Served::default());
+                }
+            };
             let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);
-            serve(bus, subscriptions, (standing, rejoin), stop, told).await
+            serve(bus, names, (standing, rejoin), stop, told).await
         })
     })
 }
@@ -467,7 +459,7 @@ where
         + Sync
         + 'static,
 {
-    Box::new(move |core, held, watch, subscriptions, stop, told| {
+    Box::new(move |core, held, watch, stop, told| {
         Box::pin(async move {
             let store = observed(store, &core, watch);
             let kernel = core.kernel(held);
@@ -485,10 +477,17 @@ where
                 transport: own,
                 conditions: core.conditions(),
             };
-            let bus = Bus::over(Pumped::new(paused), host);
+            let mut bus = Bus::over(Pumped::new(paused), host);
+            let names = match bus.registered() {
+                Ok(names) => names,
+                Err(refused) => {
+                    drop(told.send(Err(refused)));
+                    return Ok(Served::default());
+                }
+            };
             let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);
-            serve(bus, subscriptions, (standing, rejoin), stop, told).await
+            serve(bus, names, (standing, rejoin), stop, told).await
         })
     })
 }
@@ -496,7 +495,6 @@ where
 /// The App's bus, as its builder holds it until start.
 pub(crate) struct Planned {
     pub(crate) launch: Launch,
-    pub(crate) subscriptions: Vec<BusSubscription>,
 }
 
 /// A bus being served: its stop, its serve's end, and where each of its
@@ -505,28 +503,12 @@ pub(crate) struct Hosted {
     stop: StopHandle,
     task: Option<Joined<Ended>>,
     pub(crate) standing: Standing,
-    /// Each subscription's kind, by its name: what its readiness reports
-    /// it as.
-    pub(crate) kinds: BTreeMap<String, ComponentKind>,
 }
 
 /// What [`start`] came to: the bus served, or its subscription refused.
 pub(crate) enum Started {
     Serving(Hosted),
     Refused(Misconfigured),
-}
-
-/// Each of `subscriptions`' kind, by its handler's name: a projector, or
-/// the policy's or process manager's own.
-fn kinds(subscriptions: &[BusSubscription]) -> BTreeMap<String, ComponentKind> {
-    (subscriptions.iter())
-        .map(|subscription| match subscription.handler() {
-            Handler::Projector { projector, .. } => {
-                (projector.name().to_string(), ComponentKind::Projector)
-            }
-            Handler::Policy(policy) => (policy.name().to_string(), policy.kind()),
-        })
-        .collect()
 }
 
 /// What a serve the host's executor dropped before its end leaves: [`Spawn`]
@@ -543,17 +525,15 @@ pub(crate) async fn start(
     watch: Arc<WriteWatch>,
     spawn: &dyn Spawn,
 ) -> Started {
-    let kinds = kinds(&planned.subscriptions);
     let (stop_handle, stop) = angzarr_bus::stop();
     let (told, said) = oneshot::channel();
-    let serving = (planned.launch)(core, held, watch, planned.subscriptions, stop, told);
+    let serving = (planned.launch)(core, held, watch, stop, told);
     let task = spawned(spawn, serving);
     match said.await {
         Ok(Ok(standing)) => Started::Serving(Hosted {
             stop: stop_handle,
             task: Some(task),
             standing,
-            kinds,
         }),
         Ok(Err(refused)) => {
             drop(task.ended().await);

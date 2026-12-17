@@ -43,7 +43,7 @@ use angzarr_embedded::{
     ids, Answer, Any, Bus, BusPolicy, CatchUpScope, Handled, Host, Outbox, PositionKey,
     PositionStore, Registry, Sampled, StreamRef, Time, Timestamp,
 };
-use angzarr_embedded_host::{App, BusSubscription};
+use angzarr_embedded_host::App;
 use angzarr_store_sqlite::{connect, SqliteStore};
 use test_dir::TestDir;
 use tokio::sync::oneshot;
@@ -543,14 +543,9 @@ async fn process(dir: &TestDir, registry: Registry) -> App<Arc<SqliteStore>> {
 
 /// A process serving a bus from the store, as a host serves one
 /// (`AppBuilder::bus_from_store`): its own connections to `dir`'s
-/// database, its App on `registry` with `subscription` on its bus, polled
-/// as `ticks` say.
-async fn serving(
-    dir: &TestDir,
-    registry: Registry,
-    subscription: BusSubscription,
-    ticks: Ticks,
-) -> App<Arc<SqliteStore>> {
+/// database, its App on `registry`, every receiver of it on its bus,
+/// polled as `ticks` say.
+async fn serving(dir: &TestDir, registry: Registry, ticks: Ticks) -> App<Arc<SqliteStore>> {
     let path = dir.join("state.db");
     let connections = connect::to_write(&path, &Default::default())
         .await
@@ -558,7 +553,7 @@ async fn serving(
     App::builder(Arc::new(SqliteStore::over(connections)), registry)
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
         .time_with(Arc::new(ticks))
-        .bus_from_store(Duration::from_secs(3600), [subscription])
+        .bus_from_store(Duration::from_secs(3600))
         .start()
         .await
         .expect("the serving process's app starts")
@@ -1002,17 +997,17 @@ async fn a_bus_from_the_store_delivers_what_another_process_commits() {
     let dir = shared_file();
     let a = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
     let (told, mut handed) = tokio::sync::mpsc::unbounded_channel();
-    let projector: Box<dyn DynProjectorHandler> = Box::new(Told(told));
-    let subscription =
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
+    let mut registry_b = registry(OneEvent::table(), OneEvent::player());
+    let descriptor = ComponentDescriptor {
+        name: PROJECTOR.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+            input_aggregates: vec!["table".to_string()],
+        })),
+    };
+    (registry_b.described_projector(descriptor, Told(told))).unwrap();
     let (ticks, mut begun) = Ticks::new();
-    let b = serving(
-        &dir,
-        registry(OneEvent::table(), OneEvent::player()),
-        subscription,
-        ticks.clone(),
-    )
-    .await;
+    let b = serving(&dir, registry_b, ticks.clone()).await;
     // B's feed began its first wait, then, given one poll, its second: it
     // has read the store and polled, and waits for the next poll.
     ticks.tick();
