@@ -37,9 +37,9 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
-    EventStore, Export, ExportRow, Head, Import, ImportRow, Imported, KeptLetter, LetterCounts,
-    LetterId, ListStreams, Mark, Outbox, OutboxEntry, PositionKey, PositionStore, Processed,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, RuntimeStore, Slice,
+    EventStore, Export, ExportRow, FeedCursors, Head, Import, ImportRow, Imported, KeptLetter,
+    LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, PositionKey, PositionStore,
+    Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, RuntimeStore, Slice,
     SnapshotStore, StoreError, StreamChange, StreamRef, Suspension, Uuid, Watch, WireStamp, Write,
     Written,
 };
@@ -1758,6 +1758,28 @@ impl CommitNotify for SqliteStore {
     }
 }
 
+/// Each follower's place in the feed, in table `feed_cursors` (migration
+/// 0015): one statement each, pushed to no follower (a cursor kept touches
+/// no stream, so a commit's doorbell has nothing to ring for).
+impl FeedCursors for SqliteStore {
+    async fn feed_cursor(&self, key: &str) -> Result<Option<ChangeCursor>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        let found = ex.rows(statements::feed_cursor(key)).await?;
+        let Some(row) = found.into_iter().next() else {
+            return Ok(None);
+        };
+        let cursor: Vec<u8> = row.try_get(0).map_err(unavailable)?;
+        Ok(Some(ChangeCursor::from_bytes(cursor)))
+    }
+
+    async fn keep_feed_cursor(&self, key: &str, cursor: &ChangeCursor) -> Result<(), StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.execute(statements::keep_feed_cursor(key, cursor.as_bytes())?)
+            .await?;
+        Ok(())
+    }
+}
+
 impl Changes for SqliteStore {
     /// The feed kept in the database, in the transactions of the commits it
     /// tells of: it survives a reopen and is the same to every process.
@@ -2157,3 +2179,7 @@ mod held_tests;
 #[cfg(test)]
 #[path = "runtime_state.test.rs"]
 mod runtime_state_tests;
+
+#[cfg(test)]
+#[path = "feed_cursors.test.rs"]
+mod feed_cursors_tests;

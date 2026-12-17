@@ -205,6 +205,54 @@ impl<T: Changes + ?Sized> Changes for std::sync::Arc<T> {
 /// ([`Changes::changed_through`]).
 pub const CHANGES_PAGE: usize = 1024;
 
+/// Opt-in: where a follower of the feed keeps its place, by key, in the
+/// store whose feed it follows: the bus's restart cursor (the owner's
+/// amendment of decision 14.166; angzarr-project's `bus-interface.md`
+/// §16.4, item 9), one per subscription, its name the key. A serve's
+/// start reads what changed since the cursor kept, and keeps a later one
+/// once nothing up to it is owed, so an event committed and never handed
+/// before a crash is handed at the next start.
+///
+/// It is the store's operational state, kept beside positions, never an
+/// event: a store with persistence keeps it as it keeps its feed, across
+/// a reopen (SQLite's table `feed_cursors`). A cursor is the bytes the feed
+/// made, kept and read back exactly; keeping one again under its key
+/// replaces the last, and keeping one touches no stream (the feed tells
+/// nothing of it). An export carries none: a cursor names one store's
+/// feed, which an import's store does not have.
+pub trait FeedCursors: MaybeSend + MaybeSync {
+    /// The cursor kept under `key`; `None` if none was.
+    fn feed_cursor(
+        &self,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<ChangeCursor>, StoreError>> + MaybeSend;
+
+    /// Keep `cursor` under `key`, in place of the last.
+    fn keep_feed_cursor(
+        &self,
+        key: &str,
+        cursor: &ChangeCursor,
+    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
+}
+
+/// A shared handle's cursors are its store's.
+impl<T: FeedCursors + ?Sized> FeedCursors for std::sync::Arc<T> {
+    fn feed_cursor(
+        &self,
+        key: &str,
+    ) -> impl Future<Output = Result<Option<ChangeCursor>, StoreError>> + MaybeSend {
+        (**self).feed_cursor(key)
+    }
+
+    fn keep_feed_cursor(
+        &self,
+        key: &str,
+        cursor: &ChangeCursor,
+    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
+        (**self).keep_feed_cursor(key, cursor)
+    }
+}
+
 #[cfg(all(test, feature = "memory", not(target_arch = "wasm32")))]
 #[path = "changes.test.rs"]
 mod tests;

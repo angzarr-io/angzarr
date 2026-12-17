@@ -12,9 +12,11 @@
 //! - it is **served** from the moment its transport says it is attached
 //!   in a serve (what is committed from then on is delivered) until that
 //!   serve returns or is dropped. Served is not caught up: a serve, a
-//!   rejoin or a restart catches nothing up (decision 14.166). A stream is
-//!   caught up when an event of it arrives (the lane fills it from its
-//!   position first), or when an operator triggers it;
+//!   rejoin or a restart catches up at most what changed since its
+//!   restart cursor (decision 14.166 as amended; [`Hub::restarting`](crate::Hub::restarting)),
+//!   asked as a triggered catch-up is. A stream is caught up when an event
+//!   of it arrives (the lane fills it from its position first), or when
+//!   an operator triggers it;
 //! - a stream is **held** from the moment its handler's failure keeps its
 //!   position at the failure (a handler's answer held, under any retry
 //!   policy, or a sequence missing at the retry cap, dead-lettered with the

@@ -128,6 +128,7 @@ where
         + angzarr_embedded::Watch
         + CommitNotify
         + Changes
+        + angzarr_embedded::angzarr_ports::FeedCursors
         + Send
         + Sync
         + 'static,

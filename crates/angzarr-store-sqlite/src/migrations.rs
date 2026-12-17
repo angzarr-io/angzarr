@@ -31,9 +31,7 @@ use sqlx::Connection;
 
 use crate::connect::{Backer, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{
-    backup_unbacked, backup_uncreatable, migrations_pending, unavailable, SqlError,
-};
+use crate::error::{backup_uncreatable, migrations_pending, unavailable, SqlError};
 use crate::returns::Returns;
 use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
 use crate::statements;
@@ -250,7 +248,8 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
 }
 
 /// Where and how a migration backs a store up: on a connection of the
-/// store's read units, named for `at`, taken by `backer` (none: refused).
+/// store's read units, named for `at`, taken by `backer` (none: no
+/// backup is taken).
 #[derive(Clone, Copy)]
 pub(crate) struct Backing<'a> {
     reads: &'a SqlitePool,
@@ -277,12 +276,12 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
 /// Back the store up as `backing` says, as it stands, through a read
 /// unit's connection: the caller holds the write lock on another, with
 /// nothing written yet, so this reads the store as it was. Named by the
-/// backer's time, made on its filesystem; with no backer, refused
-/// (`angzarr-store-sqlite-backup-unbacked`), nothing made.
+/// backer's time, made on its filesystem; with no backer, none is
+/// taken and the migration goes on (the owner's ruling).
 async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(), StoreError> {
     let level = applied.iter().map(|r| r.version).max().unwrap_or(0);
     let Some(backer) = backing.backer else {
-        return Err(backup_unbacked(backing.at));
+        return Ok(());
     };
     let dest = backup_path(backing.at, level, backer.time.now());
     let mut conn = backing

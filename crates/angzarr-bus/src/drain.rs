@@ -5,8 +5,8 @@
 //! say where each stream ends, and the bus reports each event it settles
 //! ([`Report`]). [`drain_to_heads`] reads the stream heads once, at the
 //! start, asks the serve to catch each stream a subscription is behind on
-//! up to its head ([`Standing::ask`]: a serve's start catches nothing up,
-//! decision 14.166), and returns a [`Stop`] that fires when every
+//! up to its head ([`Standing::ask`]: a serve's start catches up only what
+//! changed since its restart cursor, decision 14.166 as amended), and returns a [`Stop`] that fires when every
 //! subscription has handled up to them, with the report callback that
 //! watches for it: serve with both, and the serve ends having served what
 //! was there at the start (and anything the handlers' own work added in

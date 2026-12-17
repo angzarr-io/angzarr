@@ -33,8 +33,8 @@ use sea_query_binder::{SqlxBinder, SqlxValues};
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
-    Backfills, BulkLoad, Chain, Changes, DeadLetterReplays, DeadLetters, Events, Feed, Keyed,
-    Outbox, Positions, PragmaDataVersion, PragmaIntegrityCheck, RuntimeState, Snapshots,
+    Backfills, BulkLoad, Chain, Changes, DeadLetterReplays, DeadLetters, Events, Feed, FeedCursors,
+    Keyed, Outbox, Positions, PragmaDataVersion, PragmaIntegrityCheck, RuntimeState, Snapshots,
     SqliteMaster, SqlxMigrations, WireStamp,
 };
 use crate::Dialect;
@@ -1142,6 +1142,30 @@ pub(crate) fn touch(stream: StreamRef<'_>, purged: bool) -> Result<InsertStateme
             i64::from(purged).into(),
         ])
         .map_err(unavailable)?
+        .to_owned())
+}
+
+/// Row `(cursor)` of the cursor kept under `key`, if one is.
+pub(crate) fn feed_cursor(key: &str) -> SelectStatement {
+    Query::select()
+        .column(FeedCursors::Cursor)
+        .from(FeedCursors::Table)
+        .cond_where(Expr::col(FeedCursors::Key).eq(key))
+        .to_owned()
+}
+
+/// Keep `cursor` under `key`, in place of the last.
+pub(crate) fn keep_feed_cursor(key: &str, cursor: &[u8]) -> Result<InsertStatement, StoreError> {
+    Ok(Query::insert()
+        .into_table(FeedCursors::Table)
+        .columns([FeedCursors::Key, FeedCursors::Cursor])
+        .values([key.into(), cursor.to_vec().into()])
+        .map_err(unavailable)?
+        .on_conflict(
+            OnConflict::column(FeedCursors::Key)
+                .update_column(FeedCursors::Cursor)
+                .to_owned(),
+        )
         .to_owned())
 }
 

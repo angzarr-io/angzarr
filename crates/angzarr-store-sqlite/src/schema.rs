@@ -116,6 +116,14 @@ pub(crate) enum Feed {
     Identity,
 }
 
+/// Each follower's place in the change feed (migration 0015), by key.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum FeedCursors {
+    Table,
+    Key,
+    Cursor,
+}
+
 /// An import's mark (migration 0011), a row while its rows land.
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum BulkLoad {

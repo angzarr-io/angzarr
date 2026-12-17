@@ -331,6 +331,7 @@ fn supervisor(
         spawn,
         time,
         observer: unobserved(),
+        metrics: None,
     })
 }
 

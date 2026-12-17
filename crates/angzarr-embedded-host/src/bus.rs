@@ -36,9 +36,11 @@
 //! the host's timer and reset once a rejoined serve receives a message.
 //! Meanwhile its handlers are not served (the bus's standing clears as a
 //! serve ends) and the runtime's readiness is untouched. A rejoin, like a
-//! start, catches nothing up (decision 14.166): a stream is caught up when
-//! an event of it arrives, or by a catch-up an operator triggers
-//! ([`App::catch_up`](crate::App::catch_up)). Each failure
+//! start, catches up only what changed since each subscription's restart
+//! cursor, kept in the store, over the store's own transport and another
+//! alike (the owner's amendment of decision 14.166); any other stream is
+//! caught up when an event of it arrives, or by a catch-up an operator
+//! triggers ([`App::catch_up`](crate::App::catch_up)). Each failure
 //! is logged (`angzarr_embedded::log::serve_failed`), counted
 //! (`angzarr.serve_failed`, once for each subscription the serve served)
 //! and told to the host's report callback
@@ -81,7 +83,7 @@ use angzarr_embedded::angzarr_bus::{
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes};
+use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::{ComponentKind, RuntimeCondition};
 use angzarr_embedded::{
@@ -415,10 +417,12 @@ fn observed<S>(store: Arc<S>, core: &Core, watch: Arc<WriteWatch>) -> Observed<A
     Observed::new(store, core.conditions()).watched(watch)
 }
 
-/// The serve of a bus over `transport`, on `store`.
+/// The serve of a bus over `transport`, on `store`, each subscription the
+/// store keeps the positions of caught up at its serve's start on what
+/// changed since its restart cursor, kept in the store.
 pub(crate) fn over<S, P>(store: Arc<S>, transport: P) -> Launch
 where
-    S: Store + Outbox + Processed + ReadStore + Send + Sync + 'static,
+    S: Store + Outbox + Processed + ReadStore + Changes + FeedCursors + Send + Sync + 'static,
     P: PullTransport + Send + Sync + 'static,
     P::Error: Diagnostic,
 {
@@ -432,7 +436,8 @@ where
                 core.time(),
                 Duration::MAX,
                 Following::FullScan,
-            );
+            )
+            .restarting(&store, &store);
             let paused = Paused {
                 transport: Reported(transport),
                 conditions: core.conditions(),
@@ -457,6 +462,7 @@ where
         + Watch
         + CommitNotify
         + Changes
+        + FeedCursors
         + Send
         + Sync
         + 'static,
@@ -471,7 +477,8 @@ where
                 core.time(),
                 every,
                 Following::Changes(&store),
-            );
+            )
+            .restarting(&store, &store);
             let own = StoreTransport::new(&store, core.time(), every, Following::Changes(&store))
                 .pushed_by(&store);
             let paused = Paused {
