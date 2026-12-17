@@ -12,8 +12,11 @@
 //!
 //! - **on a bus**: its subscription's tracker is [`KeptPositions`], which
 //!   lists the projector's positions where a serve reads its marks, asks
-//!   it for one stream's where a drive reads that stream's mark, and
-//!   records nothing after it answers. [`Bus`](super::Bus) gives a
+//!   it for one stream's where a drive reads that stream's mark, records
+//!   nothing after it answers an event handled (the bus reads its mark
+//!   back, and reports one not past the event), and tells it to move past
+//!   an event it did not handle (SKIP, a letter deleted:
+//!   `ProjectorService.Advance`). [`Bus`](super::Bus) gives a
 //!   self-positioned projector's subscription this tracker itself;
 //! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
 //!   with a [`KeptPositions`]).
@@ -296,6 +299,12 @@ impl coded_diagnostic::Diagnostic for PositionsUnlisted {
 impl Positions for KeptPositions {
     fn atomic_with_outputs(&self) -> bool {
         false
+    }
+
+    /// It commits its position with its view: after it answers an event
+    /// handled, the bus reads it back, and records nothing.
+    fn self_recorded(&self) -> bool {
+        true
     }
 
     fn record<'a>(

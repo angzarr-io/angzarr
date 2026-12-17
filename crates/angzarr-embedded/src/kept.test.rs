@@ -359,12 +359,13 @@ fn nth(n: u128) -> CommandBook {
 }
 
 /// Why: where a projector is on a stream is read once per hand, by the
-/// bus deciding what to hand, and passed down with the item; a second read
-/// in the dispatch doubles every self-positioned projector's queries (one
-/// per event per projector, a database round trip each). Three calls on
-/// account 1, each driven: three events handed, three asks.
+/// bus deciding what to hand, and passed down with the item, and read back
+/// once after it answers handled (decision 14.172 as amended: a mark its
+/// commit did not move is reported); a third read in the dispatch adds a
+/// database round trip per event per projector. Three calls on account 1,
+/// each driven: three events handed, two asks each.
 #[test]
-fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once() {
+fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once_and_reads_it_back() {
     let store = MemoryStore::new();
     let viewed = Viewed::default();
     let ours = viewing(&viewed);
@@ -372,7 +373,7 @@ fn a_driven_hand_asks_a_self_positioned_projector_where_it_is_once() {
         handled(&store, &ours, nth(n), n as i64);
     }
     assert_eq!(viewed.handed(), [0, 1, 2], "each event handed once");
-    assert_eq!(viewed.db().asked, 3, "one ask per hand");
+    assert_eq!(viewed.db().asked, 6, "one ask per hand, one read back");
 }
 
 /// Why (decision 14.172): a projector that keeps its own position commits
@@ -872,10 +873,10 @@ async fn skip_advances_a_self_positioned_projector_past_the_event_it_failed_on()
         assert!(answered.is_ok(), "{answered:?}");
     }
     let stream = cover("account", 1);
-    assert!(
-        viewed.db().advanced.contains(&(1, Some(0))),
-        "told to move past 1 from 0: {:?}",
-        viewed.db().advanced
+    assert_eq!(
+        viewed.db().advanced,
+        [(1, Some(0))],
+        "told to move past 1 from 0, and past nothing it handled"
     );
     assert_eq!(viewed.handed(), [0, 1, 2], "1 handed once");
     assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");
@@ -918,10 +919,10 @@ fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
     let deleted = (kernel().delete_dead_letter(&store, letter.id, &at(50))).ready();
     assert_eq!(deleted.expect("deleted").answer, crate::Deleted::Removed);
     let stream = cover("account", 1);
-    assert!(
-        viewed.db().advanced.contains(&(1, Some(0))),
-        "told to move past 1 from 0: {:?}",
-        viewed.db().advanced
+    assert_eq!(
+        viewed.db().advanced,
+        [(1, Some(0))],
+        "told to move past 1 from 0, and past nothing it handled"
     );
     assert_eq!(viewed.handed(), [0, 1, 2], "the deleted event never again");
     assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");
