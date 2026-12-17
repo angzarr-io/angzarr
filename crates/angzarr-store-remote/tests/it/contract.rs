@@ -84,7 +84,7 @@ impl Served {
             .expect("connected");
         Served {
             store,
-            remote: RemoteStore::new(channel, None),
+            remote: RemoteStore::new(channel),
             commands: AtomicU64::new(0),
             _running: running,
         }

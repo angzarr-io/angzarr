@@ -59,18 +59,21 @@ fn subscriptions(writer: &Writer) -> Vec<Asked> {
         .collect()
 }
 
+/// The interceptor of [`RemoteStore::new`]'s store.
+type Plain = fn(tonic::Request<()>) -> Result<tonic::Request<()>, tonic::Status>;
+
 /// A feed over a store never dialled, with `queue` waiting, on the
 /// default settings.
-fn books(queue: Vec<Delivery>) -> Books<'static> {
+fn books(queue: Vec<Delivery>) -> Books<'static, Plain> {
     books_with(queue, SubscribeSettings::default())
 }
 
 /// A feed over a store never dialled, with `queue` waiting, on `settings`.
-fn books_with(queue: Vec<Delivery>, settings: SubscribeSettings) -> Books<'static> {
+fn books_with(queue: Vec<Delivery>, settings: SubscribeSettings) -> Books<'static, Plain> {
     let channel = Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
     // The test owns the store for the feed's whole life, so it is leaked
     // into a static.
-    let store: &'static RemoteStore = Box::leak(Box::new(RemoteStore::new(channel, None)));
+    let store: &'static RemoteStore = Box::leak(Box::new(RemoteStore::new(channel)));
     let state = State {
         queue: queue.into_iter().map(|d| (d, None)).collect(),
         ..State::default()
@@ -107,7 +110,7 @@ async fn a_run_subscribes_each_aggregate_once_on_every_timeline_from_its_own_mar
     for stream in [&a, &ax, &b] {
         writer.holds(stream.clone(), vec![page(0, 1)]);
     }
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let scope = Scope::of("a", &["b"]);
     let marks = [(a.clone(), 3), (ax.clone(), 1)];
     Subscribed {
@@ -132,7 +135,7 @@ async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
     let (one, two) = (cover("a", 1), cover("a", 2));
     writer.holds(one.clone(), vec![page(0, 1), page(1, 1)]);
     writer.holds(two.clone(), vec![page(0, 1)]);
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let scope = Scope::aggregate("a");
     let marks = [(one.clone(), 1)];
     Subscribed {
@@ -156,7 +159,7 @@ async fn received_events_are_delivered_in_order_and_a_repeat_is_dropped() {
     let writer = Writer::default();
     let a = cover("a", 1);
     writer.answers(vec![book(&a, 0..2)], Then::Hold);
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let scope = Scope::aggregate("a");
     let transport = Subscribed {
         store,
@@ -187,7 +190,7 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
     let writer = Writer::default();
     let a = cover("a", 1);
     writer.answers(vec![book(&a, 0..2)], Then::End);
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let scope = Scope::aggregate("a");
     let transport = Subscribed {
         store,
@@ -219,7 +222,7 @@ async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
     let a = cover("a", 1);
     writer.answers(vec![book(&a, 0..3)], Then::TooSlow);
     writer.answers(vec![book(&a, 3..4)], Then::Hold);
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let scope = Scope::aggregate("a");
     let transport = Subscribed {
         store,
@@ -250,7 +253,7 @@ async fn a_refused_resubscription_ends_the_run_in_an_error() {
     let a = cover("a", 1);
     writer.answers(vec![book(&a, 0..1)], Then::End);
     writer.answers(Vec::new(), Then::Refuse);
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let scope = Scope::aggregate("a");
     let transport = Subscribed {
         store,
@@ -423,7 +426,7 @@ async fn a_subscription_ended_again_and_again_backs_off_then_ends_the_run_in_its
     for _ in 0..4 {
         writer.answers(Vec::new(), Then::TooSlow);
     }
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let scope = Scope::aggregate("a");
     let settings = SubscribeSettings {
         resubscribe: angzarr_bus::RetryPolicy {

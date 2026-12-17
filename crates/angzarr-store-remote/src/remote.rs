@@ -1,8 +1,6 @@
 //! [`RemoteStore`]: a subscriber's reads of the writer's store, and its
 //! subscriptions.
 
-use std::fmt;
-
 use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
 use angzarr_proto::v1::{Cover, EventBook, Sequence};
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
@@ -11,41 +9,24 @@ use angzarr_proto_transport_distributed::v1::{
     query, subscribe_request, AggregateFrom, ListStreamsRequest, Query, SequenceRange,
     StreamCursor, SubscribeRequest,
 };
-use tonic::metadata::MetadataValue;
+use tonic::service::interceptor::InterceptedService;
+use tonic::service::Interceptor;
 use tonic::transport::Channel;
 use tonic::{Request, Status, Streaming};
-
-/// The credential a subscriber presents on every call, as the writer's gate
-/// identifies it. Never rendered.
-#[derive(Clone)]
-pub struct Bearer(String);
-
-impl Bearer {
-    /// `secret`, presented as `authorization: Bearer <secret>`.
-    pub fn new(secret: impl Into<String>) -> Bearer {
-        Bearer(secret.into())
-    }
-
-    /// The secret, for the one place that puts it on the wire.
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Debug for Bearer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Bearer(..)")
-    }
-}
 
 /// The writer's store, read from another process: `EventRead` over
 /// `EventQueryService.GetEvents`, `ListStreams` over its `ListStreams`, and
 /// an aggregate's live events over `EventStreamService.Subscribe`. It writes
 /// nothing. No connection is made until a call is.
+///
+/// It knows nothing of credentials: every call goes through the host's
+/// interceptor `I` (tonic's [`Interceptor`]; angzarr-proto-transport-
+/// distributed's `BearerInterceptor` presents a bearer for the writer's
+/// gate). [`RemoteStore::new`]'s passes each call through as it is.
 #[derive(Clone)]
-pub struct RemoteStore {
+pub struct RemoteStore<I = fn(Request<()>) -> Result<Request<()>, Status>> {
     channel: Channel,
-    bearer: Option<Bearer>,
+    interceptor: I,
 }
 
 /// A call that did not come back as an answer, as the store's own error:
@@ -69,20 +50,24 @@ pub(crate) fn cursor(cover: &Cover, next: u64) -> StreamCursor {
 }
 
 impl RemoteStore {
-    /// A store reached over `channel` presenting `bearer`.
-    pub fn new(channel: Channel, bearer: Option<Bearer>) -> RemoteStore {
-        RemoteStore { channel, bearer }
+    /// A store reached over `channel`, its calls as they are.
+    pub fn new(channel: Channel) -> RemoteStore {
+        RemoteStore::intercepted(channel, Ok)
+    }
+}
+
+impl<I: Interceptor + Clone> RemoteStore<I> {
+    /// A store reached over `channel`, every call through `interceptor`.
+    pub fn intercepted(channel: Channel, interceptor: I) -> RemoteStore<I> {
+        RemoteStore {
+            channel,
+            interceptor,
+        }
     }
 
-    /// `message`, presenting the bearer.
-    fn presenting<T>(&self, message: T) -> Request<T> {
-        let mut request = Request::new(message);
-        if let Some(bearer) = &self.bearer {
-            if let Ok(value) = MetadataValue::try_from(format!("Bearer {}", bearer.as_str())) {
-                request.metadata_mut().insert("authorization", value);
-            }
-        }
-        request
+    /// The channel, through the interceptor.
+    fn service(&self) -> InterceptedService<Channel, I> {
+        InterceptedService::new(self.channel.clone(), self.interceptor.clone())
     }
 
     /// Subscribe to every stream of `aggregate` on every timeline (main and
@@ -96,14 +81,14 @@ impl RemoteStore {
         aggregate: &str,
         seen: Vec<StreamCursor>,
     ) -> Result<Streaming<EventBook>, StoreError> {
-        let request = self.presenting(SubscribeRequest {
+        let request = Request::new(SubscribeRequest {
             target: Some(subscribe_request::Target::Aggregate(AggregateFrom {
                 aggregate: aggregate.to_string(),
                 seen,
                 edition: None,
             })),
         });
-        Ok(EventStreamServiceClient::new(self.channel.clone())
+        Ok(EventStreamServiceClient::new(self.service())
             .subscribe(request)
             .await
             .map_err(|status| unavailable(&status))?
@@ -111,14 +96,14 @@ impl RemoteStore {
     }
 }
 
-impl ListStreams for RemoteStore {
-    /// Every stream of `aggregate` (every aggregate when `None`) the bearer may
-    /// see, every timeline's, in the store's order.
+impl<I: Interceptor + Clone + Send + Sync> ListStreams for RemoteStore<I> {
+    /// Every stream of `aggregate` (every aggregate when `None`) the caller
+    /// may see, every timeline's, in the store's order.
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let request = self.presenting(ListStreamsRequest {
+        let request = Request::new(ListStreamsRequest {
             aggregate: aggregate.map(str::to_string),
         });
-        let mut heads = EventQueryServiceClient::new(self.channel.clone())
+        let mut heads = EventQueryServiceClient::new(self.service())
             .list_streams(request)
             .await
             .map_err(|status| unavailable(&status))?
@@ -136,14 +121,14 @@ impl ListStreams for RemoteStore {
     }
 }
 
-impl EventRead for RemoteStore {
+impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
     async fn read(
         &self,
         stream: StreamRef<'_>,
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        let request = self.presenting(Query {
+        let request = Request::new(Query {
             cover: Some(stream.to_cover()),
             selection: Some(query::Selection::Range(SequenceRange {
                 lower: Some(Sequence::at(from)),
@@ -151,7 +136,7 @@ impl EventRead for RemoteStore {
             })),
             correlation_id: None,
         });
-        let mut books = EventQueryServiceClient::new(self.channel.clone())
+        let mut books = EventQueryServiceClient::new(self.service())
             .get_events(request)
             .await
             .map_err(|status| unavailable(&status))?

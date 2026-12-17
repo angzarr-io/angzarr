@@ -23,7 +23,10 @@ use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Endpoint, Server};
 use tonic::{Request, Response, Status};
 
-use crate::{Bearer, RemoteStore};
+use tonic::service::Interceptor;
+use tonic::transport::Channel;
+
+use crate::RemoteStore;
 
 type Answers<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
@@ -104,19 +107,32 @@ impl Writer {
         held.asked.push(asked);
     }
 
-    /// Served on loopback; a store reaching it, presenting `bearer`. The
+    /// Served on loopback; a store reaching it, its calls as they are. The
     /// server lives as long as the test's runtime.
-    pub async fn serve(&self, bearer: Option<Bearer>) -> RemoteStore {
+    pub async fn serve(&self) -> RemoteStore {
+        RemoteStore::new(self.channel())
+    }
+
+    /// Served on loopback; a store reaching it, every call through
+    /// `interceptor`.
+    pub async fn serve_intercepted<I: Interceptor + Clone>(
+        &self,
+        interceptor: I,
+    ) -> RemoteStore<I> {
+        RemoteStore::intercepted(self.channel(), interceptor)
+    }
+
+    /// Served on loopback; a channel to it.
+    fn channel(&self) -> Channel {
         let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = incoming.local_addr().unwrap();
         let router = Server::builder()
             .add_service(EventQueryServiceServer::new(self.clone()))
             .add_service(EventStreamServiceServer::new(self.clone()));
         tokio::spawn(router.serve_with_incoming(incoming));
-        let channel = Endpoint::from_shared(format!("http://{address}"))
+        Endpoint::from_shared(format!("http://{address}"))
             .unwrap()
-            .connect_lazy();
-        RemoteStore::new(channel, bearer)
+            .connect_lazy()
     }
 }
 

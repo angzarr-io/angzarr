@@ -113,7 +113,7 @@ pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
 };
-pub use coordinator::{BearerNotText, RemoteCoordinator};
+pub use coordinator::RemoteCoordinator;
 pub use error::{Embedded, HostError};
 pub use exposure::{Arrival, NotExposed, Unserved};
 pub use host::{runtime_socket_dir, ChildExit, Host, Launcher};
@@ -141,7 +141,6 @@ pub const EN_US: (&str, &str) = (
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let mut samples = error::diagnostic_samples();
     samples.extend(exposure::diagnostic_samples());
-    samples.extend(coordinator::diagnostic_samples());
     samples.extend(config::diagnostic_samples());
     samples
 }

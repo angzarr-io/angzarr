@@ -27,12 +27,21 @@
 //!   answers, `DISTRIBUTED_REASON_*` (decision 14.104), with their `args()`
 //!   and `surface()`, [`REASONS_EN_US`] and [`reason_key_args`].
 //!
+//! - [`BearerInterceptor`]: a client's bearer credential, as tonic's
+//!   `Interceptor`, refused at construction when a header cannot carry it
+//!   ([`BearerNotText`]). The clients take it, or any interceptor, from
+//!   the host.
+//!
 //! [`angzarr_proto`] and [`angzarr_proto_component`] are re-exported; the
 //! services the distributed layer calls remote handlers by are
 //! angzarr-proto-component's stubs, which need its `services` feature.
 
 pub use angzarr_proto;
 pub use angzarr_proto_component;
+
+mod bearer;
+
+pub use bearer::{BearerInterceptor, BearerNotText};
 
 /// The official CloudEvents Protobuf Format (`io.cloudevents.v1`; decision
 /// 14.108), vendored verbatim in the spec: what `CloudEventsResponse`

@@ -12,8 +12,13 @@
 //!   it is unchanged: its gap recovery reads the writer's store through
 //!   `RemoteStore`, and it de-duplicates by stream sequence.
 //! - `RemoteStore`: `EventRead` over `EventQueryService.GetEvents` and
-//!   `ListStreams` over its `ListStreams` (with the aggregate filter), behind
-//!   the writer's bearer gate. It writes nothing.
+//!   `ListStreams` over its `ListStreams` (with the aggregate filter). It
+//!   writes nothing.
+//!
+//! Neither knows credentials: the writer's gate identifies a subscriber by
+//! what the host's tonic `Interceptor` puts on each call
+//! (`RemoteStore::intercepted`; angzarr-proto-transport-distributed's
+//! `BearerInterceptor` for a bearer).
 //!
 //! Events only: no presence, and no credit protocol beyond the transport's
 //! own flow control.
@@ -25,5 +30,5 @@ mod transport;
 #[path = "writer.test.rs"]
 mod writer;
 
-pub use remote::{Bearer, RemoteStore};
+pub use remote::RemoteStore;
 pub use transport::{SubscribeSettings, SubscribeTransport};

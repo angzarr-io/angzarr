@@ -23,6 +23,7 @@ use angzarr_ports::{ListStreams, StoreError};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt, StreamMap};
+use tonic::service::Interceptor;
 use tonic::Status;
 
 /// How a [`SubscribeTransport`] paces its reads: each a host's to set,
@@ -100,20 +101,20 @@ impl Default for SubscribeSettings {
 /// between, it backs off ([`SubscribeSettings::resubscribe`]), and at the
 /// policy's cap the run ends in the writer's status. A stop takes nothing
 /// new once the delivery in its handler settles.
-pub struct SubscribeTransport {
-    pumped: Pumped<Subscribed>,
+pub struct SubscribeTransport<I = fn(tonic::Request<()>) -> Result<tonic::Request<()>, Status>> {
+    pumped: Pumped<Subscribed<I>>,
 }
 
-impl SubscribeTransport {
-    /// A transport over `store` (where the bus reads, too), on the default
-    /// [`SubscribeSettings`].
-    pub fn new(store: &RemoteStore) -> SubscribeTransport {
+impl<I: Interceptor + Clone + Send + Sync> SubscribeTransport<I> {
+    /// A transport over `store` (where the bus reads, too, through the same
+    /// interceptor), on the default [`SubscribeSettings`].
+    pub fn new(store: &RemoteStore<I>) -> SubscribeTransport<I> {
         SubscribeTransport::with(store, SubscribeSettings::default())
     }
 
-    /// A transport over `store` (where the bus reads, too), paced as
-    /// `settings` say.
-    pub fn with(store: &RemoteStore, settings: SubscribeSettings) -> SubscribeTransport {
+    /// A transport over `store` (where the bus reads, too, through the same
+    /// interceptor), paced as `settings` say.
+    pub fn with(store: &RemoteStore<I>, settings: SubscribeSettings) -> SubscribeTransport<I> {
         SubscribeTransport {
             pumped: Pumped::new(Subscribed {
                 store: store.clone(),
@@ -123,7 +124,7 @@ impl SubscribeTransport {
     }
 }
 
-impl Transport for SubscribeTransport {
+impl<I: Interceptor + Clone + Send + Sync + 'static> Transport for SubscribeTransport<I> {
     type Error = StoreError;
 
     fn run<'a, K: Sink>(
@@ -137,20 +138,20 @@ impl Transport for SubscribeTransport {
 }
 
 /// The subscriptions as a pull transport: opens a [`Books`] feed per run.
-struct Subscribed {
-    store: RemoteStore,
+struct Subscribed<I> {
+    store: RemoteStore<I>,
     settings: SubscribeSettings,
 }
 
-impl PullTransport for Subscribed {
+impl<I: Interceptor + Clone + Send + Sync> PullTransport for Subscribed<I> {
     type Token = Delivery;
     type Error = StoreError;
     type Feed<'t>
-        = Books<'t>
+        = Books<'t, I>
     where
         Self: 't;
 
-    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Books<'t>, StoreError> {
+    async fn open<'t>(&'t self, opening: Opening<'_>) -> Result<Books<'t, I>, StoreError> {
         let mut state = State::default();
         for (cover, mark) in opening.marks {
             state
@@ -178,7 +179,7 @@ impl PullTransport for Subscribed {
     }
 }
 
-impl Subscribed {
+impl<I: Interceptor + Clone + Send + Sync> Subscribed<I> {
     /// Each stream of `aggregate` the writer lists, every timeline's, that
     /// `state` holds no mark for, received up to the head the listing
     /// answered for it (`StreamHead`, decision 14.166).
@@ -217,8 +218,8 @@ struct State {
 }
 
 /// One run's deliveries.
-struct Books<'s> {
-    store: &'s RemoteStore,
+struct Books<'s, I> {
+    store: &'s RemoteStore<I>,
     /// The aggregates the run subscribes to, one subscription each (every
     /// timeline), keyed by index.
     aggregates: Vec<String>,
@@ -253,7 +254,7 @@ fn delivery(stream: &Cover, page: angzarr_proto::v1::EventPage) -> Delivery {
     }
 }
 
-impl Books<'_> {
+impl<I: Interceptor + Clone + Send + Sync> Books<'_, I> {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -367,7 +368,7 @@ impl Books<'_> {
     }
 }
 
-impl Feed for Books<'_> {
+impl<I: Interceptor + Clone + Send + Sync> Feed for Books<'_, I> {
     type Token = Delivery;
     type Error = StoreError;
 

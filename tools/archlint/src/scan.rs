@@ -16,7 +16,8 @@ use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, Item, ItemUse, Token, UseTree};
 
-use crate::model::{Edge, Model, Scope};
+use crate::declared;
+use crate::model::{Declared, Edge, Model, Scope};
 
 const ALIAS_DEPTH: usize = 16;
 
@@ -56,6 +57,8 @@ pub struct Scanner {
     workspace_crates: BTreeSet<String>,
     refs: Vec<RawRef>,
     edges: Vec<Edge>,
+    pub_traits: Vec<Declared>,
+    cfg_test_fields: Vec<Declared>,
     warnings: Vec<String>,
 }
 
@@ -69,6 +72,8 @@ impl Scanner {
             workspace_crates: BTreeSet::new(),
             refs: Vec::new(),
             edges: Vec::new(),
+            pub_traits: Vec::new(),
+            cfg_test_fields: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -134,6 +139,8 @@ impl Scanner {
 
     pub fn finish(mut self) -> (Model, Vec<String>) {
         let refs = std::mem::take(&mut self.refs);
+        let pub_traits = std::mem::take(&mut self.pub_traits);
+        let cfg_test_fields = std::mem::take(&mut self.cfg_test_fields);
         let mut edges = std::mem::take(&mut self.edges);
         for r in &refs {
             let home = self
@@ -164,8 +171,19 @@ impl Scanner {
                 .collect(),
             workspace_crates: self.workspace_crates.clone(),
             edges,
+            pub_traits: self.relative_all(pub_traits),
+            cfg_test_fields: self.relative_all(cfg_test_fields),
         };
         (model, self.warnings)
+    }
+
+    /// `declared`, each file relative to the workspace root, sorted.
+    fn relative_all(&self, mut declared: Vec<Declared>) -> Vec<Declared> {
+        for d in &mut declared {
+            d.file = self.relative(&d.file);
+        }
+        declared.sort();
+        declared
     }
 
     fn read(&self, path: &Path) -> Option<String> {
@@ -209,6 +227,11 @@ impl Scanner {
             } else {
                 ctx.scope
             };
+            if scope == Scope::Lib {
+                let (traits, fields) = declared::of(item, &ctx.module, &ctx.file);
+                self.pub_traits.extend(traits);
+                self.cfg_test_fields.extend(fields);
+            }
             match item {
                 Item::Mod(m) => self.walk_mod(root, ctx, m, scope)?,
                 Item::Use(u) => self.record_use(ctx, u, scope, true),

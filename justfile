@@ -212,6 +212,16 @@ local-pins-checkout flag:
 archlint:
     cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance --package spool
 
+# Not in `lint` or `check` while the tree still violates it.
+# CLAUDE.md's one-trait rule: each `pub trait` name more than one crate declares
+archlint-duplicate-traits:
+    cargo run -q -p archlint -- --duplicate-traits
+
+# Not in `lint` or `check` while the tree still violates it.
+# CLAUDE.md's test-seam rule: each `#[cfg(test)]` field of a library struct
+lint-cfg-test-fields:
+    cargo run -q -p archlint -- --cfg-test-fields
+
 # The router for the browser (wasm32-unknown-unknown).
 wasm-router:
     cargo build --release --target wasm32-unknown-unknown --package angzarr-router

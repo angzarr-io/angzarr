@@ -332,10 +332,6 @@ impl<S: EventStore> EventStore for Retained<'_, S> {
         self.store.covers(aggregate).await
     }
 
-    async fn health(&self) -> Result<(), StoreError> {
-        self.store.health().await
-    }
-
     fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
         self.store.outbox()
     }

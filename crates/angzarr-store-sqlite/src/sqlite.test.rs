@@ -863,7 +863,7 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
 /// `begin_with` is then refused for good (and whose reads would see the
 /// orphan's uncommitted writes). A store in memory has one connection, so
 /// the next call takes that very one: it finds it outside any transaction,
-/// the default `health` probe reports healthy, and a write lands.
+/// and a write lands.
 #[tokio::test]
 async fn a_connection_given_back_inside_a_transaction_is_rolled_back_before_reuse() {
     let s = stream(1);
@@ -876,7 +876,6 @@ async fn a_connection_given_back_inside_a_transaction_is_rolled_back_before_reus
         "given back outside any transaction"
     );
     drop(conn);
-    assert_eq!(store.health().await, Ok(()));
     assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
 }
 
@@ -3800,29 +3799,6 @@ mod changes {
     angzarr_ports::changes_contract!(#[tokio::test], File::new());
     angzarr_ports::changes_contract!(retention, #[tokio::test], File::new());
     angzarr_ports::changes_contract!(editions, #[tokio::test], File::new());
-}
-
-/// A store that can serve a read is healthy: a probe that failed a working
-/// store would take a good daemon out of service.
-#[tokio::test]
-async fn a_working_store_is_healthy() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    assert_eq!(store.health().await, Ok(()));
-}
-
-/// The health probe must go to the backing file: a database whose events
-/// table is gone answers unavailable, not healthy, so the daemon reports
-/// the persistence it cannot use.
-#[tokio::test]
-async fn a_store_whose_database_is_broken_is_unavailable() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    tamper(&path, "DROP TABLE events").await;
-    assert!(
-        matches!(store.health().await, Err(StoreError::Unavailable { .. })),
-        "a broken database is unavailable"
-    );
 }
 
 /// Why: readiness counts every component's letters in one call

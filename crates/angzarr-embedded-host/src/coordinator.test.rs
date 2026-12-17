@@ -10,7 +10,10 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{ids, Answered, CoordinatorPort};
 use angzarr_proto::v1::reason_args as args;
 
-use super::{BearerNotText, RemoteCoordinator};
+use angzarr_proto_transport_distributed::BearerInterceptor;
+use tonic::{Request, Status};
+
+use super::RemoteCoordinator;
 use crate::served::{
     any, cover, nowhere, serve, table_full, Coordinated, AGGREGATE, ARRIVE, ARRIVED, OVERFILL,
     SEAT, SEATED, TOKEN,
@@ -48,11 +51,14 @@ fn fact(n: u8, type_url: &str, origin: &str) -> ReferenceBook {
     }
 }
 
-/// The port to `served`, presenting the gate's token.
-async fn port(served: &Coordinated) -> RemoteCoordinator {
-    RemoteCoordinator::new(served.channel().await)
-        .presenting(TOKEN)
-        .expect("a visible-ASCII token")
+/// The port to `served`, presenting the gate's token as a bearer.
+async fn port(served: &Coordinated) -> RemoteCoordinator<BearerInterceptor> {
+    RemoteCoordinator::intercepted(served.channel().await, bearer())
+}
+
+/// The gate's token, as a bearer interceptor.
+fn bearer() -> BearerInterceptor {
+    BearerInterceptor::new(TOKEN).expect("a visible-ASCII token")
 }
 
 /// An accepted answer's events and delivery. Panics on a refusal.
@@ -157,9 +163,7 @@ async fn a_typed_refusal_comes_back_as_the_refused_answer() {
 /// runner's outage handling take it; never a bug or a refusal.
 #[tokio::test]
 async fn an_unreachable_coordinator_is_a_retryable_error() {
-    let port = RemoteCoordinator::new(nowhere())
-        .presenting(TOKEN)
-        .expect("a visible-ASCII token");
+    let port = RemoteCoordinator::intercepted(nowhere(), bearer());
 
     let failed = port
         .handle(command(5, SEAT, 5))
@@ -195,19 +199,24 @@ async fn without_the_bearer_the_gate_refuses_and_nothing_is_written() {
     assert!(served.events(&cover(6)).await.is_empty());
 }
 
-/// WHY: an `authorization` header carries visible ASCII only. A secret it
-/// cannot carry is refused when the port is built, under the spec's key
-/// (decision 14.157), never sent mangled or dropped silently.
+/// WHY: the port knows nothing of credentials: what the server's gate
+/// identifies is whatever the host's own interceptor adds to each call, so
+/// a host may present its credential however it likes, and the gate
+/// admits it.
 #[tokio::test]
-async fn a_secret_a_header_cannot_carry_is_refused_when_the_port_is_built() {
-    let built = RemoteCoordinator::new(nowhere()).presenting("line\nbreak");
+async fn the_gate_identifies_the_credential_the_hosts_interceptor_adds() {
+    let served = serve().await;
+    let present = |mut request: Request<()>| -> Result<Request<()>, Status> {
+        let value = format!("Bearer {TOKEN}").parse().expect("visible ASCII");
+        request.metadata_mut().insert("authorization", value);
+        Ok(request)
+    };
+    let port = RemoteCoordinator::intercepted(served.channel().await, present);
 
-    assert_eq!(built.err(), Some(BearerNotText));
-    assert_eq!(
-        coded_diagnostic::Diagnostic::code(&BearerNotText),
-        "ANGZARR_REASON_BEARER_NOT_TEXT"
-    );
-    assert!(coded_diagnostic::Diagnostic::args(&BearerNotText).is_empty());
+    let (events, _) = accepted(port.handle(command(20, SEAT, 20)).await.expect("admitted"));
+
+    assert_eq!(payloads(&events), [any(SEATED).type_url]);
+    assert_eq!(served.events(&cover(20)).await.len(), 1);
 }
 
 /// WHY: a policy step into a remote aggregate goes by `Handle` too, with its

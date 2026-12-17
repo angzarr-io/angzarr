@@ -440,6 +440,7 @@ dependencies = [
  "angzarr-proto",
  "angzarr-proto-component",
  "bytes",
+ "coded-diagnostic",
  "prost",
  "prost-build",
  "prost-types",
