@@ -25,10 +25,9 @@
 //!   (re-affirmed 2026-10-28: U2 rejected).
 //! - **RULED(6) Positions** are the next sequence, `u64`, 0 when never
 //!   written.
-//! - **RULED(7, 8, 18, A, U1) NO UNIT OF WORK** (the owner, 2026-10-28: the
-//!   cross-stream unit was cascade, and a step-scoped unit is "just
-//!   write"). `UnitOfWork`, `Unit`, `UnitPurge`, the dyn unit, `UnitBusy`
-//!   and `UnitStreamBound` are gone. A step makes ONE atomic
+//! - **RULED(7, 8, 18, A, U1) NO UNIT OF WORK** (the owner, 2026-10-28:
+//!   there is no cross-stream unit, and a step-scoped unit is "just
+//!   write"). There is no unit type. A step makes ONE atomic
 //!   `EventStore::write`: optionally one stream's pages at an expected
 //!   length, with its positions and outbox entries, all landing or none;
 //!   no transaction is held open, and a race is caught by the expected

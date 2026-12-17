@@ -5,8 +5,8 @@
 //! `async fn`. Stores take `&self`, so one handle is shared (`Arc`) and a
 //! store does its own locking.
 //!
-//! **There is no unit of work** (the owner's ruling, 2026-10-28: a
-//! cross-stream unit was cascade, and a step-scoped one is "just write").
+//! **There is no unit of work** (the owner's ruling, 2026-10-28: there is
+//! no cross-stream unit, and a step-scoped one is "just write").
 //! A handling step makes ONE atomic [`EventStore::write`]: optionally one
 //! stream's events at an expected length, with the step's positions,
 //! outbox entries and dead letters, landing together or not at all. No transaction is held
