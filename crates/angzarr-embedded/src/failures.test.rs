@@ -65,23 +65,23 @@ fn a_halt_stays_until_no_letter_holds_the_handler() {
     let memory = RuntimeMemory::new();
     let park = setting(OnHandlerFailure::Park, 1);
     assert!(
-        !memory.halted("p", (park, 1), &Unmeasured),
+        !memory.settle("p", (park, 1), &Unmeasured),
         "within the bound"
     );
     assert!(
-        memory.halted("p", (park, 2), &Unmeasured),
+        memory.settle("p", (park, 2), &Unmeasured),
         "past it: halted"
     );
     assert!(
-        memory.halted("p", (park, 1), &Unmeasured),
+        memory.settle("p", (park, 1), &Unmeasured),
         "one letter cleared: still halted"
     );
     assert!(
-        !memory.halted("p", (park, 0), &Unmeasured),
+        !memory.settle("p", (park, 0), &Unmeasured),
         "the last cleared: runs again"
     );
     assert!(
-        !memory.halted("p", (park, 1), &Unmeasured),
+        !memory.settle("p", (park, 1), &Unmeasured),
         "a fresh park within the bound"
     );
 }
@@ -94,10 +94,10 @@ fn a_halt_stays_until_no_letter_holds_the_handler() {
 fn a_fresh_memory_re_derives_a_halt_from_the_letters() {
     let park = setting(OnHandlerFailure::Park, 1);
     let halt = setting(OnHandlerFailure::Halt, 1);
-    assert!(RuntimeMemory::new().halted("p", (park, 2), &Unmeasured));
-    assert!(!RuntimeMemory::new().halted("p", (park, 1), &Unmeasured));
-    assert!(RuntimeMemory::new().halted("p", (halt, 1), &Unmeasured));
-    assert!(!RuntimeMemory::new().halted("p", (halt, 0), &Unmeasured));
+    assert!(RuntimeMemory::new().halted("p", (park, 2)));
+    assert!(!RuntimeMemory::new().halted("p", (park, 1)));
+    assert!(RuntimeMemory::new().halted("p", (halt, 1)));
+    assert!(!RuntimeMemory::new().halted("p", (halt, 0)));
 }
 
 /// One handler's halt is its own. Guards a halt keyed by nothing.
@@ -105,9 +105,9 @@ fn a_fresh_memory_re_derives_a_halt_from_the_letters() {
 fn a_halt_is_one_handlers() {
     let memory = RuntimeMemory::new();
     let park = setting(OnHandlerFailure::Park, 1);
-    assert!(memory.halted("p", (park, 2), &Unmeasured));
-    assert!(!memory.halted("q", (park, 1), &Unmeasured));
-    assert!(memory.halted("p", (park, 1), &Unmeasured));
+    assert!(memory.settle("p", (park, 2), &Unmeasured));
+    assert!(!memory.settle("q", (park, 1), &Unmeasured));
+    assert!(memory.settle("p", (park, 1), &Unmeasured));
 }
 
 /// Decision 14.165: an inline transient hold is memory, named until the
@@ -153,19 +153,19 @@ fn a_change_of_what_the_memory_holds_resolves_a_wait() {
     assert!(!resolves(&|m| m.release("p", &stream(1))), "nothing held");
     assert!(
         resolves(&|m| {
-            m.halted("p", (park, 2), &Unmeasured);
+            m.settle("p", (park, 2), &Unmeasured);
         }),
         "halted"
     );
     assert!(
         !resolves(&|m| {
-            m.halted("p", (park, 2), &Unmeasured);
+            m.settle("p", (park, 2), &Unmeasured);
         }),
         "still halted"
     );
     assert!(
         resolves(&|m| {
-            m.halted("p", (park, 0), &Unmeasured);
+            m.settle("p", (park, 0), &Unmeasured);
         }),
         "cleared"
     );
@@ -181,12 +181,39 @@ fn each_halt_and_its_clearing_is_gauged_once() {
     let park = setting(OnHandlerFailure::Park, 1);
     let memory = RuntimeMemory::new();
     let recorder = Recorder::new();
-    assert!(!memory.halted("p", (park, 1), &recorder));
+    assert!(!memory.settle("p", (park, 1), &recorder));
     assert_eq!(recorder.halted("p"), None, "within the bound: no change");
-    assert!(memory.halted("p", (park, 2), &recorder));
-    assert!(memory.halted("p", (park, 1), &recorder));
+    assert!(memory.settle("p", (park, 2), &recorder));
+    assert!(memory.settle("p", (park, 1), &recorder));
     assert_eq!(recorder.halted("p"), Some(true));
-    assert!(!memory.halted("p", (park, 0), &recorder));
+    assert!(!memory.settle("p", (park, 0), &recorder));
     assert_eq!(recorder.halted("p"), Some(false));
     assert_eq!(recorder.measures().len(), 2, "one per change");
+}
+
+/// Decisions 14.164 and 14.165: asking whether a handler is halted changes
+/// nothing, whatever count it is asked with: a halted handler asked at no
+/// parked stream, or under SKIP, stays halted and nothing is gauged; and
+/// raising a halt never lifts one. Guards a read that lifts a halt, which
+/// a read made between a failure's halt and its mark's write would do,
+/// and a raise below the bound that undoes a halt still held.
+#[test]
+fn asking_whether_a_handler_is_halted_changes_nothing() {
+    let park = setting(OnHandlerFailure::Park, 1);
+    let skip = setting(OnHandlerFailure::Skip, 1);
+    let memory = RuntimeMemory::new();
+    let recorder = Recorder::new();
+    assert!(memory.raise("p", (park, 2), &recorder));
+    assert!(!memory.halted("p", (park, 0)), "no mark counted");
+    assert!(!memory.halted("p", (skip, 2)), "under SKIP");
+    assert!(
+        memory.halted("p", (park, 1)),
+        "kept halted within the bound"
+    );
+    assert!(memory.is_halted("p"), "the reads left it halted");
+    assert!(
+        memory.raise("p", (park, 1), &recorder),
+        "a raise lifts nothing"
+    );
+    assert_eq!(recorder.measures().len(), 1, "the halt alone gauged");
 }

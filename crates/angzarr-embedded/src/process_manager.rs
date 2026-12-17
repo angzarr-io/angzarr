@@ -478,14 +478,18 @@ impl Run<'_> {
             if done {
                 let at = placed_at(order.trigger());
                 let park = match clearing.parks {
-                    true => self.parked_after(port, owner.name(), at).await,
+                    true => self.parked_after(owner.name(), at),
                     false => None,
                 };
                 let claim = clearing.claims;
                 let cleared = port.clear_entry(owner.name(), &entry.id, (at, park), claim);
-                if let Err(e) = cleared.await {
-                    let store = StepError::Kernel(KernelError::Store(e));
-                    failed = Some(keep_failure(failed, (path.clone(), store)));
+                match cleared.await {
+                    Ok(()) if park.is_some() => self.alert_halt(port, owner.name()).await,
+                    Ok(()) => {}
+                    Err(e) => {
+                        let store = StepError::Kernel(KernelError::Store(e));
+                        failed = Some(keep_failure(failed, (path.clone(), store)));
+                    }
                 }
             }
             if let Some(error) = error {

@@ -29,7 +29,9 @@
 use std::fmt;
 
 use crate::driver::Driver;
+use crate::kept::KeptPositions;
 use crate::Outbox;
+use angzarr_bus::Positions as _;
 
 use angzarr_ports::{
     Against, CountsAgainst, DeadLetterAt, DeadLetterStore, KeptLetter, LetterId, ListStreams, Mark,
@@ -211,9 +213,12 @@ impl<'k> Kernel<'k> {
             });
         };
         let handler = kept.letter.letter.source_component.as_str();
-        let held = held_at(store, &kept).await.map_err(unavailable)?;
+        let held = self.held_at(store, &kept).await.map_err(unavailable)?;
         let ids = [id];
-        let marks: Vec<Mark<'_>> = (held.iter())
+        // A projector keeping its own position (decision 14.172) has none
+        // in the store to move: its letter is removed alone.
+        let tracked = self.kept(handler).is_none();
+        let marks: Vec<Mark<'_>> = (held.iter().filter(|_| tracked))
             .map(|held| Mark {
                 stream: held.stream,
                 expected: held.position,
@@ -330,7 +335,7 @@ impl<'k> Kernel<'k> {
                 let Some(receiver) = receiver(self.registry, letter) else {
                     return Ok(receiver_unknown(letter, sampled));
                 };
-                match held_at(store, kept).await.map_err(unavailable)? {
+                match self.held_at(store, kept).await.map_err(unavailable)? {
                     Some(held) => self.rehand(store, kept, &held, sampled).await,
                     None => {
                         // A held replay keeps the instant it was asked
@@ -389,12 +394,16 @@ impl<'k> Kernel<'k> {
         let mut port = self.port(store, &letters);
         let projector = (self.registry.projectors().iter()).any(|entry| entry.name == handler);
         let ran = match projector {
-            true => (replaying.replay_projected(&mut port, &letters, handler, &stream)).await,
+            true => {
+                let projected =
+                    replaying.replay_projected(store, &mut port, &letters, handler, &stream);
+                projected.await
+            }
             // A policy or process manager steps as the bus steps it
             // (decision 14.171).
             false => (replaying.owed_served(store, handler, &stream, sampled)).await,
         };
-        let position = (port.position(handler, &stream).await).map_err(unavailable)?;
+        let position = self.position_of(store, handler, &stream).await?;
         if position >= held.past {
             return Ok(landed(ReplayOutcome::Applied, sampled));
         }
@@ -422,7 +431,7 @@ impl<'k> Kernel<'k> {
         let stream = &kept.letter.stream;
         let empty = EventBook::default();
         let (first, past) = span(request.trigger.as_ref().unwrap_or(&empty));
-        let position = position_of(store, handler, stream).await?;
+        let position = self.position_of(store, handler, stream).await?;
         let stays = position == first;
         if position < past && !stays {
             return Err(DlqAdminError::NotReplayable {
@@ -475,7 +484,7 @@ impl<'k> Kernel<'k> {
         let handler = kept.letter.letter.source_component.as_str();
         let stream = &kept.letter.stream;
         let (first, past) = span(book);
-        if position_of(store, handler, stream).await? < past {
+        if self.position_of(store, handler, stream).await? < past {
             return Err(DlqAdminError::NotReplayable {
                 id: kept.id,
                 payload: "rejected_events".to_string(),
@@ -678,6 +687,7 @@ impl<'k> Kernel<'k> {
     /// report.
     async fn replay_projected<S: Store>(
         &self,
+        store: &S,
         port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         handler: &str,
@@ -687,7 +697,8 @@ impl<'k> Kernel<'k> {
         let Some(entry) = projector else {
             return Ok(());
         };
-        let held = (port.position(handler, stream).await).map_err(|e| Report::of(&e))?;
+        let held = self.position_in(store, handler, stream).await;
+        let held = held.map_err(|e| Report::of(&e))?;
         let pages = (port.read_from(stream, held).await).map_err(|e| Report::of(&e))?;
         let mut via = Via::Inline;
         let caught = self.caught_up(port, entry, (stream, held), pages.pages, letters, &mut via);
@@ -777,7 +788,7 @@ impl<'k> Kernel<'k> {
         };
         let setting = self.failure_setting(handler);
         let was_halted = self.memory.is_halted(handler);
-        if (self.memory).halted(handler, (setting, held.len()), self.metrics) {
+        if (self.memory).settle(handler, (setting, held.len()), self.metrics) {
             return None;
         }
         self.handler_named(handler).ok()?;
@@ -919,15 +930,76 @@ async fn held_on<S: DeadLetterStore>(
     }
 }
 
-/// `handler`'s position on `stream` in `store`.
-async fn position_of<S: Store>(
-    store: &S,
-    handler: &str,
-    stream: &Cover,
-) -> Result<u64, DlqAdminError> {
-    let stream = StreamRef::try_from(stream).map_err(unavailable)?;
-    let key = angzarr_ports::PositionKey { handler, stream };
-    store.position(key).await.map_err(unavailable)
+impl Kernel<'_> {
+    /// The positions projector `handler` keeps itself (decision 14.172),
+    /// its own tracker ([`KeptPositions`]); `None` for any other handler,
+    /// whose positions the store keeps.
+    fn kept(&self, handler: &str) -> Option<KeptPositions> {
+        let projector = (self.registry.projectors().iter()).find(|entry| entry.name == handler);
+        KeptPositions::of(Arc::clone(&projector?.handler))
+    }
+
+    /// `handler`'s next sequence on `stream`: what its own tracker
+    /// answers, asked under `store`'s identity, for a projector keeping
+    /// its own position, the store never asked for one it holds none of;
+    /// else its position in `store`.
+    async fn position_in<S: Store>(
+        &self,
+        store: &S,
+        handler: &str,
+        stream: &Cover,
+    ) -> Result<u64, StoreError> {
+        match self.kept(handler) {
+            Some(kept) => {
+                let identity = store.identity().await?;
+                kept.under(identity).mark(handler, stream).await
+            }
+            None => {
+                let stream = StreamRef::try_from(stream)?;
+                let key = angzarr_ports::PositionKey { handler, stream };
+                store.position(key).await
+            }
+        }
+    }
+
+    /// [`Kernel::position_in`], its failure the admin's.
+    async fn position_of<S: Store>(
+        &self,
+        store: &S,
+        handler: &str,
+        stream: &Cover,
+    ) -> Result<u64, DlqAdminError> {
+        self.position_in(store, handler, stream)
+            .await
+            .map_err(unavailable)
+    }
+
+    /// Where `kept` holds its source component, if it does: a letter of
+    /// events it failed on as their receiver, sitting at its position
+    /// (`angzarr_ports::letter_holds`), as [`Kernel::position_in`] reads
+    /// it.
+    async fn held_at<'a, S: Store>(
+        &self,
+        store: &S,
+        kept: &'a KeptLetter,
+    ) -> Result<Option<Held<'a>>, StoreError> {
+        let letter = &kept.letter;
+        let handler = letter.letter.source_component.as_str();
+        let receiver = letter.letter.counts_against() == Some(Against::Receiver(handler));
+        let (DeadLetterAt::Sequence(first), Some(Payload::RejectedEvents(book)), true) =
+            (letter.at, &letter.letter.payload, receiver)
+        else {
+            return Ok(None);
+        };
+        let stream = StreamRef::try_from(&letter.stream)?;
+        let position = self.position_in(store, handler, &letter.stream).await?;
+        let past = book.pages.last().map_or(first, EventPage::plain_sequence) + 1;
+        Ok((position == first).then_some(Held {
+            stream,
+            position,
+            past,
+        }))
+    }
 }
 
 /// `stream`'s edition has ended: `ANGZARR_REASON_EDITION_ENDED`, naming
@@ -984,32 +1056,6 @@ struct Held<'a> {
     stream: StreamRef<'a>,
     position: u64,
     past: u64,
-}
-
-/// Where `kept` holds its source component, if it does: a letter of
-/// events it failed on as their receiver, sitting at its position
-/// (`angzarr_ports::letter_holds`).
-async fn held_at<'a, S: Store>(
-    store: &S,
-    kept: &'a KeptLetter,
-) -> Result<Option<Held<'a>>, StoreError> {
-    let letter = &kept.letter;
-    let handler = letter.letter.source_component.as_str();
-    let receiver = letter.letter.counts_against() == Some(Against::Receiver(handler));
-    let (DeadLetterAt::Sequence(first), Some(Payload::RejectedEvents(book)), true) =
-        (letter.at, &letter.letter.payload, receiver)
-    else {
-        return Ok(None);
-    };
-    let stream = StreamRef::try_from(&letter.stream)?;
-    let key = angzarr_ports::PositionKey { handler, stream };
-    let position = store.position(key).await?;
-    let past = book.pages.last().map_or(first, EventPage::plain_sequence) + 1;
-    Ok((position == first).then_some(Held {
-        stream,
-        position,
-        past,
-    }))
 }
 
 /// The reason an undecodable outbox entry's letter was kept under, as the
