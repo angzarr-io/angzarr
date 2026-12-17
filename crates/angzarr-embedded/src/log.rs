@@ -110,6 +110,11 @@
 //!   ([`OUTPUT`]: `stdout` or `stderr`) and the writer's text
 //!   (`ext_err_txt`).
 //!
+//! - a host's child whose kill, the last step of its stop, failed (an
+//!   orphan may be left holding its socket): its stop still ends
+//!   `Killed`. At error under [`CHILD`], naming the component
+//!   ([`COMPONENT`]) and the kill's text (`ext_err_txt`).
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -521,5 +526,17 @@ pub(crate) fn kept_write_abandoned(refused: &StoreError) {
         reason = %refused.code(),
         error = %refused,
         "a kept write abandoned: the store refused its retry",
+    );
+}
+
+/// The kill of the host's child of `component` that failed, the kill's
+/// text `ext_err_txt`, at error under [`CHILD`]: the stop ends `Killed`,
+/// and the child may be left running.
+pub fn child_kill_failed(component: &str, ext_err_txt: &str) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        ext_err_txt = %ext_err_txt,
+        "a child's kill failed: it may be left running",
     );
 }

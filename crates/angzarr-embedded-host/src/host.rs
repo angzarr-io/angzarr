@@ -1640,9 +1640,12 @@ pub(crate) async fn describe(
 }
 
 /// How the stop of the child of `component` ended at its last step, its
-/// kill answering `kill`: [`ChildExit::Killed`].
+/// kill answering `kill`: [`ChildExit::Killed`], a kill that failed logged
+/// (`angzarr_embedded::log::child_kill_failed`).
 fn killed(component: &str, kill: std::io::Result<()>) -> ChildExit {
-    let _ = (component, kill);
+    if let Err(error) = kill {
+        angzarr_embedded::log::child_kill_failed(component, &error.to_string());
+    }
     ChildExit::Killed
 }
 
