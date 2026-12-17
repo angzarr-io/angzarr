@@ -134,7 +134,8 @@ pub enum ChildExit {
     Exited(Option<i32>),
     /// It outlived its stdin's grace, and exited once sent SIGTERM.
     Terminated,
-    /// It outlived SIGTERM's grace too, and was killed (SIGKILL).
+    /// It outlived SIGTERM's grace too, and was killed (SIGKILL), or its
+    /// kill failed, which is logged (`angzarr_embedded::log::CHILD`).
     Killed,
     /// No child was running (it had exited and was waiting to be
     /// restarted).
