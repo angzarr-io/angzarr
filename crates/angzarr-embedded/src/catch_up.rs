@@ -656,8 +656,9 @@ impl<'k> Kernel<'k> {
             return Ok(ran);
         }
         let since = store.changes_cursor().await.map_err(unavailable)?;
-        // A store that cannot say its identity asks under none.
-        let identity = store.identity().await.ok().flatten();
+        // A read that fails is the store's failure, as in `handler_at`:
+        // never a drive under no identity.
+        let identity = store.identity().await.map_err(unavailable)?;
         let following = angzarr_bus::Following::FullScan;
         let host = crate::Host::new(store, self, self.time(), Duration::MAX, following);
         let mut bus = crate::Bus::driven(host.restarting(store, store).identified(identity));

@@ -49,6 +49,8 @@ pub enum SqlError {
     ConnectionLost,
     /// A stored root of `length` bytes, not a UUID's 16.
     BadRoot { length: usize },
+    /// The store's stored identity, of `length` bytes, not a UUID's 16.
+    BadIdentity { length: usize },
     /// A dead letter's stored place, of `kind` and `length` bytes: neither
     /// a sequence (kind 0, eight bytes) nor a command id (kind 1, sixteen).
     BadDeadLetterPlace { kind: u64, length: usize },
@@ -74,6 +76,7 @@ impl SqlError {
             SqlError::NoDataVersion => code!("no-data-version"),
             SqlError::ConnectionLost => code!("connection-lost"),
             SqlError::BadRoot { .. } => code!("bad-root"),
+            SqlError::BadIdentity { .. } => code!("bad-identity"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
             SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
             SqlError::BadReplayWarning { .. } => code!("bad-replay-warning"),
@@ -98,7 +101,9 @@ impl SqlError {
                 vec![("errno", Arg::Uint(*errno)), text(detail)]
             }
             SqlError::NoDataVersion | SqlError::ConnectionLost => Vec::new(),
-            SqlError::BadRoot { length } => vec![("length", Arg::Uint(*length as u64))],
+            SqlError::BadRoot { length } | SqlError::BadIdentity { length } => {
+                vec![("length", Arg::Uint(*length as u64))]
+            }
             SqlError::BadDeadLetterPlace { kind, length } => vec![
                 ("kind", Arg::Uint(*kind)),
                 ("length", Arg::Uint(*length as u64)),
@@ -242,6 +247,7 @@ pub fn errors() -> Vec<SqlError> {
         SqlError::NoDataVersion,
         SqlError::ConnectionLost,
         SqlError::BadRoot { length: 3 },
+        SqlError::BadIdentity { length: 3 },
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
         SqlError::BadReplayOutcome {
             outcome: "REPLAY_OUTCOME_LOST".to_string(),
@@ -387,6 +393,14 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
 pub(crate) fn bad_root(length: usize) -> StoreError {
     StoreError::Damaged {
         cause: SqlError::BadRoot { length }.cause(),
+    }
+}
+
+/// The store's stored identity of `length` bytes, not 16: the content is
+/// not what was written, damage.
+pub(crate) fn bad_identity(length: usize) -> StoreError {
+    StoreError::Damaged {
+        cause: SqlError::BadIdentity { length }.cause(),
     }
 }
 
