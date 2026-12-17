@@ -62,6 +62,7 @@ use angzarr_bus::{
     Admitted, Answer, Handler, Hub, Item, Pumped, RetryPolicy, Scope, StoreRead, StoreTransport,
     Transport,
 };
+use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{tombstone, Time};
 use angzarr_proto::v1::{ComponentDescriptor, ComponentKind, Cover};
 use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProcessManagerHandler};
@@ -216,6 +217,7 @@ pub struct Host<'h, S> {
         &'h dyn angzarr_bus::CursorKeep,
     )>,
     excused: Excused<'h>,
+    paused: Option<RuntimeConditions>,
 }
 
 /// The projectors a SIMPLE call named and the stream it committed to: its
@@ -259,6 +261,7 @@ impl<'h, S> Host<'h, S> {
             retry: None,
             restart: None,
             excused: Excused::default(),
+            paused: None,
         }
     }
 
@@ -281,6 +284,15 @@ impl<'h, S> Host<'h, S> {
         cursors: &'h dyn angzarr_bus::CursorKeep,
     ) -> Host<'h, S> {
         self.restart = Some((changes, cursors));
+        self
+    }
+
+    /// Hands nothing while `conditions` hold UNWRITABLE (decision 14.164,
+    /// `health.md` §4): every hand waits for it to clear, whatever path
+    /// it came by (a transport's delivery, a catch-up asked of the bus at
+    /// its start or by an operator, a gap filled from the store).
+    pub fn paused_by(mut self, conditions: RuntimeConditions) -> Host<'h, S> {
+        self.paused = Some(conditions);
         self
     }
 
@@ -317,6 +329,24 @@ pub struct KernelDispatch<'h, S> {
     kernel: &'h Kernel<'h>,
     time: &'h dyn Time,
     excused: Excused<'h>,
+    paused: Option<RuntimeConditions>,
+}
+
+impl<S> KernelDispatch<'_, S> {
+    /// Resolves once nothing pauses a hand ([`Host::paused_by`]): at once
+    /// when nothing does.
+    async fn writable(&self) {
+        let Some(conditions) = &self.paused else {
+            return;
+        };
+        loop {
+            let seen = conditions.version();
+            if !conditions.holds(crate::v1::RuntimeCondition::Unwritable) {
+                return;
+            }
+            conditions.changed(seen).await;
+        }
+    }
 }
 
 /// Subscriptions served from one store on a kernel, each by its own
@@ -393,6 +423,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             kernel: host.kernel,
             time: host.time,
             excused: host.excused,
+            paused: host.paused.clone(),
         };
         let retry = host.kernel.retryable();
         let policy = host.retry.unwrap_or(RetryPolicy {
@@ -667,6 +698,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if self.excused.excuses(name, item.stream) {
             return Answer::Dropped;
         }
+        self.writable().await;
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }
@@ -724,6 +756,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     }
 
     async fn react<'a>(&'a self, policy: &'a BusPolicy, name: &'a str, item: Item<'a>) -> Answer {
+        self.writable().await;
         let page = item.page;
         // A tombstone is no event a policy is called for: its position
         // moves past it, alone.

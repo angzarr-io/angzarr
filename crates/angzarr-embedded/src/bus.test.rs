@@ -1536,6 +1536,7 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         kernel: &kernel,
         time: &Never,
         excused: Default::default(),
+        paused: None,
     };
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
@@ -4119,6 +4120,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         kernel: &kernel,
         time: &Never,
         excused: Default::default(),
+        paused: None,
     };
     let account = cover("account", 1);
     let item = |page| angzarr_bus::Item {
@@ -4147,4 +4149,58 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
     };
     let answer = dispatch.project(&faulting, "faulting", first).await;
     assert_eq!(answer, Answer::Lost(cause()), "a projector's letter kept");
+}
+
+/// Decision 14.164 (`health.md` §4): an unwritable runtime hands nothing,
+/// by any path. A host pauses its transport's feed, but a hand reaches the
+/// kernel by other paths too (a catch-up asked of the bus at its start or
+/// by an operator, a gap filled from the store), so the pause holds the
+/// hand itself. Forced at the dispatch, which every path goes through:
+/// asked to project an event while UNWRITABLE holds, it hands the
+/// projector nothing; once UNWRITABLE clears, it hands it the event.
+#[tokio::test]
+async fn an_unwritable_runtime_hands_nothing_by_any_path_until_it_clears() {
+    use crate::v1::RuntimeCondition;
+    let (store, registry) = (MemoryStore::new(), registry());
+    opened(&store, &registry, 1, 0);
+    let kernel = kernel(&registry);
+    let conditions = angzarr_ports::runtime_readiness::RuntimeConditions::new();
+    conditions.set(RuntimeCondition::Unwritable, None);
+    let host = Host::new(&store, &kernel, &Never, EVERY, FULL).paused_by(conditions.clone());
+    let dispatch = crate::KernelDispatch {
+        store: &store,
+        kernel: &kernel,
+        time: &Never,
+        excused: Default::default(),
+        paused: host.paused.clone(),
+    };
+    let worker = Worker::new("worker");
+    let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
+    let account = cover("account", 1);
+    let page = account_page(&store, 0);
+    let item = angzarr_bus::Item {
+        stream: &account,
+        sequence: 0,
+        recorded: 0,
+        attempt: 0,
+        last: false,
+        driven: false,
+        page: &page,
+    };
+    let handing = angzarr_bus::Dispatch::project(&dispatch, &projector, "worker", item);
+    let mut handing = std::pin::pin!(handing);
+    assert!(poll_once(handing.as_mut()).is_pending(), "paused");
+    assert!(
+        worker.handed().is_empty(),
+        "handed nothing while unwritable"
+    );
+    conditions.clear(RuntimeCondition::Unwritable);
+    assert_eq!(handing.await, angzarr_bus::Answer::Handled);
+    assert_eq!(worker.handed().len(), 1, "handed once it cleared");
+}
+
+/// `future` polled once, with a waker that does nothing.
+fn poll_once<F: Future>(future: Pin<&mut F>) -> std::task::Poll<F::Output> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    future.poll(&mut cx)
 }

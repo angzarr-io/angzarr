@@ -54,9 +54,12 @@
 //! **Paused while unwritable.** While the runtime holds UNWRITABLE
 //! (decision 14.164; angzarr-project's `health.md` §4), every serve takes
 //! no new delivery: its feed is not asked for one, and is not closed
-//! ([`Paused`]). What it took before stays unsettled under the hub's
-//! in-place retry. Once UNWRITABLE clears, the feed is asked again, and
-//! hands what is owed from the subscriptions' positions.
+//! ([`Paused`]), and every hand by any other path (a catch-up asked at
+//! the serve's start or by an operator, a gap filled from the store) waits
+//! for it to clear (`angzarr_embedded::Host::paused_by`). What it took
+//! before stays unsettled under the hub's in-place retry. Once UNWRITABLE
+//! clears, the feed is asked again, and hands what is owed from the
+//! subscriptions' positions.
 //!
 //! **Observed.** The bus is served on the App's store observed
 //! (`angzarr_embedded::Observed`), each write made with the wedge bound's
@@ -422,7 +425,8 @@ where
                 Duration::MAX,
                 Following::FullScan,
             )
-            .restarting(&store, &store);
+            .restarting(&store, &store)
+            .paused_by(core.conditions());
             let paused = Paused {
                 transport: Reported(transport),
                 conditions: core.conditions(),
@@ -470,7 +474,8 @@ where
                 every,
                 Following::Changes(&store),
             )
-            .restarting(&store, &store);
+            .restarting(&store, &store)
+            .paused_by(core.conditions());
             let own = StoreTransport::new(&store, core.time(), every, Following::Changes(&store))
                 .pushed_by(&store);
             let paused = Paused {
