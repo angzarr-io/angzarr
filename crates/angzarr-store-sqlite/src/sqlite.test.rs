@@ -859,21 +859,32 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     drop(store);
 }
 
-/// Why: a call cancelled inside sqlx's `begin_with`, after its `BEGIN
-/// IMMEDIATE` ran and before its answer was read, must let go of the
-/// file's write lock by itself, with no later call on its connection: the
-/// store queues no rollback of its own as it lets a connection go
+/// Why: a call cancelled inside sqlx's `begin_with`, its `BEGIN
+/// IMMEDIATE` sent and its answer never read, must leave its connection
+/// outside any transaction and the file's write lock free, by sqlx alone:
+/// the store queues no rollback of its own as it lets a connection go
 /// (`returns::Taken`), and every other writer would wait on the lock until
 /// its busy timeout. sqlx 0.9 rolls such a `BEGIN` back on the
 /// connection's own thread (sqlx-sqlite 0.9.1, `Command::Begin`, its
-/// answer unacknowledged). Here the cancelled `BEGIN` is seen holding the
-/// lock before it is dropped, and the connection is never used again.
+/// answer unacknowledged; and `Transaction::begin` queues a rollback as it
+/// drops).
+///
+/// The interleaving is forced, not hoped for: the watcher holds the write
+/// lock, so the holder's thread, running the `BEGIN IMMEDIATE`, waits in
+/// SQLite's busy handler and cannot answer; the first poll sends the
+/// command (the holder's command channel is empty, so the send completes
+/// at once) and is pending. The call is dropped there, then the lock let
+/// go: the `BEGIN` runs with nobody to read its answer. A `SELECT 1` on
+/// the holder, which ends no transaction, answers only after the holder's
+/// thread has finished with the `BEGIN`, so the checks after it see the
+/// outcome, whatever the timing.
 #[tokio::test]
 async fn a_begin_cancelled_before_its_answer_lets_go_of_the_write_lock() {
     let path = database();
     let mut holder = SqliteConnectOptions::new()
         .filename(&path)
         .create_if_missing(true)
+        .busy_timeout(Duration::from_secs(60))
         .connect()
         .await
         .unwrap();
@@ -882,28 +893,29 @@ async fn a_begin_cancelled_before_its_answer_lets_go_of_the_write_lock() {
         .execute(&mut watcher)
         .await
         .unwrap();
+    let lock = watcher.begin_with("BEGIN IMMEDIATE").await.unwrap();
     {
         let mut begin = std::pin::pin!(holder.begin_with("BEGIN IMMEDIATE"));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(
             std::future::Future::poll(begin.as_mut(), &mut cx).is_pending(),
-            "the BEGIN is sent, its answer unread"
+            "the BEGIN waits on the watcher's lock, unanswered"
         );
-        while !write_lock_held(&mut watcher).await {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
     }
-    sqlx::query("PRAGMA busy_timeout = 5000")
-        .execute(&mut watcher)
+    lock.rollback().await.unwrap();
+    let one: i64 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&mut holder)
         .await
         .unwrap();
-    watcher
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .expect("the cancelled BEGIN let go of the write lock")
-        .rollback()
-        .await
-        .unwrap();
+    assert_eq!(one, 1);
+    assert!(
+        !holder.is_in_transaction(),
+        "the cancelled BEGIN left no transaction on its connection"
+    );
+    assert!(
+        !write_lock_held(&mut watcher).await,
+        "the cancelled BEGIN let go of the write lock"
+    );
     drop(holder);
 }
 
