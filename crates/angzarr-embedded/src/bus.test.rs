@@ -1131,15 +1131,16 @@ async fn a_pending_outbox_entry_is_relayed_when_the_policy_is_next_served() {
     assert!(pending.is_empty(), "relayed, and cleared");
 }
 
-/// A policy of the account's events answering each deposit with a payment
-/// fact to account 2: an output that is a fact, which is never
-/// dead-lettered when it is not recorded but held and sent again
-/// (decision 14.120).
-struct Paying;
+/// A policy of account 1's events sending, for each, a payment fact of
+/// the trigger's sequence in cents to each account its routes name for
+/// that sequence: outputs that are facts, never dead-lettered when not
+/// recorded but owed and sent again (decision 14.120), each to a target
+/// of its own.
+struct Routed(fn(u64) -> Vec<u128>);
 
-impl angzarr_router::router::PolicyComponent for Paying {
+impl angzarr_router::router::PolicyComponent for Routed {
     fn name(&self) -> &str {
-        "paying"
+        "routed"
     }
 
     fn input_aggregates(&self) -> &[String] {
@@ -1154,23 +1155,17 @@ impl angzarr_router::router::PolicyComponent for Paying {
         request: &crate::angzarr_router::cpb::ReactRequest,
     ) -> Result<crate::angzarr_router::cpb::ReactResponse, CodedError> {
         let source = request.events.clone().unwrap_or_default();
-        let deposit = |page: &EventPage| {
-            let event = angzarr_router::page_event(page);
-            event.is_some_and(|any| {
-                matches!(
-                    crate::toys::AccountEvent::from_any(any),
-                    Ok(crate::toys::AccountEvent::Deposited(_))
-                )
-            })
-        };
-        let outputs = match source.pages.iter().any(deposit) {
-            true => vec![crate::angzarr_router::policy::fact(
-                cover("account", 2).root,
-                crate::toys::AccountFact::PaymentReceived(0).to_any(),
-            )],
+        let first = source.pages.first().and_then(|page| page.sequence);
+        let at = first.unwrap_or_default().sequence;
+        let routes = match source.cover == Some(cover("account", 1)) {
+            true => (self.0)(at),
             false => Vec::new(),
         };
-        let first = source.pages.first().and_then(|page| page.sequence);
+        let fact = |n: u128| {
+            let payment = crate::toys::AccountFact::PaymentReceived(at as i64).to_any();
+            crate::angzarr_router::policy::fact(cover("account", n).root, payment)
+        };
+        let outputs = routes.into_iter().map(fact).collect();
         let outputs = crate::angzarr_router::policy::caused_by(outputs, first.unwrap_or_default());
         Ok(crate::angzarr_router::cpb::ReactResponse { outputs })
     }
@@ -1183,71 +1178,121 @@ impl angzarr_router::router::PolicyComponent for Paying {
     }
 }
 
-/// The payments recorded on `account`: its events of each payment fact
-/// it took.
-fn payments_of(store: &MemoryStore, account: &Cover) -> usize {
+/// The payments account `n` recorded, in order: each its fact's cents,
+/// the sequence of the trigger that sent it.
+fn received_cents(store: &MemoryStore, n: u128) -> Vec<i64> {
     let received = |page: &EventPage| {
-        let event = angzarr_router::page_event(page);
-        event.is_some_and(|any| any.type_url.ends_with(".Received"))
+        let any = angzarr_router::page_event(page)?;
+        match crate::toys::AccountEvent::from_any(any) {
+            Ok(crate::toys::AccountEvent::Received(received)) => Some(received.cents),
+            _ => None,
+        }
     };
-    pages(store, account)
-        .iter()
-        .filter(|page| received(page))
-        .count()
+    let account = pages(store, &cover("account", n));
+    account.iter().filter_map(received).collect()
 }
 
-/// A served policy's output its relay leaves held (a fact whose step
-/// failed past the kernel's retries: never dead-lettered, sent again,
-/// decision 14.120) is sent again by the bus's own hold: its trigger is
-/// held and handed again on the retry delay, and the owed entry is relayed
-/// then, the policy not run again for it. Guards a held output left owed
-/// with the position past its trigger, sent only when the subscription is
-/// next opened: a stall until the process restarts.
-#[tokio::test]
-async fn a_held_served_output_is_sent_again_by_the_bus_without_a_restart() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
-    // Opened (0), then a deposit (1), which the policy answers.
-    opened(store.inner(), &registry, 1, 5);
+/// A kernel retrying a failed step once.
+fn retrying_once(registry: &Registry) -> Kernel<'_> {
     let retry = crate::OnRetryable {
         max_retries: 1,
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry).on_retryable(retry);
-    // The two outbox writes land; the fact's step fails, and its one retry.
-    store.fail([
-        Fault::Sound,
-        Fault::Sound,
-        Fault::Unavailable,
-        Fault::Unavailable,
-    ]);
-    // The hold's delay ends as soon as the runtime has run everything else.
+    Kernel::new(registry).on_retryable(retry)
+}
+
+/// The owner's ruling: an output its relay leaves owed holds only its own
+/// target, never its trigger's source stream. A served policy whose
+/// output to account 2 is owed (a fact whose step failed past the
+/// kernel's retries) goes on with its source stream: the next event is
+/// handled while that output is still owed, and its trigger is passed,
+/// never held. Guards a source stream held behind one owed output.
+#[tokio::test]
+async fn a_served_policys_source_stream_goes_on_while_an_output_is_owed() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    // Opened (0), then a deposit (1).
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = retrying_once(&registry);
+    // The opening's outbox write lands; its fact to account 2 fails, and
+    // its retry, and both again when it is next tried.
+    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(4);
+    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
     let host = Host::new(&store, &kernel, &Soon, EVERY, FULL).pushed_by(store.inner());
     let mut bus = Bus::new(host);
-    let paying = crate::toys::bus_component(Paying, "account");
-    bus.subscribe(angzarr_bus::Subscription::policy(n(1), paying))
+    let routed = crate::toys::bus_component(
+        Routed(|at| match at {
+            0 => vec![2],
+            _ => vec![],
+        }),
+        "account",
+    );
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), routed))
         .unwrap();
     owed(&bus).await;
     let inner = store.inner();
-    let payments = || payments_of(inner, &cover("account", 2));
-    let settled = |served: &angzarr_bus::Served| {
-        let passed = (served.failures().iter()).any(|f| f.outcome == angzarr_bus::Outcome::Passed);
-        passed || payments() == 1
-    };
-    let served = serve_until(&mut bus, settled).await;
+    let source = cover("account", 1);
+    let past_both = |_: &angzarr_bus::Served| position(inner, "routed", &source) >= 2;
+    let served = serve_until(&mut bus, past_both).await;
     let outcomes: Vec<_> = (served.failures().iter())
         .map(|f| (f.sequence, f.outcome))
         .collect();
     assert_eq!(
         outcomes,
-        [(Some(1), angzarr_bus::Outcome::Held)],
-        "the trigger held, never passed with its output owed"
+        [(Some(0), angzarr_bus::Outcome::Passed)],
+        "its trigger passed, never held"
     );
-    assert_eq!(payments(), 1, "sent again in this serve");
+    assert_eq!(received_cents(inner, 2), [0i64; 0], "not recorded yet");
     let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
-    assert!(pending.is_empty(), "relayed, and cleared: {pending:?}");
-    assert!(position(inner, "paying", &cover("account", 1)) >= 2);
+    assert_eq!(pending.len(), 1, "the output still owed: {pending:?}");
+}
+
+/// The owner's ruling: an owed output holds its own target alone. A
+/// later output to the same target waits behind it, unsent, so each
+/// target records a policy's outputs in their order; an output to another
+/// target lands meanwhile. Guards a later output overtaking an owed one
+/// to its target, and an owed output holding back one to another target.
+#[tokio::test]
+async fn a_later_output_to_an_owed_target_waits_behind_it_while_another_target_lands() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = retrying_once(&registry);
+    let routed = crate::toys::bus_component(
+        Routed(|at| match at {
+            0 => vec![2],
+            _ => vec![2, 3],
+        }),
+        "account",
+    );
+    // The opening's outbox write lands; its fact to account 2 fails, and
+    // its retry, and both again when it is next tried; every later write
+    // lands.
+    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(4);
+    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
+    let account = cover("account", 1);
+    for at in [0, 1] {
+        let page = account_page(store.inner(), at);
+        let _reacted = kernel
+            .react_served(
+                &store,
+                entry_of(&routed),
+                (&account, at),
+                (&page, None),
+                (at_clock(), crate::driver::Driver::Served),
+            )
+            .await;
+    }
+    let inner = store.inner();
+    assert_eq!(received_cents(inner, 3), [1], "the other target's landed");
+    assert_eq!(received_cents(inner, 2), [0i64; 0], "nothing overtook");
+    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
+    assert_eq!(pending.len(), 2, "both to account 2 owed: {pending:?}");
+    let relayed = kernel.relay_served(&store, OutboxOwner::Policy(entry_of(&routed)), at_clock());
+    relayed.await.unwrap();
+    assert_eq!(received_cents(inner, 2), [0, 1], "recorded in order");
 }
 
 /// Account deposits to the ledger, translating each refusal into a payment
@@ -3318,8 +3363,6 @@ struct Onboarding {
     /// It sends its `Record` as a fact: a type the ledger takes as a
     /// command and in no fact handler, its bad output.
     record_as_fact: bool,
-    /// It sends a payment fact to account 2 in place of its `Record`.
-    pays: bool,
     /// Its trigger's failure, in place of its answer.
     fails: Option<CodedError>,
     /// The cents of each `Record` it sends: above the ledger's limit, the
@@ -3394,15 +3437,8 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
                 true => cpb::output::Body::Fact(crate::pack(&record)),
                 false => cpb::output::Body::Command(crate::pack(&record)),
             };
-            let (root, body) = match self.pays {
-                true => {
-                    let payment = crate::toys::AccountFact::PaymentReceived(0).to_any();
-                    (cover("account", 2).root, cpb::output::Body::Fact(payment))
-                }
-                false => (Some(crate::toys::ledger_root()), body),
-            };
             accepted.outputs.push(cpb::Output {
-                root,
+                root: Some(crate::toys::ledger_root()),
                 body: Some(body),
                 cause: Some(at),
             });
@@ -3478,62 +3514,6 @@ fn onboarding_instance(store: &MemoryStore) -> Cover {
         root: opened.meta.and_then(|meta| meta.correlation_id),
         edition: None,
     }
-}
-
-/// A served process manager's output its relay leaves held (a fact whose
-/// step failed past the kernel's retries, sent again, decision 14.120) is
-/// sent again by the bus's own hold, as a policy's is: its trigger held
-/// and handed again on the retry delay, the owed entry relayed then and
-/// the process manager not run again. Guards the held output waiting for
-/// the subscription's next opening, a restart.
-#[tokio::test]
-async fn a_held_output_of_a_served_process_manager_is_sent_again_without_a_restart() {
-    use angzarr_ports::faulty::{Fault, FaultyStore};
-    let store = FaultyStore::new(MemoryStore::new());
-    let registry = registry();
-    opened(store.inner(), &registry, 1, 5);
-    let retry = crate::OnRetryable {
-        max_retries: 1,
-        ..crate::OnRetryable::default()
-    };
-    let kernel = Kernel::new(&registry).on_retryable(retry);
-    // Its step's write lands; the fact's step fails, and its one retry.
-    store.fail([Fault::Sound, Fault::Unavailable, Fault::Unavailable]);
-    let host = Host::new(&store, &kernel, &Soon, EVERY, FULL).pushed_by(store.inner());
-    let mut bus = Bus::new(host);
-    let pm = Onboarding {
-        pays: true,
-        ..Onboarding::default()
-    };
-    let mut descriptor = onboarding_descriptor(ONBOARDING);
-    if let Some(crate::v1::component_descriptor::Kind::ProcessManager(manager)) =
-        &mut descriptor.kind
-    {
-        manager.sends = vec!["toy.account.fact.v1.PaymentReceived".to_string()];
-    }
-    let served = BusPolicy::process_manager(descriptor, pm.clone()).unwrap();
-    bus.subscribe(angzarr_bus::Subscription::policy(n(1), served))
-        .unwrap();
-    owed(&bus).await;
-    let inner = store.inner();
-    let payments = || payments_of(inner, &cover("account", 2));
-    let settled = |served: &angzarr_bus::Served| {
-        let passed = (served.failures().iter()).any(|f| f.outcome == angzarr_bus::Outcome::Passed);
-        passed || payments() == 1
-    };
-    let served = serve_until(&mut bus, settled).await;
-    let outcomes: Vec<_> = (served.failures().iter())
-        .map(|f| (f.sequence, f.outcome))
-        .collect();
-    assert_eq!(
-        outcomes,
-        [(Some(0), angzarr_bus::Outcome::Held)],
-        "the trigger held, never passed with its output owed"
-    );
-    assert_eq!(payments(), 1, "sent again in this serve");
-    assert_eq!(pm.handed.lock().unwrap().len(), 1, "never run again");
-    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
-    assert!(pending.is_empty(), "relayed, and cleared: {pending:?}");
 }
 
 /// The owner's ruling: the bus hub serves process managers as it serves
