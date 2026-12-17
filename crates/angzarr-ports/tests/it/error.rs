@@ -634,14 +634,23 @@ fn its_locales_are_every_catalog_under_locales_en_us_alone() {
 
 /// The crate ships its own en-US catalog, exported as `EN_US` under the
 /// crate's package name: a message for every code, using exactly its args,
-/// and no message without an error. The samples are one of every variant.
+/// and no message without an error. The samples are one of every variant,
+/// a store's and a codec's.
 #[test]
 fn the_catalog_has_a_message_for_every_code_with_exactly_its_args() {
     let (name, text) = angzarr_ports::EN_US;
     assert_eq!(name, env!("CARGO_PKG_NAME"));
     let samples = angzarr_ports::diagnostic_samples();
     let sampled: BTreeSet<String> = samples.iter().map(|d| d.code().to_string()).collect();
-    let every: BTreeSet<String> = every().iter().map(|(_, c, _)| c.to_string()).collect();
+    let codecs = [
+        code!("codec-unknown-type"),
+        code!("codec-undecodable"),
+        code!("codec-invalid"),
+        code!("codec-unencodable"),
+    ];
+    let every: BTreeSet<String> = (every().iter().map(|(_, c, _)| c.to_string()))
+        .chain(codecs.iter().map(ToString::to_string))
+        .collect();
     assert_eq!(sampled, every);
     assert_eq!(
         angzarr_ports::coded_diagnostic::catalog::check(name, text, &samples),

@@ -89,6 +89,12 @@
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 //!
+//! # Messages
+//!
+//! [`Message`] is a payload in memory, typed, and [`Codec`] what turns one
+//! into bytes and back, an application's (generated): typed in process,
+//! bytes only in the store and inside a byte transport ([`message`]).
+//!
 //! # Time
 //!
 //! [`Time`] is the host's clock, timer and randomness: every part of
@@ -105,6 +111,7 @@ mod changes;
 mod error;
 pub mod import;
 pub mod jitter;
+pub mod message;
 mod notify;
 mod readiness;
 mod runtime_store;
@@ -131,6 +138,7 @@ pub mod memory;
 pub use changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange, CHANGES_PAGE};
 pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
 pub use error::{Arg, Cause, Recovery, StoreError, Unavailability};
+pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
@@ -175,14 +183,16 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
     include!(concat!(env!("OUT_DIR"), "/locales.rs")),
 );
 
-/// One value of every [`StoreError`] variant, each once, for the catalog
-/// parity test: each one's code must have a message in every locale, using
-/// exactly its args ([`coded_diagnostic::catalog::check`]).
+/// One value of every [`StoreError`] and [`CodecError`] variant, each
+/// once, for the catalog parity test: each one's code must have a message
+/// in every locale, using exactly its args
+/// ([`coded_diagnostic::catalog::check`]).
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    error::samples()
-        .into_iter()
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>)
-        .collect()
+    let stores = (error::samples().into_iter())
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
+    let codecs = (message::samples().into_iter())
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
+    stores.chain(codecs).collect()
 }
 
 /// The wire types and `uuid`, as the ports use them.
