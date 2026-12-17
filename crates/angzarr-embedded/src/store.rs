@@ -575,6 +575,28 @@ impl<S: Store> StorePort<'_, S> {
         self.park_letters(trigger, None).await
     }
 
+    /// [`StorePort::write_letters`] where no caller is left to answer its
+    /// failure: each letter of a write the store refused, and of every
+    /// write after it, which is not tried, is logged as not kept
+    /// ([`log::letter_not_kept`]). The refusal is still answered.
+    pub(crate) async fn keep_letters(
+        &mut self,
+        trigger: Option<(&Cover, u64)>,
+    ) -> Result<(), StoreError> {
+        let letters = self.letters.place(trigger);
+        let component = |l: &DeadLetter| l.letter.source_component.clone();
+        let mut runs = letters.chunk_by(|a, b| component(a) == component(b));
+        while let Some(run) = runs.next() {
+            if let Err(refused) = write_owned_letters(self.store, run).await {
+                for letter in run.iter().chain(runs.flatten()) {
+                    log::letter_not_kept(letter, &refused);
+                }
+                return Err(refused);
+            }
+        }
+        Ok(())
+    }
+
     /// [`StorePort::write_letters`], the letters of `park`'s handler
     /// parking its stream in the same write (decision 14.168).
     pub(crate) async fn park_letters(

@@ -1626,9 +1626,11 @@ impl<'k> Kernel<'k> {
         }
         if passed && entry.handler.keeper().is_some() {
             // It committed its own position with its view (decision
-            // 14.172): only the call's letters are written.
-            let _owed = port
-                .write_letters(Some((cover, next.saturating_sub(1))))
+            // 14.172): only the call's letters are written, and a letter
+            // the store refuses is the event's one record, so it is
+            // logged as not kept.
+            let _logged = port
+                .keep_letters(Some((cover, next.saturating_sub(1))))
                 .await;
         } else if passed {
             let advance = Advance {

@@ -1730,9 +1730,10 @@ fn self_positioned(projector: &Fails) -> Registry {
 /// record of the event it passed, and the runtime writes nothing else in
 /// that call. A replay of its letter that fails again raises a letter
 /// whose write the store refuses (here for good, a refusal no medium
-/// condition marks); it was dropped with no word, and with the host's
-/// default dead-letter log nothing kept it. The loss is logged at error,
-/// naming the component, the stream and the store's failure.
+/// condition marks); it was dropped with no word, and only the host's
+/// dead-letter log, which by default keeps nothing, had it. The loss is
+/// logged at error, naming the component, the stream and the store's
+/// failure.
 #[test]
 fn a_letter_a_self_positioned_projectors_replay_cannot_keep_is_logged() {
     let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
