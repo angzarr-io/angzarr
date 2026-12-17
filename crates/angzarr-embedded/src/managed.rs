@@ -35,6 +35,14 @@ use super::PageContext;
 /// [`ProcessManager::apply`], each answered event folded before the next
 /// trigger of the same book is handed over.
 ///
+/// **Each output commits on its own.** Its outputs for one trigger
+/// are dispatched in the order it answers them, each a step of its own:
+/// one that fails never holds back the ones after it, which commit
+/// whatever came of it, and a later one may commit while an earlier one
+/// is still owed and sent again. A process manager that needs one output committed
+/// before another chains them: it sends the first, and sends the second
+/// in its answer to the event that output records.
+///
 /// As a policy's, what it is declared as is its generated descriptor's,
 /// never its Rust's (ruling R9): its name, its starting types, its own
 /// events and its `sends`, each answer held to them by the kernel.

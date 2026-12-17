@@ -491,6 +491,14 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 /// and the request the callback was handed is dead-lettered whole
 /// (rejected_refusal; decision 14.151).
 ///
+/// **Each output commits on its own.** A policy's outputs for one event
+/// are dispatched in the order it answers them, each a step of its own:
+/// one that fails never holds back the ones after it, which commit
+/// whatever came of it, and a later one may commit while an earlier one
+/// is still owed and sent again. Code that needs one output committed
+/// before another chains them: it sends the first, and reacts to the
+/// event that output records by sending the second.
+///
 /// What it is declared as is its generated descriptor's, never its Rust's
 /// (ruling R9): its name, the `component` its commands' ids are derived
 /// from and its position's handler; its input aggregates; its target; and
