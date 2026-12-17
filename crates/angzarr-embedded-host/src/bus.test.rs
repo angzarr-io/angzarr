@@ -654,6 +654,51 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
     drop(app.shutdown().await);
 }
 
+/// The host's spawner on the test's runtime, each task it is handed
+/// recording its log events into one capture.
+struct LoggedSpawn(angzarr_embedded::testing::Logged);
+
+impl angzarr_embedded::Spawn for LoggedSpawn {
+    fn spawn(&self, task: angzarr_embedded::angzarr_ports::BoxFuture<'static, ()>) {
+        tokio::spawn(self.0.during(task));
+    }
+}
+
+/// Why (silent-error audit F1): an item a bus-run handler fails is
+/// reported by the serve only to the host's report callback, which a host
+/// that gave none leaves told nothing; under SKIP its letter is kept, but
+/// under the in-place retry a held item had no record at all. Each item
+/// failed is logged under the bus's target whatever the callback, naming
+/// the subscription, the stream and what became of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_a_bus_handler_failed_is_logged_with_no_report_callback() {
+    let store = MemoryStore::new();
+    let logged = angzarr_embedded::testing::Logged::new();
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Broken);
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(store.clone()), registered)
+        .spawn_on(Arc::new(LoggedSpawn(logged.clone())))
+        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
+        .bus_from_store(Duration::from_millis(10))
+        .start()
+        .await
+        .expect("the bus serves");
+    served(app.standing(), &[BROKEN]).await;
+    app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
+        .await
+        .expect("handled");
+    until(|| !letters(&store, &cover("table")).is_empty()).await;
+    until(|| !logged.of(angzarr_embedded::log::BUS).is_empty()).await;
+
+    let failed = logged.of(angzarr_embedded::log::BUS);
+    assert_eq!(failed[0].level.to_string(), "WARN", "{failed:?}");
+    assert_eq!(failed[0].field("subscription"), Some(BROKEN));
+    assert_eq!(failed[0].field("outcome"), Some("passed"));
+    assert_eq!(failed[0].field("reason"), Some("toy-seating-broken"));
+    drop(app.shutdown().await);
+}
+
 /// The store's own transport, polled on the runtime's timer: what
 /// [`Flaky`] delivers from once it is up.
 type Polled = angzarr_embedded::angzarr_bus::StoreTransport<

@@ -64,6 +64,19 @@
 //!   the failure: its code ([`REASON`]) and its code and args ([`ERROR`]).
 //!   It rejoins by itself; the failure is never discarded.
 //!
+//! - what a bus serve or drive reports of an item that failed, or of a
+//!   subscription it could not start (`angzarr_bus::Report`), whatever the
+//!   host's report callback does with it: under [`BUS`], naming the
+//!   subscription ([`SUBSCRIPTION`]) and the failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]). An item failed names
+//!   its stream ([`STREAM`]), its sequence ([`SEQUENCE`], when it has one)
+//!   and what became of it ([`OUTCOME`]: `held`, handed again after its
+//!   retry delay, and `passed`, dead-lettered and passed, at warn;
+//!   `dead_lettered`, dead-lettered with its stream held, at error). A
+//!   subscription not started (its marks unread, or its restart cursor
+//!   one the change feed no longer keeps, its start's catch-up skipped)
+//!   is at error: its handler's chain waits on it.
+//!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
 //!   14.164): at error under [`CHILD`], naming the component
@@ -97,6 +110,9 @@ pub const PUBLISH: &str = "angzarr_embedded::publish";
 pub const STORE: &str = "angzarr_embedded::store";
 /// The target of a bus serve that ended on a failure.
 pub const SERVE: &str = "angzarr_embedded::serve";
+/// The target of what a bus reports of an item that failed, or of a
+/// subscription it could not start.
+pub const BUS: &str = "angzarr_embedded::bus";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The subscriptions a serve that failed served, a [`SERVE`] field.
@@ -120,6 +136,8 @@ pub const HEAD: &str = "head";
 /// The field naming the commuting pairs matched: `window~answered`, each
 /// pair once, `, ` between them.
 pub const PAIRS: &str = "pairs";
+/// The field naming an event's sequence in its stream.
+pub const SEQUENCE: &str = "sequence";
 /// The field naming a fact's full type name.
 pub const FACT_TYPE: &str = "fact_type";
 /// The field naming a fact's id.
@@ -137,8 +155,9 @@ pub const AGGREGATE: &str = "aggregate";
 /// The field naming what the store held where a refused write expected
 /// [`EXPECTED`]: the stream's length, or the reader's position.
 pub const ACTUAL: &str = "actual";
-/// The field naming what became of a step whose write was refused:
-/// `covered`, `answered`, `rerun` or `given_up`.
+/// The field naming what became of a step whose write was refused
+/// (`covered`, `answered`, `rerun` or `given_up`), or of an item a bus
+/// reports failed (`held`, `passed` or `dead_lettered`).
 pub const OUTCOME: &str = "outcome";
 /// The field naming the first sequence of the events a publish given up
 /// carried.
