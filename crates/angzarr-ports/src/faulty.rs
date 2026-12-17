@@ -15,7 +15,9 @@
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, or whichever of the
-//!   first three comes first).
+//!   first three comes first). [`FaultyStore::after_park_marks`]: what
+//!   happens between a park-marks read and its answer reaching the reader,
+//!   which then holds a stale answer.
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
@@ -174,7 +176,13 @@ struct Script<S> {
     hollow: bool,
     units: u32,
     unit_pages: u32,
+    /// Awaited by the next park-marks read once it has read, before it
+    /// answers ([`FaultyStore::after_park_marks`]).
+    after_park_marks: Option<Meantime>,
 }
+
+/// What happens while a read's answer is on its way: awaited once.
+type Meantime = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
 
 impl<S> Default for Script<S> {
     fn default() -> Self {
@@ -197,6 +205,7 @@ impl<S> Default for Script<S> {
             hollow: false,
             units: 0,
             unit_pages: 0,
+            after_park_marks: None,
         }
     }
 }
@@ -331,6 +340,14 @@ impl<S> FaultyStore<S> {
             skip: nth.max(1) - 1,
             run: Box::new(meanwhile),
         });
+    }
+
+    /// The next park-marks read ([`DeadLetterStore::park_marks`]) reads
+    /// the store underneath, then awaits `meantime` before it answers what
+    /// it read: whatever `meantime` lets happen lands after the read, so
+    /// the reader holds an answer the store no longer has.
+    pub fn after_park_marks(&self, meantime: impl Future<Output = ()> + Send + 'static) {
+        self.script().after_park_marks = Some(Box::pin(meantime));
     }
 
     /// Whether every interleaving set to run `at` has run.
@@ -812,7 +829,12 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     }
 
     async fn park_marks(&self, owner: &str) -> Result<Vec<crate::ParkMark>, StoreError> {
-        self.inner.park_marks(owner).await
+        let read = self.inner.park_marks(owner).await;
+        let meantime = self.script().after_park_marks.take();
+        if let Some(meantime) = meantime {
+            meantime.await;
+        }
+        read
     }
 }
 
