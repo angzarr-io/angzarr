@@ -167,8 +167,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 5,
-        "this build's protos (the draft whose covers name their aggregate), suspensions, and dead letter ids"
+        SCHEMA_VERSION, 6,
+        "this build's protos (the draft whose covers name their aggregate), suspensions, dead letter ids and park marks"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(

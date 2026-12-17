@@ -92,6 +92,31 @@ pub struct Write<'a> {
     /// (its `source_component`), is left as it is. A store that keeps no
     /// dead letters has none to remove.
     pub removed_letters: &'a [LetterId],
+    /// The streams the step parks (decision 14.168; event-receivers.md
+    /// §5), each by one of its own `dead_letters`: the letter is added to
+    /// the owner's park mark on the stream (the letter kept under its key
+    /// when one is kept already, keep-first). PARK is state the
+    /// coordinator writes at the failure, never read from a letter's key
+    /// or what it holds. A store that keeps no dead letters keeps no park
+    /// mark either, and drops these with the letters.
+    pub parks: &'a [Park<'a>],
+}
+
+/// A stream a write's owner parks, by one of the write's letters: its
+/// index in [`Write::dead_letters`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Park<'a> {
+    pub stream: StreamRef<'a>,
+    pub letter: usize,
+}
+
+/// One owner's park mark on one stream (event-receivers.md §1, §5): the
+/// letters that park it, by id, ascending. A stream is parked exactly when
+/// its mark names a letter.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ParkMark {
+    pub stream: Cover,
+    pub letters: Vec<LetterId>,
 }
 
 /// One stream's pages at the length the writer expects it to have.
@@ -124,6 +149,7 @@ impl<'a> Write<'a> {
             cleared: &[],
             dead_letters: &[],
             removed_letters: &[],
+            parks: &[],
         }
     }
 
@@ -907,15 +933,69 @@ pub struct Replay {
     /// Why a failed replay failed: the replayed delivery's own failure, a
     /// reason or a refusal.
     pub why: Option<angzarr_dead_letter::Why>,
+    /// What the operator is warned of, set when it is requested (decision
+    /// 14.168): [`ReplayWarning::Resequenced`] on a replay whose event is
+    /// below its receiver's position.
+    pub warnings: Vec<ReplayWarning>,
+    /// A resequenced replay to a projector: its own account of the change
+    /// (`ProjectResponse.preview`), opaque, as it gave it.
+    pub preview: Option<Any>,
+    /// A resequenced replay HELD by a park, while it is
+    /// [`ReplayOutcome::Pending`]: a letter that parks its stream (the
+    /// oldest in the mark). `None` when nothing holds it.
+    pub held_by: Option<LetterId>,
 }
 
-/// A letter as the store keeps it: its id, the letter, and its replays,
-/// oldest first.
+impl Replay {
+    /// A replay requested at `replayed_at` that came to `outcome` then,
+    /// with no why, warning, preview or hold.
+    pub fn decided(replayed_at: Timestamp, outcome: ReplayOutcome) -> Replay {
+        Replay {
+            replayed_at,
+            outcome,
+            outcome_at: (outcome != ReplayOutcome::Pending).then_some(replayed_at),
+            why: None,
+            warnings: Vec::new(),
+            preview: None,
+            held_by: None,
+        }
+    }
+}
+
+/// What a replay warns its operator of (the distributed transport's
+/// `ReplayWarning`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum ReplayWarning {
+    /// Its event is below its receiver's position: it is resequenced,
+    /// handled out of order on the receiver's current state
+    /// (event-receivers.md §4.1).
+    Resequenced,
+}
+
+impl ReplayWarning {
+    /// Its name, the distributed transport's enum value's.
+    pub fn name(self) -> &'static str {
+        match self {
+            ReplayWarning::Resequenced => "REPLAY_WARNING_RESEQUENCED",
+        }
+    }
+
+    /// The warning named `name` ([`ReplayWarning::name`]).
+    pub fn named(name: &str) -> Option<ReplayWarning> {
+        (name == "REPLAY_WARNING_RESEQUENCED").then_some(ReplayWarning::Resequenced)
+    }
+}
+
+/// A letter as the store keeps it: its id, the letter, its replays,
+/// oldest first, and the stream it parks for its component (its
+/// `source_component`), while it does: it is in that stream's park mark
+/// (decision 14.168).
 #[derive(Clone, PartialEq, Debug)]
 pub struct KeptLetter {
     pub id: LetterId,
     pub letter: DeadLetter,
     pub replays: Vec<Replay>,
+    pub parks: Option<Cover>,
 }
 
 impl KeptLetter {
@@ -997,13 +1077,35 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Option<KeptLetter>, StoreError>> + MaybeSend;
 
     /// Record `replay` as the latest replay of the letter of id `id`: a
-    /// commit. `false`, and nothing recorded, when no letter of that id is
-    /// kept. The letter itself is never changed (keep-first).
+    /// commit. A latest replay still [`ReplayOutcome::Pending`] is replaced
+    /// by it (a held replay decided), any other is kept and `replay` added
+    /// after it. `false`, and nothing recorded, when no letter of that id
+    /// is kept. The letter itself is never changed (keep-first). A replay
+    /// that lands ([`ReplayOutcome::landed`]) takes the letter out of the
+    /// park mark it is in, in the same commit (event-receivers.md §5).
     fn record_replay(
         &self,
         id: LetterId,
         replay: &Replay,
     ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
+
+    /// `owner`'s park mark on `stream`: the letters parking it, by id,
+    /// ascending; empty when it is not parked. A letter leaves the mark
+    /// when a replay of it lands or when it is removed, drained or purged.
+    fn park_mark(
+        &self,
+        owner: &str,
+        stream: StreamRef<'_>,
+    ) -> impl Future<Output = Result<Vec<LetterId>, StoreError>> + MaybeSend;
+
+    /// Every stream `owner` has parked, each with its mark, in
+    /// [`StreamRef`]'s order: what its park bound counts and a restart
+    /// re-derives its halt from (decision 14.165, the marks taking the
+    /// letters' place).
+    fn park_marks(
+        &self,
+        owner: &str,
+    ) -> impl Future<Output = Result<Vec<ParkMark>, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1042,6 +1144,8 @@ pub enum ExportRow {
         stored: Vec<u8>,
         id: LetterId,
         replays: Vec<Replay>,
+        /// The stream it parks for its component, while it does.
+        parks: Option<Cover>,
     },
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
@@ -1092,7 +1196,7 @@ pub trait Export: MaybeSend + MaybeSync {
 pub enum ImportRow {
     /// One of a stream's own pages, landing at its own sequence with its
     /// own meta, never restamped.
-    Page { stream: Cover, page: EventPage },
+    Page { stream: Cover, page: Box<EventPage> },
     /// The stream's snapshot.
     Snapshot { stream: Cover, snapshot: Snapshot },
     /// A handler's position on the stream: no owner and no [`Mark`], as it
@@ -1105,7 +1209,7 @@ pub enum ImportRow {
     /// A dead letter, under its own key ([`DeadLetter::key`]) and its own
     /// id, with its replays: a letter kept after the import is given an id
     /// above every imported one.
-    DeadLetter(KeptLetter),
+    DeadLetter(Box<KeptLetter>),
     /// A suspension, put in place as it was: landed only by a store that
     /// keeps the runtime's operational state
     /// ([`RuntimeStore`](crate::RuntimeStore)), refused
@@ -1388,6 +1492,21 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         replay: &Replay,
     ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
         (**self).record_replay(id, replay)
+    }
+
+    fn park_mark(
+        &self,
+        owner: &str,
+        stream: StreamRef<'_>,
+    ) -> impl Future<Output = Result<Vec<LetterId>, StoreError>> + MaybeSend {
+        (**self).park_mark(owner, stream)
+    }
+
+    fn park_marks(
+        &self,
+        owner: &str,
+    ) -> impl Future<Output = Result<Vec<ParkMark>, StoreError>> + MaybeSend {
+        (**self).park_marks(owner)
     }
 }
 

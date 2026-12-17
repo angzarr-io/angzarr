@@ -84,6 +84,21 @@ pub(crate) enum DeadLetterReplays {
     OutcomeAt,
     WhyKind,
     Why,
+    Warnings,
+    Preview,
+    HeldBy,
+}
+
+/// The park marks (migration 0016): a row per letter in a receiver's mark
+/// on a stream.
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum ParkMarks {
+    Table,
+    Letter,
+    Component,
+    Domain,
+    Edition,
+    Root,
 }
 
 /// The runtime's operational state (migration 0013): a row per record,
@@ -214,4 +229,8 @@ impl Keyed for Positions {
 
 impl Keyed for DeadLetters {
     const KEY: [Self; 3] = [DeadLetters::Domain, DeadLetters::Edition, DeadLetters::Root];
+}
+
+impl Keyed for ParkMarks {
+    const KEY: [Self; 3] = [ParkMarks::Domain, ParkMarks::Edition, ParkMarks::Root];
 }

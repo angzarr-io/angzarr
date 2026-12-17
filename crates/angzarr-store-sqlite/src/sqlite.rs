@@ -37,10 +37,10 @@ use angzarr_ports::{
     edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
     EventStore, Export, ExportRow, FeedCursors, Head, Import, ImportRow, Imported, KeptLetter,
-    LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, PositionKey, PositionStore,
-    Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, RuntimeStore, Slice,
-    SnapshotStore, StoreError, StreamChange, StreamRef, Suspension, Uuid, Watch, WireStamp, Write,
-    Written,
+    LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, PositionKey,
+    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
+    ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
+    Suspension, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{LockHeld, WriteLockHook};
 use prost::Message;
@@ -1132,7 +1132,25 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             .map(drop)
     }
 
-    /// Keep `letter`, replacing the one kept under its key.
+    /// The place the letter of id `id`'s next replay takes: its latest's,
+    /// removed, while that is pending (a held replay decided), else after
+    /// it.
+    async fn replay_place(&mut self, id: LetterId) -> Result<u64, StoreError> {
+        let latest = self.rows(statements::latest_replay(id)).await?;
+        let Some(row) = latest.first() else {
+            return Ok(0);
+        };
+        let n: i64 = row.try_get(0).map_err(unavailable)?;
+        let outcome: String = row.try_get(1).map_err(unavailable)?;
+        let n = n.unsigned_abs();
+        if outcome != ReplayOutcome::Pending.name() {
+            return Ok(n + 1);
+        }
+        self.execute(statements::remove_replay(id, n)).await?;
+        Ok(n)
+    }
+
+    /// Keep `letter`, unless a letter is kept under its key (keep-first).
     async fn put_dead_letter(&mut self, letter: &DeadLetter) -> Result<(), StoreError> {
         self.execute(statements::put_dead_letter(letter)?)
             .await
@@ -1170,14 +1188,49 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 id: LetterId(id.unsigned_abs()),
                 letter: rows::dead_letter(&cover, kind, &at, &letter)?,
                 replays: Vec::new(),
+                parks: None,
             });
         }
         let ids: Vec<LetterId> = kept.iter().map(|kept| kept.id).collect();
         let mut replays = self.replays(statements::replays_of(&ids), &kept).await?;
+        let mut parks = self.parks(statements::parks_of(&ids)).await?;
         for kept in &mut kept {
             kept.replays = replays.remove(&kept.id).unwrap_or_default();
+            kept.parks = parks.remove(&kept.id);
         }
         Ok(kept)
+    }
+
+    /// Park rows, `(domain, edition, root, letter)` each: the stream each
+    /// letter parks, by its id.
+    async fn parks(
+        &mut self,
+        statement: impl SqlxBinder,
+    ) -> Result<BTreeMap<LetterId, Cover>, StoreError> {
+        let mut parks = BTreeMap::new();
+        for row in self.rows(statement).await? {
+            let (_, cover) = stored_stream(&row)?;
+            let id: i64 = row.try_get(3).map_err(unavailable)?;
+            parks.insert(LetterId(id.unsigned_abs()), cover);
+        }
+        Ok(parks)
+    }
+
+    /// Put `write`'s parks, each by its letter as kept (keep-first).
+    async fn put_parks(&mut self, write: &Write<'_>) -> Result<(), StoreError> {
+        for park in write.parks {
+            let Some(letter) = write.dead_letters.get(park.letter) else {
+                continue;
+            };
+            let found = self.rows(statements::letter_id(letter.key()?)).await?;
+            let Some(row) = found.first() else {
+                continue;
+            };
+            let id: i64 = row.try_get(0).map_err(unavailable)?;
+            let put = statements::put_park(LetterId(id.unsigned_abs()), write.owner, park.stream);
+            self.execute(put).await?;
+        }
+        Ok(())
     }
 
     /// Replay rows, `(letter, n, replayed_at, outcome, outcome_at,
@@ -1200,7 +1253,19 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             let outcome_at: Option<Vec<u8>> = row.try_get(4).map_err(unavailable)?;
             let why_kind: Option<String> = row.try_get(5).map_err(unavailable)?;
             let why: Option<Vec<u8>> = row.try_get(6).map_err(unavailable)?;
-            let replay = rows::replay(&cover, &replayed_at, &outcome, outcome_at, (why_kind, why))?;
+            let extras = rows::StoredReplayExtras {
+                warnings: row.try_get(7).map_err(unavailable)?,
+                preview: row.try_get(8).map_err(unavailable)?,
+                held_by: row.try_get(9).map_err(unavailable)?,
+            };
+            let replay = rows::replay(
+                &cover,
+                &replayed_at,
+                &outcome,
+                outcome_at,
+                (why_kind, why),
+                extras,
+            )?;
             replays.entry(id).or_default().push(replay);
         }
         Ok(replays)
@@ -1307,6 +1372,7 @@ impl SqliteStore {
                 for letter in write.dead_letters {
                     ex.put_dead_letter(letter).await?;
                 }
+                ex.put_parks(&write).await?;
                 #[cfg(test)]
                 self.stall.at(stall::Point::Write).await;
                 Ok(Written { next_sequence })
@@ -1598,24 +1664,61 @@ impl DeadLetterStore for SqliteStore {
         Ok(kept.into_iter().next())
     }
 
-    /// One `BEGIN IMMEDIATE` transaction: the letter found, its replays
-    /// counted, the replay kept after them.
+    /// One `BEGIN IMMEDIATE` transaction: the letter found, its latest
+    /// replay read, the replay kept in its place if it is pending, else
+    /// after it, and a landed one's letter taken out of its park mark.
     async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
         self.conn
             .written(async |ex| {
                 if ex.rows(statements::kept_letter(id)).await?.is_empty() {
                     return Ok(false);
                 }
-                let counted = ex.rows(statements::replays_counted(id)).await?;
-                let n: i64 = match counted.first() {
-                    Some(row) => row.try_get(0).map_err(unavailable)?,
-                    None => 0,
-                };
-                ex.execute(statements::put_replay(id, n.unsigned_abs(), replay)?)
-                    .await?;
+                let n = ex.replay_place(id).await?;
+                ex.execute(statements::put_replay(id, n, replay)?).await?;
+                if replay.outcome.landed() {
+                    ex.execute(statements::remove_park(id)).await?;
+                }
                 Ok(true)
             })
             .await
+    }
+
+    async fn park_mark(
+        &self,
+        owner: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<Vec<LetterId>, StoreError> {
+        let found = self
+            .conn
+            .moment(async |moment| moment.rows(statements::park_mark(owner, stream)).await)
+            .await?;
+        (found.iter())
+            .map(|row| {
+                let id: i64 = row.try_get(0).map_err(unavailable)?;
+                Ok(LetterId(id.unsigned_abs()))
+            })
+            .collect()
+    }
+
+    async fn park_marks(&self, owner: &str) -> Result<Vec<ParkMark>, StoreError> {
+        let found = self
+            .conn
+            .moment(async |moment| moment.rows(statements::park_marks(owner)).await)
+            .await?;
+        let mut marks: Vec<ParkMark> = Vec::new();
+        for row in &found {
+            let (_, stream) = stored_stream(row)?;
+            let id: i64 = row.try_get(3).map_err(unavailable)?;
+            let id = LetterId(id.unsigned_abs());
+            match marks.last_mut() {
+                Some(mark) if mark.stream == stream => mark.letters.push(id),
+                _ => marks.push(ParkMark {
+                    stream,
+                    letters: vec![id],
+                }),
+            }
+        }
+        Ok(marks)
     }
 }
 
@@ -2160,6 +2263,11 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
                 self.execute(statements::put_replay(kept.id, n as u64, replay)?)
                     .await?;
             }
+            if let Some(stream) = &kept.parks {
+                let owner = &kept.letter.letter.source_component;
+                let put = statements::put_park(kept.id, owner, StreamRef::try_from(stream)?);
+                self.execute(put).await?;
+            }
         }
         for suspension in &plan.suspensions {
             self.execute(statements::put_suspension(suspension)?)
@@ -2230,6 +2338,7 @@ impl Export for SqliteStore {
                     })
                 })?;
                 let mut replays = moment.replays(statements::export_replays(), &[]).await?;
+                let mut parks = moment.parks(statements::export_parks()).await?;
                 let letters = moment.rows(statements::export_dead_letters()).await?;
                 gathered.add(letters, |stream, row| {
                     let kind: i64 = row.try_get(3).map_err(unavailable)?;
@@ -2243,6 +2352,7 @@ impl Export for SqliteStore {
                         stored: row.try_get(6).map_err(unavailable)?,
                         id,
                         replays: replays.remove(&id).unwrap_or_default(),
+                        parks: parks.remove(&id),
                     })
                 })?;
                 let held = moment.rows(statements::export_suspensions()).await?;

@@ -744,6 +744,18 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
     ) -> Result<bool, StoreError> {
         self.inner.record_replay(id, replay).await
     }
+
+    async fn park_mark(
+        &self,
+        owner: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<Vec<crate::LetterId>, StoreError> {
+        self.inner.park_mark(owner, stream).await
+    }
+
+    async fn park_marks(&self, owner: &str) -> Result<Vec<crate::ParkMark>, StoreError> {
+        self.inner.park_marks(owner).await
+    }
 }
 
 /// A read unit over a [`FaultyStore`]: as hollow as the store is, its

@@ -233,7 +233,7 @@ async fn no_import_leaves_its_mark_and_a_gap_is_refused_after_one() {
         (pages.iter())
             .map(|at| ImportRow::Page {
                 stream: stream.to_cover(),
-                page: angzarr_ports::tombstone::page(*at),
+                page: Box::new(angzarr_ports::tombstone::page(*at)),
             })
             .collect()
     };

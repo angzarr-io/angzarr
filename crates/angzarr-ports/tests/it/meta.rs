@@ -364,6 +364,10 @@ enum Bug {
     CountsReplayed,
     /// A replay recorded is answered, and dropped.
     ReplayDropped,
+    /// A write's parks are dropped: its letters kept, parking nothing.
+    ParkDropped,
+    /// A replay that lands leaves its letter in the park mark.
+    LandedReplayKeepsPark,
     /// An import drops each letter's replays.
     ImportDropsReplays,
     /// A letter removed or drained still counts.
@@ -669,6 +673,7 @@ struct Bent<'a> {
     cleared: Vec<angzarr_ports::Uuid>,
     letters: Vec<DeadLetter>,
     removed: Vec<LetterId>,
+    parks: Vec<angzarr_ports::Park<'a>>,
 }
 
 impl Bent<'_> {
@@ -686,6 +691,7 @@ impl Bent<'_> {
             cleared: &self.cleared,
             dead_letters: &self.letters,
             removed_letters: &self.removed,
+            parks: &self.parks,
         }
     }
 
@@ -1027,6 +1033,10 @@ impl EventStore for Broken {
         let letters = self
             .bent_letters(write.dead_letters, !positions.is_empty())
             .await?;
+        let parks = match self.is(Bug::ParkDropped) || letters.len() != write.dead_letters.len() {
+            true => Vec::new(),
+            false => write.parks.to_vec(),
+        };
         let (outbox, letters) = match self.bug {
             Bug::ForeignRowsTaken => (
                 (outbox.into_iter()).filter(|e| e.origin == owner).collect(),
@@ -1050,6 +1060,7 @@ impl EventStore for Broken {
             removed: self
                 .bent_removed(write.owner, write.removed_letters)
                 .await?,
+            parks,
         };
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
             return Ok(Written::default());
@@ -1986,7 +1997,41 @@ impl DeadLetterStore for Broken {
         if self.is(Bug::ReplayDropped) {
             return Ok(self.inner.kept_letter(id).await?.is_some());
         }
-        self.inner.record_replay(id, replay).await
+        let parked = match self.is(Bug::LandedReplayKeepsPark) {
+            true => self.inner.kept_letter(id).await?,
+            false => None,
+        };
+        let recorded = self.inner.record_replay(id, replay).await?;
+        if let Some(KeptLetter {
+            letter,
+            parks: Some(stream),
+            ..
+        }) = parked
+        {
+            let parks = [angzarr_ports::Park {
+                stream: StreamRef::try_from(&stream)?,
+                letter: 0,
+            }];
+            let write = Write {
+                dead_letters: std::slice::from_ref(&letter),
+                parks: &parks,
+                ..Write::by(&letter.letter.source_component)
+            };
+            self.inner.write(write).await?;
+        }
+        Ok(recorded)
+    }
+
+    async fn park_mark(
+        &self,
+        owner: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<Vec<LetterId>, StoreError> {
+        self.inner.park_mark(owner, stream).await
+    }
+
+    async fn park_marks(&self, owner: &str) -> Result<Vec<angzarr_ports::ParkMark>, StoreError> {
+        self.inner.park_marks(owner).await
     }
 
     async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
@@ -3261,6 +3306,9 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
         a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
         a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
+        a_park_lands_its_letter_in_its_owners_mark_with_its_write,
+        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
+        a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
         an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
     );
 }
@@ -4183,6 +4231,22 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
         broken,
         ImportDropsReplays,
+    );
+    catches!(
+        a_park_lands_its_letter_in_its_owners_mark_with_its_write,
+        broken,
+        ParkDropped,
+    );
+    catches!(
+        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
+        broken,
+        ParkDropped,
+        LandedReplayKeepsPark,
+    );
+    catches!(
+        a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
+        broken,
+        ReplayDropped,
     );
 }
 

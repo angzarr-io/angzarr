@@ -49,9 +49,9 @@ use crate::notify::{CommitNotify, CommitSignal, CommitWait};
 use crate::store::{
     edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
     DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow,
-    Imported, KeptLetter, LetterId, ListStreams, Outbox, OutboxEntry, PositionStore, Processed,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, SnapshotStore, Watch, Write,
-    Written,
+    Imported, KeptLetter, LetterId, ListStreams, Outbox, OutboxEntry, ParkMark, PositionStore,
+    Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome,
+    SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 #[cfg(feature = "purge")]
@@ -397,6 +397,7 @@ impl Data {
             id: LetterId(self.last_letter),
             letter,
             replays: Vec::new(),
+            parks: None,
         };
         Arc::make_mut(&mut self.dead_letters).insert(place, kept);
     }
@@ -462,6 +463,7 @@ impl Data {
             stored: kept.letter.letter.encode_to_vec(),
             id: kept.id,
             replays: kept.replays.clone(),
+            parks: kept.parks.clone(),
         }));
         rows
     }
@@ -950,8 +952,17 @@ impl EventStore for MemoryStore {
         }
         // Keep-first (decision 14.162): a letter under a key already kept
         // leaves the kept one unchanged.
+        let places: Vec<LetterPlace> = letters.iter().map(|(place, _)| place.clone()).collect();
         for (place, letter) in letters {
             data.keep_letter(place, letter);
+        }
+        // The parks: each letter, as kept, into its stream's mark.
+        for park in write.parks {
+            let kept = (places.get(park.letter))
+                .and_then(|place| Arc::make_mut(&mut data.dead_letters).get_mut(place));
+            if let Some(kept) = kept {
+                kept.parks = Some(park.stream.to_cover());
+            }
         }
         let cleared =
             |kept: &OutboxEntry| kept.origin == write.owner && write.cleared.contains(&kept.id);
@@ -1489,11 +1500,61 @@ impl DeadLetterStore for MemoryStore {
         let data = Arc::make_mut(&mut state.data);
         let letters = Arc::make_mut(&mut data.dead_letters);
         if let Some(kept) = letters.get_mut(&place) {
+            let held = kept
+                .replays
+                .last()
+                .is_some_and(|last| last.outcome == ReplayOutcome::Pending);
+            if held {
+                kept.replays.pop();
+            }
             kept.replays.push(replay.clone());
+            if replay.outcome.landed() {
+                kept.parks = None;
+            }
         }
         data.commits += 1;
         self.signal.notify();
         Ok(true)
+    }
+
+    async fn park_mark(
+        &self,
+        owner: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<Vec<LetterId>, StoreError> {
+        let cover = stream.to_cover();
+        let state = self.lock();
+        let mut letters: Vec<LetterId> = (state.data.dead_letters.values())
+            .filter(|kept| kept.letter.letter.source_component == owner)
+            .filter(|kept| kept.parks.as_ref() == Some(&cover))
+            .map(|kept| kept.id)
+            .collect();
+        letters.sort();
+        Ok(letters)
+    }
+
+    async fn park_marks(&self, owner: &str) -> Result<Vec<ParkMark>, StoreError> {
+        let state = self.lock();
+        let mut marks: BTreeMap<Key, ParkMark> = BTreeMap::new();
+        let parking = (state.data.dead_letters.values())
+            .filter(|kept| kept.letter.letter.source_component == owner);
+        for kept in parking {
+            let Some(stream) = &kept.parks else {
+                continue;
+            };
+            let k = key(StreamRef::try_from(stream)?);
+            let mark = marks.entry(k).or_insert_with(|| ParkMark {
+                stream: stream.clone(),
+                letters: Vec::new(),
+            });
+            mark.letters.push(kept.id);
+        }
+        Ok((marks.into_values())
+            .map(|mut mark| {
+                mark.letters.sort();
+                mark
+            })
+            .collect())
     }
 }
 

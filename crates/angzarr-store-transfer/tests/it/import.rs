@@ -16,8 +16,9 @@ use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
-    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Replay,
-    ReplayOutcome, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Write, NO_ORIGIN,
+    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park, Replay,
+    ReplayOutcome, ReplayWarning, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Write,
+    NO_ORIGIN,
 };
 use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{
@@ -200,7 +201,7 @@ async fn a_version_1_file_imports_stepped_with_what_has_no_counterpart_left_out(
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (1, SCHEMA_VERSION, &[1, 2, 3, 4][..])
+        (1, SCHEMA_VERSION, &[1, 2, 3, 4, 5][..])
     );
     assert_eq!(
         report.left_out,
@@ -240,7 +241,7 @@ async fn a_file_whose_header_names_no_version_imports_as_version_1() {
     let report = check(file(&lines).as_slice(), &pool()).unwrap();
     assert_eq!(
         (report.from, report.applied.as_slice()),
-        (1, &[1, 2, 3, 4][..])
+        (1, &[1, 2, 3, 4, 5][..])
     );
 }
 
@@ -264,13 +265,13 @@ async fn a_current_file_whose_header_names_no_version_is_refused_by_the_version_
 /// is parsed, never as a record this build cannot read.
 #[tokio::test]
 async fn a_newer_file_is_refused_naming_both_versions_before_any_record() {
-    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":6}}\n{\"garbage\":1}\n";
+    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":7}}\n{\"garbage\":1}\n";
     assert_eq!(
         check(&newer[..], &pool()),
         Err(ImportError::Migrate {
             line: 1,
             cause: MigrateError::TooNew {
-                found: 6,
+                found: 7,
                 current: SCHEMA_VERSION
             }
         })
@@ -354,7 +355,7 @@ async fn an_upgraded_file_is_current_and_reimports_with_no_step() {
     let upgraded = upgrade(old.as_slice(), &pool(), &mut out).unwrap();
     assert_eq!(
         (upgraded.from, upgraded.applied.as_slice()),
-        (1, &[1, 2, 3, 4][..])
+        (1, &[1, 2, 3, 4, 5][..])
     );
     assert_eq!(old, before, "the input is read, never written");
     let header = &lines(&out)[0]["header"];
@@ -380,7 +381,7 @@ async fn a_tombstone_of_the_ports_type_in_a_version_3_file_is_read_as_the_specs(
     target
         .import(&[ImportRow::Page {
             stream: stream().to_cover(),
-            page: angzarr_ports::tombstone::page(4),
+            page: Box::new(angzarr_ports::tombstone::page(4)),
         }])
         .await
         .unwrap();
@@ -659,7 +660,7 @@ async fn a_version_3_file_imports_through_its_steps() {
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (3, SCHEMA_VERSION, &[3, 4][..])
+        (3, SCHEMA_VERSION, &[3, 4, 5][..])
     );
     assert_eq!(report.imported.pages, 3);
     assert_eq!(report.imported.dead_letters, 1);
@@ -742,24 +743,36 @@ async fn replayed_source() -> MemoryStore {
             "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
             [("why".to_string(), "again".to_string())],
         ))),
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     let applied = Replay {
         replayed_at: at(200),
         outcome: ReplayOutcome::Applied,
         outcome_at: Some(at(201)),
         why: None,
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     let duplicate = Replay {
         replayed_at: at(300),
         outcome: ReplayOutcome::Duplicate,
         outcome_at: Some(at(301)),
         why: Some(Why::Transport(origin("transport"))),
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     let pending = Replay {
         replayed_at: at(400),
         outcome: ReplayOutcome::Pending,
         outcome_at: None,
         why: Some(Why::Refusal(origin("refusal"))),
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     for replay in [&failed, &applied, &duplicate, &pending] {
         assert!(store.record_replay(tasks, replay).await.unwrap());
@@ -816,6 +829,83 @@ async fn a_letters_id_and_replays_cross_with_the_store() {
             "the letter, its id and its replays, as they were"
         );
     }
+    assert_eq!(exported(&target).await, original);
+}
+
+/// WHY: a parked stream stays parked across a store's move (decision
+/// 14.168: the park mark is the position store's state, which a restart
+/// re-derives the halt from), and a replay keeps what it warned the
+/// operator of, a projector's preview and the letter holding it: the file
+/// says the stream each letter parks and each replay's warnings by name,
+/// preview through the descriptors and hold by id, and the import keeps
+/// them as they were, the store exporting back to its bytes.
+#[tokio::test]
+async fn a_park_mark_and_a_replays_warnings_preview_and_hold_cross_with_the_store() {
+    let source = MemoryStore::new();
+    let parker = letter_on(stream(), 1, "projector");
+    let parks = [Park {
+        stream: stream(),
+        letter: 0,
+    }];
+    let parking = Write {
+        dead_letters: std::slice::from_ref(&parker),
+        parks: &parks,
+        ..Write::by("projector")
+    };
+    source.write(parking).await.unwrap();
+    keep(
+        &source,
+        &[
+            letter_on(stream(), 2, "projector"),
+            letter_on(stream(), 0, "projector"),
+        ],
+    )
+    .await;
+    let ids: Vec<LetterId> = kept(&source).await.iter().map(|k| k.id).collect();
+    let held = Replay {
+        warnings: vec![ReplayWarning::Resequenced],
+        held_by: Some(ids[0]),
+        ..Replay::decided(at(500), ReplayOutcome::Pending)
+    };
+    let previewed = Replay {
+        warnings: vec![ReplayWarning::Resequenced],
+        preview: Some(origin("preview")),
+        ..Replay::decided(at(600), ReplayOutcome::Applied)
+    };
+    assert!(source.record_replay(ids[1], &held).await.unwrap());
+    assert!(source.record_replay(ids[2], &previewed).await.unwrap());
+    let original = exported(&source).await;
+    let records = lines(&original);
+    let letters: Vec<&Value> = (records.iter())
+        .filter_map(|r| r.get("deadLetter"))
+        .collect();
+    let by_id = |id: LetterId| {
+        (letters.iter())
+            .find(|l| l["id"] == json!(id.0.to_string()))
+            .unwrap()
+    };
+    assert_eq!(
+        by_id(ids[0])["parks"],
+        json!({"aggregate": "tasks", "root": {"value": "AQEBAQEBAQEBAQEBAQEBAQ=="}})
+    );
+    assert!(by_id(ids[1]).get("parks").is_none(), "parks none: absent");
+    assert_eq!(
+        by_id(ids[1])["replays"],
+        json!([{"replayedAt": "1970-01-01T00:08:20Z", "outcome": "REPLAY_OUTCOME_PENDING",
+            "warnings": ["REPLAY_WARNING_RESEQUENCED"], "heldBy": ids[0].0.to_string()}])
+    );
+    assert_eq!(
+        by_id(ids[2])["replays"][0]["preview"],
+        json!({"@type": "/io.angzarr.v1.FactOrigin", "description": "test",
+            "externalId": "preview"})
+    );
+    let target = MemoryStore::new();
+    import(&target, &pool(), original.as_slice()).await.unwrap();
+    assert_eq!(kept(&target).await, kept(&source).await, "as they were");
+    assert_eq!(
+        target.park_mark("projector", stream()).await,
+        Ok(vec![ids[0]])
+    );
     assert_eq!(exported(&target).await, original);
 }
 
@@ -896,7 +986,7 @@ async fn a_version_4_files_letters_import_with_ids_in_file_order() {
     let report = import(&target, &pool(), file(&whole).as_slice())
         .await
         .unwrap();
-    assert_eq!((report.from, report.applied.as_slice()), (4, &[4][..]));
+    assert_eq!((report.from, report.applied.as_slice()), (4, &[4, 5][..]));
     let landed = kept(&target).await;
     assert_eq!(
         landed.iter().map(|k| k.id).collect::<Vec<_>>(),

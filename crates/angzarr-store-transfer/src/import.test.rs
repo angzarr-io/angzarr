@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 
-fn lined(line: u64, record: Value) -> Lined<v5::Record> {
+fn lined(line: u64, record: Value) -> Lined<v6::Record> {
     Lined {
         line,
         record: serde_json::from_value(record).unwrap(),
@@ -59,7 +59,7 @@ fn a_suspension_is_counted_among_the_records_and_under_no_stream() {
 }
 
 /// WHY: the file spells an outcome by the name angzarr-ports gives it
-/// (`ReplayOutcome::name`), and version 5's frozen names must decode to
+/// (`ReplayOutcome::name`), and the current version's names must decode to
 /// that very outcome: a crossed arm would turn a failed replay into an
 /// applied one, releasing a letter that still holds its component.
 #[test]
@@ -67,7 +67,7 @@ fn each_outcome_name_decodes_to_its_outcome() {
     let pool = crate::descriptor_pool(&[]).unwrap();
     let decoder = Decoder::new(&pool).unwrap();
     for outcome in angzarr_ports::ReplayOutcome::ALL {
-        let replay: v5::Replay = serde_json::from_value(
+        let replay: v6::Replay = serde_json::from_value(
             json!({"replayedAt": "1970-01-01T00:00:01Z", "outcome": outcome.name()}),
         )
         .unwrap();
@@ -75,4 +75,27 @@ fn each_outcome_name_decodes_to_its_outcome() {
         assert_eq!(decoded.outcome, outcome);
         assert_eq!(decoded.replayed_at.seconds, 1);
     }
+}
+
+/// WHY: a replay's warning is spelled by the name angzarr-ports gives it
+/// (`ReplayWarning::name`), and its hold by the holding letter's id: a
+/// resequenced replay imported without its warning would hide from the
+/// operator that its event was handled out of order, and a held one
+/// without its hold would read as merely enqueued.
+#[test]
+fn a_replays_warning_preview_and_hold_decode_to_its_own() {
+    let pool = crate::descriptor_pool(&[]).unwrap();
+    let decoder = Decoder::new(&pool).unwrap();
+    let warning = angzarr_ports::ReplayWarning::Resequenced;
+    let replay: v6::Replay = serde_json::from_value(json!({
+        "replayedAt": "1970-01-01T00:00:01Z",
+        "outcome": "REPLAY_OUTCOME_PENDING",
+        "warnings": [warning.name()],
+        "heldBy": "4",
+    }))
+    .unwrap();
+    let decoded = decoder.replay(&replay, 2).unwrap();
+    assert_eq!(decoded.warnings, vec![warning]);
+    assert_eq!(decoded.held_by, Some(LetterId(4)));
+    assert_eq!(decoded.preview, None);
 }

@@ -165,7 +165,7 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// applied it records this checksum and refuses a build whose file differs
 /// (`angzarr-ports-store-migration-changed`). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 15] = [
+const PINNED: [(&str, &str); 16] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -224,6 +224,10 @@ const PINNED: [(&str, &str); 15] = [
     ),    (
         "0015_feed_cursors.sql",
         "91dfdef99c02aa3856a4b89aed462266e80d953baccbb66dc3ce5486e62a60c54dac4fa6a592093373fbb42d71f87181",
+    ),
+    (
+        "0016_park_marks.sql",
+        "b0df5c2046c279fcfcdb581954771f7cc9ab748d3d245abb323f950a6454d9a4ba63233d81e8d01bd7a030ed88505446",
     ),
 ];
 
@@ -429,6 +433,9 @@ async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
         outcome: ReplayOutcome::Applied,
         outcome_at: None,
         why: None,
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     assert_eq!(store.record_replay(LetterId(2), &replay).await, Ok(true));
     let after = dead_letter(s, DeadLetterAt::Sequence(3), "summary", 3);

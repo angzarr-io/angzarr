@@ -55,6 +55,9 @@ pub enum SqlError {
     /// A dead letter's replay whose stored outcome names no
     /// `ReplayOutcome`.
     BadReplayOutcome { outcome: String },
+    /// A dead letter's replay whose stored warnings name `warning`, no
+    /// `ReplayWarning`.
+    BadReplayWarning { warning: String },
     /// A backup, `path`, due before a migration, with no backer given
     /// (`connect::Settings::backer`): none is taken, and the migration is
     /// refused.
@@ -77,6 +80,7 @@ impl SqlError {
             SqlError::BadRoot { .. } => code!("bad-root"),
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
             SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
+            SqlError::BadReplayWarning { .. } => code!("bad-replay-warning"),
             SqlError::BackupUnbacked { .. } => code!("backup-unbacked"),
             SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
         }
@@ -106,6 +110,9 @@ impl SqlError {
             ],
             SqlError::BadReplayOutcome { outcome } => {
                 vec![("outcome", Arg::Str(outcome.clone()))]
+            }
+            SqlError::BadReplayWarning { warning } => {
+                vec![("warning", Arg::Str(warning.clone()))]
             }
             SqlError::BackupUnbacked { path } => vec![("path", Arg::Str(path.clone()))],
             SqlError::BadInstalledOn {
@@ -244,6 +251,9 @@ pub fn errors() -> Vec<SqlError> {
         SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
         SqlError::BadReplayOutcome {
             outcome: "REPLAY_OUTCOME_LOST".to_string(),
+        },
+        SqlError::BadReplayWarning {
+            warning: "REPLAY_WARNING_LOST".to_string(),
         },
         SqlError::BackupUnbacked {
             path: "/x/state.db.pre-4".to_string(),

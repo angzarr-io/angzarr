@@ -20,14 +20,14 @@ fn v1_file(lines: &[Value]) -> v1::Export {
 }
 
 /// `file`, carried to the current version.
-fn current(file: v1::Export) -> Migrated<v5::Export> {
+fn current(file: v1::Export) -> Migrated<v6::Export> {
     registry()
         .migrate_from(file, 1)
         .expect("version 1 migrates")
 }
 
 /// The current records as JSON.
-fn json_of(export: &v5::Export) -> Vec<Value> {
+fn json_of(export: &v6::Export) -> Vec<Value> {
     (export.records.iter())
         .map(|r| serde_json::to_value(&r.record).unwrap())
         .collect()
@@ -52,7 +52,7 @@ fn the_registry_runs_from_one_to_the_current_version_in_contiguous_steps() {
     let registry = registry();
     assert_eq!(registry.oldest(), 1);
     assert_eq!(registry.current(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(SCHEMA_VERSION, 6);
 }
 
 /// WHY: the files written before `schema_version` say their version by
@@ -102,10 +102,10 @@ fn a_schema_version_is_an_integer_and_a_newer_one_is_refused() {
         );
     }
     assert_eq!(
-        registry().readable(6),
+        registry().readable(7),
         Err(MigrateError::TooNew {
-            found: 6,
-            current: 5
+            found: 7,
+            current: 6
         })
     );
 }
@@ -121,7 +121,7 @@ fn a_page_and_snapshot_at_zero_get_a_present_sequence() {
         json!({"snapshot": {"cover": v1_cover(), "snapshot": {"state": {"@type": "/app.S"}}}}),
     ]);
     let migrated = current(file);
-    assert_eq!(migrated.applied, [1, 2, 3, 4]);
+    assert_eq!(migrated.applied, [1, 2, 3, 4, 5]);
     let records = json_of(&migrated.object);
     assert_eq!(records[0]["page"]["page"]["sequence"], json!({}));
     assert_eq!(
@@ -376,7 +376,7 @@ fn version_3_steps_to_the_current_version_unchanged() {
     let migrated = registry()
         .migrate_from(v3_file(&given), 3)
         .expect("version 3 migrates");
-    assert_eq!(migrated.applied, [3, 4]);
+    assert_eq!(migrated.applied, [3, 4, 5]);
     assert_eq!(json_of(&migrated.object), given);
     let lines: Vec<u64> = (migrated.object.records.iter()).map(|r| r.line).collect();
     assert_eq!(lines, [2, 3, 4]);
@@ -438,7 +438,7 @@ fn version_4_steps_to_5_giving_each_letter_an_id_in_file_order() {
     let migrated = registry()
         .migrate_from(v4_file(&given), 4)
         .expect("version 4 migrates");
-    assert_eq!(migrated.applied, [4]);
+    assert_eq!(migrated.applied, [4, 5]);
     let mut expected = given.to_vec();
     for (index, id) in [(1, "1"), (2, "2"), (4, "3")] {
         expected[index]["deadLetter"]["id"] = json!(id);
@@ -480,4 +480,64 @@ fn a_replay_with_two_whys_or_an_unknown_outcome_is_refused() {
         replay(json!({"who": "an operator"})).is_err(),
         "unknown key"
     );
+}
+
+/// `lines`, records of version 5, each at line 2 on.
+fn v5_file(lines: &[Value]) -> v5::Export {
+    v5::Export {
+        records: (2u64..)
+            .zip(lines)
+            .map(|(line, record)| Lined {
+                line,
+                record: serde_json::from_value(record.clone()).expect("a version 5 record"),
+            })
+            .collect(),
+        left_out: Vec::new(),
+    }
+}
+
+/// WHY: version 5 holds no park mark and no replay warning, preview or
+/// hold (decision 14.168 adds them): its step carries every record and
+/// each replay as it was, parking nothing and warning of nothing; a step
+/// that dropped a replay or a field of one would lose the record of what
+/// was tried.
+#[test]
+fn version_5_steps_to_6_with_every_record_and_replay_as_it_was() {
+    let cover = json!({"aggregate": "tasks", "root": uuid(1)});
+    let given = [
+        json!({"page": {"cover": cover, "page": {"event": {"@type": "/app.E"}, "sequence": {}}}}),
+        json!({"deadLetter": {"cover": cover, "at": {"sequence": "0"},
+            "letter": {"reason": {"code": "X"}, "sourceComponent": "c"}, "id": "3",
+            "replays": [{"replayedAt": "1970-01-01T00:00:01Z",
+                "outcome": "REPLAY_OUTCOME_FAILED", "reason": {"code": "Y"}}]}}),
+        json!({"suspension": {"aggregate": "tasks"}}),
+    ];
+    let migrated = registry()
+        .migrate_from(v5_file(&given), 5)
+        .expect("version 5 migrates");
+    assert_eq!(migrated.applied, [5]);
+    assert_eq!(json_of(&migrated.object), given);
+}
+
+/// WHY: version 5 never wrote a park mark nor a replay's warnings: either
+/// in a file that says it is version 5 is refused as a key that version
+/// did not write, never taken as version 6's on a guess.
+#[test]
+fn a_park_or_a_warning_in_a_version_5_file_is_refused() {
+    let letter = |extra: (&str, Value)| {
+        let mut record = json!({"deadLetter": {"cover": {"aggregate": "tasks"},
+            "at": {"sequence": "1"}, "letter": {"sourceComponent": "c"}, "id": "1"}});
+        record["deadLetter"][extra.0] = extra.1;
+        record
+    };
+    let parks = letter(("parks", json!({"aggregate": "tasks"})));
+    assert!(serde_json::from_value::<v5::Record>(parks.clone()).is_err());
+    assert!(serde_json::from_value::<v6::Record>(parks).is_ok());
+    let warned = letter((
+        "replays",
+        json!([{"replayedAt": "1970-01-01T00:00:01Z", "outcome": "REPLAY_OUTCOME_APPLIED",
+            "warnings": ["REPLAY_WARNING_RESEQUENCED"]}]),
+    ));
+    assert!(serde_json::from_value::<v5::Record>(warned.clone()).is_err());
+    assert!(serde_json::from_value::<v6::Record>(warned).is_ok());
 }

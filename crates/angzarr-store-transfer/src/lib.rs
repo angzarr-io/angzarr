@@ -17,11 +17,11 @@
 //!
 //! | Record | Shape | One per |
 //! |---|---|---|
-//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 5, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
+//! | `header` | `{"header": {"format": "angzarr-store-jsonl", "schema_version": 6, "store": "<backend>", "ledger": [1, ...]}}` | file, first line |
 //! | `page` | `{"page": {"cover": Cover, "page": EventPage}}` | a stream's own page |
 //! | `snapshot` | `{"snapshot": {"cover": Cover, "snapshot": Snapshot}}` | stream with a snapshot |
 //! | `position` | `{"position": {"cover": Cover, "handler": "...", "next": "N"}}` | position above 0 |
-//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay]}}`, `replays` absent with none | dead letter |
+//! | `deadLetter` | `{"deadLetter": {"cover": Cover, "at": {"sequence": "N"} or {"commandId": UUID}, "letter": AngzarrDeadLetter, "id": "N", "replays": [Replay], "parks": Cover}}`, `replays` absent with none, `parks` absent while it parks none | dead letter |
 //! | `suspension` | `{"suspension": {"aggregate": "...", "root": UUID, "component": "..."}}`, `root` absent for the whole aggregate, `component` for every event handler | suspension in place |
 //! | `end` | `{"end": {"records": "N", "streams": [{"cover": Cover, "pages": "n", "head": "h", "snapshot": "s", "positions": "n", "deadLetters": "n"}]}}` | file, last line |
 //!
@@ -38,10 +38,16 @@
 //!   "REPLAY_OUTCOME_...", "outcomeAt": Timestamp, "reason": Diagnostic}`
 //!   (`DeadLetterReplay`), `outcomeAt` absent while pending, and its why,
 //!   absent with none, one of `reason`, `refusal` (an `Any`) or
-//!   `transport` (an `Any`). A letter about no stream (an undecodable
-//!   outbox entry with no trigger on record) is at angzarr-ports'
-//!   `NO_ORIGIN`, the cover with no aggregate and the nil root, and the
-//!   `end` counts it under that cover.
+//!   `transport` (an `Any`), with its `warnings` by name
+//!   (`REPLAY_WARNING_RESEQUENCED`), a projector's `preview` (an `Any`)
+//!   and `heldBy`, the id of the letter holding it while pending, each
+//!   absent with none. A letter about no stream (an undecodable outbox
+//!   entry with no trigger on record) is at angzarr-ports' `NO_ORIGIN`,
+//!   the cover with no aggregate and the nil root, and the `end` counts it
+//!   under that cover.
+//! - **A park mark crosses with its letters** (decision 14.168): a letter
+//!   in its receiver's park mark says the stream it parks (`parks`), and
+//!   a store landing the file puts it back in that mark.
 //! - **A payload that does not decode is written raw** (the owner's
 //!   ruling): an `Any` of a type the pool names whose bytes do not decode
 //!   as it, wherever it sits, is `{"@type": type_url, "@undecodable":
@@ -134,12 +140,12 @@ pub use prost_reflect::DescriptorPool;
 pub const FORMAT: &str = "angzarr-store-jsonl";
 
 /// The version of the records' JSON this build writes, and every older
-/// one it reads is stepped to: a header's `schema_version`. Version 5:
+/// one it reads is stepped to: a header's `schema_version`. Version 6:
 /// version 3's records (the 2026-12-10 spec draft's messages, whose events
 /// are identified by a `Sequence` and whose streams name their aggregate,
-/// `Cover.aggregate`), the runtime's suspensions, and each dead letter's
-/// id and replays.
-pub const SCHEMA_VERSION: tidemark::Version = 5;
+/// `Cover.aggregate`), the runtime's suspensions, each dead letter's id
+/// and replays, and the park marks.
+pub const SCHEMA_VERSION: tidemark::Version = 6;
 
 /// This crate's en-US Fluent catalog, its name first (its ids under the
 /// crate's package name: `coded_diagnostic::build`).
