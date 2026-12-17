@@ -2498,3 +2498,133 @@ async fn an_overflowed_cursor_is_reported_and_nothing_is_scanned() {
     let kept = memory.feed_cursor("projector").await.unwrap();
     assert_eq!(kept, Some(now), "moved to the feed's position");
 }
+
+/// A change feed whose cursor read, once asked, waits until it is let
+/// through, then reads `inner`'s: what a test commits while it waits is
+/// before the cursor it answers.
+struct HeldCursor<'m> {
+    inner: &'m dyn angzarr_bus::ChangeSource,
+    asked: AtomicBool,
+    through: AtomicBool,
+    waiting: Mutex<Option<std::task::Waker>>,
+}
+
+impl<'m> HeldCursor<'m> {
+    fn over(inner: &'m dyn angzarr_bus::ChangeSource) -> Self {
+        HeldCursor {
+            inner,
+            asked: AtomicBool::new(false),
+            through: AtomicBool::new(false),
+            waiting: Mutex::new(None),
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    fn let_through(&self) {
+        self.through.store(true, Ordering::SeqCst);
+        if let Some(waker) = self.waiting.lock().unwrap().take() {
+            waker.wake();
+        }
+    }
+}
+
+impl angzarr_bus::ChangeSource for HeldCursor<'_> {
+    fn cursor(&self) -> BoxFuture<'_, Result<angzarr_ports::ChangeCursor, StoreError>> {
+        self.asked.store(true, Ordering::SeqCst);
+        Box::pin(async move {
+            std::future::poll_fn(|cx| {
+                if self.through.load(Ordering::SeqCst) {
+                    return Poll::Ready(());
+                }
+                *self.waiting.lock().unwrap() = Some(cx.waker().clone());
+                Poll::Pending
+            })
+            .await;
+            self.inner.cursor().await
+        })
+    }
+
+    fn since<'a>(
+        &'a self,
+        since: &'a angzarr_ports::ChangeCursor,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<angzarr_ports::Changed, StoreError>> {
+        self.inner.since(since, limit)
+    }
+}
+
+/// Serve `bus` (its restart's change feed `held`) until its subscription
+/// "projector" is served, its cursor read let through if asked first;
+/// then `commit`, let the read through, and stop it cleanly.
+async fn serve_held<B: Bus, C: Future<Output = ()>>(
+    bus: &mut B,
+    standing: &Standing,
+    held: &HeldCursor<'_>,
+    commit: impl FnOnce() -> C,
+) {
+    let (handle, stopped) = stop();
+    let mut serving = std::pin::pin!(bus.serve(stopped, |_: &Reported<'_>| {}));
+    let mut deadline = hang();
+    std::future::poll_fn(|cx| {
+        if serving.as_mut().poll(cx).is_ready() {
+            panic!("the first serve ended before it was served");
+        }
+        if standing.is("projector") {
+            return Poll::Ready(());
+        }
+        if held.asked() {
+            held.let_through();
+        }
+        deadline.as_mut().poll(cx).map(|()| panic!("timed out"))
+    })
+    .await;
+    commit().await;
+    held.let_through();
+    handle.fire();
+    let ended = std::future::poll_fn(|cx| {
+        if let Poll::Ready(ended) = serving.as_mut().poll(cx) {
+            return Poll::Ready(ended);
+        }
+        deadline.as_mut().poll(cx).map(|()| panic!("timed out"))
+    })
+    .await;
+    assert!(ended.is_ok(), "the first serve stops cleanly");
+}
+
+/// The owner's amendment of decision 14.166: the restart cursor never
+/// passes an event the subscription's position has not moved past. A
+/// first serve takes the feed's position as its cursor; were it taken
+/// after its transport attached (the subscription served), an event
+/// committed between the two, whose delivery then never moved the position
+/// (a publish lost, a position write that met a lost store), would be
+/// before the cursor, and no restart would hand it. Forced: the first
+/// serve's cursor read is held until the subscription is served and the
+/// event committed (or, if the read comes first, let through while it is
+/// not yet served), and its transport carries nothing; the restart hands
+/// the event, once.
+#[tokio::test(start_paused = true)]
+async fn an_event_committed_once_a_first_serve_is_served_is_never_behind_its_cursor() {
+    let rig = Rig::with(0).await;
+    let memory = rig.run.memory();
+    let held = HeldCursor::over(memory);
+    let mut first = rig.hub(Scripted::new([])).restarting(&held, memory);
+    rig.project(&mut first, "projector", 1);
+    let standing = first.standing();
+    let event = stream();
+    let commit = || Harness::append(&rig.run, &event);
+    serve_held(&mut first, &standing, &held, commit).await;
+    drop(first);
+    let mut second = rig.hub(Scripted::new([])).restarting(memory, memory);
+    rig.project(&mut second, "projector", 1);
+    let spy = rig.spy.clone();
+    serve(&mut second, move || !spy.handed().is_empty()).await;
+    assert_eq!(
+        rig.spy.handed_of(&stream()),
+        [0],
+        "handed at the restart, once"
+    );
+    assert_eq!(rig.position("projector").await, 1);
+}

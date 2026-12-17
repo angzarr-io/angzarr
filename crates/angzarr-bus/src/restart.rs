@@ -5,10 +5,11 @@
 //! An event committed while no serve runs (a crash between its commit and
 //! its delivery, a publish lost) reaches no live feed, and a stream nothing
 //! else writes to (an alarm, an idle-close timer) never gets the next event
-//! that would reveal the gap. So, once a subscription's transport is
-//! attached, the hub reads the change-feed cursor saved for it
-//! ([`CursorKeep`], the store's [`FeedCursors`]), asks the store which
-//! streams changed since ([`Changes::changed_through`]) and asks a
+//! that would reveal the gap. So, before a subscription's transport is
+//! opened, the hub reads the change-feed cursor saved for it
+//! ([`CursorKeep`], the store's [`FeedCursors`]); once it is attached, it
+//! asks the store which streams changed since
+//! ([`Changes::changed_through`]) and asks a
 //! catch-up ([`Standing::ask`]) of each stream of its scope whose head is
 //! past its mark: the stream's lane fills it from the store, as any gap.
 //! It is the hub's, so every transport has it (the store's own, a
@@ -20,6 +21,12 @@
 //! - **A first serve** (no cursor saved) saves the feed's position and
 //!   catches nothing up: a subscription added over existing history builds
 //!   a stream when an event of it arrives, or at a triggered catch-up.
+//! - **The cursor is taken before the transport opens**, never after: an
+//!   event committed between the transport attaching and a later read
+//!   would be before the cursor, and if its delivery never moved the
+//!   position (a publish lost, a position write that met a lost store) no
+//!   restart would hand it. Taken first, whatever the feed misses is after
+//!   the cursor.
 //! - **The cursor advances only once nothing up to it is owed**: every
 //!   stream of the scope the feed names since it is at or past its head in
 //!   the subscription's marks. That is checked at a quiet point (no event
@@ -106,9 +113,10 @@ where
         self.runs[at].pool.positions.is_none().then_some(restart)
     }
 
-    /// `running`, subscription `at`'s transport's run, with its restart
-    /// cursor followed beside it (see the module), and advanced once more
-    /// after a clean stop.
+    /// `running`, subscription `at`'s transport's run, started once its
+    /// restart cursor is read (or the feed's position saved), the cursor
+    /// followed beside it (see the module), and advanced once more after a
+    /// clean stop.
     pub(super) async fn following<X>(
         &self,
         at: usize,
@@ -117,8 +125,14 @@ where
         let Some(restart) = self.restart(at) else {
             return running.await;
         };
+        // Taken before the transport opens: whatever the feed then misses
+        // is after the cursor, so no event the position has not moved past
+        // is ever behind it.
+        let Some(since) = self.cursor_at_start(at, restart).await else {
+            return running.await;
+        };
         let mut running = pin!(running);
-        let mut keeping = pin!(self.keep(at, restart));
+        let mut keeping = pin!(self.keep(at, restart, since));
         let mut kept = false;
         poll_fn(|cx| {
             if let Poll::Ready(ran) = running.as_mut().poll(cx) {
@@ -136,17 +150,14 @@ where
         Ok(())
     }
 
-    /// Follow subscription `at`'s cursor for as long as its transport runs:
-    /// once it is attached, its cursor read (or the feed's now, saved), the
-    /// streams owed since asked up, and the cursor advanced at each quiet
-    /// point after one moved. Returns only if the serve is stopped first.
-    async fn keep(&self, at: usize, restart: Restart<'s>) {
+    /// Follow subscription `at`'s cursor, `since` as its serve started,
+    /// for as long as its transport runs: once it is attached, the streams
+    /// owed since asked up, and the cursor advanced at each quiet point
+    /// after one moved. Returns only if the serve is stopped first.
+    async fn keep(&self, at: usize, restart: Restart<'s>, since: ChangeCursor) {
         if !self.attached_at(at).await {
             return;
         }
-        let Some(since) = self.cursor_at_start(at, restart).await else {
-            return;
-        };
         let changed =
             (self.retried(|| restart.changes.changed_through(&since, CHANGES_PAGE))).await;
         let Some(changed) = changed else {
