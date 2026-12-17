@@ -1770,3 +1770,44 @@ fn a_letter_a_self_positioned_projectors_replay_cannot_keep_is_logged() {
         Some("angzarr-ports-store-discontinuous")
     );
 }
+
+/// Why (silent-error audit F4, the catch-up's site): a catch-up writes
+/// its call's letters after its drive and discards that write's answer
+/// (`Kernel::caught_up_on`). It drops nothing: the drive keeps every
+/// letter its steps raise (a refused letter write holds the item, which
+/// is handed again and lettered again), and the call's own letters are
+/// never handed a step, so that write has none to keep. A self-positioned
+/// projector failing on account 1 under SKIP, caught up over a store that
+/// refuses the first letter write: each of the stream's events is
+/// lettered and kept, the refused one on its retry, and no letter is
+/// written twice once kept.
+#[test]
+fn a_catch_ups_own_letter_write_has_no_letter_to_lose() {
+    let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
+    let faulty = FaultyStore::new(parked.store.clone());
+    faulty.fail([Fault::Discontinuous]);
+    let scope = crate::CatchUpScope::Stream(cover("account", 1));
+    let caught = (parked.kernel().catch_up(&faulty, "summary", scope, &at(30))).ready();
+
+    let writes = faulty.writes();
+    let lettered = |landed: bool| -> Vec<DeadLetterAt> {
+        (writes.iter())
+            .filter(|write| write.landed == landed)
+            .flat_map(|write| write.letters.iter().map(|(_, at, _)| *at))
+            .collect()
+    };
+    let places: Vec<DeadLetterAt> = (0..4).map(DeadLetterAt::Sequence).collect();
+    assert_eq!(
+        lettered(false),
+        places[..1],
+        "the first refused: {writes:?}"
+    );
+    assert_eq!(lettered(true), places, "each kept once: {writes:?}");
+    let caught = caught.expect("caught up");
+    assert_eq!(caught[0].dead_lettered, 4, "{caught:?}");
+    let kept: Vec<DeadLetterAt> = (parked.kept().into_iter())
+        .filter(|kept| kept.letter.stream == cover("account", 1))
+        .map(|kept| kept.letter.at)
+        .collect();
+    assert_eq!(kept, places, "every letter kept in the store");
+}
