@@ -290,9 +290,10 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
             Report::Served(angzarr_bus::Report::Unstarted(unstarted)) => {
                 angzarr_embedded::log::unstarted(unstarted);
             }
-            Report::Served(angzarr_bus::Report::Anomaly(_))
-            | Report::Served(angzarr_bus::Report::Handled { .. })
-            | Report::ServeFailed { .. } => {}
+            Report::Served(angzarr_bus::Report::Anomaly(anomaly)) => {
+                angzarr_embedded::log::anomaly(anomaly);
+            }
+            Report::Served(angzarr_bus::Report::Handled { .. }) | Report::ServeFailed { .. } => {}
         }
         host(report);
     })
@@ -303,7 +304,9 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
 /// (`angzarr.serve_failed`), under its subscription and its code, so an
 /// operator's alert on the count fires on it too.
 pub(crate) fn counted(report: &angzarr_bus::Report<'_>, metrics: &dyn Metrics) {
-    let _ = (report, metrics);
+    if let angzarr_bus::Report::Anomaly(anomaly) = report {
+        metrics.serve_failed(&anomaly.subscription, anomaly.code());
+    }
 }
 
 /// What a bus's serve ends with: what it served, or why it stopped.
@@ -356,6 +359,7 @@ where
         let received = AtomicBool::new(false);
         let served = bus.serve(stop.clone(), |report| {
             heard(report, &received);
+            counted(report, rejoin.metrics);
             (rejoin.report)(&Report::Served(report));
         });
         let failure = match served.await {
