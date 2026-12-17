@@ -1131,6 +1131,47 @@ async fn a_pending_outbox_entry_is_relayed_when_the_policy_is_next_served() {
     assert!(pending.is_empty(), "relayed, and cleared");
 }
 
+/// A served policy's output held by its relay (its step failed with a
+/// failure the kernel would run again, retries off) is sent again by the
+/// bus's own hold: its trigger is held and handed again on the retry
+/// delay, and the owed entry is relayed then, the policy not run again for
+/// it. Guards a held output left owed with the position past its trigger,
+/// sent only when the subscription is next opened: a silent stall until
+/// the process restarts.
+#[tokio::test]
+async fn a_held_served_output_is_sent_again_by_the_bus_without_a_restart() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = kernel(&registry);
+    // The first event's outbox write lands, its relay's step does not.
+    store.fail([Fault::Sound, Fault::Unavailable]);
+    // The hold's delay ends as soon as the runtime has run everything else.
+    let host = Host::new(&store, &kernel, &Soon, EVERY, FULL).pushed_by(store.inner());
+    let mut bus = Bus::new(host);
+    bus.subscribe(bookkeeping()).unwrap();
+    owed(&bus).await;
+    let inner = store.inner();
+    let settled = |served: &angzarr_bus::Served| {
+        let passed = (served.failures().iter()).any(|f| f.outcome == angzarr_bus::Outcome::Passed);
+        passed || ledger_records(inner).len() == 2
+    };
+    let served = serve_until(&mut bus, settled).await;
+    let outcomes: Vec<_> = (served.failures().iter())
+        .map(|f| (f.sequence, f.outcome))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [(Some(0), angzarr_bus::Outcome::Held)],
+        "the trigger held, never passed with its output owed"
+    );
+    assert_eq!(ledger_records(inner), [1, 0], "sent again in this serve");
+    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
+    assert!(pending.is_empty(), "relayed, and cleared: {pending:?}");
+    assert_eq!(position(inner, "bookkeeping", &cover("account", 1)), 2);
+}
+
 /// Account deposits to the ledger, translating each refusal into a payment
 /// of 0 cents, a fact of the account.
 struct Answering;
