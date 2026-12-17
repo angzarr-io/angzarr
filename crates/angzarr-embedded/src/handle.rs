@@ -1362,7 +1362,10 @@ impl<'k> Kernel<'k> {
     /// first), through the named projector `entry`, as an inline projector
     /// is handed them ([`Self::project_committed`]) but through `waited`
     /// ([`Via::Named`]): from its position, which moves past what it
-    /// answered. Its first failure is the call's, and stops it.
+    /// answered. Its first failure is the call's, and stops it. Each book
+    /// is handed in the projector's turn on its stream, the store's turn
+    /// every drive over it takes ([`RuntimeMemory::turns`]), taken before
+    /// its position is read: no drive hands it the same events meanwhile.
     async fn project_named<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -1376,6 +1379,8 @@ impl<'k> Kernel<'k> {
                 waited: &mut *waited,
                 kept: true,
             };
+            let stream = book.cover.clone().unwrap_or_default();
+            let _turn = self.memory.turns().turn(&entry.name, &stream).await;
             let committed = self.project_committed(port, entry, book, letters, &mut via);
             if let Err(error) = committed.await {
                 waited.fail(&entry.name, book, error);

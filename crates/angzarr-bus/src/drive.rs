@@ -66,6 +66,7 @@ use super::{
     Shared,
 };
 use crate::positions::DurablePositions;
+use crate::turns::Turn;
 
 /// Where a drive starts reading the change feed. See the module.
 #[derive(Clone, Copy, Debug)]
@@ -140,6 +141,7 @@ where
                 standing: &self.standing,
                 restart: self.restart,
                 driven,
+                turns: self.turns,
             };
             let serve = Serve::new(shared, &self.pools, report);
             for run in &serve.runs {
@@ -267,7 +269,8 @@ where
             };
             let scope = &self.runs[at].pool.scope;
             for change in changes.iter().filter(|c| scope.holds(&c.stream)) {
-                let Some(mark) = self.marked(store, at, &change.stream).await else {
+                let (_turn, mark) = self.turned(store, at, &change.stream).await;
+                let Some(mark) = mark else {
                     continue;
                 };
                 if mark < change.head {
@@ -290,7 +293,7 @@ where
                 continue;
             };
             let stream = asked.stream.clone();
-            let _marked = self.marked(store, at, &stream).await;
+            let (_turn, _marked) = self.turned(store, at, &stream).await;
             let filled = self.settled(at, &stream, asked.head).await;
             standing.answer(asked, filled);
         }
@@ -313,6 +316,25 @@ where
         filled
     }
 
+    /// Subscription `at`'s turn on `stream`, if its drive takes turns
+    /// ([`Hub::turning`](crate::Hub::turning)), and its mark there, read
+    /// from its tracker in the turn (another drive may have moved it since
+    /// this one last read it): the one read of the hand, passed down as
+    /// the lane's mark and recorded. With no turns, the mark as
+    /// [`Serve::marked`] has it.
+    async fn turned(
+        &self,
+        store: &'s P,
+        at: usize,
+        stream: &Cover,
+    ) -> (Option<Turn<'s>>, Option<u64>) {
+        let Some(turns) = self.shared.turns else {
+            return (None, self.marked(store, at, stream).await);
+        };
+        let turn = turns.turn(&self.runs[at].pool.name, stream).await;
+        (Some(turn), self.read_mark(store, at, stream).await)
+    }
+
     /// Subscription `at`'s mark on `stream`: its lane's in this drive, else
     /// read from its tracker and its lane started there. `None` if it
     /// cannot be read now: reported, the stream left owed.
@@ -321,6 +343,16 @@ where
         if let Some(mark) = run.lock().lanes.get(&key(stream)).map(|lane| lane.mark) {
             return Some(mark);
         }
+        self.read_mark(store, at, stream).await
+    }
+
+    /// Subscription `at`'s mark on `stream`, read from its tracker: its
+    /// lane started there, or, already started, its recorded mark moved to
+    /// it and its mark to it at least (a purge's tombstone may have moved
+    /// the mark past it). `None` if it cannot be read now: reported, the
+    /// stream left owed.
+    async fn read_mark(&self, store: &'s P, at: usize, stream: &Cover) -> Option<u64> {
+        let run = &self.runs[at];
         let name = run.pool.name.as_str();
         let read = match &run.pool.positions {
             Some(own) => own.mark(name, stream).await,
@@ -333,6 +365,8 @@ where
                     .lanes
                     .entry(key(stream))
                     .or_insert_with(|| Lane::at(mark));
+                lane.recorded = mark;
+                lane.mark = lane.mark.max(mark);
                 Some(lane.mark)
             }
             Err(error) => {
