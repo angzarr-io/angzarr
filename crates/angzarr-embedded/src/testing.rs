@@ -13,6 +13,8 @@
 //! - angzarr-ports' [`MemoryStore`] and [`FaultyStore`] (its `memory` and
 //!   `faulty` features), re-exported: the store-agnostic half lives with
 //!   the ports, and this module adds what needs the kernel.
+//! - [`Driven`]: a kernel whose receivers run sync inline, its bus driven
+//!   after each call, as an App given no bus runs them (decision 14.171).
 //! - [`Logged`]: the kernel's log seam ([`crate::log`]) captured, its
 //!   events by target and their fields as text.
 
@@ -27,6 +29,10 @@ pub use angzarr_ports::memory::MemoryStore;
 #[path = "logged.rs"]
 mod logged;
 pub use logged::{Logged, LoggedEvent};
+
+#[path = "driven_kernel.rs"]
+mod driven_kernel;
+pub use driven_kernel::Driven;
 
 use std::convert::Infallible;
 
