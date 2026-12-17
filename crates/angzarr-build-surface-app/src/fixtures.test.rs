@@ -18,7 +18,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, MemoryDeadLetters, OnRetryable,
-    Payload, Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Upcaster, Wait,
+    Payload, Registry, Rejected, Sampled, Stream, StreamRef, Time, Timestamp, Upcaster,
 };
 
 use crate::adapters;
@@ -250,14 +250,18 @@ impl Waits {
     }
 }
 
-impl Wait for Waits {
-    fn wait(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+impl Time for Waits {
+    fn sleep(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.0.lock().unwrap().push(backoff);
         Box::pin(YieldOnce(false))
     }
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 

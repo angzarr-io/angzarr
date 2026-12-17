@@ -188,12 +188,20 @@ fn a_nan_or_an_endless_wait_in_the_patience_never_panics() {
 /// A timer that has fired by the time it is asked, or never fires.
 struct Fired(bool);
 
-impl Timer for Fired {
-    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
+impl Time for Fired {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         match self.0 {
             true => Box::pin(ready(())),
             false => Box::pin(pending()),
         }
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
     }
 }
 

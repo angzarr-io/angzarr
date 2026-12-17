@@ -38,13 +38,11 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use angzarr_bus::RetryPolicy;
 use angzarr_ports::{
     Append, DeadLetter, EventStore, Head, LetterId, ListStreams, Mark, OutboxEntry, PositionKey,
-    PositionStore, Processed, Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid,
-    Write, WriteLockHook, Written,
+    PositionStore, Processed, Slice, SnapshotStore, StoreError, StreamRef, Time, Unavailability,
+    Uuid, Write, WriteLockHook, Written,
 };
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventPage, Snapshot};
-
-use crate::Wait;
 
 /// A write, owned: what a [`Retention`] keeps of one the medium refused.
 #[derive(Clone, Debug, PartialEq)]
@@ -203,13 +201,13 @@ impl Retention {
     pub async fn retry<S: EventStore>(
         &self,
         store: &S,
-        wait: &dyn Wait,
+        wait: &dyn Time,
         backoff: RetryPolicy,
         hook: Option<&dyn WriteLockHook>,
     ) {
         let mut attempt = 0_u32;
         while let Some(write) = self.front() {
-            wait.wait(backoff.after(attempt, wait.draw())).await;
+            wait.sleep(backoff.after(attempt, wait.draw())).await;
             match retried(store, &write, hook).await {
                 Retried::Done => {
                     self.kept().pop_front();

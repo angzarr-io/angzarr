@@ -1268,7 +1268,7 @@ mod races {
         Kernel::new(registry)
             .log_with(log)
             .on_retryable(retry)
-            .wait_with(waits)
+            .time_with(waits)
             .handle::<Account, _>(store, to_account(payload, 1, None), &at(1))
             .ready()
     }
@@ -1896,7 +1896,7 @@ mod retries {
         let _answered = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(retry)
-            .wait_with(waits)
+            .time_with(waits)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let calls = handed.lock().unwrap().len();
@@ -1973,7 +1973,7 @@ mod retries {
         let _answered = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(retry)
-            .wait_with(waits)
+            .time_with(waits)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let calls = refusals.lock().unwrap().len();
@@ -2042,7 +2042,7 @@ mod retries {
         let _answered = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(retry)
-            .wait_with(&waits)
+            .time_with(&waits)
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let wrote = store.writes();
@@ -2088,7 +2088,7 @@ mod retries {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(retry)
-            .wait_with(&waits);
+            .time_with(&waits);
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();

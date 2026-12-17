@@ -85,7 +85,7 @@ use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::{ComponentKind, RuntimeCondition};
 use angzarr_embedded::{
     Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox,
-    Processed, ReadStore, Spawn, Store, StoreError, Timestamp, Wait, Watch, WriteWatch,
+    Processed, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
@@ -297,11 +297,6 @@ pub(crate) type Launch = Box<
         + Sync,
 >;
 
-/// The instant a served step is recorded at: the wall clock.
-fn wall_clock() -> Timestamp {
-    crate::app::now()
-}
-
 /// Every subscription subscribed on `bus`, then `told` how they came out,
 /// then the bus served until `stop`, rejoined after each failure
 /// ([`Rejoin`]) but a store lost for good: a rejoin would serve again on
@@ -366,12 +361,12 @@ fn heard(report: &angzarr_bus::Report<'_>, received: &AtomicBool) {
 }
 
 /// How a serve that ended on a failure rejoins (decision 14.164;
-/// angzarr-project's `health.md` §6): on `backoff`, waited out on `wait`,
+/// angzarr-project's `health.md` §6): on `backoff`, waited out on `time`,
 /// each failure logged, counted on `metrics` and told to `report`, the
 /// host's callback, which is told each serve's reports too.
 pub(crate) struct Rejoin<'r> {
     pub(crate) backoff: RetryPolicy,
-    pub(crate) wait: &'r dyn Wait,
+    pub(crate) time: &'r dyn Time,
     pub(crate) metrics: &'r dyn Metrics,
     pub(crate) report: &'r (dyn Fn(&Report<'_>) + Send + Sync),
 }
@@ -399,8 +394,8 @@ impl Rejoin<'_> {
             return false;
         }
         let mut waited = self
-            .wait
-            .wait(self.backoff.after(attempt, self.wait.draw()));
+            .time
+            .sleep(self.backoff.after(attempt, self.time.draw()));
         let mut fired = std::pin::pin!(stop.fired());
         std::future::poll_fn(|cx| {
             if fired.as_mut().poll(cx).is_ready() {
@@ -433,12 +428,10 @@ where
         Box::pin(async move {
             let store = observed(store, &core, watch);
             let kernel = core.kernel(held);
-            let clock = wall_clock;
             let host = BusHost::new(
                 &store,
                 &kernel,
-                &clock,
-                core.wait(),
+                core.time(),
                 Duration::MAX,
                 Following::FullScan,
             );
@@ -474,16 +467,14 @@ where
         Box::pin(async move {
             let store = observed(store, &core, watch);
             let kernel = core.kernel(held);
-            let clock = wall_clock;
             let host = BusHost::new(
                 &store,
                 &kernel,
-                &clock,
-                core.wait(),
+                core.time(),
                 every,
                 Following::Changes(&store),
             );
-            let own = StoreTransport::new(&store, core.wait(), every, Following::Changes(&store))
+            let own = StoreTransport::new(&store, core.time(), every, Following::Changes(&store))
                 .pushed_by(&store);
             let paused = Paused {
                 transport: own,

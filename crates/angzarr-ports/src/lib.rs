@@ -89,6 +89,13 @@
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 //!
+//! # Time
+//!
+//! [`Time`] is the host's clock, timer and randomness: every part of
+//! angzarr that waits, stamps or jitters takes it from its host, here
+//! beside the ports for the same reason as the metrics. [`time::Inert`]
+//! is what a part given none runs on.
+//!
 //! [`runtime_readiness::RuntimeConditions`] is a runtime's own readiness
 //! (decision 14.164): the conditions that drain it or restart it, and the
 //! three `grpc.health.v1` statuses that follow from them, shared by the
@@ -104,6 +111,7 @@ mod runtime_store;
 mod send;
 mod store;
 mod stream;
+pub mod time;
 pub mod tombstone;
 mod wire;
 mod write_lock;
@@ -142,6 +150,7 @@ pub use store::{
     ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
+pub use time::Time;
 pub use wire::{Shape, WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 

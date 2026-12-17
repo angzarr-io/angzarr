@@ -21,7 +21,7 @@ use angzarr_embedded::v1::{
 use angzarr_embedded::{
     Answer, Answered as PortAnswer, Any, Coordinated, CoordinatorPort, EventStore, Failure, Input,
     Kernel, MemoryDeadLetters, OnRetryable, PositionKey, PositionStore, Recorded, Registry,
-    SnapshotStore, StreamRef, Timestamp, Wait, Write, DEAD_LETTER_PREFIX,
+    SnapshotStore, StreamRef, Time, Timestamp, Write, DEAD_LETTER_PREFIX,
 };
 
 use crate::tests::answer::Answered;
@@ -52,8 +52,8 @@ impl Waits {
     }
 }
 
-impl Wait for Waits {
-    fn wait(
+impl Time for Waits {
+    fn sleep(
         &self,
         backoff: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -66,6 +66,10 @@ impl Wait for Waits {
 
     fn draw(&self) -> f64 {
         0.5
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -937,7 +941,7 @@ impl Coordinator {
             .on_handler_failure(self.failure_setting)
             .handler_failures(&self.failures)
             .remember_in(std::sync::Arc::clone(&self.memory))
-            .wait_with(&self.waits);
+            .time_with(&self.waits);
         match self.window_cap {
             Some(cap) => kernel.window_cap(cap),
             None => kernel,

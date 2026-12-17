@@ -464,8 +464,8 @@ impl Released {
     }
 }
 
-impl crate::Wait for Released {
-    fn wait(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+impl crate::Time for Released {
+    fn sleep(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
         let nth = {
             let mut asked = self.asked.lock().unwrap();
             asked.push(backoff);
@@ -481,6 +481,10 @@ impl crate::Wait for Released {
 
     fn draw(&self) -> f64 {
         self.draw
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -508,7 +512,7 @@ fn publishing<'a>(
     Publishing {
         to: broker,
         retry,
-        wait,
+        time: wait,
         metrics,
     }
 }

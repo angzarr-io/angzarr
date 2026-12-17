@@ -17,8 +17,8 @@ use angzarr_embedded::v1::{
     Uuid,
 };
 use angzarr_embedded::{
-    Any, Failure, KernelError, Misconfigured, OnRetryable, Registry, Sampled, StoreError,
-    Timestamp, Wait,
+    Any, Failure, KernelError, Misconfigured, OnRetryable, Registry, Sampled, StoreError, Time,
+    Timestamp,
 };
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
@@ -119,13 +119,17 @@ fn sampled(n: u8) -> Sampled {
 /// its failure, so no test waits out a backoff.
 struct Instant;
 
-impl Wait for Instant {
-    fn wait(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
+impl Time for Instant {
+    fn sleep(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
         0.5
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -150,8 +154,8 @@ impl Gated {
     }
 }
 
-impl Wait for Gated {
-    fn wait(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
+impl Time for Gated {
+    fn sleep(&self, _: std::time::Duration) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             loop {
                 let opened = self.opened.notified();
@@ -166,6 +170,10 @@ impl Wait for Gated {
     fn draw(&self) -> f64 {
         0.5
     }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
 }
 
 type Faulty = OneStore<FaultyStore<MemoryStore>>;
@@ -176,7 +184,7 @@ async fn started() -> App<Faulty> {
         registry(),
     )
     .spawn_on(crate::counted::current())
-    .wait_with(Arc::new(Instant))
+    .time_with(Arc::new(Instant))
     .start()
     .await
     .unwrap()
@@ -283,7 +291,7 @@ async fn a_store_that_refuses_its_open_fails_the_start() {
     for refusal in refusals() {
         let builder = App::builder(Refusing(refusal.clone()), registry())
             .spawn_on(crate::counted::current())
-            .wait_with(Arc::new(Instant));
+            .time_with(Arc::new(Instant));
         let conditions = builder.runtime_conditions();
         let refused = builder.start().await.err();
         assert_eq!(
@@ -322,7 +330,7 @@ async fn a_command_the_medium_refuses_drains_the_app_until_a_write_commits() {
         registry(),
     )
     .spawn_on(crate::counted::current())
-    .wait_with(Arc::new(timer.clone()))
+    .time_with(Arc::new(timer.clone()))
     .on_retryable(once)
     .start()
     .await

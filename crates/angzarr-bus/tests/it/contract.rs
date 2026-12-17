@@ -19,7 +19,7 @@ use angzarr_bus::contract::transport::TransportHarness;
 use angzarr_bus::contract::{Aggregates, Harness, React, Scripted, Sink, Wake};
 use angzarr_bus::{
     Admitted, Answer, Dispatch, Following, Handler, Hub, Item, Pumped, RetryPolicy, Scope,
-    Standing, StoreRead, StoreTransport, Timer,
+    Standing, StoreRead, StoreTransport, Time,
 };
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, StoreError};
@@ -40,7 +40,7 @@ impl Live for StoreLive {
     type Error = StoreError;
 
     fn transport<'h>(&'h self, store: &'h Store, wake: Wake) -> StoreTransport<'h, Store> {
-        let timer: &'static dyn Timer = match wake {
+        let timer: &'static dyn Time = match wake {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
         };
@@ -59,7 +59,7 @@ impl Live for StoreLive {
 /// The store's transport over `store`, polled on `timer`.
 fn store_transport<'h>(
     store: &'h Store,
-    timer: &'static dyn Timer,
+    timer: &'static dyn Time,
     incremental: bool,
 ) -> StoreTransport<'h, Store> {
     let following = match incremental {
@@ -83,7 +83,7 @@ fn incremental() -> Run {
 }
 
 /// The store's transport of `run`, polled on `timer`.
-fn transport_of<'h>(run: &'h Run, timer: &'static dyn Timer) -> StoreTransport<'h, Store> {
+fn transport_of<'h>(run: &'h Run, timer: &'static dyn Time) -> StoreTransport<'h, Store> {
     store_transport(run.store(), timer, run.live().incremental)
 }
 
@@ -94,12 +94,20 @@ fn transport_of<'h>(run: &'h Run, timer: &'static dyn Timer) -> StoreTransport<'
 /// catch-up event's delay) never fires.
 struct Soon;
 
-impl Timer for Soon {
-    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
+impl angzarr_bus::Time for Soon {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
         match after <= EVERY {
             true => Box::pin(tokio::time::sleep(MOMENT)),
             false => Box::pin(std::future::pending()),
         }
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
     }
 }
 
@@ -109,9 +117,17 @@ const MOMENT: Duration = Duration::from_millis(1);
 /// A timer that never fires.
 struct Never;
 
-impl Timer for Never {
-    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
+impl angzarr_bus::Time for Never {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::pending())
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
     }
 }
 

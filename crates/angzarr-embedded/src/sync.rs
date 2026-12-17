@@ -44,7 +44,7 @@
 //!   and the answer clears when the letters holding the projector are
 //!   replayed or deleted;
 //! - its run is bounded by the kernel's deadline
-//!   ([`Kernel::sync_within`]), timed on the kernel's [`Wait`]: a named
+//!   ([`Kernel::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named
 //!   projector still running when it passes fails the call as a failure of
 //!   its own would, its cause [`DeadlinePassed`].
 //!
@@ -56,14 +56,14 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, StoreError};
+use angzarr_ports::{BoxFuture, StoreError, Time};
 use angzarr_proto::v1::{Cover, EventBook, Projection};
 use angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::error::KernelError;
-use super::handle::{keep_failure, Handled, Wait, Weighed};
+use super::handle::{keep_failure, Handled, Weighed};
 use super::registry::Registry;
 
 #[cfg(doc)]
@@ -230,7 +230,7 @@ pub(crate) fn named(
 pub(crate) struct Waited<'w> {
     names: Vec<String>,
     deadline: Option<Duration>,
-    wait: &'w dyn Wait,
+    wait: &'w dyn Time,
     /// Started the first time a named projector does not answer at once.
     timer: Option<BoxFuture<'w, ()>>,
     answered: BTreeMap<String, Projection>,
@@ -262,7 +262,7 @@ fn failed_at(name: &str, book: &EventBook, cause: Report) -> KernelError {
 }
 
 impl<'w> Waited<'w> {
-    pub(crate) fn new(names: Vec<String>, deadline: Option<Duration>, wait: &'w dyn Wait) -> Self {
+    pub(crate) fn new(names: Vec<String>, deadline: Option<Duration>, wait: &'w dyn Time) -> Self {
         Waited {
             names,
             deadline,
@@ -381,7 +381,7 @@ impl<'w> Waited<'w> {
             let Some(deadline) = deadline else {
                 return Poll::Pending;
             };
-            let timer = timer.get_or_insert_with(|| wait.wait(deadline));
+            let timer = timer.get_or_insert_with(|| wait.sleep(deadline));
             timer.as_mut().poll(cx).map(|()| None)
         })
         .await

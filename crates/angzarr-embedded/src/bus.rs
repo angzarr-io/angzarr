@@ -60,7 +60,7 @@ use angzarr_bus::{
     Admitted, Answer, Handler, Hub, Item, Pumped, RetryPolicy, Scope, StoreRead, StoreTransport,
     Transport,
 };
-use angzarr_ports::{tombstone, BoxFuture};
+use angzarr_ports::{tombstone, Time};
 use angzarr_proto::v1::{ComponentDescriptor, ComponentKind, Cover};
 use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProcessManagerHandler};
 use coded_diagnostic::Report;
@@ -69,7 +69,7 @@ use prost_types::Timestamp;
 use super::dead_letter::Component;
 use super::error::KernelError;
 use super::handle::served::store_failed;
-use super::handle::{Kernel, OutboxOwner, Wait};
+use super::handle::{Kernel, OutboxOwner};
 use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
@@ -197,43 +197,37 @@ impl BusPolicy {
 }
 
 /// What a bus is served on: the store, the kernel its handlers' failures
-/// and its policies' steps go through, the clock they are stamped by, the
-/// timer, and the push. See [`Bus::new`].
+/// and its policies' steps go through, the host's time they are stamped
+/// by and it waits on, and the push. See [`Bus::new`].
 pub struct Host<'h, S> {
     store: &'h S,
     kernel: &'h Kernel<'h>,
-    clock: &'h Clock,
-    wait: &'h dyn Wait,
+    time: &'h dyn Time,
     every: Duration,
     push: Option<&'h dyn CommitNotify>,
     following: angzarr_bus::Following<'h>,
     retry: Option<RetryPolicy>,
 }
 
-/// The instant a served policy's step is recorded at, and a served
-/// handler's dead letters stamped with, as the application samples it.
-pub type Clock = dyn Fn() -> Timestamp + Send + Sync;
-
 impl<'h, S> Host<'h, S> {
     /// Served from `store`, through `kernel` (whose registry's catalog
-    /// upcasts, and whose retry and bug settings hold), at `clock`'s instant,
-    /// on `wait` (the caller's timer, whose wait counts from when its future
-    /// is made, as [`angzarr_bus::Timer::after`] says): over the store's own
+    /// upcasts, and whose retry and bug settings hold), on `time`, the
+    /// host's (a served step stamped at its instant, every wait on its
+    /// timer, which counts from when its future is made, as
+    /// [`Time::sleep`] says, and every jitter its draw): over the store's own
     /// transport ([`Bus::new`]) polling its change token every `every`; over
     /// another ([`Bus::over`]), `every` unused.
     pub fn new(
         store: &'h S,
         kernel: &'h Kernel<'h>,
-        clock: &'h Clock,
-        wait: &'h dyn Wait,
+        time: &'h dyn Time,
         every: Duration,
         following: angzarr_bus::Following<'h>,
     ) -> Host<'h, S> {
         Host {
             store,
             kernel,
-            clock,
-            wait,
+            time,
             every,
             push: None,
             following,
@@ -256,32 +250,15 @@ impl<'h, S> Host<'h, S> {
     }
 }
 
-/// The kernel's [`Wait`] as the store transport's timer.
-impl angzarr_bus::Timer for dyn Wait + '_ {
-    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
-        self.wait(after)
-    }
-}
-
-/// The host's [`Wait`] as the hub's timer: where it retries a read of the
-/// store that failed.
-struct Waiting<'h>(&'h dyn Wait);
-
-impl angzarr_bus::Timer for Waiting<'_> {
-    fn after(&self, after: Duration) -> BoxFuture<'_, ()> {
-        self.0.wait(after)
-    }
-}
-
 /// The store's own transport, polled on the host's timer, pumped: a pull
 /// feed woken by the store's commits.
-pub type StoreFed<'h, S> = Pumped<StoreTransport<'h, S, dyn Wait + 'h>>;
+pub type StoreFed<'h, S> = Pumped<StoreTransport<'h, S, dyn Time + 'h>>;
 
 /// How the generic bus reaches the kernel's handlers.
 pub struct KernelDispatch<'h, S> {
     store: &'h S,
     kernel: &'h Kernel<'h>,
-    clock: &'h Clock,
+    time: &'h dyn Time,
 }
 
 /// Subscriptions served from one store on a kernel, each by its own
@@ -308,7 +285,7 @@ impl<'h, S: Store + Outbox + ReadStore + Processed + Watch> Bus<'h, S> {
     /// A bus with no subscription, served on `host` over the store's own
     /// transport: woken by `host`'s push, polled on its timer.
     pub fn new(host: Host<'h, S>) -> Bus<'h, S> {
-        let mut transport = StoreTransport::new(host.store, host.wait, host.every, host.following);
+        let mut transport = StoreTransport::new(host.store, host.time, host.every, host.following);
         if let Some(push) = host.push {
             transport = transport.pushed_by(push);
         }
@@ -325,12 +302,12 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
     /// event waits until then. Its held deliveries are retried as the host says
     /// ([`Host::retrying`]), else as the kernel retries
     /// ([`Kernel::retryable`]): its retries the cap (none: never given up),
-    /// its backoff each delay, its timer's draw the jitter.
+    /// its backoff each delay, its time's draw the jitter.
     pub fn over(transport: T, host: Host<'h, S>) -> Bus<'h, S, T> {
         let dispatch = KernelDispatch {
             store: host.store,
             kernel: host.kernel,
-            clock: host.clock,
+            time: host.time,
         };
         let retry = host.kernel.retryable();
         let policy = host.retry.unwrap_or(RetryPolicy {
@@ -340,12 +317,11 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             max: retry.max_backoff,
             jitter: retry.jitter,
         });
-        let wait = host.wait;
         let reads = StoreRead::new(host.store);
-        let hub = Hub::reading(transport, host.store, dispatch, reads, Waiting(wait));
+        let hub = Hub::reading(transport, host.store, dispatch, reads, host.time);
         let served = host.kernel.memory().served(hub.standing());
         Bus {
-            hub: hub.retrying(policy, move || wait.draw()),
+            hub: hub.retrying(policy),
             kernel: host.kernel,
             served,
         }
@@ -494,7 +470,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         handler: &'a Handler<Self::Projector, BusPolicy>,
         _: &'a str,
     ) -> Result<(), KernelError> {
-        let now = (self.clock)();
+        let now = Timestamp::from(self.time.now());
         match handler {
             Handler::Policy(BusPolicy { served }) => {
                 let owner = match served {
@@ -532,7 +508,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 }
             }
         };
-        let now = (self.clock)();
+        let now = Timestamp::from(self.time.now());
         let served = self
             .kernel
             .project_served(
@@ -561,7 +537,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             Handler::Policy(policy) => policy.component(),
             Handler::Projector { .. } => Component::projector(name),
         };
-        let now = (self.clock)();
+        let now = Timestamp::from(self.time.now());
         let waits = (stream, sequence, missing);
         let kept = self
             .kernel
@@ -589,7 +565,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }
-        let now = (self.clock)();
+        let now = Timestamp::from(self.time.now());
         let at = (item.stream, item.recorded);
         let reacted = match &policy.served {
             Served::Policy(entry) => {

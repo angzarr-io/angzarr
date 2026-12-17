@@ -2803,10 +2803,14 @@ mod wedge {
         go: Arc<tokio::sync::Notify>,
     }
 
-    impl Wait for Held {
-        fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()> {
+    impl Time for Held {
+        fn sleep(&self, backoff: Duration) -> BoxFuture<'_, ()> {
             self.waits.lock().unwrap().push(backoff);
             Box::pin(self.go.notified())
+        }
+
+        fn now(&self) -> std::time::SystemTime {
+            std::time::SystemTime::UNIX_EPOCH
         }
 
         fn draw(&self) -> f64 {
@@ -2839,7 +2843,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(OneStore::new(store.clone()), registry)
                 .spawn_on(crate::counted::current())
-                .wait_with(Arc::new(held.clone()))
+                .time_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -2915,7 +2919,7 @@ mod wedge {
         let app = Arc::new(
             App::builder(LockedTenants::default(), registry)
                 .spawn_on(crate::counted::current())
-                .wait_with(Arc::new(held.clone()))
+                .time_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -2984,7 +2988,7 @@ mod wedge {
         parts_meeting(&mut registry);
         let app = App::builder(OneStore::new(Arc::clone(&store)), registry)
             .spawn_on(crate::counted::current())
-            .wait_with(Arc::new(held.clone()))
+            .time_with(Arc::new(held.clone()))
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,
                 ..angzarr_embedded::OnRetryable::default()

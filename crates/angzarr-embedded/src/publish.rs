@@ -7,7 +7,7 @@
 //! The commit stands whatever the publish answers. A publish that fails is
 //! tried again as the kernel retries a step ([`OnRetryable`]: up to
 //! `max_retries` more attempts, each after its backoff, waited out on the
-//! kernel's [`Wait`]), the step's answer waiting for it. One that still
+//! kernel's [`Time`](angzarr_ports::Time)), the step's answer waiting for it. One that still
 //! fails at its last attempt is given up, and reported once by the step's
 //! write, which decides that the commit stands: logged at error under
 //! [`crate::log::PUBLISH`] and counted by the kernel's metrics
@@ -19,10 +19,10 @@
 
 use angzarr_bus::Publish;
 use angzarr_ports::metrics::Metrics;
-use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync};
+use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, Time};
 use coded_diagnostic::Diagnostic;
 
-use crate::handle::{OnRetryable, Wait};
+use crate::handle::OnRetryable;
 use crate::v1::{Cover, EventPage};
 
 /// A broker's error as [`Publishes`] answers it, erased: its code and args
@@ -70,7 +70,7 @@ where
 pub(crate) struct Publishing<'k> {
     pub(crate) to: &'k dyn Publishes,
     pub(crate) retry: OnRetryable,
-    pub(crate) wait: &'k dyn Wait,
+    pub(crate) time: &'k dyn Time,
     pub(crate) metrics: &'k dyn Metrics,
 }
 
@@ -84,8 +84,8 @@ pub(crate) struct GivenUp<'a> {
 impl<'k> Publishing<'k> {
     /// `pages`, committed on `stream`, published; a publish that fails
     /// tried again up to `retry`'s `max_retries` times, retry `n` (from 0)
-    /// after [`OnRetryable::backoff`]`(n, wait.draw())` waited out on
-    /// `wait`. Given up ([`GivenUp`]) when its last attempt fails too.
+    /// after [`OnRetryable::backoff`]`(n, time.draw())` waited out on
+    /// `time`. Given up ([`GivenUp`]) when its last attempt fails too.
     pub(crate) async fn committed<'a>(
         self,
         stream: &'a Cover,
@@ -105,8 +105,8 @@ impl<'k> Publishing<'k> {
                 // Not the last attempt: the next one answers in its place.
                 Err(_superseded) => {}
             }
-            let backoff = self.retry.backoff(retries, self.wait.draw());
-            self.wait.wait(backoff).await;
+            let backoff = self.retry.backoff(retries, self.time.draw());
+            self.time.sleep(backoff).await;
             retries += 1;
         }
     }

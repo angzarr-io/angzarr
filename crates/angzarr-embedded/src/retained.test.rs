@@ -19,14 +19,18 @@ use super::*;
 #[derive(Clone, Default)]
 struct Waited(Arc<Mutex<Vec<Duration>>>);
 
-impl Wait for Waited {
-    fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()> {
+impl Time for Waited {
+    fn sleep(&self, backoff: Duration) -> BoxFuture<'_, ()> {
         self.0.lock().unwrap().push(backoff);
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
         0.5
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 

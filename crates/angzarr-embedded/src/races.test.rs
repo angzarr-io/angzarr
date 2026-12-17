@@ -46,7 +46,7 @@ use crate::v1::{
 };
 use crate::{
     class, Answer, Any, Class, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
-    OnRetryable, Recovery, Registry, StepError, Wait,
+    OnRetryable, Recovery, Registry, StepError, Time,
 };
 
 const ITEM_ADDED: &str = "/toy.order.v1.ItemAdded";
@@ -261,8 +261,8 @@ impl Waits {
     }
 }
 
-impl Wait for Waits {
-    fn wait(
+impl Time for Waits {
+    fn sleep(
         &self,
         backoff: Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -272,6 +272,10 @@ impl Wait for Waits {
 
     fn draw(&self) -> f64 {
         0.5
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -291,7 +295,7 @@ fn kernel<'k>(
     Kernel::new(registry)
         .log_with(log)
         .on_retryable(retry)
-        .wait_with(waits)
+        .time_with(waits)
 }
 
 /// `failure` is the kernel giving up on the order stream at a cap,

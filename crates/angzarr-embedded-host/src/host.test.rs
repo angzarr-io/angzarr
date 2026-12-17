@@ -972,7 +972,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
-        draw: crate::host::default_draw(),
+        time: Arc::new(crate::TokioTime::new()),
         hooks: Hooks::default(),
     }
 }
@@ -1278,7 +1278,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
-        draw: crate::host::default_draw(),
+        time: Arc::new(crate::TokioTime::new()),
         hooks: Hooks::default(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);

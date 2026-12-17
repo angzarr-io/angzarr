@@ -334,8 +334,8 @@ impl Run<'_> {
                 // Another instance did the step: none of this one's relayed.
                 Ok(Stepped::Covered) => return Ok(()),
                 Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
-                    let backoff = self.retry.backoff(races - 1, self.wait.draw());
-                    self.wait.wait(backoff).await;
+                    let backoff = self.retry.backoff(races - 1, self.time.draw());
+                    self.time.sleep(backoff).await;
                     races += 1;
                     continue;
                 }
@@ -674,8 +674,8 @@ impl Run<'_> {
                 }
                 Ok(Stepped::Covered) => {}
                 Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
-                    let backoff = self.retry.backoff(races - 1, self.wait.draw());
-                    self.wait.wait(backoff).await;
+                    let backoff = self.retry.backoff(races - 1, self.time.draw());
+                    self.time.sleep(backoff).await;
                     races += 1;
                     continue;
                 }

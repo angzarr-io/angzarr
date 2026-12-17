@@ -185,7 +185,7 @@ impl Broken {
             },
             false => retry(),
         };
-        Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps).retrying(retry, || 0.0)
+        Hub::reading(transport, self.run.store(), dispatch, reads, Sleeps).retrying(retry)
     }
 }
 
@@ -657,7 +657,7 @@ impl Harness for Broken {
     }
 
     fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
-        let timer: &'static dyn Timer = match wake {
+        let timer: &'static dyn Time = match wake {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
         };

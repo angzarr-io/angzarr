@@ -448,7 +448,7 @@ impl Rig {
     fn hub_timed<T>(
         &self,
         transport: T,
-        timer: impl angzarr_bus::Timer + 'static,
+        timer: impl angzarr_bus::Time + 'static,
     ) -> Hub<'_, Pumped<T>, Store, SpyDispatch, SpyReads<'_>>
     where
         T: angzarr_bus::PullTransport,
@@ -631,7 +631,7 @@ async fn a_gap_whose_next_page_is_no_tombstone_is_a_miss() {
         cap: Some(1),
         ..RetryPolicy::default()
     };
-    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script).retrying(policy);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
     serve(&mut hub, move || !spy.letters().is_empty()).await;
@@ -814,7 +814,7 @@ async fn a_recovery_that_skips_a_sequence_holds_there_and_is_never_handed_past_i
         cap: Some(1),
         ..RetryPolicy::default()
     };
-    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script).retrying(policy);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
     serve(&mut hub, move || !spy.letters().is_empty()).await;
@@ -890,7 +890,7 @@ async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
         max: Duration::from_secs(10),
         jitter: 0.0,
     };
-    let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 3).await;
@@ -925,7 +925,7 @@ async fn a_held_delay_is_jittered_either_side_by_the_hosts_draw() {
             jitter: 0.2,
             ..delayed(Duration::from_millis(200))
         };
-        let mut hub = rig.hub(script.clone()).retrying(policy, move || draw);
+        let mut hub = rig.hub_timed(script.clone(), Drawn(draw)).retrying(policy);
         rig.project(&mut hub, "projector", 1);
         let spy = rig.spy.clone();
         serve(&mut hub, move || !spy.handed().is_empty()).await;
@@ -955,7 +955,7 @@ async fn a_stream_held_at_a_failure_is_named_until_its_position_moves() {
         max: Duration::from_secs(1),
         jitter: 0.0,
     };
-    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script).retrying(policy);
     rig.project(&mut hub, "projector", 1);
     let watching = hub.standing();
     let spy = rig.spy.clone();
@@ -995,7 +995,7 @@ async fn a_held_event_is_not_handed_again_before_its_retry_delay_whatever_arrive
         max: Duration::from_secs(10),
         jitter: 0.0,
     };
-    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script).retrying(policy);
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
     serve(&mut hub, move || spy.handed().len() >= 2).await;
@@ -1012,7 +1012,7 @@ async fn a_held_event_is_not_handed_again_before_its_retry_delay_whatever_arrive
 /// redelivery of it are two timers started side by side for one hold: the
 /// hub's at the hold, the transport's at the settle that follows it. The
 /// hub first polls its own when the redelivery arrives, one delay later.
-/// [`angzarr_bus::Timer::after`] counts from when its future is made, so
+/// [`angzarr_bus::Time::sleep`] counts from when its future is made, so
 /// that poll finds the delay passed and the retry is handed after one
 /// delay, not two (a timer counting from its first poll would wait a
 /// second delay there). On the store's own transport, both timers
@@ -1022,7 +1022,7 @@ async fn a_held_event_is_handed_again_after_one_retry_delay_not_two() {
     let rig = Rig::with(0).await;
     rig.spy.failing.lock().unwrap().push(0);
     let delay = Duration::from_millis(200);
-    let mut hub = (rig.hub(transport_of(&rig.run, &Sleeps))).retrying(delayed(delay), || 0.0);
+    let mut hub = (rig.hub(transport_of(&rig.run, &Sleeps))).retrying(delayed(delay));
     rig.project(&mut hub, "projector", 2);
     let spy = rig.spy.clone();
     let standing = hub.standing();
@@ -1069,7 +1069,7 @@ fn backing_off<'r>(
     };
     let mut hub = (rig.hub(script.clone().declaring_ack_wait(ack_wait)))
         .patient(patience)
-        .retrying(delayed(delay), || 0.0);
+        .retrying(delayed(delay));
     rig.project(&mut hub, "projector", 2);
     hub
 }
@@ -1183,7 +1183,7 @@ async fn a_recovery_that_numbers_an_event_wrongly_holds_there_and_is_never_hande
         cap: Some(1),
         ..RetryPolicy::default()
     };
-    let mut hub = rig.hub(script).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script).retrying(policy);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
     serve(&mut hub, move || !spy.letters().is_empty()).await;
@@ -1575,9 +1575,34 @@ fn tracked_briefly<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) 
 /// patience of `Duration::MAX` waits are retried at once.
 struct AtOnce;
 
-impl angzarr_bus::Timer for AtOnce {
-    fn after(&self, _: Duration) -> BoxFuture<'_, ()> {
+/// A time on tokio's clock whose every draw is the host's fixed one.
+struct Drawn(f64);
+
+impl angzarr_bus::Time for Drawn {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(after))
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        self.0
+    }
+}
+
+impl angzarr_bus::Time for AtOnce {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         Box::pin(tokio::task::yield_now())
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
     }
 }
 
@@ -1838,7 +1863,7 @@ async fn a_letter_that_meets_a_lost_store_ends_the_serve_and_is_never_asked_agai
         max: Duration::from_millis(1),
         jitter: 0.0,
     };
-    let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 1);
     assert_eq!(ended(&mut hub).await, lost());
     assert_eq!(rig.spy.letter_asks.load(Ordering::SeqCst), 1, "asked once");
@@ -1862,7 +1887,7 @@ async fn a_predecessor_the_store_lacks_is_a_loss_dead_lettered_at_the_cap() {
         max: Duration::from_millis(1),
         jitter: 0.0,
     };
-    let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
     serve(&mut hub, move || !spy.letters().is_empty()).await;
@@ -2042,7 +2067,7 @@ async fn a_letter_that_cannot_be_kept_is_retried_in_the_hub() {
         max: Duration::from_millis(1),
         jitter: 0.0,
     };
-    let mut hub = rig.hub(script.clone()).retrying(policy, || 0.0);
+    let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 1);
     let spy = rig.spy.clone();
     serve(&mut hub, move || !spy.letters().is_empty()).await;

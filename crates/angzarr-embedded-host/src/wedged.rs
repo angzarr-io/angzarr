@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, StopHandle};
-use angzarr_embedded::{Spawn, Wait, WriteWatch};
+use angzarr_embedded::{Spawn, Time, WriteWatch};
 
 use crate::spawn::{spawned, Joined};
 
@@ -28,17 +28,17 @@ pub(crate) struct Watching {
     task: Option<Joined<()>>,
 }
 
-/// `watch` ticking every `bound` on `wait`, the host's timer, on a task
+/// `watch` ticking every `bound` on `time`, the host's, on a task
 /// handed to `spawn`, the host's spawner.
 pub(crate) fn start(
     watch: Arc<WriteWatch>,
-    wait: Arc<dyn Wait>,
+    time: Arc<dyn Time>,
     bound: Duration,
     spawn: &dyn Spawn,
 ) -> Watching {
     let (stop, stopped) = angzarr_bus::stop();
     let task = spawned(spawn, async move {
-        watch.watch(&*wait, bound, stopped.fired()).await;
+        watch.watch(&*time, bound, stopped.fired()).await;
     });
     Watching {
         stop,

@@ -75,14 +75,18 @@ fn the_bound_is_the_factor_times_the_lock_wait() {
 /// host's (or a test's) whose time passes at once.
 struct AtOnce(std::sync::atomic::AtomicUsize);
 
-impl crate::Wait for AtOnce {
-    fn wait(&self, _: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+impl Time for AtOnce {
+    fn sleep(&self, _: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 

@@ -1456,15 +1456,7 @@ async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
     let registry = w.registry();
     w.managers = managers;
     let kernel = w.kernel(&registry);
-    let clock = angzarr_embedded::Timestamp::default;
-    let host = angzarr_embedded::Host::new(
-        &w.store,
-        &kernel,
-        &clock,
-        &w.waits,
-        EVERY,
-        Following::FullScan,
-    );
+    let host = angzarr_embedded::Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);
     let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
     let credit = std::num::NonZeroUsize::MIN;
     bus.subscribe(Subscription::policy(credit, served))

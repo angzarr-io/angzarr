@@ -1,5 +1,5 @@
 //! [`TokioSpawn`]: the host's [`Spawn`] on its tokio runtime, beside
-//! [`TokioWait`](crate::TokioWait), its timer; and how this crate awaits
+//! [`TokioTime`](crate::TokioTime), its time; and how this crate awaits
 //! the end of a task it handed the host (`spawned`).
 //!
 //! Every task this crate runs (a child's supervisor, the copy of a child's

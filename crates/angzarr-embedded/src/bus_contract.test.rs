@@ -24,7 +24,7 @@ use crate::toys::{at, command, instant, ledger, no_retries, Account, AccountCmd,
 use crate::v1::{Cover, EventPage, EventRef};
 use crate::{
     pack, Bus, BusPolicy, Host, Kernel, MemoryDeadLetters, Payload as _, Processed, Registry,
-    StoreFed, Timestamp, Wait,
+    StoreFed, Time, Timestamp,
 };
 
 /// The suite's sink, as the router's projector port.
@@ -115,26 +115,34 @@ impl PolicyComponent for Reacting {
 /// run everything else.
 struct Soon;
 
-impl Wait for Soon {
-    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+impl Time for Soon {
+    fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(tokio::task::yield_now())
     }
 
     fn draw(&self) -> f64 {
         0.0
     }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    }
 }
 
 /// A poll that never fires.
 struct Never;
 
-impl Wait for Never {
-    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+impl Time for Never {
+    fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(std::future::pending())
     }
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
     }
 }
 
@@ -216,7 +224,7 @@ impl Harness for Embedded {
     }
 
     fn bus(&self, wake: Wake, carry: Carry) -> Self::Bus<'_> {
-        let wait: &dyn Wait = match wake {
+        let wait: &dyn Time = match wake {
             Wake::Poll => &Soon,
             Wake::CommitOnly => &Never,
         };
@@ -225,7 +233,7 @@ impl Harness for Embedded {
             false => angzarr_bus::Following::FullScan,
         };
         let every = Duration::from_secs(1);
-        let host = Host::new(&self.store, &self.kernel, &clock, wait, every, following);
+        let host = Host::new(&self.store, &self.kernel, wait, every, following);
         let store =
             StoreTransport::new(&self.store, wait, every, following).pushed_by(self.memory());
         let carried = Brokerish::new(Pumped::new(store), carry);
@@ -236,7 +244,6 @@ impl Harness for Embedded {
         let host = Host::new(
             &self.store,
             &self.kernel,
-            &clock,
             &Soon,
             Duration::from_secs(1),
             angzarr_bus::Following::FullScan,

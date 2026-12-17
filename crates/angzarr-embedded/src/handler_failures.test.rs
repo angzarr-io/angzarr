@@ -476,7 +476,7 @@ fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready()
@@ -508,7 +508,7 @@ fn no_retries_turns_retrying_off() {
             max_retries: 0,
             ..capped()
         })
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -534,7 +534,7 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
             max_retries: 0,
             ..capped()
         })
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .record_any(
             &store,
@@ -580,7 +580,7 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
-            .wait_with(&waits)
+            .time_with(&waits)
             .on_handler_failure(setting);
         let held =
             open_then_deposit(&kernel, &store).expect_err("the policy's step is unreachable");
@@ -609,7 +609,7 @@ fn a_success_within_the_cap_writes_nothing_extra() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let handled = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -684,7 +684,7 @@ fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let failed = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
         .ready();
@@ -804,7 +804,7 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
-            .wait_with(&waits);
+            .time_with(&waits);
         let failed = kernel
             .handle_any(&store, record_to_ledger(3), &at(9))
             .ready();
@@ -1232,7 +1232,7 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
     let failure = kernel
         .handle_any(&store, open(), &at(9))
         .ready()
@@ -1451,7 +1451,7 @@ fn a_handlers_retryable_bug_is_retried_to_the_cap_then_handed_back() {
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(capped())
-        .wait_with(&waits);
+        .time_with(&waits);
 
     let failed = opening(&kernel, &store, 3).expect_err("still down after the cap");
 
@@ -1488,7 +1488,7 @@ fn a_success_within_the_cap_writes_once_and_nothing_extra() {
         let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
-            .wait_with(&waits);
+            .time_with(&waits);
 
         let handled = opening(&kernel, &store, 3);
 

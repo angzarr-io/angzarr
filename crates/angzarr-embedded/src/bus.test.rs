@@ -33,7 +33,7 @@ use crate::toys::{at, command, cover, no_retries, opened, registry, Account, Acc
 use crate::v1::{Cover, EventPage, Snapshot};
 use crate::{
     Bus, BusPolicy, ChangeToken, DeadLetterStore, Host, Kernel, Misconfigured, Payload as _,
-    Processed, ReadStore, ReadUnit, Registry, Slice, StoreError, StreamRef, Wait, Watch, Written,
+    Processed, ReadStore, ReadUnit, Registry, Slice, StoreError, StreamRef, Time, Watch, Written,
 };
 
 /// One book as a worker was handed it: its stream and its pages'
@@ -170,26 +170,34 @@ impl ProjectorHandler for Worker {
 /// A timer that never fires: only a commit wakes the bus.
 struct Never;
 
-impl Wait for Never {
-    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+impl Time for Never {
+    fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(std::future::pending())
     }
 
     fn draw(&self) -> f64 {
         0.0
     }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    }
 }
 
 /// A timer that fires as soon as the runtime has run everything else.
 struct Soon;
 
-impl Wait for Soon {
-    fn wait(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+impl Time for Soon {
+    fn sleep(&self, _: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         Box::pin(tokio::task::yield_now())
     }
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
     }
 }
 
@@ -213,9 +221,9 @@ fn kernel(registry: &Registry) -> Kernel<'_> {
 fn bus_on<'h>(
     store: &'h MemoryStore,
     kernel: &'h Kernel<'h>,
-    wait: &'h dyn Wait,
+    wait: &'h dyn Time,
 ) -> Bus<'h, MemoryStore> {
-    Bus::new(Host::new(store, kernel, &clock, wait, EVERY, FULL).pushed_by(store))
+    Bus::new(Host::new(store, kernel, wait, EVERY, FULL).pushed_by(store))
 }
 
 /// `worker` on `bus`, over the account aggregate, as `instances` at once,
@@ -378,7 +386,7 @@ async fn no_event_is_read_twice_per_handling() {
     opened(&store.inner, &registry, 2, 7);
     let worker = Worker::new("worker");
     let kernel = kernel(&registry);
-    let mut bus = Bus::new(Host::new(&store, &kernel, &clock, &Soon, EVERY, FULL));
+    let mut bus = Bus::new(Host::new(&store, &kernel, &Soon, EVERY, FULL));
     work(&mut bus, &worker, 2).unwrap();
     drain(&mut bus).await;
     assert_eq!(worker.done().len(), 4);
@@ -480,7 +488,7 @@ async fn a_store_that_does_not_push_is_polled() {
     let store = Counted::default();
     let worker = Worker::new("worker");
     let kernel = kernel(&registry);
-    let mut bus = Bus::new(Host::new(&store, &kernel, &clock, &Soon, EVERY, FULL));
+    let mut bus = Bus::new(Host::new(&store, &kernel, &Soon, EVERY, FULL));
     work(&mut bus, &worker, 1).unwrap();
     let serve = serve_until(&mut bus, |_| worker.done().len() >= 2);
     let write = async {
@@ -546,7 +554,7 @@ async fn a_retryable_failure_is_retried_then_dead_lettered_at_the_cap() {
     let kernel = Kernel::new(&registry)
         .on_retryable(retry)
         .on_handler_failure(crate::OnHandlerFailure::Skip)
-        .wait_with(&Soon);
+        .time_with(&Soon);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
     let live = || opened(&store, &registry, 1, 5);
@@ -857,7 +865,7 @@ async fn a_policy_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone()
         .unwrap();
     opened(&store, &crate::toys::registry(), 1, 5);
     let kernel = Kernel::new(&registry);
-    let mut bus = Bus::new(Host::new(&store, &kernel, &clock, &Never, EVERY, FULL));
+    let mut bus = Bus::new(Host::new(&store, &kernel, &Never, EVERY, FULL));
     bus.subscribe(bookkeeping()).unwrap();
     let asked = drain(&mut bus).await;
     assert_eq!(handled(&asked), 2);
@@ -1043,7 +1051,7 @@ async fn a_pending_outbox_entry_is_relayed_when_the_policy_is_next_served() {
     // The first event's outbox write lands, its relay's step does not.
     store.fail([Fault::Sound, Fault::Unavailable]);
     let mut bus =
-        Bus::new(Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner()));
+        Bus::new(Host::new(&store, &kernel, &Never, EVERY, FULL).pushed_by(store.inner()));
     bus.subscribe(bookkeeping()).unwrap();
     let asked = drain(&mut bus).await;
     assert_eq!(failures(&asked).len(), 1, "the relay's failure reported");
@@ -1056,7 +1064,7 @@ async fn a_pending_outbox_entry_is_relayed_when_the_policy_is_next_served() {
     assert_eq!(pending.len(), 1, "the first trigger's output pending");
 
     let mut again =
-        Bus::new(Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner()));
+        Bus::new(Host::new(&store, &kernel, &Never, EVERY, FULL).pushed_by(store.inner()));
     again.subscribe(bookkeeping()).unwrap();
     let asked = drain(&mut again).await;
     assert_eq!(handled(&asked), 0, "the policy is not run again");
@@ -1503,7 +1511,7 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
     let dispatch = crate::KernelDispatch {
         store: &store,
         kernel: &kernel,
-        clock: &clock,
+        time: &Never,
     };
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
@@ -1767,7 +1775,7 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
         max_retries: 2,
         ..crate::OnRetryable::default()
     };
-    let kernel = Kernel::new(&registry).on_retryable(retry).wait_with(&Soon);
+    let kernel = Kernel::new(&registry).on_retryable(retry).time_with(&Soon);
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
     let page = account_page(store.inner(), 0);
@@ -1992,7 +2000,7 @@ fn scripted<'h>(
         cap: Some(cap),
         ..angzarr_bus::RetryPolicy::default()
     };
-    let host = Host::new(store, kernel, &clock, &Soon, EVERY, FULL).retrying(policy);
+    let host = Host::new(store, kernel, &Soon, EVERY, FULL).retrying(policy);
     Bus::over(angzarr_bus::Pumped::new(script), host)
 }
 
@@ -2127,7 +2135,7 @@ mod refused {
             max: hour,
             ..angzarr_bus::RetryPolicy::default()
         };
-        let host = Host::new(store, kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner());
+        let host = Host::new(store, kernel, &Never, EVERY, FULL).pushed_by(store.inner());
         let mut bus = Bus::new(if held { host.retrying(policy) } else { host });
         let answering = crate::toys::bus_policy(Answering);
         bus.subscribe(angzarr_bus::Subscription::policy(n(1), answering))
@@ -2237,7 +2245,7 @@ async fn a_pending_refused_command_is_translated_from_its_trigger() {
     let kernel = kernel(&registry);
     drain(&mut refused::served(&store, &kernel, true)).await;
     assert_eq!(refused::pending(store.inner()).len(), 1);
-    let host = Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner());
+    let host = Host::new(&store, &kernel, &Never, EVERY, FULL).pushed_by(store.inner());
     let mut bus = Bus::new(host);
     let echoing = crate::toys::bus_policy(Echoing);
     bus.subscribe(angzarr_bus::Subscription::policy(n(1), echoing))
@@ -2329,7 +2337,7 @@ async fn a_relayed_refusal_its_callback_fails_on_retryably_is_answered_once_it_r
             max_retries: 2,
             ..no_retries()
         })
-        .wait_with(&waits);
+        .time_with(&waits);
     let mut bus = bus_on(&store, &kernel, &Never);
     let calls = Arc::new(AtomicUsize::new(0));
     let flaky = crate::toys::bus_policy(FlakyAnswering {
@@ -3078,7 +3086,7 @@ async fn a_served_process_managers_refusal_callback_failing_retryably_is_run_aga
             max_retries: 2,
             ..no_retries()
         })
-        .wait_with(&waits);
+        .time_with(&waits);
     let mut bus = bus_on(&store, &kernel, &Never);
     let down = CodedError::retryable_bug(RetryableStatus::Unavailable, "onboarding-down", []);
     let pm = Onboarding {
@@ -3204,7 +3212,7 @@ async fn an_owed_output_is_sent_when_the_process_manager_is_next_served() {
     store.fail([Fault::Sound, Fault::Unavailable]);
     let pm = Onboarding::default();
     let mut bus =
-        Bus::new(Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner()));
+        Bus::new(Host::new(&store, &kernel, &Never, EVERY, FULL).pushed_by(store.inner()));
     bus.subscribe(onboarding(&pm)).unwrap();
     let asked = drain(&mut bus).await;
     assert_eq!(failures(&asked).len(), 1, "the send's failure reported");
@@ -3214,7 +3222,7 @@ async fn an_owed_output_is_sent_when_the_process_manager_is_next_served() {
     assert_eq!(pending.len(), 1, "the output owed");
 
     let mut again =
-        Bus::new(Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner()));
+        Bus::new(Host::new(&store, &kernel, &Never, EVERY, FULL).pushed_by(store.inner()));
     again.subscribe(onboarding(&pm)).unwrap();
     let asked = drain(&mut again).await;
     assert_eq!(handled(&asked), 0, "the process manager is not run again");
@@ -3340,7 +3348,7 @@ async fn a_store_failure_relaying_on_open_fails_the_serve() {
     let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
     relayed_on_open::pending_policy(&store, &kernel, &served, 0).await;
     store.fail([Fault::Unavailable]);
-    let host = Host::new(&store, &kernel, &clock, &Never, EVERY, FULL).pushed_by(store.inner());
+    let host = Host::new(&store, &kernel, &Never, EVERY, FULL).pushed_by(store.inner());
     let mut bus = Bus::new(host);
     bus.subscribe(bookkeeping()).unwrap();
     let (_handle, stop) = angzarr_bus::stop();
@@ -3848,7 +3856,7 @@ async fn bookkeeping_reading_through(
     };
     let kernel = Kernel::new(&registry)
         .on_retryable(retry)
-        .wait_with(&Soon)
+        .time_with(&Soon)
         .log_with(&log);
     let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
@@ -3941,7 +3949,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
     let dispatch = crate::KernelDispatch {
         store: &store,
         kernel: &kernel,
-        clock: &clock,
+        time: &Never,
     };
     let account = cover("account", 1);
     let item = |page| angzarr_bus::Item {

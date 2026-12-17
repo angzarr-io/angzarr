@@ -12,7 +12,7 @@
 //! same backoff, growing with each restart for liveness its component has
 //! counted (decision 14.164, C-1205; [`crate::vitals::restart_delay`]: 1 s,
 //! times 1.6 each, at most 120 s, each the config's to set, jittered up to
-//! a fifth either side from the host's randomness, [`Launcher::drawing`]),
+//! a fifth either side from the host's randomness, [`Launcher::time_with`]),
 //! up to its limit;
 //! while it is down its handler's dispatch is retryable
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
@@ -91,7 +91,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::{Misconfigured, Registry, Spawn};
+use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
 use angzarr_proto::v1 as pb;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
@@ -108,8 +108,8 @@ use crate::remote::{
 #[cfg(unix)]
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
+use crate::time::TokioTime;
 use crate::vitals::{asked, restart_delay, Answer, Clock, Verdict, Vitals};
-use crate::wait::Draw;
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
@@ -162,15 +162,16 @@ pub struct Host {
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
 /// directory its host gave for the children's sockets, the languages it
-/// knows, the spawner its tasks are handed to, and the randomness its
-/// restart backoff draws its jitter from, each the default until set.
+/// knows, the spawner its tasks are handed to, and the host's time its
+/// restart backoff waits on and draws its jitter from, each the default
+/// until set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
     languages: Languages,
     spawn: Option<Arc<dyn Spawn>>,
     output: Arc<dyn ChildOutput>,
-    draw: Arc<Draw>,
+    time: Arc<dyn Time>,
     hooks: Hooks,
 }
 
@@ -200,12 +201,12 @@ impl Launcher {
         self
     }
 
-    /// The randomness its supervisors' restart backoff draws its jitter
-    /// from (C-1205): `draw`, uniform in `[0, 1)`, 0 the least delay, 0.5
-    /// the backoff's own, near 1 the most. Until given,
-    /// [`angzarr_embedded::hasher_draw`].
-    pub fn drawing(mut self, draw: Arc<Draw>) -> Launcher {
-        self.draw = draw;
+    /// The host's time ([`Time`]), which its supervisors' restart
+    /// backoff waits on and draws its jitter from (C-1205): a draw uniform
+    /// in `[0, 1)`, 0 the least delay, 0.5 the backoff's own, near 1 the
+    /// most. Until given, a [`TokioTime`].
+    pub fn time_with(mut self, time: Arc<dyn Time>) -> Launcher {
+        self.time = time;
         self
     }
 
@@ -231,17 +232,11 @@ impl Launcher {
         let launched = Launched {
             spawn,
             output: self.output,
-            draw: self.draw,
+            time: self.time,
             hooks: self.hooks,
         };
         Host::started(self.config, &self.socket_dir, &self.languages, launched).await
     }
-}
-
-/// The randomness a host's supervisors draw from until it gives its own:
-/// [`angzarr_embedded::hasher_draw`].
-pub(crate) fn default_draw() -> Arc<Draw> {
-    Arc::new(angzarr_embedded::hasher_draw)
 }
 
 /// A component the host launches: its `component` entry's name and kind,
@@ -297,7 +292,7 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
 struct Launched {
     spawn: Arc<dyn Spawn>,
     output: Arc<dyn ChildOutput>,
-    draw: Arc<Draw>,
+    time: Arc<dyn Time>,
     hooks: Hooks,
 }
 
@@ -366,7 +361,7 @@ impl Host {
             languages: Languages::builtin(),
             spawn: None,
             output: Arc::new(ToStderr),
-            draw: default_draw(),
+            time: Arc::new(TokioTime::new()),
             hooks: Hooks::default(),
         }
     }
@@ -391,7 +386,7 @@ impl Host {
         let Launched {
             spawn,
             output,
-            draw,
+            time,
             hooks,
         } = launched;
         let remote = remote_components(&config, languages)?;
@@ -420,7 +415,7 @@ impl Host {
                 link: link.clone(),
                 output: output.clone(),
                 spawn: spawn.clone(),
-                draw: draw.clone(),
+                time: time.clone(),
                 hooks: hooks.clone(),
             };
             spawn.spawn(Box::pin(async move {
@@ -1168,9 +1163,9 @@ pub(crate) struct Supervisor {
     pub(crate) output: Arc<dyn ChildOutput>,
     /// The host's spawner, which runs the copies of the child's output.
     pub(crate) spawn: Arc<dyn Spawn>,
-    /// The host's randomness, the restart backoff's jitter
-    /// ([`Launcher::drawing`]).
-    pub(crate) draw: Arc<Draw>,
+    /// The host's time, the restart backoff's wait and jitter
+    /// ([`Launcher::time_with`]).
+    pub(crate) time: Arc<dyn Time>,
     pub(crate) hooks: Hooks,
 }
 
@@ -1246,7 +1241,7 @@ impl Supervisor {
                         return ChildExit::NotRunning;
                     }
                     self.hooks.relaunch_failed(&error);
-                    let wait = restart_delay(&self.supervision, failed, (self.draw)());
+                    let wait = restart_delay(&self.supervision, failed, self.time.draw());
                     failed = failed.saturating_add(1);
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
@@ -1265,7 +1260,7 @@ impl Supervisor {
         clock: &Clock,
         stop: &mut oneshot::Receiver<()>,
     ) -> bool {
-        let delay = restart_delay(&self.supervision, attempt, (self.draw)());
+        let delay = restart_delay(&self.supervision, attempt, self.time.draw());
         self.hooks.restart_delayed(delay);
         tokio::select! {
             biased;

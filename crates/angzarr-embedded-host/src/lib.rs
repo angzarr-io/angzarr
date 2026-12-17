@@ -99,8 +99,8 @@ pub mod remote;
 pub mod rpc;
 pub mod spawn;
 pub mod stores;
+pub mod time;
 pub(crate) mod vitals;
-pub mod wait;
 mod wedged;
 #[cfg(not(unix))]
 mod without_unix;
@@ -125,7 +125,7 @@ pub use remote::{
 };
 pub use spawn::TokioSpawn;
 pub use stores::{OneStore, Stores, ONE_STORE};
-pub use wait::{Draw, TokioWait};
+pub use time::TokioTime;
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's diagnostics. The text of

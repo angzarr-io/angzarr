@@ -44,11 +44,10 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{StoreError, WriteLockHook};
+use angzarr_ports::{StoreError, Time, WriteLockHook};
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 
 use crate::diagnostic::DiagnosticToWire;
-use crate::Wait;
 
 /// The default `wedged_write_factor`: three lock waits.
 pub const DEFAULT_WEDGED_WRITE_FACTOR: u32 = 3;
@@ -288,17 +287,17 @@ impl WriteWatch {
         self.held().contended = None;
     }
 
-    /// Ticks once every `bound` on `wait`, the host's timer, while a write
+    /// Ticks once every `bound` on `wait`, the host's time, while a write
     /// holds the lock or contention lasts, until `stop` resolves; yielding
     /// between ticks.
-    pub async fn watch(&self, wait: &dyn Wait, bound: Duration, stop: impl Future<Output = ()>) {
+    pub async fn watch(&self, wait: &dyn Time, bound: Duration, stop: impl Future<Output = ()>) {
         let mut stop = std::pin::pin!(stop);
         loop {
             let held = std::future::poll_fn(|cx| self.held_or_stopped(cx, stop.as_mut())).await;
             if !held {
                 return;
             }
-            let mut waited = wait.wait(bound);
+            let mut waited = wait.sleep(bound);
             let stopped = std::future::poll_fn(|cx| {
                 if stop.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(true);

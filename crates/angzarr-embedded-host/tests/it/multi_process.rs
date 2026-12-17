@@ -41,7 +41,7 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     ids, Answer, Any, Bus, BusPolicy, CatchUpScope, Handled, Host, Outbox, PositionKey,
-    PositionStore, Registry, Sampled, StreamRef, Timestamp, Wait,
+    PositionStore, Registry, Sampled, StreamRef, Time, Timestamp,
 };
 use angzarr_embedded_host::{App, BusSubscription, OneStore};
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -444,13 +444,17 @@ impl ProjectorHandler for Told {
 /// is the race's consequence, not the clock's.
 struct AtOnce;
 
-impl Wait for AtOnce {
-    fn wait(&self, _: Duration) -> BoxFuture<'_> {
+impl Time for AtOnce {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_> {
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -458,13 +462,17 @@ impl Wait for AtOnce {
 /// holds when it starts and stops ([`drain`]), so nothing is polled for.
 struct Never;
 
-impl Wait for Never {
-    fn wait(&self, _: Duration) -> BoxFuture<'_> {
+impl Time for Never {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_> {
         Box::pin(std::future::pending())
     }
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -494,8 +502,8 @@ impl Ticks {
     }
 }
 
-impl Wait for Ticks {
-    fn wait(&self, _: Duration) -> BoxFuture<'_> {
+impl Time for Ticks {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_> {
         self.begun.send(()).expect("the test listens");
         Box::pin(async move {
             let permit = self.permits.acquire().await.expect("never closed");
@@ -506,13 +514,9 @@ impl Wait for Ticks {
     fn draw(&self) -> f64 {
         0.0
     }
-}
 
-/// The instant a bus's steps are stamped with.
-fn clock() -> Timestamp {
-    Timestamp {
-        seconds: 50,
-        nanos: 0,
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -531,7 +535,7 @@ async fn process(dir: &TestDir, registry: Registry) -> App<OneStore<SqliteStore>
         .expect("the process opens the shared file");
     App::builder(OneStore::new(SqliteStore::over(connections)), registry)
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
-        .wait_with(Arc::new(AtOnce))
+        .time_with(Arc::new(AtOnce))
         .start()
         .await
         .expect("the process's app starts")
@@ -553,7 +557,7 @@ async fn serving(
         .expect("the process opens the shared file");
     App::builder(OneStore::new(SqliteStore::over(connections)), registry)
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
-        .wait_with(Arc::new(ticks))
+        .time_with(Arc::new(ticks))
         .bus_from_store(Duration::from_secs(3600), [subscription])
         .start()
         .await
@@ -566,11 +570,9 @@ async fn serving(
 async fn drain(app: &App<OneStore<SqliteStore>>, (name, subscription): Named) -> Served {
     let store = app.stores().get();
     let kernel = app.kernel();
-    let clock: &angzarr_embedded::Clock = &clock;
     let host = Host::new(
         store,
         &kernel,
-        clock,
         &Never,
         Duration::from_secs(3600),
         Following::FullScan,

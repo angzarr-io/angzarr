@@ -2573,7 +2573,7 @@ fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
     let plain = registry();
     let registry = two_hops();
     let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
-    let kernel = Kernel::new(&registry).log_with(&log).wait_with(&waits);
+    let kernel = Kernel::new(&registry).log_with(&log).time_with(&waits);
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
@@ -2704,8 +2704,8 @@ fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
 #[derive(Default)]
 struct Waits(std::sync::Mutex<Vec<std::time::Duration>>);
 
-impl crate::Wait for Waits {
-    fn wait(
+impl crate::Time for Waits {
+    fn sleep(
         &self,
         backoff: std::time::Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -2716,6 +2716,10 @@ impl crate::Wait for Waits {
     fn draw(&self) -> f64 {
         0.5
     }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
 }
 
 /// A policy's step whose write fails once with `error` is reloaded and
@@ -2725,7 +2729,7 @@ fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = Kernel::new(&registry).log_with(&log).wait_with(&waits);
+    let kernel = Kernel::new(&registry).log_with(&log).time_with(&waits);
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     store.fail(failing(1, Fault::Error(error)));
@@ -2768,67 +2772,27 @@ fn a_policy_steps_unavailable_store_is_run_again() {
     ));
 }
 
-/// The kernel's own jitter draws are uniform in `[0, 1)`: in range, spread
-/// over it, and not repeating.
+/// Why: a kernel given no time must never start a thread, read the wall
+/// clock or key a random source (the host is in control): it runs on
+/// [`Inert`](crate::Inert), so its sleeps end at once (a retry runs
+/// straight after the failure, on every target, wasm32 included), its
+/// draws move no jitter, and no SIMPLE call is timed out, a sleep that
+/// ends at once being no deadline; given the host's time, a SIMPLE call
+/// is bounded by the default deadline.
 #[test]
-fn the_kernels_own_draws_are_uniform_in_the_unit_interval() {
-    use crate::Wait;
-    let draws: Vec<f64> = (0..2000).map(|_| super::ThreadWait.draw()).collect();
-    assert!(draws.iter().all(|d| (0.0..1.0).contains(d)), "{draws:?}");
-    let mean = draws.iter().sum::<f64>() / draws.len() as f64;
-    assert!((0.4..0.6).contains(&mean), "{mean}");
-    let distinct: std::collections::BTreeSet<u64> = draws.iter().map(|d| d.to_bits()).collect();
-    assert!(distinct.len() > 1900, "{}", distinct.len());
-}
-
-/// The kernel's own wait completes once its backoff has passed, waking the
-/// task that waits.
-#[test]
-fn the_kernels_own_wait_waits_out_its_backoff() {
-    use crate::Wait;
-    use std::task::{Context, Poll, Wake, Waker};
-    struct Unpark(std::thread::Thread);
-    impl Wake for Unpark {
-        fn wake(self: std::sync::Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
-    let mut cx = Context::from_waker(&waker);
-    let backoff = std::time::Duration::from_millis(30);
-    let started = std::time::Instant::now();
-    let mut wait = super::ThreadWait.wait(backoff);
-    let mut polls = 0;
-    while wait.as_mut().poll(&mut cx) == Poll::Pending {
-        polls += 1;
-        std::thread::park_timeout(std::time::Duration::from_secs(5));
-    }
-    assert!(started.elapsed() >= backoff, "{:?}", started.elapsed());
-    assert!(polls >= 1, "pending until the backoff passed");
-}
-
-/// Without threads (`wasm32-unknown-unknown`, which panics on a thread's
-/// spawn), the kernel's own wait completes at once, whatever the backoff,
-/// so a retry never panics there: a retry runs straight after the failure,
-/// and an application that wants the backoff waited out injects its
-/// timer ([`Kernel::wait_with`]). Its draws are the kernel's own, uniform
-/// in `[0, 1)`. With threads, the wait is the thread's: still pending at
-/// its first poll.
-#[test]
-fn without_threads_the_kernels_own_wait_completes_at_once() {
+fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     use std::task::{Context, Poll, Waker};
+    let registry = registry();
+    let kernel = Kernel::new(&registry);
     let mut cx = Context::from_waker(Waker::noop());
-    let hour = std::time::Duration::from_secs(3600);
-
-    let mut unthreaded = super::default_wait(false).wait(hour);
-    assert_eq!(unthreaded.as_mut().poll(&mut cx), Poll::Ready(()));
-    let draws: Vec<f64> = (0..64).map(|_| super::default_wait(false).draw()).collect();
-    assert!(draws.iter().all(|d| (0.0..1.0).contains(d)), "{draws:?}");
-    let distinct: std::collections::BTreeSet<u64> = draws.iter().map(|d| d.to_bits()).collect();
-    assert!(distinct.len() > 1, "random, not one value: {draws:?}");
-
-    let mut threaded = super::default_wait(true).wait(hour);
-    assert_eq!(threaded.as_mut().poll(&mut cx), Poll::Pending);
+    let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
+    assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
+    assert_eq!(kernel.time().draw(), 0.5, "no jitter");
+    assert_eq!(kernel.time().now(), std::time::SystemTime::UNIX_EPOCH);
+    assert_eq!(kernel.sync_deadline(), None);
+    let waits = Waits::default();
+    let timed = Kernel::new(&registry).time_with(&waits);
+    assert_eq!(timed.sync_deadline(), Some(crate::DEFAULT_SYNC_DEADLINE));
 }
 
 /// A command with no expected sequence whose write lost a race (the
@@ -2841,7 +2805,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = Kernel::new(&registry).log_with(&log).wait_with(&waits);
+    let kernel = Kernel::new(&registry).log_with(&log).time_with(&waits);
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     store.fail(failing(
@@ -2882,7 +2846,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = Kernel::new(&registry).log_with(&log).wait_with(&waits);
+    let kernel = Kernel::new(&registry).log_with(&log).time_with(&waits);
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     store.fail(failing(

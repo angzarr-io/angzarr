@@ -322,7 +322,7 @@ fn supervisor(
         link: Default::default(),
         output,
         spawn,
-        draw: crate::host::default_draw(),
+        time: Arc::new(crate::TokioTime::new()),
         hooks: Hooks::default(),
     })
 }

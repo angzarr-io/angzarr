@@ -210,8 +210,8 @@ impl Timer {
     }
 }
 
-impl crate::Wait for Timer {
-    fn wait(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+impl crate::Time for Timer {
+    fn sleep(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.asked.lock().unwrap().push(backoff);
         match self.fires {
             true => Box::pin(std::future::ready(())),
@@ -222,6 +222,10 @@ impl crate::Wait for Timer {
     fn draw(&self) -> f64 {
         0.0
     }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
 }
 
 #[test]
@@ -230,7 +234,7 @@ fn handle_sync_answers_only_once_the_named_projector_has_applied_the_events() {
     let view = View::held("balances", &barrier);
     let registry = with_views(&[&view]);
     let timer = Timer::never();
-    let kernel = Kernel::new(&registry).wait_with(&timer);
+    let kernel = Kernel::new(&registry).time_with(&timer);
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let names = names(&["balances"]);
@@ -316,7 +320,7 @@ fn a_projector_that_answers_at_once_starts_no_timer() {
     let view = View::named("balances");
     let registry = with_views(&[&view]);
     let timer = Timer::firing();
-    let kernel = Kernel::new(&registry).wait_with(&timer);
+    let kernel = Kernel::new(&registry).time_with(&timer);
     let store = store();
 
     kernel
@@ -642,7 +646,7 @@ fn a_named_projector_that_fails_is_tried_once() {
     let mut registry = registry();
     registry.handler_projector(&["account"], counting).unwrap();
     let timer = Timer::firing();
-    let kernel = Kernel::new(&registry).wait_with(&timer);
+    let kernel = Kernel::new(&registry).time_with(&timer);
     let store = store();
     kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
@@ -687,7 +691,7 @@ fn a_named_projector_still_running_at_the_deadline_fails_the_call_its_decision_c
     let deadline = Duration::from_millis(250);
     let kernel = Kernel::new(&registry)
         .log_with(&log)
-        .wait_with(&timer)
+        .time_with(&timer)
         .sync_within(Some(deadline));
     let store = store();
 
@@ -717,7 +721,7 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     let view = View::held("balances", &barrier);
     let registry = with_views(&[&view]);
     let timer = Timer::firing();
-    let kernel = Kernel::new(&registry).wait_with(&timer).sync_within(None);
+    let kernel = Kernel::new(&registry).time_with(&timer).sync_within(None);
     let store = store();
 
     let (names, sampled) = (names(&["balances"]), at(30));
@@ -735,25 +739,27 @@ fn without_a_deadline_the_call_waits_as_long_as_the_projector_takes() {
     assert_eq!(timer.asked(), [] as [Duration; 0], "no timer at all");
 }
 
+/// Why: a SIMPLE call is bounded by thirty seconds once the host gives
+/// the time that can time it, never on a kernel whose sleeps end at once,
+/// and a deadline set is the one set, whichever is given first.
 #[test]
 fn the_deadline_is_thirty_seconds_by_default_where_the_kernel_times_it() {
     let registry = registry();
+    let timer = Timer::never();
     assert_eq!(DEFAULT_SYNC_DEADLINE, Duration::from_secs(30));
     assert_eq!(
+        Kernel::new(&registry).time_with(&timer).sync_deadline(),
+        Some(DEFAULT_SYNC_DEADLINE)
+    );
+    assert_eq!(
         Kernel::new(&registry).sync_deadline(),
-        Some(DEFAULT_SYNC_DEADLINE)
-    );
-    assert_eq!(
-        crate::handle::default_sync_deadline(true),
-        Some(DEFAULT_SYNC_DEADLINE)
-    );
-    assert_eq!(
-        crate::handle::default_sync_deadline(false),
         None,
-        "without threads the kernel's own wait times nothing"
+        "without the host's time the kernel times nothing"
     );
     let set = Kernel::new(&registry).sync_within(Some(Duration::from_secs(2)));
     assert_eq!(set.sync_deadline(), Some(Duration::from_secs(2)));
+    let set_first = (Kernel::new(&registry).sync_within(None)).time_with(&timer);
+    assert_eq!(set_first.sync_deadline(), None);
 }
 
 #[test]

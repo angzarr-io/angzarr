@@ -143,7 +143,8 @@ use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::{tombstone, BoxFuture, Editions, MaybeSend, MaybeSync};
+use angzarr_ports::time::Inert;
+use angzarr_ports::{tombstone, Editions, Time};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 
@@ -165,8 +166,14 @@ pub struct Kernel<'k> {
     failures: &'k HandlerFailures,
     memory: Arc<RuntimeMemory>,
     retry: OnRetryable,
-    wait: &'k dyn Wait,
-    sync_deadline: Option<std::time::Duration>,
+    /// The host's time ([`Kernel::time_with`]), else [`Inert`].
+    time: &'k dyn Time,
+    /// A SIMPLE call's deadline as set ([`Kernel::sync_within`]); unset,
+    /// the default for its time ([`Kernel::sync_deadline`]).
+    sync_deadline: Option<Option<std::time::Duration>>,
+    /// Whether the host gave its time: only a time that waits can time a
+    /// SIMPLE call.
+    timed: bool,
     snapshots: &'k SnapshotPolicy,
     /// The streams' latest states, when the host keeps them
     /// ([`Kernel::state_cache`]).
@@ -203,7 +210,7 @@ struct Replaying {
 /// `multiplier` to the `n`, at most `max_backoff`, moved at random either
 /// side by up to `jitter` (0 to 1) of it
 /// ([`angzarr_ports::jitter::jittered`]), its draw uniform in `[0, 1)`
-/// ([`Wait::draw`]). On by default; `max_retries = 0`
+/// ([`Time::draw`]). On by default; `max_retries = 0`
 /// turns it off: a retryable failure goes back to the caller at once and
 /// is not dead-lettered.
 ///
@@ -261,25 +268,6 @@ impl Default for OnRetryable {
     }
 }
 
-/// How the kernel waits out a backoff, and draws its jitter: the
-/// application's timer and randomness. The kernel's own
-/// ([`Kernel::new`]'s) sleeps on a thread of its own and draws
-/// [`hasher_draw`]; on wasm32, which has no threads, it waits not at all,
-/// so a retry runs at once, and an application there that wants the
-/// backoff injects its timer and its randomness ([`Kernel::wait_with`]); a
-/// test injects its own, so its waits are exact.
-///
-/// `Send` and `Sync`, and its wait's future `Send`, on every target but
-/// wasm32 ([`MaybeSend`], [`MaybeSync`], [`BoxFuture`]), where a browser's
-/// timer (a promise, a `setTimeout` callback) is neither.
-pub trait Wait: MaybeSend + MaybeSync {
-    /// A future that completes once `backoff` has passed.
-    fn wait(&self, backoff: std::time::Duration) -> BoxFuture<'_, ()>;
-
-    /// A draw uniform in `[0, 1)`: the jitter's randomness.
-    fn draw(&self) -> f64;
-}
-
 pub use angzarr_ports::jitter::hasher_draw;
 
 #[cfg(target_arch = "wasm32")]
@@ -302,119 +290,6 @@ impl OnRetryable {
         let base = grown.min(self.max_backoff.as_secs_f64());
         let base = std::time::Duration::try_from_secs_f64(base).unwrap_or(self.max_backoff);
         angzarr_ports::jitter::jittered(base, self.jitter, draw)
-    }
-}
-
-/// Whether the target can spawn a thread: every one but wasm32
-/// (`wasm32-unknown-unknown` panics on a spawn).
-const THREADS: bool = cfg!(not(target_arch = "wasm32"));
-
-/// The kernel's own [`Wait`] on a target with threads ([`ThreadWait`]),
-/// or without them ([`NoWait`]).
-fn default_wait(threads: bool) -> &'static dyn Wait {
-    match threads {
-        true => &ThreadWait,
-        false => &NoWait,
-    }
-}
-
-/// A SIMPLE call's deadline by default: [`DEFAULT_SYNC_DEADLINE`](super::DEFAULT_SYNC_DEADLINE)
-/// on a target with threads, whose own [`Wait`] times it; none without
-/// them, whose own wait completes at once and would time out every
-/// projector that does not answer at once.
-pub(crate) fn default_sync_deadline(threads: bool) -> Option<std::time::Duration> {
-    threads.then_some(super::sync::DEFAULT_SYNC_DEADLINE)
-}
-
-/// The kernel's own [`Wait`] without threads (wasm32): each wait completes
-/// at once, whatever its backoff, so a retry runs straight after the
-/// failure, never panicking on a thread's spawn. An application there
-/// that wants the backoff waited out injects its own timer
-/// ([`Kernel::wait_with`]). It draws [`hasher_draw`].
-struct NoWait;
-
-impl Wait for NoWait {
-    fn wait(&self, _backoff: std::time::Duration) -> BoxFuture<'_, ()> {
-        Box::pin(std::future::ready(()))
-    }
-
-    fn draw(&self) -> f64 {
-        hasher_draw()
-    }
-}
-
-/// The kernel's own [`Wait`]: each wait on a thread of its own, which
-/// wakes the waiting task when the backoff has passed (no runtime of the
-/// kernel's own; not on `wasm32-unknown-unknown`, which has no threads), and
-/// draws [`hasher_draw`].
-struct ThreadWait;
-
-impl Wait for ThreadWait {
-    fn wait(&self, backoff: std::time::Duration) -> BoxFuture<'_, ()> {
-        Box::pin(Sleep {
-            backoff,
-            shared: None,
-        })
-    }
-
-    fn draw(&self) -> f64 {
-        hasher_draw()
-    }
-}
-
-/// A wait of `backoff` on a thread of its own.
-struct Sleep {
-    backoff: std::time::Duration,
-    /// Whether the thread has woken, and the waker to wake: set at the
-    /// first poll, which starts the thread.
-    shared: Option<std::sync::Arc<std::sync::Mutex<(bool, std::task::Waker)>>>,
-}
-
-impl std::future::Future for Sleep {
-    type Output = ();
-
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<()> {
-        let lock = |shared: &std::sync::Mutex<(bool, std::task::Waker)>| {
-            shared
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .0
-        };
-        match &self.shared {
-            Some(shared) => {
-                let mut held = shared
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if held.0 {
-                    return std::task::Poll::Ready(());
-                }
-                held.1 = cx.waker().clone();
-                std::task::Poll::Pending
-            }
-            None => {
-                let shared =
-                    std::sync::Arc::new(std::sync::Mutex::new((false, cx.waker().clone())));
-                let woken = std::sync::Arc::clone(&shared);
-                let backoff = self.backoff;
-                std::thread::spawn(move || {
-                    std::thread::sleep(backoff);
-                    let mut held = woken
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    held.0 = true;
-                    held.1.wake_by_ref();
-                });
-                let done = lock(&shared);
-                self.shared = Some(shared);
-                match done {
-                    true => std::task::Poll::Ready(()),
-                    false => std::task::Poll::Pending,
-                }
-            }
-        }
     }
 }
 
@@ -590,8 +465,9 @@ impl<'k> Kernel<'k> {
             failures: &NO_OWN_SETTINGS,
             memory: Arc::new(RuntimeMemory::new()),
             retry: OnRetryable::default(),
-            wait: default_wait(THREADS),
-            sync_deadline: default_sync_deadline(THREADS),
+            time: &Inert,
+            sync_deadline: None,
+            timed: false,
             snapshots: &EVERY_WRITE,
             cache: None,
             publish: None,
@@ -663,7 +539,7 @@ impl<'k> Kernel<'k> {
         Some(crate::publish::Publishing {
             to,
             retry: self.retry,
-            wait: self.wait,
+            time: self.time,
             metrics: self.metrics,
         })
     }
@@ -712,10 +588,21 @@ impl<'k> Kernel<'k> {
         self.snapshots
     }
 
-    /// Waits out each backoff, and draws its jitter, with `wait`.
-    pub fn wait_with(mut self, wait: &'k dyn Wait) -> Kernel<'k> {
-        self.wait = wait;
+    /// Waits out each backoff, times a SIMPLE call's deadline and draws
+    /// each jitter on `time`, the host's ([`Time`]). Until given, the
+    /// kernel runs on [`Inert`]: it waits for nothing (a retry runs at
+    /// once, no SIMPLE call is timed out) and never starts a thread, reads
+    /// the wall clock or keys a random source, so a kernel with no host
+    /// time is the same on every target and every run.
+    pub fn time_with(mut self, time: &'k dyn Time) -> Kernel<'k> {
+        self.time = time;
+        self.timed = true;
         self
+    }
+
+    /// The time it waits and draws on ([`Kernel::time_with`]).
+    pub fn time(&self) -> &'k dyn Time {
+        self.time
     }
 
     /// How this kernel retries a step's retryable failure.
@@ -725,19 +612,21 @@ impl<'k> Kernel<'k> {
 
     /// Bounds a SIMPLE call's wait for the projectors it names
     /// ([`Kernel::handle_sync`]) by `deadline`, timed on the kernel's
-    /// [`Wait`]; `None` waits for as long as they take. By default
-    /// [`DEFAULT_SYNC_DEADLINE`](super::DEFAULT_SYNC_DEADLINE), but on
-    /// wasm32, whose own wait completes at once: there it is `None`, and
-    /// an application that injects its timer ([`Kernel::wait_with`]) sets
-    /// its deadline here.
+    /// time; `None` waits for as long as they take. Unset, it is
+    /// [`DEFAULT_SYNC_DEADLINE`](super::DEFAULT_SYNC_DEADLINE) once the
+    /// host gives its time ([`Kernel::time_with`]), and `None` without one,
+    /// whose sleeps end at once and would time out every projector that
+    /// does not answer at once.
     pub fn sync_within(mut self, deadline: Option<std::time::Duration>) -> Kernel<'k> {
-        self.sync_deadline = deadline;
+        self.sync_deadline = Some(deadline);
         self
     }
 
-    /// How long a SIMPLE call waits for the projectors it names.
+    /// How long a SIMPLE call waits for the projectors it names
+    /// ([`Kernel::sync_within`]).
     pub fn sync_deadline(&self) -> Option<std::time::Duration> {
         self.sync_deadline
+            .unwrap_or_else(|| self.timed.then_some(super::sync::DEFAULT_SYNC_DEADLINE))
     }
 
     /// Does `mode` once an event handler's own failure is dead-lettered,
@@ -1082,8 +971,8 @@ impl<'k> Kernel<'k> {
             if retries >= self.retry.max_retries {
                 return Err(KernelError::Store(unended(error)));
             }
-            let backoff = self.retry.backoff(retries, self.wait.draw());
-            self.wait.wait(backoff).await;
+            let backoff = self.retry.backoff(retries, self.time.draw());
+            self.time.sleep(backoff).await;
             retries += 1;
         }
     }
@@ -1100,8 +989,8 @@ impl<'k> Kernel<'k> {
         if !retryable || tries.retries >= self.retry.max_retries {
             return Err(failure);
         }
-        let backoff = self.retry.backoff(tries.retries, self.wait.draw());
-        self.wait.wait(backoff).await;
+        let backoff = self.retry.backoff(tries.retries, self.time.draw());
+        self.time.sleep(backoff).await;
         tries.retries += 1;
         Ok(())
     }
@@ -1120,8 +1009,8 @@ impl<'k> Kernel<'k> {
                 cap,
             }));
         }
-        let backoff = self.retry.backoff(tries.races - 1, self.wait.draw());
-        self.wait.wait(backoff).await;
+        let backoff = self.retry.backoff(tries.races - 1, self.time.draw());
+        self.time.sleep(backoff).await;
         Ok(())
     }
 
@@ -1213,7 +1102,7 @@ impl<'k> Kernel<'k> {
         let names = super::sync::named(projectors, checked.aggregate(), self.registry)
             .map_err(Failure::Kernel)?;
         let stream = checked.cover().clone();
-        let mut waited = Waited::new(names, self.sync_deadline, self.wait);
+        let mut waited = Waited::new(names, self.sync_deadline(), self.time);
         let handled = self
             .handle_checked(store, checked, sampled, Some(&mut waited))
             .await;
@@ -1890,8 +1779,8 @@ impl<'k> Kernel<'k> {
                 );
                 return Err(Report::of(&error));
             }
-            let backoff = self.retry.backoff(retries, self.wait.draw());
-            self.wait.wait(backoff).await;
+            let backoff = self.retry.backoff(retries, self.time.draw());
+            self.time.sleep(backoff).await;
             retries += 1;
         }
     }
@@ -2122,7 +2011,7 @@ struct Run<'k> {
     recorded: Recorded,
     /// How a step's retryable failure is retried, and the timer.
     retry: OnRetryable,
-    wait: &'k dyn Wait,
+    time: &'k dyn Time,
     /// Which of the snapshots the steps' states offer are written.
     snapshots: &'k SnapshotPolicy,
     /// The longest window a stale command is judged on.
@@ -2345,7 +2234,7 @@ impl<'k> Run<'k> {
             queue: VecDeque::new(),
             recorded: Recorded::default(),
             retry: kernel.retry,
-            wait: kernel.wait,
+            time: kernel.time,
             snapshots: kernel.snapshots,
             window_cap: kernel.window_cap,
             metrics: kernel.metrics,
@@ -2454,8 +2343,8 @@ impl<'k> Run<'k> {
             return Err(Failure::Kernel(given_up));
         }
         log::contention(command.aggregate(), refused, log::Lost::Rerun);
-        let backoff = self.retry.backoff(tries.races - 1, self.wait.draw());
-        self.wait.wait(backoff).await;
+        let backoff = self.retry.backoff(tries.races - 1, self.time.draw());
+        self.time.sleep(backoff).await;
         Ok(true)
     }
 
@@ -2511,8 +2400,8 @@ impl<'k> Run<'k> {
             }
             return Ok(false);
         }
-        let backoff = self.retry.backoff(tries.retries, self.wait.draw());
-        self.wait.wait(backoff).await;
+        let backoff = self.retry.backoff(tries.retries, self.time.draw());
+        self.time.sleep(backoff).await;
         tries.retries += 1;
         Ok(true)
     }
@@ -3090,8 +2979,8 @@ impl<'k> Run<'k> {
             let answered = call().await.map_err(route::from_handler);
             match &answered {
                 Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
-                    let backoff = self.retry.backoff(retries, self.wait.draw());
-                    self.wait.wait(backoff).await;
+                    let backoff = self.retry.backoff(retries, self.time.draw());
+                    self.time.sleep(backoff).await;
                     retries += 1;
                 }
                 _ => return (answered, retries),

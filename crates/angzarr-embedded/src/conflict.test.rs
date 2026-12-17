@@ -293,8 +293,8 @@ fn background_and(more: &[&str]) -> Vec<String> {
 /// runs to completion in the test's one poll.
 struct AtOnce;
 
-impl crate::Wait for AtOnce {
-    fn wait(
+impl crate::Time for AtOnce {
+    fn sleep(
         &self,
         _: std::time::Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -303,6 +303,10 @@ impl crate::Wait for AtOnce {
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 
@@ -315,7 +319,7 @@ fn handled(
     cap: Option<u64>,
 ) -> Result<Answer, Failure<std::convert::Infallible>> {
     let log = MemoryDeadLetters::new();
-    let mut kernel = Kernel::new(registry).log_with(&log).wait_with(&AtOnce);
+    let mut kernel = Kernel::new(registry).log_with(&log).time_with(&AtOnce);
     if let Some(cap) = cap {
         kernel = kernel.window_cap(cap);
     }

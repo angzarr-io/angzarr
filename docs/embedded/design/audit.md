@@ -114,7 +114,7 @@ flowchart TB
   at the deduplication lookup). The kernel retries a step's retryable
   failure itself, capped, then dead-letters it
   ([retrying](#retrying-capped-then-dead-lettered)); its timer and the
-  jitter's randomness are the application's (`Wait`), injected.
+  jitter's randomness are the host's (`Time`), injected.
 - **Pure and deterministic.** No clock, no randomness, no I/O and no
   hash-map iteration in the kernel (maps keyed by `Cover` are lookup only,
   since prost types have no ordering). The application samples the instant
@@ -1460,11 +1460,11 @@ jitter })`: retry `n` (from 0) waits `initial_backoff * multiplier^n`, at
 most `max_backoff`, less up to `jitter` of it at random. On by default (3
 retries, from 100 ms, doubling, at most 5 s, a fifth at random; 10 race
 runs); `max_retries = 0` turns retrying off, and the race re-run cap is at
-least one run. `Kernel::wait_with(&dyn Wait)` sets the timer and the
-jitter's draw: the kernel's own sleeps on a thread of its own, and on
-wasm32, which has no threads, waits not at all (a retry runs at once; an
-application there injects its timer to wait out the backoff); a test
-injects its own. The host reads `angzarr.yaml`'s `retry` (`max_retries`,
+least one run. `Kernel::time_with(&dyn Time)` sets the timer and the
+jitter's draw: without it the kernel runs on `Inert`, which waits not at
+all (a retry runs at once, no SIMPLE call is timed out), starting no
+thread and reading no clock, on every target; a host gives its own (the
+App, `TokioTime`), and a test its own. The host reads `angzarr.yaml`'s `retry` (`max_retries`,
 `max_race_runs`, `initial_backoff_ms`, `multiplier`, `max_backoff_ms`,
 `jitter`).
 
@@ -1614,13 +1614,13 @@ impl<P: ProjectorHandler> CatchUp<P> {
     pub async fn step_if_changed<S: ReadStore + Store + Changes>(&mut self, store: &S,
         catalog: &Catalog) -> Result<Option<Caught>, KernelError>;
     pub async fn follow<S: ReadStore + Store + Changes>(&mut self, store: &S, catalog: &Catalog,
-        wait: &dyn Wait, every: Duration, more: impl FnMut(Option<&Caught>) -> bool)
+        wait: &dyn Time, every: Duration, more: impl FnMut(Option<&Caught>) -> bool)
         -> Result<(), KernelError>;
 }
 // projectors and policies served by instances, an event at a time:
 // angzarr core's angzarr_bus::Bus (subscribe, serve), and nothing beside it
 impl<'h, S> Host<'h, S> {
-    pub fn new(store: &'h S, kernel: &'h Kernel<'h>, clock: &'h Clock, wait: &'h dyn Wait,
+    pub fn new(store: &'h S, kernel: &'h Kernel<'h>, time: &'h dyn Time,
         every: Duration, following: angzarr_bus::Following<'h>) -> Host<'h, S>;
     pub fn pushed_by(self, notify: &'h dyn CommitNotify) -> Host<'h, S>;
 }

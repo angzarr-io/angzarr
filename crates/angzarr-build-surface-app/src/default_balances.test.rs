@@ -151,7 +151,7 @@ fn opened_retrying(
     let kernel = Kernel::new(&registry)
         .log_with(&log)
         .on_retryable(two_retries())
-        .wait_with(&waits);
+        .time_with(&waits);
     let book = send("wallet", 1, any(Open { bonus: 5 }), None);
     let answered = block_on(kernel.handle::<adapters::Wallet, _>(&store, book, &sampled(1)));
     (answered, log.letters(), waits.waited())
@@ -238,13 +238,11 @@ fn served_retrying(port: &BalancePort, store: &Mem) -> (angzarr_bus::Served, Vec
     let kernel = Kernel::new(&registry)
         .on_retryable(two_retries())
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-        .wait_with(&waits);
-    let clock = || at(50);
+        .time_with(&waits);
     let every = Duration::from_secs(3600);
     let host = Host::new(
         store,
         &kernel,
-        &clock,
         &waits,
         every,
         angzarr_bus::Following::FullScan,

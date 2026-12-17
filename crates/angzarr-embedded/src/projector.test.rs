@@ -655,8 +655,8 @@ fn a_step_with_a_failure_runs_again_unchanged() {
 #[derive(Default)]
 struct Counting(Mutex<Vec<std::time::Duration>>);
 
-impl crate::Wait for Counting {
-    fn wait(
+impl crate::Time for Counting {
+    fn sleep(
         &self,
         backoff: std::time::Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -666,6 +666,10 @@ impl crate::Wait for Counting {
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
     }
 }
 

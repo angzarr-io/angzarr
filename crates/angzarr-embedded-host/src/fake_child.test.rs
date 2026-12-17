@@ -363,16 +363,18 @@ impl crate::host::Host {
     }
 
     /// [`Host::start_with`], its restart backoff's jitter drawn by `draw`
-    /// as a host gives its randomness ([`Launcher::drawing`]).
+    /// as a host gives its randomness ([`Launcher::time_with`] a
+    /// [`TokioTime::drawing`](crate::TokioTime::drawing)).
     ///
-    /// [`Launcher::drawing`]: crate::host::Launcher::drawing
+    /// [`Launcher::time_with`]: crate::host::Launcher::time_with
     pub(crate) fn start_drawing(
         config: HostConfig,
         sockets: &std::path::Path,
         hooks: crate::host::Hooks,
-        draw: std::sync::Arc<crate::wait::Draw>,
+        draw: std::sync::Arc<dyn Fn() -> f64 + Send + Sync>,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        let launcher = crate::host::Host::launcher(config, sockets).drawing(draw);
+        let time = std::sync::Arc::new(crate::TokioTime::drawing(draw));
+        let launcher = crate::host::Host::launcher(config, sockets).time_with(time);
         runtime().block_on(launcher.hooks(hooks).start())
     }
 

@@ -10,9 +10,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use angzarr_ports::jitter::jittered;
-use angzarr_ports::BoxFuture;
-
-use super::transport::Timer;
+use angzarr_ports::{BoxFuture, Time};
 
 /// How a held delivery is retried: `cap` attempts (none: never given up),
 /// the `n`th retry waiting `initial` times `multiplier` to the `n`, at most
@@ -175,9 +173,9 @@ impl<K> Default for Delayed<'_, K> {
 }
 
 impl<'t, K> Delayed<'t, K> {
-    /// Hold `key` for `after` on `timer`.
-    pub fn hold<W: Timer + ?Sized>(&mut self, key: K, after: Duration, timer: &'t W) {
-        self.held.push((key, timer.after(after)));
+    /// Hold `key` for `after` on `timer`, counted from now.
+    pub fn hold<W: Time + ?Sized>(&mut self, key: K, after: Duration, timer: &'t W) {
+        self.held.push((key, timer.sleep(after)));
     }
 
     /// Whether anything is held.
