@@ -220,6 +220,7 @@ pub struct Host<'h, S> {
     )>,
     excused: Excused<'h>,
     paused: Option<RuntimeConditions>,
+    identity: Option<angzarr_proto::uuid::Uuid>,
 }
 
 /// The projectors a SIMPLE call named and the stream it committed to: its
@@ -264,7 +265,19 @@ impl<'h, S> Host<'h, S> {
             restart: None,
             excused: Excused::default(),
             paused: None,
+            identity: None,
         }
+    }
+
+    /// Its store's identity is `identity`
+    /// ([`EventStore::identity`](angzarr_ports::EventStore::identity), read
+    /// by the host): every position a self-positioned projector is asked
+    /// for is asked under it (decision 14.172), so one holding positions of
+    /// another store's history clears itself first. Until told, it is
+    /// asked under none.
+    pub fn identified(mut self, identity: Option<angzarr_proto::uuid::Uuid>) -> Host<'h, S> {
+        self.identity = identity;
+        self
     }
 
     /// Woken by every commit `notify` pushes as well as by the poll, which
@@ -366,6 +379,9 @@ pub struct Bus<'h, S: Store + Outbox, T = StoreFed<'h, S>> {
     /// serves is asked through it ([`Kernel::catch_up`](super::Kernel::catch_up)).
     kernel: &'h Kernel<'h>,
     served: u64,
+    /// Its store's identity, what a self-positioned projector is asked
+    /// under ([`Host::identified`]).
+    identity: Option<angzarr_proto::uuid::Uuid>,
 }
 
 impl<S: Store + Outbox, T> Drop for Bus<'_, S, T> {
@@ -475,6 +491,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             hub: hub.retrying(policy),
             kernel: host.kernel,
             served,
+            identity: host.identity,
         }
     }
 
@@ -544,12 +561,13 @@ where
     /// idempotent. A projector that keeps its own position (decision
     /// 14.172) is its own tracker ([`KeptPositions`](super::KeptPositions)),
     /// whatever tracker its subscription names: nothing is stored under its
-    /// name, and its marks are what it lists.
+    /// name, and its marks are what it answers, asked under the store's
+    /// identity ([`Host::identified`]).
     fn subscribe(
         &mut self,
         subscription: angzarr_bus::Subscription<Self::Projector, BusPolicy>,
     ) -> Result<(), Misconfigured> {
-        self.hub.subscribe(super::kept::tracked(subscription))
+        (self.hub).subscribe(super::kept::tracked(subscription, self.identity))
     }
 
     fn serve(

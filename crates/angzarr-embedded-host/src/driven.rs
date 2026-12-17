@@ -68,7 +68,8 @@ where
         Duration::MAX,
         Following::FullScan,
     );
-    let mut host = host.restarting(store, store);
+    let identity = crate::bus::identity(store).await;
+    let mut host = host.restarting(store, store).identified(identity);
     if let Some((projectors, stream)) = excused {
         host = host.excusing(projectors, stream);
     }

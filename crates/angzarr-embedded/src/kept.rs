@@ -14,7 +14,8 @@
 //!   a committed book, one stream asked ([`next_of`]); after the projector
 //!   answers, nothing is written but the call's dead letters;
 //! - **on a bus**: its subscription's tracker is [`KeptPositions`], which
-//!   lists the projector's positions where a serve reads its marks and
+//!   lists the projector's positions where a serve reads its marks, asks
+//!   it for one stream's where a drive reads that stream's mark, and
 //!   records nothing after it answers. [`Bus`](super::Bus) gives a
 //!   self-positioned projector's subscription this tracker itself;
 //! - **caught up** by the application ([`CatchUp::tracked`](super::CatchUp::tracked)
@@ -22,11 +23,12 @@
 //!
 //! Two parts are for the owner's review (decision 14.172):
 //!
-//! - **The store's identity.** Every inline and caught-up ask carries the
-//!   store's identity ([`EventStore::identity`](angzarr_ports::EventStore::identity)),
-//!   and a projector asked under another than the one it stamped clears
-//!   itself before it answers. A bus's tracker asks under none: it holds
-//!   no store.
+//! - **The store's identity.** Every ask carries the store's identity
+//!   ([`EventStore::identity`](angzarr_ports::EventStore::identity)); a
+//!   bus's tracker carries the one its host was told
+//!   ([`Host::identified`](super::Host::identified)), none until told. A
+//!   projector asked under another than the one it stamped clears itself
+//!   before it answers.
 //! - **Purge and rebuild.** A purge's tombstone is handed to it as any
 //!   event, from its answered position: it is the notice, and the
 //!   projector drops the stream's rows on it. A rebuild is
@@ -98,20 +100,48 @@ fn unanswered(name: &str, error: &CodedError) -> KernelError {
 
 /// A self-positioned projector's positions, as a bus's tracker reads them
 /// ([`Positions`]): its marks are what it lists (`ListPositions`, every
-/// page), each one past the last sequence it applied; a mark recorded after
-/// it answers is nothing, since it committed its position with its view;
-/// and it is never atomic with outputs, so a projector's alone. Nothing is
-/// held between reads.
+/// page), one stream's what it answers asked for that stream
+/// (`Positions`), each one past the last sequence it applied, asked under
+/// the store's identity it was given ([`KeptPositions::under`]); a mark
+/// recorded after it answers is nothing, since it committed its position
+/// with its view; and it is never atomic with outputs, so a projector's
+/// alone. Nothing is held between reads.
 pub struct KeptPositions {
     projector: Arc<dyn DynProjectorHandler>,
+    store: Option<angzarr_proto::uuid::Uuid>,
 }
 
 impl KeptPositions {
     /// The positions `projector` keeps; `None` if it keeps none (its
-    /// [`keeper`](ProjectorHandler::keeper) answers none).
+    /// [`keeper`](ProjectorHandler::keeper) answers none). Asked under no
+    /// store's identity until told ([`KeptPositions::under`]).
     pub fn of(projector: Arc<dyn DynProjectorHandler>) -> Option<KeptPositions> {
         projector.keeper()?;
-        Some(KeptPositions { projector })
+        Some(KeptPositions {
+            projector,
+            store: None,
+        })
+    }
+
+    /// Asked under `store`, the store's identity.
+    pub fn under(self, store: Option<angzarr_proto::uuid::Uuid>) -> KeptPositions {
+        KeptPositions { store, ..self }
+    }
+
+    /// One past the last sequence the projector applied on `stream`, as it
+    /// answers asked for that stream alone; 0 for one it never saw.
+    async fn one(&self, stream: &Cover) -> Result<u64, StoreError> {
+        let Some(keeper) = self.projector.keeper() else {
+            return Ok(0);
+        };
+        let request = cpb::PositionsRequest {
+            streams: vec![stream.clone()],
+            store: self.store.as_ref().map(stamp),
+        };
+        match keeper.positions(&request).await {
+            Ok(answered) => Ok(next_in(&answered.positions, stream)),
+            Err(error) => Err(unlisted(&error)),
+        }
     }
 
     /// Every position the projector lists, page after page, as marks.
@@ -124,6 +154,7 @@ impl KeptPositions {
         loop {
             let request = cpb::ListPositionsRequest {
                 page_token,
+                store: self.store.as_ref().map(stamp),
                 ..Default::default()
             };
             let page = (keeper.list_positions(&request).await).map_err(|error| unlisted(&error))?;
@@ -142,7 +173,8 @@ fn as_mark(held: cpb::StreamPosition) -> Option<(Cover, u64)> {
     Some((held.stream?, held.sequence?.sequence + 1))
 }
 
-/// A projector's failure to list its positions, as a tracker reports one: a
+/// A projector's failure to list or answer its positions, as a tracker
+/// reports one: a
 /// transient store failure (its tracker could not answer, so the serve
 /// reads its marks again), its cause [`PositionsUnlisted`].
 fn unlisted(error: &CodedError) -> StoreError {
@@ -153,8 +185,8 @@ fn unlisted(error: &CodedError) -> StoreError {
 /// The code of [`PositionsUnlisted`].
 const UNLISTED: &str = coded_diagnostic::code!("positions-unlisted");
 
-/// A self-positioned projector could not list its positions: `code` its own
-/// failure's code. What a [`KeptPositions`] reports as its store failure's
+/// A self-positioned projector could not list its positions, or answer a
+/// stream's: `code` its own failure's code. What a [`KeptPositions`] reports as its store failure's
 /// cause.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct PositionsUnlisted {
@@ -196,13 +228,22 @@ impl Positions for KeptPositions {
     fn marks<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
         Box::pin(self.listed())
     }
+
+    fn mark<'a>(
+        &'a self,
+        _name: &'a str,
+        stream: &'a Cover,
+    ) -> BoxFuture<'a, Result<u64, StoreError>> {
+        Box::pin(self.one(stream))
+    }
 }
 
 /// `subscription` as a bus serves it: a projector's that keeps its own
-/// position tracked by [`KeptPositions`] over it, whatever tracker it
-/// named; any other unchanged.
+/// position tracked by [`KeptPositions`] over it, asked under `store`, the
+/// store's identity, whatever tracker it named; any other unchanged.
 pub(crate) fn tracked<Q>(
     subscription: angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, Q>,
+    store: Option<angzarr_proto::uuid::Uuid>,
 ) -> angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, Q> {
     let keeps = match subscription.handler() {
         angzarr_bus::Handler::Projector { projector, .. } => {
@@ -220,6 +261,7 @@ pub(crate) fn tracked<Q>(
     let shared: Arc<dyn DynProjectorHandler> = Arc::from(projector);
     let positions = KeptPositions {
         projector: shared.clone(),
+        store,
     };
     let served: Box<dyn DynProjectorHandler> = Box::new(Shared(shared));
     angzarr_bus::Subscription::projector(scope, credit, served).positions(Arc::new(positions))

@@ -405,6 +405,12 @@ pub(crate) fn observed<S>(store: Arc<S>, core: &Core, watch: Arc<WriteWatch>) ->
     Observed::new(store, core.conditions()).watched(watch)
 }
 
+/// `store`'s identity, what a self-positioned projector is asked under
+/// (decision 14.172): none if the store cannot say.
+pub(crate) async fn identity<S: Store>(store: &S) -> Option<angzarr_proto::uuid::Uuid> {
+    store.identity().await.ok().flatten()
+}
+
 /// The serve of a bus over `transport`, on `store`, each subscription the
 /// store keeps the positions of caught up at its serve's start on what
 /// changed since its restart cursor, kept in the store.
@@ -426,6 +432,7 @@ where
                 Following::FullScan,
             )
             .restarting(&store, &store)
+            .identified(identity(&store).await)
             .paused_by(core.conditions());
             let paused = Paused {
                 transport: Reported(transport),
@@ -475,6 +482,7 @@ where
                 Following::Changes(&store),
             )
             .restarting(&store, &store)
+            .identified(identity(&store).await)
             .paused_by(core.conditions());
             let own = StoreTransport::new(&store, core.time(), every, Following::Changes(&store))
                 .pushed_by(&store);
