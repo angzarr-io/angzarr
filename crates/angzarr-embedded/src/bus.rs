@@ -54,11 +54,12 @@
 //!   that mends the store.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_bus::{
-    Admitted, Answer, Handler, Hub, Item, Pumped, RetryPolicy, Scope, StoreRead, StoreTransport,
-    Transport,
+    Admitted, Answer, Handler, Hub, Item, Positions, Pumped, RetryPolicy, Scope, StoreRead,
+    StoreTransport, Transport,
 };
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::Message;
@@ -72,6 +73,7 @@ use super::check::Sampled;
 use super::dead_letter::Component;
 use super::driver::Driver;
 use super::error::KernelError;
+use super::failures::DriveTurn;
 use super::handle::served::store_failed;
 use super::handle::{Kernel, OutboxOwner};
 use super::hatch::DescribedPolicy;
@@ -219,6 +221,9 @@ pub struct Host<'h, S> {
     excused: Excused<'h>,
     paused: Option<RuntimeConditions>,
     identity: Option<angzarr_proto::uuid::Uuid>,
+    /// A driven bus's ([`Bus::driven`]): each hand taken in its turn on its
+    /// handler and stream ([`KernelDispatch`]).
+    driven: bool,
 }
 
 /// The projectors a SIMPLE call named and the stream it committed to: its
@@ -264,6 +269,7 @@ impl<'h, S> Host<'h, S> {
             excused: Excused::default(),
             paused: None,
             identity: None,
+            driven: false,
         }
     }
 
@@ -346,6 +352,14 @@ pub struct KernelDispatch<'h, S> {
     codec: &'h dyn Codec,
     excused: Excused<'h>,
     paused: Option<RuntimeConditions>,
+    /// Whether its bus is driven ([`Bus::driven`]): then each hand is
+    /// taken in its turn on its handler and stream, and the handler's
+    /// position moved in it. See [`KernelDispatch::in_turn`].
+    turns: bool,
+    /// The trackers of the projectors that keep their positions apart from
+    /// the store (their own, or in memory), by name: where a driven hand
+    /// reads and moves such a projector's position.
+    trackers: std::sync::Mutex<std::collections::BTreeMap<String, Arc<dyn Positions>>>,
 }
 
 impl<S> KernelDispatch<'_, S> {
@@ -469,6 +483,8 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             excused: host.excused,
             paused: host.paused.clone(),
             codec,
+            turns: host.driven,
+            trackers: std::sync::Mutex::default(),
         };
         // Retrying off is a budget of zero (the owner's ruling,
         // 2026-12-17): the first retryable failure spends it, dead-lettered
@@ -510,9 +526,18 @@ impl<'h, S: Store + Outbox> Bus<'h, S, Undelivered> {
     /// A bus with no subscription that no task serves: driven by each call
     /// ([`Bus::drive`]; decision 14.171), its change feed the host's
     /// restart ([`Host::restarting`]). Its transport delivers nothing:
-    /// a drive reads the feed itself.
+    /// a drive reads the feed itself. Drives over one store run at once:
+    /// each hand is taken in its turn on its handler and stream, kept in
+    /// the kernel's memory, so a handler is handed each event of a stream
+    /// once, and a drive never waits for one over other streams.
     pub fn driven(host: Host<'h, S>) -> Bus<'h, S, Undelivered> {
-        Bus::over(Undelivered, host)
+        Bus::over(
+            Undelivered,
+            Host {
+                driven: true,
+                ..host
+            },
+        )
     }
 }
 
@@ -565,7 +590,18 @@ where
         &mut self,
         subscription: angzarr_bus::Subscription<Self::Projector, BusPolicy>,
     ) -> Result<(), Misconfigured> {
-        (self.hub).subscribe(super::kept::tracked(subscription, self.identity))
+        let subscription = super::kept::tracked(subscription, self.identity);
+        let tracked = match (subscription.handler(), subscription.tracker()) {
+            (Handler::Projector { projector, .. }, Some(tracker)) => {
+                Some((projector.name().to_string(), Arc::clone(tracker)))
+            }
+            _ => None,
+        };
+        (self.hub).subscribe(subscription)?;
+        if let Some((name, tracker)) = tracked {
+            self.hub.dispatch().tracking(name, tracker);
+        }
+        Ok(())
     }
 
     fn serve(
@@ -648,6 +684,211 @@ impl<S: Store + Outbox> KernelDispatch<'_, S> {
             Ok(false) => None,
             Ok(true) => Some(Answer::Dropped),
             Err(error) => Some(store_failed(error)),
+        }
+    }
+
+    /// Handler `name`'s turn for `item`, on a driven bus ([`Bus::driven`]):
+    /// its turn on the handler and the stream (`RuntimeMemory::turn`), so
+    /// no other drive hands that handler that stream while it is held, and
+    /// drives over other streams never wait for it, and where the handler
+    /// is on the stream, read in the turn: the position its step moves
+    /// from, which it moves in the turn. An item the handler is past
+    /// already (another drive handed it) is answered handled, never handed
+    /// again. On a served bus, no turn: its lanes order it.
+    async fn turned(
+        &self,
+        name: &str,
+        item: &Item<'_>,
+    ) -> Result<(Option<DriveTurn<'_>>, Option<u64>), Answer> {
+        if !self.turns {
+            return Ok((None, None));
+        }
+        let turn = self.kernel.memory().turn(name, item.stream).await;
+        match self.position(name, item.stream).await {
+            Ok(at) if at > item.sequence => Err(Answer::Handled),
+            Ok(at) => Ok((Some(turn), Some(at))),
+            Err(error) => Err(store_failed(error)),
+        }
+    }
+
+    /// Projector `name`'s tracker, if it keeps its positions apart from
+    /// the store.
+    fn tracker(&self, name: &str) -> Option<Arc<dyn Positions>> {
+        let trackers = self.trackers.lock();
+        let trackers = trackers.unwrap_or_else(std::sync::PoisonError::into_inner);
+        trackers.get(name).cloned()
+    }
+
+    /// Projector `name` keeps its positions in `tracker`.
+    fn tracking(&self, name: String, tracker: Arc<dyn Positions>) {
+        let trackers = self.trackers.lock();
+        let mut trackers = trackers.unwrap_or_else(std::sync::PoisonError::into_inner);
+        trackers.insert(name, tracker);
+    }
+
+    /// Where handler `name` is on `stream` now: its tracker's mark, else
+    /// its position in the store.
+    async fn position(&self, name: &str, stream: &Cover) -> Result<u64, StoreError> {
+        match self.tracker(name) {
+            Some(tracker) => tracker.mark(name, stream).await,
+            None => {
+                let stream = StreamRef::try_from(stream)?;
+                let key = PositionKey {
+                    handler: name,
+                    stream,
+                };
+                self.store.position(key).await
+            }
+        }
+    }
+
+    /// Projector `name`'s position moved past `item` from `at`, in its
+    /// turn: landed, or covered by a mark already past it. The bus's own
+    /// write after it finds it covered.
+    async fn moved(&self, name: &str, item: &Item<'_>, at: u64) -> Result<(), Answer> {
+        let next = item.sequence + 1;
+        let moved = match self.tracker(name) {
+            Some(tracker) => tracker.record(name, item.stream, (at, next)).await,
+            None => {
+                let advance = Advance {
+                    handler: name,
+                    stream: item.stream,
+                    held: at,
+                    next,
+                };
+                step_mark(self.store, &advance).await.map(drop)
+            }
+        };
+        match moved {
+            Ok(()) => Ok(()),
+            Err(error) if error.covers_mark(next) => Ok(()),
+            Err(error) => Err(store_failed(error)),
+        }
+    }
+
+    /// Projector `name` handed `item`, unless its stream is parked or the
+    /// handler halted: what it answered.
+    async fn projected(
+        &self,
+        projector: &dyn DynProjectorHandler,
+        name: &str,
+        item: Item<'_>,
+    ) -> Answer {
+        if let Some(stopped) = self.stopped(name, &item).await {
+            return stopped;
+        }
+        let page = match item.page.encoded(self.codec) {
+            Ok(page) => page,
+            Err(error) => return Answer::Held(Report::of(&error).into()),
+        };
+        let (book, at) = {
+            let catalog = self.kernel.registry().catalog();
+            let next = item.sequence + 1;
+            let pages = vec![page];
+            match project_request(catalog, item.stream, pages, next).await {
+                Err(error) => return Answer::Held(crate::error::fault_of_kernel(&error)),
+                Ok(request) => {
+                    let book = request.events.unwrap_or_default();
+                    // A fork page is never handed, but its sequence counts.
+                    if book.pages.is_empty() {
+                        return Answer::Handled;
+                    }
+                    (book, Some((item.stream, item.sequence)))
+                }
+            }
+        };
+        let now = Timestamp::from(self.time.now());
+        let handed = handed(&book, item.page);
+        let served = self
+            .kernel
+            .project_served(
+                self.store,
+                (name, projector),
+                (&book, handed),
+                (at, item.attempt, item.last),
+                (now, Driver::of(&item)),
+            )
+            .await;
+        match served {
+            Ok(()) => Answer::Handled,
+            Err(answer) => answer,
+        }
+    }
+
+    /// Policy `name` handed `item`, its position moving from `held`: what
+    /// it answered.
+    async fn reacted(&self, policy: &BusPolicy, name: &str, item: Item<'_>, held: u64) -> Answer {
+        // A tombstone is no event a policy is called for: its position
+        // moves past it, alone.
+        if item.page.is_tombstone() {
+            let position = Advance {
+                handler: name,
+                stream: item.stream,
+                held,
+                next: item.sequence + 1,
+            };
+            // Landed or covered, the item is handled.
+            return match step_mark(self.store, &position).await {
+                Ok(_) => Answer::Handled,
+                Err(error) => store_failed(error),
+            };
+        }
+        if let Some(stopped) = self.stopped(name, &item).await {
+            return stopped;
+        }
+        let bytes = match item.page.encoded(self.codec) {
+            Ok(bytes) => bytes,
+            Err(error) => return Answer::Held(Report::of(&error).into()),
+        };
+        let page = (&bytes, typed(item.page));
+        let sampled = (Sampled::at(self.time), Driver::of(&item));
+        let at = (item.stream, held);
+        let reacted = match &policy.served {
+            Served::Policy(entry) => {
+                let step = self
+                    .kernel
+                    .react_served(self.store, entry, at, page, sampled);
+                step.await
+            }
+            Served::Manager(entry) => {
+                let step = self
+                    .kernel
+                    .manage_served(self.store, entry, at, page, sampled);
+                step.await
+            }
+        };
+        let driven = !Driver::of(&item).follows_setting();
+        let Err(failure) = reacted else {
+            if driven {
+                self.kernel.memory().release(name, item.stream);
+            }
+            return Answer::Handled;
+        };
+        if driven {
+            // Driven, no park mark is written (see `crate::driver`): the
+            // stream whose work stays owed is held in the runtime's memory
+            // until it is handed (decision 14.165), so the handler's
+            // readiness names it.
+            self.kernel.memory().hold(name, item.stream);
+        }
+        if let Some(cause) = failure.lost_cause() {
+            return Answer::Lost(cause.clone());
+        }
+        let failure = crate::error::fault_of(&failure);
+        let at = match StreamRef::try_from(item.stream) {
+            Ok(stream) => {
+                let position = PositionKey {
+                    handler: name,
+                    stream,
+                };
+                self.store.position(position).await
+            }
+            Err(error) => Err(error),
+        };
+        match at {
+            Ok(at) if at > item.sequence => Answer::Passed(failure),
+            Err(StoreError::Lost { cause }) => Answer::Lost(cause),
+            _ => Answer::Held(failure),
         }
     }
 }
@@ -743,44 +984,20 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             return Answer::Dropped;
         }
         self.writable().await;
-        if let Some(stopped) = self.stopped(name, &item).await {
-            return stopped;
-        }
-        let page = match item.page.encoded(self.codec) {
-            Ok(page) => page,
-            Err(error) => return Answer::Held(Report::of(&error).into()),
+        let (_turn, at) = match self.turned(name, &item).await {
+            Ok(turned) => turned,
+            Err(answer) => return answer,
         };
-        let (book, at) = {
-            let catalog = self.kernel.registry().catalog();
-            let next = item.sequence + 1;
-            let pages = vec![page];
-            match project_request(catalog, item.stream, pages, next).await {
-                Err(error) => return Answer::Held(crate::error::fault_of_kernel(&error)),
-                Ok(request) => {
-                    let book = request.events.unwrap_or_default();
-                    // A fork page is never handed, but its sequence counts.
-                    if book.pages.is_empty() {
-                        return Answer::Handled;
-                    }
-                    (book, Some((item.stream, item.sequence)))
+        // Boxed: the step is a large future, awaited deep in a host's own.
+        let answer = Box::pin(self.projected(&**projector, name, item)).await;
+        match (at, &answer) {
+            (Some(at), Answer::Handled | Answer::Passed(_)) => {
+                match self.moved(name, &item, at).await {
+                    Ok(()) => answer,
+                    Err(answer) => answer,
                 }
             }
-        };
-        let now = Timestamp::from(self.time.now());
-        let handed = handed(&book, item.page);
-        let served = self
-            .kernel
-            .project_served(
-                self.store,
-                (name, &**projector),
-                (&book, handed),
-                (at, item.attempt, item.last),
-                (now, Driver::of(&item)),
-            )
-            .await;
-        match served {
-            Ok(()) => Answer::Handled,
-            Err(answer) => answer,
+            _ => answer,
         }
     }
 
@@ -806,78 +1023,13 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
 
     async fn react<'a>(&'a self, policy: &'a BusPolicy, name: &'a str, item: Item<'a>) -> Answer {
         self.writable().await;
-        // A tombstone is no event a policy is called for: its position
-        // moves past it, alone.
-        if item.page.is_tombstone() {
-            let position = Advance {
-                handler: name,
-                stream: item.stream,
-                held: item.recorded,
-                next: item.sequence + 1,
-            };
-            // Landed or covered, the item is handled.
-            return match step_mark(self.store, &position).await {
-                Ok(_) => Answer::Handled,
-                Err(error) => store_failed(error),
-            };
-        }
-        if let Some(stopped) = self.stopped(name, &item).await {
-            return stopped;
-        }
-        let bytes = match item.page.encoded(self.codec) {
-            Ok(bytes) => bytes,
-            Err(error) => return Answer::Held(Report::of(&error).into()),
+        let (_turn, at) = match self.turned(name, &item).await {
+            Ok(turned) => turned,
+            Err(answer) => return answer,
         };
-        let page = (&bytes, typed(item.page));
-        let sampled = (Sampled::at(self.time), Driver::of(&item));
-        let at = (item.stream, item.recorded);
-        let reacted = match &policy.served {
-            Served::Policy(entry) => {
-                let step = self
-                    .kernel
-                    .react_served(self.store, entry, at, page, sampled);
-                step.await
-            }
-            Served::Manager(entry) => {
-                let step = self
-                    .kernel
-                    .manage_served(self.store, entry, at, page, sampled);
-                step.await
-            }
-        };
-        let driven = !Driver::of(&item).follows_setting();
-        let Err(failure) = reacted else {
-            if driven {
-                self.kernel.memory().release(name, item.stream);
-            }
-            return Answer::Handled;
-        };
-        if driven {
-            // Driven, no park mark is written (see `crate::driver`): the
-            // stream whose work stays owed is held in the runtime's memory
-            // until it is handed (decision 14.165), so the handler's
-            // readiness names it.
-            self.kernel.memory().hold(name, item.stream);
-        }
-        if let Some(cause) = failure.lost_cause() {
-            return Answer::Lost(cause.clone());
-        }
-        let failure = crate::error::fault_of(&failure);
-        let at = match StreamRef::try_from(item.stream) {
-            Ok(stream) => {
-                let position = PositionKey {
-                    handler: name,
-                    stream,
-                };
-                self.store.position(position).await
-            }
-            Err(error) => Err(error),
-        };
-        match at {
-            Ok(at) if at > item.sequence => Answer::Passed(failure),
-            Err(StoreError::Lost { cause }) => Answer::Lost(cause),
-            _ => Answer::Held(failure),
-        }
+        let held = at.unwrap_or(item.recorded);
+        // Boxed: the step is a large future, awaited deep in a host's own.
+        Box::pin(self.reacted(policy, name, item, held)).await
     }
 }
 

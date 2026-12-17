@@ -1587,6 +1587,8 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         excused: Default::default(),
         paused: None,
         codec: &angzarr_ports::Opaque,
+        turns: false,
+        trackers: Default::default(),
     };
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
@@ -4422,6 +4424,8 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         excused: Default::default(),
         paused: None,
         codec: &angzarr_ports::Opaque,
+        turns: false,
+        trackers: Default::default(),
     };
     let account = cover("account", 1);
     let item = |page| angzarr_bus::Item {
@@ -4476,6 +4480,8 @@ async fn an_unwritable_runtime_hands_nothing_by_any_path_until_it_clears() {
         excused: Default::default(),
         paused: host.paused.clone(),
         codec: &angzarr_ports::Opaque,
+        turns: false,
+        trackers: Default::default(),
     };
     let worker = Worker::new("worker");
     let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
