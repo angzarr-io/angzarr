@@ -152,6 +152,13 @@ mod bus {
     angzarr_bus::bus_contract!(purge, #[tokio::test(start_paused = true)], scanned());
 }
 
+/// The driven driver's checks: the same reference run, its hub driven by
+/// the caller's call rather than served (decision 14.171).
+mod drive {
+    use super::scanned;
+    angzarr_bus::drive_contract!(#[tokio::test(start_paused = true)], scanned());
+}
+
 mod transport {
     use super::scanned;
     angzarr_bus::transport_contract!(#[tokio::test(start_paused = true)], scanned());

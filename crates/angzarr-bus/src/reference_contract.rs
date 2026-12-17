@@ -154,6 +154,10 @@ where
         };
         match projector.1.handle(delivery).await {
             Ok(()) => Answer::Handled,
+            // Driven, a failure is owed: never passed nor dead-lettered.
+            Err(Failing::Retryable(report) | Failing::Bug(report)) if item.driven => {
+                Answer::Held(report)
+            }
             Err(Failing::Retryable(report)) if !item.last => Answer::Held(report),
             Err(Failing::Retryable(report) | Failing::Bug(report)) => {
                 self.letters.fetch_add(1, Ordering::SeqCst);
@@ -170,6 +174,8 @@ where
         let position = [(item.stream, item.recorded, item.sequence + 1)];
         let roots = match policy.react.react(&trigger).await {
             Ok(roots) => roots,
+            // Driven, a policy's bug is owed: its position stays.
+            Err(report) if item.driven => return Answer::Held(report),
             Err(report) => {
                 self.letters.fetch_add(1, Ordering::SeqCst);
                 return match self.output(name, &position, None).await {
@@ -681,6 +687,31 @@ pub async fn record<S: angzarr_ports::Store>(store: &S, name: &str, stream: &Cov
         next: mark,
     }];
     store.write(Write::marks(name, &marks)).await.unwrap();
+}
+
+impl<L: Live> super::drive::DriveHarness for ReferenceRun<L>
+where
+    L::Error: Send,
+{
+    async fn cursor(&self) -> angzarr_ports::ChangeCursor {
+        use angzarr_ports::Changes;
+        self.memory().changes_cursor().await.unwrap()
+    }
+
+    async fn drive<'a, 'h: 'a>(
+        &'a self,
+        bus: &'a Self::Bus<'h>,
+        since: crate::Since<'a>,
+        report: &'a mut (dyn FnMut(&crate::Report<'_>) + Send),
+    ) -> Result<(), coded_diagnostic::Report>
+    where
+        Self: 'h,
+    {
+        let driven = bus.drive(since, report).await;
+        driven
+            .map(drop)
+            .map_err(|error| coded_diagnostic::Report::of(&error))
+    }
 }
 
 impl<L: Live> TransportHarness for ReferenceRun<L> {

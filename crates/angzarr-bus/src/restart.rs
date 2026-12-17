@@ -101,7 +101,7 @@ where
 {
     /// Subscription `at`'s restart: the hub's, if the hub's store keeps
     /// its positions.
-    fn restart(&self, at: usize) -> Option<Restart<'s>> {
+    pub(super) fn restart(&self, at: usize) -> Option<Restart<'s>> {
         let restart = self.shared.restart?;
         self.runs[at].pool.positions.is_none().then_some(restart)
     }
@@ -257,7 +257,7 @@ where
 
     /// Subscription `at`'s cursor is one the feed no longer keeps: reported,
     /// and moved to `next`, the feed's position now.
-    async fn overflowed(&self, at: usize, restart: Restart<'s>, next: ChangeCursor) {
+    pub(super) async fn overflowed(&self, at: usize, restart: Restart<'s>, next: ChangeCursor) {
         let overflowed = Unstarted::CursorOverflowed {
             subscription: self.runs[at].pool.name.clone(),
         };
@@ -267,7 +267,7 @@ where
 
     /// Keep `cursor` as subscription `at`'s: tried once (the next quiet
     /// point tries again).
-    async fn kept_at(&self, at: usize, restart: Restart<'s>, cursor: ChangeCursor) {
+    pub(super) async fn kept_at(&self, at: usize, restart: Restart<'s>, cursor: ChangeCursor) {
         let name = self.runs[at].pool.name.as_str();
         match restart.cursors.keep(name, &cursor).await {
             Ok(()) => *self.cursor(at) = Some(cursor),
@@ -310,7 +310,7 @@ where
     }
 
     /// Subscription `at`'s cursor, as last read or kept.
-    fn cursor(&self, at: usize) -> MutexGuard<'_, Option<ChangeCursor>> {
+    pub(super) fn cursor(&self, at: usize) -> MutexGuard<'_, Option<ChangeCursor>> {
         let cursor = &self.runs[at].cursor;
         cursor.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -141,6 +141,11 @@ use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscript
 #[path = "restart.rs"]
 mod restart;
 
+#[path = "drive.rs"]
+mod drive;
+
+pub use drive::Since;
+
 pub use restart::CursorKeep;
 use restart::Restart;
 
@@ -167,8 +172,14 @@ pub struct Item<'a> {
     /// business request.
     pub attempt: u32,
     /// Whether this is its last attempt under the retry policy: failing, it
-    /// is dead-lettered, not held.
+    /// is dead-lettered, not held. Never, in a drive.
     pub last: bool,
+    /// Handed by a drive ([`Hub::drive`]), the caller's call: a failure is
+    /// neither retried, nor dead-lettered, nor passed by a failure setting.
+    /// It is answered [`Answer::Held`], and its work stays owed, the
+    /// position where it was, handed again at its stream's next event or at
+    /// the next start.
+    pub driven: bool,
     /// The event.
     pub page: &'a EventPage,
 }
@@ -486,6 +497,7 @@ where
             stop: stop.clone(),
             standing: &self.standing,
             restart: self.restart,
+            driven: false,
         };
         let standing = &self.standing;
         let serving = serve(&self.transport, shared, &self.pools, stop, report);
@@ -670,6 +682,10 @@ struct Shared<'s, P, D, R> {
     standing: &'s Standing,
     /// The hub's restart, if it has one.
     restart: Option<Restart<'s>>,
+    /// Driven by a call ([`Hub::drive`]): nothing is retried, held for a
+    /// delay or dead-lettered, and the hub's own problems are not waited
+    /// out in place.
+    driven: bool,
 }
 
 impl<P: EventStore + Processed, D, R> Shared<'_, P, D, R> {
@@ -728,26 +744,7 @@ where
         shared.tracker(pool).begin();
         shared.dispatch.opened(&pool.handler, &pool.name).await?;
     }
-    let runs = (pools.iter())
-        .map(|pool| Run {
-            pool,
-            state: Mutex::default(),
-            attached: AtomicBool::new(false),
-            over: AtomicBool::new(false),
-            in_hand: AtomicUsize::new(0),
-            moved: std::sync::atomic::AtomicU64::new(0),
-            cursor: Mutex::new(None),
-        })
-        .collect();
-    let serve: Serve<'s, P, D, R, F> = Serve {
-        shared,
-        runs,
-        bell: CommitSignal::new(),
-        reporter: Mutex::new(report),
-        served: Mutex::default(),
-        lost: Mutex::new(None),
-        lost_bell: CommitSignal::new(),
-    };
+    let serve: Serve<'s, P, D, R, F> = Serve::new(shared, pools, report);
     let serve = &serve;
     let sinks: Vec<Subscribed<'_, 's, P, D, R, F>> = (0..pools.len())
         .map(|at| Subscribed { serve, at })
@@ -949,6 +946,36 @@ enum Step {
     Arrived(u64, Vec<Waiter>),
     /// The sequences from the mark up to the first waiting: recover them.
     Recover(u64, u64),
+}
+
+impl<'s, P, D: Dispatch, R, F> Serve<'s, P, D, R, F> {
+    /// One serve (or drive) of `pools`, reporting to `report`.
+    fn new(
+        shared: Shared<'s, P, D, R>,
+        pools: &'s [Pool<D::Projector, D::Policy>],
+        report: F,
+    ) -> Self {
+        let runs = (pools.iter())
+            .map(|pool| Run {
+                pool,
+                state: Mutex::default(),
+                attached: AtomicBool::new(false),
+                over: AtomicBool::new(false),
+                in_hand: AtomicUsize::new(0),
+                moved: std::sync::atomic::AtomicU64::new(0),
+                cursor: Mutex::new(None),
+            })
+            .collect();
+        Serve {
+            shared,
+            runs,
+            bell: CommitSignal::new(),
+            reporter: Mutex::new(report),
+            served: Mutex::default(),
+            lost: Mutex::new(None),
+            lost_bell: CommitSignal::new(),
+        }
+    }
 }
 
 impl<'s, P, D, R, F> Serve<'s, P, D, R, F>
@@ -1383,6 +1410,10 @@ where
     /// again (`false`: the patience of the stream is spent, or the serve is
     /// stopped).
     async fn pause(&self, at: usize, stream: &Cover) -> bool {
+        if self.shared.driven {
+            // A drive waits nothing out: the call returns, the work owed.
+            return false;
+        }
         let run = &self.runs[at];
         let mut waited = {
             let state = run.lock();
@@ -1469,7 +1500,8 @@ where
             sequence,
             recorded,
             attempt,
-            last: self.shared.retry.last(attempt),
+            last: self.last(attempt),
+            driven: self.shared.driven,
             page,
         };
         let slot = self.instance(at).await;
@@ -1589,6 +1621,11 @@ where
     /// delay: the lane keeps its not-before, and the deliveries answered
     /// with the returned settle come back after it.
     fn held(&self, at: usize, stream: &Cover, attempt: u32) -> Settle {
+        if self.shared.driven {
+            // A drive keeps no not-before: the stream is owed, handed again
+            // at its next event or the next start.
+            return Settle::Held { after: None };
+        }
         let after = self.after(attempt);
         let until = self.shared.timer.sleep(after);
         self.runs[at].with_lane(stream, |lane| lane.hold = Some(Hold { after, until }));
@@ -1629,6 +1666,12 @@ where
         true
     }
 
+    /// Whether attempt `attempt` is the last under the retry policy: never
+    /// in a drive, which dead-letters nothing.
+    fn last(&self, attempt: u32) -> bool {
+        !self.shared.driven && self.shared.retry.last(attempt)
+    }
+
     /// The delay before attempt `attempt`'s retry.
     fn after(&self, attempt: u32) -> Duration {
         self.shared.retry.after(attempt, self.shared.timer.draw())
@@ -1658,7 +1701,7 @@ where
         let attempt = run.attempt(stream, missing);
         run.attempted(stream, missing);
         let cause = Cause::new(MISSING).arg("sequence", missing);
-        let outcome = match self.shared.retry.last(attempt) {
+        let outcome = match self.last(attempt) {
             true => Outcome::DeadLettered,
             false => Outcome::Held,
         };
@@ -1670,7 +1713,7 @@ where
         for (sequence, at_sequence) in waiting {
             all.extend(at_sequence.into_iter().map(|waiter| (sequence, waiter)));
         }
-        if !self.shared.retry.last(attempt) {
+        if !self.last(attempt) {
             let held = self.held(at, stream, attempt);
             all.iter()
                 .for_each(|(_, waiter)| fill_slot(&waiter.slot, held));

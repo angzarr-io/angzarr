@@ -1531,6 +1531,7 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         recorded: 1,
         attempt: 0,
         last: false,
+        driven: false,
         page: &page,
     };
     let answer = angzarr_bus::Dispatch::react(&dispatch, &bookkeeping, "bookkeeping", item).await;
@@ -3988,6 +3989,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         recorded: 1,
         attempt: 0,
         last: false,
+        driven: false,
         page,
     };
     let tombstone = angzarr_ports::tombstone::page(1);

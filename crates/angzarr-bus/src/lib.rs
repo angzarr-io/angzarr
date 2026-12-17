@@ -55,6 +55,13 @@
 //!   served or not and the streams a failure holds, is [`Standing`] (a
 //!   host's readiness, beside its health, decision 14.159), while the
 //!   serve goes on.
+//! - **Served or driven** (decision 14.171): one hub, two drivers. Served,
+//!   a task the host gives runs [`Bus::serve`]; driven, there is no task,
+//!   and the call that committed runs [`Hub::drive`] until the hub is quiet,
+//!   its reactions and their reactions handed before it returns. A drive
+//!   retries, backs off and dead-letters nothing: a failure leaves its work
+//!   owed, handed again at its stream's next event or the next start
+//!   ([`Since`]). There is no driven hub over a broker.
 //! - **A purged stream** is no special case: its tombstone
 //!   ([`angzarr_ports::tombstone`]) is an event delivered at its sequence, a
 //!   projector's reset and nothing a policy is called for.
@@ -116,7 +123,7 @@ use std::future::Future;
 
 pub use credit::CreditGate;
 pub use drain::drain_to_heads;
-pub use hub::{Admitted, Answer, CursorKeep, Dispatch, Hub, Item, MISSING};
+pub use hub::{Admitted, Answer, CursorKeep, Dispatch, Hub, Item, Since, MISSING};
 pub use lost::Lost;
 pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;

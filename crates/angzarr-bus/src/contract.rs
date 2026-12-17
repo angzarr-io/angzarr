@@ -68,6 +68,9 @@
 //! recovered and applied in stream order; the transport's own copies,
 //! arriving later, are dropped as duplicates, never handed again.
 //!
+//! **The driven driver's checks** ([`drive`],
+//! [`drive_contract!`](crate::drive_contract)), for a bus a call drives.
+//!
 //! **The transport's checks** ([`transport`]), for any transport (a broker
 //! adapter, the store's): what a delivery carries, redelivery of what was
 //! not settled and of what was held, credit, and purged streams.
@@ -86,6 +89,9 @@ pub mod reference;
 
 #[path = "support_contract.rs"]
 mod support;
+
+#[path = "drive_contract.rs"]
+pub mod drive;
 
 pub use broker_like::{Brokerish, Carry};
 

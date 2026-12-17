@@ -69,6 +69,23 @@ pub trait Positions: MaybeSend + MaybeSync {
     /// held in memory, whatever its scope (the store's tracker: one
     /// `processed` query).
     fn marks<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>>;
+
+    /// Subscription `name`'s mark on `stream` alone, 0 where it holds
+    /// none: what a drive ([`Hub::drive`](crate::Hub::drive)) reads of a
+    /// stream it is to hand, never every mark. By default, found among
+    /// [`Positions::marks`]; a tracker that can read one mark overrides
+    /// it.
+    fn mark<'a>(
+        &'a self,
+        name: &'a str,
+        stream: &'a Cover,
+    ) -> BoxFuture<'a, Result<u64, StoreError>> {
+        Box::pin(async move {
+            let marks = self.marks(name).await?;
+            let found = marks.into_iter().find(|(cover, _)| cover == stream);
+            Ok(found.map_or(0, |(_, mark)| mark))
+        })
+    }
 }
 
 /// Positions in the event store's position records. See the module.
