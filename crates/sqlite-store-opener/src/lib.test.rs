@@ -58,9 +58,20 @@ impl Home {
         &self.path
     }
 
-    /// The opener on the home's filesystem.
+    /// The opener on the home's filesystem, backing a store up as a host
+    /// gives it to: on its time (here the inert one, at the epoch) and the
+    /// operating system's filesystem, where SQLite has the store.
     fn opener(&self) -> Opener {
-        Opener::new(Arc::clone(&self.rooted) as Arc<dyn Fs>, FILE)
+        let backer = connect::Backer {
+            time: Arc::new(angzarr_ports::time::Inert),
+            fs: Arc::new(Os::new(os::host(), Path::new("/")).unwrap()),
+        };
+        Opener::new(Arc::clone(&self.rooted) as Arc<dyn Fs>, FILE).with_settings(
+            connect::Settings {
+                backer: Some(backer),
+                ..connect::Settings::default()
+            },
+        )
     }
 
     fn exists(&self, path: &Path) -> bool {

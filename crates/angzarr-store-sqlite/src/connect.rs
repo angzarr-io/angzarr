@@ -13,11 +13,11 @@
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{AppliedMigration, StoreError, WireStamp};
+use angzarr_ports::{AppliedMigration, StoreError, Time, WireStamp};
+use file_system::Fs;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection, Database, Sqlite, TransactionManager};
 
@@ -69,6 +69,11 @@ pub struct Settings {
     /// Where the backup before a migration or an undo is written
     /// ([`Backup::Beside`]).
     pub backups: Backup,
+    /// What that backup is taken with: the host's time, which names it,
+    /// and its filesystem, which makes it. None until given: a store with
+    /// a migration to back up first is then refused at open
+    /// (`angzarr-store-sqlite-backup-unbacked`), nothing changed.
+    pub backer: Option<Backer>,
     /// What every connection to a file is made from: the host's pragmas
     /// on it (`synchronous`, `cache_size`, `mmap_size`, ...). The file, the
     /// busy timeout, read-only and creating the file are set over it.
@@ -85,6 +90,7 @@ impl Default for Settings {
             journal: Journal::Wal,
             migrate: Migrate::Apply,
             backups: Backup::Beside,
+            backer: None,
             options: SqliteConnectOptions::new(),
         }
     }
@@ -132,13 +138,34 @@ pub enum Backup {
 
 impl Backup {
     /// Where a store's connections write the backups of the store at
-    /// `path`.
-    pub(crate) fn of(&self, path: &Path) -> Backups {
+    /// `path`, taken by `backer`.
+    pub(crate) fn of(&self, path: &Path, backer: Option<&Backer>) -> Backups {
+        let backer = backer.cloned();
         match self {
-            Backup::Beside => Backups::At(path.to_path_buf()),
-            Backup::Into(dir) => Backups::At(dir.join(path.file_name().unwrap_or_default())),
+            Backup::Beside => Backups::At(path.to_path_buf(), backer),
+            Backup::Into(dir) => {
+                Backups::At(dir.join(path.file_name().unwrap_or_default()), backer)
+            }
             Backup::Skip => Backups::Skip,
         }
+    }
+}
+
+/// What a store takes the backup before a migration with, the host's:
+/// its time, whose now names the backup, and its filesystem, on which the
+/// backup's file is made (SQLite then writes it where the filesystem says
+/// it is, [`Fs::real_path`]).
+#[derive(Clone)]
+pub struct Backer {
+    /// The host's time.
+    pub time: Arc<dyn Time>,
+    /// The host's filesystem.
+    pub fs: Arc<dyn Fs>,
+}
+
+impl std::fmt::Debug for Backer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Backer").finish_non_exhaustive()
     }
 }
 

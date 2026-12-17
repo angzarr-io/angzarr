@@ -169,8 +169,47 @@ fn a_database_directory_is_one_the_sweep_knows_as_this_process() {
 /// at `path`, as a host opens one to write.
 pub(crate) async fn open(path: &Path) -> Result<crate::SqliteStore, angzarr_ports::StoreError> {
     Ok(crate::SqliteStore::over(
-        crate::connect::to_write(path, &crate::connect::Settings::default()).await?,
+        crate::connect::to_write(path, &settings()).await?,
     ))
+}
+
+/// The instant the tests' backups are taken at: 2026-10-31 21:45:07.042
+/// UTC.
+pub(crate) const BACKED_UP_AT: Duration = Duration::from_millis(1_793_483_107_042);
+
+/// A host's time standing at [`BACKED_UP_AT`].
+pub(crate) struct Standing;
+
+impl angzarr_ports::Time for Standing {
+    fn sleep(&self, _after: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + BACKED_UP_AT
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// What the tests back a store up with, as a host gives it: its time
+/// ([`Standing`]) and the operating system's filesystem.
+pub(crate) fn backer() -> crate::connect::Backer {
+    crate::connect::Backer {
+        time: std::sync::Arc::new(Standing),
+        fs: std::sync::Arc::new(file_system::Os::new(os::host(), Path::new("/")).unwrap()),
+    }
+}
+
+/// The default settings with the tests' [`backer`]: how the tests open a
+/// store, as a host does.
+pub(crate) fn settings() -> crate::connect::Settings {
+    crate::connect::Settings {
+        backer: Some(backer()),
+        ..crate::connect::Settings::default()
+    }
 }
 
 /// A store over connections [`crate::connect::to_read`] made to the file
@@ -178,11 +217,9 @@ pub(crate) async fn open(path: &Path) -> Result<crate::SqliteStore, angzarr_port
 pub(crate) async fn open_existing(
     path: &Path,
 ) -> Result<Option<crate::SqliteStore>, angzarr_ports::StoreError> {
-    Ok(
-        crate::connect::to_read(path, &crate::connect::Settings::default())
-            .await?
-            .map(crate::SqliteStore::over),
-    )
+    Ok(crate::connect::to_read(path, &settings())
+        .await?
+        .map(crate::SqliteStore::over))
 }
 
 /// A store over a database in memory's one connection.

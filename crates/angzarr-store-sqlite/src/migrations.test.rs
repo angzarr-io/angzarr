@@ -3,19 +3,47 @@
 
 use std::time::{Duration, UNIX_EPOCH};
 
-use super::{backup_path, timestamp, utc_stamp, vacuum_into};
+use super::{backup_path, installed_on, utc_stamp, vacuum_into, vacuum_into_on};
 use crate::test_database::database;
+use angzarr_ports::StoreError;
 
+/// Why: the ledger's `installed_on` is SQLite's `CURRENT_TIMESTAMP`, UTC
+/// with a space for the `T`; it reads as that second, before the epoch
+/// included.
 #[test]
 fn sqlites_timestamp_reads_as_utc_seconds() {
-    assert_eq!(timestamp("1970-01-01 00:00:00").seconds, 0);
-    assert_eq!(timestamp("2026-10-31 21:45:07").seconds, 1_793_483_107);
-    assert_eq!(timestamp("2000-02-29 12:00:00").seconds, 951_825_600);
-    assert_eq!(timestamp("1969-12-31 23:59:59").seconds, -1);
+    let seconds = |text| installed_on(1, text).unwrap().seconds;
+    assert_eq!(seconds("1970-01-01 00:00:00"), 0);
+    assert_eq!(seconds("2026-10-31 21:45:07"), 1_793_483_107);
+    assert_eq!(seconds("2000-02-29 12:00:00"), 951_825_600);
+    assert_eq!(seconds("1969-12-31 23:59:59"), -1);
+}
+
+/// Why: a ledger whose `installed_on` is no time is not the ledger sqlx
+/// writes: reading it as the epoch would hide the damage, so it is refused
+/// as damage, naming the migration and what it holds.
+#[test]
+fn an_unreadable_installed_on_is_damage_naming_it() {
+    let Err(StoreError::Damaged { cause }) = installed_on(4, "not a time") else {
+        panic!("not refused as damage");
+    };
+    assert_eq!(cause.code, "angzarr-store-sqlite-bad-installed-on");
     assert_eq!(
-        timestamp("not a time").seconds,
-        0,
-        "anything else is the epoch"
+        cause.args,
+        [
+            ("version", angzarr_ports::Arg::Uint(4)),
+            (
+                "installed_on",
+                angzarr_ports::Arg::Str("not a time".to_string())
+            ),
+        ]
+    );
+    assert!(
+        matches!(
+            installed_on(4, "2026-02-30 00:00:00"),
+            Err(StoreError::Damaged { .. })
+        ),
+        "no such day"
     );
 }
 
@@ -54,6 +82,47 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
     assert!(!dest.exists(), "nothing left at the destination");
 }
 
+/// Why: the backup before a migration is made on the host's filesystem,
+/// never beside it on one of the store's own: on a re-rooted one it is
+/// where that filesystem puts it, its name the caller's path.
+#[tokio::test]
+async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
+    use sqlx::{ConnectOptions, Connection};
+    let rooted = file_system::Rooted::temp().unwrap();
+    let source = database();
+    drop(crate::test_database::open(&source).await.unwrap());
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&source)
+        .read_only(true)
+        .connect()
+        .await
+        .unwrap();
+    let dest = std::path::Path::new("/backups-are-here.db");
+    let copied = vacuum_into_on(&mut conn, &rooted, dest).await;
+    conn.close().await.unwrap();
+    assert_eq!(copied, Ok(()));
+    let real = file_system::Fs::real_path(&rooted, dest).unwrap();
+    assert!(real.exists(), "made where the filesystem says: {real:?}");
+    assert!(!dest.exists(), "not at the caller's path on the real disk");
+    assert_eq!(
+        vacuum_into_on(
+            &mut sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&source)
+                .read_only(true)
+                .connect()
+                .await
+                .unwrap(),
+            &rooted,
+            dest
+        )
+        .await,
+        Err(StoreError::BackupExists {
+            target: dest.display().to_string()
+        }),
+        "never over one already there"
+    );
+}
+
 /// Why: a backup is the store, every event of it, and the store's own file
 /// is its owner's alone. One made with the umask's mode (0644 under the
 /// usual 022) is readable by every user of the machine.
@@ -67,21 +136,6 @@ async fn a_backup_is_its_owners_alone() {
     angzarr_ports::Backup::backup(&store, &dest).await.unwrap();
     let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "its owner's alone: {mode:o}");
-}
-
-/// Days and dates convert both ways, every day of six centuries, the
-/// ends of four-year, hundred-year and four-hundred-year cycles included.
-#[test]
-fn a_day_and_its_date_convert_both_ways() {
-    use super::{civil_from_days, days_from_civil};
-    for days in days_from_civil(1900, 1, 1)..days_from_civil(2500, 1, 1) {
-        let (y, m, d) = civil_from_days(days);
-        assert_eq!(days_from_civil(y, m, d), days, "{y}-{m}-{d}");
-    }
-    assert_eq!(civil_from_days(days_from_civil(2400, 2, 29)), (2400, 2, 29));
-    assert_eq!(civil_from_days(days_from_civil(2100, 3, 1)), (2100, 3, 1));
-    assert_eq!(civil_from_days(days_from_civil(2004, 2, 29)), (2004, 2, 29));
-    assert_eq!(civil_from_days(0), (1970, 1, 1));
 }
 
 /// A run to a version below the backfill's migration runs no backfill,

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use angzarr_ports::CommitSignal;
 use sqlx::sqlite::SqlitePool;
 
+use crate::connect::Backer;
 use crate::returns::{Returns, Taken};
 
 /// The connections one store, or several sharing them, reads and writes
@@ -76,12 +77,15 @@ pub(crate) struct Held {
 
 /// Where a store writes the backup it takes before a migration or an undo
 /// that changes what it holds.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Backups {
     /// At `<path>.pre-<applied level>-<UTC time>`: for a database
     /// `state.db`, `path` is that file's to back up beside it (the owner's
-    /// ruling, 2026-10-31), or one in the host's own backup directory.
-    At(PathBuf),
+    /// ruling, 2026-10-31), or one in the host's own backup directory;
+    /// named by the host's time and made on the host's filesystem, its
+    /// [`Backer`]'s. Without one, a backup is refused
+    /// (`angzarr-store-sqlite-backup-unbacked`), nothing changed.
+    At(PathBuf, Option<Backer>),
     /// None taken.
     Skip,
 }

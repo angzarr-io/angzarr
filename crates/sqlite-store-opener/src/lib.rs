@@ -21,7 +21,10 @@
 //!   creates it, finding no store where there is no file.
 //! - Both migrate a store older than the build, backing it up first, as the
 //!   opener's [`Settings`] say (by default: migrate, the backup beside the
-//!   store), or refuse it untouched when they say so; both refuse,
+//!   store, taken with the host's backer, [`Settings::backer`]: its time
+//!   names it and its filesystem, where SQLite has the store, makes it;
+//!   given none, such a store is refused untouched), or refuse it
+//!   untouched when they say so; both refuse,
 //!   untouched, a store newer than the build or one a migration failed or
 //!   changed in. This crate writes no SQL and takes no backup of its own.
 //! - A store written before the embedded store existed (an earlier event

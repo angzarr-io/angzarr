@@ -186,7 +186,8 @@ pub async fn run_with(
     let opened = match config.store.in_memory {
         true => angzarr_store_sqlite::connect::in_memory(&Default::default()).await,
         false => {
-            angzarr_store_sqlite::connect::to_write(&config.store.path, &Default::default()).await
+            let settings = backed_up();
+            angzarr_store_sqlite::connect::to_write(&config.store.path, &settings).await
         }
     }
     .map(SqliteStore::over);
@@ -250,6 +251,26 @@ impl Configured {
     /// open).
     pub async fn shutdown(self) -> Vec<(String, ChildExit)> {
         self.host.shutdown().await
+    }
+}
+
+/// The settings `run` opens its store with: the store's defaults, its
+/// backup before a migration taken on the host's time (tokio's,
+/// [`TokioTime`]) and the operating system's filesystem, whose relative
+/// paths (a config's store path) are the process's, as SQLite's are.
+fn backed_up() -> angzarr_store_sqlite::connect::Settings {
+    let fs = match std::env::current_dir() {
+        Ok(cwd) => file_system::Os::new(os::host(), &cwd),
+        Err(why) => Ok(file_system::Os::without_cwd(os::host(), why)),
+    };
+    let fs = fs.unwrap_or_else(|why| file_system::Os::without_cwd(os::host(), why));
+    let backer = angzarr_store_sqlite::connect::Backer {
+        time: Arc::new(TokioTime::new()),
+        fs: Arc::new(fs),
+    };
+    angzarr_store_sqlite::connect::Settings {
+        backer: Some(backer),
+        ..Default::default()
     }
 }
 
