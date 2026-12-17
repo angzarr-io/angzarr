@@ -565,3 +565,45 @@ fn events_the_bus_hands_every_subscription_are_decoded_once_and_handed_typed() {
     }
     assert_eq!(codec.decodes(), 2, "once per event, not per subscription");
 }
+
+/// A SIMPLE call's resend is a DUPLICATE whose named projector is handed
+/// the command's events again, read back from the store: decoded once
+/// through the codec and handed typed, as any event read back is, never
+/// left to the projector to decode.
+#[test]
+fn a_resends_named_projector_is_handed_the_events_again_typed() {
+    let store = MemoryStore::default();
+    let codec = Counted::default();
+    let seen = Seen::default();
+    let mut registry = tally_alone();
+    registry
+        .projector(
+            projector_descriptor("tally-view"),
+            Watching(Arc::clone(&seen)),
+        )
+        .expect("the projector registers");
+    registry.codec(codec.clone());
+    let kernel = Kernel::new(&registry);
+    let names = ["tally-view".to_string()];
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    for n in [1, 2] {
+        let (book, sampled) = tally(3, 1);
+        let sampled = Sampled {
+            now: Timestamp {
+                seconds: n,
+                nanos: 0,
+            },
+            ..sampled
+        };
+        let handled = runtime.block_on(kernel.handle_sync(&store, book, &names, &sampled));
+        assert!(matches!(handled, Ok(Answer::Accepted(_))), "{handled:?}");
+    }
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [(3, Made::ByItsHandler, true), (3, Made::Decoded, true)],
+        "handed as made, then again as read back, typed"
+    );
+    assert_eq!(codec.decodes(), 1);
+}

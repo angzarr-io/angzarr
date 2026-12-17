@@ -113,39 +113,42 @@ pub mod adapters {
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn record_buy_in_refused_emits(
             emits: RecordBuyInRefusedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RecordBuyInRefusedEmits::BuyInRefusalRecorded(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 RecordBuyInRefusedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_buy_in_refused_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn capture_held_emits(
             emits: CaptureHeldEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 CaptureHeldEmits::Captured(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 CaptureHeldEmits::Each(all) => {
                     all.into_iter().flat_map(Self::capture_held_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn refund_captured_emits(
             emits: RefundCapturedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RefundCapturedEmits::Refunded(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 RefundCapturedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::refund_captured_emits).collect()

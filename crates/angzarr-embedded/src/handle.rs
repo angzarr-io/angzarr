@@ -1550,7 +1550,11 @@ impl<'k> Kernel<'k> {
             Ok(held) if asks(held) && self.projector_stopped(port, entry, (cover, held)).await => {
                 return via.stopped(entry, book);
             }
-            Ok(held) if held >= end => return via.again(entry, book).await,
+            Ok(held) if held >= end => {
+                // Typed as the call holds them, or decoded once.
+                let handed = port.handed(cover, &book.pages);
+                return via.again(entry, (book, handed)).await;
+            }
             Ok(held) if held < first => match port.read_from(cover, held).await {
                 Ok(slice) => {
                     let missed = (slice.pages.into_iter())
@@ -1846,12 +1850,17 @@ impl<'w> Via<'_, 'w> {
     /// A book at or below the projector's position: an inline projector
     /// was handed it (by another instance) and is not handed it again; a
     /// named one is, unmarked, as the call waits on its answer (a resend's
-    /// DUPLICATE among them).
-    async fn again(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
+    /// DUPLICATE among them), its payloads in memory as `handed` holds
+    /// them.
+    async fn again(
+        &mut self,
+        entry: &ProjectorEntry,
+        (book, handed): (&EventBook, Handed),
+    ) -> Result<(), Report> {
         match self {
             Via::Inline => Ok(()),
             Via::Named { waited, kept } => {
-                let book = (book, Handed::default());
+                let book = (book, handed);
                 waited
                     .project(&entry.name, &*entry.handler, book, *kept)
                     .await

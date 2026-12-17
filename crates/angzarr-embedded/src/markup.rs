@@ -1209,6 +1209,16 @@ pub fn pack_message<T: DomainMessage>(value: &T) -> Any {
     super::payload::pack(&value.to_wire())
 }
 
+/// A fact's event as its `FactEmit` takes it: `value` packed
+/// ([`pack_message`]), and the value itself kept for the call recording
+/// the fact, which hands it to the handlers it reaches in this process
+/// as made, never decoded. Outside a call, packed alone. What a generated
+/// fact adapter packs each event with.
+pub fn fact_event<T: DomainMessage>(value: &T) -> Any {
+    super::route::offer_events([message_of(value)]);
+    pack_message(value)
+}
+
 /// `T`'s type URL, its wire message's: `/package.Name`. What a
 /// hand-written payload enum's
 /// [`Payload::type_urls`](super::Payload::type_urls) lists.

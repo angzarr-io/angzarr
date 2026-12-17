@@ -251,30 +251,32 @@ pub mod adapters {
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn arrived_emits(
             emits: ArrivedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 ArrivedEmits::Posted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 ArrivedEmits::Noted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 ArrivedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::arrived_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn swept_emits(emits: SweptEmits) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 SweptEmits::Posted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 SweptEmits::Noted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 SweptEmits::Each(all) => {
                     all.into_iter().flat_map(Self::swept_emits).collect()
