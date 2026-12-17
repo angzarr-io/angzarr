@@ -226,6 +226,17 @@ fn kernel(registry: &Registry) -> Kernel<'_> {
     Kernel::new(registry).on_retryable(no_retries())
 }
 
+/// A kernel over `registry` whose retryable failures are retried, none
+/// given up short of the most there are (retrying off is a budget of zero:
+/// its first failure is dead-lettered).
+fn retrying(registry: &Registry) -> Kernel<'_> {
+    let retry = crate::OnRetryable {
+        max_retries: u32::MAX,
+        ..crate::OnRetryable::default()
+    };
+    Kernel::new(registry).on_retryable(retry)
+}
+
 /// A bus over `store` on `kernel`, woken by its commits and by `wait`.
 fn bus_on<'h>(
     store: &'h MemoryStore,
@@ -542,15 +553,15 @@ async fn a_store_that_does_not_push_is_polled() {
     assert_eq!(worker.done_of(&cover("account", 1)), [vec![0], vec![1]]);
 }
 
-/// With retries off, a retryable failure holds its stream: it is reported,
-/// nothing after it on its stream is handed, the other streams go on, and
-/// it is handed again at the next poll.
+/// With retries left, a retryable failure holds its stream: it is
+/// reported, nothing after it on its stream is handed, the other streams
+/// go on, and it is handed again at the next poll.
 #[tokio::test]
 async fn a_failed_event_holds_its_stream_and_is_handed_again() {
     let registry = registry();
     let store = MemoryStore::new();
     let worker = Worker::new("worker").fail(cover("account", 1), 0);
-    let kernel = kernel(&registry);
+    let kernel = retrying(&registry);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 2).unwrap();
     let live = || {
@@ -752,8 +763,8 @@ async fn a_subscription_new_to_a_purged_stream_with_nothing_since_drains_past_it
 }
 
 #[cfg(feature = "purge")]
-/// A tombstone's book that fails retryably, with retries off, is held and
-/// handed again like any event's.
+/// A tombstone's book that fails retryably, with retries left, is held
+/// and handed again like any event's.
 #[tokio::test]
 async fn a_failed_tombstone_book_is_held_and_handed_again() {
     let registry = registry();
@@ -761,7 +772,7 @@ async fn a_failed_tombstone_book_is_held_and_handed_again() {
     opened(&store, &registry, 1, 5);
     let purged = cover("account", 1);
     let worker = Worker::new("worker").fail(purged.clone(), 2);
-    let kernel = kernel(&registry);
+    let kernel = retrying(&registry);
     let mut bus = bus_on(&store, &kernel, &Soon);
     work(&mut bus, &worker, 1).unwrap();
     drain(&mut bus).await;

@@ -550,9 +550,10 @@ fn caught_up_projector(w: &mut Coordinator, name: String, source: String) {
 
 fn uncapped_projector(w: &mut Coordinator, name: String, source: String) {
     projector(w, &name, &source);
-    // The bus's cap is the kernel's retries; none is no cap.
+    // The bus's cap is the kernel's retries: none given up short of
+    // the most there are.
     w.retry = OnRetryable {
-        max_retries: 0,
+        max_retries: u32::MAX,
         backoff: angzarr_embedded::Backoff {
             initial: Duration::from_millis(1),
             max: Duration::from_millis(1),

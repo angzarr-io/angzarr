@@ -137,3 +137,41 @@ async fn a_call_through_the_served_one_retries_under_the_policy() {
         "each retry waited on the timer"
     );
 }
+
+/// Why: with retrying off, a served bus's retry budget is zero (the
+/// owner's ruling, 2026-12-17): the first retryable failure is the
+/// budget spent, dead-lettered and then under the handler's failure
+/// setting, as a spent budget of any size is. Guards a served drive that
+/// holds the stream and hands it again for ever, never going quiet.
+#[tokio::test]
+async fn a_served_drive_with_retrying_off_goes_quiet_after_one_attempt_with_a_letter() {
+    let store = MemoryStore::new();
+    let mut registry = crate::toys::registry();
+    let flaky = Flaky {
+        failing: std::sync::Arc::new(std::sync::Mutex::new(u32::MAX)),
+        handed: std::sync::Arc::default(),
+    };
+    registry
+        .handler_projector(&["account"], flaky.clone())
+        .unwrap();
+    let (waits, log) = (Waits::default(), crate::MemoryDeadLetters::new());
+    let kernel = Kernel::new(&registry)
+        .log_with(&log)
+        .on_retryable(crate::toys::no_retries())
+        .time_with(&waits);
+    let driven = Driven::serving(kernel);
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let sampled = Samples::starting_at(10).next_sample();
+    let answer = driven.handle::<Account, _>(&store, book, &sampled);
+    answer.await.expect("handled");
+    assert_eq!(*flaky.handed.lock().unwrap(), 1, "one attempt");
+    assert_eq!(log.letters().len(), 1, "dead-lettered once");
+    let account = cover("account", 1);
+    let stream = angzarr_ports::StreamRef::try_from(&account).unwrap();
+    let letters = store.letter_reads().expect("the store keeps letters");
+    let parked = angzarr_ports::parked(letters, "flaky", stream).await;
+    assert!(
+        parked.unwrap(),
+        "then its setting (PARK, the default) parks it"
+    );
+}

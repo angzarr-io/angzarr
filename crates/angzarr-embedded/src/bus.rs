@@ -456,9 +456,13 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             paused: host.paused.clone(),
             codec,
         };
+        // Retrying off is a budget of zero (the owner's ruling,
+        // 2026-12-17): the first retryable failure spends it, dead-lettered
+        // and then under the handler's failure setting, never held for
+        // ever. Only a host's own policy (`Host::retrying`) gives none up.
         let retry = host.kernel.retryable();
         let policy = host.retry.unwrap_or(RetryPolicy {
-            cap: (retry.max_retries > 0).then_some(retry.max_retries),
+            cap: Some(retry.max_retries),
             backoff: retry.backoff,
         });
         let reads = StoreRead::new(host.store).decoding(codec);
