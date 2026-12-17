@@ -128,8 +128,11 @@ pub enum CatchUpError {
     /// A request field missing or malformed (`field`, its name):
     /// INVALID_ARGUMENT `ANGZARR_REASON_CATCH_UP_REQUEST_INVALID`.
     RequestInvalid { field: &'static str },
-    /// The store did not answer: UNAVAILABLE
-    /// `ANGZARR_REASON_STORE_UNAVAILABLE`, its error the `cause`.
+    /// The store failed the call, its error the `cause`, answered under
+    /// the key the cause's class has on every call: a store lost for good
+    /// UNAVAILABLE `ANGZARR_REASON_STORE_LOST`, a damaged one DATA_LOSS
+    /// `ANGZARR_REASON_STORE_DAMAGED`, any other UNAVAILABLE
+    /// `ANGZARR_REASON_STORE_UNAVAILABLE`.
     StoreUnavailable { cause: StoreError },
     /// The store was lost for good under the bus that serves the handler,
     /// whose serve ended on it and never runs again until the runtime is
@@ -148,6 +151,9 @@ impl CatchUpError {
                 GrpcCode::FailedPrecondition
             }
             CatchUpError::RequestInvalid { .. } => GrpcCode::InvalidArgument,
+            CatchUpError::StoreUnavailable {
+                cause: StoreError::Damaged { .. },
+            } => GrpcCode::DataLoss,
             CatchUpError::StoreUnavailable { .. } | CatchUpError::StoreLost { .. } => {
                 GrpcCode::Unavailable
             }
@@ -170,6 +176,12 @@ impl Diagnostic for CatchUpError {
             CatchUpError::NotEventHandler { .. } => AngzarrReason::ComponentNotEventHandler,
             CatchUpError::ScopeUnread { .. } => AngzarrReason::CatchUpScopeUnread,
             CatchUpError::RequestInvalid { .. } => AngzarrReason::CatchUpRequestInvalid,
+            CatchUpError::StoreUnavailable {
+                cause: StoreError::Lost { .. },
+            } => AngzarrReason::StoreLost,
+            CatchUpError::StoreUnavailable {
+                cause: StoreError::Damaged { .. },
+            } => AngzarrReason::StoreDamaged,
             CatchUpError::StoreUnavailable { .. } => AngzarrReason::StoreUnavailable,
             CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
         };
