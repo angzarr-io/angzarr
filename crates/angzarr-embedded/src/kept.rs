@@ -47,7 +47,7 @@ use std::sync::Arc;
 
 use angzarr_bus::Positions;
 use angzarr_ports::{Arg, BoxFuture, Cause, StoreError};
-use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, Sequence};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
 use angzarr_router::router::{DynProjectorHandler, PositionKeeper, ProjectorHandler};
@@ -109,9 +109,10 @@ fn unanswered(name: &str, error: &CodedError) -> KernelError {
 /// page), one stream's what it answers asked for that stream
 /// (`Positions`), each one past the last sequence it applied, asked under
 /// the store's identity it was given ([`KeptPositions::under`]); a mark
-/// recorded after it answers is nothing, since it committed its position
-/// with its view; and it is never atomic with outputs, so a projector's
-/// alone. Nothing is held between reads.
+/// recorded is the projector told to move past the event
+/// (`ProjectorService.Advance`), which, at or past it already, changes
+/// nothing; and it is never atomic with outputs, so a projector's alone.
+/// Nothing is held between reads.
 pub struct KeptPositions {
     projector: Arc<dyn DynProjectorHandler>,
     store: Option<angzarr_proto::uuid::Uuid>,
@@ -146,6 +147,27 @@ impl KeptPositions {
         };
         match keeper.positions(&request).await {
             Ok(answered) => Ok(next_in(&answered.positions, stream)),
+            Err(error) => Err(faulted(self.projector.name(), Some(stream), &error)),
+        }
+    }
+
+    /// The projector told to move past the event before `moved.1` on
+    /// `stream`, from `moved.0`, the mark the runtime read
+    /// (`ProjectorService.Advance`, decision 14.172 as amended): what a
+    /// handler that did not handle the event (SKIP, a letter deleted) is
+    /// recorded by. A move to 0 forgets nothing it holds: nothing is asked.
+    async fn advanced(&self, stream: &Cover, (from, to): (u64, u64)) -> Result<(), StoreError> {
+        let (Some(keeper), Some(past)) = (self.projector.keeper(), to.checked_sub(1)) else {
+            return Ok(());
+        };
+        let request = cpb::AdvanceRequest {
+            stream: Some(stream.clone()),
+            past: Some(Sequence::at(past)),
+            held: from.checked_sub(1).map(Sequence::at),
+            store: self.store.as_ref().map(stamp),
+        };
+        match keeper.advance(&request).await {
+            Ok(_) => Ok(()),
             Err(error) => Err(faulted(self.projector.name(), Some(stream), &error)),
         }
     }
@@ -279,10 +301,10 @@ impl Positions for KeptPositions {
     fn record<'a>(
         &'a self,
         _name: &'a str,
-        _stream: &'a Cover,
-        _moved: (u64, u64),
+        stream: &'a Cover,
+        moved: (u64, u64),
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(std::future::ready(Ok(())))
+        Box::pin(self.advanced(stream, moved))
     }
 
     fn marks<'a>(&'a self, _name: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
