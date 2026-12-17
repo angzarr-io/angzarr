@@ -589,11 +589,13 @@ fn an_unanswered_position_is_coded_under_its_key() {
     assert!(coded.extras.contains_key("cause"), "{:?}", coded.extras);
 }
 
-/// Why (decision 14.172): a run handed again after the projector committed
-/// it (a resend of the same command, its named projector waited on again)
-/// changes nothing, since the projector ignores what it holds.
+/// Why (decision 14.172, and the Captain's ruling that a projector past an
+/// event is never handed it again): a resend of the same command, its
+/// self-positioned projector named, asks the projector where it is and,
+/// told it is past the command's events, hands it nothing: they are
+/// viewed once.
 #[test]
-fn a_book_handed_again_after_it_committed_changes_nothing() {
+fn a_resend_hands_a_self_positioned_projector_past_the_book_nothing() {
     let store = MemoryStore::new();
     let viewed = Viewed::default();
     let ours = viewing(&viewed);
