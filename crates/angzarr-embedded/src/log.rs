@@ -152,6 +152,9 @@ pub const RETENTION: &str = "angzarr_embedded::retention";
 pub const SNAPSHOT: &str = "angzarr_embedded::snapshot";
 /// The target of a relayed owed step's own failure.
 pub const RELAY: &str = "angzarr_embedded::relay";
+/// The target of a dead letter the store refused to keep, with no
+/// caller to answer it.
+pub const LETTER: &str = "angzarr_embedded::letter";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
 /// The subscriptions a serve that failed served, a [`SERVE`] field.

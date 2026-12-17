@@ -1664,3 +1664,108 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     assert_eq!(position(&keeping.store, "summary", &account), 0);
     assert_eq!(position(&keeping.store, "account", &account), 0);
 }
+
+/// [`Fails`] keeping its own position (decision 14.172): it holds none
+/// (it never commits a view while failing), so the runtime writes no
+/// position for it, and its letters are the call's only write.
+#[derive(Clone, Default)]
+struct SelfPositioned(Fails);
+
+impl crate::angzarr_router::router::ProjectorHandler for SelfPositioned {
+    fn name(&self) -> &str {
+        "summary"
+    }
+
+    async fn dispatch(
+        &self,
+        request: &cpb::ProjectRequest,
+    ) -> Result<cpb::ProjectResponse, CodedError> {
+        crate::angzarr_router::router::ProjectorHandler::dispatch(&self.0, request).await
+    }
+
+    fn keeper(&self) -> Option<&dyn crate::angzarr_router::router::PositionKeeper> {
+        Some(self)
+    }
+}
+
+impl crate::angzarr_router::router::PositionKeeper for SelfPositioned {
+    fn positions<'a>(
+        &'a self,
+        _: &'a cpb::PositionsRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::PositionsResponse, CodedError>>
+    {
+        Box::pin(std::future::ready(Ok(cpb::PositionsResponse::default())))
+    }
+
+    fn list_positions<'a>(
+        &'a self,
+        _: &'a cpb::ListPositionsRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ListPositionsResponse, CodedError>>
+    {
+        Box::pin(std::future::ready(
+            Ok(cpb::ListPositionsResponse::default()),
+        ))
+    }
+
+    fn clear<'a>(
+        &'a self,
+        _: &'a cpb::ClearRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
+        Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
+    }
+}
+
+/// The registry with `projector` registered for the accounts, keeping its
+/// own position.
+fn self_positioned(projector: &Fails) -> Registry {
+    let mut registry = registry();
+    registry
+        .handler_projector(&["account"], SelfPositioned(projector.clone()))
+        .unwrap();
+    registry
+}
+
+/// Why (silent-error audit F4): a self-positioned projector under SKIP
+/// commits its own position, so the letter its failure raises is the one
+/// record of the event it passed, and the runtime writes nothing else in
+/// that call. A replay of its letter that fails again raises a letter
+/// whose write the store refuses (here for good, a refusal no medium
+/// condition marks); it was dropped with no word, and with the host's
+/// default dead-letter log nothing kept it. The loss is logged at error,
+/// naming the component, the stream and the store's failure.
+#[test]
+fn a_letter_a_self_positioned_projectors_replay_cannot_keep_is_logged() {
+    let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
+    let letter = parked.kept()[0].clone();
+    parked.projector.failing_with("toy-view-gone");
+    let faulty = FaultyStore::new(parked.store.clone());
+    faulty.fail([Fault::Discontinuous]);
+    let logged = crate::testing::Logged::new();
+    let replayed = tracing::dispatcher::with_default(&logged.dispatch(), || {
+        (parked
+            .kernel()
+            .replay_dead_letter(&faulty, letter.id, &at(30)))
+        .ready()
+    });
+
+    let writes = faulty.writes();
+    let refused = writes.first().expect("a write");
+    assert!(
+        !refused.landed && !refused.letters.is_empty(),
+        "the refused write is the replay's letter: {writes:?} {replayed:?}"
+    );
+    let lost = logged.of(crate::log::LETTER);
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert_eq!(lost[0].level.to_string(), "ERROR");
+    assert_eq!(lost[0].field("component"), Some("summary"));
+    assert!(
+        lost[0]
+            .field("stream")
+            .is_some_and(|stream| stream.starts_with("account/")),
+        "{lost:?}"
+    );
+    assert_eq!(
+        lost[0].field("reason"),
+        Some("angzarr-ports-store-discontinuous")
+    );
+}
