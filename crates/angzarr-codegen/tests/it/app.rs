@@ -478,7 +478,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         expose: vec![("table".to_string(), Exposure::Loopback)],
         retry: RetrySeed {
             max_retries: Some(5),
-            max_race_runs: Some(0),
+            max_race_runs: std::num::NonZeroU32::new(4),
         },
         ..blackjack()
     };
@@ -491,7 +491,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         "{config}"
     );
     assert!(
-        config.contains("\nretry:\n  max_retries: 5\n  max_race_runs: 0\n"),
+        config.contains("\nretry:\n  max_retries: 5\n  max_race_runs: 4\n"),
         "{config}"
     );
     let ip = AppSeed {
