@@ -108,6 +108,18 @@ fn stream_rows() -> Vec<Row> {
             ],
         ),
         row(
+            StoreError::NotPending {
+                owner: "a".into(),
+                id: angzarr_ports::Uuid::from_bytes([3; 16]),
+            },
+            "angzarr-ports-store-not-pending",
+            Code::Aborted,
+            [
+                ("owner", "a"),
+                ("id", "03030303-0303-0303-0303-030303030303"),
+            ],
+        ),
+        row(
             StoreError::foreign_row("a", "outbox", "b"),
             "angzarr-ports-store-foreign-row",
             Code::Internal,

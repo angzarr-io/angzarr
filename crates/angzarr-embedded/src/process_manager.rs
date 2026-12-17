@@ -152,7 +152,8 @@ impl Run<'_> {
             Cause::Kernel(&error),
         );
         let at = placed_at(&entry.trigger);
-        port.clear_entry(owner.name(), &entry.id, at, None).await
+        port.clear_entry(owner.name(), &entry.id, (at, None), false)
+            .await
     }
 
     /// Run `source`'s process managers on its events, each from its own
@@ -328,7 +329,7 @@ impl Run<'_> {
                     &manager.name,
                     (&instance, head, &managed.pages),
                     position.first(),
-                    &entries,
+                    (&entries, &[]),
                 )
                 .await;
             match wrote {
@@ -528,14 +529,15 @@ impl Run<'_> {
                 cause: order.trigger().clone(),
             });
             let sent = Box::pin(self.send_owed(port, owner, (book, &order, entry), &path));
-            let (done, error, parks) = sent.await;
+            let (done, error, clearing) = sent.await;
             if done {
                 let at = placed_at(order.trigger());
-                let park = match parks {
+                let park = match clearing.parks {
                     true => self.parked_after(port, owner.name(), at).await,
                     false => None,
                 };
-                let cleared = port.clear_entry(owner.name(), &entry.id, at, park);
+                let claim = clearing.claims;
+                let cleared = port.clear_entry(owner.name(), &entry.id, (at, park), claim);
                 if let Err(e) = cleared.await {
                     let store = StepError::Kernel(KernelError::Store(e));
                     failed = Some(keep_failure(failed, (path.clone(), store)));
@@ -569,14 +571,14 @@ impl Run<'_> {
         owner: OutboxOwner<'_>,
         (book, order, entry): (&EventBook, &Order, &OutboxEntry),
         path: &[Step],
-    ) -> (bool, Option<StepError>, bool) {
+    ) -> (bool, Option<StepError>, Clearing) {
         let checked = match order.check_logged(self.registry.catalog(), self.letters, book) {
             Ok(checked) => checked,
             Err(m) => {
                 return (
                     true,
                     Some(StepError::Kernel(KernelError::Malformed(m))),
-                    false,
+                    Clearing::DONE,
                 )
             }
         };
@@ -586,10 +588,16 @@ impl Run<'_> {
         };
         let sender = (owner.component(), book);
         let (rejected, delivered) = match self.sent(port, sender, checked, &[], queued).await {
-            Ok(Some(Unlanded::SendersBug(error))) => return (true, Some(error), true),
+            Ok(Some(Unlanded::SendersBug(error))) => {
+                let parks = Clearing {
+                    parks: true,
+                    ..Clearing::DONE
+                };
+                return (true, Some(error), parks);
+            }
             Ok(unlanded) => {
                 let (done, error) = unlanded.map_or((true, None), Unlanded::entry);
-                return (done, error, false);
+                return (done, error, Clearing::DONE);
             }
             Err(refused) => refused,
         };
@@ -597,15 +605,36 @@ impl Run<'_> {
         match owner {
             OutboxOwner::Policy(policy) => {
                 let translated = self.translated(port, policy, book, entry, refused);
-                (false, Box::pin(translated).await, false)
+                (false, Box::pin(translated).await, Clearing::DONE)
             }
             OutboxOwner::Manager(manager) => {
                 let (rejected, delivered) = refused;
                 let refused = (rejected.refusal_object(), delivered);
-                Box::pin(self.refused_managed(port, manager, book, refused)).await
+                let claim = Some(&entry.id);
+                Box::pin(self.refused_managed(port, manager, (book, claim), refused)).await
             }
         }
     }
+}
+
+/// How a relayed output's outbox entry is cleared once its step is done
+/// ([`StorePort::clear_entry`]).
+#[derive(Clone, Copy)]
+pub(super) struct Clearing {
+    /// The step's letter parks its trigger's stream as the sender's
+    /// failure setting says ([`Run::parked_after`]).
+    pub(super) parks: bool,
+    /// The clear is conditional on the entry still pending: the write
+    /// records a refusal, which is handled once (decision 14.168).
+    pub(super) claims: bool,
+}
+
+impl Clearing {
+    /// Cleared outright, parking nothing.
+    pub(super) const DONE: Clearing = Clearing {
+        parks: false,
+        claims: false,
+    };
 }
 
 impl Run<'_> {
@@ -624,19 +653,27 @@ impl Run<'_> {
     /// ([`Run::retrying`]). Its failure, an answer failing its checks
     /// included, is its bug: the refused command dead-lettered
     /// rejected_refusal, its instance named (decision 14.151), with its
-    /// retries when it was retried to the cap. What came of it: whether the
-    /// refused command's entry is done (a store's failure leaves it
-    /// pending), its failure, and whether that failure is its own bug,
-    /// which parks the trigger's stream as its failure setting says
-    /// ([`Run::parked_after`]).
+    /// retries when it was retried to the cap. A relayed refusal `claim`s
+    /// the refused command's outbox entry (decision 14.168,
+    /// event-receivers.md §4): the write recording it clears the entry, on
+    /// condition that it is still pending, so a refusal another relay
+    /// handled first records nothing; a replay's claims none. What came of
+    /// it: whether the refused command's entry is still to clear (a store's
+    /// failure leaves it pending; a claim cleared it), its failure, and how
+    /// the entry is cleared ([`Clearing`]): a failure that is its own bug
+    /// parks the trigger's stream as its failure setting says
+    /// ([`Run::parked_after`]), claiming the entry.
     pub(super) async fn refused_managed<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
-        book: &EventBook,
+        (book, claim): (&EventBook, Option<&angzarr_ports::Uuid>),
         (refusal, delivered): (&crate::Any, &Identified),
-    ) -> (bool, Option<StepError>, bool) {
-        let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))), false);
+    ) -> (bool, Option<StepError>, Clearing) {
+        let store = |e| {
+            let error = Some(StepError::Kernel(KernelError::Store(e)));
+            (false, error, Clearing::DONE)
+        };
         let trigger = delivered.causation().cloned().unwrap_or_default();
         let source = trigger.stream.clone().unwrap_or_default();
         // Its correlation is its trigger's, as every output's is
@@ -652,7 +689,7 @@ impl Run<'_> {
         loop {
             let (history, head) = match instance_history(port, manager, &instance).await {
                 Ok(loaded) => loaded,
-                Err(e) => return (false, Some(StepError::Kernel(e)), false),
+                Err(e) => return (false, Some(StepError::Kernel(e)), Clearing::DONE),
             };
             let since = history.snapshot.as_ref().map(Snapshot::plain_sequence);
             let recorded_at = self.recorded_at(&history);
@@ -675,15 +712,20 @@ impl Run<'_> {
                 Ok(managed) => managed,
                 Err(error) => {
                     let bug = self.refusal_bug(manager.component(), refused, error, retries);
-                    return (true, Some(bug), true);
+                    let claims = Clearing {
+                        parks: true,
+                        claims: claim.is_some(),
+                    };
+                    return (true, Some(bug), claims);
                 }
             };
             let entries: Vec<OutboxEntry> = (managed.orders.iter())
                 .map(|order| entry(&manager.name, order))
                 .collect();
             let events = (&instance, head, managed.pages.as_slice());
+            let claimed = claim.map_or(&[][..], std::slice::from_ref);
             match port
-                .write_managed(&manager.name, events, None, &entries)
+                .write_managed(&manager.name, events, None, (&entries, claimed))
                 .await
             {
                 Ok(Stepped::Landed) => {
@@ -696,6 +738,8 @@ impl Run<'_> {
                     races += 1;
                     continue;
                 }
+                // Another relay recorded this refusal first.
+                Err(StoreError::NotPending { .. }) => return (false, None, Clearing::DONE),
                 Err(e) => return store(e),
             }
             if !managed.pages.is_empty() {
@@ -712,7 +756,8 @@ impl Run<'_> {
                     &[],
                 )
                 .await;
-            return (true, relayed.err().map(|(_, error)| error), false);
+            let error = relayed.err().map(|(_, error)| error);
+            return (claim.is_none(), error, Clearing::DONE);
         }
     }
 

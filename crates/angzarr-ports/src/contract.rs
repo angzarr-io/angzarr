@@ -3163,6 +3163,63 @@ where
     assert_eq!(store.pending(10).await, Ok(vec![theirs]));
 }
 
+/// Decision 14.168 (event-receivers.md §4): a write that claims its
+/// owner's outbox entry clears it, and lands only while the entry is
+/// pending as its owner's: a second write claiming it is refused
+/// [`StoreError::NotPending`] and lands nothing, its letter and its own
+/// entries included, and so is a claim of another component's entry.
+/// Guards a refusal recorded twice, once by each relay that raced to it.
+pub async fn a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let (ours, theirs) = (entry(1, "order-wallet", 1), entry(2, "order-ledger", 2));
+    put_outbox(&store, &[ours.clone(), theirs.clone()]).await;
+    let answered = [entry(3, "order-wallet", 3)];
+    let claim = [ours.id];
+    let claiming = || Write {
+        outbox: &answered,
+        claimed: &claim,
+        ..Write::by("order-wallet")
+    };
+    store.write(claiming()).await.unwrap();
+    let left = store.pending(10).await.unwrap();
+    assert!(
+        same_entries(&left, &[&theirs, &answered[0]]),
+        "claimed and cleared, the answer added: {left:?}"
+    );
+    store
+        .clear("order-wallet", &[answered[0].id])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.write(claiming()).await,
+        Err(StoreError::NotPending {
+            owner: "order-wallet".into(),
+            id: ours.id,
+        }),
+        "claimed again: refused"
+    );
+    assert_eq!(
+        store.pending(10).await,
+        Ok(vec![theirs.clone()]),
+        "nothing landed"
+    );
+    let foreign = [theirs.id];
+    let claimed = Write {
+        claimed: &foreign,
+        ..Write::by("order-wallet")
+    };
+    assert!(
+        matches!(
+            store.write(claimed).await,
+            Err(StoreError::NotPending { .. })
+        ),
+        "not its owner's"
+    );
+    assert_eq!(store.pending(10).await, Ok(vec![theirs]), "left pending");
+}
+
 /// Write `entries` with one page appended to `stream` at `expected`: the
 /// step of a component whose output beyond its stream is `entries`.
 async fn put_outbox_on<S: EventStore>(
@@ -5982,6 +6039,7 @@ macro_rules! store_contract {
             an_outbox_entry_keeps_its_edition,
             a_write_holding_another_components_entry_is_refused,
             a_write_clears_only_its_owners_entries,
+            a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
             a_store_keeping_an_outbox_offers_it,
         );
     };

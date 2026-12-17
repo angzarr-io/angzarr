@@ -898,6 +898,15 @@ impl EventStore for MemoryStore {
             None => (None, None),
         };
         let landing_key = landing.as_ref().map(|l| l.key.clone());
+        let pending = |id: &Uuid| {
+            (state.data.outbox.iter()).any(|kept| kept.origin == write.owner && kept.id == *id)
+        };
+        if let Some(id) = write.claimed.iter().find(|id| !pending(id)) {
+            return Err(StoreError::NotPending {
+                owner: write.owner.into(),
+                id: *id,
+            });
+        }
         for mark in write.marks {
             let k = key(mark.stream);
             let at = (k.clone(), write.owner.to_string());
@@ -929,6 +938,7 @@ impl EventStore for MemoryStore {
             && write.marks.is_empty()
             && write.outbox.is_empty()
             && write.cleared.is_empty()
+            && write.claimed.is_empty()
             && letters.is_empty()
             && !state.data.removes_any(write.owner, write.removed_letters)
         {
@@ -964,8 +974,10 @@ impl EventStore for MemoryStore {
                 kept.parks = Some(park.stream.to_cover());
             }
         }
-        let cleared =
-            |kept: &OutboxEntry| kept.origin == write.owner && write.cleared.contains(&kept.id);
+        let cleared = |kept: &OutboxEntry| {
+            kept.origin == write.owner
+                && (write.cleared.contains(&kept.id) || write.claimed.contains(&kept.id))
+        };
         if data.outbox.iter().any(cleared) {
             Arc::make_mut(&mut data.outbox).retain(|kept| !cleared(kept));
         }

@@ -799,7 +799,9 @@ impl Run<'_> {
                 (Box::pin(delivered).await).map_err(|((_, e), _)| Report::of(&e))
             }
             Callback::Manager(manager) => {
-                let (_, failed, _) = self.refused_managed(port, manager, &trigger, refused).await;
+                let refused_managed =
+                    self.refused_managed(port, manager, (&trigger, None), refused);
+                let (_, failed, _) = refused_managed.await;
                 failed.map_or(Ok(()), |e| Err(Report::of(&e)))
             }
         }

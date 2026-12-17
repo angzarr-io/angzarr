@@ -92,7 +92,8 @@ impl<'k> Kernel<'k> {
         let owner = policy.name();
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
             // Landed or covered, the step is done.
-            let marked = port.write_managed(owner, (source, 0, &[]), Some(&position[0]), &[]);
+            let marked =
+                port.write_managed(owner, (source, 0, &[]), Some(&position[0]), (&[], &[]));
             marked.await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
@@ -102,7 +103,8 @@ impl<'k> Kernel<'k> {
         let entries: Vec<OutboxEntry> = (orders.iter())
             .map(|order| process_manager::entry(owner, order))
             .collect();
-        let wrote = port.write_managed(owner, (source, 0, &[]), Some(&position[0]), &entries);
+        let wrote =
+            port.write_managed(owner, (source, 0, &[]), Some(&position[0]), (&entries, &[]));
         match wrote.await.map_err(store_failed)? {
             Stepped::Landed => {}
             // Another instance served the trigger (its outputs its own, in
@@ -378,7 +380,7 @@ impl Run<'_> {
                 let trigger = trigger_of(delivered);
                 let at = process_manager::placed_at(&trigger);
                 let park = self.parked_after(port, policy.name(), at).await;
-                let cleared = port.clear_entry(policy.name(), &entry.id, at, park);
+                let cleared = port.clear_entry(policy.name(), &entry.id, (at, park), true);
                 return cleared.await.map_or_else(store, |()| Some(failed));
             }
         };
@@ -387,8 +389,11 @@ impl Run<'_> {
             .map(|order| process_manager::entry(policy.name(), order))
             .collect();
         let swap = port.replace_entry(policy.name(), &entry.id, &replacing);
-        if let Err(e) = swap.await {
-            return store(e);
+        match swap.await {
+            Ok(()) => {}
+            // Another relay recorded this refusal first.
+            Err(StoreError::NotPending { .. }) => return None,
+            Err(e) => return store(e),
         }
         let policy = OutboxOwner::Policy(policy);
         let relayed = self.relay_entries(port, policy, event, orders, &replacing, &[]);

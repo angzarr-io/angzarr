@@ -101,7 +101,12 @@ impl<S> Observed<S> {
             }
         }
         match &outcome {
-            Ok(_) | Err(StoreError::Conflict { .. } | StoreError::PositionMoved { .. }) => {
+            Ok(_)
+            | Err(
+                StoreError::Conflict { .. }
+                | StoreError::PositionMoved { .. }
+                | StoreError::NotPending { .. },
+            ) => {
                 self.conditions.clear(RuntimeCondition::Unwritable);
             }
             Err(error) => self.failed(error, RuntimeCondition::Unwritable),

@@ -1099,6 +1099,21 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(removed)
     }
 
+    /// Clear `owner`'s entries `ids`, each still pending as its own, or
+    /// refuse [`StoreError::NotPending`] at the first that is not, the
+    /// transaction then landing nothing ([`Write::claimed`]).
+    async fn claim(&mut self, owner: &str, ids: &[Uuid]) -> Result<(), StoreError> {
+        for id in ids {
+            if self.execute(statements::clear(*id, owner)).await? == 0 {
+                return Err(StoreError::NotPending {
+                    owner: owner.into(),
+                    id: *id,
+                });
+            }
+        }
+        Ok(())
+    }
+
     async fn clear_owned(&mut self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
         let mut cleared = 0;
         for id in ids {
@@ -1346,6 +1361,7 @@ impl SqliteStore {
         self.conn
             .written_hooked(hook, async |ex| {
                 write.foreign_row()?;
+                ex.claim(write.owner, write.claimed).await?;
                 let next_sequence = ex.land(&write).await?;
                 for mark in write.marks {
                     ex.put_position(write.owner, *mark).await?;
@@ -1407,8 +1423,9 @@ impl EventStore for SqliteStore {
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
     /// lock, its pages inserted, the
-    /// positions upserted, the outbox entries it clears cleared and then its
-    /// own, its owner's letters it removes removed, and its dead letters
+    /// positions upserted, the outbox entries it claims cleared (each still
+    /// pending, or the write is refused), the outbox entries it clears
+    /// cleared and then its own, its owner's letters it removes removed, and its dead letters
     /// kept. Nothing is held open
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {

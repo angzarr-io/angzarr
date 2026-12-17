@@ -2332,6 +2332,88 @@ async fn a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_a
     assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
 }
 
+/// `Answering`, its ReactToRefusal first clearing its pending entries in
+/// `store`, as another relay that handled the refusal first would, then
+/// answering, or failing when it `fails`.
+struct Raced {
+    store: MemoryStore,
+    fails: bool,
+}
+
+impl crate::Policy for Raced {
+    type Sources = Account;
+    type Target = crate::toys::Ledger;
+
+    fn on_event(
+        &self,
+        event: &crate::Any,
+        ctx: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+        crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
+    }
+
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+        cleared_by_another_relay(&self.store, "answering");
+        if self.fails {
+            return Err(crate::markup::IntoBug::into_bug(
+                crate::markup::Report::new("toy-raced-broken"),
+            ));
+        }
+        crate::Policy::on_refused(&Answering, refused)
+    }
+}
+
+impl crate::toys::DeclaredPolicy for Raced {
+    const NAME: &'static str = "answering";
+    const SENDS: &'static [crate::markup::TypeName] =
+        <Answering as crate::toys::DeclaredPolicy>::SENDS;
+}
+
+/// Decision 14.168 (event-receivers.md §4): a refusal is handled once,
+/// when the write that records it clears the refused command's outbox
+/// entry, on condition that it is still pending. A served policy's
+/// ReactToRefusal answered after another relay handled the refusal
+/// (forced here: the callback clears the entry first) writes nothing: its
+/// refusal fact is not added or sent, and its failure keeps no letter and
+/// parks nothing. Guards a refusal recorded twice, once by each relay that
+/// raced to it.
+#[tokio::test]
+async fn a_policys_refusal_another_relay_handled_first_records_nothing() {
+    for fails in [false, true] {
+        let store = MemoryStore::new();
+        let registry = registry();
+        opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+        let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+        let mut bus = bus_on(&store, &kernel, &Never);
+        let raced = Raced {
+            store: store.clone(),
+            fails,
+        };
+        let raced = crate::toys::bus_policy(raced);
+        bus.subscribe(angzarr_bus::Subscription::policy(n(1), raced))
+            .unwrap();
+        drain(&mut bus).await;
+        assert_eq!(
+            refused::received(&store),
+            0,
+            "fails {fails}: no refusal fact"
+        );
+        assert!(
+            refused::pending(&store).is_empty(),
+            "fails {fails}: nothing added"
+        );
+        assert!(
+            stored_letters(&store).is_empty(),
+            "fails {fails}: no letter"
+        );
+        let marks = crate::DeadLetterStore::park_marks(&store, "answering").ready();
+        assert!(marks.unwrap().is_empty(), "fails {fails}: nothing parked");
+    }
+}
+
 /// Under PARK, a served policy's ReactToRefusal failing on a relayed
 /// refused command parks the trigger's stream, its position already past
 /// the trigger in the write that stored the command (decision 14.168,
@@ -2996,9 +3078,30 @@ struct Onboarding {
     refusal_fails: Option<(CodedError, usize)>,
     /// How many times its refusal callback was called.
     refusals: Arc<AtomicUsize>,
+    /// Its refusal callback answers a `Recorded` event of
+    /// [`REFUSAL_RECORDED`] in place of nothing.
+    refusal_records: bool,
+    /// A store whose pending entries of its own its refusal callback
+    /// clears before it answers: another relay that handled the refusal
+    /// first.
+    raced_by: Option<MemoryStore>,
 }
 
 const ONBOARDING: &str = "onboarding";
+
+/// The source sequence of the `Recorded` its refusal callback answers.
+const REFUSAL_RECORDED: u64 = 999;
+
+/// Clear every pending outbox entry of `owner`'s in `store`: another relay
+/// handling a refusal first, as a test forces the race.
+fn cleared_by_another_relay(store: &MemoryStore, owner: &str) {
+    let pending = crate::Outbox::pending(store, 10).ready().unwrap();
+    let ids: Vec<_> = (pending.iter())
+        .filter(|entry| entry.origin == owner)
+        .map(|entry| entry.id)
+        .collect();
+    crate::Outbox::clear(store, owner, &ids).ready().unwrap();
+}
 
 impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
     fn name(&self) -> &str {
@@ -3057,11 +3160,22 @@ impl Onboarding {
     /// nothing.
     fn on_refusal(&self) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
         let calls = self.refusals.fetch_add(1, Ordering::SeqCst);
+        if let Some(store) = &self.raced_by {
+            cleared_by_another_relay(store, ONBOARDING);
+        }
+        let mut accepted = crate::angzarr_router::cpb::Accepted::default();
+        if self.refusal_records {
+            let recorded = crate::toys::ledger::Recorded {
+                source_sequence: REFUSAL_RECORDED,
+                cents: 0,
+            };
+            accepted.events.push(crate::pack(&recorded));
+        }
         match &self.refusal_fails {
             Some((error, times)) if calls < *times => Err(error.clone()),
             _ => Ok(crate::angzarr_router::cpb::RecordResponse {
                 rules_version: "1.0.0".to_string(),
-                ..Default::default()
+                accepted: Some(accepted),
             }),
         }
     }
@@ -3139,6 +3253,58 @@ async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_i
     let resumed = kernel.resume(&store, &at(60)).await.ok().unwrap();
     assert!(resumed.steps().is_empty(), "resume owes it nothing");
     assert_eq!(ledger_records(&store), [0]);
+}
+
+/// Decision 14.168 (event-receivers.md §4): a refusal is handled once,
+/// when the write that records it clears the refused command's outbox
+/// entry, on condition that it is still pending. A served process
+/// manager's RecordRefusal answered after another relay handled the
+/// refusal (forced here: the callback clears the entry first) records
+/// nothing: its event is not appended, and nothing is dead-lettered, its
+/// answer or its failure alike. Guards a refusal recorded twice, once by
+/// each relay that raced to it.
+#[tokio::test]
+async fn a_process_managers_refusal_another_relay_handled_first_records_nothing() {
+    for fails in [false, true] {
+        let store = MemoryStore::new();
+        let registry = registry();
+        opened(&store, &registry, 1, 5);
+        let kernel = Kernel::new(&registry)
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Park);
+        let mut bus = bus_on(&store, &kernel, &Never);
+        let pm = Onboarding {
+            cents: crate::toys::LEDGER_LIMIT + 1,
+            refusal_records: true,
+            refusal_fails: fails.then(|| (CodedError::bug("toy-onboarding-broken", []), 1)),
+            raced_by: Some(store.clone()),
+            ..Onboarding::default()
+        };
+        bus.subscribe(onboarding(&pm)).unwrap();
+        drain(&mut bus).await;
+        assert_eq!(
+            pm.refusals.load(Ordering::SeqCst),
+            1,
+            "fails {fails}: called"
+        );
+        let recorded: Vec<u64> = (pages(&store, &onboarding_instance(&store)).iter())
+            .filter_map(crate::angzarr_router::page_event)
+            .filter_map(|event| {
+                <crate::toys::ledger::Recorded as prost::Message>::decode(&*event.value).ok()
+            })
+            .map(|recorded| recorded.source_sequence)
+            .collect();
+        assert!(
+            !recorded.contains(&REFUSAL_RECORDED),
+            "fails {fails}: the refusal not recorded again: {recorded:?}"
+        );
+        assert!(
+            stored_letters(&store).is_empty(),
+            "fails {fails}: no letter"
+        );
+        let marks = crate::DeadLetterStore::park_marks(&store, ONBOARDING).ready();
+        assert!(marks.unwrap().is_empty(), "fails {fails}: nothing parked");
+    }
 }
 
 /// A served process manager's refusal callback failing as a retryable bug

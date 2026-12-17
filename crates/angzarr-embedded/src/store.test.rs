@@ -289,7 +289,7 @@ fn a_clear_keeps_its_owners_letters_and_others_first() {
     }
     let mut port = StorePort::new(&store, &letters, None);
     let id = angzarr_ports::Uuid::try_from(&crate::toys::command_id(1)).unwrap();
-    let cleared = port.clear_entry(READER, &id, Some((&account, 0)), None);
+    let cleared = port.clear_entry(READER, &id, (Some((&account, 0)), None), false);
     crate::testing::block_on_ready(cleared).unwrap();
     assert_eq!(letter_writes(&store), [vec![OTHER], vec![READER]]);
     let last = store.writes().pop().unwrap();
@@ -722,7 +722,7 @@ fn a_process_managers_publish_given_up_is_reported_once() {
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let managed = port.write_managed(READER, (&account, 0, &pages), None, &[]);
+    let managed = port.write_managed(READER, (&account, 0, &pages), None, (&[], &[]));
     let write = std::pin::pin!(logged.during(managed));
     let (stepped, pending) = released(write, &wait);
     assert!(matches!(stepped, Ok(Stepped::Landed)), "{stepped:?}");

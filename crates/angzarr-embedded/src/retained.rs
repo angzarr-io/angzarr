@@ -51,6 +51,7 @@ pub struct KeptWrite {
     marks: Vec<(Cover, u64, u64)>,
     outbox: Vec<OutboxEntry>,
     cleared: Vec<Uuid>,
+    claimed: Vec<Uuid>,
     dead_letters: Vec<DeadLetter>,
     removed_letters: Vec<LetterId>,
     parks: Vec<(Cover, usize)>,
@@ -73,6 +74,7 @@ impl KeptWrite {
                 .collect(),
             outbox: write.outbox.to_vec(),
             cleared: write.cleared.to_vec(),
+            claimed: write.claimed.to_vec(),
             dead_letters: write.dead_letters.to_vec(),
             removed_letters: write.removed_letters.to_vec(),
             parks: (write.parks.iter())
@@ -134,6 +136,7 @@ impl KeptWrite {
             marks: &marks,
             outbox: &self.outbox,
             cleared: &self.cleared,
+            claimed: &self.claimed,
             dead_letters: &self.dead_letters,
             removed_letters: &self.removed_letters,
             parks: &parks,

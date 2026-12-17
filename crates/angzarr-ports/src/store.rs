@@ -75,6 +75,15 @@ pub struct Write<'a> {
     /// its refusal fact's, which carries the refused command's id). An id
     /// not pending, or pending as another component's, is left as it is.
     pub cleared: &'a [Uuid],
+    /// The owner's outbox entries the write is conditional on: cleared as
+    /// [`Write::cleared`] clears, and the write lands only if each is still
+    /// pending as the owner's, else it is refused
+    /// [`StoreError::NotPending`] and nothing lands. What handles a refused
+    /// command's refusal once (event-receivers.md §4, decision 14.168):
+    /// the write that records the refusal claims the command's entry, so
+    /// a second refusal of it, a write that lost the race, records
+    /// nothing.
+    pub claimed: &'a [Uuid],
     /// The step's dead letters, each the owner's (its `source_component`):
     /// what it gave up on, kept with the position it moved past (owner
     /// ruling Q5, 2026-10-31: in the same atomic write). One under a key
@@ -147,6 +156,7 @@ impl<'a> Write<'a> {
             marks: &[],
             outbox: &[],
             cleared: &[],
+            claimed: &[],
             dead_letters: &[],
             removed_letters: &[],
             parks: &[],

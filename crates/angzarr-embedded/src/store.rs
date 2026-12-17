@@ -551,7 +551,7 @@ impl<S: Store> StorePort<'_, S> {
         owner: &str,
         (stream, expected, pages): (&Cover, u64, &[EventPage]),
         mark: Option<&Advance<'_>>,
-        outbox: &[OutboxEntry],
+        (outbox, claimed): (&[OutboxEntry], &[angzarr_ports::Uuid]),
     ) -> Result<Stepped, StoreError> {
         let marks = match mark {
             Some(mark) => vec![mark.mark()?],
@@ -569,6 +569,7 @@ impl<S: Store> StorePort<'_, S> {
             events,
             marks: &marks,
             outbox,
+            claimed,
             ..Write::by(owner)
         };
         let stepped = step_write(self.store, write).await?;
@@ -587,22 +588,30 @@ impl<S: Store> StorePort<'_, S> {
     /// without its letter (a letter is keyed by its place: written again,
     /// it is the one letter). With no letter of `owner`'s own to keep, the
     /// clear is the store's outbox's alone ([`Outbox::clear`]); with one,
-    /// a write keeping it, so the entry is never cleared without it.
+    /// a write keeping it, so the entry is never cleared without it. A
+    /// `claim` (a refusal's record, decision 14.168) is a write
+    /// conditional on the entry still pending ([`Write::claimed`]): one
+    /// another relay cleared first writes nothing of `owner`'s, the
+    /// refusal handled there.
     pub(crate) async fn clear_entry(
         &mut self,
         owner: &str,
         id: &angzarr_ports::Uuid,
-        trigger: Option<(&Cover, u64)>,
-        park: Option<&Cover>,
+        (trigger, park): (Option<(&Cover, u64)>, Option<&Cover>),
+        claim: bool,
     ) -> Result<(), StoreError> {
         let letters = self.letters.place_entry(trigger, Some(*id));
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
             (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
         write_owned_letters(self.store, &others).await?;
-        let cleared = std::slice::from_ref(id);
-        if let (true, Some(outbox)) = (own.is_empty(), self.store.outbox()) {
-            return outbox.clear(owner, cleared).await.map(drop);
+        let ids = std::slice::from_ref(id);
+        if let (true, false, Some(outbox)) = (own.is_empty(), claim, self.store.outbox()) {
+            return outbox.clear(owner, ids).await.map(drop);
         }
+        let (cleared, claimed): (&[_], &[_]) = match claim {
+            true => (&[], ids),
+            false => (ids, &[]),
+        };
         let parking = park.map(|stream| Parking {
             handler: owner,
             stream,
@@ -610,15 +619,21 @@ impl<S: Store> StorePort<'_, S> {
         let parks = parks_of(own.len(), owner, parking)?;
         let write = Write {
             cleared,
+            claimed,
             dead_letters: &own,
             parks: &parks,
             ..Write::by(owner)
         };
-        self.store.write(write).await.map(drop)
+        match self.store.write(write).await {
+            Ok(_) | Err(StoreError::NotPending { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// `owner`'s outbox entry `id` replaced by `outbox`, in one write: a
-    /// refused command's entry by what its refusal callback answered.
+    /// refused command's entry by what its refusal callback answered,
+    /// claimed (decision 14.168: the refusal handled once): refused
+    /// [`StoreError::NotPending`] when another relay recorded it first.
     pub(crate) async fn replace_entry(
         &mut self,
         owner: &str,
@@ -627,7 +642,7 @@ impl<S: Store> StorePort<'_, S> {
     ) -> Result<(), StoreError> {
         let write = Write {
             outbox,
-            cleared: std::slice::from_ref(id),
+            claimed: std::slice::from_ref(id),
             ..Write::by(owner)
         };
         self.store.write(write).await.map(drop)

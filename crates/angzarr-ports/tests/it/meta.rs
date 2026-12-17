@@ -368,6 +368,9 @@ enum Bug {
     ParkDropped,
     /// A replay that lands leaves its letter in the park mark.
     LandedReplayKeepsPark,
+    /// A write's claims are cleared as its clears are, the write landing
+    /// whether or not they were pending.
+    ClaimUnchecked,
     /// An import drops each letter's replays.
     ImportDropsReplays,
     /// A letter removed or drained still counts.
@@ -671,6 +674,7 @@ struct Bent<'a> {
     positions: Vec<Mark<'a>>,
     outbox: Vec<OutboxEntry>,
     cleared: Vec<angzarr_ports::Uuid>,
+    claimed: Vec<angzarr_ports::Uuid>,
     letters: Vec<DeadLetter>,
     removed: Vec<LetterId>,
     parks: Vec<angzarr_ports::Park<'a>>,
@@ -689,6 +693,7 @@ impl Bent<'_> {
             marks: &self.positions,
             outbox: &self.outbox,
             cleared: &self.cleared,
+            claimed: &self.claimed,
             dead_letters: &self.letters,
             removed_letters: &self.removed,
             parks: &self.parks,
@@ -707,6 +712,20 @@ impl Bent<'_> {
     /// Whether the write holds dead letters alone.
     fn letters_only(&self) -> bool {
         self.stream.is_none() && self.positions.is_empty() && self.outbox.is_empty()
+    }
+}
+
+impl Broken {
+    /// A write's clears and claims, as the bug bends them.
+    fn bent_clears(
+        &self,
+        write: &Write<'_>,
+    ) -> (Vec<angzarr_ports::Uuid>, Vec<angzarr_ports::Uuid>) {
+        match self.bug {
+            Bug::ClearedIgnored => (Vec::new(), write.claimed.to_vec()),
+            Bug::ClaimUnchecked => ([write.cleared, write.claimed].concat(), Vec::new()),
+            _ => (write.cleared.to_vec(), write.claimed.to_vec()),
+        }
     }
 }
 
@@ -1046,16 +1065,15 @@ impl EventStore for Broken {
             ),
             _ => (outbox, letters),
         };
+        let (cleared, claimed) = self.bent_clears(&write);
         let mut bent = Bent {
             owner,
             stream,
             pages,
             positions,
             outbox,
-            cleared: match self.bug {
-                Bug::ClearedIgnored => Vec::new(),
-                _ => write.cleared.to_vec(),
-            },
+            cleared,
+            claimed,
             letters,
             removed: self
                 .bent_removed(write.owner, write.removed_letters)
@@ -3244,6 +3262,7 @@ fn an_honest_broken_store_passes_every_check() {
         an_outbox_entry_keeps_its_edition,
         a_write_holding_another_components_entry_is_refused,
         a_write_clears_only_its_owners_entries,
+        a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
         an_outbox_write_changes_the_change_token,
         export_yields_every_row_kind_once,
         export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams,
@@ -4242,6 +4261,11 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         broken,
         ParkDropped,
         LandedReplayKeepsPark,
+    );
+    catches!(
+        a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
+        broken,
+        ClaimUnchecked,
     );
     catches!(
         a_held_replay_is_decided_in_place_with_its_warnings_and_preview,

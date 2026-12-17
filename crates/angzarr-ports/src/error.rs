@@ -52,6 +52,11 @@ pub enum StoreError {
         expected: u64,
         actual: u64,
     },
+    /// A write of `owner`'s claimed its outbox entry `id`
+    /// ([`crate::Write::claimed`]), and the entry is not pending as its own:
+    /// another write cleared it. Nothing was written; what the claim
+    /// recorded was recorded by that write.
+    NotPending { owner: Box<str>, id: Uuid },
     /// A write of `owner`'s holds a `row` (`outbox` or `dead-letter`) of
     /// component `of`: a write holds one component's rows only. A caller
     /// bug; nothing was written.
@@ -369,6 +374,7 @@ impl StoreError {
             | StoreError::MigrationsPending { .. }
             | StoreError::BackupUncreatable { .. }
             | StoreError::ForeignRow { .. }
+            | StoreError::NotPending { .. }
             | StoreError::EditionNameRequired
             | StoreError::EditionNotFound { .. }
             | StoreError::NewerThanBuild { .. }
@@ -502,6 +508,7 @@ impl StoreError {
         match self {
             StoreError::Conflict { .. } => code!("store-conflict"),
             StoreError::PositionMoved { .. } => code!("store-position-moved"),
+            StoreError::NotPending { .. } => code!("store-not-pending"),
             StoreError::ForeignRow { .. } => code!("store-foreign-row"),
             StoreError::Discontinuous { .. } => code!("store-discontinuous"),
             StoreError::MalformedStream { .. } => code!("store-malformed-stream"),
@@ -544,31 +551,10 @@ impl StoreError {
     /// given code.
     pub fn args(&self) -> Vec<(&'static str, Arg)> {
         match self {
-            StoreError::Conflict {
-                stream,
-                expected,
-                actual,
-            } => vec![
-                ("stream", stream_arg(stream)),
-                ("expected", Arg::Uint(*expected)),
-                ("actual", Arg::Uint(*actual)),
-            ],
-            StoreError::PositionMoved {
-                handler,
-                stream,
-                expected,
-                actual,
-            } => vec![
-                ("handler", Arg::Str(handler.clone())),
-                ("stream", stream_arg(stream)),
-                ("expected", Arg::Uint(*expected)),
-                ("actual", Arg::Uint(*actual)),
-            ],
-            StoreError::ForeignRow { owner, row, of } => vec![
-                ("owner", Arg::Str(owner.to_string())),
-                ("row", Arg::Str(row.to_string())),
-                ("of", Arg::Str(of.to_string())),
-            ],
+            StoreError::Conflict { .. }
+            | StoreError::PositionMoved { .. }
+            | StoreError::NotPending { .. }
+            | StoreError::ForeignRow { .. } => self.refused_write_args(),
             StoreError::Discontinuous {
                 stream,
                 expected,
@@ -641,6 +627,42 @@ impl StoreError {
                 ("outbox", Arg::Uint(*outbox)),
                 ("dead_letters", Arg::Uint(*dead_letters)),
             ],
+        }
+    }
+
+    /// The args of a write refused for a race or for what it holds.
+    fn refused_write_args(&self) -> Vec<(&'static str, Arg)> {
+        match self {
+            StoreError::Conflict {
+                stream,
+                expected,
+                actual,
+            } => vec![
+                ("stream", stream_arg(stream)),
+                ("expected", Arg::Uint(*expected)),
+                ("actual", Arg::Uint(*actual)),
+            ],
+            StoreError::PositionMoved {
+                handler,
+                stream,
+                expected,
+                actual,
+            } => vec![
+                ("handler", Arg::Str(handler.clone())),
+                ("stream", stream_arg(stream)),
+                ("expected", Arg::Uint(*expected)),
+                ("actual", Arg::Uint(*actual)),
+            ],
+            StoreError::NotPending { owner, id } => vec![
+                ("owner", Arg::Str(owner.to_string())),
+                ("id", Arg::Str(id.to_string())),
+            ],
+            StoreError::ForeignRow { owner, row, of } => vec![
+                ("owner", Arg::Str(owner.to_string())),
+                ("row", Arg::Str(row.to_string())),
+                ("of", Arg::Str(of.to_string())),
+            ],
+            _ => Vec::new(),
         }
     }
 
@@ -735,6 +757,7 @@ impl StoreError {
         match self {
             StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
+            | StoreError::NotPending { .. }
             | StoreError::Unavailable { .. }
             | StoreError::Lost { .. } => Recovery::Retry,
             StoreError::MigrationsPending { .. } | StoreError::BackupUncreatable { .. } => {
@@ -841,6 +864,10 @@ pub(crate) fn samples() -> Vec<StoreError> {
     vec![
         StoreError::conflict(stream(), 1, 2),
         StoreError::position_moved("ledger-projector", stream(), 1, 3),
+        StoreError::NotPending {
+            owner: "order-ledger".into(),
+            id: Uuid::from_bytes([3; 16]),
+        },
         StoreError::foreign_row("order-ledger", "outbox", "order-wallet"),
         StoreError::discontinuous(stream(), 2, 3),
         StoreError::malformed_stream(stream()),
