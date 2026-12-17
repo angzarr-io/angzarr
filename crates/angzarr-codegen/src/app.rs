@@ -79,7 +79,8 @@ pub enum Exposure {
 pub struct RetrySeed {
     /// `max_retries`.
     pub max_retries: Option<u32>,
-    /// `max_race_runs`: 0 hands a lost race back as the store's conflict.
+    /// `max_race_runs`: the race re-run cap, the first run included; 0 is
+    /// one run, as 1 is.
     pub max_race_runs: Option<u32>,
 }
 
