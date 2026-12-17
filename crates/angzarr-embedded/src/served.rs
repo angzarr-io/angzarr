@@ -13,6 +13,7 @@ use angzarr_ports::{tombstone, Outbox, OutboxEntry};
 use angzarr_bus::Answer as BusAnswer;
 
 use super::*;
+use crate::driver::Driver;
 use crate::registry::ProcessManagerEntry;
 use crate::store::{step_mark, Stepped};
 
@@ -39,11 +40,11 @@ impl<'k> Kernel<'k> {
         policy: &PolicyEntry,
         (source, recorded): (&Cover, u64),
         page: &EventPage,
-        sampled: Sampled,
+        (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now)).kept_as(driver);
         let mut port = self.port(store, &letters);
-        let run = Run::new(self, &sampled, &letters);
+        let run = Run::new(self, &sampled, &letters).driven_by(driver);
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(&mut port, run, policy, marked)).await;
         // What the step raised and did not keep yet (its policy's bug with
@@ -241,7 +242,7 @@ impl<'k> Kernel<'k> {
         (name, handler): (&str, &dyn DynProjectorHandler),
         book: &EventBook,
         (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
-        now: prost_types::Timestamp,
+        (now, driver): (prost_types::Timestamp, Driver),
     ) -> Result<(), BusAnswer> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
@@ -252,7 +253,9 @@ impl<'k> Kernel<'k> {
         };
         let error = KernelError::Router(error);
         let failure = Report::of(&error);
-        if retryable && !last {
+        // Driven, a failure is kept by no letter and follows no setting:
+        // held, the work owed (see `crate::driver`).
+        if (retryable && !last) || !driver.letters() {
             return Err(BusAnswer::Held(failure));
         }
         let letters = CallLetters::new(self.dead_letters, Some(now));
@@ -290,11 +293,11 @@ impl<'k> Kernel<'k> {
         manager: &ProcessManagerEntry,
         (source, recorded): (&Cover, u64),
         page: &EventPage,
-        sampled: Sampled,
+        (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now)).kept_as(driver);
         let mut port = self.port(store, &letters);
-        let mut run = Run::new(self, &sampled, &letters);
+        let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
         if angzarr_router::page_event(page).is_none() {
             let position = Advance {
                 handler: &manager.name,

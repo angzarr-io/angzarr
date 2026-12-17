@@ -111,6 +111,7 @@ mod coordinator;
 mod dead_letter;
 mod diagnostic;
 mod digest;
+mod driver;
 mod error;
 mod failures;
 mod fixture;
@@ -172,6 +173,11 @@ mod bus_contract;
 #[cfg(test)]
 #[path = "sqlite.test.rs"]
 mod sqlite;
+
+// Every event receiver fed by the bus, served or driven (decision 14.171).
+#[cfg(test)]
+#[path = "fed.test.rs"]
+mod fed;
 
 // The crates re-exported at the root, as a dependent names them.
 #[cfg(test)]

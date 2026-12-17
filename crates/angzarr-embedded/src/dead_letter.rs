@@ -460,6 +460,9 @@ pub(crate) struct CallLetters<'k> {
     /// The kernel's clock for the call, `Sampled::now` (what its events'
     /// `recorded_at` reads): every letter raised occurs at it.
     occurred_at: Option<Timestamp>,
+    /// Whether a letter raised is kept: not in a driven step's call
+    /// ([`Driver::letters`](crate::driver::Driver::letters)).
+    keeps: bool,
 }
 
 #[derive(Default)]
@@ -481,7 +484,17 @@ impl<'k> CallLetters<'k> {
             log,
             held: Mutex::default(),
             occurred_at: now,
+            keeps: true,
         }
+    }
+
+    /// The letters of a step whose driver keeps none
+    /// ([`Driver::letters`](crate::driver::Driver::letters)): a letter raised
+    /// is neither held, counted nor logged, so the step's failure leaves its
+    /// work owed.
+    pub(crate) fn kept_as(mut self, driver: crate::driver::Driver) -> CallLetters<'k> {
+        self.keeps = driver.letters();
+        self
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, Held> {
@@ -532,6 +545,9 @@ impl DeadLetterLog for CallLetters<'_> {
     }
 
     fn letter(&self, letter: &AngzarrDeadLetter) {
+        if !self.keeps {
+            return;
+        }
         let letter = AngzarrDeadLetter {
             occurred_at: self.occurred_at.or(letter.occurred_at),
             ..letter.clone()

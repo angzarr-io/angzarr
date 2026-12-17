@@ -363,6 +363,35 @@ impl Harness for Embedded {
     }
 }
 
+impl angzarr_bus::contract::drive::DriveHarness for Embedded {
+    async fn cursor(&self) -> angzarr_ports::ChangeCursor {
+        use angzarr_ports::Changes as _;
+        self.memory().changes_cursor().await.unwrap()
+    }
+
+    async fn drive<'a, 'h: 'a>(
+        &'a self,
+        bus: &'a Self::Bus<'h>,
+        since: angzarr_bus::Since<'a>,
+        report: &'a mut (dyn FnMut(&angzarr_bus::Report<'_>) + Send),
+    ) -> Result<(), coded_diagnostic::Report>
+    where
+        Self: 'h,
+    {
+        let driven = bus.drive(since, report).await;
+        driven
+            .map(drop)
+            .map_err(|error| coded_diagnostic::Report::of(&error))
+    }
+}
+
+/// The driven driver's checks, on the same harness, its handlers
+/// registered as the served checks register them (decision 14.171).
+mod driven {
+    use super::Embedded;
+    angzarr_bus::drive_contract!(#[tokio::test(start_paused = true)], Embedded::new());
+}
+
 mod durable_scan {
     use super::Embedded;
     angzarr_bus::bus_contract!(#[tokio::test(start_paused = true)], Embedded::new());

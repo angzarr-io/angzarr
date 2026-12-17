@@ -58,16 +58,21 @@ struct Handler {
 /// A registered projector: the projector port, angzarr-router's
 /// `ProjectorHandler` (a generated one through [`markup::Projected`]),
 /// with the aggregates whose committed events it is run for.
+///
+/// Its handler is shared, so the bus that feeds it (decision 14.171) holds
+/// the one the registry holds.
 pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
     pub(crate) sources: Vec<String>,
-    pub(crate) handler: Box<dyn DynProjectorHandler>,
+    pub(crate) handler: Arc<dyn DynProjectorHandler>,
 }
 
 /// A registered policy, as angzarr-router dispatches it, held in the
-/// registry's one list in registration order.
+/// registry's one list in registration order; its dispatch shared, so the
+/// bus that feeds it holds the registry's own.
+#[derive(Clone)]
 pub(crate) struct PolicyEntry {
-    pub(crate) dispatch: Box<dyn DynPolicyComponent>,
+    pub(crate) dispatch: Arc<dyn DynPolicyComponent>,
     /// The one aggregate its commands may go to (`PolicyDescriptor.output_aggregate`):
     /// what the kernel addresses them to (decision 14.42).
     pub(crate) output_aggregate: String,
@@ -95,7 +100,9 @@ impl PolicyEntry {
 }
 
 /// A registered process manager (decision 14.136), as its descriptor
-/// declares it, with the handler angzarr-router dispatches it through.
+/// declares it, with the handler angzarr-router dispatches it through,
+/// shared, so the bus that feeds it holds the registry's own.
+#[derive(Clone)]
 pub(crate) struct ProcessManagerEntry {
     /// Its name: its outputs' component, its position's handler.
     pub(crate) name: String,
@@ -115,7 +122,7 @@ pub(crate) struct ProcessManagerEntry {
     /// it takes are of it (snapshots.md §3). Empty for one declaring no
     /// state, which is never snapshotted (decision 14.170).
     state_type: String,
-    pub(crate) handler: Box<dyn DynProcessManagerHandler>,
+    pub(crate) handler: Arc<dyn DynProcessManagerHandler>,
 }
 
 impl ProcessManagerEntry {
@@ -153,7 +160,7 @@ impl ProcessManagerEntry {
             events: declared.events.clone(),
             rules_version: descriptor.rules_version.clone(),
             state_type: (declared.state.as_ref()).map_or_else(String::new, |s| s.type_name.clone()),
-            handler,
+            handler: Arc::from(handler),
         })
     }
 
@@ -519,7 +526,7 @@ impl Registry {
         self.catalog
             .list_policy(dispatch.input_aggregates(), declared)?;
         self.policies.push(PolicyEntry {
-            dispatch,
+            dispatch: Arc::from(dispatch),
             output_aggregate,
         });
         Ok(self)
@@ -686,7 +693,7 @@ impl Registry {
         self.projectors.push(ProjectorEntry {
             name,
             sources,
-            handler: Box::new(described),
+            handler: Arc::new(described),
         });
         Ok(self)
     }

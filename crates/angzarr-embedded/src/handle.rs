@@ -184,6 +184,9 @@ pub struct Kernel<'k> {
     /// The one letter a replay re-delivers past ([`Replaying`]): none
     /// but in a replay's own run.
     replaying: Option<Replaying>,
+    /// Whether the registry's event receivers are fed by a bus
+    /// ([`Kernel::fed_by_bus`]): then a call runs none of them.
+    fed: bool,
 }
 
 /// The letter a replay re-delivers (docs/design/dlq-admin.md): its
@@ -449,7 +452,29 @@ impl<'k> Kernel<'k> {
             window_cap: DEFAULT_WINDOW_CAP,
             metrics: DEFAULT_METRICS,
             replaying: None,
+            fed: false,
         }
+    }
+
+    /// Every event receiver of the registry (its policies, process
+    /// managers and projectors) fed by the bus alone (decision 14.171;
+    /// [`Bus::registered`](super::Bus::registered)), served by a task or
+    /// driven by the caller ([`angzarr_bus::Hub::drive`]): a call commits
+    /// its own step and runs none of them, and their positions are the
+    /// bus's, under the same names. A SIMPLE call's named projectors are
+    /// still handed the call's events within it ([`Kernel::handle_sync`]),
+    /// their positions moved past them, so the bus's delivery of those
+    /// events is below the mark and dropped. Until told, the registry's
+    /// receivers run in the call.
+    pub fn fed_by_bus(mut self) -> Kernel<'k> {
+        self.fed = true;
+        self
+    }
+
+    /// Whether the registry's event receivers are fed by the bus
+    /// ([`Kernel::fed_by_bus`]).
+    pub fn is_fed_by_bus(&self) -> bool {
+        self.fed
     }
 
     /// Measures through `metrics` (angzarr-ports' metrics port): each
@@ -1438,6 +1463,10 @@ impl<'k> Kernel<'k> {
                     .await;
                 continue;
             }
+            if self.fed {
+                // The bus hands it the events, past its mark.
+                continue;
+            }
             if let Err(error) = self
                 .project_inline(port, entry, committed.steps, letters)
                 .await
@@ -1993,6 +2022,12 @@ struct Run<'k> {
     metrics: &'k dyn Metrics,
     /// The letter the run re-delivers past, in a replay's run.
     replaying: Option<Replaying>,
+    /// Who handed the step: a failure follows its setting only when
+    /// served ([`Driver`](super::driver::Driver)).
+    driver: super::driver::Driver,
+    /// The registry's receivers are the bus's ([`Kernel::fed_by_bus`]):
+    /// the run settles nothing of them.
+    fed: bool,
 }
 
 /// What the originating command's step came to.
@@ -2212,7 +2247,19 @@ impl<'k> Run<'k> {
             window_cap: kernel.window_cap,
             metrics: kernel.metrics,
             replaying: kernel.replaying.clone(),
+            driver: super::driver::Driver::Served,
+            fed: kernel.fed,
         }
+    }
+
+    /// The run of a step `driver` handed: driven, nothing in it is
+    /// retried, and a failure moves no position (see [`super::driver`]).
+    pub(super) fn driven_by(mut self, driver: super::driver::Driver) -> Run<'k> {
+        self.driver = driver;
+        if !driver.retries() {
+            self.retry.max_retries = 0;
+        }
+        self
     }
 
     /// The failure setting event handler `handler` follows: its own, or
@@ -2453,6 +2500,12 @@ impl<'k> Run<'k> {
     /// its process managers, on every event they have yet to handle; a
     /// stream a step writes to is queued in its turn.
     async fn settle<S: Store>(&mut self, port: &mut StorePort<'_, S>) -> Result<(), Failed> {
+        if self.fed {
+            // Every receiver is the bus's: what the steps wrote reaches
+            // them through it.
+            self.queue.clear();
+            return Ok(());
+        }
         while let Some((source, path)) = self.queue.pop_front() {
             self.settle_stream(port, &source, &path, None).await?;
             self.settle_managers(port, &source, &path, None).await?;
@@ -3014,6 +3067,9 @@ impl<'k> Run<'k> {
         moves: Moves,
     ) -> Result<(), StepError> {
         match moves {
+            // Driven, a failure passes nothing: with no letter to record
+            // it, moving past would lose the work (see `super::driver`).
+            Moves::Past if !self.driver.letters() => Ok(()),
             Moves::Past => port
                 .write_positions(positions)
                 .await
@@ -3038,6 +3094,11 @@ impl<'k> Run<'k> {
         port: &mut StorePort<'_, S>,
         positions: &[Advance<'_>],
     ) -> Result<(), StepError> {
+        if !self.driver.follows_setting() {
+            // Driven, a handler has no failure setting: its position stays
+            // at the trigger, the work owed (see `super::driver`).
+            return Ok(());
+        }
         let store = |e| StepError::Kernel(KernelError::Store(e));
         let skips = |a: &&Advance<'_>| self.failure_of(a.handler).mode == OnHandlerFailure::Skip;
         let (past, held): (Vec<&Advance<'_>>, Vec<&Advance<'_>>) =

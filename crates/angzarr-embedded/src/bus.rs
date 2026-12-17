@@ -70,6 +70,7 @@ use prost_types::Timestamp;
 
 use super::check::Sampled;
 use super::dead_letter::Component;
+use super::driver::Driver;
 use super::error::KernelError;
 use super::handle::served::store_failed;
 use super::handle::{Kernel, OutboxOwner};
@@ -162,7 +163,7 @@ impl BusPolicy {
     ) -> BusPolicy {
         BusPolicy {
             served: Served::Policy(PolicyEntry {
-                dispatch,
+                dispatch: std::sync::Arc::from(dispatch),
                 output_aggregate,
             }),
         }
@@ -317,6 +318,27 @@ impl<'h, S: Store + Outbox + ReadStore + Processed + Watch> Bus<'h, S> {
 }
 
 impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
+    /// Drive the bus on this call until it is quiet (decision 14.171;
+    /// [`angzarr_bus::Hub::drive`]): what the store's change feed names
+    /// since `since` handed to every subscription it concerns, the
+    /// reactions' own writes after it, so every reaction has run when it
+    /// returns. A failure is never retried, dead-lettered or passed by a
+    /// failure setting (see `crate::driver`): its work stays owed, handed
+    /// again at its stream's next event or at the next start. Its host's
+    /// restart ([`Host::restarting`]) is the change feed it reads: without
+    /// one, it drives nothing. Each settlement is reported to `report`, as
+    /// a serve reports it.
+    pub async fn drive(
+        &self,
+        since: angzarr_bus::Since<'_>,
+        report: impl FnMut(&angzarr_bus::Report<'_>) + angzarr_bus::MaybeSend,
+    ) -> Result<angzarr_bus::Served, KernelError>
+    where
+        S: Processed,
+    {
+        self.hub.drive(since, report).await
+    }
+
     /// A bus with no subscription, served on `host` (its push and its
     /// `every` unused), its deliveries made by `transport`. What
     /// `transport` never delivers (an event its broker was never given) is
@@ -403,6 +425,53 @@ where
     }
 }
 
+impl<S, T> Bus<'_, S, T>
+where
+    S: Store + Outbox + Processed,
+    T: Transport<Error = StoreError>,
+{
+    /// Subscribe every event receiver of the kernel's registry (decision
+    /// 14.171): each policy and process manager over its sources, one at a
+    /// time, and each projector over its sources, the registry's own
+    /// handlers under their own names, so their positions are the ones a
+    /// receiver run in the call kept. Registered once, a receiver is the
+    /// same whether this bus is served or driven, over any transport.
+    /// Refused unless the kernel's receivers are fed by the bus
+    /// ([`Kernel::fed_by_bus`](super::Kernel::fed_by_bus);
+    /// [`Misconfigured::ComponentRegistered`]): a receiver is run in one
+    /// place.
+    pub fn registered(&mut self) -> Result<(), Misconfigured> {
+        use angzarr_bus::Bus as _;
+        let registry = self.kernel.registry();
+        let one = std::num::NonZeroUsize::MIN;
+        for entry in registry.all_policies() {
+            let policy = BusPolicy {
+                served: Served::Policy(entry.clone()),
+            };
+            self.subscribe(angzarr_bus::Subscription::policy(one, policy))?;
+        }
+        for entry in registry.all_managers() {
+            let manager = BusPolicy {
+                served: Served::Manager(entry.clone()),
+            };
+            self.subscribe(angzarr_bus::Subscription::policy(one, manager))?;
+        }
+        for entry in registry.projectors() {
+            let Some((first, rest)) = entry.sources.split_first() else {
+                continue;
+            };
+            let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+            let scope = Scope::of(first, &rest);
+            let projector: Box<dyn DynProjectorHandler> = Box::new(Lent(entry.handler.clone()));
+            let credit = angzarr_bus::Credit::new(one);
+            self.subscribe(angzarr_bus::Subscription::projector(
+                scope, credit, projector,
+            ))?;
+        }
+        Ok(())
+    }
+}
+
 impl<S: Store + Outbox> KernelDispatch<'_, S> {
     /// What the bus answers for `item` when its handler `name` is handed
     /// nothing: its stream parked, or the handler halted, by its failure
@@ -435,7 +504,10 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             Handler::Projector { projector, .. } => projector.name(),
             Handler::Policy(policy) => policy.name(),
         };
-        if registry.reads_as(name) {
+        // A receiver the registry holds is the bus's only when the kernel
+        // is fed by it (`Bus::registered`): never in two places.
+        let fed = self.kernel.is_fed_by_bus();
+        if registry.reads_as(name) && !fed {
             return Err(self.taken(name));
         }
         let admitted = match handler {
@@ -447,7 +519,8 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 let name = policy.name().to_string();
                 if let Served::Manager(entry) = &policy.served {
                     let owned = &entry.aggregate;
-                    if catalog.is_here(owned) || catalog.is_remote(owned) {
+                    let registered = fed && registry.reads_as(&name);
+                    if !registered && (catalog.is_here(owned) || catalog.is_remote(owned)) {
                         return Err(Misconfigured::AlreadyRegistered {
                             aggregate: owned.clone(),
                         });
@@ -539,7 +612,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 (name, &**projector),
                 &book,
                 (at, item.attempt, item.last),
-                now,
+                (now, Driver::of(&item)),
             )
             .await;
         match served {
@@ -588,7 +661,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }
-        let sampled = Sampled::at(self.time);
+        let sampled = (Sampled::at(self.time), Driver::of(&item));
         let at = (item.stream, item.recorded);
         let reacted = match &policy.served {
             Served::Policy(entry) => {
@@ -626,6 +699,23 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             Err(StoreError::Lost { cause }) => Answer::Lost(cause),
             _ => Answer::Held(failure),
         }
+    }
+}
+
+/// A projector of the registry, as a bus's subscription holds it: the
+/// registry's own handler, shared.
+struct Lent(std::sync::Arc<dyn DynProjectorHandler>);
+
+impl angzarr_router::router::ProjectorHandler for Lent {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    async fn dispatch(
+        &self,
+        request: &angzarr_router::cpb::ProjectRequest,
+    ) -> Result<angzarr_router::cpb::ProjectResponse, angzarr_router::error::CodedError> {
+        self.0.dispatch(request).await
     }
 }
 

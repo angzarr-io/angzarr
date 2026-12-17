@@ -454,6 +454,7 @@ impl<'k> Kernel<'k> {
             window_cap: self.window_cap,
             metrics: self.metrics,
             replaying: Some(replaying),
+            fed: self.fed,
         }
     }
 
