@@ -1,12 +1,12 @@
 //! A bus's handlers through the kernel ([`super::super::bus`]): a served
-//! projector's item, retried and dead-lettered as an inline projector's;
+//! projector's item, retried and dead-lettered by its class;
 //! and a served policy's step through the transactional outbox, as the
 //! distributed coordinator takes one (angzarr-project's
 //! `docs/design/policies.md` §5): the stamped outputs written to the outbox
 //! with the policy's position past the trigger in one write, then relayed
 //! (each a step in its target), each cleared once its step is done. A
-//! served process manager's step is an inline one's, its events, position
-//! and outbox entries written in one write.
+//! served process manager's step writes its events, position and outbox
+//! entries in one write.
 
 use angzarr_ports::{tombstone, Message, Outbox, OutboxEntry};
 
@@ -22,8 +22,7 @@ impl<'k> Kernel<'k> {
     /// one event of `source` (`page`, as stored): upcast, reacted to, its
     /// outputs checked and stamped ([`Run::orders`]) and written to the
     /// outbox with the policy's position past the event, in one write; then
-    /// relayed, and what they wrote settled (the targets' inline policies
-    /// and the inline projectors), as after [`Kernel::handle`]. A framework
+    /// relayed; what they wrote is the bus's to hand on. A framework
     /// meta-event is never a trigger: its position is written alone. The
     /// step is `sampled` (its host's, [`Sampled::at`]). Failed before the write, the position is
     /// where the failure left it (past the event when its bug is
@@ -124,7 +123,7 @@ impl<'k> Kernel<'k> {
     /// serves, left owed in the outbox (written with its position, not yet
     /// delivered: a crash, or a step that failed and may be run again),
     /// each as its step relays one, its trigger upcast as the step's was
-    /// ([`Run::relay_owed_of`]), `sampled`, then settle what they wrote. An
+    /// ([`Run::relay_owed_of`]), `sampled`. An
     /// entry whose trigger does not upcast stays owed, unrelayed
     /// (upcasting.md §5: what needs the upcaster stays queued). Only a
     /// store failure is answered, the relay's reads', one inside a relayed
@@ -201,21 +200,17 @@ impl<'k> Kernel<'k> {
             })
     }
 
-    /// Settle what `run`'s relayed steps wrote, run the inline projectors
-    /// over it, and answer it, or the relay's failure.
+    /// What `run`'s relayed steps recorded, or the relay's failure: what
+    /// they wrote reaches its readers by the bus.
     async fn settled<S: Store>(
         &self,
-        mut run: Run<'_>,
+        run: Run<'_>,
         port: &mut StorePort<'_, S>,
         relayed: Result<(), Failed>,
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = run.letters;
-        let settled = match relayed {
-            Ok(()) => run.settle(port).await,
-            failed => failed,
-        };
         let recorded = run.recorded;
-        settled.map_err(downstream)?;
+        relayed.map_err(downstream)?;
         match self
             .finish(Handled::Applied(recorded), port, letters, None)
             .await?

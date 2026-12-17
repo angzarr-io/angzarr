@@ -152,6 +152,24 @@ pub struct RuntimeMemory {
     /// number it was given: what a triggered catch-up of a bus-served
     /// handler is asked through ([`Kernel::catch_up`](crate::Kernel::catch_up)).
     served: Mutex<Served>,
+    /// Whether a drive over the store has its turn ([`RuntimeMemory::turn`]),
+    /// and the signal its end rings.
+    driving: Mutex<bool>,
+    turned: CommitSignal,
+}
+
+/// A drive's turn over a store ([`RuntimeMemory::turn`]): held while the
+/// drive runs, the next drive's once dropped.
+#[must_use = "the turn ends when it is dropped"]
+pub struct DriveTurn<'m> {
+    memory: &'m RuntimeMemory,
+}
+
+impl Drop for DriveTurn<'_> {
+    fn drop(&mut self) {
+        *self.memory.driving_lock() = false;
+        self.memory.turned.notify();
+    }
 }
 
 /// The buses served over a [`RuntimeMemory`].
@@ -184,6 +202,30 @@ impl RuntimeMemory {
 
     fn lock(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn driving_lock(&self) -> MutexGuard<'_, bool> {
+        self.driving.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The store's next drive turn, once no other drive over it holds one
+    /// (decision 14.171, the sync configuration): every bus driven over
+    /// the store (a call's, a start's, a triggered catch-up's) runs in its
+    /// turn, so two never hand one stream at once, and each event is handed
+    /// once, as one served hub hands it. A served bus takes none: its own
+    /// lanes order it. Waits on no clock: woken when the turn before ends.
+    pub async fn turn(&self) -> DriveTurn<'_> {
+        loop {
+            let ended = self.turned.wait();
+            {
+                let mut driving = self.driving_lock();
+                if !*driving {
+                    *driving = true;
+                    return DriveTurn { memory: self };
+                }
+            }
+            ended.await;
+        }
     }
 
     /// A wait armed now, resolved at the next change of what the memory

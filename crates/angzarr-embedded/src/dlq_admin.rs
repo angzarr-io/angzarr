@@ -191,7 +191,13 @@ impl<'k> Kernel<'k> {
     /// without the event). Then what it held is released ([`Released`]).
     /// Idempotent: an id with no letter is [`Deleted::NoEntry`].
     pub async fn delete_dead_letter<
-        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
+        S: Store
+            + Outbox
+            + DeadLetterStore
+            + ListStreams
+            + Processed
+            + angzarr_ports::Changes
+            + angzarr_ports::FeedCursors,
     >(
         &self,
         store: &S,
@@ -259,7 +265,13 @@ impl<'k> Kernel<'k> {
     /// succeeds. A replay that lands releases what the letter held
     /// ([`Released`]).
     pub async fn replay_dead_letter<
-        S: Store + Outbox + DeadLetterStore + ListStreams + Processed,
+        S: Store
+            + Outbox
+            + DeadLetterStore
+            + ListStreams
+            + Processed
+            + angzarr_ports::Changes
+            + angzarr_ports::FeedCursors,
     >(
         &self,
         store: &S,
@@ -376,14 +388,11 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         let projector = (self.registry.projectors().iter()).any(|entry| entry.name == handler);
-        let ran = match self.fed && !projector {
-            // A policy or process manager the bus feeds steps as the bus
-            // steps it (decision 14.171): there is no inline chain.
-            true => (replaying.owed_served(store, handler, &stream, sampled)).await,
-            false => {
-                let owed = replaying.run_owed(&mut port, &letters, handler, &stream, sampled);
-                owed.await
-            }
+        let ran = match projector {
+            true => (replaying.replay_projected(&mut port, &letters, handler, &stream)).await,
+            // A policy or process manager steps as the bus steps it
+            // (decision 14.171).
+            false => (replaying.owed_served(store, handler, &stream, sampled)).await,
         };
         let position = (port.position(handler, &stream).await).map_err(unavailable)?;
         if position >= held.past {
@@ -432,9 +441,8 @@ impl<'k> Kernel<'k> {
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, sampled, &letters);
         let ran = run.refusal_again(&mut port, callback, request, moved).await;
-        let settled = run.settle(&mut port).await.map_err(|(_, e)| Report::of(&e));
         let written = port.write_letters(Some((stream, first))).await;
-        let ran = ran.and(settled).and(written.map_err(|e| Report::of(&e)));
+        let ran = ran.and(written.map_err(|e| Report::of(&e)));
         Ok(match ran {
             Ok(()) => landed(ReplayOutcome::Applied, sampled),
             Err(failure) => Replay {
@@ -497,9 +505,8 @@ impl<'k> Kernel<'k> {
         };
         let mut run = Run::new(self, sampled, &letters);
         let ran = (self.events_again(&mut port, (&mut run, &letters), receiver, &book)).await;
-        let settled = run.settle(&mut port).await.map_err(|(_, e)| Report::of(&e));
         let written = port.write_letters(Some((stream, first))).await;
-        let ran = settled.and(written.map_err(|e| Report::of(&e))).and(ran);
+        let ran = written.map_err(|e| Report::of(&e)).and(ran);
         Ok(match ran {
             Ok(preview) => Replay {
                 preview,
@@ -663,36 +670,28 @@ impl<'k> Kernel<'k> {
             window_cap: self.window_cap,
             metrics: self.metrics,
             replaying: Some(replaying),
-            fed: self.fed,
         }
     }
 
-    /// `handler`'s owed work on `stream`'s events: a projector's catch-up
-    /// of the stream, or the stream settled for its policies and process
-    /// managers. Its failure, as a report.
-    async fn run_owed<S: Store>(
+    /// Projector `handler`'s owed work on `stream`: the stream handed
+    /// from its position, as the bus's fill hands it. Its failure, as a
+    /// report.
+    async fn replay_projected<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         handler: &str,
         stream: &Cover,
-        sampled: &Sampled,
     ) -> Result<(), Report> {
         let projector = (self.registry.projectors().iter()).find(|entry| entry.name == handler);
-        if let Some(entry) = projector {
-            let held = (port.position(handler, stream).await).map_err(|e| Report::of(&e))?;
-            let pages = (port.read_from(stream, held).await).map_err(|e| Report::of(&e))?;
-            let mut via = Via::Inline;
-            let caught =
-                self.caught_up(port, entry, (stream, held), pages.pages, letters, &mut via);
-            return caught.await.map(drop);
-        }
-        let mut run = Run::new(self, sampled, letters);
-        run.queue.push_back((stream.clone(), Vec::new()));
-        let settled = run.settle(port).await;
-        let kept = port.write_letters(None).await;
-        settled.map_err(|(_, error)| Report::of(&error))?;
-        kept.map_err(|e| Report::of(&e))
+        let Some(entry) = projector else {
+            return Ok(());
+        };
+        let held = (port.position(handler, stream).await).map_err(|e| Report::of(&e))?;
+        let pages = (port.read_from(stream, held).await).map_err(|e| Report::of(&e))?;
+        let mut via = Via::Inline;
+        let caught = self.caught_up(port, entry, (stream, held), pages.pages, letters, &mut via);
+        caught.await.map(drop)
     }
 
     /// `handler`'s owed work on `stream`, a policy or process manager the
@@ -753,13 +752,22 @@ impl<'k> Kernel<'k> {
     /// is behind on; then the resequenced replays the park held run
     /// ([`Kernel::run_held`]). A handler the registry does not run (a bus
     /// serves it) is left to its bus.
-    async fn released<S: Store + Outbox + DeadLetterStore + ListStreams + Processed>(
+    async fn released<S>(
         &self,
         store: &S,
         handler: &str,
         stream: &Cover,
         sampled: &Sampled,
-    ) -> Option<Result<Vec<StreamCaughtUp>, CatchUpError>> {
+    ) -> Option<Result<Vec<StreamCaughtUp>, CatchUpError>>
+    where
+        S: Store
+            + Outbox
+            + DeadLetterStore
+            + ListStreams
+            + Processed
+            + angzarr_ports::Changes
+            + angzarr_ports::FeedCursors,
+    {
         let letters = CallLetters::new(self.dead_letters, None);
         let mut port = self.port(store, &letters);
         let sources = self.registry.sources_of(handler);

@@ -460,7 +460,12 @@ fn a_policys_input_aggregates_are_its_descriptors() {
     registry.policy(both(&["ledger"], "ledger"), Both).unwrap();
     let registered = registry.all_policies().next().expect("both registered");
     assert_eq!(registered.sources(), ["ledger"]);
-    assert_eq!(registry.policies("account").count(), 0);
+    assert_eq!(
+        (registry.all_policies())
+            .filter(|p| p.sources().iter().any(|s| s == "account"))
+            .count(),
+        0
+    );
 }
 
 /// A descriptor naming a target or a source the policy's Rust cannot

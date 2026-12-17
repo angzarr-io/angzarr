@@ -79,7 +79,13 @@ fn a_policy_or_projector_registered_twice_is_refused() {
         registry.catalog().projector_names().collect::<Vec<_>>(),
         ["view"]
     );
-    assert_eq!(registry.policies("z").count(), 0, "nothing kept");
+    assert_eq!(
+        (registry.all_policies())
+            .filter(|p| p.sources().iter().any(|s| s == "z"))
+            .count(),
+        0,
+        "nothing kept"
+    );
     assert_eq!(registry.projectors().len(), 1);
     assert_eq!(twice().code(), "ANGZARR_REASON_DUPLICATE_COMPONENT");
 }

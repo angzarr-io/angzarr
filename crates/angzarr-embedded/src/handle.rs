@@ -1,28 +1,29 @@
-//! The command handler: a command, then every policy step it sets off, each
-//! committed on its own: atomicity covers one handling step, never a
-//! chain.
+//! The command handler: a command, committed on its own, and the steps
+//! the bus runs for the receivers of what it wrote: atomicity covers one
+//! handling step, never a chain.
 //!
 //! [`Kernel::handle`] runs the book through the five steps (validate,
 //! identify, load then deduplicate, check the expected sequence, decide or
 //! ingest) and writes its events: ONE atomic write to the store, at the
-//! head the step loaded. Then every policy of its aggregate runs on every
-//! event of that stream from its own position on, in stream order
-//! (angzarr-project's policies.md §1): those events, and any it still owes
-//! before them (a step held by a store failure), so a position never
+//! head the step loaded, and answers it. It hands nothing to a receiver:
+//! every policy, process manager and projector of the registry is fed by
+//! the bus (decision 14.171), driven after the call when the host serves
+//! none (the sync configuration: every reaction has run before the call
+//! returns, a downstream failure never the caller's) or served. The bus
+//! hands each policy every event of its sources from its own position on,
+//! in stream order (angzarr-project's policies.md §1), so a position never
 //! moves past an event its policy has not settled. A policy parked on a
 //! stream, or halted, by its failure setting ([`OnHandlerFailure`]) is
-//! handed nothing there until the letter holding it is cleared.
-//! One call per trigger event, each output a step of its own in its
-//! target, then the policy's position on the source in the policy's own
-//! write (a write is one component's: owner-scoped); whose events
-//! set off their own policies, stream by stream in the order written,
-//! until the chain settles. The call waits for it, and answers a failure
-//! of any step it ran, an owed one's included.
+//! handed nothing there until the letter holding it is cleared. One step
+//! per trigger event, each output a step of its own in its target, then
+//! the policy's position on the source in the policy's own write (a write
+//! is one component's: owner-scoped); whose events the bus hands on in
+//! turn, until the chain settles. What follows describes such a step.
 //!
 //! - **A duplicate** (step 3 finds the command's events on its stream) is
-//!   answered [`Handled::Duplicate`] with them, once its stream's policies
-//!   have run whatever they still owe (a retry after a crash finishes the
-//!   chain).
+//!   answered [`Handled::Duplicate`] with them; what its stream's
+//!   receivers still owe is the bus's, run at the stream's next event or
+//!   at start.
 //! - **A failing step keeps every write before it**: nothing is rolled
 //!   back. The failure goes back to the caller with the path to the step
 //!   ([`Failure::Downstream`]). A policy's own error
@@ -74,22 +75,17 @@
 //!   dead-lettered and never translated: its letter is its record, the
 //!   step is done and the chain goes on, as for a fact dead-lettered at its
 //!   destination.
-//! - **Projectors run inline** on what each step wrote, each the
+//! - **Projectors are fed by the bus** on what each step wrote, each the
 //!   projector port ([`Registry::described_projector`]; a generated one,
 //!   [`Registry::projector`]; one in another process): its failures, by
-//!   their class (retried, then dead-lettered, or dead-lettered at once),
-//!   are the caller's [`Failure::Projection`]. A failing projection never
-//!   undoes a write. Each records its position per stream, as a policy
-//!   does, and is handed every event at least once: one with none starts a stream
-//!   at 0; one short of a step's events is first handed the events
-//!   between, read from the store (another process's commit, history from
-//!   before it was registered); its mark moves past what it was handed,
-//!   or past a book it failed together with that book's dead letter, in
-//!   one conditional write. A stream no event arrives on is caught up
-//!   from its mark at a catch-up an operator triggers
-//!   ([`Kernel::catch_up`]). Delivery is at least once. A projector caught up from the
-//!   store on the application's own schedule is a
-//!   [`CatchUp`](super::CatchUp)'s.
+//!   their class (retried when served, then dead-lettered, or
+//!   dead-lettered at once), are reported, never a caller's. A failing
+//!   projection never undoes a write. Each records its position per
+//!   stream, as a policy does, and is handed every event at least once;
+//!   its mark moves past what it was handed, or past an event it failed
+//!   together with that event's dead letter, in one conditional write. A
+//!   stream no event arrives on is caught up from its mark at a catch-up
+//!   an operator triggers ([`Kernel::catch_up`]).
 //! - **A SIMPLE call** ([`Kernel::handle_sync`], [`super::sync`]) is this
 //!   call, answering the projections of the projectors it names, whose
 //!   failure (or deadline) is its caller's, never dead-lettered.
@@ -101,7 +97,6 @@
 //! depth, one more than its trigger's, and cycles are the generator's static
 //! check (a cycle warning over `sends` and subscriptions).
 
-use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -144,7 +139,7 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::time::Inert;
-use angzarr_ports::{tombstone, Backoff, Editions, Time};
+use angzarr_ports::{Backoff, Editions, Time};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 
@@ -184,9 +179,6 @@ pub struct Kernel<'k> {
     /// The one letter a replay re-delivers past ([`Replaying`]): none
     /// but in a replay's own run.
     replaying: Option<Replaying>,
-    /// Whether the registry's event receivers are fed by a bus
-    /// ([`Kernel::fed_by_bus`]): then a call runs none of them.
-    fed: bool,
 }
 
 /// The letter a replay re-delivers (docs/design/dlq-admin.md): its
@@ -453,29 +445,7 @@ impl<'k> Kernel<'k> {
             window_cap: DEFAULT_WINDOW_CAP,
             metrics: DEFAULT_METRICS,
             replaying: None,
-            fed: false,
         }
-    }
-
-    /// Every event receiver of the registry (its policies, process
-    /// managers and projectors) fed by the bus alone (decision 14.171;
-    /// [`Bus::registered`](super::Bus::registered)), served by a task or
-    /// driven by the caller ([`angzarr_bus::Hub::drive`]): a call commits
-    /// its own step and runs none of them, and their positions are the
-    /// bus's, under the same names. A SIMPLE call's named projectors are
-    /// still handed the call's events within it ([`Kernel::handle_sync`]),
-    /// their positions moved past them, so the bus's delivery of those
-    /// events is below the mark and dropped. Until told, the registry's
-    /// receivers run in the call.
-    pub fn fed_by_bus(mut self) -> Kernel<'k> {
-        self.fed = true;
-        self
-    }
-
-    /// Whether the registry's event receivers are fed by the bus
-    /// ([`Kernel::fed_by_bus`]).
-    pub fn is_fed_by_bus(&self) -> bool {
-        self.fed
     }
 
     /// Measures through `metrics` (angzarr-ports' metrics port): each
@@ -1169,7 +1139,6 @@ impl<'k> Kernel<'k> {
     ) -> Result<Handled, Failure<Rejected>> {
         let mut run = Run::new(self, sampled, letters);
         let identified = checked.identify(sampled);
-        let cover = identified.cover().clone();
         let mut tries = Tries::default();
         let origin = loop {
             let failure = match run.origin(port, identified.clone()).await {
@@ -1194,29 +1163,13 @@ impl<'k> Kernel<'k> {
         let origin = origin?;
         match origin {
             Origin::Duplicate(events) => {
-                // A retry settles what its stream still owes, from each
-                // policy's position, as the original would have.
-                let mut settled = Ok(());
-                if !events.pages.is_empty() {
-                    run.queue.push_back((cover, Vec::new()));
-                    settled = run.settle(port).await.map_err(downstream);
-                }
                 // A SIMPLE call's named projectors are handed the
                 // command's own events again, and waited for again.
                 let committed = Committed {
                     steps: &run.recorded.steps,
                     again: Some(&events),
                 };
-                let folded = self
-                    .run_projectors(committed, port, letters, waited)
-                    .await
-                    .map_err(|failures| Failure::Projection {
-                        committed: run.recorded.books,
-                        failures,
-                        dead_letters: Vec::new(),
-                    });
-                settled?;
-                folded?;
+                self.project_waited(committed, port, letters, waited).await;
                 Ok(Handled::Duplicate(events, Vec::new()))
             }
             Origin::Forwarded(Forwarded::Duplicate(events)) => {
@@ -1228,16 +1181,9 @@ impl<'k> Kernel<'k> {
                     .await
             }
             Origin::Wrote => {
-                run.queue.push_back((cover, Vec::new()));
-                let settled = run.settle(port).await.map_err(downstream);
                 let recorded = run.recorded;
-                // What committed is announced whether or not a later step
-                // failed; the chain's failure is the call's answer.
-                let folded = self
-                    .finish(Handled::Applied(recorded), port, letters, waited)
-                    .await;
-                settled?;
-                folded
+                self.finish(Handled::Applied(recorded), port, letters, waited)
+                    .await
             }
         }
     }
@@ -1249,12 +1195,10 @@ impl<'k> Kernel<'k> {
     /// ([`Kernel::lift_at_restart`]; decision 14.166). It reads those entries and each one's
     /// trigger, never a stream's history, lists no stream and compares no
     /// head: what a crash left owed elsewhere (a step, a projection, a
-    /// lost publish) is run when an event of its stream next arrives
-    /// ([`Kernel::handle`]'s chain catches the written stream up first),
-    /// or at a catch-up an operator triggers ([`Kernel::catch_up`]). What
-    /// the sends write is settled as a chain settles it: the targets'
-    /// policies and process managers, then the projectors over what was
-    /// written. Of the failures, a store failure is answered whatever
+    /// lost publish) is run by the bus when an event of its stream next
+    /// arrives, or at a catch-up an operator triggers
+    /// ([`Kernel::catch_up`]). What the sends write is the bus's to hand
+    /// on, as any write's (decision 14.171). Of the failures, a store failure is answered whatever
     /// failed before it, else the first (owner's rulings, 2026-12-12).
     /// Over a store that keeps no outbox, a registry holding a process
     /// manager is refused ([`KernelError::ProcessManagerWithoutOutbox`]).
@@ -1282,21 +1226,14 @@ impl<'k> Kernel<'k> {
     /// feature to purge; what follows is a purge where it is enabled.
     ///
     /// Purge `stream` of the events after its last tombstone, guarded by
-    /// the head the caller read (`expected`, as [`Purge::purge`] takes it),
-    /// and ANNOUNCE it: the tombstone the purge appended is handed, as a
-    /// committed book, to every registered projector of the stream's aggregate
-    /// before this returns, as a commit's events are, so an inline read
-    /// model forgets what was purged with no catch-up. Answers how many
-    /// events were removed. A purge that removed none appended no
-    /// tombstone and announces nothing; a refused one (a stale `expected`)
-    /// changed nothing and is the call's [`Failure::Kernel`].
-    ///
-    /// A projector that fails on the tombstone is the call's
-    /// [`Failure::Projection`], dead-lettered as a commit's is: the purge
-    /// COMMITTED, and a retry of the call is a stale purge, never a repeat.
-    ///
-    /// [`Purge::purge`] called on a store directly is not announced to any
-    /// projector: an application that folds inline purges here.
+    /// the head the caller read (`expected`, as [`Purge::purge`] takes it):
+    /// how many events were removed. The tombstone the purge appended is
+    /// an event of the stream as any other: the bus hands it to the
+    /// stream's readers (decision 14.171), driven after the call or served
+    /// (`testing::Driven::purge` in the tests; an
+    /// App drives it). A purge that removed none appended no tombstone; a
+    /// refused one (a stale `expected`) changed nothing and is the call's
+    /// [`Failure::Kernel`].
     ///
     /// [`Purge::purge`]: angzarr_ports::Purge::purge
     pub async fn purge<S: Store + angzarr_ports::Purge>(
@@ -1309,40 +1246,18 @@ impl<'k> Kernel<'k> {
         self.purge_as_built(store, stream, expected, sampled).await
     }
 
-    /// [`Kernel::purge`] where purge is enabled: the store's purge, then
-    /// its tombstone announced.
+    /// [`Kernel::purge`] where purge is enabled: the store's purge.
     #[cfg(feature = "purge")]
     async fn purge_as_built<S: Store + angzarr_ports::Purge>(
         &self,
         store: &S,
         stream: StreamRef<'_>,
         expected: u64,
-        sampled: &Sampled,
+        _sampled: &Sampled,
     ) -> Result<u64, Failure<Infallible>> {
-        let removed = angzarr_ports::Purge::purge(store, stream, expected)
+        angzarr_ports::Purge::purge(store, stream, expected)
             .await
-            .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-        if removed == 0 {
-            return Ok(0);
-        }
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        let book = EventBook {
-            cover: Some(stream.to_cover()),
-            snapshot: None,
-            next_sequence: Some(Sequence::at(expected + 1)),
-            pages: vec![tombstone::page(expected)],
-        };
-        let recorded = Recorded {
-            books: vec![book.clone()],
-            steps: vec![book],
-            ..Recorded::default()
-        };
-        let announced = self
-            .finish(Handled::Applied(recorded), &mut port, &letters, None)
-            .await;
-        lettered(announced, letters.take())?;
-        Ok(removed)
+            .map_err(|e| Failure::Kernel(KernelError::Store(e)))
     }
 
     /// [`Kernel::purge`] where purge is not enabled: refused at once, the
@@ -1368,11 +1283,7 @@ impl<'k> Kernel<'k> {
         sampled: &Sampled,
     ) -> Result<Recorded, Failure<Infallible>> {
         let mut run = Run::new(self, sampled, letters);
-        let mut failed = run.relay_owed(port).await.err();
-        if let Err(met) = run.settle(port).await {
-            failed = Some(keep_failure(failed, met));
-        }
-        failed.map_or(Ok(()), Err).map_err(downstream)?;
+        run.relay_owed(port).await.map_err(downstream)?;
         let recorded = run.recorded;
         let projected = self.finish(Handled::Applied(recorded), port, letters, None);
         match projected.await? {
@@ -1394,7 +1305,8 @@ impl<'k> Kernel<'k> {
         at.is_ok_and(|at| at >= end)
     }
 
-    /// Run every registered projector over what was written.
+    /// A SIMPLE call's named projectors handed what was written
+    /// ([`Self::project_waited`]); every other reader is the bus's.
     async fn finish<R, S: Store>(
         &self,
         handled: Handled,
@@ -1402,62 +1314,36 @@ impl<'k> Kernel<'k> {
         letters: &CallLetters<'_>,
         waited: Option<&mut Waited<'_>>,
     ) -> Result<Handled, Failure<R>> {
-        let (steps, books) = match &handled {
-            Handled::Applied(recorded) => (recorded.steps.clone(), recorded.books.clone()),
+        let steps = match &handled {
+            Handled::Applied(recorded) => recorded.steps.clone(),
             Handled::Duplicate(..) => return Ok(handled),
         };
         let committed = Committed {
             steps: &steps,
             again: None,
         };
-        self.run_projectors(committed, port, letters, waited)
-            .await
-            .map_err(|failures| Failure::Projection {
-                committed: books,
-                failures,
-                dead_letters: Vec::new(),
-            })?;
+        self.project_waited(committed, port, letters, waited).await;
         Ok(handled)
     }
 
-    /// Every registered projector over the `committed` events of its
-    /// sources, in registration order, each handed each committed book
-    /// whole from its position on ([`Self::project_inline`]). A projector
-    /// stops at its first failure that holds a stream, the others go on.
-    /// The failures, by projector, once the
-    /// dead letters they raised are kept in a write of their own (a
-    /// projector's step has no caller left). A failure to keep them leaves
-    /// them the call's answer alone: the failed call is retried, a
-    /// duplicate, which runs the projectors again. A SIMPLE call's named
-    /// projectors are handed through `waited` instead ([`Self::project_named`]):
-    /// their failure is in it, the call's own, and never here.
-    async fn run_projectors<S: Store>(
+    /// The projectors `waited` names, if any, handed what the call
+    /// `committed` ([`Self::project_named`]): their failure is in it, the
+    /// call's own. Every other projector is fed by the bus (decision
+    /// 14.171).
+    async fn project_waited<S: Store>(
         &self,
         committed: Committed<'_>,
         port: &mut StorePort<'_, S>,
         letters: &CallLetters<'_>,
         waited: Option<&mut Waited<'_>>,
-    ) -> Result<(), Vec<(String, Report)>> {
-        let failures = self.project_all(committed, port, letters, waited).await;
-        if failures.is_empty() {
-            return Ok(());
-        }
-        let _unkept = port.write_letters(None).await;
-        Err(failures)
-    }
-
-    /// Every projector over `committed`: the failures, by projector, of
-    /// those `waited` does not name. A named one is handed what the call
-    /// committed through `waited` ([`Self::project_named`]).
-    async fn project_all<S: Store>(
-        &self,
-        committed: Committed<'_>,
-        port: &mut StorePort<'_, S>,
-        letters: &CallLetters<'_>,
-        mut waited: Option<&mut Waited<'_>>,
-    ) -> Vec<(String, Report)> {
-        let mut failures = Vec::new();
+    ) {
+        let Some(waited) = waited else {
+            return;
+        };
         for entry in self.registry.projectors() {
+            if !waited.waits_for(&entry.name) {
+                continue;
+            }
             let ours = |book: &&EventBook| {
                 !book.pages.is_empty()
                     && book
@@ -1465,61 +1351,11 @@ impl<'k> Kernel<'k> {
                         .as_ref()
                         .is_some_and(|c| entry.sources.contains(&c.aggregate))
             };
-            if let Some(waited) = waited.as_deref_mut().filter(|w| w.waits_for(&entry.name)) {
-                let books = committed.again.into_iter().chain(committed.steps);
-                let books: Vec<&EventBook> = books.filter(ours).collect();
-                self.project_named(port, entry, &books, letters, waited)
-                    .await;
-                continue;
-            }
-            if self.fed {
-                // The bus hands it the events, past its mark.
-                continue;
-            }
-            if let Err(error) = self
-                .project_inline(port, entry, committed.steps, letters)
-                .await
-            {
-                failures.push((entry.name.clone(), error));
-            }
+            let books = committed.again.into_iter().chain(committed.steps);
+            let books: Vec<&EventBook> = books.filter(ours).collect();
+            self.project_named(port, entry, &books, letters, waited)
+                .await;
         }
-        failures
-    }
-
-    /// `books`, those of `entry`'s sources, through the inline projector
-    /// `entry` ([`Self::project_committed`]): its first failure, which
-    /// stops it unless it passed the book (SKIP, or a book that does not
-    /// decode; decision 14.163), when the books after it flow at once.
-    async fn project_inline<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        entry: &ProjectorEntry,
-        books: &[EventBook],
-        letters: &CallLetters<'_>,
-    ) -> Result<(), Report> {
-        let ours = |book: &&EventBook| {
-            !book.pages.is_empty()
-                && (book.cover.as_ref()).is_some_and(|c| entry.sources.contains(&c.aggregate))
-        };
-        let mut failed = None;
-        for book in books.iter().filter(ours) {
-            let via = &mut Via::Inline;
-            let Err(error) = self
-                .project_committed(port, entry, book, letters, via)
-                .await
-            else {
-                continue;
-            };
-            let (Some(cover), Some(last)) = (book.cover.as_ref(), book.pages.last()) else {
-                continue;
-            };
-            let end = last.plain_sequence() + 1;
-            if !self.projector_past(port, entry, (cover, end)).await {
-                return Err(failed.unwrap_or(error));
-            }
-            failed.get_or_insert(error);
-        }
-        failed.map_or(Ok(()), Err)
     }
 
     /// `books`, what a SIMPLE call committed (a duplicate's own events
@@ -2091,9 +1927,6 @@ struct Run<'k> {
     failures: &'k HandlerFailures,
     /// What the runtime holds of its handlers' failures in memory.
     memory: Arc<RuntimeMemory>,
-    /// The streams to settle, and the path to each: each settled from
-    /// each of its policies' positions on.
-    queue: VecDeque<(Cover, Vec<Step>)>,
     recorded: Recorded,
     /// How a step's retryable failure is retried, and the timer.
     retry: OnRetryable,
@@ -2109,9 +1942,6 @@ struct Run<'k> {
     /// Who handed the step: a failure follows its setting only when
     /// served ([`Driver`](super::driver::Driver)).
     driver: super::driver::Driver,
-    /// The registry's receivers are the bus's ([`Kernel::fed_by_bus`]):
-    /// the run settles nothing of them.
-    fed: bool,
 }
 
 /// What the originating command's step came to.
@@ -2193,13 +2023,6 @@ pub(crate) async fn project_once(
     };
     let retryable = class(error.grpc as i32) == Class::BugRetryable;
     Err((error, retryable))
-}
-
-/// Whether `page` is owed by a policy at one of `positions` on a stream
-/// whose own fork is at `fork` (0 on main): at or past the position, and
-/// never below the fork, which is the parent's timeline (decision 14.107).
-fn owed_by(page: &EventPage, positions: &[u64], fork: u64) -> bool {
-    (positions.iter()).any(|held| page.plain_sequence() >= (*held).max(fork))
 }
 
 /// `error`, the store's last retryable failure ending an edition, as
@@ -2310,7 +2133,7 @@ enum Stepped {
     /// Its events are on this stream: it wrote them, or found them there
     /// already (a duplicate: they landed before, and the stream may still
     /// owe their readers). Either way the stream is settled.
-    Wrote(Cover),
+    Wrote,
     /// It has no event: a decision with none, a remote target's step, or a
     /// fact its destination dead-lettered.
     Nothing,
@@ -2325,7 +2148,6 @@ impl<'k> Run<'k> {
             failure: kernel.failure,
             failures: kernel.failures,
             memory: Arc::clone(&kernel.memory),
-            queue: VecDeque::new(),
             recorded: Recorded::default(),
             retry: kernel.retry,
             time: kernel.time,
@@ -2334,7 +2156,6 @@ impl<'k> Run<'k> {
             metrics: kernel.metrics,
             replaying: kernel.replaying.clone(),
             driver: super::driver::Driver::Served,
-            fed: kernel.fed,
         }
     }
 
@@ -2352,19 +2173,6 @@ impl<'k> Run<'k> {
     /// the application's.
     fn failure_of(&self, handler: &str) -> FailureSetting {
         self.failures.of(handler).unwrap_or(self.failure)
-    }
-
-    /// Keep in memory what `handler`'s step on `source` came to (decision
-    /// 14.165): `ran`, whatever it held there is released; failed with no
-    /// letter raised since `raised` (a retryable failure not retried, a
-    /// store failure), its position stays with no letter to say so, and the
-    /// stream is held in memory until a later step lands.
-    fn remember(&self, handler: &str, source: &Cover, ran: bool, raised: usize) {
-        match ran {
-            true => self.memory.release(handler, source),
-            false if self.letters.count() == raised => self.memory.hold(handler, source),
-            false => {}
-        }
     }
 
     /// What halts `handler`: its setting, and the runtime's memory of it.
@@ -2583,181 +2391,6 @@ impl<'k> Run<'k> {
         Ok(Origin::Wrote)
     }
 
-    /// Settle every queued stream, in order: each runs its policies, then
-    /// its process managers, on every event they have yet to handle; a
-    /// stream a step writes to is queued in its turn.
-    async fn settle<S: Store>(&mut self, port: &mut StorePort<'_, S>) -> Result<(), Failed> {
-        if self.fed {
-            // Every receiver is the bus's: what the steps wrote reaches
-            // them through it.
-            self.queue.clear();
-            return Ok(());
-        }
-        while let Some((source, path)) = self.queue.pop_front() {
-            self.settle_stream(port, &source, &path, None).await?;
-            self.settle_managers(port, &source, &path, None).await?;
-        }
-        Ok(())
-    }
-
-    /// Run `source`'s policies on its events, each event in order, each
-    /// policy in registration order, each policy on every event from its
-    /// own position on: in stream order (policies.md §1), so a position
-    /// never moves past an event its policy has not settled, whichever
-    /// step's write set the stream off. A policy whose position is past an
-    /// event has handled it. Every stream is settled, an edition's as main's: the
-    /// policies of its source aggregate react in the edition (decision
-    /// 14.107), from its fork on, never to the parent's events below it. A framework meta-event (an edition's fork) is never a
-    /// trigger: no policy is called for it (decision 14.106), nor for a
-    /// tombstone, whose position moves past it alone
-    /// ([`Run::pass_tombstone`]). Only an event
-    /// a policy is handed is upcast ([`Run::parts`]), one stored event at a
-    /// time: the parent's below an edition's fork, read with it, never is.
-    /// A failure dead-lettered and passed lets the run go on at once; one
-    /// that holds the position ends it ([`Run::went_on`]). `only`, when
-    /// set, names the one policy run (a catch-up of it,
-    /// [`Kernel::catch_up`]); the others are left as they are.
-    pub(super) async fn settle_stream<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        source: &Cover,
-        path: &[Step],
-        only: Option<&str>,
-    ) -> Result<(), Failed> {
-        let registry = self.registry;
-        let policies: Vec<_> = (registry.policies(&source.aggregate))
-            .filter(|policy| only.is_none_or(|name| policy.name() == name))
-            .collect();
-        if policies.is_empty() {
-            return Ok(());
-        }
-        let store = |e| (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
-        let mut positions = Vec::with_capacity(policies.len());
-        for policy in &policies {
-            positions.push(port.position(policy.name(), source).await.map_err(store)?);
-        }
-        // A policy parked on this stream, or halted, is handed nothing:
-        // its stream waits behind the letter holding it (decision 14.163).
-        let mut stopped = Vec::with_capacity(policies.len());
-        for (k, policy) in policies.iter().enumerate() {
-            let stops = self.stopped(port, policy.name(), source, positions[k]);
-            stopped.push(stops.await.map_err(store)?);
-        }
-        let owed = positions.iter().copied().min().unwrap_or_default();
-        let slice = port.read_from(source, owed).await.map_err(store)?;
-        let mut failed = None;
-        // An edition's run starts at its fork: below it is its parent's
-        // timeline, settled there. Its own fork is the highest read (a
-        // stream forked from an edition reads its ancestors' below it).
-        // The positions stay as read: each mark is conditional on them.
-        let fork = (slice.pages.iter().filter(|p| angzarr_ports::is_fork(p)))
-            .map(EventPage::plain_sequence)
-            .max()
-            .unwrap_or_default();
-        for page in &slice.pages {
-            if tombstone::is(page) {
-                for k in (0..policies.len()).filter(|k| !stopped[*k]) {
-                    let at = (source, page, fork);
-                    let name = policies[k].name();
-                    positions[k] = Self::pass_tombstone(port, name, at, positions[k]).await?;
-                }
-                continue;
-            }
-            if angzarr_router::page_event(page).is_none() || !owed_by(page, &positions, fork) {
-                continue;
-            }
-            let parts = self.parts(source, page, path).await?;
-            for (k, policy) in policies.iter().enumerate() {
-                if stopped[k] || !owed_by(page, &positions[k..=k], fork) {
-                    continue;
-                }
-                let trigger = (positions[k], parts.as_slice());
-                let raised = self.letters.count();
-                let ran = self.run_policy(port, policy, source, trigger, path).await;
-                self.remember(policy.name(), source, ran.is_ok(), raised);
-                let at = (policy.name(), source, page, self.letters.count() > raised);
-                // Settled: its mark moved the position past the trigger.
-                positions[k] = self.went_on(port, at, ran, &mut failed).await?;
-            }
-        }
-        failed.map_or(Ok(()), Err)
-    }
-
-    /// `handler`'s position past the tombstone `page` of `source`, if it
-    /// is owed it: a tombstone is no event a policy is called for, so its
-    /// position moves past it alone (as the bus moves a served policy's),
-    /// whether or not an event follows it. Returns the position after.
-    async fn pass_tombstone<S: Store>(
-        port: &mut StorePort<'_, S>,
-        handler: &str,
-        (source, page, fork): (&Cover, &EventPage, u64),
-        held: u64,
-    ) -> Result<u64, Failed> {
-        if !owed_by(page, &[held], fork) {
-            return Ok(held);
-        }
-        let next = page.plain_sequence() + 1;
-        let advance = Advance {
-            handler,
-            stream: source,
-            held,
-            next,
-        };
-        let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
-        port.pass(&advance).await.map_err(store)?;
-        Ok(next)
-    }
-
-    /// Where `handler`'s run over `source` goes after its step on `page`
-    /// came to `ran`: the position after the page when it landed, or when
-    /// it failed, was dead-lettered (`lettered`) and its position moved
-    /// past the page anyway (SKIP, or an input that does not parse: the
-    /// stream flows at once, decision 14.163), the failure kept in `failed`
-    /// for the call's answer (a store's over another, [`keep_failure`]). A
-    /// failure no letter records (a store's, a retryable one held) or one
-    /// that holds the position stops the run: the kept failure, or this
-    /// one.
-    pub(super) async fn went_on<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        (handler, source, page, lettered): (&str, &Cover, &EventPage, bool),
-        ran: Result<(), Failed>,
-        failed: &mut Option<Failed>,
-    ) -> Result<u64, Failed> {
-        let next = page.plain_sequence() + 1;
-        let Err(failure) = ran else {
-            return Ok(next);
-        };
-        let kept = keep_failure(failed.take(), failure);
-        if !lettered {
-            return Err(kept);
-        }
-        match port.position(handler, source).await {
-            Ok(at) if at >= next => {
-                *failed = Some(kept);
-                Ok(at)
-            }
-            _ => Err(kept),
-        }
-    }
-
-    /// Whether event handler `handler`, at `position` on `stream`, is handed
-    /// nothing there (decision 14.163): its stream parked, its park mark
-    /// naming a letter ([`StorePort::parked`]; decision 14.168), whatever
-    /// its setting now; or, under PARK and HALT, the handler halted, from
-    /// when the streams it has parked reach its failure setting's halt
-    /// until none is ([`RuntimeMemory`]; decision 14.165).
-    pub(super) async fn stopped<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        handler: &str,
-        stream: &Cover,
-        position: u64,
-    ) -> Result<bool, StoreError> {
-        let at = (handler, stream, position);
-        stopped_by(self.halts(handler), self.registry, port, at).await
-    }
-
     /// `page` of `source` as its aggregate's upcaster has it now: the
     /// event, or its split's parts (decision 14.123); as stored when the
     /// aggregate has no upcaster.
@@ -2777,74 +2410,6 @@ impl<'k> Run<'k> {
                 };
                 (path.to_vec(), StepError::Kernel(error))
             })
-    }
-
-    /// One policy on one stored event of `source` (`parts`, upcast: the
-    /// event, or its split's parts), through its angzarr-router
-    /// `PolicyComponent`, called once for the one stored event (decision
-    /// 46, Q3; a split's parts in one book, decision 14.123): each command
-    /// or fact it answers a step of its own, its position written after
-    /// the last (or alone, when no step writes it), then the dead letters
-    /// the step raised kept: a store failure keeping them is the step's
-    /// answer over its own failure ([`keep_failure`]), a lost letter never
-    /// hidden behind the failure it records. `held` is the policy's
-    /// position as its run holds it, which its mark is conditional on
-    /// ([`Advance`]).
-    async fn run_policy<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        policy: &PolicyEntry,
-        source: &Cover,
-        (held, parts): (u64, &[EventPage]),
-        path: &[Step],
-    ) -> Result<(), Failed> {
-        let ran = self.react(port, policy, source, (held, parts), path).await;
-        let at = parts.first().map_or(0, EventPage::plain_sequence);
-        let kept = port.write_letters(Some((source, at))).await;
-        match kept {
-            Ok(()) => ran,
-            Err(e) => {
-                let unkept = (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
-                Err(keep_failure(ran.err(), unkept))
-            }
-        }
-    }
-
-    /// [`Run::run_policy`]'s step itself. The kernel's refusal of the
-    /// policy's answer ([`check_outputs`]: a malformed or undeclared
-    /// output), the policy's own error ([`StepError::PolicyFailed`]) and a
-    /// handler's bug in one of its steps are the policy's bugs,
-    /// dead-lettered by their code and args, and the position follows the
-    /// failure setting ([`Run::past_bug`]; a fact its destination cannot
-    /// decode, and a destination's failure, move it past whatever that
-    /// says); a fact its destination dead-lettered is its step done; a command refused with a typed refusal goes to the
-    /// policy's ReactToRefusal ([`Run::refusal_step`]); one the framework
-    /// refuses is dead-lettered, never translated, and a destination's own
-    /// ABORTED is its bug ([`route::from_handler`]). Every output is dispatched,
-    /// whatever came of those before it (policies.md §5): the step answers
-    /// a store failure whatever failed before it, else the first failure
-    /// ([`keep_failure`]), and its position moves past the trigger as far
-    /// as every output's failure moves it ([`Run::output`]).
-    async fn react<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        policy: &PolicyEntry,
-        source: &Cover,
-        (held, parts): (u64, &[EventPage]),
-        path: &[Step],
-    ) -> Result<(), Failed> {
-        let position = [Advance {
-            handler: policy.name(),
-            stream: source,
-            held,
-            next: parts.first().map_or(0, EventPage::plain_sequence) + 1,
-        }];
-        let event = EventBook {
-            cover: Some(source.clone()),
-            pages: parts.to_vec(),
-            ..EventBook::default()
-        };
-        self.react_at(port, policy, &event, &position, path).await
     }
 
     /// [`Run::react`]'s step on `event`, `position` written as it says:
@@ -2961,7 +2526,7 @@ impl<'k> Run<'k> {
             }
         };
         let sender = (Component::policy(policy.name()), event);
-        let (error, moves) = match self.sent(port, sender, checked, positions, path).await {
+        let (error, moves) = match self.sent(port, sender, checked, positions).await {
             Ok(None) => return Ok(()),
             // A typed refusal goes to the policy's ReactToRefusal.
             Err((rejected, delivered)) => {
@@ -3142,12 +2707,6 @@ impl<'k> Run<'k> {
         refused
     }
 
-    fn enqueue(&mut self, stepped: Stepped, path: Vec<Step>) {
-        if let Stepped::Wrote(cover) = stepped {
-            self.queue.push_back((cover, path));
-        }
-    }
-
     /// Write `positions` as far as a failed output `moves` them: past the
     /// trigger (what cannot be parsed, a destination's failure), as the
     /// failure setting says ([`Run::past_bug`]), or not at all.
@@ -3254,8 +2813,7 @@ impl<'k> Run<'k> {
     }
 
     /// `checked`, an output `sender` sent for its trigger, as a step of its
-    /// own, `positions` written with it, what it wrote queued at `path`:
-    /// none when it is done (landed, or settled by its dead letter,
+    /// own, `positions` written with it, at `path`: none when it is done (landed, or settled by its dead letter,
     /// [`Run::settled_by_letter`], `positions` then written alone), what
     /// came of it ([`Unlanded`]), or its typed refusal with the output as
     /// delivered, for the sender's refusal path. One rule for an output
@@ -3267,15 +2825,11 @@ impl<'k> Run<'k> {
         sender: (Component<'_>, &EventBook),
         checked: Checked,
         positions: &[Advance<'_>],
-        path: &[Step],
     ) -> Result<Option<Unlanded>, (Rejected, Identified)> {
         let delivered = checked.identify(self.sampled);
         let raised = self.letters.count();
         let failure = match self.step(port, delivered.clone(), positions).await {
-            Ok(stepped) => {
-                self.enqueue(stepped, path.to_vec());
-                return Ok(None);
-            }
+            Ok(_stepped) => return Ok(None),
             Err(failure) => failure,
         };
         if self.settled_by_letter(&delivered, &failure, raised) {
@@ -3589,7 +3143,7 @@ impl<'k> Run<'k> {
                 }
                 return Ok(match events.pages.is_empty() {
                     true => Stepped::Nothing,
-                    false => Stepped::Wrote(cover),
+                    false => Stepped::Wrote,
                 });
             }
             Deduplicated::Novel(novel) => novel,
@@ -3613,7 +3167,7 @@ impl<'k> Run<'k> {
         self.recorded
             .keep(&cover, contextual.into_history(history, &pages));
         self.record(cover.clone(), head, pages);
-        Ok(Stepped::Wrote(cover))
+        Ok(Stepped::Wrote)
     }
 
     /// A remote coordinator's `events` for a step it handled, as the
@@ -3792,9 +3346,9 @@ fn edition_ended(failure: &Failure<Rejected>) -> bool {
     angzarr_coordinator_base::rules::skips_fact(reason)
 }
 
-/// Everything a chain recorded, every stream, after commit: angzarr's
-/// `CommandResponse.events`, one `EventBook` per stream here, since a chain
-/// touches several. It holds the pages as written, and each stream's
+/// Everything a call or a step recorded, every stream, after commit:
+/// angzarr's `CommandResponse.events`, one `EventBook` per stream here,
+/// since a step's outputs touch several. It holds the pages as written, and each stream's
 /// history as its last step loaded it; their typed events and states are
 /// decoded only when asked for ([`Recorded::events`], [`Recorded::state`]).
 #[derive(Default)]
@@ -3814,8 +3368,9 @@ pub struct Recorded {
 
 impl Recorded {
     /// Each committed step's events, one book per step (a step that wrote
-    /// no event is not listed), in the order written: the command's first,
-    /// then each policy step's and refusal fact's.
+    /// no event is not listed), in the order written: a call's, its
+    /// command's alone (its receivers are the bus's, decision 14.171); a
+    /// step the bus ran, each output's and refusal fact's it sent.
     pub fn steps(&self) -> &[EventBook] {
         &self.steps
     }

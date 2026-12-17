@@ -1887,7 +1887,7 @@ pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u6
 /// `handler` caught up on every stream it is behind on, as an operator
 /// triggers it (decision 14.166): a start catches nothing up, and a test
 /// that wants a handler's owed work run asks for it. Each stream's answer.
-pub fn triggered<S: Store + angzarr_ports::ListStreams + angzarr_ports::Processed>(
+pub fn triggered<S: Fed + angzarr_ports::ListStreams>(
     kernel: &crate::Kernel<'_>,
     store: &S,
     handler: &str,
@@ -1949,7 +1949,9 @@ pub fn caught_up(store: &impl Store, registry: &Registry, stream: &Cover) {
     let projectors = (registry.projectors().iter())
         .filter(|projector| projector.sources.contains(&stream.aggregate))
         .map(|projector| projector.name.as_str());
-    let policies = registry.policies(&stream.aggregate).map(|p| p.name());
+    let policies = (registry.all_policies())
+        .filter(|p| p.sources().contains(&stream.aggregate))
+        .map(|p| p.name());
     for reader in policies.chain(projectors) {
         crate::testing::mark(store, reader, sref(stream), head)
             .ready()

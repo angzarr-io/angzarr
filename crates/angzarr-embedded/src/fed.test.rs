@@ -85,12 +85,11 @@ fn registered(seen: &Seen) -> Registry {
     registry
 }
 
-/// A kernel whose registry is fed by the bus: no retry, letters logged.
+/// A kernel: no retry, letters logged.
 fn fed<'k>(registry: &'k Registry, letters: &'k MemoryDeadLetters) -> Kernel<'k> {
     Kernel::new(registry)
         .log_with(letters)
         .on_retryable(no_retries())
-        .fed_by_bus()
 }
 
 /// The bus over `store` on `kernel`, every receiver of the registry

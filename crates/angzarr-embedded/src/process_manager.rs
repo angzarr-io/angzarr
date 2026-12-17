@@ -20,7 +20,7 @@
 //! step is done. A refusal of a command it sent is wrapped the same way,
 //! as `RecordRefusal`.
 
-use angzarr_ports::{is_fork, OutboxEntry};
+use angzarr_ports::OutboxEntry;
 use angzarr_proto::v1::{fact_page, EventMeta, FactPage, Produced, ReferenceBook, Snapshot};
 use angzarr_router::EventMetaExt;
 
@@ -56,7 +56,7 @@ impl Run<'_> {
     /// a step's own, whatever failed before it (owner's ruling,
     /// 2026-12-12). An entry whose trigger is no longer read is left; one
     /// whose trigger does not upcast is left too, its failure answered, as
-    /// a step's on that trigger is ([`Run::settle_managers`]). One whose
+    /// a step's on that trigger is. One whose
     /// bytes do not decode is dead-lettered and cleared, never relayed
     /// ([`Run::undecodable`]).
     pub(super) async fn relay_owed<S: Store>(
@@ -154,60 +154,6 @@ impl Run<'_> {
         let at = placed_at(&entry.trigger);
         port.clear_entry(owner.name(), &entry.id, (at, None), false)
             .await
-    }
-
-    /// Run `source`'s process managers on its events, each from its own
-    /// position on, in stream order: as a policy's, a framework meta-event
-    /// is never a trigger, an edition's run starts at its fork (below it is
-    /// its parent's timeline, handled there; decision 14.107), and a step
-    /// that fails moves or holds the position, and goes on or ends the
-    /// run, as a policy's does ([`Run::went_on`]); one
-    /// parked on the stream, or halted, is handed nothing (decision
-    /// 14.163). `only`, when set, names the one process manager run (a
-    /// catch-up of it, [`Kernel::catch_up`]).
-    pub(super) async fn settle_managers<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        source: &Cover,
-        path: &[Step],
-        only: Option<&str>,
-    ) -> Result<(), Failed> {
-        let registry = self.registry;
-        let store = |e| (path.to_vec(), StepError::Kernel(KernelError::Store(e)));
-        let mut failed = None;
-        let managers = (registry.process_managers(&source.aggregate))
-            .filter(|manager| only.is_none_or(|name| manager.name == name));
-        for manager in managers {
-            let mut held = port.position(&manager.name, source).await.map_err(store)?;
-            // Parked on this stream, or halted: handed nothing (decision
-            // 14.163).
-            let stopped = self.stopped(port, &manager.name, source, held);
-            if stopped.await.map_err(store)? {
-                continue;
-            }
-            let slice = port.read_from(source, held).await.map_err(store)?;
-            // The stream's own fork is the highest read (a stream forked
-            // from an edition reads its ancestors' below it). The position
-            // stays as read: each mark is conditional on it.
-            let fork = (slice.pages.iter().filter(|p| is_fork(p)))
-                .map(EventPage::plain_sequence)
-                .max()
-                .unwrap_or_default();
-            for page in &slice.pages {
-                let event = angzarr_router::page_event(page).is_some();
-                if !event || tombstone::is(page) || page.plain_sequence() < fork {
-                    continue;
-                }
-                let parts = self.parts(source, page, path).await?;
-                let raised = self.letters.count();
-                let ran = (self.run_manager(port, manager, source, (held, &parts), path)).await;
-                self.remember(&manager.name, source, ran.is_ok(), raised);
-                let lettered = self.letters.count() > raised;
-                let at = (manager.name.as_str(), source, page, lettered);
-                held = self.went_on(port, at, ran, &mut failed).await?;
-            }
-        }
-        failed.map_or(Ok(()), Err)
     }
 
     /// `manager`'s step on one stored event of `source` (`parts`, upcast),
@@ -348,7 +294,6 @@ impl Run<'_> {
             }
             if !managed.pages.is_empty() {
                 self.record(instance.clone(), head, managed.pages);
-                self.queue.push_back((instance, path.to_vec()));
             }
             return self
                 .relay_entries(
@@ -528,7 +473,7 @@ impl Run<'_> {
                 stream: order.cover().clone(),
                 cause: order.trigger().clone(),
             });
-            let sent = Box::pin(self.send_owed(port, owner, (book, &order, entry), &path));
+            let sent = Box::pin(self.send_owed(port, owner, (book, &order, entry)));
             let (done, error, clearing) = sent.await;
             if done {
                 let at = placed_at(order.trigger());
@@ -562,15 +507,12 @@ impl Run<'_> {
     /// parks the trigger's stream as its setting says ([`Run::parked_after`];
     /// decision 14.168). A fact not recorded and a failure the kernel would run
     /// again leave the entry pending; so does a policy's refused command, whose entry
-    /// its refusal callback's answer replaces ([`Run::translated`]). What
-    /// a policy's output wrote is queued at `path`, a process manager's at
-    /// none.
+    /// its refusal callback's answer replaces ([`Run::translated`]).
     async fn send_owed<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
         (book, order, entry): (&EventBook, &Order, &OutboxEntry),
-        path: &[Step],
     ) -> (bool, Option<StepError>, Clearing) {
         let checked = match order.check_logged(self.registry.catalog(), self.letters, book) {
             Ok(checked) => checked,
@@ -582,12 +524,8 @@ impl Run<'_> {
                 )
             }
         };
-        let queued = match owner {
-            OutboxOwner::Policy(_) => path,
-            OutboxOwner::Manager(_) => &[],
-        };
         let sender = (owner.component(), book);
-        let (rejected, delivered) = match self.sent(port, sender, checked, &[], queued).await {
+        let (rejected, delivered) = match self.sent(port, sender, checked, &[]).await {
             Ok(Some(Unlanded::SendersBug(error))) => {
                 let parks = Clearing {
                     parks: true,
@@ -744,7 +682,6 @@ impl Run<'_> {
             }
             if !managed.pages.is_empty() {
                 self.record(instance.clone(), head, managed.pages);
-                self.queue.push_back((instance, Vec::new()));
             }
             let relayed = self
                 .relay_entries(

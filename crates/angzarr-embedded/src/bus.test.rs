@@ -857,17 +857,19 @@ fn bookkeeping() -> angzarr_bus::Subscription<Box<dyn DynProjectorHandler>, BusP
     angzarr_bus::Subscription::policy(n(1), crate::toys::bus_policy(crate::toys::Bookkeeping))
 }
 
-/// A policy is inline or on a bus, never both: a bus refuses one the
-/// kernel's registry runs, one whose source is remote, and a second
-/// subscription of one name; a projector of a remote source is refused
-/// too.
+/// A policy is subscribed once: a bus refuses one the kernel's registry
+/// holds once the registry is subscribed, one whose source is remote, and
+/// a second subscription of one name; a projector of a remote source is
+/// refused too. Guards one receiver run in two places, each skipping what
+/// the other handled.
 #[test]
-fn a_bus_refuses_a_policy_run_inline_or_of_a_remote_source() {
+fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     let store = MemoryStore::new();
-    let mut inline = registry();
-    inline.declared_policy(crate::toys::Bookkeeping).unwrap();
-    let kernel = Kernel::new(&inline);
+    let mut held = registry();
+    held.declared_policy(crate::toys::Bookkeeping).unwrap();
+    let kernel = Kernel::new(&held);
     let mut bus = bus_on(&store, &kernel, &Never);
+    bus.registered().unwrap();
     assert_eq!(
         bus.subscribe(bookkeeping()).err(),
         Some(Misconfigured::ComponentRegistered {
@@ -905,30 +907,32 @@ fn a_bus_refuses_a_policy_run_inline_or_of_a_remote_source() {
     );
 }
 
-/// A policy on the bus is a chain's step: its outputs land with the ids an
-/// inline policy's would have, the inline projectors are run on what they
-/// wrote, its position is an inline policy's, and `Kernel::resume`, which
-/// settles what it sends as the registry's policies, owes it nothing.
+/// A policy on the bus is a chain's step: its outputs land with the ids
+/// derived from their triggers, the registry's projectors on the same bus
+/// are handed what they wrote, its position is kept, and
+/// `Kernel::resume`, which relays only what the outbox owes, owes it
+/// nothing.
 #[tokio::test]
-async fn a_policy_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone() {
+async fn a_policy_on_the_bus_steps_as_a_chain_and_resume_leaves_it_alone() {
     let store = MemoryStore::new();
     let mut registry = registry();
     let books = Worker::new("books");
     registry
         .handler_projector(&["ledger"], books.clone())
         .unwrap();
+    let before = crate::angzarr_ports::Changes::changes_cursor(&store)
+        .await
+        .unwrap();
     opened(&store, &crate::toys::registry(), 1, 5);
     let kernel = Kernel::new(&registry);
-    let mut bus = Bus::new(Host::new(&store, &kernel, &Never, EVERY, FULL));
+    let host = Host::new(&store, &kernel, &Never, EVERY, FULL);
+    let mut bus = Bus::driven(host.restarting(&store, &store));
+    bus.registered().unwrap();
     bus.subscribe(bookkeeping()).unwrap();
-    let asked = drain(&mut bus).await;
-    assert_eq!(handled(&asked), 2);
+    let since = angzarr_bus::Since::After(&before);
+    bus.drive(since, |_| {}).await.unwrap();
     assert_eq!(ledger_records(&store), [0, 1]);
-    assert_eq!(
-        books.done().len(),
-        2,
-        "the inline projector saw each record"
-    );
+    assert_eq!(books.done().len(), 2, "the projector saw each record");
     let account = cover("account", 1);
     for (page, sequence) in pages(&store, &ledger()).iter().zip(0..) {
         let trigger = crate::v1::EventRef {
@@ -953,8 +957,8 @@ async fn a_policy_on_the_bus_steps_as_an_inline_one_and_resume_leaves_it_alone()
     assert_eq!(ledger_records(&store), [0, 1]);
 }
 
-/// A policy registered inline, then served by a bus, keeps its place: the
-/// bus hands it only what the inline runs had not.
+/// A policy whose place a bus kept, later served by another bus, keeps
+/// it: the second bus hands it only what the first had not.
 #[tokio::test]
 async fn a_policy_moved_from_inline_to_the_bus_keeps_its_place() {
     let store = MemoryStore::new();
@@ -4179,18 +4183,18 @@ async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answ
     }
 }
 
-/// A process manager is inline or on a bus, never both: a bus refuses one
-/// the registry runs; and its instances' aggregate is its own, so a bus
-/// refuses one whose aggregate another component holds.
+/// A process manager is subscribed once: a bus refuses one the registry
+/// holds once the registry is subscribed; and its instances' aggregate is
+/// its own, so a bus refuses one whose aggregate another component holds.
 #[test]
-fn a_bus_refuses_a_process_manager_run_inline_or_of_a_taken_aggregate() {
+fn a_bus_refuses_a_process_manager_registered_twice_or_of_a_taken_aggregate() {
     let store = MemoryStore::new();
-    let mut inline = registry();
-    inline
-        .described_process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
+    let mut held = registry();
+    held.described_process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
         .unwrap();
-    let kernel = Kernel::new(&inline);
+    let kernel = Kernel::new(&held);
     let mut bus = bus_on(&store, &kernel, &Never);
+    bus.registered().unwrap();
     assert_eq!(
         bus.subscribe(onboarding(&Onboarding::default())).err(),
         Some(Misconfigured::ComponentRegistered {
@@ -4220,12 +4224,12 @@ fn entry_of(served: &BusPolicy) -> &crate::registry::PolicyEntry {
 }
 
 /// The owner's ruling (detect at build): a bus subscription's name keys
-/// its positions as an inline reader's does, so a subscription named as
-/// any reader the registry runs inline (a policy, a projector, a process
-/// manager) would share its position, each skipping what the other
-/// handled. The bus refuses it, whatever the two kinds.
+/// its positions as a registry reader's does, so a subscription named as
+/// any reader of the registry (a policy, a projector, a process manager)
+/// would share its position, each skipping what the other handled. With
+/// the registry subscribed, the bus refuses it, whatever the two kinds.
 #[test]
-fn a_bus_refuses_a_subscription_named_as_an_inline_reader_of_another_kind() {
+fn a_bus_refuses_a_subscription_named_as_a_registry_reader_of_another_kind() {
     let store = MemoryStore::new();
     let refused = |name: &str| {
         Some(Misconfigured::ComponentRegistered {
@@ -4242,16 +4246,15 @@ fn a_bus_refuses_a_subscription_named_as_an_inline_reader_of_another_kind() {
         )
     };
 
-    let mut inline = registry();
-    inline.declared_policy(crate::toys::Bookkeeping).unwrap();
-    inline
-        .described_process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
+    let mut held = registry();
+    held.declared_policy(crate::toys::Bookkeeping).unwrap();
+    held.described_process_manager(onboarding_descriptor(ONBOARDING), Onboarding::default())
         .unwrap();
-    inline
-        .handler_projector(&["account"], Worker::new("viewed"))
+    held.handler_projector(&["account"], Worker::new("viewed"))
         .unwrap();
-    let kernel = Kernel::new(&inline);
+    let kernel = Kernel::new(&held);
     let mut bus = bus_on(&store, &kernel, &Never);
+    bus.registered().unwrap();
     assert_eq!(
         bus.subscribe(projector("bookkeeping")).err(),
         refused("bookkeeping")
@@ -4268,21 +4271,22 @@ fn a_bus_refuses_a_subscription_named_as_an_inline_reader_of_another_kind() {
         .unwrap();
     let kernel = Kernel::new(&viewing);
     let mut bus = bus_on(&store, &kernel, &Never);
+    bus.registered().unwrap();
     assert_eq!(bus.subscribe(bookkeeping()).err(), refused("bookkeeping"));
 }
 
-/// A subscription of a name no inline reader holds is subscribed beside
+/// A subscription of a name no registry reader holds is subscribed beside
 /// them: the check refuses a shared name only.
 #[test]
-fn a_bus_subscribes_a_subscription_of_its_own_name_beside_inline_readers() {
+fn a_bus_subscribes_a_subscription_of_its_own_name_beside_registry_readers() {
     let store = MemoryStore::new();
-    let mut inline = registry();
-    inline.declared_policy(crate::toys::Bookkeeping).unwrap();
-    inline
-        .handler_projector(&["account"], Worker::new("viewed"))
+    let mut held = registry();
+    held.declared_policy(crate::toys::Bookkeeping).unwrap();
+    held.handler_projector(&["account"], Worker::new("viewed"))
         .unwrap();
-    let kernel = Kernel::new(&inline);
+    let kernel = Kernel::new(&held);
     let mut bus = bus_on(&store, &kernel, &Never);
+    bus.registered().unwrap();
     work(&mut bus, &Worker::new("worker"), 1).unwrap();
 }
 

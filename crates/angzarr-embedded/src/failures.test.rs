@@ -1,6 +1,7 @@
 //! The failure setting's halt and what the runtime keeps of it in memory
 //! (decisions 14.163 and 14.165).
 
+use std::future::Future;
 use std::num::NonZeroU32;
 
 use angzarr_ports::metrics::{Recorder, Unmeasured};
@@ -189,4 +190,27 @@ fn each_halt_and_its_clearing_is_gauged_once() {
     assert!(!memory.halted("p", (park, 0), &recorder));
     assert_eq!(recorder.halted("p"), Some(false));
     assert_eq!(recorder.measures().len(), 2, "one per change");
+}
+
+/// Why: two drives over one store in the sync configuration (a call's and
+/// a triggered catch-up's, or two calls') each hand a stream from its
+/// mark; run at once, both hand the same events. A drive's turn is the
+/// store's alone: the second waits, forced here by polling it while the
+/// first is held, and takes its turn once the first ends.
+#[test]
+fn a_drive_waits_for_the_turn_before_it_to_end() {
+    let memory = RuntimeMemory::new();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let first = std::pin::pin!(memory.turn());
+    let std::task::Poll::Ready(first) = first.poll(&mut cx) else {
+        panic!("no drive holds the turn: the first takes it");
+    };
+    let mut second = std::pin::pin!(memory.turn());
+    assert!(
+        second.as_mut().poll(&mut cx).is_pending(),
+        "the first holds it"
+    );
+    assert!(second.as_mut().poll(&mut cx).is_pending(), "still held");
+    drop(first);
+    assert!(second.as_mut().poll(&mut cx).is_ready(), "its turn now");
 }

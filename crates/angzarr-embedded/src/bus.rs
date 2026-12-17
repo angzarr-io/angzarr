@@ -13,7 +13,7 @@
 //!
 //! - **A projector's item** is upcast (a failed upcast is held), handed as
 //!   one event (a fork page is passed over, its sequence counted), and its
-//!   failure classed as an inline projector's is: a retryable one retried
+//!   failure classed by the kernel: a retryable one retried (served)
 //!   to the kernel's cap, then dead-lettered and passed; any other
 //!   dead-lettered at once (`Kernel::project_served`). A purged stream's
 //!   tombstone is such an event.
@@ -21,25 +21,23 @@
 //!   (`Kernel::react_served`): the kernel reacts, routes and stamps the
 //!   outputs (their ids `ids::reaction_id`'s), writes them to the
 //!   outbox with the policy's position past the event in one write, then
-//!   relays them (each a step in its target, then cleared), and settles
-//!   what they wrote (the targets' inline policies and the inline
-//!   projectors). A crash after the write leaves the entries pending:
+//!   relays them (each a step in its target, then cleared); what they
+//!   wrote is the bus's to hand on, as any write's. A crash after the write leaves the entries pending:
 //!   they are relayed when the policy is next served, and the policy is
 //!   not run again for that event. Its failure is the kernel's
 //!   (dead-lettered, the position past it under
 //!   its position as its failure setting says,
 //!   [`OnHandlerFailure`](super::OnHandlerFailure), or held).
 //! - **A process manager's item is its step** (`Kernel::manage_served`),
-//!   served as a policy's is: the kernel's inline step, its events, its
+//!   served as a policy's is: the kernel's step, its events, its
 //!   position past the event and its outputs written to the outbox in one
-//!   write, then each output sent and its entry cleared, and what was
-//!   written settled. An output left owed is sent when the process manager
+//!   write, then each output sent and its entry cleared. An output left owed is sent when the process manager
 //!   is next served.
-//! - **A policy or process manager on the bus** ([`BusPolicy`]) is one the
-//!   registry does not hold, never both: no chain runs it, and
-//!   [`Kernel::resume`](super::Kernel::resume) does not touch it. Its
-//!   position is an inline one's (the next sequence, under its name), so
-//!   one moved between the two keeps its place.
+//! - **Every receiver is the bus's** (decision 14.171): the registry's,
+//!   subscribed by [`Bus::registered`], and any [`BusPolicy`] or projector
+//!   subscribed beside them under a name of its own. A position is the
+//!   next sequence under the receiver's name, so a driven bus and a served
+//!   one over the same store share it.
 //! - **A triggered catch-up of a handler on the bus**
 //!   ([`Kernel::catch_up`](super::Kernel::catch_up),
 //!   [`Kernel::behind_streams`](super::Kernel::behind_streams)) is asked
@@ -546,9 +544,9 @@ where
     type Refused = Misconfigured;
     type Error = KernelError;
 
-    /// Refused for a name another subscription on the bus has, or a reader
-    /// the kernel's registry runs inline has (a policy, a projector or a
-    /// process manager: never both, and never two readers of one name)
+    /// Refused for a name another subscription on the bus has, the
+    /// registry's readers' included once [`Bus::registered`] subscribed
+    /// them (never two readers of one name)
     /// ([`Misconfigured::ComponentRegistered`]: the name keys its
     /// positions), and for a remote source ([`Misconfigured::RemoteSource`]:
     /// its events are its coordinator's). A policy whose positions
@@ -589,12 +587,12 @@ where
     /// the names subscribed (decision
     /// 14.171): each policy and process manager over its sources, one at a
     /// time, and each projector over its sources, the registry's own
-    /// handlers under their own names, so their positions are the ones a
-    /// receiver run in the call kept. Registered once, a receiver is the
-    /// same whether this bus is served or driven, over any transport.
-    /// Refused unless the kernel's receivers are fed by the bus
-    /// ([`Kernel::fed_by_bus`](super::Kernel::fed_by_bus);
-    /// [`Misconfigured::ComponentRegistered`]): a receiver is run in one
+    /// handlers under their own names, so a driven bus and a served one
+    /// over the same store keep one position per receiver. Registered
+    /// once, a receiver is the same whether this bus is served or driven,
+    /// over any transport.
+    /// A receiver subscribed again by name is refused
+    /// ([`Misconfigured::ComponentRegistered`]): a receiver is run in one
     /// place.
     pub fn registered(&mut self) -> Result<Vec<String>, Misconfigured> {
         use angzarr_bus::Bus as _;
@@ -666,16 +664,6 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     ) -> Result<Admitted, Misconfigured> {
         let registry = self.kernel.registry();
         let catalog = registry.catalog();
-        let name = match handler {
-            Handler::Projector { projector, .. } => projector.name(),
-            Handler::Policy(policy) => policy.name(),
-        };
-        // A receiver the registry holds is the bus's only when the kernel
-        // is fed by it (`Bus::registered`): never in two places.
-        let fed = self.kernel.is_fed_by_bus();
-        if registry.reads_as(name) && !fed {
-            return Err(self.taken(name));
-        }
         let admitted = match handler {
             Handler::Projector { scope, projector } => Admitted {
                 name: projector.name().to_string(),
@@ -685,7 +673,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                 let name = policy.name().to_string();
                 if let Served::Manager(entry) = &policy.served {
                     let owned = &entry.aggregate;
-                    let registered = fed && registry.reads_as(&name);
+                    let registered = registry.reads_as(&name);
                     if !registered && (catalog.is_here(owned) || catalog.is_remote(owned)) {
                         return Err(Misconfigured::AlreadyRegistered {
                             aggregate: owned.clone(),

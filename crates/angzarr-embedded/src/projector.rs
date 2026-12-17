@@ -6,17 +6,15 @@
 //! remote one (a child's `ProjectorService`, the host's) are the same
 //! port, and run any of these ways:
 //!
-//! - **inline**, registered in the [`Registry`](super::Registry)
+//! - **registered** in the [`Registry`](super::Registry)
 //!   ([`Registry::projector`](super::Registry::projector),
 //!   [`Registry::described_projector`](super::Registry::described_projector)):
-//!   the kernel hands it each step's
-//!   committed book of its sources and awaits it before the call returns
-//!   ([`Kernel::handle`](super::Kernel::handle)), from the position it
-//!   records per stream in the store, as a policy does: what it was not
-//!   handed below a commit (another process's, or history from before it
-//!   was registered) first; a stream no event arrives on is caught up
-//!   only when an operator triggers it
-//!   ([`Kernel::catch_up`](super::Kernel::catch_up), decision 14.166);
+//!   the bus hands it its sources' events, an event at a time, from the
+//!   position it records per stream in the store, as a policy does,
+//!   driven after the call when the host serves no bus (decision 14.171);
+//!   a stream no event arrives on is caught up only when an operator
+//!   triggers it ([`Kernel::catch_up`](super::Kernel::catch_up), decision
+//!   14.166);
 //! - **catch-up**, a [`CatchUp`] the application runs, a step at a time
 //!   ([`CatchUp::step`], [`CatchUp::step_if_changed`]) or as a loop
 //!   ([`CatchUp::follow`]), on its own runtime: no thread of its own,

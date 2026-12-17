@@ -1139,16 +1139,14 @@ fn asked(w: &mut Coordinator, name: String) {
 pub(crate) fn read(w: &mut Coordinator, name: &str) {
     let runtime = runtime();
     let builder = app_of(w, &runtime);
-    // An inline projector failing, or an inline policy whose failed
-    // trigger stays owed, still holds its stream in the memory
-    // of the runtime that ran it (decision 14.165), which a start never
-    // rebuilds (decision 14.166): the App catches it up, as an operator
-    // triggers it, so its own memory holds what the Givens' runtime did.
-    let failing: Vec<String> = (w.readied.inline.iter())
-        .filter(|p| !p.failing.lock().unwrap().is_empty())
-        .map(|p| p.name.clone())
-        .chain(w.readied.inline_owed.iter().cloned())
-        .collect();
+    // A stream a driven receiver holds is in the memory of the runtime
+    // that ran it (decision 14.165), which a start does not rebuild: an
+    // inline projector's failing event, committed after the Givens'
+    // restart read, is handed again by the App's start drive, which holds
+    // it as the Givens' runtime did; an inline policy's failed trigger,
+    // its letter written, is caught up by the App, as an operator
+    // triggers it.
+    let failing: Vec<String> = w.readied.inline_owed.clone();
     // A served handler's start catches nothing up either (decision
     // 14.166): what the Givens wrote for it to fail on (the letters and
     // held streams the read waits for) is handed by a catch-up the App is

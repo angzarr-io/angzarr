@@ -347,8 +347,12 @@ fn under_skip_one_call_projects_what_follows_a_failure() {
         .map(|c| (c.outcome, c.dead_lettered))
         .collect();
     let caught_up = crate::CatchUpOutcome::CaughtUp;
-    assert_eq!(outcomes, [(caught_up, 1), (caught_up, 0)], "one call, both");
-    assert_eq!(log.letters().len(), 1);
+    assert_eq!(
+        outcomes,
+        [(caught_up, 2), (caught_up, 0)],
+        "one call, both; each failing event dead-lettered, an event at a time"
+    );
+    assert_eq!(log.letters().len(), 2);
     assert_eq!(position(&store, "summary", &cover("account", 1)), 2);
     assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1], "same call");
 }

@@ -85,20 +85,20 @@
 //!
 //! Each step is ONE atomic write to the store (no unit of work): one
 //! stream's events at the length it was loaded at, with the step's
-//! positions. Then every [`Policy`] for the source's aggregate runs, through
-//! angzarr-router's `PolicyComponent` (a `PolicyDispatch`, or a policy in
-//! another process), once per written event, each of its commands and facts
-//! a step of its own in its target, with the policy's position written
-//! with it; a step that
-//! fails keeps every write before it ([`Failure`], with the path to the
-//! failing [`Step`]), and what is owed is run by position when its stream's
-//! next event arrives, or by a catch-up an operator triggers
-//! ([`Kernel::catch_up`], decision 14.166). Projectors run on written events only, inline
-//! ([`Registry::described_projector`]), caught up from the store
-//! ([`CatchUp`]), or served from it an event at a time by a pool of
-//! instances ([`Bus`]); a policy or a process manager may be served by a
-//! bus instead of inline ([`BusPolicy`]: [`Bus`] is angzarr core's bus
-//! interface). A reaction's trigger edge, which no event records, is the
+//! positions. Every receiver of what it wrote is fed by the bus ([`Bus`],
+//! angzarr core's bus interface; decision 14.171), driven after the call
+//! when the host serves none, or served: every [`Policy`] for the source's
+//! aggregate, through angzarr-router's `PolicyComponent` (a
+//! `PolicyDispatch`, or a policy in another process), once per written
+//! event, each of its commands and facts a step of its own in its target,
+//! with the policy's position written with it; a step that fails keeps
+//! every write before it and is reported, never the caller's, and what is
+//! owed is run by position when its stream's next event arrives, or by a
+//! catch-up an operator triggers ([`Kernel::catch_up`], decision 14.166).
+//! Projectors run on written events only: the registry's
+//! ([`Registry::described_projector`]) and any subscribed beside them
+//! ([`BusPolicy`] for a policy or process manager), handed an event at a
+//! time by the bus, or caught up from the store ([`CatchUp`]). A reaction's trigger edge, which no event records, is the
 //! reaction's own causation, for tracing.
 
 mod aggregate;
@@ -245,7 +245,7 @@ pub use error::{
     StepError, UpcastError, UpcasterUndescribed,
 };
 pub use failures::{
-    FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
+    DriveTurn, FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::{

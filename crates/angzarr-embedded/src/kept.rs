@@ -10,9 +10,6 @@
 //! store is a position, and nothing is cached between asks. Wherever the
 //! runtime needs its position it asks:
 //!
-//! - **inline** ([`Kernel::handle`](super::Kernel::handle)): before it hands
-//!   a committed book, one stream asked ([`next_of`]); after the projector
-//!   answers, nothing is written but the call's dead letters;
 //! - **on a bus**: its subscription's tracker is [`KeptPositions`], which
 //!   lists the projector's positions where a serve reads its marks, asks
 //!   it for one stream's where a drive reads that stream's mark, and

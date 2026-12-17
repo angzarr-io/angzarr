@@ -115,9 +115,10 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
     );
 }
 
-/// The application's purge is the kernel's: a purge the host makes appends
-/// the tombstone through the same call that announces it to the registry's
-/// projectors, so no embedder purges on the store behind the kernel's back.
+/// The application's purge is the kernel's: a purge the host makes removes
+/// the stream's events and appends its tombstone, which its readers are
+/// then handed as any event, so no embedder purges on the store behind the
+/// kernel's back.
 #[cfg(feature = "purge")]
 #[tokio::test(flavor = "multi_thread")]
 async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
@@ -2159,15 +2160,14 @@ mod parts {
         }
     }
 
-    /// Why: an inline projector's retryable failure with retrying off holds
-    /// its stream in the runtime's memory, which no letter and no commit
-    /// records (decision 14.165): a host waiting on the projector's
-    /// readiness must still be woken by the hold, never left waiting on a
-    /// store that did not change. Here the event is stored by another
-    /// writer, the wait armed, and a catch-up holds the stream writing
-    /// nothing.
+    /// Why: a host waiting on a projector's readiness must be woken by a
+    /// hold a triggered catch-up leaves, never left waiting on a stream no
+    /// event of arrives on. Here the event is stored by another writer, the
+    /// wait armed, and the catch-up (a served bus's semantics, its retry
+    /// budget zero with retrying off) gives the retryable failure up at
+    /// once, its letter parking the stream.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_host_waiting_on_readiness_is_woken_by_an_inline_transient_hold() {
+    async fn a_host_waiting_on_readiness_is_woken_by_a_catch_ups_hold() {
         use angzarr_embedded::v1::ReadinessCondition;
         let store = MemoryStore::new();
         let mut registry = Registry::new();
@@ -2217,7 +2217,7 @@ mod parts {
             .expect("a projector");
         assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
         assert_eq!(held.held_streams, [cover("left", 1)]);
-        assert_eq!(held.unreplayed_letters, 0, "no letter records it");
+        assert_eq!(held.unreplayed_letters, 1, "given up at the budget");
     }
 
     /// Once `name` is current on `app`'s served bus: its feed is read
@@ -2360,6 +2360,32 @@ mod parts {
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
     }
 
+    /// Why: a purge's tombstone is the notice a read model drops the
+    /// stream's rows on. Its readers are fed by the bus, so an App serving
+    /// none must drive it after the purge, as after any call: a purge that
+    /// only wrote it would leave the projector holding what was purged
+    /// until the stream's next event.
+    #[cfg(feature = "purge")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_purges_tombstone_is_handed_to_the_registrys_projectors() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let counted = Counted::default();
+        registry
+            .handler_projector(&["left"], counted.clone())
+            .unwrap();
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
+            .start()
+            .await
+            .expect("the app starts");
+        app.handle(meet("left", 1), &sampled(1)).await.unwrap();
+        assert_eq!(*counted.0.lock().unwrap(), 1, "the call's event");
+        let removed = app.purge(&cover("left", 1), 1, &sampled(2)).await;
+        assert_eq!(removed.ok(), Some(1));
+        assert_eq!(*counted.0.lock().unwrap(), 2, "then the tombstone");
+    }
+
     /// SIMPLE for a command (angzarr's `HandleSync`, decision 14.121): the
     /// App handles it as `handle` does and answers once each named
     /// projector has projected its events, one projection per name; a
@@ -2467,7 +2493,14 @@ mod parts {
             answered.extend(caught.iter().map(|c| (key, c.outcome, c.dead_lettered)));
         }
         use angzarr_embedded::CatchUpOutcome::{CaughtUp, Held};
-        assert_eq!(answered, [("ok", CaughtUp, 0), ("broken", Held, 1)]);
+        // The bug parks the stream (PARK, the default): its letter is
+        // written but the catch-up did not move past it, so it is not
+        // counted in `dead_lettered` (StreamCatchUp's), it is the
+        // receiver's unreplayed letter.
+        assert_eq!(answered, [("ok", CaughtUp, 0), ("broken", Held, 0)]);
+        let parked = app.readiness_in(&"broken".to_string(), "left-right").await;
+        let parked = parked.unwrap().expect("a policy");
+        assert_eq!(parked.unreplayed_letters, 1, "the bug's letter");
         assert_eq!(right("ok").await, 1, "caught up");
     }
 }

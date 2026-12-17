@@ -452,7 +452,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0566", UNBOUND_HOST),
     ("C-0567", UNBOUND_HOST),
     // catch_up.feature
-    ("C-1217#2", DIVERGENCE_BOOK_HELD_AT_START),
     ("C-1217#3", DIVERGENCE_BOOK_HELD_AT_START),
     // concurrency.feature
     ("C-1009", IN_PROCESS_CHAIN),

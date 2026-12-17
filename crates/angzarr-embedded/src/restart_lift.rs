@@ -17,7 +17,7 @@
 
 use super::catch_up::{CatchUpError, CatchUpScope, StreamCaughtUp};
 use super::*;
-use angzarr_ports::{ListStreams, Processed};
+use angzarr_ports::{Changes, FeedCursors, ListStreams, Processed};
 
 /// One handler a restart caught up: its name, and the catch-up's answer.
 #[derive(Debug)]
@@ -35,7 +35,9 @@ impl<'k> Kernel<'k> {
     /// behind on, at `sampled`, in turn (see the module). A handler with
     /// no letter holding it, or halted by its letters, is left as it is,
     /// none of its events read. A store that keeps no letters lifts none.
-    pub async fn lift_at_restart<S: Store + ListStreams + Processed>(
+    pub async fn lift_at_restart<
+        S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors,
+    >(
         &self,
         store: &S,
         sampled: &Sampled,
@@ -68,7 +70,7 @@ impl<'k> Kernel<'k> {
     /// `handler` caught up on every stream it is behind on, when its
     /// park marks hold it and do not halt it; `None` when it is not caught
     /// up. A store that cannot say which marks hold it is the answer.
-    async fn lifted<S: Store + ListStreams + Processed>(
+    async fn lifted<S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors>(
         &self,
         store: &S,
         handler: &str,

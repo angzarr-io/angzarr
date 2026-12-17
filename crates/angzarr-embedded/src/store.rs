@@ -534,13 +534,6 @@ impl<S: Store> StorePort<'_, S> {
         write_owned_letters(self.store, &letters).await
     }
 
-    /// A reader's position past an event it is never called for (a
-    /// tombstone), `advance`'s mark alone ([`step_mark`]): landed, or
-    /// covered by another instance's.
-    pub(crate) async fn pass(&mut self, advance: &Advance<'_>) -> Result<(), StoreError> {
-        step_mark(self.store, advance).await.map(|_stepped| ())
-    }
-
     /// A projector's position moved past the events it was handed:
     /// `advance`'s mark, conditional on the position it read
     /// ([`Advance::held`]), with the dead letters its handing raised, in

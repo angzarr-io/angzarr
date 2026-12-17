@@ -612,16 +612,6 @@ impl Registry {
         Ok(self)
     }
 
-    /// The process managers of `source`'s events, in registration order.
-    pub(crate) fn process_managers<'r>(
-        &'r self,
-        source: &'r str,
-    ) -> impl Iterator<Item = &'r ProcessManagerEntry> + 'r {
-        self.managers
-            .iter()
-            .filter(move |entry| entry.sources.iter().any(|d| d == source))
-    }
-
     /// Whether a reader is registered as `name`: a policy, a projector or
     /// a process manager, whose positions are keyed by its name.
     pub(crate) fn reads_as(&self, name: &str) -> bool {
@@ -648,17 +638,6 @@ impl Registry {
     /// Every registered process manager, in registration order.
     pub(crate) fn all_managers(&self) -> impl Iterator<Item = &ProcessManagerEntry> {
         self.managers.iter()
-    }
-
-    /// The policies of `source`'s events (one of its sources), in
-    /// registration order.
-    pub(crate) fn policies<'r>(
-        &'r self,
-        source: &'r str,
-    ) -> impl Iterator<Item = &'r PolicyEntry> + 'r {
-        self.policies
-            .iter()
-            .filter(move |entry| entry.sources().iter().any(|d| d == source))
     }
 
     /// Every registered policy, in registration order.
@@ -690,16 +669,15 @@ impl Registry {
     /// `ProjectorService`: the host's remote projector; one written by hand,
     /// the escape hatch; a generated one, [`Registry::projector`]), as
     /// `descriptor`, its generated descriptor (found by its proto component
-    /// name), declares it: its name and its sources, at least one. The
-    /// kernel runs it inline: after each commit that records events of any
-    /// of them, it hands it each committed book of them, a stream's book at
-    /// a time, and awaits it before the call returns. A failure does not
-    /// stop the other projectors, and is the caller's error
-    /// ([`Failure::Projection`](super::Failure::Projection); the events
-    /// stay committed), each by its class (decision 14.37, 14.41): a
-    /// retryable one is run again under the kernel's
-    /// [`OnRetryable`](super::OnRetryable), then dead-lettered, and any
-    /// other (a bug, its own ABORTED among them) is dead-lettered at once.
+    /// name), declares it: its name and its sources, at least one. The bus
+    /// feeds it (decision 14.171): each event of them committed, an event
+    /// at a time, driven after the call when the host serves none. A
+    /// failure does not stop the other projectors, and is reported, never
+    /// the caller's (the events stay committed), each by its class
+    /// (decision 14.37, 14.41): a retryable one is run again under the
+    /// kernel's [`OnRetryable`](super::OnRetryable) when served, then
+    /// dead-lettered, and any other (a bug, its own ABORTED among them) is
+    /// dead-lettered at once.
     /// To run one caught up from the store instead, see
     /// [`CatchUp`](super::CatchUp). Refused for a descriptor that is not a
     /// projector's ([`Misconfigured::DescriptorOfAnotherKind`]), no source

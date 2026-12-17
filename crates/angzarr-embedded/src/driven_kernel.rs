@@ -76,22 +76,21 @@ impl Reports {
 }
 
 impl<'k> Driven<'k> {
-    /// `kernel`, its receivers fed by the bus ([`Kernel::fed_by_bus`]),
-    /// each call through it driven.
+    /// `kernel`, each call through it driven.
     pub fn new(kernel: Kernel<'k>) -> Driven<'k> {
         Driven {
-            kernel: kernel.fed_by_bus(),
+            kernel,
             served: false,
             told: None,
             reports: None,
         }
     }
 
-    /// `kernel`, its receivers fed by the bus, each call through it driven
-    /// with a served bus's semantics. See the module.
+    /// `kernel`, each call through it driven with a served bus's
+    /// semantics. See the module.
     pub fn serving(kernel: Kernel<'k>) -> Driven<'k> {
         Driven {
-            kernel: kernel.fed_by_bus(),
+            kernel,
             served: true,
             told: None,
             reports: None,
@@ -280,6 +279,8 @@ impl<'k> Driven<'k> {
             None => angzarr_bus::Since::Restart,
         };
         let (told, reports) = (self.told, self.reports);
+        // Its turn over the store: no other drive hands a stream with it.
+        let _turn = kernel.memory().turn().await;
         let report = move |report: &angzarr_bus::Report<'_>| {
             if let Some(reports) = reports {
                 reports.keep(report);

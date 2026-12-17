@@ -1224,9 +1224,7 @@ impl Core {
         if let Some(cache) = &self.cache {
             kernel = kernel.state_cache(cache.for_store(&held.store));
         }
-        // Every receiver of the registry is fed by the bus, served or
-        // driven (decision 14.171).
-        kernel.fed_by_bus()
+        kernel
     }
 
     /// The host's report callback ([`AppBuilder::on_serve_report`]).
@@ -1719,9 +1717,10 @@ impl<R: Stores> App<R> {
     ///
     /// Purges the stream `cover` names in the store of `key` of the events
     /// after its last tombstone, guarded by the head `expected` the caller
-    /// read, and announces the tombstone to the registry's projectors
-    /// ([`Kernel::purge`]). The purge an embedder makes, never
-    /// [`Purge::purge`] on [`App::stores`]' store, which no projector hears.
+    /// read ([`Kernel::purge`]); its readers are handed the tombstone by
+    /// the bus, driven after the purge when the App serves none, as after
+    /// any call. The purge an embedder makes, never [`Purge::purge`] on
+    /// [`App::stores`]' store, which a driven App does not drive after.
     /// Answers how many events were removed.
     pub async fn purge_in(
         &self,
@@ -1737,7 +1736,8 @@ impl<R: Stores> App<R> {
     }
 
     /// [`App::purge_in`] where purge is enabled: the kernel's purge in the
-    /// store of `key`.
+    /// store of `key`, then, with no bus served, the call's drive, which
+    /// hands the tombstone to the stream's readers.
     #[cfg(feature = "purge")]
     async fn purge_in_as_built(
         &self,
@@ -1753,11 +1753,14 @@ impl<R: Stores> App<R> {
             StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
         let store = (self.opened(key).await).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
         let kernel = self.kernel_in(key);
-        off_worker(
+        let cursor = self.drive_cursor(key).await;
+        let purged = off_worker(
             self.core.seams.may_block,
             kernel.purge(&store, stream, expected, sampled),
         )
-        .await
+        .await;
+        self.drive_after(key, cursor, None).await;
+        purged
     }
 
     /// [`App::purge_in`] where purge is not enabled: refused at once, no
