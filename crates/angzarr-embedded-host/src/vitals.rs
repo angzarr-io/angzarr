@@ -16,10 +16,12 @@
 //! or give it up (so, past its component's restart limit: it stays down). A child whose health answers
 //! a name NOT_FOUND, or UNIMPLEMENTED, breaks the protocol ([`Answer::Unserved`]).
 //!
-//! The checks run on a [`Clock`]: tokio's, or in a test one the test moves
-//! itself.
+//! The checks run on a [`Clock`]: the host's time
+//! ([`Launcher::time_with`](crate::Launcher::time_with)), in a test one
+//! the test moves itself.
 
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use tonic::transport::Channel;
 use tonic_health::pb::health_check_response::ServingStatus;
@@ -27,11 +29,12 @@ use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
 
 use crate::config::Supervision;
-use angzarr_embedded::Backoff;
+use angzarr_embedded::angzarr_ports::BoxFuture;
+use angzarr_embedded::{Backoff, Time};
 
 /// What the supervisor does with a child whose health it has just seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Verdict {
+pub enum Verdict {
     /// Healthy: its calls are sent to it.
     Up,
     /// Unhealthy, within its grace: it is sent no call.
@@ -155,50 +158,30 @@ pub(crate) fn restart_delay(supervision: &Supervision, attempt: u32, draw: f64) 
     Duration::from_millis((delay.as_secs_f64() * 1_000.0).round() as u64)
 }
 
-/// What a supervisor's checks run on: tokio's clock, or in a test a clock
-/// the test moves itself.
+/// What a supervisor's checks run on: the host's time, read as the time
+/// since the clock was made.
 #[derive(Clone)]
 pub(crate) struct Clock {
-    started: tokio::time::Instant,
-    #[cfg(test)]
-    manual: Option<std::sync::Arc<crate::clock::ManualClock>>,
+    time: Arc<dyn Time>,
+    started: SystemTime,
 }
 
 impl Clock {
-    /// Tokio's clock, from now.
-    pub(crate) fn tokio() -> Clock {
-        Clock {
-            started: tokio::time::Instant::now(),
-            #[cfg(test)]
-            manual: None,
-        }
+    /// `time`'s clock, from now.
+    pub(crate) fn of(time: Arc<dyn Time>) -> Clock {
+        let started = time.now();
+        Clock { time, started }
     }
 
-    /// The clock a test moves itself.
-    #[cfg(test)]
-    pub(crate) fn manual(clock: std::sync::Arc<crate::clock::ManualClock>) -> Clock {
-        Clock {
-            manual: Some(clock),
-            ..Clock::tokio()
-        }
-    }
-
-    /// The time since the clock started.
+    /// The time since the clock started (none, should the host's clock
+    /// stand before it).
     pub(crate) fn now(&self) -> Duration {
-        #[cfg(test)]
-        if let Some(manual) = &self.manual {
-            return manual.now();
-        }
-        self.started.elapsed()
+        (self.time.now().duration_since(self.started)).unwrap_or_default()
     }
 
-    /// Ends once `duration` has passed on the clock.
-    pub(crate) async fn sleep(&self, duration: Duration) {
-        #[cfg(test)]
-        if let Some(manual) = &self.manual {
-            return manual.sleep(duration).await;
-        }
-        tokio::time::sleep(duration).await
+    /// Ends once `duration` has passed on the clock, counted from now.
+    pub(crate) fn sleep(&self, duration: Duration) -> BoxFuture<'_, ()> {
+        self.time.sleep(duration)
     }
 }
 

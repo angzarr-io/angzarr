@@ -341,6 +341,21 @@ pub fn child_not_serving(component: &str, failure: &dyn Diagnostic) {
     );
 }
 
+/// A host's child of `component` launched again (once its first came up)
+/// that did not come up or was refused, `failure` the host's, the
+/// `failed`th in a row, at error under [`CHILD`]: it is stopped, and
+/// another launched after the restart backoff's delay.
+pub fn child_relaunch_failed(component: &str, failed: u32, failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        failed_in_a_row = failed,
+        reason = %failure.code(),
+        error = %failure,
+        "a child launched again did not come up: it is stopped, and another launched after the restart backoff",
+    );
+}
+
 /// A bus serve of `subscriptions` that ended on `failure` (decision
 /// 14.164), at error under [`SERVE`]: it rejoins by itself.
 pub fn serve_failed(subscriptions: &str, failure: &dyn Diagnostic) {

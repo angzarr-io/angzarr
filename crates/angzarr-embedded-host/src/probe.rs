@@ -32,7 +32,7 @@ use coded_diagnostic::Report;
 
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages, Placement, Supervision};
 use crate::error::HostError;
-use crate::host::{socket_dir, ChildExit, Hooks, Supervisor, Up};
+use crate::host::{socket_dir, unobserved, ChildExit, Supervisor, Up};
 use crate::output::ChildOutput;
 use crate::remote::{
     Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
@@ -323,7 +323,7 @@ fn supervisor(
         output,
         spawn,
         time: Arc::new(crate::TokioTime::new()),
-        hooks: Hooks::default(),
+        observer: unobserved(),
     })
 }
 

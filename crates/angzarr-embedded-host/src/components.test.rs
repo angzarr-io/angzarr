@@ -29,13 +29,14 @@ use angzarr_embedded::{
 use angzarr_ports::memory::MemoryStore;
 use coded_diagnostic::Diagnostic;
 
-use super::{Hooks, Host};
+use super::Host;
 use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
     aggregate, config, health, kind, mode, noted, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
     HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS, STARTING_ENV, TARGET_ENV,
 };
+use crate::hooks::Hooks;
 use test_dir::TestFile;
 
 fn root() -> Uuid {

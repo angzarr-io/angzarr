@@ -116,7 +116,7 @@ pub use config::{
 pub use coordinator::{BearerNotText, RemoteCoordinator};
 pub use error::{Embedded, HostError};
 pub use exposure::{Arrival, NotExposed, Unserved};
-pub use host::{runtime_socket_dir, ChildExit, Host, Launcher};
+pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
@@ -165,6 +165,9 @@ pub(crate) mod followed;
 #[cfg(test)]
 #[path = "clock.test.rs"]
 pub(crate) mod clock;
+#[cfg(test)]
+#[path = "hooks.test.rs"]
+pub(crate) mod hooks;
 
 #[cfg(test)]
 #[path = "served.test.rs"]
