@@ -408,6 +408,27 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         self.hub.drive(since, report)
     }
 
+    /// [`Bus::drive`] with a served bus's semantics
+    /// ([`angzarr_bus::Hub::drive_served`]): each failure follows the
+    /// retry policy, its retries waited on the host's timer in the drive,
+    /// and the handler's failure setting. What a served in-process bus
+    /// does, run to quiet by the caller: for tests of the async
+    /// configuration.
+    pub fn drive_served<'d, F>(
+        &'d self,
+        since: angzarr_bus::Since<'d>,
+        report: F,
+    ) -> impl Future<Output = Result<angzarr_bus::Served, KernelError>>
+           + angzarr_bus::MaybeSend
+           + use<'d, 'h, S, T, F>
+    where
+        S: Processed + angzarr_bus::MaybeSync,
+        T: angzarr_bus::MaybeSync,
+        F: FnMut(&angzarr_bus::Report<'_>) + angzarr_bus::MaybeSend + 'd,
+    {
+        self.hub.drive_served(since, report)
+    }
+
     /// A bus with no subscription, served on `host` (its push and its
     /// `every` unused), its deliveries made by `transport`. What
     /// `transport` never delivers (an event its broker was never given) is

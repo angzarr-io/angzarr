@@ -42,3 +42,98 @@ async fn a_call_through_it_returns_with_its_reactions_run() {
     driven.drive(&store, None, None).await.expect("driven");
     assert_eq!(ledger(&store), 1, "nothing owed");
 }
+
+/// Waits that complete at once, counted.
+#[derive(Default)]
+struct Waits(std::sync::Mutex<usize>);
+
+impl crate::Time for Waits {
+    fn sleep(
+        &self,
+        _: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        *self.0.lock().unwrap() += 1;
+        Box::pin(std::future::ready(()))
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+
+    fn now(&self) -> std::time::SystemTime {
+        std::time::SystemTime::UNIX_EPOCH
+    }
+}
+
+/// A projector of the account answering UNAVAILABLE (retryable) its first
+/// `failing` books, then success; counting what it is handed.
+#[derive(Clone)]
+struct Flaky {
+    failing: std::sync::Arc<std::sync::Mutex<u32>>,
+    handed: std::sync::Arc<std::sync::Mutex<u32>>,
+}
+
+impl crate::angzarr_router::router::ProjectorHandler for Flaky {
+    fn name(&self) -> &str {
+        "flaky"
+    }
+
+    async fn dispatch(
+        &self,
+        _: &crate::angzarr_router::cpb::ProjectRequest,
+    ) -> Result<crate::angzarr_router::cpb::ProjectResponse, crate::angzarr_router::error::CodedError>
+    {
+        *self.handed.lock().unwrap() += 1;
+        let mut failing = self.failing.lock().unwrap();
+        if *failing == 0 {
+            return Ok(Default::default());
+        }
+        *failing -= 1;
+        let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
+        Err(crate::angzarr_router::error::CodedError::retryable_bug(
+            unavailable,
+            "toy-flaky-away",
+            [],
+        ))
+    }
+}
+
+/// Why: the served fixture stands for the async configuration, where a
+/// retryable failure is retried under the retry policy (the driven one
+/// retries nothing, decision 14.171); tests of retries are built on it.
+/// A projector away twice is handed the event three times in the one
+/// call, each retry waited on the kernel's timer, and the call returns
+/// with it handled.
+#[tokio::test]
+async fn a_call_through_the_served_one_retries_under_the_policy() {
+    let store = MemoryStore::new();
+    let mut registry = crate::toys::registry();
+    let flaky = Flaky {
+        failing: std::sync::Arc::new(std::sync::Mutex::new(2)),
+        handed: std::sync::Arc::default(),
+    };
+    registry
+        .handler_projector(&["account"], flaky.clone())
+        .unwrap();
+    let waits = Waits::default();
+    let retry = crate::OnRetryable {
+        max_retries: 3,
+        ..crate::OnRetryable::default()
+    };
+    let kernel = Kernel::new(&registry).on_retryable(retry).time_with(&waits);
+    let driven = Driven::serving(kernel);
+    let book = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
+    let sampled = Samples::starting_at(10).next_sample();
+    let answer = driven.handle::<Account, _>(&store, book, &sampled);
+    answer.await.expect("handled");
+    assert_eq!(
+        *flaky.handed.lock().unwrap(),
+        3,
+        "two retries, then handled"
+    );
+    assert_eq!(
+        *waits.0.lock().unwrap(),
+        2,
+        "each retry waited on the timer"
+    );
+}

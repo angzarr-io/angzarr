@@ -4,6 +4,12 @@
 //! until it is quiet. Tests of the kernel and the conformance world build
 //! one in place of a bare [`Kernel`] and call it as they would the kernel:
 //! every other method of the kernel is reached through it unchanged.
+//!
+//! [`Driven::serving`] drives with a served bus's semantics instead
+//! ([`Bus::drive_served`]): retries waited out on the kernel's timer and
+//! each handler's failure setting followed, as the async configuration
+//! (a served in-process bus) runs them, made deterministic. Tests of
+//! retries, failure settings and halts build that one.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -19,6 +25,7 @@ use crate::{
 /// A kernel fed by the bus, driven after each call. See the module.
 pub struct Driven<'k> {
     kernel: Kernel<'k>,
+    served: bool,
 }
 
 impl<'k> Driven<'k> {
@@ -27,6 +34,16 @@ impl<'k> Driven<'k> {
     pub fn new(kernel: Kernel<'k>) -> Driven<'k> {
         Driven {
             kernel: kernel.fed_by_bus(),
+            served: false,
+        }
+    }
+
+    /// `kernel`, its receivers fed by the bus, each call through it driven
+    /// with a served bus's semantics. See the module.
+    pub fn serving(kernel: Kernel<'k>) -> Driven<'k> {
+        Driven {
+            kernel: kernel.fed_by_bus(),
+            served: true,
         }
     }
 
@@ -177,7 +194,10 @@ impl<'k> Driven<'k> {
             Some(cursor) => angzarr_bus::Since::After(cursor),
             None => angzarr_bus::Since::Restart,
         };
-        bus.drive(since, |_| {}).await.map(drop)
+        match self.served {
+            true => bus.drive_served(since, |_| {}).await.map(drop),
+            false => bus.drive(since, |_| {}).await.map(drop),
+        }
     }
 }
 
