@@ -295,8 +295,9 @@ fn futures_ready<F: std::future::Future>(future: F) -> F::Output {
 }
 
 /// Resolves once each of `names` is served on the App's bus (`standing`
-/// the App's): a serve's start catches nothing up (decision 14.166), so a
-/// test commits what its handlers are to be handed once they are served.
+/// the App's): a subscription's first serve catches nothing up (its
+/// restart cursor starts at the feed's position), so a test commits what
+/// its handlers are to be handed once they are served.
 async fn served(standing: Option<Standing>, names: &[&str]) {
     let standing = standing.expect("it serves a bus");
     let all = async {
@@ -829,10 +830,11 @@ impl angzarr_embedded::Time for Held {
 /// gRPC's connection backoff (1 s, then 1.6 times longer, moved up to a
 /// fifth either side at random) waited out on the host's timer; meanwhile its
 /// handler is not served and the runtime stays ready; each failure is
-/// counted (`angzarr.serve_failed`, per subscription and reason). The
-/// rejoin catches nothing up (decision 14.166): what the handler is owed
-/// is handed by the rejoined serve at a catch-up an operator triggers
-/// ([`App::catch_up`]).
+/// counted (`angzarr.serve_failed`, per subscription and reason). No serve
+/// attached before the rejoin, so the rejoin is the subscription's first
+/// serve, which saves the feed's position as its restart cursor and
+/// catches nothing up: what the handler is owed is handed by the rejoined
+/// serve at a catch-up an operator triggers ([`App::catch_up`]).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
     let store = MemoryStore::new();

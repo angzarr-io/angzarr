@@ -870,12 +870,16 @@ where
     /// committed events are published to it right after its write lands
     /// ([`AppBuilder::publish_to`]), and each subscription's feed pulled
     /// from it (angzarr-bus-nats' `NatsTransport`, over the host's NATS
-    /// client). Its start catches nothing up (decision 14.166): what was
-    /// committed before the feed attached, and what was committed and not
-    /// published, is read from the store when a later event of its stream
-    /// arrives (the stream filled from the handler's position first), or
-    /// at a catch-up an operator triggers ([`App::catch_up`]): a stream's
-    /// last event waits until then.
+    /// client). Each subscription the store keeps the positions of is
+    /// caught up at its serve's start on what changed since its restart
+    /// cursor, kept in the store (`angzarr_ports::FeedCursors`; the owner's
+    /// amendment of decision 14.166): an event committed and not published
+    /// before a crash is handed at the next start, though its stream gets
+    /// no other event. A subscription's first serve saves the feed's
+    /// position and catches nothing up: what was committed before it is
+    /// read from the store when a later event of its stream arrives (the
+    /// stream filled from the handler's position first), or at a catch-up
+    /// an operator triggers ([`App::catch_up`]).
     /// Its failures reach the bus as the store's `Unavailable`
     /// ([`crate::bus`]).
     ///
@@ -903,6 +907,7 @@ where
         subscriptions: impl IntoIterator<Item = BusSubscription>,
     ) -> AppBuilder<Arc<S>>
     where
+        S: angzarr_embedded::angzarr_ports::Changes + angzarr_embedded::angzarr_ports::FeedCursors,
         P: PullTransport + Publish + Clone + Send + Sync + 'static,
         <P as PullTransport>::Error: coded_diagnostic::Diagnostic,
         <P as Publish>::Error: angzarr_embedded::PublishFailure,
