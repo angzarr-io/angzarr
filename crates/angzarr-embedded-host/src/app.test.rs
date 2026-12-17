@@ -2285,6 +2285,61 @@ mod parts {
         }
     }
 
+    /// Why: a served handler's readiness is read from two places, the
+    /// store (its park marks: whether its failure setting halts it) and
+    /// its bus (the streams it holds), and the bus holds a stream only
+    /// once the failure's park mark has landed. A read that pairs a
+    /// park-marks answer from before the park with a hold from after it
+    /// reports a HALT handler DEGRADED, its stream held, and not HALTED:
+    /// a state that never was, which a host watching readiness acts on.
+    /// Forced: the readiness's park-marks read answers only once the bus
+    /// holds the stream. Whatever it answers, a held stream is HALTED.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_served_readiness_never_pairs_a_hold_with_park_marks_read_before_it() {
+        use angzarr_embedded::angzarr_ports::faulty::FaultyStore;
+        use angzarr_embedded::v1::ReadinessCondition;
+        use angzarr_embedded::OnHandlerFailure;
+        let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        registry.dispatch_policy(buggy()).unwrap();
+        let app = App::builder(store.clone(), registry)
+            .spawn_on(crate::counted::current())
+            .on_handler_failure(OnHandlerFailure::Halt)
+            .bus_from_store(std::time::Duration::from_millis(10))
+            .start()
+            .await
+            .expect("the app starts");
+        let standing = app.standing().expect("it serves a bus");
+        standing.wait("left-right").await;
+        let (read, was_read) = tokio::sync::oneshot::channel();
+        let held = Arc::new(tokio::sync::Notify::new());
+        let answers = held.clone();
+        store.after_park_marks(async move {
+            read.send(()).expect("the test waits for the read");
+            answers.notified().await;
+        });
+        let reading = app.readiness("left-right");
+        let failing = async {
+            was_read.await.expect("the readiness read the park marks");
+            let answer = app.handle(meet("left", 1), &sampled(1)).await;
+            assert!(answer.is_ok(), "the policy's bug is not the caller's");
+            loop {
+                let changed = standing.changed();
+                if !standing.held("left-right").is_empty() {
+                    break;
+                }
+                changed.await;
+            }
+            held.notify_one();
+        };
+        let (ready, ()) = tokio::join!(reading, failing);
+        let ready = ready.unwrap().expect("a component");
+        let halted = conditions(&ready).contains(&ReadinessCondition::Halted);
+        let holds = !ready.held_streams.is_empty();
+        assert_eq!((holds, halted), (true, true), "{ready:?}");
+    }
+
     /// C-1195, decision 14.164 (`health.md` §1 and §7): a halted handler
     /// never drains the runtime, since one handler in trouble must not
     /// stop every command; and since no probe shows its halt, the gauge of
