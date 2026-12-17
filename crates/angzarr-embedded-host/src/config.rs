@@ -59,7 +59,35 @@ pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
     if factor < angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR {
         return Err(invalid(Report::of(&WedgedWriteFactorTooSmall { factor })));
     }
+    if config.retry.max_race_runs == 0 {
+        return Err(invalid(Report::of(&RaceRunsZero)));
+    }
     Ok(config)
+}
+
+/// A config's `retry.max_race_runs` of 0: the race re-run cap counts runs,
+/// the first included, and is at least one (decision 14.84), so there is
+/// no mode that hands a lost race back unrun. The cause of the config's
+/// [`HostError::ConfigInvalid`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RaceRunsZero;
+
+impl std::fmt::Display for RaceRunsZero {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for RaceRunsZero {}
+
+impl coded_diagnostic::Diagnostic for RaceRunsZero {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("race-runs-zero")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("key_path", "retry.max_race_runs".into())]
+    }
 }
 
 /// A config's `store.wedged_write_factor` below 2 (decision 14.164;
@@ -100,7 +128,10 @@ impl coded_diagnostic::Diagnostic for WedgedWriteFactorTooSmall {
 /// One value of every error this module defines, for the catalog parity
 /// test.
 pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    vec![Box::new(WedgedWriteFactorTooSmall { factor: 1 })]
+    vec![
+        Box::new(WedgedWriteFactorTooSmall { factor: 1 }),
+        Box::new(RaceRunsZero),
+    ]
 }
 
 /// The config file at `path`, read strictly ([`parse`]): refused as
@@ -118,7 +149,9 @@ pub fn read(path: &std::path::Path) -> Result<HostConfig, HostError> {
 pub fn on_retryable(retry: &RetryConfig) -> OnRetryable {
     OnRetryable {
         max_retries: retry.max_retries,
-        // At least one run (decision 14.84): a config's 0 is one.
+        // At least one run (decision 14.84): a config read from its file
+        // with 0 is refused ([`parse`], [`RaceRunsZero`]); one built in code
+        // with 0 is taken as one.
         max_race_runs: std::num::NonZeroU32::new(retry.max_race_runs)
             .unwrap_or(std::num::NonZeroU32::MIN),
         backoff: angzarr_embedded::Backoff {

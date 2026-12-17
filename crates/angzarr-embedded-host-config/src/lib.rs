@@ -84,9 +84,9 @@
 //!   max_race_runs: 10           # a command that keeps losing its write to
 //!                               # another write to its stream runs this often,
 //!                               # the first included, then is given up (a
-//!                               # policy's dead-lettered); 0 is one run, as
-//!                               # 1 is: there is no mode that hands a lost
-//!                               # race back unrun; waiting
+//!                               # policy's dead-lettered); at least 1, 0
+//!                               # refused at load: there is no mode that
+//!                               # hands a lost race back unrun; waiting
 //!   initial_backoff_ms: 100     # this long first,
 //!   multiplier: 2.0             # this many times longer each retry,
 //!   max_backoff_ms: 5000        # at most this long,
@@ -398,8 +398,9 @@ pub struct RetryConfig {
     /// write to another write to its stream, the first included: the race
     /// re-run cap (decision 14.84), then it is given up,
     /// `RetryCapExhausted`, a policy's command dead-lettered and a command
-    /// its caller waits for answered. The kernel's cap is at least one
-    /// run, so 0 is taken as 1: the first lost race is given up.
+    /// its caller waits for answered. At least 1: there is no mode that
+    /// hands a lost race back unrun, and angzarr-embedded-host refuses 0
+    /// when it loads the config (`race-runs-zero`).
     pub max_race_runs: u32,
     /// The wait before the first retry.
     pub initial_backoff_ms: u64,

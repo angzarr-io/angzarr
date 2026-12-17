@@ -79,8 +79,8 @@ pub enum Exposure {
 pub struct RetrySeed {
     /// `max_retries`.
     pub max_retries: Option<u32>,
-    /// `max_race_runs`: the race re-run cap, the first run included; 0 is
-    /// one run, as 1 is.
+    /// `max_race_runs`: the race re-run cap, the first run included; at
+    /// least 1 (the host refuses 0 when it loads the config).
     pub max_race_runs: Option<u32>,
 }
 
