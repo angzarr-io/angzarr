@@ -12,7 +12,7 @@
 //! from its position on the book's stream: one behind is handed the events
 //! between first, and its position is moved past what it was handed, so
 //! the stream's next commit does not hand those events again. It differs
-//! from the others in four ways:
+//! from the others in five ways:
 //!
 //! - what it answers is kept, as a [`Projection`] the kernel builds
 //!   (decision 14.97: the coordinator builds it, once the projector has
@@ -32,8 +32,14 @@
 //!   for reactions, policies and process managers always running
 //!   asynchronously). The caller resends with
 //!   the same command id; the resend is a DUPLICATE, and the named
-//!   projectors are handed the command's events again (from their
-//!   positions, if behind) and waited for again;
+//!   projectors are handed the command's events from their positions,
+//!   unmoved by the failure, and waited for again;
+//! - it is never handed an event its position is past (the Captain's
+//!   ruling): another caller's drive may hand it the call's events first,
+//!   or a resend repeat a call it answered. It is handed nothing, and its
+//!   projection covers the events by its position alone, holding no
+//!   answer ([`Waited::covered`]): the position proves its read model
+//!   current, and its answer to them is not kept anywhere;
 //! - a SIMPLE call never answers around a stopped projector: a named
 //!   projector whose stream is parked for it, or which is halted, is
 //!   handed nothing, and the call answers UNAVAILABLE
@@ -332,6 +338,24 @@ impl<'w> Waited<'w> {
             }
         };
         Err(Report::of(self.keep(failed_at(name, book, cause), false)))
+    }
+
+    /// The named projector `name` is past `book`, so is handed nothing of
+    /// it: its projection, unless it answered the call already, covers the
+    /// book by position, holding no answer (none is kept to repeat).
+    pub(crate) fn covered(&mut self, name: &str, book: &EventBook) {
+        let next = book
+            .pages
+            .last()
+            .map_or(0, |page| page.plain_sequence() + 1);
+        self.answered
+            .entry(name.to_string())
+            .or_insert_with(|| Projection {
+                cover: book.cover.clone(),
+                projector: name.to_string(),
+                next_sequence: Some(angzarr_proto::v1::Sequence::at(next)),
+                projection: None,
+            });
     }
 
     /// The call failed at the named projector `name` over `book`'s stream,

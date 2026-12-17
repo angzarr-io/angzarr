@@ -1,8 +1,9 @@
 //! SIMPLE: a command answered once the projectors it names have projected
-//! its events, with their projections; a resend is a DUPLICATE that waits
-//! on them again; a call that names none, or one not run for its aggregate,
-//! is refused before anything runs; a named projector that fails or
-//! outlasts the deadline fails the call, its decision committed.
+//! its events, with their projections; a resend is a DUPLICATE that hands
+//! them only what they are behind on, never an event again; a call that
+//! names none, or one not run for its aggregate, is refused before
+//! anything runs; a named projector that fails or outlasts the deadline
+//! fails the call, its decision committed.
 
 use crate::toys::Declares as _;
 use std::future::Future;
@@ -333,8 +334,14 @@ fn a_projector_that_answers_at_once_starts_no_timer() {
     assert_eq!(timer.asked(), [] as [Duration; 0]);
 }
 
+/// A resend of a SIMPLE call its named projector answered is a DUPLICATE
+/// that hands the projector nothing: it is past the command's events, and
+/// a projector past an event is never handed it again (the Captain's
+/// ruling). Its projection covers the events by its position alone; the
+/// answer it gave the first call is kept nowhere to repeat. Guards a
+/// resend projecting an event twice.
 #[test]
-fn a_duplicate_redelivery_answers_the_same_events_and_projections_and_waits_again() {
+fn a_duplicate_redelivery_answers_the_same_events_and_a_projection_covering_them_by_position() {
     let view = View::named("balances");
     let registry = with_views(&[&view]);
     let kernel = crate::testing::Driven::new(Kernel::new(&registry));
@@ -360,8 +367,16 @@ fn a_duplicate_redelivery_answers_the_same_events_and_projections_and_waits_agai
         first.handled.books(),
         "the same events"
     );
-    assert_eq!(again.projections, first.projections);
-    assert_eq!(view.seen(), [2, 2], "handed the command's events again");
+    assert_eq!(first.projections, [deposit_projection("balances")]);
+    assert_eq!(
+        again.projections,
+        [Projection {
+            projection: None,
+            ..deposit_projection("balances")
+        }],
+        "covering the events by position, with no answer"
+    );
+    assert_eq!(view.seen(), [2], "never handed the command's events again");
     assert_eq!(
         account_sequences(&store),
         [0, 1, 2],
@@ -435,11 +450,7 @@ fn a_handle_duplicate_still_runs_no_projector() {
         .accepted()
         .expect("accepted");
     assert_eq!(handled.delivery(), DeliveryOutcome::Duplicate);
-    assert_eq!(
-        view.seen(),
-        [2],
-        "only SIMPLE waits on its projectors again"
-    );
+    assert_eq!(view.seen(), [2], "a plain call runs no named projector");
 }
 
 /// `failure` is the kernel's `error`, answered under its spec key `key`,
