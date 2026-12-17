@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use angzarr_embedded::markup::{self, DomainMessage};
-use angzarr_embedded::testing::{MemoryStore, block_on_ready};
+use angzarr_embedded::testing::{Driven, MemoryStore, Reports, block_on_ready};
 use angzarr_embedded::v1::{
     ClientProvenance, CommandBook, CommandPage, Cover, EventPage, Uuid, command_page,
 };
@@ -177,7 +177,8 @@ pub fn sampled(n: u8) -> Sampled {
 }
 
 /// Handle `book` (sampled at `n` seconds) through the kernel and `store`,
-/// as an application does, retrying nothing; `log` gets the dead letters.
+/// as an application with no bus does (driven: every reaction run before
+/// the call returns), retrying nothing; `log` gets the dead letters.
 pub fn handle<D: Aggregate>(
     store: &Mem,
     registry: &Registry,
@@ -185,12 +186,25 @@ pub fn handle<D: Aggregate>(
     n: u8,
     book: CommandBook,
 ) -> Result<Answer, Failure<Infallible>> {
-    let kernel = Kernel::new(registry)
-        .log_with(log)
-        .on_retryable(angzarr_embedded::OnRetryable {
+    reported::<D>(store, registry, log, n, book, &Reports::new())
+}
+
+/// [`handle`], the bus's failures kept in `reports`.
+pub fn reported<D: Aggregate>(
+    store: &Mem,
+    registry: &Registry,
+    log: &MemoryDeadLetters,
+    n: u8,
+    book: CommandBook,
+    reports: &Reports,
+) -> Result<Answer, Failure<Infallible>> {
+    let kernel = Driven::new(Kernel::new(registry).log_with(log).on_retryable(
+        angzarr_embedded::OnRetryable {
             max_retries: 0,
             ..angzarr_embedded::OnRetryable::default()
-        });
+        },
+    ))
+    .reporting_to(reports);
     block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n)))
 }
 

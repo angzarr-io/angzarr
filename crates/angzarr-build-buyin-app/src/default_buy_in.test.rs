@@ -1,7 +1,7 @@
 //! The buy-in, a generated process manager, on the kernel: its handler's
-//! `Bug`, marked retryable, reacted to again to the kernel's cap, inline
-//! and on a bus; a plain one dead-lettered at once, as its bug setting
-//! says.
+//! `Bug`, marked retryable, reacted to again to the kernel's cap, driven
+//! with a served bus's semantics and served; a plain one dead-lettered at
+//! once, as its bug setting says.
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
-use angzarr_embedded::testing::block_on_ready;
+use angzarr_embedded::testing::{Driven, Reports, block_on_ready};
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::{
     Answer, Bus, BusPolicy, DeadLetterStore as _, Failure, GeneratedDescriptors as _, Host, Kernel,
@@ -176,27 +176,42 @@ fn held(store: &Mem) -> bool {
     events.any(|event| *event == angzarr_embedded::markup::pack_message(&Held { cents: 30 }))
 }
 
+/// What [`joined_retrying`] came to: what the call answered, the bus's
+/// reports, its dead letters, the waits and the store.
+struct Joined {
+    answered: Result<Answer, Failure<Infallible>>,
+    failed: Vec<angzarr_bus::Failed>,
+    letters: Vec<AngzarrDeadLetter>,
+    waited: Vec<Duration>,
+    store: Mem,
+}
+
 /// The wallet funded, then a seat asked at the table through a kernel
-/// retrying as [`two_retries`], the buy-in on `switch` inline: what the
-/// call answered, its dead letters, the waits and the store.
-fn joined_retrying(
-    switch: &Switch,
-) -> (
-    Result<Answer, Failure<Infallible>>,
-    Vec<AngzarrDeadLetter>,
-    Vec<Duration>,
-    Mem,
-) {
+/// retrying as [`two_retries`], the buy-in on `switch` registered, its bus
+/// driven with a served bus's semantics.
+fn joined_retrying(switch: &Switch) -> Joined {
     let registry = registry(Some(switch));
     let store = Mem::new();
     funded(&store, &registry);
-    let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(two_retries())
-        .time_with(&waits);
+    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
+    let kernel = Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(two_retries())
+            // SKIP, so a dead-lettered trigger is passed, never held for
+            // its letter's operator (PARK, the default).
+            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
+            .time_with(&waits),
+    )
+    .reporting_to(&reports);
     let answered = block_on(kernel.handle::<adapters::Table, _>(&store, join(), &sampled(2)));
-    (answered, log.letters(), waits.waited(), store)
+    Joined {
+        answered,
+        failed: reports.failed(),
+        letters: log.letters(),
+        waited: waits.waited(),
+        store,
+    }
 }
 
 /// Why: a process manager whose dependency is down for now marks its bug
@@ -205,9 +220,15 @@ fn joined_retrying(
 /// a retry would have made: two failed reactions, then the Hold lands, no
 /// letter.
 #[test]
-fn a_retryable_bug_is_retried_inline_until_the_process_manager_recovers() {
+fn a_retryable_bug_is_retried_until_the_process_manager_recovers() {
     let switch = Switch::down_for(2);
-    let (answered, letters, waited, store) = joined_retrying(&switch);
+    let Joined {
+        answered,
+        letters,
+        waited,
+        store,
+        ..
+    } = joined_retrying(&switch);
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
     assert_eq!(switch.tries(), 3, "a reaction and two retries");
     assert_eq!(
@@ -219,16 +240,20 @@ fn a_retryable_bug_is_retried_inline_until_the_process_manager_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// step fails, its trigger dead-lettered with the retries it had, and
-/// nothing is sent.
+/// step fails, reported by the bus (never the caller's, decision 14.171),
+/// its trigger dead-lettered with the retries it had, and nothing is sent.
 #[test]
-fn a_retryable_bug_fails_the_step_inline_at_the_cap() {
+fn a_retryable_bug_fails_the_step_at_the_cap() {
     let switch = Switch::down_for(u32::MAX);
-    let (answered, letters, waited, store) = joined_retrying(&switch);
-    assert!(
-        matches!(answered, Err(Failure::Downstream { .. })),
-        "{answered:?}"
-    );
+    let Joined {
+        answered,
+        failed,
+        letters,
+        waited,
+        store,
+    } = joined_retrying(&switch);
+    assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
+    assert_eq!(failed.len(), 1, "given up once: {failed:?}");
     assert_eq!(switch.tries(), 3, "a reaction and two retries");
     assert_eq!(waited.len(), 2, "{waited:?}");
     assert_eq!(letters.len(), 1, "{letters:?}");
@@ -242,11 +267,15 @@ fn a_retryable_bug_fails_the_step_inline_at_the_cap() {
 #[test]
 fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     let switch = Switch::broken();
-    let (answered, letters, waited, store) = joined_retrying(&switch);
-    assert!(
-        matches!(answered, Err(Failure::Downstream { .. })),
-        "{answered:?}"
-    );
+    let Joined {
+        answered,
+        failed,
+        letters,
+        waited,
+        store,
+    } = joined_retrying(&switch);
+    assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
+    assert_eq!(failed.len(), 1, "reported once: {failed:?}");
     assert_eq!(switch.tries(), 1, "reacted once");
     assert!(waited.is_empty(), "{waited:?}");
     assert_eq!(letters.len(), 1, "{letters:?}");

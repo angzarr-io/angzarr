@@ -196,8 +196,8 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
 }
 
 /// A policy from the in-process `table` into the remote `player`: the
-/// table's event sets off a step the kernel dispatches through the child,
-/// and both streams are written.
+/// table's event sets off a step the bus dispatches through the child,
+/// and both streams are written; the call answers its own stream's.
 #[test]
 fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     let host = host();
@@ -220,7 +220,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
         .unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = angzarr_embedded::testing::Driven::new(Kernel::new(&registry).log_with(&log));
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -230,11 +230,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     .expect("handled")
     .accepted()
     .expect("accepted");
-    assert_eq!(
-        handled.books().len(),
-        2,
-        "the table's step and the player's"
-    );
+    assert_eq!(handled.books().len(), 1, "the table's step");
 
     assert_eq!(
         events(&pages(&store, &cover("table"))),

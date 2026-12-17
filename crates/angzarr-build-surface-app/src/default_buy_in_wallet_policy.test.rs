@@ -1,8 +1,9 @@
 //! The policy's one refusal callback on the generated surface: its
 //! interface method called on the implementation, and a refused hold
 //! flowing back to the buy-in through the generated registration; and its
-//! reaction's `Bug`, marked retryable, retried to the kernel's cap, inline
-//! and on a bus, a plain one dead-lettered at once.
+//! reaction's `Bug`, marked retryable, retried to the kernel's cap, driven
+//! with a served bus's semantics and served, a plain one dead-lettered at
+//! once.
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -14,7 +15,7 @@ use angzarr_embedded::angzarr_bus::{self, Bus as _};
 use angzarr_embedded::angzarr_router::cpb::Output;
 use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::testing::block_on_ready;
+use angzarr_embedded::testing::{Driven, Reports, block_on_ready};
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
@@ -384,27 +385,42 @@ fn held(store: &Mem) -> bool {
     events.any(|event| *event == any(Held { cents: 8 }))
 }
 
+/// What [`started_retrying`] came to: what the start answered, the bus's
+/// reports, its dead letters, the waits and the store.
+struct Started {
+    answered: Result<Answer, Failure<Infallible>>,
+    failed: Vec<angzarr_bus::Failed>,
+    letters: Vec<AngzarrDeadLetter>,
+    waited: Vec<Duration>,
+    store: Mem,
+}
+
 /// A wallet opened with 10, then a buy-in of 8 started on it through a
-/// kernel retrying as [`two_retries`], `policy` inline: what the start
-/// answered, its dead letters, the waits and the store.
-fn started_retrying(
-    policy: &Flaky,
-) -> (
-    Result<Answer, Failure<Infallible>>,
-    Vec<AngzarrDeadLetter>,
-    Vec<Duration>,
-    Mem,
-) {
+/// kernel retrying as [`two_retries`], `policy` registered, its bus driven
+/// with a served bus's semantics.
+fn started_retrying(policy: &Flaky) -> Started {
     let registry = wallet_and_buy_in(Some(policy.clone()));
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
-    let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(two_retries())
-        .time_with(&waits);
+    let (log, waits, reports) = (MemoryDeadLetters::new(), Waits::default(), Reports::new());
+    let kernel = Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(two_retries())
+            // SKIP, so a dead-lettered trigger is passed, never held for
+            // its letter's operator (PARK, the default).
+            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
+            .time_with(&waits),
+    )
+    .reporting_to(&reports);
     let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), &sampled(2)));
-    (answered, log.letters(), waits.waited(), store)
+    Started {
+        answered,
+        failed: reports.failed(),
+        letters: log.letters(),
+        waited: waits.waited(),
+        store,
+    }
 }
 
 /// Why: a policy whose downstream is down for now marks its bug retryable
@@ -412,9 +428,15 @@ fn started_retrying(
 /// again after each backoff rather than dead-lettering a reaction a retry
 /// would have sent: two failed reactions, then the hold lands, no letter.
 #[test]
-fn a_retryable_bug_is_retried_inline_until_the_policy_recovers() {
+fn a_retryable_bug_is_retried_until_the_policy_recovers() {
     let policy = Flaky::down_for(2);
-    let (answered, letters, waited, store) = started_retrying(&policy);
+    let Started {
+        answered,
+        letters,
+        waited,
+        store,
+        ..
+    } = started_retrying(&policy);
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
     assert_eq!(policy.tries(), 3, "a reaction and two retries");
     assert_eq!(
@@ -426,15 +448,21 @@ fn a_retryable_bug_is_retried_inline_until_the_policy_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// step fails, and nothing is sent.
+/// step fails, reported by the bus (never the caller's, decision 14.171),
+/// and nothing is sent.
 #[test]
-fn a_retryable_bug_fails_the_step_inline_at_the_cap() {
+fn a_retryable_bug_fails_the_step_at_the_cap() {
     let policy = Flaky::down_for(u32::MAX);
-    let (answered, _, waited, store) = started_retrying(&policy);
-    assert!(
-        matches!(answered, Err(Failure::Downstream { .. })),
-        "{answered:?}"
-    );
+    let Started {
+        answered,
+        failed,
+        waited,
+        store,
+        ..
+    } = started_retrying(&policy);
+    assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
+    assert_eq!(failed.len(), 1, "given up once: {failed:?}");
+    assert_eq!(failed[0].outcome, angzarr_bus::Outcome::Passed, "passed");
     assert_eq!(policy.tries(), 3, "a reaction and two retries");
     assert_eq!(waited.len(), 2, "{waited:?}");
     assert!(!held(&store), "nothing sent");
@@ -446,11 +474,15 @@ fn a_retryable_bug_fails_the_step_inline_at_the_cap() {
 #[test]
 fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     let policy = Flaky::broken();
-    let (answered, letters, waited, store) = started_retrying(&policy);
-    assert!(
-        matches!(answered, Err(Failure::Downstream { .. })),
-        "{answered:?}"
-    );
+    let Started {
+        answered,
+        failed,
+        letters,
+        waited,
+        store,
+    } = started_retrying(&policy);
+    assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
+    assert_eq!(failed.len(), 1, "reported once: {failed:?}");
     assert_eq!(policy.tries(), 1, "reacted once");
     assert!(waited.is_empty(), "{waited:?}");
     assert_eq!(letters.len(), 1, "{letters:?}");

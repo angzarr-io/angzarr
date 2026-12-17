@@ -10,13 +10,21 @@
 //!   a `ProjectorService` child, run after each commit of its source's
 //!   events, its failures following the four classes (decision 14.37). A
 //!   child that describes itself as another kind is refused at start.
+//!
+//! Each reader is fed by the bus (decision 14.171), as an App feeds it:
+//! the kernel is driven through `angzarr_embedded::testing::Driven`, with
+//! a served bus's semantics where a test is of retries, and a reader's
+//! failure, never the call's, is read from the bus's reports and the
+//! dead letters.
 
 use std::path::Path;
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_bus::Outcome;
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
+use angzarr_embedded::testing::{Driven, Reports};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
@@ -327,7 +335,7 @@ fn a_remote_process_manager_is_handed_its_sources_events() {
         .expect("a process manager child registers as a process manager");
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Driven::new(Kernel::new(&registry).log_with(&log));
 
     block_on(kernel.handle_any(
         &store,
@@ -422,7 +430,7 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
         .expect("a policy child registers as a policy");
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Driven::new(Kernel::new(&registry).log_with(&log));
 
     block_on(kernel.handle_any(
         &store,
@@ -461,7 +469,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
         .expect("a policy child registers as a policy");
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Driven::new(Kernel::new(&registry).log_with(&log));
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -570,7 +578,7 @@ fn a_remote_projector_receives_its_sources_committed_events() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Driven::new(Kernel::new(&registry).log_with(&log));
 
     block_on(kernel.handle_any(
         &store,
@@ -592,9 +600,11 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
+        .reporting_to(&reports);
 
-    let failed = block_on(kernel.handle_any(
+    let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatBreak")),
         &sampled(1),
@@ -605,21 +615,22 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
         ["handle /test.table.v1.SeatedBreak"],
         "called once"
     );
-    let Err(Failure::Projection {
-        committed,
-        failures,
-        ..
-    }) = &failed
-    else {
-        panic!("a projection failure: {:?}", failed.err());
-    };
-    assert!(!committed.is_empty(), "the events stay committed");
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert_eq!(failures[0].0, "TableView");
     assert!(
-        failures[0].1.to_string().contains("PROJECTOR_BROKE"),
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
+    );
+    assert!(
+        !payloads(&store, &cover("table")).is_empty(),
+        "the events stay committed"
+    );
+    let failures = reports.failed();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].subscription, "TableView");
+    assert!(
+        failures[0].cause.to_string().contains("PROJECTOR_BROKE"),
         "{}",
-        failures[0].1
+        failures[0].cause
     );
     let lines = log.lines();
     assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
@@ -637,9 +648,11 @@ fn a_remote_projectors_business_status_is_its_bug() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
+        .reporting_to(&reports);
 
-    let failed = block_on(kernel.handle_any(
+    let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatRefuse")),
         &sampled(1),
@@ -650,13 +663,17 @@ fn a_remote_projectors_business_status_is_its_bug() {
         ["handle /test.table.v1.SeatedRefuse"],
         "called once"
     );
-    let Err(Failure::Projection { failures, .. }) = &failed else {
-        panic!("a projection failure: {:?}", failed.err());
-    };
     assert!(
-        failures[0].1.to_string().contains("VIEW_REFUSED"),
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
+    );
+    let failures = reports.failed();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].cause.to_string().contains("VIEW_REFUSED"),
         "{}",
-        failures[0].1
+        failures[0].cause
     );
     let lines = log.lines();
     assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
@@ -673,9 +690,11 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
+        .reporting_to(&reports);
 
-    let failed = block_on(kernel.handle_any(
+    let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatDown")),
         &sampled(1),
@@ -687,10 +706,11 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
         "the first call and three retries"
     );
     assert!(
-        matches!(&failed, Err(Failure::Projection { .. })),
-        "{:?}",
-        failed.err()
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
     );
+    assert_eq!(reports.failed().len(), 4, "each try reported");
     let lines = log.lines();
     assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
     assert!(lines[0].contains("VIEW_DB_DOWN"), "{}", lines[0]);
@@ -723,22 +743,20 @@ fn processing_failed(log: &MemoryDeadLetters, key: &str, retry_count: u32) {
     );
 }
 
-/// With retrying off, a retryable failure is returned at once and not
-/// dead-lettered, as a step's is.
+/// Driven (the sync configuration, decision 14.171), nothing is retried:
+/// a retryable failure is reported at once and not dead-lettered, its
+/// work owed.
 #[test]
-fn a_remote_projectors_retryable_failure_with_retrying_off_is_returned() {
+fn a_remote_projectors_retryable_failure_driven_is_reported_and_owed() {
     let log_path = log_file("projector-off");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(OnRetryable {
-            max_retries: 0,
-            ..quick()
-        });
+    let reports = Reports::new();
+    let kernel = Driven::new(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
+        .reporting_to(&reports);
 
-    let failed = block_on(kernel.handle_any(
+    let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatFlaky")),
         &sampled(1),
@@ -746,10 +764,13 @@ fn a_remote_projectors_retryable_failure_with_retrying_off_is_returned() {
 
     assert_eq!(log_lines(&log_path).len(), 1, "called once");
     assert!(
-        matches!(&failed, Err(Failure::Projection { .. })),
-        "{:?}",
-        failed.err()
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
     );
+    let failures = reports.failed();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(failures[0].outcome, Outcome::Held, "owed");
     assert!(log.lines().is_empty(), "{:?}", log.lines());
     host.shutdown_blocking();
 }
@@ -820,7 +841,7 @@ fn a_remote_projectors_retryable_status_is_retried() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()));
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -844,7 +865,9 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
+        .reporting_to(&reports);
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -854,7 +877,12 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
 
     let line = "handle /test.table.v1.SeatedStale".to_string();
     assert_eq!(log_lines(&log_path), [line], "never run again");
-    assert!(handled.is_err(), "the projection failed");
+    assert!(
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
+    );
+    assert_eq!(reports.failed().len(), 1, "the projection failed");
     let lines = log.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
@@ -938,7 +966,7 @@ fn a_remote_upcaster_upcasts_its_aggregates_inputs_before_dispatch() {
     let (_host, registry) = upcast();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Driven::new(Kernel::new(&registry).log_with(&log));
     block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Sit")),
