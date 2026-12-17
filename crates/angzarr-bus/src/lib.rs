@@ -134,7 +134,7 @@ pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
 pub use retry::{Delayed, Patience, RetryPolicy};
-pub use served::{Failed, Outcome, Report, Served, Unstarted};
+pub use served::{Anomalous, Anomaly, Failed, Outcome, Report, Served, Unstarted};
 pub use standing::{Filled, Standing};
 pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};

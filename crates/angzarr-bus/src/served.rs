@@ -124,6 +124,82 @@ impl Diagnostic for Unstarted {
     }
 }
 
+/// A sequencing anomaly a serve or a drive met in a subscription's marks
+/// (decision 14.172 as amended): reported as it is met
+/// ([`Report::Anomaly`]), never absorbed. What the hub does with the
+/// stream is what it did without it; the report is what tells.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Anomaly {
+    /// The subscription's name.
+    pub subscription: String,
+    /// The stream.
+    pub stream: Cover,
+    /// What was met.
+    pub kind: Anomalous,
+}
+
+/// What an [`Anomaly`] met, each mark a next sequence (every sequence
+/// below it handled).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anomalous {
+    /// Its handler records its own marks
+    /// ([`Positions::self_recorded`](crate::Positions::self_recorded)) and
+    /// answered `sequence` handled, and its mark, read back, is `mark`,
+    /// not past it: its commit did not record what it answered.
+    Unmoved { sequence: u64, mark: u64 },
+    /// Its tracker's mark, read again, is `mark`, behind `recorded`, where
+    /// this hub last read or recorded it: a mark moved backwards. The
+    /// lane keeps its own.
+    Behind { recorded: u64, mark: u64 },
+    /// Its tracker's mark is `mark`, past `head`, the stream's next
+    /// sequence: it claims events the stream does not hold, so events
+    /// written up to it would be passed unhanded.
+    Ahead { mark: u64, head: u64 },
+}
+
+impl fmt::Display for Anomaly {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for Anomaly {}
+
+impl Diagnostic for Anomaly {
+    fn code(&self) -> &str {
+        match self.kind {
+            Anomalous::Unmoved { .. } => code!("mark-unmoved"),
+            Anomalous::Behind { .. } => code!("mark-behind"),
+            Anomalous::Ahead { .. } => code!("mark-ahead"),
+        }
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        let mut args = vec![
+            ("subscription", Arg::Str(self.subscription.clone())),
+            ("stream", Arg::Str(stream_text(&self.stream))),
+        ];
+        let (first, second) = match self.kind {
+            Anomalous::Unmoved { sequence, mark } => (("sequence", sequence), ("mark", mark)),
+            Anomalous::Behind { recorded, mark } => (("recorded", recorded), ("mark", mark)),
+            Anomalous::Ahead { mark, head } => (("mark", mark), ("head", head)),
+        };
+        args.push((first.0, Arg::Uint(first.1)));
+        args.push((second.0, Arg::Uint(second.1)));
+        args
+    }
+}
+
+/// A stream as an anomaly names it: `aggregate/root`, then `@edition`
+/// outside the main timeline.
+fn stream_text(stream: &Cover) -> String {
+    let root = (stream.root.as_ref()).map_or_else(String::new, ToString::to_string);
+    match &stream.edition {
+        Some(edition) => format!("{}/{root}@{edition}", stream.aggregate),
+        None => format!("{}/{root}", stream.aggregate),
+    }
+}
+
 /// What a serve reports, as each delivery settles (not batched, and not at
 /// any idle moment: a broker has none to give). The reference is the bus's,
 /// for the call.
@@ -142,6 +218,8 @@ pub enum Report<'a> {
     Failed(&'a Failed),
     /// A subscription has not started, and why; the hub goes on trying.
     Unstarted(&'a Unstarted),
+    /// A sequencing anomaly in a subscription's marks.
+    Anomaly(&'a Anomaly),
 }
 
 impl Served {
@@ -218,6 +296,7 @@ impl Served {
                 }
             }
             Report::Unstarted(unstarted) => self.unstarted.push((*unstarted).clone()),
+            Report::Anomaly(_) => {}
         }
     }
 

@@ -48,6 +48,17 @@ pub trait Positions: MaybeSend + MaybeSync {
     /// Nothing, by default.
     fn begin(&self) {}
 
+    /// Whether its handler records each of its marks itself, in its own
+    /// commit (a projector keeping its own position, decision 14.172): the
+    /// hub then records no mark after its handler answered an event
+    /// handled, and reads the mark back instead ([`Positions::mark`]),
+    /// reporting one not past the event ([`Anomalous::Unmoved`](crate::Anomalous::Unmoved)); an event
+    /// its handler did not handle (dead-lettered and passed) it records
+    /// as any ([`Positions::record`]). False, by default.
+    fn self_recorded(&self) -> bool {
+        false
+    }
+
     /// Move subscription `name`'s mark on `stream` from `moved.0` (the
     /// mark as it read it) to `moved.1`, after its handler answered. 0 forgets the
     /// stream. Conditional: a mark that is no longer `moved.0` (another

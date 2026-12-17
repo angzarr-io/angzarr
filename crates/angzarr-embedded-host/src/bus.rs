@@ -288,7 +288,9 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
             Report::Served(angzarr_bus::Report::Unstarted(unstarted)) => {
                 angzarr_embedded::log::unstarted(unstarted);
             }
-            Report::Served(angzarr_bus::Report::Handled { .. }) | Report::ServeFailed { .. } => {}
+            Report::Served(angzarr_bus::Report::Handled { .. })
+            | Report::Served(angzarr_bus::Report::Anomaly(_))
+            | Report::ServeFailed { .. } => {}
         }
         host(report);
     })

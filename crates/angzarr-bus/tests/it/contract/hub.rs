@@ -725,7 +725,7 @@ async fn a_report_is_made_once_per_event_after_its_handler_answered_and_the_tota
         let in_flight = spy.in_flight.load(Ordering::SeqCst);
         let at = match report {
             Reported::Handled { sequence, .. } => Some(*sequence),
-            Reported::Failed(_) | Reported::Unstarted(_) => None,
+            Reported::Failed(_) | Reported::Unstarted(_) | Reported::Anomaly(_) => None,
         };
         record.lock().unwrap().push((at, in_flight));
     };
@@ -1585,6 +1585,91 @@ async fn a_tracker_that_keeps_its_own_marks_restarted_is_delivered_from_its_mark
         first,
         Some((stream(), 3)),
         "the transport starts at the tracker's mark, not 0 nor the store's record"
+    );
+}
+
+// ------------------------------------------------ a handler that records its own marks
+
+/// A tracker whose handler records its own marks
+/// ([`angzarr_bus::Positions::self_recorded`]), as a self-positioned
+/// projector does in the commit of its view: it reads back the marks its
+/// handler committed, here frozen at `marks` (a handler that answers
+/// handled and commits nothing), and keeps each move the hub records.
+#[derive(Default)]
+struct Unmoving {
+    marks: Mutex<Vec<(Cover, u64)>>,
+    records: Mutex<Vec<(u64, u64)>>,
+}
+
+impl angzarr_bus::Positions for Unmoving {
+    fn atomic_with_outputs(&self) -> bool {
+        false
+    }
+
+    fn self_recorded(&self) -> bool {
+        true
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a Cover,
+        moved: (u64, u64),
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.records.lock().unwrap().push(moved);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    fn marks<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(std::future::ready(Ok(self.marks.lock().unwrap().clone())))
+    }
+}
+
+/// A report callback keeping every anomaly reported, and the kept list.
+fn anomalies() -> (
+    Arc<Mutex<Vec<angzarr_bus::Anomaly>>>,
+    impl FnMut(&Reported<'_>) + Send,
+) {
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let keeping = kept.clone();
+    let report = move |report: &Reported<'_>| {
+        if let Reported::Anomaly(anomaly) = report {
+            keeping.lock().unwrap().push((*anomaly).clone());
+        }
+    };
+    (kept, report)
+}
+
+/// Why (decision 14.172 as amended): a handler that records its own marks
+/// commits each with its work, so after it answers an event handled the
+/// hub records nothing for it and reads its mark back: one not past the
+/// event means its commit did not record what it answered, a sequencing
+/// anomaly reported, never absorbed (the hub's lane moving past it, as
+/// for any handled event, would hide it).
+#[tokio::test(start_paused = true)]
+async fn a_self_recorded_mark_not_past_a_handled_event_is_reported() {
+    let rig = Rig::with(2).await;
+    let tracker = Arc::new(Unmoving::default());
+    let mut hub = rig.hub(transport_of(&rig.run, &Soon));
+    let scope = Scope::aggregate(AGGREGATE);
+    let own = Subscription::projector(scope, credit(1), "projector".to_string())
+        .positions(tracker.clone());
+    assert!(hub.subscribe(own).is_ok());
+    hub.standing().ask("projector", stream(), 2);
+    let (kept, report) = anomalies();
+    let spy = rig.spy.clone();
+    let done = move || spy.handed().len() >= 2;
+    serve_stopped(&mut hub, stop(), report, done).await;
+    let unmoved = |sequence| angzarr_bus::Anomaly {
+        subscription: "projector".to_string(),
+        stream: stream(),
+        kind: angzarr_bus::Anomalous::Unmoved { sequence, mark: 0 },
+    };
+    assert_eq!(*kept.lock().unwrap(), [unmoved(0), unmoved(1)]);
+    assert_eq!(
+        *tracker.records.lock().unwrap(),
+        [],
+        "no mark recorded for it after a handled event"
     );
 }
 

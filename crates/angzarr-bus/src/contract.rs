@@ -785,6 +785,7 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H, car
             Report::Handled { sequence, .. } => format!("handled {sequence}"),
             Report::Failed(f) => format!("failed {:?} {:?}", f.sequence, f.outcome),
             Report::Unstarted(unstarted) => format!("unstarted {unstarted}"),
+            Report::Anomaly(anomaly) => format!("anomaly {anomaly}"),
         };
         kept.lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -2432,7 +2433,7 @@ impl Tally {
         match report {
             Report::Handled { .. } => self.handled += 1,
             Report::Failed(failed) => self.failures.push((*failed).clone()),
-            Report::Unstarted(_) => {}
+            Report::Unstarted(_) | Report::Anomaly(_) => {}
         }
     }
 }
