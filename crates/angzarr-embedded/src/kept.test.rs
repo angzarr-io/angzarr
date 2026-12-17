@@ -883,6 +883,51 @@ async fn skip_advances_a_self_positioned_projector_past_the_event_it_failed_on()
     assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
 }
 
+/// Why (decision 14.172 as amended; dlq-admin.md): deleting the letter that
+/// parks a stream moves the stream past the letter without handing its
+/// events. A self-positioned projector's position is its own, so the
+/// runtime tells it so (Advance) before the letter goes; writing no mark
+/// for it, the release caught it up from its own answer, below the
+/// letter, and handed the deleted event again.
+#[test]
+fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
+    let store = MemoryStore::new();
+    let viewed = Viewed::default();
+    let ours = viewing(&viewed);
+    let log = MemoryDeadLetters::new();
+    let memory: Arc<crate::RuntimeMemory> = Arc::default();
+    let kernel = || {
+        Kernel::new(&ours)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Park)
+            .remember_in(Arc::clone(&memory))
+    };
+    handled(&store, &ours, nth(1), 1);
+    viewed.db().fails_on = Some(1);
+    let served = crate::testing::Driven::serving(kernel());
+    for n in 2..=3 {
+        let _answered = (served.handle::<Account, _>(&store, nth(n), &at(n as i64))).ready();
+    }
+    let kept = (kernel().list_dead_letters(&store, None, usize::MAX))
+        .ready()
+        .unwrap();
+    let [letter] = kept.as_slice() else {
+        panic!("one letter parks it: {kept:?}");
+    };
+    let deleted = (kernel().delete_dead_letter(&store, letter.id, &at(50))).ready();
+    assert_eq!(deleted.expect("deleted").answer, crate::Deleted::Removed);
+    let stream = cover("account", 1);
+    assert!(
+        viewed.db().advanced.contains(&(1, Some(0))),
+        "told to move past 1 from 0: {:?}",
+        viewed.db().advanced
+    );
+    assert_eq!(viewed.handed(), [0, 1, 2], "the deleted event never again");
+    assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");
+    assert_eq!(viewed.holds(&stream), Some(2));
+}
+
 /// Every path the runtime moves a self-positioned projector on, run with
 /// the store's positions for it forbidden.
 #[path = "kept_off.test.rs"]
