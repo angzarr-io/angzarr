@@ -271,8 +271,19 @@ async fn handle<D: Aggregate>(
     registry: &Registry,
     book: CommandBook,
 ) -> Result<Handled, Failure<std::convert::Infallible>> {
+    reported::<D>(store, registry, book, &crate::testing::Reports::new()).await
+}
+
+/// [`handle`], on a driven bus reporting its failures to `reports`.
+async fn reported<D: Aggregate>(
+    store: &SqliteStore,
+    registry: &Registry,
+    book: CommandBook,
+    reports: &crate::testing::Reports,
+) -> Result<Handled, Failure<std::convert::Infallible>> {
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(registry).log_with(&log);
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(registry).log_with(&log)).reporting_to(reports);
     match kernel.handle::<D, _>(store, book, &sampled(10)).await? {
         Answer::Accepted(handled) => Ok(handled),
         Answer::Refused(rejected) => panic!("accepted, not refused {rejected:?}"),
@@ -437,8 +448,9 @@ async fn a_command_and_its_policy_step_each_commit_and_survive_reopening() {
 }
 
 /// On a file: a policy step its target refuses, which its policy does not
-/// translate (a bug), rolls nothing back; the command's commit stands on
-/// disk, and nothing of the step landed.
+/// translate (a bug, reported by the bus, never the caller's), rolls
+/// nothing back; the command's commit stands on disk, and nothing of the
+/// step landed.
 #[tokio::test]
 async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
     let mut registry = toys::registry();
@@ -449,12 +461,20 @@ async fn a_rejected_policy_step_on_a_file_keeps_the_commands_commit() {
         handle::<toys::Account>(&store, &registry, open_account())
             .await
             .unwrap();
-        let failure =
-            handle::<toys::Account>(&store, &registry, deposit(2, toys::LEDGER_LIMIT + 1))
-                .await
-                .err()
-                .unwrap();
-        assert_eq!(failure.recovery(), Recovery::Bug);
+        let reports = crate::testing::Reports::new();
+        let refused = deposit(2, toys::LEDGER_LIMIT + 1);
+        let handled = reported::<toys::Account>(&store, &registry, refused, &reports).await;
+        assert!(
+            handled.is_ok(),
+            "the call's own answer: {:?}",
+            handled.err()
+        );
+        let failed = crate::toys::one_failure(&reports, "bookkeeping");
+        assert_eq!(
+            Diagnostic::code(&failed.cause),
+            "ANGZARR_REASON_NO_REFUSAL_HANDLER",
+            "the policy's bug: {failed:?}"
+        );
     }
     let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, &cover("account", 1)).await.len(), 2);

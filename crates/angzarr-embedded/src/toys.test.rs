@@ -2215,3 +2215,41 @@ pub fn contended(logged: &crate::testing::Logged) -> Vec<Contended> {
         })
         .collect()
 }
+
+/// A host's clock a test sets, in whole seconds; its waits complete at
+/// once, its every jitter draw 0.5.
+#[derive(Default)]
+pub struct Clock(std::sync::atomic::AtomicI64);
+
+impl Clock {
+    /// A clock at `seconds`.
+    pub fn at(seconds: i64) -> Clock {
+        let clock = Clock::default();
+        clock.set(seconds);
+        clock
+    }
+
+    /// The clock at `seconds`.
+    pub fn set(&self, seconds: i64) {
+        self.0.store(seconds, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl crate::Time for Clock {
+    fn sleep(
+        &self,
+        _: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+
+    fn now(&self) -> crate::UnixTime {
+        let seconds = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        let seconds = u64::try_from(seconds).unwrap_or_default();
+        crate::UnixTime::from_since_epoch(std::time::Duration::from_secs(seconds))
+    }
+}

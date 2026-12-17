@@ -1,10 +1,11 @@
-//! An inline projector's own failure under its failure setting (decision
-//! 14.163): SKIP moves its position past the run it dead-lettered; PARK,
-//! the default, holds that stream at the run, its later events waiting
-//! while its other streams flow; HALT, or a park past the bound, stops it
-//! on every stream. A run that does not decode moves past under every
-//! setting. And a retryable failure not retried is held in the runtime's
-//! memory, with no letter (decision 14.165).
+//! A projector's own failure under its failure setting, on a served bus
+//! (decision 14.163): SKIP moves its position past the run it
+//! dead-lettered; PARK, the default, holds that stream at the run, its
+//! later events waiting while its other streams flow; HALT, or a park past
+//! the bound, stops it on every stream. A run that does not decode moves
+//! past under every setting. And on a driven bus, which retries nothing,
+//! a retryable failure is held in the runtime's memory, with no letter
+//! (decision 14.165).
 
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
@@ -115,10 +116,12 @@ fn after_account_1_fails(setting: OnHandlerFailure, how: How) -> (Fails, MemoryS
     let projector = Fails::on(&[cover("account", 1)], how);
     let registry = with(&projector);
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(setting);
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_handler_failure(setting),
+    );
     let store = MemoryStore::new();
     let plain = registry_without();
     opened(&store, &plain, 1, 0);
@@ -172,16 +175,18 @@ fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
     let projector = Fails::on(&[cover("account", 1)], How::Bug);
     let registry = with(&projector);
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Skip);
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_handler_failure(OnHandlerFailure::Skip),
+    );
     let store = MemoryStore::new();
     opened(&store, &registry_without(), 1, 0);
-    let failed = kernel
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
         .ready();
-    assert!(failed.is_err(), "the projection's failure is the call's");
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let lettered: Vec<Vec<u64>> = (log.letters().iter())
         .map(|letter| match &letter.payload {
             Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) => book
@@ -194,8 +199,8 @@ fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
         .collect();
     assert_eq!(
         lettered,
-        [vec![0, 1], vec![2]],
-        "the catch-up, then the call's own book"
+        [vec![0], vec![1], vec![2]],
+        "the catch-up, then the call's own event, an event at a time"
     );
     assert_eq!(position(&store, "summary", &cover("account", 1)), 3);
 }
@@ -207,8 +212,8 @@ fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
 fn under_skip_a_projector_moves_past_its_failure() {
     let (_, store, letters) = after_account_1_fails(OnHandlerFailure::Skip, How::Bug);
     assert_eq!(
-        letters, 3,
-        "the catch-up and each deposit dead-lettered, each moved past"
+        letters, 4,
+        "each event, an event at a time, dead-lettered and moved past"
     );
     assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
 }
@@ -234,14 +239,15 @@ fn under_halt_a_projectors_failure_stops_it_on_every_stream() {
 fn a_run_that_does_not_decode_moves_past_under_every_setting() {
     for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
         let (projector, store, letters) = after_account_1_fails(setting, How::Undecodable);
-        assert_eq!(letters, 3, "{setting:?}: each run dead-lettered");
+        assert_eq!(letters, 4, "{setting:?}: each event dead-lettered");
         assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
         assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2]);
     }
 }
 
-/// Decision 14.165 (C-1147, C-1208): an inline projector's retryable
-/// failure with retrying off writes no letter; the stream is held in the
+/// Decision 14.165 (C-1147, C-1208): a projector's retryable failure on a
+/// driven bus (nothing retried in a call) writes no letter; the stream is
+/// held in the
 /// runtime's memory, named until a later run on it lands, and a restart
 /// (a fresh memory) holds nothing: the stream is work owed, run when the
 /// stream's next event arrives (decision 14.166). Guards a transient
@@ -251,18 +257,14 @@ fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
     let projector = Fails::on(&[cover("account", 1)], How::Retryable);
     let registry = with(&projector);
     let log = MemoryDeadLetters::new();
-    let kernel = || {
-        Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(no_retries())
-    };
+    let kernel = || crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
     let running = kernel();
     let store = MemoryStore::new();
     opened(&store, &registry_without(), 1, 0);
-    let failed = running
+    let handled = running
         .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
         .ready();
-    assert!(failed.is_err(), "the projection's failure is the caller's");
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     assert!(
         log.letters().is_empty(),
         "a transient is never dead-lettered"
@@ -305,11 +307,13 @@ fn a_projector_follows_its_own_setting() {
         park_bound: NonZeroU32::MIN,
     };
     let own = crate::HandlerFailures::new().component("summary", halt);
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Skip)
-        .handler_failures(&own);
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_handler_failure(OnHandlerFailure::Skip)
+            .handler_failures(&own),
+    );
     let store = MemoryStore::new();
     opened(&store, &registry_without(), 1, 0);
     let _ = kernel

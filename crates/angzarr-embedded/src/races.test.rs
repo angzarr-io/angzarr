@@ -46,7 +46,7 @@ use crate::v1::{
 };
 use crate::{
     class, Answer, Any, Class, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
-    OnRetryable, Recovery, Registry, StepError, Time,
+    OnRetryable, Recovery, Registry, Time,
 };
 
 const ITEM_ADDED: &str = "/toy.order.v1.ItemAdded";
@@ -630,21 +630,32 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         max_race_runs: runs(3),
         ..OnRetryable::default()
     };
-    let failure = kernel(&registry, &log, &waits, retry)
+    let reports = crate::testing::Reports::new();
+    let handled = crate::testing::Driven::serving(kernel(&registry, &log, &waits, retry))
+        .reporting_to(&reports)
         .handle_any(
             &store,
             command(cover("bell", 1), any("/toy.bell.v1.Ring")),
             &at(1),
         )
-        .ready()
-        .expect_err("the step was given up");
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let failed = reports.of("bell-order");
+    let failed = failed.first().expect("the step was given up");
+    let given_up = KernelError::RetryCapExhausted {
+        stream: Box::new(order()),
+        attempts: 3,
+        cap: 3,
+    };
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&failed.cause),
+        coded_diagnostic::Diagnostic::code(&given_up),
+        "{failed:?}"
+    );
     assert!(
-        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::Kernel(KernelError::RetryCapExhausted {
-            attempts: 3,
-            cap: 3,
-            ..
-        }))),
-        "{failure:?}"
+        failed.cause.to_string().contains("attempts=3")
+            && failed.cause.to_string().contains("cap=3"),
+        "{failed:?}"
     );
     assert_eq!(orders.seen().len(), 3);
     assert_dead_lettered_at_cap(&log, 3, 3, true);

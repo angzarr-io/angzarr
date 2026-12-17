@@ -461,9 +461,9 @@ fn till_to_bank() -> PolicyDispatch {
 /// sets off a step the kernel hands to the bank's coordinator by `Handle`,
 /// its provenance produced (decision 14.119: `Handle` takes either
 /// provenance), with the step's derived command id, the trigger its
-/// causation and the policy its component; the chain records both
-/// streams' events, and the policy's position on the till moves past its
-/// trigger.
+/// causation and the policy its component; the call answers the till's
+/// events, its own stream alone (decision 14.171), and the policy's
+/// position on the till moves past its trigger.
 #[test]
 fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     let coordinator =
@@ -473,8 +473,7 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
-    let handled = Kernel::new(&registry)
-        .log_with(&log)
+    let handled = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
         .handle_any(&store, ring, &at(1))
         .ready()
         .expect("handled");
@@ -508,7 +507,7 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     };
     let books = handled.books();
     let covers: Vec<_> = books.iter().map(|b| b.cover.clone()).collect();
-    assert_eq!(covers, [Some(cover("till", 1)), Some(cover("bank", 1))]);
+    assert_eq!(covers, [Some(cover("till", 1))]);
     assert_eq!(position(&store, "till-bank", &cover("till", 1)), 1);
     assert!(pages(&store, &cover("bank", 1)).is_empty());
 }
@@ -645,8 +644,7 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
     registry.dispatch_policy(till_to_bank()).unwrap();
     let log = MemoryDeadLetters::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring")).correlated(6);
-    Kernel::new(&registry)
-        .log_with(&log)
+    crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
         .handle_any(&MemoryStore::new(), ring, &at(1))
         .ready()
         .expect("handled");

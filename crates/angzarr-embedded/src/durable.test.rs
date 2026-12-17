@@ -1,7 +1,8 @@
 //! Dead letters are durable (owner ruling 2026-10-31, Q5): what a step
 //! with no caller left gives up on is kept in the store, in the SAME write
 //! as the position the step moves past (or alone, when the position
-//! stays), and every call answers the letters it wrote. A command its
+//! stays). A reaction's step is the bus's (decision 14.171): its letters
+//! are the store's and the log's, never the call's answer. A command its
 //! caller waits for is the caller's: its failure is answered, its line
 //! logged, and nothing kept.
 
@@ -24,7 +25,7 @@ use crate::v1::angzarr_dead_letter::Payload;
 use crate::v1::{CommandBook, Cover};
 use crate::{
     DeadLetterAt, DeadLetterStore, Failure, Kernel, MemoryDeadLetters, OnHandlerFailure,
-    Payload as _, StepError,
+    Payload as _,
 };
 use angzarr_router::error::CodedError;
 
@@ -51,42 +52,47 @@ fn kept(store: &Recording, stream: &Cover) -> Vec<crate::DeadLetter> {
     store.inner().dead_letters(at).ready().unwrap()
 }
 
-/// A policy's bug, moved past by default: its letter is kept in the one
+/// A policy's bug, moved past under SKIP: its letter is kept in the one
 /// write that moves the policy's position past the trigger, no other write
-/// keeps any, and the call answers it, the very letter the log was handed.
+/// keeps any, and it is the very letter the log was handed.
 #[test]
 fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(OnHandlerFailure::Skip);
+    let reports = crate::testing::Reports::new();
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Skip),
+    )
+    .reporting_to(&reports);
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
+    crate::toys::caught_up(store.inner(), &registry, &account);
     let trigger = slice(store.inner(), &account).next_sequence;
 
-    let failure = kernel
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
-        .ready()
-        .expect_err("the policy's error fails the call");
-    assert!(
-        matches!(&failure, Failure::Downstream(downstream) if matches!(downstream.error, StepError::PolicyFailed(_))),
-        "{failure:?}"
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let failed = crate::toys::one_failure(&reports, "unlucky");
+    assert_eq!(
+        failed.status,
+        Some(angzarr_proto::google::rpc::Code::Internal),
+        "the policy's own error: {failed:?}"
     );
     let at_trigger = (
         account.clone(),
         DeadLetterAt::Sequence(trigger),
         "unlucky".to_string(),
     );
+    let letters = kept(&store, &account);
+    assert_eq!(places(&letters), std::slice::from_ref(&at_trigger));
     assert_eq!(
-        places(failure.dead_letters()),
-        std::slice::from_ref(&at_trigger)
-    );
-    assert_eq!(
-        failure.dead_letters()[0].letter,
+        letters[0].letter,
         crate::toys::one_letter(log.letters()),
         "the letter the log was handed"
     );
@@ -107,7 +113,6 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
     );
     assert_eq!(with_letters[0].letters, [at_trigger]);
     assert!(with_letters[0].landed);
-    assert_eq!(kept(&store, &account), failure.dead_letters());
 }
 
 /// A refused command of a policy that translates no refusals is kept as
@@ -115,25 +120,30 @@ fn a_policys_bug_is_kept_in_the_write_that_moves_its_position_past_it() {
 /// 14.151), keyed by its trigger's stream (dead-letters.md: the stream
 /// concerned is rejected_refusal's trigger.cover) at the refused command's
 /// derived id, so two refused commands of one trigger keep a letter each,
-/// in the write that moves the policy past its trigger.
+/// in a write of their own: the policy's position moved past its trigger
+/// in its outbox write, before the command was sent and refused (decision
+/// 14.118).
 #[test]
 fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(OnHandlerFailure::Skip);
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Skip),
+    );
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
+    crate::toys::caught_up(store.inner(), &registry, &account);
 
-    let failure = kernel
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
-        .ready()
-        .expect_err("the step is refused");
-    let letters = failure.dead_letters();
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let letters = &kept(&store, &account);
     assert_eq!(letters.len(), 1, "{letters:?}");
     let Some(Payload::RejectedRefusal(request)) = &letters[0].letter.payload else {
         panic!("the refusal callback's request: {letters:?}");
@@ -153,10 +163,14 @@ fn a_refused_policy_command_is_kept_with_the_position_it_moves_past() {
         .filter(|w| !w.letters.is_empty())
         .collect();
     assert_eq!(carrying.len(), 1, "{carrying:?}");
-    assert_eq!(carrying[0].positions.len(), 1);
-    assert_eq!(carrying[0].positions[0].0, "bookkeeping");
-    assert_eq!(carrying[0].positions[0].1, account);
-    assert_eq!(kept(&store, &letters[0].stream), letters);
+    assert!(carrying[0].positions.is_empty(), "{carrying:?}");
+    let moved = (store.writes().into_iter())
+        .filter(|w| {
+            (w.positions.iter())
+                .any(|(name, stream, _)| name == "bookkeeping" && *stream == account)
+        })
+        .count();
+    assert_eq!(moved, 1, "the outbox write moved it, once");
 }
 
 /// Under [`OnHandlerFailure::Park`], the position stays, so the letter is kept
@@ -169,18 +183,21 @@ fn under_park_a_policys_bug_is_kept_alone_and_never_run_again() {
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(OnHandlerFailure::Park);
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Park),
+    );
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
+    crate::toys::caught_up(store.inner(), &registry, &account);
 
-    let failure = kernel
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
-        .ready()
-        .expect_err("the policy's error fails the call");
-    assert_eq!(failure.dead_letters().len(), 1, "{failure:?}");
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    assert_eq!(kept(&store, &account).len(), 1, "kept");
     let carrying: Vec<_> = store
         .writes()
         .into_iter()
@@ -322,33 +339,36 @@ impl angzarr_router::router::ProjectorHandler for Broken {
 }
 
 /// A projector's bug, after the commit, has no caller left to hold it: its
-/// letter is kept, keyed by the events' stream and first sequence, and the
-/// projection failure answers it.
+/// letter is kept, keyed by the event's stream and sequence, the very
+/// letter the log was handed.
 #[test]
 fn a_projectors_bug_is_kept_and_answered() {
     let plain = registry();
     let mut registry = registry();
     registry.handler_projector(&["account"], Broken).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let reports = crate::testing::Reports::new();
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     let account = cover("account", 1);
     crate::toys::caught_up(store.inner(), &registry, &account);
     let first = slice(store.inner(), &account).next_sequence;
 
-    let failure = kernel
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 5), &at(30))
-        .ready()
-        .expect_err("the projector fails the call");
-    assert!(matches!(failure, Failure::Projection { .. }), "{failure:?}");
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let _failed = crate::toys::one_failure(&reports, "broken-view");
     let at_first = (
         account.clone(),
         DeadLetterAt::Sequence(first),
         "broken-view".to_string(),
     );
-    assert_eq!(places(failure.dead_letters()), [at_first]);
-    assert_eq!(kept(&store, &account), failure.dead_letters());
+    let letters = kept(&store, &account);
+    assert_eq!(places(&letters), [at_first]);
+    assert_eq!(letters[0].letter, crate::toys::one_letter(log.letters()));
 }
 
 /// A fact given up at the race re-run cap is never dead-lettered (decision
@@ -429,30 +449,31 @@ fn memory_dead_letters_drain_takes_what_was_written_once() {
     assert!(log.lines().is_empty(), "its lines with it");
 }
 
-/// Every dead letter is stamped `occurred_at` from the kernel's clock, the
-/// instant the call was sampled at (`Sampled::now`, what its events'
-/// `recorded_at` reads too), a UTC instant (decision 14.66): the letter the
-/// log is handed and the one the store keeps alike.
+/// Every dead letter is stamped `occurred_at` from the host's clock, the
+/// instant the step that raised it was sampled at (what its events'
+/// `recorded_at` reads too: a reaction's step, the bus's own sample, never
+/// the call's), a UTC instant (decision 14.66): the letter the log is
+/// handed and the one the store keeps alike.
 #[test]
-fn a_dead_letter_occurs_at_the_calls_sampled_instant() {
+fn a_dead_letter_occurs_at_its_steps_sampled_instant() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let clock = crate::toys::Clock::at(1_700_000_123);
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
-    let sampled = at(1_700_000_123);
-    assert!(
-        kernel
-            .handle::<Account, _>(&store, deposit(3, 13), &sampled)
-            .ready()
-            .is_err(),
-        "the policy's bug dead-lettered, the call failed"
-    );
+    crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
+    let handled = kernel
+        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let step = at(1_700_000_123).now;
     let logged = log.letters();
-    assert_eq!(logged.len(), 1);
-    assert_eq!(logged[0].occurred_at, Some(sampled.now));
+    assert_eq!(logged.len(), 1, "the policy's bug dead-lettered");
+    assert_eq!(logged[0].occurred_at, Some(step));
     let kept = kept(&store, &cover("account", 1));
-    assert_eq!(kept[0].letter.occurred_at, Some(sampled.now));
+    assert_eq!(kept[0].letter.occurred_at, Some(step));
 }

@@ -352,31 +352,43 @@ mod tx {
             .collect()
     }
 
+    /// The probe stream's events as `store` holds them, one book.
+    fn probe_book(store: &MemoryStore) -> Vec<crate::v1::EventBook> {
+        vec![crate::v1::EventBook {
+            cover: Some(probe_cover()),
+            pages: pages(store, &probe_cover()),
+            ..crate::v1::EventBook::default()
+        }]
+    }
+
+    /// A policy's step decides on the bus (decision 14.171), at the
+    /// host's instant the bus sampled for it: decide reads the rules
+    /// version, the stream, that instant and the ids the reaction derives.
     #[test]
     fn decide_reads_the_rules_version_the_stream_the_instant_and_the_ids() {
         let plain = registry();
         let mut registry = registry();
         registry.declared_policy(Probing).unwrap();
         let log = MemoryDeadLetters::new();
-        let kernel = Kernel::new(&registry).log_with(&log);
+        let clock = crate::toys::Clock::at(50);
+        let kernel =
+            crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any())
             .id(3)
             .correlated(6);
-        let handled = crate::toys::accepted(
-            kernel
-                .handle::<Account, _>(&store, book, &at(50))
-                .ready()
-                .unwrap(),
-        );
+        kernel
+            .handle::<Account, _>(&store, book, &at(50))
+            .ready()
+            .unwrap();
         let trigger = crate::v1::EventRef {
             stream: Some(cover("account", 1)),
             sequence: Some(crate::v1::Sequence::at(2)),
         };
         assert_eq!(
-            probes(&handled.books()),
+            probes(&probe_book(&store)),
             [Probed {
                 rules_version: "p7".to_string(),
                 aggregate: "probe".to_string(),
@@ -401,13 +413,12 @@ mod tx {
 
         // Again: the probe stream is at 2 now, and decide sees its state.
         let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(4);
-        let handled = crate::toys::accepted(
-            kernel
-                .handle::<Account, _>(&store, book, &at(51))
-                .ready()
-                .unwrap(),
-        );
-        let probed = &probes(&handled.books())[0];
+        clock.set(51);
+        kernel
+            .handle::<Account, _>(&store, book, &at(51))
+            .ready()
+            .unwrap();
+        let probed = &probes(&probe_book(&store))[1];
         assert_eq!((probed.first, probed.next), (2, 3));
         assert_eq!((probed.bumps_committed, probed.bumps_seen), (1, 2));
         assert_eq!(
@@ -523,10 +534,10 @@ mod tx {
     }
 
     /// A chain two steps deep, each step committed, settles; a step two
-    /// deep that fails answers the path to it, and the steps before it
-    /// stand.
+    /// deep that fails is reported at the step that failed, and the steps
+    /// before it stand.
     #[test]
-    fn a_two_deep_chain_keeps_the_path_to_the_step_running() {
+    fn a_two_deep_chain_reports_a_failure_at_the_step_that_failed() {
         let plain = registry();
         let registry = two_deep(1);
         let log = MemoryDeadLetters::new();
@@ -535,7 +546,7 @@ mod tx {
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
 
-        let kernel = Kernel::new(&registry).log_with(&log);
+        let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
         kernel
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready()
@@ -567,26 +578,31 @@ mod tx {
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let refusing = Kernel::new(&registry).log_with(&log);
-        let failure = refusing
+        let reports = crate::testing::Reports::new();
+        let refusing = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
+            .reporting_to(&reports);
+        let handled = refusing
             .handle::<Account, _>(&store, deposit(), &at(50))
-            .ready()
-            .err()
-            .unwrap();
-        assert!(matches!(
-            &failure,
-            crate::Failure::Downstream(downstream) if matches!(
-                &**downstream,
-                crate::Downstream {
-                    path,
-                    error: crate::StepError::PolicyFailed(report),
-                    ..
-                } if coded_diagnostic::Diagnostic::code(report) == "ANGZARR_REASON_NO_REFUSAL_HANDLER" && path.len() == 2
-                && path[0].stream.aggregate == "probe"
-                && path[1].stream.aggregate == "ledger"
-                && path[1].cause.sequence == Some(crate::v1::Sequence::at(0))
-            )
-        ));
+            .ready();
+        assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+        let failed = reports.failed();
+        let at: Vec<_> = (failed.iter())
+            .map(|f| (f.subscription.as_str(), f.stream.clone(), f.sequence))
+            .collect();
+        let probe = probe_cover();
+        assert_eq!(
+            at,
+            [
+                ("probe-to-ledger", probe.clone(), Some(0)),
+                ("probe-to-ledger", probe, Some(1)),
+            ],
+            "two deep: at each probe event"
+        );
+        assert!(
+            (failed.iter()).all(|f| coded_diagnostic::Diagnostic::code(&f.cause)
+                == "ANGZARR_REASON_NO_REFUSAL_HANDLER"),
+            "{failed:?}"
+        );
         assert_eq!(
             streams(&store).len(),
             2,

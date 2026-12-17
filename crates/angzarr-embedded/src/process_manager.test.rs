@@ -516,17 +516,19 @@ fn recorded_seconds(store: &MemoryStore) -> Vec<i64> {
 /// A process manager's events are ordinary stored events, stamped as an
 /// aggregate's are: at the later of now and the instance stream's last
 /// `recorded_at` (identity-and-streams.md §5), the instant its handler is
-/// told. Here the host's clock steps back between two triggers (10s, then
-/// 5s). Guards an instance stream whose `recorded_at` goes backwards, so an
-/// as-of read of it is no prefix (review r3 F2).
+/// told. Here the host's clock (the bus's, which samples each step's
+/// instant) steps back between two triggers (10s, then 5s). Guards an
+/// instance stream whose `recorded_at` goes backwards, so an as-of read of
+/// it is no prefix (review r3 F2).
 #[test]
 fn a_process_managers_events_are_never_recorded_before_its_streams_last() {
     let (registry, handed) = registered(OPENED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let clock = crate::toys::Clock::default();
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
     for (n, payload, seconds) in [(1, AccountCmd::Open, 10), (2, AccountCmd::Deposit(5), 5)] {
+        clock.set(seconds);
         let (book, sampled) = (to_account(payload, n, None), at(seconds));
         let handled = kernel.handle::<Account, _>(&store, book, &sampled);
         handled.ready().unwrap();
@@ -697,16 +699,22 @@ fn under_park_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
         };
         let (registry, _) = registered(OPENED, answers);
         let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(no_retries())
-            .on_handler_failure(crate::OnHandlerFailure::Park);
+        let reports = crate::testing::Reports::new();
+        let kernel = crate::testing::Driven::serving(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .on_retryable(no_retries())
+                .on_handler_failure(crate::OnHandlerFailure::Park),
+        )
+        .reporting_to(&reports);
         let failed = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
-        assert!(
-            matches!(failed, Err(crate::Failure::Downstream { .. })),
-            "{failed:?}"
+        assert!(failed.is_ok(), "the call's own answer: {failed:?}");
+        assert_eq!(
+            reports.of(NAME).len(),
+            1,
+            "{error}: the step's failure reported"
         );
         assert_eq!(log.letters().len(), 1, "{error}");
         let moved = position(&store, NAME, &cover("account", 1));
@@ -723,12 +731,11 @@ fn under_park_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
 
 /// A store failure keeping a process manager step's dead letters is the
 /// step's answer over the step's own failure (owner's ruling "store wins
-/// everywhere", 2026-12-12): here its handler's bug, under
-/// [`crate::OnHandlerFailure::Park`], is dead-lettered with its position held,
+/// everywhere", 2026-12-12): here its handler's bug, on a driven bus, is
+/// dead-lettered with its position held (decision 14.171),
 /// and the letter's write fails. Guards the lost letter hidden behind the
-/// failure it records: the call answering the handler's bug as if its
-/// letter were kept. The letter is still the call's answer, and the
-/// position holds.
+/// failure it records: the bus telling the handler's bug as if its letter
+/// were kept. The position holds.
 #[test]
 fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
     use angzarr_ports::faulty::{Fault, FaultyStore};
@@ -740,29 +747,18 @@ fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
     let store = FaultyStore::new(MemoryStore::new());
     // The account's write lands; the letter's write fails.
     store.fail([Fault::Sound, Fault::Unavailable]);
-    let kernel = Kernel::new(&registry)
-        .on_retryable(no_retries())
-        .on_handler_failure(crate::OnHandlerFailure::Park);
-    let failure = kernel
+    let reports = crate::testing::Reports::new();
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry)).reporting_to(&reports);
+    let answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
-        .ready()
-        .err();
-    let Some(crate::Failure::Downstream(downstream)) = &failure else {
-        panic!("downstream: {failure:?}");
-    };
-    let crate::Downstream {
-        error,
-        dead_letters,
-        ..
-    } = &**downstream;
-    assert!(
-        matches!(
-            error,
-            crate::StepError::Kernel(crate::KernelError::Store(_))
-        ),
-        "the store's failure answered: {error:?}"
+        .ready();
+    assert!(answered.is_ok(), "the call's own answer: {answered:?}");
+    let failed = crate::toys::one_failure(&reports, NAME);
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(&failed.cause),
+        "angzarr-ports-store-unavailable",
+        "the store's failure told: {failed:?}"
     );
-    assert_eq!(dead_letters.len(), 1, "the letter answered");
     let account = cover("account", 1);
     let kept = crate::DeadLetterStore::dead_letters(store.inner(), sref(&account));
     assert!(kept.ready().unwrap().is_empty(), "not kept");
@@ -780,9 +776,9 @@ fn an_instance_not_forked_in_the_edition_holds_the_position() {
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let account = cover_in("account", 1, "what-if");
     fork(&store, &account);
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let reports = crate::testing::Reports::new();
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
     let answered = kernel
         .handle::<Account, _>(
             &store,
@@ -790,14 +786,20 @@ fn an_instance_not_forked_in_the_edition_holds_the_position() {
             &at(1),
         )
         .ready();
-    let failure = format!("{answered:?}");
+    assert!(answered.is_ok(), "the call's own answer: {answered:?}");
+    let failed = crate::toys::one_failure(&reports, NAME);
+    let failure = format!("{failed:?}");
     assert!(
         failure.contains("ANGZARR_REASON_EDITION_NOT_FORKED"),
         "{failure}"
     );
     assert!(handed.lock().unwrap().is_empty());
     assert!(pages(&store, &instance(Some("what-if"))).is_empty());
-    assert_eq!(position(&store, NAME, &account), 0);
+    assert_eq!(
+        Some(position(&store, NAME, &account)),
+        failed.sequence,
+        "held at the trigger"
+    );
 }
 
 /// An edition's run of a process manager starts at the source stream's
@@ -1389,7 +1391,8 @@ mod races {
         (0..n).map(|k| capped(1).backoff.delay(k, 0.5)).collect()
     }
 
-    /// `payload` handled over `store`, retrying as `retry` says, waiting
+    /// `payload` handled over `store` on a driven bus, re-running a lost
+    /// race as `retry` says (in the step, as either driver does), waiting
     /// on `waits`: what the call answered.
     fn handled(
         store: &FaultyStore<MemoryStore>,
@@ -1398,10 +1401,11 @@ mod races {
         retry: OnRetryable,
         payload: AccountCmd,
     ) -> Result<crate::Answer, crate::Failure<std::convert::Infallible>> {
-        Kernel::new(registry)
+        let kernel = Kernel::new(registry)
             .log_with(log)
             .on_retryable(retry)
-            .time_with(waits)
+            .time_with(waits);
+        crate::testing::Driven::new(kernel)
             .handle::<Account, _>(store, to_account(payload, 1, None), &at(1))
             .ready()
     }
@@ -1416,9 +1420,8 @@ mod races {
 
     /// A process manager's write that loses the race to another write of
     /// its instance's stream is run again on the instance's new head, after
-    /// a backoff, and its answer lands and is the call's (decision 14.84):
-    /// a step given up at its first lost race, or one whose events never
-    /// reach the call's record, would lose the answer.
+    /// a backoff, and its answer lands (decision 14.84): a step given up at
+    /// its first lost race would lose the answer.
     #[test]
     fn a_process_manager_losing_a_race_runs_again_and_lands() {
         let (registry, handed) = registered(OPENED, Answers::default());
@@ -1432,19 +1435,10 @@ mod races {
             capped(3),
             AccountCmd::Open,
         );
-        let Ok(crate::Answer::Accepted(crate::Handled::Applied(recorded))) = answered else {
-            panic!("applied: {:?}", answered.err());
-        };
+        assert!(answered.is_ok(), "applied: {:?}", answered.err());
         assert_eq!(handed.lock().unwrap().len(), 2, "run again once");
         assert_eq!(waits.waited(), backoffs(1), "backed off before the re-run");
-        assert_eq!(pages(store.inner(), &instance(None)).len(), 1);
-        let steps: Vec<_> = (recorded.steps().iter())
-            .filter_map(|book| book.cover.clone())
-            .collect();
-        assert!(
-            steps.contains(&instance(None)),
-            "the instance's step is the call's: {steps:?}"
-        );
+        assert_eq!(pages(store.inner(), &instance(None)).len(), 1, "landed");
         assert_eq!(position(store.inner(), NAME, &cover("account", 1)), 1);
     }
 
@@ -1523,9 +1517,8 @@ mod races {
 
     /// A refusal callback's write that loses the race to another write of
     /// the instance's stream is run again on the new head, after a backoff,
-    /// as React's is (decision 14.136): its events land and are the call's.
-    /// A callback given up at its first lost race would lose its answer;
-    /// one whose events never reach the call's record would hide them.
+    /// as React's is (decision 14.136): its events land. A callback given
+    /// up at its first lost race would lose its answer.
     #[test]
     fn a_refusal_callback_losing_a_race_runs_again_and_lands() {
         let (registry, refusals) = refused();
@@ -1539,9 +1532,7 @@ mod races {
             capped(3),
             AccountCmd::Open,
         );
-        let Ok(crate::Answer::Accepted(crate::Handled::Applied(recorded))) = answered else {
-            panic!("applied: {:?}", answered.err());
-        };
+        assert!(answered.is_ok(), "applied: {:?}", answered.err());
         assert_eq!(refusals.lock().unwrap().len(), 2, "run again once");
         assert_eq!(waits.waited(), backoffs(1), "backed off before the re-run");
         assert_eq!(
@@ -1549,10 +1540,6 @@ mod races {
             2,
             "React's event, then the callback's"
         );
-        let own = (recorded.steps().iter())
-            .filter(|book| book.cover == Some(instance(None)))
-            .count();
-        assert_eq!(own, 2, "React's step and the callback's are the call's");
     }
 
     /// A refusal callback's write losing every race is run at most the
@@ -1632,23 +1619,22 @@ mod failing_destinations {
         use angzarr_ports::faulty::{Fault, FaultyStore};
         let registry = two_on(crate::toys::registry());
         let store = FaultyStore::new(MemoryStore::new());
-        // The account's write, `onboarding`'s write, its send failing: the
-        // chain stops there, `welcoming` owed by its position.
-        store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
-        let kernel = Kernel::new(&registry).on_retryable(no_retries());
+        // The account's write, then each manager's write and its send
+        // failing, `onboarding`'s then `welcoming`'s.
+        let failing = [Fault::Sound, Fault::Unavailable];
+        store.fail([[Fault::Sound].as_slice(), &failing, &failing].concat());
+        let kernel = crate::testing::Driven::new(Kernel::new(&registry));
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
-        // A catch-up of `welcoming`: its write, its send failing.
-        store.fail([Fault::Sound, Fault::Unavailable]);
-        let _caught = crate::toys::triggered(&kernel, &store, "welcoming", &at(2));
         let owed = |store: &MemoryStore| {
             let owed = crate::Outbox::pending(store, usize::MAX).ready().unwrap();
             owed.len()
         };
         assert_eq!(owed(store.inner()), 2, "{:?}", store.writes());
         let down_once = two_on(crate::toys::ledger_failing_first(down));
-        let kernel = Kernel::new(&down_once).on_retryable(no_retries());
+        let kernel =
+            crate::testing::Driven::new(Kernel::new(&down_once).on_retryable(no_retries()));
         store.fail([Fault::Unavailable]);
         let resumed = kernel.resume(&store, &at(3)).ready();
         assert!(
@@ -1674,24 +1660,23 @@ mod failing_destinations {
         }
     }
 
-    /// Whether `failure`, a call's, is the store's.
-    fn store_failed<R>(failure: Option<&crate::Failure<R>>) -> bool {
-        matches!(
-            failure,
-            Some(crate::Failure::Downstream(downstream))
-                if matches!(downstream.error, crate::StepError::Kernel(crate::KernelError::Store(_)))
-        )
+    /// Whether `failure`, a step's the bus reported, is the store's.
+    fn store_failed(failure: Option<&angzarr_bus::Failed>) -> bool {
+        failure.is_some_and(|failed| {
+            coded_diagnostic::Diagnostic::code(&failed.cause) == "angzarr-ports-store-unavailable"
+        })
     }
 
     /// `onboarding` sending its `Record` twice to a ledger down for the
     /// first alone ([`crate::toys::ledger_failing_first`]), run on an
-    /// `Opened` with retrying off, the store failing as `script` tells it
-    /// before the account's write: the store, and the call's failure.
+    /// `Opened` on a driven bus, the store failing as `script` tells it
+    /// before the account's write: the store, and the step's failure the
+    /// bus reported last.
     fn sent_twice(
         script: impl FnOnce(&angzarr_ports::faulty::FaultyStore<MemoryStore>),
     ) -> (
         angzarr_ports::faulty::FaultyStore<MemoryStore>,
-        Option<crate::Failure<std::convert::Infallible>>,
+        Option<angzarr_bus::Failed>,
     ) {
         let twice = Answers {
             twice: true,
@@ -1701,11 +1686,13 @@ mod failing_destinations {
         let (registry, _handed) = registered_as(down_once, NAME, OPENED, twice);
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
         script(&store);
-        let kernel = Kernel::new(&registry).on_retryable(no_retries());
+        let reports = crate::testing::Reports::new();
+        let kernel = crate::testing::Driven::new(Kernel::new(&registry)).reporting_to(&reports);
         let answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
-        (store, answered.err())
+        assert!(answered.is_ok(), "the call's own answer: {answered:?}");
+        (store, reports.of(NAME).last().cloned())
     }
 
     /// Of a process manager step's outputs, a store failure is the step's
@@ -1713,8 +1700,8 @@ mod failing_destinations {
     /// everywhere", 2026-12-12): here its first `Record`'s step fails on
     /// its own (the ledger down, retries off) and the second's write meets
     /// the store's failure. Guards the store's failure lost behind the
-    /// first output's, the call answering a failure the kernel runs again
-    /// as if the store were sound. Both stay owed, the first as its own
+    /// first output's, the bus told a failure the kernel runs again as if
+    /// the store were sound. Both stay owed, the first as its own
     /// failure leaves it.
     #[test]
     fn a_store_failure_after_an_outputs_own_failure_is_the_steps_answer() {
@@ -1854,9 +1841,10 @@ mod failing_destinations {
     /// A refusal callback's events are stamped as React's are, at the
     /// later of now and the instance stream's last `recorded_at`
     /// (identity-and-streams.md §5), the instant the callback is told: here
-    /// React's command, owed (its ledger down at 10s), is refused when a
-    /// resume at 5s sends it. Guards the callback's event recorded before
-    /// React's, the instance's `recorded_at` going backwards (review r3 F2).
+    /// React's command, owed (its ledger down at 10s on the host's clock),
+    /// is refused when a resume at 5s sends it. Guards the callback's event
+    /// recorded before React's, the instance's `recorded_at` going
+    /// backwards (review r3 F2).
     #[test]
     fn a_refusal_callbacks_events_are_never_recorded_before_its_streams_last() {
         let answers = Answers {
@@ -1867,12 +1855,14 @@ mod failing_destinations {
         let down_once = crate::toys::ledger_failing_first(down);
         let (registry, _handed) = registered_on(down_once, OPENED, answers);
         let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(no_retries());
+        let clock = crate::toys::Clock::default();
+        let kernel =
+            crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
         let book = to_account(AccountCmd::Open, 1, None);
+        clock.set(10);
         let _owed = kernel.handle::<Account, _>(&store, book, &at(10)).ready();
         assert_eq!(owed(&store), 1, "React's command is owed");
+        clock.set(5);
         kernel.resume(&store, &at(5)).ready().unwrap();
         let refusals = refusals.lock().unwrap().clone();
         assert_eq!(refusals.len(), 1, "refused when sent");
@@ -2029,10 +2019,11 @@ mod retries {
             max_retries: 3,
             ..OnRetryable::default()
         };
-        let _answered = Kernel::new(&registry)
+        let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(retry)
-            .time_with(waits)
+            .time_with(waits);
+        let _answered = crate::testing::Driven::serving(kernel)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let calls = handed.lock().unwrap().len();
@@ -2077,7 +2068,6 @@ mod retries {
         };
         let (store, waits) = (MemoryStore::new(), Waits::default());
         assert_eq!(run_retrying(&store, answers, &waits), 1, "run once");
-        assert!(waits.waited().is_empty(), "{:?}", waits.waited());
     }
 
     /// `onboarding` sending a `Record` the ledger refuses, its refusal
@@ -2106,10 +2096,11 @@ mod retries {
             max_retries: 3,
             ..OnRetryable::default()
         };
-        let _answered = Kernel::new(&registry)
+        let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(retry)
-            .time_with(waits)
+            .time_with(waits);
+        let _answered = crate::testing::Driven::serving(kernel)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let calls = refusals.lock().unwrap().len();
@@ -2175,10 +2166,11 @@ mod retries {
             max_retries: 2,
             ..OnRetryable::default()
         };
-        let _answered = Kernel::new(&registry)
+        let kernel = Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(retry)
-            .time_with(&waits)
+            .time_with(&waits);
+        let _answered = crate::testing::Driven::serving(kernel)
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let wrote = store.writes();
@@ -2221,10 +2213,12 @@ mod retries {
             max_retries: 2,
             ..OnRetryable::default()
         };
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(retry)
-            .time_with(&waits);
+        let kernel = crate::testing::Driven::serving(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .on_retryable(retry)
+                .time_with(&waits),
+        );
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -2244,13 +2238,15 @@ mod retries {
     }
 }
 
-/// `registry`'s kernel over `store`, logging to `log`, its handlers'
+/// `registry`'s kernel on a served bus, logging to `log`, its handlers'
 /// failures moved past (SKIP).
-fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> Kernel<'k> {
-    Kernel::new(registry)
-        .log_with(log)
-        .on_retryable(no_retries())
-        .on_handler_failure(crate::OnHandlerFailure::Skip)
+fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> crate::testing::Driven<'k> {
+    crate::testing::Driven::serving(
+        Kernel::new(registry)
+            .log_with(log)
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Skip),
+    )
 }
 
 /// Decision 14.163, SKIP (C-1157): a call whose process manager, behind
@@ -2277,8 +2273,8 @@ fn under_skip_a_call_manages_its_own_event_after_a_passed_catch_up() {
     let (registry, handed) = registered(OPENED, answers);
     let kernel = skipping(&registry, &log);
     let deposit = to_account(AccountCmd::Deposit(6), 3, None);
-    let failed = kernel.handle::<Account, _>(&store, deposit, &at(3)).ready();
-    assert!(failed.is_err(), "the catch-up's failure is the call's");
+    let handled = kernel.handle::<Account, _>(&store, deposit, &at(3)).ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let handed: Vec<Vec<u64>> = (handed.lock().unwrap().iter())
         .map(|request| {
             (request.events.iter().flat_map(|book| &book.pages))

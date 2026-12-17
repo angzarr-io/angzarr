@@ -26,16 +26,23 @@ fn delete_letters(store: &MemoryStore, registry: &Registry, stream: &Cover) {
 /// Accounts 1 to 3 opened in `store` and [`Unlucky`] caught up on each;
 /// then, on `kernel`, accounts 1 and 2 handed an unlucky deposit each,
 /// parking both streams.
-fn two_parked(store: &MemoryStore, registry: &Registry, kernel: &Kernel<'_>) {
+fn two_parked(store: &MemoryStore, registry: &Registry, kernel: &crate::testing::Driven<'_>) {
     let plain = crate::toys::registry();
     for n in 1..=3 {
         opened(store, &plain, n, 0);
         caught_up(store, registry, &cover("account", n));
     }
     for n in 1..=2 {
-        let failed = (kernel.handle::<Account, _>(store, deposit_to(n, 13), &at(30))).ready();
-        assert!(failed.is_err(), "account {n}: the policy's failure");
+        let handled = (kernel.handle::<Account, _>(store, deposit_to(n, 13), &at(30))).ready();
+        assert!(handled.is_ok(), "account {n}: the call's own answer");
+        assert!(parked(store, &cover("account", n)), "account {n}: parked");
     }
+}
+
+/// Whether [`Unlucky`]'s park mark holds `stream`.
+fn parked(store: &MemoryStore, stream: &Cover) -> bool {
+    let mark = crate::DeadLetterStore::park_mark(store, "unlucky", sref(stream));
+    !mark.ready().unwrap().is_empty()
 }
 
 fn unlucky() -> Registry {
@@ -57,10 +64,12 @@ fn a_restart_catches_up_a_handler_its_letters_hold_within_its_bound() {
     let registry = unlucky();
     let log = MemoryDeadLetters::new();
     let kernel = || {
-        Kernel::new(&registry)
-            .log_with(&log)
-            .on_handler_failure(OnHandlerFailure::Park)
-            .park_bound(NonZeroU32::MIN)
+        crate::testing::Driven::serving(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .on_handler_failure(OnHandlerFailure::Park)
+                .park_bound(NonZeroU32::MIN),
+        )
     };
     let store = MemoryStore::new();
     let running = kernel();
@@ -96,10 +105,12 @@ fn a_restart_catches_up_no_handler_without_letters_nor_one_still_halted() {
     let registry = unlucky();
     let log = MemoryDeadLetters::new();
     let kernel = || {
-        Kernel::new(&registry)
-            .log_with(&log)
-            .on_handler_failure(OnHandlerFailure::Park)
-            .park_bound(NonZeroU32::MIN)
+        crate::testing::Driven::serving(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .on_handler_failure(OnHandlerFailure::Park)
+                .park_bound(NonZeroU32::MIN),
+        )
     };
     let store = MemoryStore::new();
     opened(&store, &crate::toys::registry(), 1, 0);
@@ -188,18 +199,21 @@ fn a_stream_parked_by_a_refusal_letter_counts_toward_the_park_bound() {
     let registry = unlucky();
     let plain = crate::toys::registry();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_handler_failure(OnHandlerFailure::Park)
-        .park_bound(NonZeroU32::MIN);
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Park)
+            .park_bound(NonZeroU32::MIN),
+    );
     let store = MemoryStore::new();
     for n in 1..=3 {
         opened(&store, &plain, n, 0);
         caught_up(&store, &registry, &cover("account", n));
     }
     parked_by_a_refusal_letter(&store, &registry, &cover("account", 1));
-    let failed = (kernel.handle::<Account, _>(&store, deposit_to(2, 13), &at(30))).ready();
-    assert!(failed.is_err(), "account 2: the policy's failure");
+    let handled = (kernel.handle::<Account, _>(&store, deposit_to(2, 13), &at(30))).ready();
+    assert!(handled.is_ok(), "account 2: the call's own answer");
+    assert!(parked(&store, &cover("account", 2)), "account 2: parked");
     let before = position(&store, "unlucky", &cover("account", 3));
     let _dropped = (kernel.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
     assert_eq!(

@@ -1,7 +1,7 @@
-//! An inline projector's position: every event reader records how far it
-//! is on each stream and is handed every event at least once, an inline
-//! projector through the same reads and
-//! the same conditional mark as an inline policy. A projector with no
+//! A projector's position: every event reader records how far it is on
+//! each stream and is handed every event at least once, a projector the
+//! bus hands an event at a time through the same reads and the same
+//! conditional mark as a policy. A projector with no
 //! position starts each stream at 0; one behind a commit is handed what it
 //! missed first; a restart resumes each stream from its mark. A SIMPLE
 //! call's named projector is handed the call's events the same way, its
@@ -122,22 +122,70 @@ fn projecting(projector: &Sequences) -> Registry {
     registry
 }
 
-/// `book` handled through `registry` over `store` at `seconds`, with no
-/// retries, under SKIP: a dead-lettered failure moves the mark past (a
-/// projector's hold under PARK and HALT is `projector_failures.test.rs`'s).
+/// `book` handled through `registry` over `store` at `seconds`, on a
+/// served bus with no retries, under SKIP: a dead-lettered failure moves
+/// the mark past (a projector's hold under PARK and HALT is
+/// `projector_failures.test.rs`'s). What the call answered, and the
+/// failures the bus reported.
 fn handled(
-    store: &impl Store,
+    store: &impl crate::toys::Fed,
     registry: &Registry,
     book: CommandBook,
     seconds: i64,
-) -> Result<crate::Answer, Failure<std::convert::Infallible>> {
-    let log = MemoryDeadLetters::new();
-    Kernel::new(registry)
+) -> (
+    Result<crate::Answer, Failure<std::convert::Infallible>>,
+    Vec<angzarr_bus::Failed>,
+) {
+    let (log, reports) = (MemoryDeadLetters::new(), crate::testing::Reports::new());
+    let kernel = Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries())
-        .on_handler_failure(crate::OnHandlerFailure::Skip)
+        .on_handler_failure(crate::OnHandlerFailure::Skip);
+    let answered = crate::testing::Driven::serving(kernel)
+        .reporting_to(&reports)
         .handle::<Account, _>(store, book, &at(seconds))
-        .ready()
+        .ready();
+    (answered, reports.failed())
+}
+
+/// `book` handled through `registry` over `store` at `seconds` on a
+/// driven bus (the sync configuration: nothing retried, held or moved
+/// past in the call), which must answer: the failures the bus reported.
+#[track_caller]
+fn driven(
+    store: &impl crate::toys::Fed,
+    registry: &Registry,
+    book: CommandBook,
+    seconds: i64,
+) -> Vec<angzarr_bus::Failed> {
+    let (log, reports) = (MemoryDeadLetters::new(), crate::testing::Reports::new());
+    let kernel = crate::testing::Driven::new(Kernel::new(registry).log_with(&log));
+    let answered = (kernel.reporting_to(&reports))
+        .handle::<Account, _>(store, book, &at(seconds))
+        .ready();
+    assert!(answered.is_ok(), "the commit stands: {answered:?}");
+    reports.failed()
+}
+
+/// [`handled`], which must answer: the failures the bus reported.
+#[track_caller]
+fn stands(
+    store: &impl crate::toys::Fed,
+    registry: &Registry,
+    book: CommandBook,
+    seconds: i64,
+) -> Vec<angzarr_bus::Failed> {
+    let (answered, reported) = handled(store, registry, book, seconds);
+    assert!(answered.is_ok(), "the commit stands: {answered:?}");
+    reported
+}
+
+/// [`handled`], which must answer and report no failure.
+#[track_caller]
+fn sound(store: &impl crate::toys::Fed, registry: &Registry, book: CommandBook, seconds: i64) {
+    let (answered, reported) = handled(store, registry, book, seconds);
+    assert!(answered.is_ok(), "{answered:?}");
+    assert!(reported.is_empty(), "{reported:?}");
 }
 
 /// `registry`'s resume over `store`, with no retries.
@@ -172,15 +220,19 @@ fn nth(n: u128) -> CommandBook {
 fn a_projector_registered_after_history_is_handed_it_with_the_next_event() {
     let store = MemoryStore::new();
     let without = registry();
-    handled(&store, &without, nth(1), 1).unwrap();
-    handled(&store, &without, nth(2), 2).unwrap();
+    sound(&store, &without, nth(1), 1);
+    sound(&store, &without, nth(2), 2);
 
     let seen = Sequences::default();
     let ours = projecting(&seen);
     resumed(&store, &ours).expect("resumed");
     assert!(seen.books().is_empty(), "a start hands nothing");
-    handled(&store, &ours, nth(3), 3).unwrap();
-    assert_eq!(seen.books(), [vec![0, 1], vec![2]], "the history, from 0");
+    sound(&store, &ours, nth(3), 3);
+    assert_eq!(
+        seen.books(),
+        [vec![0], vec![1], vec![2]],
+        "the history, from 0, an event at a time"
+    );
     assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
 }
 
@@ -193,8 +245,8 @@ fn a_restart_resumes_each_projector_from_its_mark() {
     let store = MemoryStore::new();
     let first = Sequences::default();
     let before = projecting(&first);
-    handled(&store, &before, nth(1), 1).unwrap();
-    handled(&store, &before, nth(2), 2).unwrap();
+    sound(&store, &before, nth(1), 1);
+    sound(&store, &before, nth(2), 2);
     resumed(&store, &before).expect("resumed");
     assert_eq!(first.books(), [vec![0], vec![1]], "each once");
 
@@ -202,7 +254,7 @@ fn a_restart_resumes_each_projector_from_its_mark() {
     let after = projecting(&restarted);
     resumed(&store, &after).expect("resumed");
     assert!(restarted.books().is_empty(), "{:?}", restarted.books());
-    handled(&store, &after, nth(3), 3).unwrap();
+    sound(&store, &after, nth(3), 3);
     assert_eq!(restarted.books(), [vec![2]], "from its mark");
     assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
 }
@@ -217,9 +269,9 @@ fn a_projector_behind_a_gap_is_caught_up_before_the_commit() {
     let store = MemoryStore::new();
     let seen = Sequences::default();
     let ours = projecting(&seen);
-    handled(&store, &ours, nth(1), 1).unwrap();
-    handled(&store, &registry(), nth(2), 2).unwrap();
-    handled(&store, &ours, nth(3), 3).unwrap();
+    sound(&store, &ours, nth(1), 1);
+    sound(&store, &registry(), nth(2), 2);
+    sound(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0], vec![1], vec![2]]);
     assert_eq!(position(&store, SEEN, &cover("account", 1)), 3);
 }
@@ -227,21 +279,24 @@ fn a_projector_behind_a_gap_is_caught_up_before_the_commit() {
 /// Why: under SKIP a projector's failure is dead-lettered and the stream
 /// goes on: its mark moves past the failed book with the dead letter, so the event is
 /// kept as a letter and never handed again (a mark only on success or
-/// with a dead letter), and the call is still the caller's
-/// `Failure::Projection`.
+/// with a dead letter), and the failure is the bus's report, the call
+/// answering its own commit (decision 14.171).
 #[test]
 fn a_failing_projectors_mark_moves_past_with_its_dead_letter() {
     let store = MemoryStore::new();
     let seen = Sequences::failing_on(0);
     let ours = projecting(&seen);
-    let failure = handled(&store, &ours, nth(1), 1).expect_err("the projection failed");
-    assert!(matches!(failure, Failure::Projection { .. }), "{failure:?}");
+    let failure = stands(&store, &ours, nth(1), 1);
+    assert!(
+        failure.iter().any(|failed| failed.subscription == SEEN),
+        "the projection's failure reported: {failure:?}"
+    );
     let stream = cover("account", 1);
     let letters = store.dead_letters(sref(&stream)).ready().unwrap();
     assert_eq!(letters.len(), 1, "dead-lettered: {letters:?}");
     assert_eq!(position(&store, SEEN, &stream), 1, "past the letter");
 
-    handled(&store, &ours, nth(2), 2).unwrap();
+    sound(&store, &ours, nth(2), 2);
     assert_eq!(seen.books(), [vec![0], vec![1]], "never handed again");
 }
 
@@ -358,18 +413,69 @@ impl PositionStore for Faulted {
     }
 }
 
+/// The change feed, its cursors, the outbox and what was processed are
+/// the store's underneath, unfaulted: a bus drives over them as over any
+/// store.
+impl angzarr_ports::Changes for Faulted {
+    async fn changes_cursor(&self) -> Result<angzarr_ports::ChangeCursor, StoreError> {
+        self.inner.changes_cursor().await
+    }
+
+    async fn changed_since(
+        &self,
+        since: &angzarr_ports::ChangeCursor,
+        limit: usize,
+    ) -> Result<angzarr_ports::Changed, StoreError> {
+        self.inner.changed_since(since, limit).await
+    }
+}
+
+impl angzarr_ports::FeedCursors for Faulted {
+    async fn feed_cursor(
+        &self,
+        key: &str,
+    ) -> Result<Option<angzarr_ports::ChangeCursor>, StoreError> {
+        self.inner.feed_cursor(key).await
+    }
+
+    async fn keep_feed_cursor(
+        &self,
+        key: &str,
+        cursor: &angzarr_ports::ChangeCursor,
+    ) -> Result<(), StoreError> {
+        self.inner.keep_feed_cursor(key, cursor).await
+    }
+}
+
+impl angzarr_ports::Processed for Faulted {
+    async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.inner.processed(handler).await
+    }
+}
+
+impl crate::Outbox for Faulted {
+    async fn pending(&self, limit: usize) -> Result<Vec<angzarr_ports::OutboxEntry>, StoreError> {
+        self.inner.pending(limit).await
+    }
+
+    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
+        self.inner.clear(owner, ids).await
+    }
+}
+
 /// A projector at its mark 1 on account 1, with the account's event 1
 /// committed by a writer without it: what a commit of event 2 finds.
 fn behind_a_gap(seen: &Sequences) -> (Faulted, Registry) {
     let store = Faulted::default();
     let ours = projecting(seen);
-    handled(&store, &ours, nth(1), 1).unwrap();
-    handled(&store, &registry(), nth(2), 2).unwrap();
+    sound(&store, &ours, nth(1), 1);
+    sound(&store, &registry(), nth(2), 2);
     (store, ours)
 }
 
 /// Why: a projector is handed a stream's events in stream order. When the
-/// store cannot say where the projector is, handing it the commit's book
+/// store cannot say where the projector is (on a driven bus, which retries
+/// nothing in the call), handing it the commit's book
 /// could hand an event before the ones below it, or one it was already
 /// handed; the book stays owed instead, and the stream's next commit hands
 /// it, the events between first, from the mark.
@@ -378,19 +484,24 @@ fn a_position_the_store_cannot_read_leaves_the_commit_owed_in_order() {
     let seen = Sequences::default();
     let (store, ours) = behind_a_gap(&seen);
     store.at_seen(AtSeen::Fails);
-    handled(&store, &ours, nth(3), 3).expect("the commit stands");
+    let _reported = driven(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
 
-    handled(&store, &ours, nth(4), 4).unwrap();
-    assert_eq!(seen.books(), [vec![0], vec![1, 2], vec![3]], "in order");
+    sound(&store, &ours, nth(4), 4);
+    assert_eq!(
+        seen.books(),
+        [vec![0], vec![1], vec![2], vec![3]],
+        "in order"
+    );
     assert_eq!(position(store.memory(), SEEN, &stream), 4);
 }
 
 /// Why: a projector behind a commit is handed the events between first,
-/// in stream order. When the store cannot read them, handing the commit's
-/// book alone would hand an event before the ones below it; the book
+/// in stream order. When the store cannot read them (on a driven bus,
+/// which retries nothing in the call), handing the commit's book alone
+/// would hand an event before the ones below it; the book
 /// stays owed instead, and the stream's next commit hands it, the events
 /// between first, from the mark.
 #[test]
@@ -398,13 +509,17 @@ fn a_gap_the_store_cannot_read_leaves_the_commit_owed_in_order() {
     let seen = Sequences::default();
     let (store, ours) = behind_a_gap(&seen);
     store.at_seen(AtSeen::GapFails);
-    handled(&store, &ours, nth(3), 3).expect("the commit stands");
+    let _reported = driven(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0]], "nothing handed out of order");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
 
-    handled(&store, &ours, nth(4), 4).unwrap();
-    assert_eq!(seen.books(), [vec![0], vec![1, 2], vec![3]], "in order");
+    sound(&store, &ours, nth(4), 4);
+    assert_eq!(
+        seen.books(),
+        [vec![0], vec![1], vec![2], vec![3]],
+        "in order"
+    );
     assert_eq!(position(store.memory(), SEEN, &stream), 4);
 }
 
@@ -417,9 +532,9 @@ fn a_projector_at_its_mark_is_handed_the_commit_without_a_read() {
     let store = Faulted::default();
     let seen = Sequences::default();
     let ours = projecting(&seen);
-    handled(&store, &ours, nth(1), 1).unwrap();
+    sound(&store, &ours, nth(1), 1);
     store.at_seen(AtSeen::GapFails);
-    handled(&store, &ours, nth(2), 2).expect("the commit stands");
+    let _reported = stands(&store, &ours, nth(2), 2);
     assert_eq!(seen.books(), [vec![0], vec![1]], "handed at once");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
@@ -440,29 +555,33 @@ fn a_book_another_instance_handed_is_not_handed_again() {
     let store = Faulted::default();
     let seen = Sequences::default();
     let ours = projecting(&seen);
-    handled(&store, &ours, nth(1), 1).unwrap();
+    sound(&store, &ours, nth(1), 1);
     store.at_seen(AtSeen::MovedTo(2));
-    handled(&store, &ours, nth(2), 2).unwrap();
+    sound(&store, &ours, nth(2), 2);
     assert_eq!(seen.books(), [vec![0]], "event 1 was the other's to hand");
     assert_eq!(position(store.memory(), SEEN, &cover("account", 1)), 2);
 }
 
-/// Why: with retrying off, a retryable failure is not dead-lettered (as a
-/// step's is not), so nothing keeps the event: the mark must not move past
-/// it, and the book is handed again by the stream's next commit, before
-/// that commit's own.
+/// Why: on a driven bus (the sync configuration, nothing retried in the
+/// call), a retryable failure is not dead-lettered (as a step's is not),
+/// so nothing keeps the event: the mark must not move past it, and the
+/// book is handed again by the stream's next commit, before that commit's
+/// own.
 #[test]
-fn a_retryable_failure_with_retrying_off_leaves_the_book_owed() {
+fn a_retryable_failure_driven_leaves_the_book_owed() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).retryable().once();
     let ours = projecting(&seen);
-    let failure = handled(&store, &ours, nth(1), 1).expect_err("the projection failed");
-    assert!(matches!(failure, Failure::Projection { .. }), "{failure:?}");
+    let failure = driven(&store, &ours, nth(1), 1);
+    assert!(
+        failure.iter().any(|failed| failed.subscription == SEEN),
+        "the projection's failure reported: {failure:?}"
+    );
     assert_eq!(letters(store.memory()), 0, "not dead-lettered");
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
 
-    handled(&store, &ours, nth(2), 2).unwrap();
+    sound(&store, &ours, nth(2), 2);
     assert_eq!(seen.books(), [vec![0], vec![0], vec![1]], "handed again");
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
 }
@@ -484,8 +603,11 @@ fn a_covered_mark_keeps_the_projectors_dead_letter() {
                 .unwrap();
         });
     })));
-    let failure = handled(&store, &ours, nth(1), 1).expect_err("the projection failed");
-    assert!(matches!(failure, Failure::Projection { .. }), "{failure:?}");
+    let failure = stands(&store, &ours, nth(1), 1);
+    assert!(
+        failure.iter().any(|failed| failed.subscription == SEEN),
+        "the projection's failure reported: {failure:?}"
+    );
     assert!(
         store.inner.ran(At::Write),
         "the other instance marked first"
@@ -494,26 +616,44 @@ fn a_covered_mark_keeps_the_projectors_dead_letter() {
     assert_eq!(position(store.memory(), SEEN, &cover("account", 1)), 1);
 }
 
-/// Why: a mark the store refuses leaves the events owed below it (at
-/// least once), and the dead letter of a failure it would have carried is
-/// kept still, never dropped with the mark; the stream's next commit
-/// hands the book again, in stream order, before its own.
+/// Why: a projector's dead letter is kept in the write that moves its mark
+/// past the book, so a write the store refuses keeps neither: the book
+/// stays owed below the mark (at least once) and is handed again (here
+/// at once, a served bus holding it for its retry), in stream order,
+/// before the stream's next commit. Guards a mark past a book with no
+/// letter keeping it, and a letter of a book its projector then took.
 #[test]
-fn a_refused_mark_keeps_its_dead_letter_and_leaves_the_book_owed() {
+fn a_refused_mark_keeps_no_letter_and_hands_the_book_again() {
     let store = Faulted::default();
     let seen = Sequences::failing_on(0).once();
     let ours = projecting(&seen);
     store.at_seen(AtSeen::Then(Box::new(|faulty| {
         faulty.fail([Fault::Unavailable]);
     })));
-    let failure = handled(&store, &ours, nth(1), 1).expect_err("the projection failed");
-    assert!(matches!(failure, Failure::Projection { .. }), "{failure:?}");
-    assert_eq!(letters(store.memory()), 1, "the letter kept");
+    let failure = stands(&store, &ours, nth(1), 1);
+    let refused: Vec<_> = (failure.iter())
+        .map(|failed| {
+            (
+                failed.outcome,
+                coded_diagnostic::Diagnostic::code(&failed.cause),
+            )
+        })
+        .collect();
+    assert_eq!(
+        refused,
+        [(
+            angzarr_bus::Outcome::Held,
+            "angzarr-ports-store-unavailable"
+        )],
+        "the store's refusal holds the book"
+    );
+    assert_eq!(letters(store.memory()), 0, "no letter without its mark");
+    assert_eq!(seen.books(), [vec![0], vec![0]], "handed again");
     let stream = cover("account", 1);
-    assert_eq!(position(store.memory(), SEEN, &stream), 0, "unmoved");
+    assert_eq!(position(store.memory(), SEEN, &stream), 1);
 
-    handled(&store, &ours, nth(2), 2).unwrap();
-    assert_eq!(seen.books(), [vec![0], vec![0], vec![1]], "handed again");
+    sound(&store, &ours, nth(2), 2);
+    assert_eq!(seen.books(), [vec![0], vec![0], vec![1]], "in order");
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
 }
 
@@ -561,8 +701,8 @@ fn the_books_after_a_failed_one_in_a_commit_are_handed_under_skip() {
     let mut ours = registry();
     ours.declared_policy(Twice).unwrap();
     ours.handler_projector(&["ledger"], seen.clone()).unwrap();
-    handled(&store, &ours, nth(1), 1).unwrap();
-    handled(&store, &ours, nth(2), 2).expect_err("the projection failed");
+    sound(&store, &ours, nth(1), 1);
+    let _failed = stands(&store, &ours, nth(2), 2);
     let ledger = Cover {
         aggregate: "ledger".to_string(),
         root: Some(ledger_root()),
@@ -575,7 +715,7 @@ fn the_books_after_a_failed_one_in_a_commit_are_handed_under_skip() {
         "past the letter and the book after it"
     );
 
-    handled(&store, &ours, nth(3), 3).unwrap();
+    sound(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0], vec![1], vec![2], vec![3]]);
     assert_eq!(position(store.memory(), SEEN, &ledger), 4);
 }
@@ -610,7 +750,7 @@ fn a_projector_named_in_a_simple_call_is_handed_each_event_once() {
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "marked");
 
-    handled(&store, &ours, nth(2), 2).unwrap();
+    sound(&store, &ours, nth(2), 2);
     assert_eq!(seen.books(), [vec![0], vec![1]], "each once");
     assert_eq!(position(store.memory(), SEEN, &stream), 2);
 }
@@ -657,8 +797,12 @@ fn a_position_the_store_cannot_read_fails_a_simple_call_its_events_owed() {
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
 
-    handled(&store, &ours, nth(4), 4).unwrap();
-    assert_eq!(seen.books(), [vec![0], vec![1, 2], vec![3]], "in order");
+    sound(&store, &ours, nth(4), 4);
+    assert_eq!(
+        seen.books(),
+        [vec![0], vec![1], vec![2], vec![3]],
+        "in order"
+    );
     assert_eq!(position(store.memory(), SEEN, &stream), 4);
 }
 
@@ -720,7 +864,7 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     let store = Faulted::default();
     let seen = Sequences::default();
     let ours = projecting(&seen);
-    handled(&store, &ours, nth(1), 1).unwrap();
+    sound(&store, &ours, nth(1), 1);
     store.at_seen(AtSeen::Then(Box::new(|faulty| {
         faulty.fail([Fault::Unavailable]);
     })));
@@ -728,7 +872,7 @@ fn a_refused_mark_in_a_simple_call_leaves_its_events_owed() {
     let stream = cover("account", 1);
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "unmoved");
 
-    handled(&store, &ours, nth(3), 3).unwrap();
+    sound(&store, &ours, nth(3), 3);
     assert_eq!(seen.books(), [vec![0], vec![1], vec![1], vec![2]]);
     assert_eq!(position(store.memory(), SEEN, &stream), 3);
 }
@@ -749,6 +893,6 @@ fn a_named_projectors_failure_moves_no_mark_and_its_resend_does() {
 
     synced(&store, &ours, nth(1), 2).expect("the resend");
     assert_eq!(position(store.memory(), SEEN, &stream), 1, "marked");
-    handled(&store, &ours, nth(2), 3).unwrap();
+    sound(&store, &ours, nth(2), 3);
     assert_eq!(seen.books(), [vec![0], vec![0], vec![1]]);
 }

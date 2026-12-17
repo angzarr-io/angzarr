@@ -382,14 +382,21 @@ fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
     let page = book.page.as_mut().unwrap();
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(2));
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(crate::OnHandlerFailure::Park);
-    let failed = kernel.handle::<Account, _>(&store, book, &at(2)).ready();
-    assert!(
-        matches!(failed, Err(crate::Failure::Downstream { .. })),
-        "{failed:?}"
+    let reports = crate::testing::Reports::new();
+    let kernel = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Park),
+    )
+    .reporting_to(&reports);
+    let handled = kernel.handle::<Account, _>(&store, book, &at(2)).ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let failed = crate::toys::one_failure(&reports, NAME);
+    assert_eq!(
+        failed.outcome,
+        angzarr_bus::Outcome::Passed,
+        "moved past: {failed:?}"
     );
     let letters = log.letters();
     assert_eq!(letters.len(), 1, "{letters:?}");

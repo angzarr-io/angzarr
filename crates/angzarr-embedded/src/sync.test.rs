@@ -830,8 +830,11 @@ fn a_passed_deadline_is_coded_with_its_milliseconds() {
     );
 }
 
+/// A projector the call does not name is the bus's, as under `Handle`
+/// (decision 14.171): its failure is reported and dead-lettered, never
+/// the caller's, and the named one's projection answers the call.
 #[test]
-fn a_projector_not_named_that_fails_fails_the_call_as_handle_fails_it() {
+fn a_projector_not_named_that_fails_is_the_buses_as_under_handle() {
     let (balances, other) = (View::named("balances"), View::named("other"));
     other.fail_with(Some(CodedError {
         grpc: GrpcCode::Internal,
@@ -839,21 +842,20 @@ fn a_projector_not_named_that_fails_fails_the_call_as_handle_fails_it() {
     }));
     let registry = with_views(&[&balances, &other]);
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let reports = crate::testing::Reports::new();
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
     let store = store();
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
 
-    let failure = kernel
+    let handled = kernel
         .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
-        .ready()
-        .err()
-        .unwrap();
-    let Failure::Projection { failures, .. } = &failure else {
-        panic!("a projector not named fails as Handle's do: {failure:?}");
-    };
-    assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].0, "other");
-    assert_eq!(log.letters().len(), 1, "dead-lettered, as Handle does");
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let failed = reports.failed();
+    let names: Vec<_> = failed.iter().map(|f| f.subscription.as_str()).collect();
+    assert_eq!(names, ["other"]);
+    assert_eq!(log.letters().len(), 1, "dead-lettered, as under Handle");
     assert_eq!(balances.seen(), [2], "the named one applied");
 }
 

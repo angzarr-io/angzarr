@@ -141,7 +141,9 @@ pub struct Harness<D: Aggregate> {
 impl<D: Aggregate> Harness<D> {
     /// The empty stream `cover`, its aggregate registered in `registry`,
     /// sampled from second 1 ([`Samples::starting_at`]`(0)`); retrying is
-    /// off, so a retryable failure comes back at once.
+    /// off, so a retryable failure comes back at once, and its bus is
+    /// driven ([`Driven::new`]), so every reaction runs before a call
+    /// returns.
     pub fn new(registry: Registry, cover: Cover) -> Harness<D> {
         Harness {
             registry,
@@ -206,10 +208,10 @@ impl<D: Aggregate> Harness<D> {
     /// **When**: `book` handled as sent, at the next sample.
     pub fn when_book(&mut self, book: CommandBook) -> Then<D> {
         let sampled = self.samples.next_sample();
-        let kernel = Kernel::new(&self.registry).on_retryable(OnRetryable {
+        let kernel = Driven::new(Kernel::new(&self.registry).on_retryable(OnRetryable {
             max_retries: 0,
             ..OnRetryable::default()
-        });
+        }));
         Then {
             handled: kernel.handle::<D, _>(&self.store, book, &sampled).ready(),
             cover: self.cover.clone(),

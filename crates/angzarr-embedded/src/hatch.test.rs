@@ -27,8 +27,8 @@ use crate::v1::{
     ComponentDescriptor, EventDescriptor, PolicyDescriptor, ProjectorDescriptor, StateDescriptor,
 };
 use crate::{
-    pack, Answer, Failure, GeneratedDescriptors, Kernel, KernelError, MemoryDeadLetters,
-    Misconfigured, Registry, StepError, Upcaster,
+    pack, Answer, GeneratedDescriptors, Kernel, MemoryDeadLetters, Misconfigured, Registry,
+    Upcaster,
 };
 
 /// The rules version angzarr-build writes into the descriptors here: never
@@ -369,27 +369,35 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
     let registry = registry_with_policy(&table, "bookkeeping");
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let reports = crate::testing::Reports::new();
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
     kernel
         .handle::<Account, _>(&store, open(), &at(1))
         .ready()
         .unwrap();
-    let failure = kernel
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(7), &at(2))
-        .ready()
-        .expect_err("the policy's undeclared output fails its step");
-    let coded = match &failure {
-        Failure::Downstream(downstream) => match &downstream.error {
-            StepError::Kernel(KernelError::Router(coded)) => coded,
-            other => panic!("a policy step's bug, not {other:?}"),
-        },
-        other => panic!("a policy step's bug, not {other:?}"),
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let failed = crate::toys::one_failure(&reports, "bookkeeping");
+    let cause = &failed.cause;
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(cause),
+        AngzarrReason::UndeclaredOutput.as_str_name(),
+        "the policy step's bug: {failed:?}"
+    );
+    let args = coded_diagnostic::Diagnostic::args(cause);
+    let arg = |name: &str| {
+        (args.iter())
+            .find_map(|(n, value)| match value {
+                coded_diagnostic::Arg::Str(text) if *n == name => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
     };
-    assert_eq!(coded.code, AngzarrReason::UndeclaredOutput.as_str_name());
-    assert_eq!(arg(coded, reason_args::COMPONENT), "bookkeeping");
-    assert_eq!(arg(coded, reason_args::OUTPUT_TYPE), record());
+    assert_eq!(arg(reason_args::COMPONENT), "bookkeeping");
+    assert_eq!(arg(reason_args::OUTPUT_TYPE), record());
     let ledger = crate::v1::Cover {
         aggregate: "ledger".to_string(),
         root: Some(ledger_root()),

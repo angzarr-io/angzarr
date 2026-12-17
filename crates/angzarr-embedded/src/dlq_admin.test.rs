@@ -1,6 +1,7 @@
 //! The dead-letter admin in process (dlq-admin.md): each call's answer,
-//! and what a delete or a replay releases. An inline projector failing on
-//! account 1 under PARK (or HALT) is the letter that holds its handler.
+//! and what a delete or a replay releases. A projector a served bus hands
+//! failing on account 1 under PARK (or HALT) is the letter that holds its
+//! handler.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
@@ -166,12 +167,16 @@ impl Parked {
         parked
     }
 
-    fn kernel(&self) -> Kernel<'_> {
-        Kernel::new(&self.registry)
-            .log_with(&self.log)
-            .on_retryable(no_retries())
-            .on_handler_failure(self.setting)
-            .remember_in(Arc::clone(&self.memory))
+    /// A kernel on a served bus, as the application serving the
+    /// projector runs it: its retries, setting and halts followed.
+    fn kernel(&self) -> crate::testing::Driven<'_> {
+        crate::testing::Driven::serving(
+            Kernel::new(&self.registry)
+                .log_with(&self.log)
+                .on_retryable(no_retries())
+                .on_handler_failure(self.setting)
+                .remember_in(Arc::clone(&self.memory)),
+        )
     }
 
     /// Every letter the store keeps.
@@ -1044,11 +1049,14 @@ impl Keeping {
         keeping
     }
 
-    fn kernel(&self) -> Kernel<'_> {
-        Kernel::new(&self.registry)
-            .log_with(&self.log)
-            .on_retryable(no_retries())
-            .on_handler_failure(self.setting)
+    /// A kernel on a served bus: its retries and setting followed.
+    fn kernel(&self) -> crate::testing::Driven<'_> {
+        crate::testing::Driven::serving(
+            Kernel::new(&self.registry)
+                .log_with(&self.log)
+                .on_retryable(no_retries())
+                .on_handler_failure(self.setting),
+        )
     }
 
     /// The one letter kept.
@@ -1162,7 +1170,7 @@ fn a_failed_resequenced_reattempt_parks_nothing() {
 /// over `keeping`'s store, the keeper failing on it when `fails`.
 fn deposited(
     keeping: &Keeping,
-    kernel: &Kernel<'_>,
+    kernel: &crate::testing::Driven<'_>,
     (cents, id, t): (i64, u128, i64),
     fails: bool,
 ) {
@@ -1173,11 +1181,13 @@ fn deposited(
 }
 
 /// `keeping`'s keeper under PARK.
-fn parking(keeping: &Keeping) -> Kernel<'_> {
-    Kernel::new(&keeping.registry)
-        .log_with(&keeping.log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Park)
+fn parking(keeping: &Keeping) -> crate::testing::Driven<'_> {
+    crate::testing::Driven::serving(
+        Kernel::new(&keeping.registry)
+            .log_with(&keeping.log)
+            .on_retryable(no_retries())
+            .on_handler_failure(OnHandlerFailure::Park),
+    )
 }
 
 /// Every letter `keeping`'s store keeps, in id order.
@@ -1420,13 +1430,14 @@ fn ledger_cover() -> Cover {
 }
 
 /// dlq-admin.md §4, a letter that holds its handler (decision 14.163):
-/// under PARK a policy's failed refusal callback leaves its position at
-/// the trigger. A replay that fails again is recorded FAILED, the
-/// callback's failure its why, the letter kept as it was and the position
-/// where it was; one that lands sends the callback's answer and moves the
-/// position past the trigger, so no later run hands the trigger again.
-/// Guards a held refusal letter whose landed replay leaves its trigger to
-/// be reacted to again, or whose failed replay moves the position.
+/// under PARK a policy's failed refusal callback parks the trigger's
+/// stream, its position past the trigger with its outbox write (decision
+/// 14.118). A replay that fails again is recorded FAILED, the callback's
+/// failure its why, the letter kept as it was and the stream still
+/// parked; one that lands sends the callback's answer and releases the
+/// stream, so no later run hands the trigger again. Guards a held refusal
+/// letter whose landed replay leaves its trigger to be reacted to again,
+/// or whose failed replay releases the stream.
 #[test]
 fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lands() {
     let keeping = Keeping::under(OnHandlerFailure::Park);
@@ -1437,11 +1448,12 @@ fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lan
     let letter = keeping.letter();
     let account = cover("account", 1);
     let trigger = pages(&keeping.store, &account).len() as u64 - 1;
-    assert_eq!(
-        position(&keeping.store, "keeper", &account),
-        trigger,
-        "held"
-    );
+    let parked = || {
+        let mark = DeadLetterStore::park_mark(&keeping.store, "keeper", sref(&account));
+        !mark.ready().unwrap().is_empty()
+    };
+    assert!(parked(), "held");
+    assert_eq!(position(&keeping.store, "keeper", &account), trigger + 1);
     let failed = keeping.replay(letter.id, 30);
     assert_eq!(failed.replay.outcome, ReplayOutcome::Failed);
     let Some(Why::Reason(reason)) = &failed.replay.why else {
@@ -1455,11 +1467,12 @@ fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lan
         "{reason:?}"
     );
     assert_eq!(keeping.letter().letter, letter.letter, "kept as it was");
-    assert_eq!(position(&keeping.store, "keeper", &account), trigger);
+    assert!(parked(), "still held");
     keeping.keeper.translating_fails.store(false, SeqCst);
     let landed = keeping.replay(letter.id, 31);
     assert_eq!(landed.replay.outcome, ReplayOutcome::Applied);
     assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked once");
+    assert!(!parked(), "released");
     assert_eq!(
         position(&keeping.store, "keeper", &account),
         trigger + 1,

@@ -16,7 +16,7 @@ use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, no_retries, registry, Account, AccountCmd, Edit as _};
 use crate::v1::{CommandBook, Cover, EventPage};
 use crate::Payload as _;
-use crate::{Bus, Host, Kernel, KernelError, MemoryDeadLetters, Registry, Store};
+use crate::{Bus, Host, Kernel, KernelError, MemoryDeadLetters, Registry};
 
 /// The self-positioned projector's name.
 const VIEW: &str = "projector-account-view";
@@ -262,12 +262,11 @@ fn viewing(projector: &Viewed) -> Registry {
     registry
 }
 
-/// `book` handled through `registry` over `store` at `seconds`, no retries.
-fn handled(store: &impl Store, registry: &Registry, book: CommandBook, seconds: i64) {
+/// `book` handled through `registry` over `store` at `seconds`, on a
+/// driven bus.
+fn handled(store: &impl crate::toys::Fed, registry: &Registry, book: CommandBook, seconds: i64) {
     let log = MemoryDeadLetters::new();
-    let handled = Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
+    let handled = crate::testing::Driven::new(Kernel::new(registry).log_with(&log))
         .handle::<Account, _>(store, book, &at(seconds))
         .ready();
     let _answered = handled;
@@ -357,7 +356,7 @@ async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all()
             .unwrap(),
     );
     let without = registry();
-    let kernel = Kernel::new(&without);
+    let kernel = crate::testing::Driven::new(Kernel::new(&without));
     for n in 1..=2 {
         let sampled = at(n as i64);
         (kernel.handle::<Account, _>(&store, nth(n), &sampled))
@@ -368,7 +367,7 @@ async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all()
     let viewed = Viewed::default().applied(&stream, &[0, 1, 2, 3, 4]);
     viewed.db().stamped = Some(vec![9; 16]);
     let ours = viewing(&viewed);
-    let (kernel, sampled) = (Kernel::new(&ours), at(3));
+    let (kernel, sampled) = (crate::testing::Driven::new(Kernel::new(&ours)), at(3));
     (kernel.handle::<Account, _>(&store, nth(3), &sampled))
         .await
         .unwrap();
@@ -399,7 +398,7 @@ fn a_purges_tombstone_drops_a_self_positioned_projectors_rows() {
         handled(&store, &ours, nth(n), n as i64);
     }
     assert_eq!(viewed.view(&stream), [0, 1, 2]);
-    let kernel = Kernel::new(&ours).on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(Kernel::new(&ours));
     let sampled = at(10);
     let purged = kernel.purge(&store, crate::toys::sref(&stream), 3, &sampled);
     assert_eq!(purged.ready().unwrap(), 3);

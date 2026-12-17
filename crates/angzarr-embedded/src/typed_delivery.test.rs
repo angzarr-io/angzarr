@@ -1,15 +1,14 @@
-//! Typed delivery: an event travels from its commit to the handlers in
-//! this process as the value its aggregate made, never encoded or decoded
-//! on the way; bytes exist only in the store. What the store gives back
-//! (events a call did not commit itself) is decoded once, through the
-//! application's codec, however many handlers it reaches.
+//! Typed delivery: an event reaches the handlers in this process typed.
+//! Every handler is fed by the bus (decision 14.171), which reads what a
+//! call committed back from the store: each event is decoded once,
+//! through the application's codec, however many handlers it reaches, and
+//! never encoded again.
 //!
-//! Why: decoding every event once per handler, and re-reading what a call
-//! just committed, is work the in-process path never needs (owner's
-//! rulings on typed delivery). Each test proves its claim twice: the
-//! event's domain value carries a field its wire message does not, so a
-//! handler sees whether it was handed the value made or a decoded copy;
-//! and the application's codec is counted.
+//! Why: decoding every event once per handler is work the in-process
+//! path never needs (owner's rulings on typed delivery). Each test proves
+//! its claim twice: the event's domain value carries a field its wire
+//! message does not, so a handler sees whether it was handed the value
+//! made or a decoded copy; and the application's codec is counted.
 
 use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -371,7 +370,7 @@ fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
 
 /// `book` handled by `registry`'s kernel over `store`, accepted.
 fn handle(registry: &Registry, store: &MemoryStore, (book, sampled): (CommandBook, Sampled)) {
-    let kernel = Kernel::new(registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(registry));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
@@ -411,11 +410,11 @@ fn tally_handled(codec: &Counted, seen: [&Seen; 3]) -> Registry {
     registry
 }
 
-/// An event a call commits reaches every handler in this process as the
-/// value its aggregate made: no handler decodes it, and nothing goes
-/// through the codec, neither an encode nor a decode.
+/// An event a call commits reaches every handler in this process typed,
+/// read back by the bus: decoded once through the codec, whatever number
+/// of handlers it reaches, and never encoded again.
 #[test]
-fn a_committed_event_reaches_the_handlers_in_process_without_an_encode_or_a_decode() {
+fn a_committed_event_reaches_the_handlers_typed_decoded_once() {
     let codec = Counted::default();
     let seen: [Seen; 3] = Default::default();
     let registry = tally_handled(&codec, [&seen[0], &seen[1], &seen[2]]);
@@ -424,17 +423,16 @@ fn a_committed_event_reaches_the_handlers_in_process_without_an_encode_or_a_deco
     for (handler, seen) in ["tally-one", "tally-two", "tally-view"].iter().zip(&seen) {
         assert_eq!(
             *seen.lock().unwrap(),
-            [(3, Made::ByItsHandler, true)],
-            "{handler} is handed the value made, typed"
+            [(3, Made::Decoded, true)],
+            "{handler} is handed the value, typed"
         );
     }
-    assert_eq!((codec.decodes(), codec.encodes()), (0, 0));
+    assert_eq!((codec.decodes(), codec.encodes()), (1, 0));
 }
 
 /// Events read back from the store (committed before the handlers were
-/// there) are decoded through the codec once each, however many handlers
-/// they reach, and handed to each typed; the event the call commits is
-/// handed as made.
+/// there, and the call's own) are decoded through the codec once each,
+/// however many handlers they reach, and handed to each typed.
 #[test]
 fn events_read_back_from_the_store_are_decoded_once_each_not_once_per_handler() {
     let store = MemoryStore::default();
@@ -450,14 +448,14 @@ fn events_read_back_from_the_store_are_decoded_once_each_not_once_per_handler() 
     let expected = [
         (1, Made::Decoded, true),
         (2, Made::Decoded, true),
-        (3, Made::ByItsHandler, true),
+        (3, Made::Decoded, true),
     ];
     for (handler, seen) in ["tally-one", "tally-two", "tally-view"].iter().zip(&seen) {
         assert_eq!(*seen.lock().unwrap(), expected, "{handler}");
     }
     assert_eq!(
         codec.decodes(),
-        2,
+        3,
         "once per event read back, not per handler"
     );
     assert_eq!(codec.encodes(), 0);
@@ -479,7 +477,7 @@ fn without_a_codec_an_event_read_back_is_handed_as_bytes_the_handler_decodes() {
     handle(&registry, &store, tally(2, 2));
     assert_eq!(
         *seen.lock().unwrap(),
-        [(1, Made::Decoded, false), (2, Made::ByItsHandler, true)]
+        [(1, Made::Decoded, false), (2, Made::Decoded, false)]
     );
 }
 

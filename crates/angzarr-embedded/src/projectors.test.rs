@@ -13,11 +13,11 @@ use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::toys::prelude::*;
 use crate::toys::{
-    at, command, cover, ledger, ledger_root, no_retries, registry, set, Account, AccountCmd, Edit,
-    Ledger, Shelf,
+    at, command, cover, ledger, ledger_root, registry, set, Account, AccountCmd, Edit, Ledger,
+    Shelf,
 };
 use crate::v1::{CommandBook, Cover};
-use crate::{Aggregate, Answer, Failure, Kernel, MemoryDeadLetters, Payload, Recovery, Registry};
+use crate::{Aggregate, Answer, Failure, Kernel, MemoryDeadLetters, Payload, Registry};
 
 /// A projector keeping the aggregate of each book it is handed, or, when
 /// `failing`, failing every book with its bug.
@@ -71,20 +71,33 @@ impl crate::angzarr_router::router::ProjectorHandler for Books {
     }
 }
 
-/// `book` handled at `seconds` through the kernel and `store`, with no
-/// retries.
+/// `book` handled at `seconds` through the kernel and `store`, on a
+/// driven bus: what the call answered, and the failures the bus reported.
+fn reported<D: Aggregate>(
+    store: &MemoryStore,
+    registry: &Registry,
+    book: CommandBook,
+    seconds: i64,
+) -> (
+    Result<Answer, Failure<std::convert::Infallible>>,
+    Vec<angzarr_bus::Failed>,
+) {
+    let (log, reports) = (MemoryDeadLetters::new(), crate::testing::Reports::new());
+    let answered = crate::testing::Driven::new(Kernel::new(registry).log_with(&log))
+        .reporting_to(&reports)
+        .handle::<D, _>(store, book, &at(seconds))
+        .ready();
+    (answered, reports.failed())
+}
+
+/// [`reported`]'s answer alone.
 fn handled<D: Aggregate>(
     store: &MemoryStore,
     registry: &Registry,
     book: CommandBook,
     seconds: i64,
 ) -> Result<Answer, Failure<std::convert::Infallible>> {
-    let log = MemoryDeadLetters::new();
-    Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .handle::<D, _>(store, book, &at(seconds))
-        .ready()
+    reported::<D>(store, registry, book, seconds).0
 }
 
 /// `Open`, command 1, to account 1.
@@ -92,35 +105,26 @@ fn open() -> CommandBook {
     command(cover("account", 1), AccountCmd::Open.to_any()).id(1)
 }
 
-/// A failure is the caller's ERROR, raised after the commit: a
-/// `Failure::Projection` naming the projector and carrying what the chain
-/// committed, and those events stay committed; a coded bug is reported as
-/// a handler's unhandled error, and the recovery is a retry.
+/// A projector's failure is never the caller's (decision 14.171): the
+/// call answers what it committed, the bus reports the failure naming the
+/// projector, and those events stay committed; a coded bug is reported as
+/// a handler's unhandled error.
 #[test]
-fn a_failure_is_the_callers_error_and_the_events_stay_committed() {
+fn a_projectors_failure_is_reported_and_the_events_stay_committed() {
     let mut registry = registry();
     registry
         .handler_projector(&["account"], Books::failing("balances"))
         .unwrap();
     let store = MemoryStore::new();
-    let failure = handled::<Account>(&store, &registry, open(), 1)
-        .expect_err("a failing projection is the caller's error");
-    assert_eq!(failure.recovery(), Recovery::Retry);
-    let Failure::Projection {
-        committed,
-        failures,
-        ..
-    } = failure
-    else {
-        panic!("a failing projection is the caller's Failure::Projection");
-    };
+    let (answered, failures) = reported::<Account>(&store, &registry, open(), 1);
     assert_eq!(failures.len(), 1, "{failures:?}");
-    assert_eq!(failures[0].0, "balances");
+    assert_eq!(failures[0].subscription, "balances");
     assert_eq!(
-        failures[0].1.code(),
+        failures[0].cause.code(),
         "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"
     );
-    let books: Vec<_> = (committed.iter())
+    let answered = crate::toys::accepted(answered.expect("the call's own answer"));
+    let books: Vec<_> = (answered.books().iter())
         .map(|book| (book.cover.clone(), book.pages.len()))
         .collect();
     assert_eq!(books, [(Some(cover("account", 1)), 1)], "the opening");
@@ -132,8 +136,7 @@ fn a_failure_is_the_callers_error_and_the_events_stay_committed() {
 }
 
 /// One projector's failure does not stop the others: each still receives
-/// its events, and every failure is reported in the one
-/// `Failure::Projection`, in registration order.
+/// its events, and every failure is reported, in registration order.
 #[test]
 fn a_projectors_failure_does_not_stop_the_others() {
     let trail = Books::named("trail");
@@ -146,12 +149,11 @@ fn a_projectors_failure_does_not_stop_the_others() {
         .handler_projector(&["account"], trail.clone())
         .unwrap();
     let store = MemoryStore::new();
-    let failure = handled::<Account>(&store, &registry, open(), 1)
-        .expect_err("the failures are the caller's error");
-    let Failure::Projection { failures, .. } = failure else {
-        panic!("the failures are the caller's Failure::Projection");
-    };
-    let names: Vec<_> = failures.iter().map(|(name, _)| name.as_str()).collect();
+    let (answered, failures) = reported::<Account>(&store, &registry, open(), 1);
+    assert!(answered.is_ok(), "the call's own answer: {answered:?}");
+    let names: Vec<_> = (failures.iter())
+        .map(|failed| failed.subscription.as_str())
+        .collect();
     assert_eq!(names, ["balances", "audit"]);
     assert_eq!(trail.seen(), ["account"], "the healthy one still received");
 }

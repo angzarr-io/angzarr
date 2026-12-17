@@ -18,6 +18,12 @@
 //! alone (`EventSource`), an aggregate a child process serves
 //! (`Registry::command_handler`), needs none either: its events set the
 //! policy off as a typed aggregate's do.
+//!
+//! Its kernel is driven as an App with no bus drives it, through the
+//! public test fixture, `::angzarr_embedded::testing::Driven` (the
+//! `test-support` feature, which the crate's dev-dependency on itself
+//! turns on): every reaction has run when a call returns, and what a
+//! reaction committed is read from the store.
 
 use std::convert::Infallible;
 use std::fmt;
@@ -34,6 +40,7 @@ use ::angzarr_embedded::markup::{
     self, Bug, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed,
     Ingests, IntoBug as _, Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
+use ::angzarr_embedded::testing::Driven;
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
     EventPage, ReferenceBook, StateDescriptor, Uuid,
@@ -677,8 +684,34 @@ fn bump(by: i64) -> CommandBook {
     }
 }
 
-/// `book` through the kernel and a fresh store, every policy step it
-/// sets off included: each committed step's stream root and event types.
+/// The event types `store` holds on `cover`, in order.
+fn types_on(store: &Mem, cover: &Cover) -> Vec<String> {
+    use ::angzarr_embedded::angzarr_ports::EventStore as _;
+    let stream = ::angzarr_embedded::StreamRef::try_from(cover).expect("a stream");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let read = runtime.block_on(store.read(stream, 0, None));
+    (read.expect("the in-memory store reads").pages.iter())
+        .map(|page| {
+            let event = ::angzarr_embedded::angzarr_router::page_event(page).unwrap();
+            type_name(&event.type_url).to_string()
+        })
+        .collect()
+}
+
+/// The counter at `root`.
+fn counter(root: Uuid) -> Cover {
+    Cover {
+        aggregate: "counter".to_string(),
+        root: Some(root),
+        edition: None,
+    }
+}
+
+/// `book` through the kernel, driven, and a fresh store, every policy step
+/// it sets off included: the root and event types of each counter stream
+/// (the command's, then the notes') holding events.
 fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
     let store = Mem::default();
     let log = MemoryDeadLetters::new();
@@ -689,32 +722,23 @@ fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<Strin
         },
         command_id: Uuid::from_bytes([0x71; 16]),
     };
-    let kernel = Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(OnRetryable {
-            max_retries: 0,
-            ..OnRetryable::default()
-        });
+    let kernel = Driven::new(
+        Kernel::new(registry)
+            .log_with(&log)
+            .on_retryable(OnRetryable {
+                max_retries: 0,
+                ..OnRetryable::default()
+            }),
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
     let handled = runtime.block_on(kernel.handle::<Counter, _>(&store, book, &sampled));
     match handled {
-        Ok(Answer::Accepted(Handled::Applied(recorded))) => Ok(recorded
-            .steps()
-            .iter()
-            .map(|book| {
-                let root = book.cover.as_ref().and_then(|c| c.root.clone());
-                let types = book
-                    .pages
-                    .iter()
-                    .map(|p| {
-                        let event = ::angzarr_embedded::angzarr_router::page_event(p).unwrap();
-                        type_name(&event.type_url).to_string()
-                    })
-                    .collect();
-                (root.unwrap_or_default(), types)
-            })
+        Ok(Answer::Accepted(Handled::Applied(_))) => Ok([root(), notes()]
+            .into_iter()
+            .map(|at| (at.clone(), types_on(&store, &counter(at))))
+            .filter(|(_, types)| !types.is_empty())
             .collect()),
         Ok(Answer::Accepted(_)) => Err("not applied".to_string()),
         Ok(Answer::Refused(rejected)) => Err(rejected.code().to_string()),
@@ -1023,31 +1047,20 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
         },
         command_id: Uuid::from_bytes([0x72; 16]),
     };
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Driven::new(Kernel::new(&registry).log_with(&log));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
     let handled = runtime.block_on(kernel.handle_any(&store, decide(), &sampled));
-    let recorded = match handled {
-        Ok(Answer::Accepted(Handled::Applied(recorded))) => recorded,
+    match handled {
+        Ok(Answer::Accepted(Handled::Applied(_))) => {}
         Ok(_) => panic!("not applied"),
         Err(failure) => panic!("{failure:?}"),
     };
-    let steps: Vec<(String, Vec<String>)> = recorded
-        .steps()
+    let player = decide().cover.expect("the player's stream");
+    let steps: Vec<(String, Vec<String>)> = [player, counter(root())]
         .iter()
-        .map(|book| {
-            let aggregate = book.cover.as_ref().map(|c| c.aggregate.clone());
-            let types = book
-                .pages
-                .iter()
-                .map(|p| {
-                    let event = ::angzarr_embedded::angzarr_router::page_event(p).unwrap();
-                    type_name(&event.type_url).to_string()
-                })
-                .collect();
-            (aggregate.unwrap_or_default(), types)
-        })
+        .map(|cover| (cover.aggregate.clone(), types_on(&store, cover)))
         .collect();
     assert_eq!(
         steps,
@@ -1091,7 +1104,7 @@ fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let kernel = Kernel::new(&registry);
+    let kernel = Driven::new(Kernel::new(&registry));
     runtime
         .block_on(kernel.handle::<Counter, _>(&store, bump(2), &sampled))
         .unwrap_or_else(|failure| panic!("{failure:?}"));

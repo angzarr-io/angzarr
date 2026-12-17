@@ -91,20 +91,21 @@ fn three_runs() -> OnRetryable {
 
 // ---------------------------------------------------------------- no log
 
-/// A kernel needs no dead-letter log: the store keeps each letter, and the
-/// call answers it.
+/// A kernel needs no dead-letter log: the store keeps each letter.
 #[test]
-fn a_kernel_with_no_log_still_answers_the_dead_letters_its_call_wrote() {
+fn a_kernel_with_no_log_still_keeps_the_dead_letters_its_steps_wrote() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = Kernel::new(&registry);
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
-    let failure = kernel
+    let handled = kernel
         .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
-        .ready()
-        .expect_err("the ledger refuses the step");
-    assert_eq!(failure.dead_letters().len(), 1, "the refused step's letter");
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let account = cover("account", 1);
+    let kept = crate::DeadLetterStore::dead_letters(&store, sref(&account));
+    assert_eq!(kept.ready().unwrap().len(), 1, "the refused step's letter");
 }
 
 #[test]
@@ -269,11 +270,14 @@ fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
     );
 }
 
+/// A call answers its own stream alone (decision 14.171): a policy step's
+/// target, committed by the bus, is no stream of the call's, so it has no
+/// state in it, while the store holds the step's commit.
 #[test]
-fn a_policy_steps_target_state_is_its_steps_commit() {
+fn a_policy_steps_target_has_no_state_in_the_call() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
@@ -281,13 +285,13 @@ fn a_policy_steps_target_state_is_its_steps_commit() {
         .ready()
         .map(accepted)
         .expect("the chain commits");
-    let ledger =
-        Stream::<Ledger>::replay(ledger_cover(), &pages(&store, &ledger_cover()), &registry)
-            .ready()
-            .unwrap();
     assert_eq!(
         handled.state::<Ledger>(&ledger_cover(), &registry).unwrap(),
-        Some(ledger.state().clone())
+        None
+    );
+    assert!(
+        !pages(&store, &ledger_cover()).is_empty(),
+        "the step's commit"
     );
 }
 
@@ -339,7 +343,7 @@ fn a_duplicate_has_no_state_of_its_own() {
 fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
@@ -348,7 +352,7 @@ fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
         .map(accepted)
         .unwrap();
     assert!(handled
-        .state::<Account>(&ledger_cover(), &registry)
+        .state::<Ledger>(&cover("account", 1), &registry)
         .is_err());
 }
 
