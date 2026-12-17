@@ -1377,7 +1377,7 @@ impl<R: Stores> App<R> {
             Ok(store) => angzarr_embedded::angzarr_ports::Changes::changes_cursor(&store).await,
             Err(failure) => Err(failure),
         };
-        read.map_err(|failure| self.drive_failed(&KernelError::Store(failure)))
+        read.map_err(|failure| self.drive_failed(key, &KernelError::Store(failure)))
             .ok()
     }
 
@@ -1397,23 +1397,29 @@ impl<R: Stores> App<R> {
         let store = match self.observed_store(key).await {
             Ok(store) => store,
             Err(failure) => {
-                self.drive_failed(&KernelError::Store(failure));
+                self.drive_failed(key, &KernelError::Store(failure));
                 return None;
             }
         };
         let driven = crate::driven::drive(&self.core, &store, self.held_of(key), since, excused);
         let undriven = driven.await.err()?;
         if let crate::driven::Undriven::Failed(failure) = &undriven {
-            self.drive_failed(failure);
+            self.drive_failed(key, failure);
         }
         Some(undriven)
     }
 
-    /// A drive's own failure, logged and told to the host's report
-    /// callback as a serve's is.
-    fn drive_failed(&self, failure: &KernelError) {
+    /// A drive's own failure over the store of `key`, logged, counted
+    /// (`angzarr.serve_failed`, through the kernel's metrics) and told to
+    /// the host's report callback as a serve's is.
+    fn drive_failed(&self, key: &R::Key, failure: &KernelError) {
         let subscriptions = [String::from("sync-inline")];
         angzarr_embedded::log::serve_failed(&subscriptions[0], failure);
+        let kernel = self.core.kernel(self.held_of(key));
+        let reason = coded_diagnostic::Diagnostic::code(failure).to_string();
+        kernel
+            .measured_by()
+            .serve_failed(&subscriptions[0], &reason);
         (self.core.report())(&crate::bus::Report::ServeFailed {
             subscriptions: &subscriptions,
             failure,
