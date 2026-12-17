@@ -301,14 +301,15 @@ async fn a_read_unit_judges_an_edition_as_of_its_moment() {
 }
 
 /// How SQLite plans `lookup` on a migrated database, a row per step.
-async fn plan_of(store: &SqliteStore, lookup: &impl sea_query_binder::SqlxBinder) -> Vec<String> {
+async fn plan_of(store: &SqliteStore, lookup: &impl sea_query_sqlx::SqlxBinder) -> Vec<String> {
     let mut conn = store.connection().await.unwrap();
     let (sql, values) = statements::sqlite(lookup);
-    let explain = format!("EXPLAIN QUERY PLAN {sql}");
-    let rows = sqlx::query_as_with::<_, (i64, i64, i64, String), _>(&explain, values)
-        .fetch_all(&mut *conn)
-        .await
-        .unwrap();
+    let explain = format!("EXPLAIN QUERY PLAN {}", sql.as_str());
+    let rows =
+        sqlx::query_as_with::<_, (i64, i64, i64, String), _>(sqlx::AssertSqlSafe(explain), values)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
     rows.into_iter().map(|(.., detail)| detail).collect()
 }
 

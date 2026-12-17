@@ -34,7 +34,8 @@ use angzarr_ports::{
 use prost::Message;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
+use sqlx::{ConnectOptions, Connection, Sqlite};
+use sqlx_core::transaction::TransactionManager;
 
 use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
 use crate::test_database::{database, open, open_existing, open_in_memory, Database};
@@ -779,7 +780,7 @@ async fn orphan(store: &SqliteStore) {
     let mut conn = store.connection().await.unwrap();
     <Sqlite as sqlx::Database>::TransactionManager::begin(
         &mut *conn,
-        Some("BEGIN IMMEDIATE".into()),
+        Some(sqlx::SqlSafeStr::into_sql_str("BEGIN IMMEDIATE")),
     )
     .await
     .unwrap();
@@ -1034,14 +1035,15 @@ async fn an_edition_stream_reads_as_main() {
 
 /// How SQLite plans `read`, a read of one stream, a row per step of the
 /// plan, on a migrated database.
-async fn plan_of(path: &Path, read: &impl sea_query_binder::SqlxBinder) -> Vec<String> {
+async fn plan_of(path: &Path, read: &impl sea_query_sqlx::SqlxBinder) -> Vec<String> {
     let mut conn = raw(path).await;
     let (sql, values) = crate::statements::sqlite(read);
-    let explain = format!("EXPLAIN QUERY PLAN {sql}");
-    let rows = sqlx::query_as_with::<_, (i64, i64, i64, String), _>(&explain, values)
-        .fetch_all(&mut conn)
-        .await
-        .unwrap();
+    let explain = format!("EXPLAIN QUERY PLAN {}", sql.as_str());
+    let rows =
+        sqlx::query_as_with::<_, (i64, i64, i64, String), _>(sqlx::AssertSqlSafe(explain), values)
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
     rows.into_iter().map(|(.., detail)| detail).collect()
 }
 
@@ -1424,7 +1426,7 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
         .await
         .unwrap();
     let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    MIGRATOR.run_direct(&mut *tx).await.unwrap();
+    MIGRATOR.run_direct(None, &mut *tx, false).await.unwrap();
     let (read, ()) = tokio::join!(open_existing(&path), async {
         pause(Duration::from_millis(50)).await;
         tx.commit().await.unwrap();
@@ -1571,7 +1573,11 @@ fn every_migration_runs_inside_the_open_transaction() {
     for migration in MIGRATOR.iter() {
         assert!(!migration.no_tx, "{}", migration.version);
         assert!(
-            !migration.sql.to_ascii_lowercase().contains("journal_mode"),
+            !migration
+                .sql
+                .as_str()
+                .to_ascii_lowercase()
+                .contains("journal_mode"),
             "{}",
             migration.version
         );
@@ -3241,14 +3247,16 @@ fn reversible_build() -> &'static Migrator {
                 version,
                 description.clone(),
                 MigrationType::ReversibleUp,
-                format!("CREATE TABLE {table} (x)").into(),
+                sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!(
+                    "CREATE TABLE {table} (x)"
+                ))),
                 false,
             ));
             set.push(Migration::new(
                 version,
                 description,
                 MigrationType::ReversibleDown,
-                format!("DROP TABLE {table}").into(),
+                sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!("DROP TABLE {table}"))),
                 false,
             ));
         }
@@ -3290,7 +3298,10 @@ async fn with_content(path: &Path, migrator: &'static Migrator) {
 /// Run `sql` on the store at `path`, on a connection of the test's own.
 async fn tamper(path: &Path, sql: &str) {
     let mut conn = raw(path).await;
-    sqlx::query(sql).execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
 }
 

@@ -2,7 +2,7 @@
 //! store's to drive, never left to a runtime.
 //!
 //! sqlx gives a dropped `PoolConnection` back on a task spawned on the
-//! runtime of whoever dropped it (sqlx-core 0.8.6, `src/pool/connection.rs`,
+//! runtime of whoever dropped it (sqlx-core 0.9.1, `src/pool/connection.rs`,
 //! `impl Drop for PoolConnection`). A caller whose runtime ends before that
 //! task runs (one built around a single call and dropped when it returns)
 //! drops the task, and the connection with it; a store's pools never
@@ -49,7 +49,8 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnection, SqlitePool};
-use sqlx::{Database, Sqlite, TransactionManager};
+use sqlx::{Database, Sqlite};
+use sqlx_core::transaction::TransactionManager;
 
 /// A connection's way back to its pool.
 type Return = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -228,7 +229,7 @@ impl Drop for Taken {
     /// every writer, this store's next call among them, would wait on it
     /// until its busy timeout. It runs behind anything still running on
     /// that thread, and at depth 0 the thread answers it without touching
-    /// SQLite (sqlx-sqlite 0.8.6, `src/connection/worker.rs`,
+    /// SQLite (sqlx-sqlite 0.9.1, `src/connection/worker.rs`,
     /// `Command::Rollback`), so a connection let go of outside any
     /// transaction pays nothing for it.
     ///
