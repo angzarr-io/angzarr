@@ -1010,7 +1010,11 @@ impl Coordinator {
         let resumed = self.logged.during(kernel.resume(&store, &sampled)).await;
         let lifted = kernel.lift_at_restart(&store, &sampled);
         let _lifted = self.logged.during(lifted).await;
+        if self.caught.restarting {
+            crate::tests::catch_up::restart_read(self, &store).await;
+        }
         self.caught.start = Some(store.counts());
+        self.caught.start_streams = store.read_streams();
         resumed
     }
 
