@@ -369,6 +369,51 @@ fn a_duplicate_redelivery_answers_the_same_events_and_projections_and_waits_agai
     );
 }
 
+/// Calls run concurrently, so another caller's drive may hand a SIMPLE
+/// call's named projector the call's own event before the call reaches
+/// it. A projector past an event is never handed it again (the Captain's
+/// ruling): the call hands it nothing, and its projection covers the
+/// event from the position alone. Guards a named projector being handed an
+/// event twice. The race is injected: just before the call reads the
+/// projector's position (in the projector's turn), another kernel's drive
+/// over the same store hands it the event and moves its mark, as a drive
+/// that took the turn first would.
+#[test]
+fn a_named_projector_a_concurrent_drive_handed_the_event_first_is_not_handed_it_again() {
+    let view = View::named("balances");
+    let registry: &'static Registry = Box::leak(Box::new(with_views(&[&view])));
+    let kernel = crate::testing::Driven::new(Kernel::new(registry));
+    let store = crate::testing::FaultyStore::new(store());
+    crate::toys::caught_up(&store, registry, &cover("account", 1));
+    let since = angzarr_ports::Changes::changes_cursor(store.inner())
+        .ready()
+        .ok();
+    store.before(crate::testing::At::Position, move |inner: &MemoryStore| {
+        let other = crate::testing::Driven::new(Kernel::new(registry));
+        other
+            .drive(inner, since, None)
+            .ready()
+            .expect("the other caller's drive");
+    });
+
+    let synced = kernel
+        .handle_sync(&store, deposit(3, 25), &names(&["balances"]), &at(30))
+        .ready()
+        .unwrap()
+        .accepted()
+        .expect("accepted");
+    assert!(store.ran(crate::testing::At::Position), "the race was run");
+    assert_eq!(view.seen(), [2], "handed the deposit once, by the drive");
+    assert_eq!(
+        synced.projections,
+        [Projection {
+            projection: None,
+            ..deposit_projection("balances")
+        }],
+        "covering the deposit by its position; its answer was the drive's"
+    );
+}
+
 #[test]
 fn a_handle_duplicate_still_runs_no_projector() {
     let view = View::named("balances");
