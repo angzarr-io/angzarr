@@ -6,7 +6,10 @@
 //!   which language, what is exposed, the retry and store settings) and the
 //!   user's to edit from then on; `Cargo.toml`, the crate's manifest, with
 //!   angzarr-embedded pinned at [`ANGZARR_EMBEDDED_REV`] (an existing one
-//!   judged against it for drift); `src/main.rs` (the generated layer
+//!   judged against it for drift) and the `dev` and `test` profiles of
+//!   this repository's root (the app's own crates at opt-level 0, its
+//!   dependencies at 2, no debug info), the app's to change, and no
+//!   `release` profile, the app's own choice; `src/main.rs` (the generated layer
 //!   included from `OUT_DIR`, [`app_layer`], a module per in-process
 //!   component's implementation, the driver's, and an async `main` running
 //!   the host with the generated `register()`, which registers the
@@ -799,8 +802,8 @@ fn package_name(name: &str) -> String {
 
 /// The seed's manifest: angzarr-embedded's crates and angzarr-proto (the
 /// wire types name io.angzarr.v1's messages as its) at
-/// [`ANGZARR_EMBEDDED_REV`], prost and tokio, and angzarr-build for the
-/// build script.
+/// [`ANGZARR_EMBEDDED_REV`], prost and tokio, angzarr-build for the build
+/// script, and [`PROFILES`].
 fn manifest(seed: &AppSeed) -> String {
     let embedded =
         format!("{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}");
@@ -827,12 +830,39 @@ fn manifest(seed: &AppSeed) -> String {
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
          \n\
          [build-dependencies]\n\
-         angzarr-build = {build}\n",
+         angzarr-build = {build}\n\
+         {PROFILES}",
         name = seed.name,
         package = package_name(&seed.name),
         domain = seed.domain.as_ref().map(domain_table).unwrap_or_default(),
     )
 }
+
+/// A generated manifest's profiles: this repository's root `dev` and
+/// `test` profiles, repeated (the owner's ruling), so a generated app builds
+/// as fast as this workspace does; no `release` profile, the app's own.
+const PROFILES: &str = "\n\
+# Fast dev and test builds: the app's own crates at opt-level 0, every\n\
+# dependency at opt-level 2, built once and reused, and no debug info.\n\
+# These profiles are the app's: change them as it needs. Release is\n\
+# left to the app.\n\
+[profile.dev]\n\
+opt-level = 0\n\
+debug = 0\n\
+strip = true\n\
+incremental = true\n\
+\n\
+[profile.dev.package.\"*\"]\n\
+opt-level = 2\n\
+\n\
+[profile.test]\n\
+opt-level = 0\n\
+debug = 0\n\
+strip = true\n\
+incremental = true\n\
+\n\
+[profile.test.package.\"*\"]\n\
+opt-level = 2\n";
 
 /// The manifest's table naming `domain`, a blank line before it.
 fn domain_table(domain: &DomainCrate) -> String {
