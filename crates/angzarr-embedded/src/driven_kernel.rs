@@ -26,7 +26,12 @@ use crate::{
 pub struct Driven<'k> {
     kernel: Kernel<'k>,
     served: bool,
+    told: Option<&'k Told>,
 }
+
+/// A host's observer of what each drive reports, as a serve reports it:
+/// a reaction's failure, no caller's answer, is seen here.
+pub type Told = dyn Fn(&angzarr_bus::Report<'_>) + Send + Sync;
 
 impl<'k> Driven<'k> {
     /// `kernel`, its receivers fed by the bus ([`Kernel::fed_by_bus`]),
@@ -35,6 +40,7 @@ impl<'k> Driven<'k> {
         Driven {
             kernel: kernel.fed_by_bus(),
             served: false,
+            told: None,
         }
     }
 
@@ -44,7 +50,14 @@ impl<'k> Driven<'k> {
         Driven {
             kernel: kernel.fed_by_bus(),
             served: true,
+            told: None,
         }
+    }
+
+    /// Each drive's reports told to `told`, the host's observer.
+    pub fn told(mut self, told: &'k Told) -> Driven<'k> {
+        self.told = Some(told);
+        self
     }
 
     /// The kernel it drives.
@@ -194,9 +207,15 @@ impl<'k> Driven<'k> {
             Some(cursor) => angzarr_bus::Since::After(cursor),
             None => angzarr_bus::Since::Restart,
         };
+        let told = self.told;
+        let report = move |report: &angzarr_bus::Report<'_>| {
+            if let Some(told) = told {
+                told(report);
+            }
+        };
         match self.served {
-            true => bus.drive_served(since, |_| {}).await.map(drop),
-            false => bus.drive(since, |_| {}).await.map(drop),
+            true => bus.drive_served(since, report).await.map(drop),
+            false => bus.drive(since, report).await.map(drop),
         }
     }
 }

@@ -8,7 +8,7 @@
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{event_page, AngzarrDeadLetter, ComponentKind, Cover, RefusedCommand};
-use angzarr_embedded::{Any, Failure, Input};
+use angzarr_embedded::{Any, Input};
 
 use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -887,13 +887,10 @@ fn nothing_recorded(w: &mut Coordinator, first: String, second: String) {
     }
 }
 
-/// The chain's failure, as its failed step answered it.
+/// The chain's failure, as its failed step answered it: reported by the
+/// bus, no caller's answer (decision 14.171).
 fn step_failure(w: &Coordinator) -> Answered {
-    let (_, result) = w.handled.last().expect("an input was handled");
-    match result {
-        Err(Failure::Downstream(downstream)) => Answered::of_step(&downstream.error),
-        other => panic!("a failure down the chain, not {other:?}"),
-    }
+    Answered::of_failed(&w.last_failed())
 }
 
 fn translate_refused(w: &mut Coordinator, name: String, reason: String, command_type: String) {

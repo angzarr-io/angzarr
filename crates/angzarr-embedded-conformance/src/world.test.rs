@@ -97,6 +97,15 @@ pub(crate) struct Coordinator {
     inputs: u32,
     /// The scenario's outline row, its values by their header.
     pub(crate) row: BTreeMap<String, String>,
+    /// Whether the scenario's feature is of the async configuration's
+    /// failure handling, run on a served bus ([`crate::served`]).
+    pub(crate) served: bool,
+    /// Each failure the bus reported, in order: a reaction's failure is
+    /// no caller's answer (decision 14.171), so a step reads it here, as
+    /// a host's observer sees it.
+    failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
+    /// The observer telling [`Coordinator::failed`].
+    told: Box<angzarr_embedded::testing::Told>,
     pub(crate) policies: Vec<PolicyDef>,
     /// The process managers, handed events only (decision 14.136).
     pub(crate) managers: Vec<crate::tests::manager::ManagerDef>,
@@ -307,6 +316,8 @@ impl Coordinator {
     }
 
     fn empty() -> Coordinator {
+        let failed = std::sync::Arc::<Mutex<Vec<_>>>::default();
+        let told = failed.clone();
         Coordinator {
             store: MemoryStore::new(),
             aggregates: BTreeMap::new(),
@@ -320,6 +331,16 @@ impl Coordinator {
             samples: Samples::starting_at(1_700_000_000),
             inputs: 0,
             row: BTreeMap::new(),
+            served: false,
+            failed: failed.clone(),
+            told: Box::new(move |report| {
+                if let angzarr_embedded::angzarr_bus::Report::Failed(one) = report {
+                    let one = angzarr_embedded::angzarr_bus::Failed::clone(one);
+                    told.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(one);
+                }
+            }),
             policies: Vec::new(),
             managers: Vec::new(),
             absent: BTreeSet::new(),
@@ -934,7 +955,10 @@ impl Coordinator {
     }
 
     /// The kernel over `registry`, as the scenario configures it.
-    pub(crate) fn kernel<'k>(&'k self, registry: &'k Registry) -> Kernel<'k> {
+    pub(crate) fn kernel<'k>(
+        &'k self,
+        registry: &'k Registry,
+    ) -> angzarr_embedded::testing::Driven<'k> {
         let kernel = Kernel::new(registry)
             .metrics(&self.metrics)
             .log_with(&*self.log)
@@ -943,10 +967,26 @@ impl Coordinator {
             .handler_failures(&self.failures)
             .remember_in(std::sync::Arc::clone(&self.memory))
             .time_with(&self.waits);
-        match self.window_cap {
+        let kernel = match self.window_cap {
             Some(cap) => kernel.window_cap(cap),
             None => kernel,
-        }
+        };
+        // Its receivers run sync inline, as an App given no bus runs them
+        // (decision 14.171), or, for a feature of the async
+        // configuration's failure handling, as a served in-process bus
+        // runs them, made deterministic.
+        let driven = match self.served {
+            true => angzarr_embedded::testing::Driven::serving(kernel),
+            false => angzarr_embedded::testing::Driven::new(kernel),
+        };
+        driven.told(&*self.told)
+    }
+
+    /// The last failure the bus reported: a reaction's, as its step
+    /// answered it.
+    pub(crate) fn last_failed(&self) -> angzarr_embedded::angzarr_bus::Failed {
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        failed.last().cloned().expect("a failure the bus reported")
     }
 
     /// The next sampled time and command id, as the kernel's every call

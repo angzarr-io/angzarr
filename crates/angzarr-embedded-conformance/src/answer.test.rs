@@ -100,6 +100,18 @@ impl Answered {
         }
     }
 
+    /// A reaction's failure as the bus reported it (decision 14.171: no
+    /// caller is answered it): the status its step answered, its reason
+    /// and args.
+    pub(crate) fn of_failed(failed: &angzarr_embedded::angzarr_bus::Failed) -> Answered {
+        let status = failed.status.expect("a step's failure carries its status");
+        Answered::Failed {
+            status: GrpcCode::from_wire(status as i32).expect("a gRPC status"),
+            reason: failed.cause.code().to_string(),
+            args: flat(&failed.cause),
+        }
+    }
+
     /// A kernel failure outside a call's answer (EndEdition's), as its
     /// caller is answered.
     pub(crate) fn of_kernel(error: &KernelError) -> Answered {

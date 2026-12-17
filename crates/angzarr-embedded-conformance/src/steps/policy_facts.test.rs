@@ -12,7 +12,7 @@ use angzarr_embedded::v1::{
     command_page, event_meta, fact_cause, fact_page, AngzarrDeadLetter, ComponentKind, EventPage,
     EventRef, Produced, Sequence, Uuid,
 };
-use angzarr_embedded::{Failure, Input, Recovery};
+use angzarr_embedded::Input;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered, Refusal, Rule};
@@ -326,12 +326,11 @@ fn facts_to(w: &mut Coordinator, aggregate: &str) -> usize {
 }
 
 fn fails_as_policy_bug(w: &mut Coordinator) {
-    let (_, result) = w.handled.last().expect("an input was handled");
-    let Err(Failure::Downstream(downstream)) = result else {
-        panic!("the policy's step failed: {result:?}");
-    };
-    let error = &downstream.error;
-    assert_eq!(error.recovery(), Recovery::Bug, "{error:?}");
+    // Reported by the bus, no caller's answer (decision 14.171): a bug
+    // answers INTERNAL.
+    let failed = w.last_failed();
+    let internal = angzarr_embedded::angzarr_proto::google::rpc::Code::Internal;
+    assert_eq!(failed.status, Some(internal), "{failed:?}");
     let output = w.policies.last().expect("a policy").output.clone();
     assert_eq!(facts_to(w, &output), 1, "sent once");
 }

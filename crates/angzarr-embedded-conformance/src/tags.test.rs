@@ -268,6 +268,19 @@ const UNBOUND_FAILURE_SETTING: Tag = Tag {
     why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for every event handler; this scenario's outbox relay or destination decode failure is not bound yet",
 };
 
+/// A policy's output rejected as the policy's own failure under PARK
+/// (C-1167's rows, C-1068, C-1076): under decision 14.171 the step writes
+/// its position and its outbox together, then relays, so the rejection is
+/// found after the write, and the stream parks at the position as found.
+/// That park is decision 14.168's park mark in the position store, not a
+/// letter at the position, so these wait for it; rebound when 14.168
+/// merges. C-1167's amendment to that outcome is the 14.171 spec's,
+/// pending its pin.
+const PENDING_PARK_MARK: Tag = Tag {
+    name: "pending_14_168_park_mark",
+    why: "under decision 14.171 the policy's rejection is found after its outbox write moved the position past the trigger, so the stream parks at the position as found: decision 14.168's park mark, not built yet (C-1167's amendment pending the 14.171 spec's pin)",
+};
+
 /// The DLQ admin (decisions 14.132 and 14.162), served in process and
 /// held by angzarr-embedded's own tests (`dlq_admin.test.rs`), not yet
 /// bound to this scenario: its admin store is set up as a distributed
@@ -417,6 +430,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
     ("C-1166#4", SPACED_PLACEHOLDER),
+    ("C-1167#1", PENDING_PARK_MARK),
+    ("C-1167#2", PENDING_PARK_MARK),
+    ("C-1167#3", PENDING_PARK_MARK),
     ("C-1168", UNBOUND_FAILURE_SETTING),
     // handler_suspension.feature
     ("C-1176", UNBOUND_SUSPENSION),
@@ -439,11 +455,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1097", UNBOUND_DLQ_ADMIN),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),
+    ("C-1068", PENDING_PARK_MARK),
     ("C-1145#1", UNBOUND),
     ("C-1145#2", UNBOUND_FAILURE_SETTING),
     ("C-1145#3", UNBOUND_FAILURE_SETTING),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
+    ("C-1076", PENDING_PARK_MARK),
     // process_manager_delivery.feature
     ("C-1000", DIVERGENCE_RELAY_READS_TRIGGER),
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
@@ -541,10 +559,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0893", UNBOUND_WIRE_VERSIONING),
 ];
 
-/// The coordinator-contract tier's tags, of the three kinds.
+/// The coordinator-contract tier's tags, of the four kinds.
 pub(crate) const TIER: Tier = Tier {
     name: "coordinator-contract",
-    kinds: &["divergence_", "unsupported_", "unbound"],
+    kinds: &["divergence_", "unsupported_", "unbound", "pending_"],
     tagged: TAGGED,
 };
 

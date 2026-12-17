@@ -219,13 +219,10 @@ fn letters_of(w: &Coordinator, reason: &str) -> Vec<AngzarrDeadLetter> {
 }
 
 /// The reason key the chain's failing step answered: what "that reason"
-/// names.
+/// names. A reaction's failure is no caller's answer (decision 14.171):
+/// the bus reports it, as its step answered it.
 pub(crate) fn chain_reason(w: &Coordinator) -> String {
-    let (_, result) = w.handled.last().expect("an input was handled");
-    let Err(angzarr_embedded::Failure::Downstream(downstream)) = result else {
-        panic!("a failure down the chain, not {result:?}");
-    };
-    let answer = crate::tests::answer::Answered::of_step(&downstream.error);
+    let answer = crate::tests::answer::Answered::of_failed(&w.last_failed());
     answer.reason().expect("a reason").to_string()
 }
 

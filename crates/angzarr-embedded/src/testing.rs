@@ -32,7 +32,7 @@ pub use logged::{Logged, LoggedEvent};
 
 #[path = "driven_kernel.rs"]
 mod driven_kernel;
-pub use driven_kernel::Driven;
+pub use driven_kernel::{Driven, Told};
 
 use std::convert::Infallible;
 

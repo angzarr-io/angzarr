@@ -840,7 +840,7 @@ impl ReadUnit for CountedReads<'_> {
 pub(crate) async fn restart_read(w: &mut Coordinator, store: &Counted) {
     w.caught.inline = true;
     let registry = w.registry();
-    let kernel = w.kernel(&registry).fed_by_bus();
+    let kernel = w.kernel(&registry);
     let following = Following::Changes(store);
     let host = Host::new(store, &kernel, &w.waits, Duration::MAX, following);
     let mut bus = angzarr_embedded::Bus::new(host.restarting(store, store));
