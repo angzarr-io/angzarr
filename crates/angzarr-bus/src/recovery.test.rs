@@ -8,6 +8,7 @@ use angzarr_proto::v1::{event_page, Sequence, Uuid};
 use angzarr_proto::Any;
 
 use super::*;
+use angzarr_ports::{CodecError, Message};
 
 fn stream() -> Cover {
     Cover {
@@ -148,10 +149,72 @@ async fn an_event_is_resolved_by_its_sequence_and_a_missing_one_is_none() {
     let store = stored(3).await;
     let reads = StoreRead::new(&store);
     let stream = stream();
+    let resolved = reads.resolve(&stream, 1).await.unwrap();
     assert_eq!(
-        reads.resolve(&stream, 1).await,
-        Ok(Some(page(1))),
+        resolved.map(|page| page.encoded(&Opaque)),
+        Some(Ok(page(1))),
         "the stored event"
     );
-    assert_eq!(reads.resolve(&stream, 3).await, Ok(None), "past the head");
+    assert!(
+        reads.resolve(&stream, 3).await.unwrap().is_none(),
+        "past the head"
+    );
+}
+
+/// A codec of every type, its value the bytes' length, counting decodes.
+#[derive(Default)]
+struct Decodes(AtomicUsize);
+
+impl Codec for Decodes {
+    fn decode(&self, any: &Any) -> Result<Message, CodecError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Message::new(any.type_url.clone(), any.value.len()))
+    }
+
+    fn encode(&self, message: &Message) -> Result<Any, CodecError> {
+        Err(CodecError::Unencodable {
+            type_url: message.type_url().to_string(),
+        })
+    }
+}
+
+/// Why: every subscription of a bus reads an event through the one
+/// reader; decoding it for each would be a decode per subscription, the
+/// cost the typed delivery removes. Resolved and recovered, by several
+/// subscriptions, an event is decoded once, and handed typed.
+#[tokio::test]
+async fn an_event_read_by_every_subscription_is_decoded_once() {
+    let store = stored(2).await;
+    let codec = Decodes::default();
+    let reads = StoreRead::new(&store).decoding(&codec);
+    let stream = stream();
+    for _ in 0..3 {
+        let resolved = reads.resolve(&stream, 1).await.unwrap().expect("stored");
+        let event = resolved.event().expect("an event");
+        assert_eq!(event.downcast_ref::<usize>(), Some(&0), "typed");
+        let mut pages = reads.recover(&stream, 0, 2);
+        while let Some(recovered) = pages.next().await {
+            assert!(recovered.is_ok());
+        }
+    }
+    assert_eq!(codec.0.load(Ordering::SeqCst), 2, "once per event");
+}
+
+/// Why: what is kept decoded must never stand in for the store: an event
+/// a purge deleted is a miss however recently it was decoded.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn an_event_deleted_after_it_was_decoded_is_not_handed_from_memory() {
+    use angzarr_ports::Purge as _;
+    let store = stored(2).await;
+    let codec = Decodes::default();
+    let reads = StoreRead::new(&store).decoding(&codec);
+    let stream = stream();
+    assert!(reads.resolve(&stream, 1).await.unwrap().is_some());
+    let sref = StreamRef::try_from(&stream).unwrap();
+    store.purge(sref, 2).await.expect("purged");
+    assert!(
+        reads.resolve(&stream, 1).await.unwrap().is_none(),
+        "deleted, read from the store"
+    );
 }

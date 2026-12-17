@@ -62,8 +62,9 @@ use angzarr_bus::{
     Admitted, Answer, Handler, Hub, Item, Pumped, RetryPolicy, Scope, StoreRead, StoreTransport,
     Transport,
 };
-use angzarr_ports::{tombstone, Time};
-use angzarr_proto::v1::{ComponentDescriptor, ComponentKind, Cover};
+use angzarr_ports::Message;
+use angzarr_ports::{Codec, Opaque, Page, Time};
+use angzarr_proto::v1::{ComponentDescriptor, ComponentKind, Cover, EventBook};
 use angzarr_router::router::{DynProjectorHandler, PolicyComponent, ProcessManagerHandler};
 use coded_diagnostic::Report;
 use prost_types::Timestamp;
@@ -77,6 +78,7 @@ use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
 use super::registry::{PolicyEntry, ProcessManagerEntry};
+use super::route::Handed;
 use super::store::{
     step_mark, Advance, CommitNotify, Outbox, PositionKey, Processed, ReadStore, Store, StoreError,
     StreamRef, Watch,
@@ -282,6 +284,9 @@ pub struct KernelDispatch<'h, S> {
     store: &'h S,
     kernel: &'h Kernel<'h>,
     time: &'h dyn Time,
+    /// The application's codec, else none: what an event the bus hands in
+    /// memory is put back into bytes with, for a handler's request.
+    codec: &'h dyn Codec,
 }
 
 /// Subscriptions served from one store on a kernel, each by its own
@@ -327,17 +332,22 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
     /// ([`Kernel::retryable`]): its retries the cap (none: never given up),
     /// its backoff each delay, its time's draw the jitter.
     pub fn over(transport: T, host: Host<'h, S>) -> Bus<'h, S, T> {
+        // The application's codec, which the store's reader decodes
+        // through, once for every subscription: none, and every event is
+        // handed as its bytes.
+        let codec: &'h dyn Codec = host.kernel.registry().decoder().unwrap_or(&Opaque);
         let dispatch = KernelDispatch {
             store: host.store,
             kernel: host.kernel,
             time: host.time,
+            codec,
         };
         let retry = host.kernel.retryable();
         let policy = host.retry.unwrap_or(RetryPolicy {
             cap: (retry.max_retries > 0).then_some(retry.max_retries),
             backoff: retry.backoff,
         });
-        let reads = StoreRead::new(host.store);
+        let reads = StoreRead::new(host.store).decoding(codec);
         let mut hub = Hub::reading(transport, host.store, dispatch, reads, host.time);
         if let Some((changes, cursors)) = host.restart {
             hub = hub.restarting(changes, cursors);
@@ -515,10 +525,14 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }
+        let page = match item.page.encoded(self.codec) {
+            Ok(page) => page,
+            Err(error) => return Answer::Held(Report::of(&error)),
+        };
         let (book, at) = {
             let catalog = self.kernel.registry().catalog();
             let next = item.sequence + 1;
-            let pages = vec![item.page.clone()];
+            let pages = vec![page];
             match project_request(catalog, item.stream, pages, next).await {
                 Err(error) => return Answer::Held(Report::of(&error)),
                 Ok(request) => {
@@ -532,12 +546,13 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             }
         };
         let now = Timestamp::from(self.time.now());
+        let handed = handed(&book, item.page);
         let served = self
             .kernel
             .project_served(
                 self.store,
                 (name, &**projector),
-                &book,
+                (&book, handed),
                 (at, item.attempt, item.last),
                 now,
             )
@@ -569,10 +584,9 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     }
 
     async fn react<'a>(&'a self, policy: &'a BusPolicy, name: &'a str, item: Item<'a>) -> Answer {
-        let page = item.page;
         // A tombstone is no event a policy is called for: its position
         // moves past it, alone.
-        if tombstone::is(page) {
+        if item.page.is_tombstone() {
             let position = Advance {
                 handler: name,
                 stream: item.stream,
@@ -588,6 +602,11 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }
+        let bytes = match item.page.encoded(self.codec) {
+            Ok(bytes) => bytes,
+            Err(error) => return Answer::Held(Report::of(&error)),
+        };
+        let page = (&bytes, typed(item.page));
         let sampled = Sampled::at(self.time);
         let at = (item.stream, item.recorded);
         let reacted = match &policy.served {
@@ -627,6 +646,30 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             _ => Answer::Held(failure),
         }
     }
+}
+
+/// `page`'s event, if it is in memory: none where it is carried as its
+/// bytes, which its handler decodes.
+fn typed(page: &Page) -> Option<&Message> {
+    page.event().filter(|event| event.as_opaque().is_none())
+}
+
+/// What of `book` (`page`, upcast) a projector is handed in memory: each
+/// part of the page whose payload is still the type it was carried as.
+fn handed(book: &EventBook, page: &Page) -> Handed {
+    let mut handed = Handed::default();
+    let Some(event) = typed(page) else {
+        return handed;
+    };
+    for part in &book.pages {
+        let at = part.sequence.unwrap_or_default();
+        let same =
+            angzarr_router::page_event(part).is_some_and(|any| any.type_url == event.type_url());
+        if same && at.sequence == page.plain_sequence() {
+            handed.push(&at, event.clone());
+        }
+    }
+    handed
 }
 
 /// Why a named projector was handed nothing of a stream: its stream

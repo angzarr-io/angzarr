@@ -9,9 +9,13 @@
 //! one on its runtime's timer (angzarr-embedded-host's `TokioTime`), a
 //! browser one on its own timer, a test one it moves itself. [`Backoff`]
 //! is every retry's curve, its jitter drawn from [`Time::draw`] and its
-//! delay waited out on [`Time::sleep`] ([`Time::backoff`]).
+//! delay waited out on [`Time::sleep`] ([`Time::backoff`]). Its clock
+//! reads a [`UnixTime`], angzarr's own instant, so a host implements it
+//! without naming std's wall-clock type.
 
 use std::time::{Duration, SystemTime};
+
+use prost_types::Timestamp;
 
 use crate::{BoxFuture, MaybeSend, MaybeSync};
 
@@ -30,7 +34,7 @@ pub trait Time: MaybeSend + MaybeSync {
 
     /// The instant now, as the host's clock reads it: what a step is
     /// recorded at, a UUIDv7 is minted from, and a backup is named for.
-    fn now(&self) -> SystemTime;
+    fn now(&self) -> UnixTime;
 
     /// A draw uniform in `[0, 1)`: the jitter's randomness, and a minted
     /// id's.
@@ -49,7 +53,7 @@ impl<T: Time + ?Sized> Time for &T {
         (**self).sleep(after)
     }
 
-    fn now(&self) -> SystemTime {
+    fn now(&self) -> UnixTime {
         (**self).now()
     }
 
@@ -64,7 +68,7 @@ impl<T: Time + ?Sized> Time for std::sync::Arc<T> {
         (**self).sleep(after)
     }
 
-    fn now(&self) -> SystemTime {
+    fn now(&self) -> UnixTime {
         (**self).now()
     }
 
@@ -87,12 +91,86 @@ impl Time for Inert {
         Box::pin(std::future::ready(()))
     }
 
-    fn now(&self) -> SystemTime {
-        SystemTime::UNIX_EPOCH
+    fn now(&self) -> UnixTime {
+        UnixTime::EPOCH
     }
 
     fn draw(&self) -> f64 {
         0.5
+    }
+}
+
+/// A wall-clock instant: the time since the Unix epoch, which is its
+/// floor (nothing is earlier). What [`Time::now`] reads, so a host's
+/// clock is written in it, not in std's `SystemTime`, which a host may
+/// keep to one port of its own: it is made from the time since the epoch
+/// ([`UnixTime::from_since_epoch`]) or from the protobuf [`Timestamp`]
+/// the host stamps with (or, by a host that reads one, a `SystemTime`),
+/// and handed on as either of the first two.
+///
+/// Not the [`Timestamp`] itself, which is a wire value: its fields are
+/// unchecked (nanos out of range, seconds before the epoch) and it has no
+/// arithmetic, where an instant is valid when made, ordered, moved on by
+/// a [`Duration`] and measured from another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct UnixTime(Duration);
+
+impl UnixTime {
+    /// The Unix epoch, 1970-01-01T00:00:00Z.
+    pub const EPOCH: UnixTime = UnixTime(Duration::ZERO);
+
+    /// The instant `since` after the epoch.
+    pub const fn from_since_epoch(since: Duration) -> UnixTime {
+        UnixTime(since)
+    }
+
+    /// The time since the epoch.
+    pub const fn since_epoch(self) -> Duration {
+        self.0
+    }
+
+    /// The instant `after` later; none past what an instant counts.
+    pub fn checked_add(self, after: Duration) -> Option<UnixTime> {
+        self.0.checked_add(after).map(UnixTime)
+    }
+
+    /// The time from `earlier` to this instant; none if `earlier` is
+    /// later.
+    pub fn duration_since(self, earlier: UnixTime) -> Duration {
+        self.0.saturating_sub(earlier.0)
+    }
+}
+
+/// A timestamp's instant: its nanos carried into its seconds, and one
+/// before the epoch the epoch.
+impl From<Timestamp> for UnixTime {
+    fn from(stamp: Timestamp) -> UnixTime {
+        let nanos = i128::from(stamp.seconds) * 1_000_000_000 + i128::from(stamp.nanos);
+        let nanos = u128::try_from(nanos).unwrap_or(0);
+        let seconds = u64::try_from(nanos / 1_000_000_000).unwrap_or(u64::MAX);
+        let subsec = u32::try_from(nanos % 1_000_000_000).unwrap_or(0);
+        UnixTime(Duration::new(seconds, subsec))
+    }
+}
+
+/// The instant as a timestamp, to the nanosecond; past the last second a
+/// timestamp counts, that second.
+impl From<UnixTime> for Timestamp {
+    fn from(at: UnixTime) -> Timestamp {
+        Timestamp {
+            seconds: i64::try_from(at.0.as_secs()).unwrap_or(i64::MAX),
+            nanos: i32::try_from(at.0.subsec_nanos()).unwrap_or(0),
+        }
+    }
+}
+
+/// A system time's instant; one before the epoch the epoch.
+impl From<SystemTime> for UnixTime {
+    fn from(at: SystemTime) -> UnixTime {
+        UnixTime(
+            at.duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap_or_default(),
+        )
     }
 }
 

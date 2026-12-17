@@ -47,3 +47,11 @@ store-import-snapshot-past-head = nothing was imported: its snapshot of stream {
 store-purge-not-enabled = nothing was purged: purge is not enabled in this build, which keeps all history; build with the `purge` feature to purge
 store-suspension-not-found = nothing was resumed: no suspension of aggregate { $aggregate }, root { $root }, component { $component } is in place (an empty root is the whole aggregate, an empty component every handler)
 store-import-unkept-row = nothing was imported: it holds a { $kind } row, which this store does not keep, so it would be lost
+
+# A payload's codec (angzarr_ports::CodecError): $type_url is the payload's
+# type URL; $ext_err_txt is the decoder's own text; $reason is the domain
+# type's own diagnostic, its code and args.
+codec-unknown-type = no message type of this application has the type URL { $type_url }
+codec-undecodable = a { $type_url } payload's bytes do not decode: { $ext_err_txt }
+codec-invalid = a { $type_url } payload decodes, but its type does not hold it: { $reason }
+codec-unencodable = a value under { $type_url } is of no type this application's codec encodes

@@ -21,7 +21,7 @@
 //! the test moves itself.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use tonic::transport::Channel;
 use tonic_health::pb::health_check_response::ServingStatus;
@@ -30,7 +30,7 @@ use tonic_health::pb::HealthCheckRequest;
 
 use crate::config::Supervision;
 use angzarr_embedded::angzarr_ports::BoxFuture;
-use angzarr_embedded::{Backoff, Time};
+use angzarr_embedded::{Backoff, Time, UnixTime};
 
 /// What the supervisor does with a child whose health it has just seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +163,7 @@ pub(crate) fn restart_delay(supervision: &Supervision, attempt: u32, draw: f64) 
 #[derive(Clone)]
 pub(crate) struct Clock {
     time: Arc<dyn Time>,
-    started: SystemTime,
+    started: UnixTime,
 }
 
 impl Clock {
@@ -176,7 +176,7 @@ impl Clock {
     /// The time since the clock started (none, should the host's clock
     /// stand before it).
     pub(crate) fn now(&self) -> Duration {
-        (self.time.now().duration_since(self.started)).unwrap_or_default()
+        self.time.now().duration_since(self.started)
     }
 
     /// Ends once `duration` has passed on the clock, counted from now.

@@ -422,9 +422,12 @@ impl angzarr_bus::Publish for Broker {
     fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        pages: &'a [EventPage],
+        pages: &'a [angzarr_ports::Page],
     ) -> impl Future<Output = Result<(), BrokerDown>> + angzarr_ports::MaybeSend + 'a {
-        let sequences: Vec<u64> = pages.iter().map(EventPage::plain_sequence).collect();
+        let sequences: Vec<u64> = pages
+            .iter()
+            .map(angzarr_ports::Page::plain_sequence)
+            .collect();
         let mut tried = self.tried.lock().unwrap();
         let fails = tried.len() < self.failing;
         tried.push((stream.clone(), sequences));
@@ -483,8 +486,8 @@ impl crate::Time for Released {
         self.draw
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 

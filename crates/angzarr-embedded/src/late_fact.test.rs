@@ -101,6 +101,10 @@ pub enum RunEvent {
 }
 
 impl Payload for RunCmd {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         match self {
             RunCmd::Start => pack(&Start {}),
@@ -126,6 +130,10 @@ impl RunCmd {
 }
 
 impl Payload for Outcome {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         pack(self)
     }
@@ -140,6 +148,10 @@ impl Payload for Outcome {
 }
 
 impl Payload for RunEvent {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         match self {
             RunEvent::Started => pack(&Started {}),

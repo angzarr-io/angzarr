@@ -31,7 +31,7 @@ fn full() -> Diagnostic {
 /// A server of `conditions`' runtime, its readiness admin served, bound on
 /// a loopback port; and a channel to it.
 async fn served(conditions: &RuntimeConditions) -> (Running, Channel) {
-    let running = Server::builder(support::spawner())
+    let running = Server::builder(support::spawner(), support::time())
         .runtime(conditions.clone())
         .add_service(ReadinessAdminServiceServer::new(RuntimeReadiness::new(
             conditions.clone(),

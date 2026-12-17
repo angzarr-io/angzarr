@@ -130,7 +130,7 @@ use super::policy::{
     refusal_answered, Order,
 };
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
-use super::route::{self, Rejected};
+use super::route::{self, Handed, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
 use super::state_cache::StateCache;
 use super::store::StreamRef;
@@ -422,11 +422,12 @@ impl DeadLetterLog for Unlogged {
 }
 
 /// What the kernel measures through until told: the global OpenTelemetry
-/// meter provider's with the `opentelemetry` feature, else nothing.
+/// meter provider's with the `opentelemetry` feature, else nothing. A
+/// host's other parts (its supervisors) measure through it too until told.
 #[cfg(feature = "opentelemetry")]
-const DEFAULT_METRICS: &dyn Metrics = &GlobalOpenTelemetry;
+pub const DEFAULT_METRICS: &dyn Metrics = &GlobalOpenTelemetry;
 #[cfg(not(feature = "opentelemetry"))]
-const DEFAULT_METRICS: &dyn Metrics = &Unmeasured;
+pub const DEFAULT_METRICS: &dyn Metrics = &Unmeasured;
 
 impl<'k> Kernel<'k> {
     /// With no dead-letter log: each letter
@@ -555,7 +556,9 @@ impl<'k> Kernel<'k> {
         store: &'s S,
         letters: &'s CallLetters<'s>,
     ) -> StorePort<'s, S> {
-        StorePort::new(store, letters, self.publishing()).cached(self.cache.as_ref())
+        StorePort::new(store, letters, self.publishing())
+            .cached(self.cache.as_ref())
+            .decoding(self.registry.decoder())
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
@@ -837,7 +840,8 @@ impl<'k> Kernel<'k> {
         let registry = self.registry;
         let usable =
             |snapshot: &angzarr_proto::v1::Snapshot| registry.snapshot_usable(D::NAME, snapshot);
-        let (history, head) = read_history(&mut port, stream, usable).await?;
+        let snapshotted = registry.catalog().snapshotted(D::NAME);
+        let (history, head) = read_history(&mut port, stream, snapshotted, usable).await?;
         let history = history.upcast(registry, stream).await?;
         Ok((history.stream::<D>(stream.clone(), registry)?, head))
     }
@@ -1553,7 +1557,11 @@ impl<'k> Kernel<'k> {
             Ok(held) if asks(held) && self.projector_stopped(port, entry, (cover, held)).await => {
                 return via.stopped(entry, book);
             }
-            Ok(held) if held >= end => return via.again(entry, book).await,
+            Ok(held) if held >= end => {
+                // Typed as the call holds them, or decoded once.
+                let handed = port.handed(cover, &book.pages);
+                return via.again(entry, (book, handed)).await;
+            }
             Ok(held) if held < first => match port.read_from(cover, held).await {
                 Ok(slice) => {
                     let missed = (slice.pages.into_iter())
@@ -1672,14 +1680,18 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), Report> {
         let raised = letters.count();
         let inline = matches!(via, Via::Inline);
+        // The events' typed payloads: held by the call, or decoded once.
+        let typed = port.handed(cover, &book.pages);
         let handed = match (book.pages.is_empty(), via) {
             (true, _) => Ok(()),
             (false, Via::Inline) => {
+                let book = (book, &typed, false);
                 let projected =
-                    (self.project_book(&entry.name, &*entry.handler, (book, false), letters)).await;
+                    (self.project_book(&entry.name, &*entry.handler, book, letters)).await;
                 projected.map(drop)
             }
             (false, Via::Named { waited, kept }) => {
+                let book = (book, typed);
                 waited
                     .project(&entry.name, &*entry.handler, book, *kept)
                     .await
@@ -1728,7 +1740,7 @@ impl<'k> Kernel<'k> {
         &self,
         name: &str,
         handler: &dyn DynProjectorHandler,
-        (book, resequenced): (&EventBook, bool),
+        (book, handed, resequenced): (&EventBook, &Handed, bool),
         letters: &CallLetters<'_>,
     ) -> Result<Option<angzarr_proto::Any>, Report> {
         let request = cpb::ProjectRequest {
@@ -1737,7 +1749,7 @@ impl<'k> Kernel<'k> {
         };
         let mut retries = 0;
         loop {
-            let (error, retryable) = match project_once(name, handler, &request).await {
+            let (error, retryable) = match project_once(name, handler, &request, handed).await {
                 Ok(preview) => return Ok(preview),
                 Err(failed) => failed,
             };
@@ -1851,11 +1863,17 @@ impl<'w> Via<'_, 'w> {
     /// A book at or below the projector's position: an inline projector
     /// was handed it (by another instance) and is not handed it again; a
     /// named one is, unmarked, as the call waits on its answer (a resend's
-    /// DUPLICATE among them).
-    async fn again(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
+    /// DUPLICATE among them), its payloads in memory as `handed` holds
+    /// them.
+    async fn again(
+        &mut self,
+        entry: &ProjectorEntry,
+        (book, handed): (&EventBook, Handed),
+    ) -> Result<(), Report> {
         match self {
             Via::Inline => Ok(()),
             Via::Named { waited, kept } => {
+                let book = (book, handed);
                 waited
                     .project(&entry.name, &*entry.handler, book, *kept)
                     .await
@@ -2072,12 +2090,14 @@ struct Tries {
 /// bug ([`route::from_handler`]), only a retryable bug
 /// ([`Class::BugRetryable`]) may be run again. Its answer's preview, or
 /// the failure and whether it may be run again.
-async fn project_once(
+pub(crate) async fn project_once(
     name: &str,
     handler: &dyn DynProjectorHandler,
     request: &cpb::ProjectRequest,
+    handed: &Handed,
 ) -> Result<Option<angzarr_proto::Any>, (angzarr_router::error::CodedError, bool)> {
-    let error = match super::sync::guarded_dispatch(name, handler, request).await {
+    let dispatched = super::sync::guarded_dispatch(name, handler, request, handed.clone());
+    let error = match dispatched.await {
         Ok(answer) => return Ok(answer.preview),
         Err(error) => error,
     };
@@ -2448,6 +2468,7 @@ impl<'k> Run<'k> {
         let decided = self.decided(&contextual).await?;
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
+            port.typing(&decided.typed);
             port.write(&cover, head, &pages, &[])
                 .await
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
@@ -2919,7 +2940,14 @@ impl<'k> Run<'k> {
     where
         Call: std::future::Future<Output = Result<T, angzarr_router::error::CodedError>>,
     {
-        let (reacted, retries) = self.retrying(react).await;
+        // The events' typed payloads, beside the call: what the call holds
+        // in memory, or decodes once, for every handler it is handed to.
+        let handed = (book.cover.as_ref())
+            .map(|cover| port.handed(cover, &book.pages))
+            .unwrap_or_default();
+        let mut react = react;
+        let typed = || route::handing(handed.clone(), &mut react);
+        let (reacted, retries) = self.retrying(typed).await;
         let error = match reacted {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
@@ -3460,6 +3488,7 @@ impl<'k> Run<'k> {
             }
             return Ok(Stepped::Nothing);
         }
+        port.typing(&decided.typed);
         port.write(&cover, head, &pages, positions)
             .await
             .map_err(store)?;

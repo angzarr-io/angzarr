@@ -179,8 +179,8 @@ impl Time for Never {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from(clock())
     }
 }
 
@@ -196,8 +196,8 @@ impl Time for Soon {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from(clock())
     }
 }
 
@@ -488,6 +488,40 @@ async fn a_dropped_bus_serves_no_handler_a_catch_up_can_reach() {
         matches!(gone, Err(crate::CatchUpError::ComponentNotFound { .. })),
         "{gone:?}"
     );
+}
+
+/// Why: a catch-up of a handler a bus serves waits for the bus's next
+/// serve; a bus dropped while it waits serves nothing again, so the
+/// caller would wait for ever. It is answered at once, as a catch-up asked
+/// after the drop is: the handler not found, no bus serving it. Forced:
+/// polled until it waits, the bus dropped, polled again.
+#[tokio::test]
+async fn a_catch_up_waiting_on_a_bus_dropped_is_answered_not_found() {
+    use std::future::Future as _;
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let worker = Worker::new("worker");
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    work(&mut bus, &worker, 1).unwrap();
+    let named = crate::CatchUpScope::Stream(cover("account", 1));
+    let sampled = at(30);
+    let mut caught = std::pin::pin!(kernel.catch_up(&store, "worker", named, &sampled));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        caught.as_mut().poll(&mut cx).is_pending(),
+        "waits for a serve"
+    );
+    drop(bus);
+    let std::task::Poll::Ready(answered) = caught.as_mut().poll(&mut cx) else {
+        panic!("a catch-up waits for a serve of a bus dropped");
+    };
+    assert!(
+        matches!(answered, Err(crate::CatchUpError::ComponentNotFound { .. })),
+        "{answered:?}"
+    );
+    assert!(worker.done().is_empty(), "nothing handed");
 }
 
 /// A store that does not push is polled: its change token, on the timer.
@@ -1092,7 +1126,7 @@ impl crate::Policy for Answering {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -1324,13 +1358,15 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
     let account = cover("account", 1);
     let opening = account_page(store.inner(), 0);
     let at = (&account, 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, at_clock())).await;
+    let stepped =
+        (kernel.react_served(&store, entry_of(&served), at, (&opening, None), at_clock())).await;
     assert!(stepped.is_ok(), "past the opening");
     let page = account_page(store.inner(), 1);
     // The letter's write, the step's first, fails.
     store.fail([Fault::Unavailable]);
     let at = (&account, 1);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, at_clock())).await;
+    let stepped =
+        (kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock())).await;
     // The letter parks the stream, so it is kept in the step itself, the
     // step's store failure its answer, the letter it could not keep named.
     let Err(crate::Failure::Downstream(downstream)) = &stepped else {
@@ -1384,7 +1420,7 @@ async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_inst
             &store,
             entry_of(&unlucky),
             (&cover("account", 1), 1),
-            &page,
+            (&page, None),
             at_clock(),
         )
         .await;
@@ -1459,7 +1495,7 @@ async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
             &store,
             entry_of(&bookkeeping),
             (&account, 1),
-            &page,
+            (&page, None),
             at_clock(),
         )
         .await;
@@ -1493,7 +1529,7 @@ async fn a_served_tombstones_mark_another_instance_covered_is_done() {
             &store,
             entry_of(&bookkeeping),
             (&account, 1),
-            &page,
+            (&page, None),
             at_clock(),
         )
         .await;
@@ -1521,10 +1557,12 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         store: &store,
         kernel: &kernel,
         time: &Never,
+        codec: &angzarr_ports::Opaque,
     };
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
-    let page = angzarr_ports::tombstone::page(1);
+    let page =
+        angzarr_ports::Page::decoded(angzarr_ports::tombstone::page(1), &angzarr_ports::Opaque);
     let item = angzarr_bus::Item {
         stream: &account,
         sequence: 1,
@@ -1592,7 +1630,14 @@ async fn a_served_policys_meta_event_mark_another_instance_covered_is_done() {
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let page = crate::toys::fork_page(1);
     let at = (&cover("account", 1), 1);
-    let served = (kernel.react_served(&store, entry_of(&bookkeeping), at, &page, at_clock())).await;
+    let served = (kernel.react_served(
+        &store,
+        entry_of(&bookkeeping),
+        at,
+        (&page, None),
+        at_clock(),
+    ))
+    .await;
     assert_covered(&store, "bookkeeping", served);
 }
 
@@ -1607,7 +1652,8 @@ async fn a_served_policy_with_no_outputs_another_instance_covered_is_done() {
     let unlucky = crate::toys::bus_policy(crate::toys::Unlucky);
     let page = account_page(store.inner(), 0);
     let at = (&cover("account", 1), 0);
-    let served = (kernel.react_served(&store, entry_of(&unlucky), at, &page, at_clock())).await;
+    let served =
+        (kernel.react_served(&store, entry_of(&unlucky), at, (&page, None), at_clock())).await;
     assert_covered(&store, "unlucky", served);
 }
 
@@ -1623,7 +1669,8 @@ async fn a_served_process_managers_meta_event_mark_another_instance_covered_is_d
     let served = served.unwrap();
     let page = crate::toys::fork_page(1);
     let at = (&cover("account", 1), 1);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
+    let stepped =
+        (kernel.manage_served(&store, manager_of(&served), at, (&page, None), at_clock())).await;
     assert_covered(&store, ONBOARDING, stepped);
     assert!(pm.handed.lock().unwrap().is_empty(), "never its trigger");
 }
@@ -1641,7 +1688,8 @@ async fn a_served_process_manager_with_no_instance_another_instance_covered_is_d
     let served = served.unwrap();
     let page = account_page(store.inner(), 1);
     let at = (&cover("account", 1), 1);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
+    let stepped =
+        (kernel.manage_served(&store, manager_of(&served), at, (&page, None), at_clock())).await;
     assert_covered(&store, ONBOARDING, stepped);
     assert!(
         pm.handed.lock().unwrap().is_empty(),
@@ -1663,7 +1711,8 @@ async fn a_served_process_managers_step_another_instance_covered_is_done_and_sen
     let served = served.unwrap();
     let page = account_page(store.inner(), 0);
     let at = (&cover("account", 1), 0);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
+    let stepped =
+        (kernel.manage_served(&store, manager_of(&served), at, (&page, None), at_clock())).await;
     assert_eq!(pm.handed.lock().unwrap().len(), 1, "it reacted");
     assert_covered(&store, ONBOARDING, stepped);
     let instance = onboarding_instance(store.inner());
@@ -1738,7 +1787,7 @@ async fn a_served_policy_moves_past_a_meta_event_or_tombstone_alone() {
         let served = crate::toys::bus_component(watching.clone(), "ledger");
         let at = (&cover("account", 1), 1);
         let stepped = kernel
-            .react_served(&store, entry_of(&served), at, &page, at_clock())
+            .react_served(&store, entry_of(&served), at, (&page, None), at_clock())
             .await;
         if let Err(failure) = stepped {
             panic!("a meta-event's mark failed: {failure:?}");
@@ -1761,7 +1810,8 @@ async fn a_served_process_manager_moves_past_a_meta_event_alone() {
     let served = served.unwrap();
     let page = crate::toys::fork_page(1);
     let at = (&cover("account", 1), 1);
-    let stepped = (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
+    let stepped =
+        (kernel.manage_served(&store, manager_of(&served), at, (&page, None), at_clock())).await;
     if let Err(failure) = stepped {
         panic!("a meta-event's mark failed: {failure:?}");
     }
@@ -1796,7 +1846,7 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
             &store,
             entry_of(&bookkeeping),
             (&account, 0),
-            &page,
+            (&page, None),
             at_clock(),
         )
         .await;
@@ -2219,7 +2269,7 @@ impl crate::Policy for Echoing {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -2276,7 +2326,7 @@ impl crate::Policy for Unanswering {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -2346,7 +2396,7 @@ impl crate::Policy for Raced {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -2605,7 +2655,8 @@ fn served_first_under(
     };
     let handler: &dyn DynProjectorHandler = &projector;
     let first = (Some((&account, 0)), 0, false);
-    let served = kernel.project_served(&store, ("faulting", handler), &book, first, at(30).now);
+    let book = (&book, crate::route::Handed::default());
+    let served = kernel.project_served(&store, ("faulting", handler), book, first, at(30).now);
     let failure = served.ready().err().map(|answer| match answer {
         angzarr_bus::Answer::Passed(report) => (report, true),
         angzarr_bus::Answer::Held(report) => (report, false),
@@ -3395,7 +3446,8 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
         let page = account_page(&store, 0);
         let at = (&cover("account", 1), 0);
         let stepped =
-            (kernel.manage_served(&store, manager_of(&served), at, &page, at_clock())).await;
+            (kernel.manage_served(&store, manager_of(&served), at, (&page, None), at_clock()))
+                .await;
         assert!(stepped.is_err(), "{error}: its bug answered");
         assert_eq!(
             stored_letters(&store),
@@ -3513,7 +3565,7 @@ mod relayed_on_open {
         let page = account_page(store.inner(), sequence);
         store.fail([Fault::Sound, Fault::Unavailable]);
         let at = (&cover("account", 1), sequence);
-        let stepped = kernel.react_served(store, entry_of(served), at, &page, at_clock());
+        let stepped = kernel.react_served(store, entry_of(served), at, (&page, None), at_clock());
         assert!(stepped.await.is_err(), "the relay failed");
         assert_eq!(pending(store.inner()), before + 1, "its entry pending");
     }
@@ -3531,8 +3583,13 @@ mod relayed_on_open {
         let account = cover("account", n);
         let page = pages(store.inner(), &account).remove(0);
         store.fail([Fault::Sound, Fault::Unavailable]);
-        let stepped =
-            kernel.manage_served(store, manager_of(served), (&account, 0), &page, at_clock());
+        let stepped = kernel.manage_served(
+            store,
+            manager_of(served),
+            (&account, 0),
+            (&page, None),
+            at_clock(),
+        );
         assert!(stepped.await.is_err(), "the send failed");
         assert_eq!(pending(store.inner()), before + 1, "its output owed");
     }
@@ -3633,7 +3690,7 @@ async fn a_relayed_steps_own_failure_on_open_leaves_its_entry_pending() {
     let served = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
-    let stepped = kernel.react_served(&store, entry_of(&served), at, &page, at_clock());
+    let stepped = kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock());
     assert!(stepped.await.is_err(), "the relay failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
     let relayed =
@@ -3656,7 +3713,7 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
             .unwrap();
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
-    let stepped = kernel.manage_served(&store, manager_of(&served), at, &page, at_clock());
+    let stepped = kernel.manage_served(&store, manager_of(&served), at, (&page, None), at_clock());
     assert!(stepped.await.is_err(), "the send failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
     let relayed = (kernel.relay_served(
@@ -3724,7 +3781,7 @@ async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_ans
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
     let stepping = kernel(&down);
-    let stepped = stepping.react_served(&store, entry_of(&served), at, &page, at_clock());
+    let stepped = stepping.react_served(&store, entry_of(&served), at, (&page, None), at_clock());
     assert!(stepped.await.is_err(), "the relay failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
     let awaiting = registry_awaiting_the_upcaster();
@@ -3751,7 +3808,8 @@ async fn an_owed_output_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answ
     let page = account_page(&store, 0);
     let at = (&cover("account", 1), 0);
     let stepping = kernel(&down);
-    let stepped = stepping.manage_served(&store, manager_of(&served), at, &page, at_clock());
+    let stepped =
+        stepping.manage_served(&store, manager_of(&served), at, (&page, None), at_clock());
     assert!(stepped.await.is_err(), "the send failed");
     assert_eq!(relayed_on_open::pending(&store), 1);
     let awaiting = registry_awaiting_the_upcaster();
@@ -3875,7 +3933,7 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
     // its letter unkept.
     store.fail([Fault::Sound, Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
-    let stepped = kernel.react_served(&store, entry_of(&bad), at, &page, at_clock());
+    let stepped = kernel.react_served(&store, entry_of(&bad), at, (&page, None), at_clock());
     assert!(stepped.await.is_err(), "its letter unkept");
     assert_eq!(relayed_on_open::pending(store.inner()), 1, "pending");
     store.fail([Fault::Unavailable]);
@@ -3915,7 +3973,8 @@ async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer()
     // second's write fails.
     store.fail([Fault::Sound, Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, at_clock())).await;
+    let stepped =
+        (kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock())).await;
     assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
     assert_eq!(relayed_on_open::pending(store.inner()), 2, "both pending");
     for n in [0, 1] {
@@ -3936,7 +3995,7 @@ impl crate::Policy for Rerouting {
 
     fn on_event(
         &self,
-        _: &crate::Any,
+        _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
         let deposit = AccountCmd::Deposit(1);
@@ -3988,7 +4047,8 @@ async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answ
     // fails before writing; the second's write fails.
     store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
     let at = (&cover("account", 1), 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &page, at_clock())).await;
+    let stepped =
+        (kernel.react_served(&store, entry_of(&served), at, (&page, None), at_clock())).await;
     assert!(store_failed(&stepped), "the store's: {:?}", stepped.err());
     let pending = refused::pending(store.inner());
     let records = vec![refused::command_book(); 2];
@@ -4139,7 +4199,8 @@ async fn bookkeeping_reading_through(
         store.fail_read_with(nth, error.clone());
     }
     let at = (&account, 0);
-    let stepped = (kernel.react_served(&store, entry_of(&served), at, &opening, at_clock())).await;
+    let stepped =
+        (kernel.react_served(&store, entry_of(&served), at, (&opening, None), at_clock())).await;
     let position = position(store.inner(), "bookkeeping", &account);
     let owed = crate::Outbox::pending(store.inner(), 10).await.unwrap();
     (
@@ -4224,6 +4285,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         store: &store,
         kernel: &kernel,
         time: &Never,
+        codec: &angzarr_ports::Opaque,
     };
     let account = cover("account", 1);
     let item = |page| angzarr_bus::Item {
@@ -4234,14 +4296,15 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         last: false,
         page,
     };
-    let tombstone = angzarr_ports::tombstone::page(1);
+    let carried = |page| angzarr_ports::Page::decoded(page, &angzarr_ports::Opaque);
+    let tombstone = carried(angzarr_ports::tombstone::page(1));
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     lose(&store);
     let answer = dispatch
         .react(&bookkeeping, "bookkeeping", item(&tombstone))
         .await;
     assert_eq!(answer, Answer::Lost(cause()), "a tombstone's mark");
-    let opening = account_page(store.inner(), 0);
+    let opening = carried(account_page(store.inner(), 0));
     let faulting: Box<dyn DynProjectorHandler> = Box::new(Faulting { panics: false });
     lose(&store);
     let first = angzarr_bus::Item {

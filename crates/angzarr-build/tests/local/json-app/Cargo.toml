@@ -15,7 +15,7 @@ publish = false
 # angzarr core at the family's pin: its angzarr-proto is the wire types'
 # UUID.
 [dependencies]
-angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "d1dbf309d5aa526befe2811f3e1c271572877f1b" }
+angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "288112497cf99dd896ab49a9dda3d4e6ff99c363" }
 prost = "0.14"
 prost-types = "0.14"
 # The generated JSON's Serialize and Deserialize.
@@ -33,3 +33,24 @@ proptest = "1.12"
 
 [build-dependencies]
 angzarr-build = { path = "../../.." }
+
+# The root Cargo.toml's dev and test profiles, repeated: a workspace of its
+# own reads none of the root's. Built for speed of building: the app's own
+# crate unoptimised, every dependency at opt-level 2, built once and reused.
+[profile.dev]
+opt-level = 0
+debug = 0
+strip = true
+incremental = true
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.test]
+opt-level = 0
+debug = 0
+strip = true
+incremental = true
+
+[profile.test.package."*"]
+opt-level = 2

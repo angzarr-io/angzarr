@@ -378,6 +378,13 @@ impl ::angzarr_embedded::Payload for CatalogCommand {
             }
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            CatalogCommand::ListItem(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -482,6 +489,13 @@ impl ::angzarr_embedded::Payload for CatalogEvent {
         match self {
             CatalogEvent::ItemListed(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            CatalogEvent::ItemListed(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -602,6 +616,19 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
     ) -> Result<Self, ::angzarr_embedded::WireError> {
         ItemListed::try_from(wire)
     }
+}
+/// This layer's messages, each its domain type, added to `codec`:
+/// what the application's codec (`codec()`, beside `register`) knows
+/// of them, to decode what it reads back and what a byte transport
+/// carries.
+pub fn codec_messages(
+    codec: ::angzarr_embedded::MessageCodec,
+) -> ::angzarr_embedded::MessageCodec {
+    codec
+        .message::<CatalogState>()
+        .message::<ListItem>()
+        .message::<ItemRefused>()
+        .message::<ItemListed>()
 }
 
 /// Catalog: the interface of `shapes.catalog.v1.CatalogState`, generated from

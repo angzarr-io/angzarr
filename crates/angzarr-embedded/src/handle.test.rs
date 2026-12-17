@@ -231,9 +231,10 @@ impl crate::Policy for Deeper {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(recorded) = <ledger::Recorded as crate::Payload>::from_any(event) else {
             return Ok(None);
         };
@@ -1019,9 +1020,10 @@ impl crate::Policy for DepositsOnly {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
         else {
@@ -2120,7 +2122,7 @@ impl crate::Policy for SweepNine {
 
     fn on_event(
         &self,
-        _: &crate::Any,
+        _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
         let root = cover("account", 9).root.unwrap();
@@ -2197,7 +2199,7 @@ impl crate::Policy for AnsweringBookkeeping {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
@@ -2233,7 +2235,7 @@ impl crate::Policy for UnansweringBookkeeping {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
@@ -2732,8 +2734,8 @@ impl crate::Time for Waits {
         0.5
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 
@@ -2803,7 +2805,7 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
     assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
     assert_eq!(kernel.time().draw(), 0.5, "no jitter");
-    assert_eq!(kernel.time().now(), std::time::SystemTime::UNIX_EPOCH);
+    assert_eq!(kernel.time().now(), crate::UnixTime::EPOCH);
     assert_eq!(kernel.sync_deadline(), None);
     let waits = Waits::default();
     let timed = Kernel::new(&registry).time_with(&waits);

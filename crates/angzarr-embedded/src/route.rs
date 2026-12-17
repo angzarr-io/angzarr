@@ -20,7 +20,8 @@ use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_ports::tombstone;
+use angzarr_ports::{tombstone, Message, Typed};
+use angzarr_proto::v1::Sequence;
 use angzarr_proto::Any;
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
@@ -28,7 +29,7 @@ use angzarr_router::error::{CodedError, GrpcCode, HandlerError, Refusal};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
 use angzarr_router::PageContext;
 use coded_diagnostic::{Arg, Diagnostic, Report};
-use prost::Message;
+use prost::Message as _;
 
 use super::aggregate::{Aggregate, State};
 use super::diagnostic::DiagnosticToWire;
@@ -60,9 +61,6 @@ impl PartialEq for Rejected {
         self.refusal == other.refusal
     }
 }
-
-/// An aggregate's refusal as its handler made it: any value it offered.
-pub(crate) type Typed = Arc<dyn std::any::Any + Send + Sync>;
 
 /// A [`Typed`] refusal, kept in a [`Rejected`]: shown as `..`, since its
 /// report shows it.
@@ -216,64 +214,167 @@ pub fn rejection<R: Send + Sync + 'static>(rejection: R, refusal: Any) -> Handle
     HandlerError::Refused(Refusal::new(refusal))
 }
 
+/// What a dispatch to an aggregate's handlers made in this process, kept
+/// beside its protobuf answer ([`catching`]): the refusal its handler
+/// offered, as it made it, and the events it emitted, typed, in the order
+/// the answer lists them. A handler in another process offers neither.
+#[derive(Default)]
+pub(crate) struct Caught {
+    /// The refusal, as its handler made it.
+    pub(crate) refusal: Option<Typed>,
+    /// The events, as its handler made them.
+    pub(crate) events: Vec<Message>,
+}
+
 thread_local! {
-    /// The refusal kept for the dispatch being polled on this thread
+    /// What is kept for the dispatch being polled on this thread
     /// ([`catching`]): `None` outside one; inside, what its handler
-    /// offered, if anything.
-    static CATCHING: RefCell<Option<Option<Typed>>> = const { RefCell::new(None) };
+    /// offered so far.
+    static CATCHING: RefCell<Option<Caught>> = const { RefCell::new(None) };
+
+    /// The typed payloads handed beside the dispatch to an event handler
+    /// being polled on this thread ([`handing`]): `None` outside one.
+    static HANDING: RefCell<Option<Handed>> = const { RefCell::new(None) };
 }
 
 /// Keep `rejection`, a handler's refusal as it made it, for the dispatch
 /// being polled ([`catching`]); outside one, nothing is kept.
 pub(crate) fn offer<R: std::any::Any + Send + Sync>(rejection: R) {
     CATCHING.with(|catching| {
-        if let Some(slot) = catching.borrow_mut().as_mut() {
-            *slot = Some(Arc::new(rejection));
+        if let Some(caught) = catching.borrow_mut().as_mut() {
+            caught.refusal = Some(Arc::new(rejection));
         }
     });
 }
 
-/// The dispatch to an aggregate's handlers `dispatch` makes, run, and the
-/// refusal its handler kept ([`offer`]) while it was made (a handler in
-/// process may run as its future is made) or polled: on whatever thread
-/// polls it, each poll sees only this dispatch's slot, so concurrent
-/// dispatches never share one.
-pub(crate) async fn catching<F: Future>(
-    dispatch: impl FnOnce() -> F,
-) -> (F::Output, Option<Typed>) {
-    let mut caught = None;
+/// Keep `events`, a decision's events as its handler made them, after any
+/// kept before them, for the dispatch being polled ([`catching`]);
+/// outside one, nothing is kept.
+pub(crate) fn offer_events(events: impl IntoIterator<Item = Message>) {
+    CATCHING.with(|catching| {
+        if let Some(caught) = catching.borrow_mut().as_mut() {
+            caught.events.extend(events);
+        }
+    });
+}
+
+/// The dispatch to an aggregate's handlers `dispatch` makes, run, and what
+/// its handler kept ([`offer`], [`offer_events`]) while it was made (a
+/// handler in process may run as its future is made) or polled: on
+/// whatever thread polls it, each poll sees only this dispatch's slot, so
+/// concurrent dispatches never share one.
+pub(crate) async fn catching<F: Future>(dispatch: impl FnOnce() -> F) -> (F::Output, Caught) {
+    let mut caught = Caught::default();
     let work = {
-        let _catch = Catch::enter(&mut caught);
+        let _catch = Slot::enter(&CATCHING, &mut caught);
         dispatch()
     };
     let mut work = std::pin::pin!(work);
     let output = std::future::poll_fn(|cx| {
-        let _catch = Catch::enter(&mut caught);
+        let _catch = Slot::enter(&CATCHING, &mut caught);
         work.as_mut().poll(cx)
     })
     .await;
     (output, caught)
 }
 
-/// One poll's [`CATCHING`] slot: entered with what the dispatch caught so
-/// far, and on drop (a panic included) handed back, the slot of whatever
-/// was polling before restored.
-struct Catch<'c> {
-    caught: &'c mut Option<Typed>,
-    outer: Option<Option<Typed>>,
-}
+/// The typed payloads of the events a dispatch to an event handler hands
+/// it ([`handing`]): each by its sequence (an upcast split's part by its
+/// part too) and type URL, the event a handler in this process reads
+/// without a decode ([`handed`]). A dispatch is of one stream, so they
+/// name one event; a page whose payload is not held in memory (bytes no
+/// codec read) is not among them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Handed(Vec<((u64, u32), Message)>);
 
-impl<'c> Catch<'c> {
-    fn enter(caught: &'c mut Option<Typed>) -> Catch<'c> {
-        let outer = CATCHING.with(|catching| catching.replace(Some(caught.take())));
-        Catch { caught, outer }
+impl Handed {
+    /// `message`, the payload of the event (or part) at `at`.
+    pub(crate) fn push(&mut self, at: &Sequence, message: Message) {
+        self.0.push(((at.sequence, at.sub), message));
+    }
+
+    /// The payload of the event (or part) at `at` whose type URL is
+    /// `type_url`.
+    fn of(&self, at: &Sequence, type_url: &str) -> Option<&Message> {
+        let at = (at.sequence, at.sub);
+        (self.0.iter())
+            .find(|(held, message)| *held == at && message.type_url() == type_url)
+            .map(|(_, message)| message)
     }
 }
 
-impl Drop for Catch<'_> {
+/// The dispatch to an event handler `dispatch` makes, to be run with
+/// `handed`, its events' typed payloads, beside it: what its handler in
+/// this process reads ([`handed`]) while the dispatch is made (a handler in
+/// process may run then) and on every poll, on whatever thread polls it,
+/// each seeing only this dispatch's.
+pub(crate) fn handing<F: Future>(mut handed: Handed, dispatch: impl FnOnce() -> F) -> Handing<F> {
+    let work = {
+        let _hand = Slot::enter(&HANDING, &mut handed);
+        dispatch()
+    };
+    Handing {
+        handed,
+        work: Box::pin(work),
+    }
+}
+
+/// A dispatch to an event handler, polled with its events' typed payloads
+/// beside it ([`handing`]).
+pub(crate) struct Handing<F> {
+    handed: Handed,
+    work: std::pin::Pin<Box<F>>,
+}
+
+impl<F: Future> Future for Handing<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        let this = &mut *self;
+        let _hand = Slot::enter(&HANDING, &mut this.handed);
+        this.work.as_mut().poll(cx)
+    }
+}
+
+/// The typed payload of the event (or part) at `at` of type `type_url`, as the
+/// dispatch being polled hands it ([`handing`]): `None` outside one, and
+/// for an event it hands no payload of.
+pub(crate) fn handed(at: &Sequence, type_url: &str) -> Option<Message> {
+    HANDING.with(|handing| {
+        let handing = handing.borrow();
+        handing.as_ref()?.of(at, type_url).cloned()
+    })
+}
+
+/// One poll's slot in `key`: entered with the dispatch's value so far,
+/// and on drop (a panic included) handed back, the slot of whatever was
+/// polling before restored.
+struct Slot<'c, T: 'static> {
+    key: &'static std::thread::LocalKey<RefCell<Option<T>>>,
+    value: &'c mut T,
+    outer: Option<T>,
+}
+
+impl<'c, T: Default + 'static> Slot<'c, T> {
+    fn enter(
+        key: &'static std::thread::LocalKey<RefCell<Option<T>>>,
+        value: &'c mut T,
+    ) -> Slot<'c, T> {
+        let ours = std::mem::take(value);
+        let outer = key.with(|slot| slot.replace(Some(ours)));
+        Slot { key, value, outer }
+    }
+}
+
+impl<T: 'static> Drop for Slot<'_, T> {
     fn drop(&mut self) {
-        let ours = CATCHING.with(|catching| catching.replace(self.outer.take()));
-        *self.caught = ours.flatten();
+        let outer = self.outer.take();
+        if let Some(ours) = self.key.with(|slot| slot.replace(outer)) {
+            *self.value = ours;
+        }
     }
 }
 

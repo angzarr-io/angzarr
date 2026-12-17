@@ -81,8 +81,8 @@ fn test_a_process_managers_sources_are_named_by_their_domain_layers() {
         squash(&adapters_with(&set, FULFILLMENT, &[], &domain("reactors.fulfillment.v1")).unwrap());
     for named in [
         "typeSources=(::orders::domain::OrdersEvent,::payments::domain::PaymentsEvent);",
-        "decode_message::<::orders::domain::OrderPlaced>",
-        "decode_message::<::payments::domain::PaymentTaken>",
+        "read::<::orders::domain::OrderPlaced>",
+        "read::<::payments::domain::PaymentTaken>",
     ] {
         assert!(adapters.contains(named), "{named} in {adapters}");
     }
@@ -127,8 +127,8 @@ fn test_a_projector_names_references_events_at_their_layers() {
         squash(&adapters_with(&set, LEDGER, &[], &domain("reactors.ledger.v1")).unwrap());
     for named in [
         "event:&::orders::domain::OrderPlaced,",
-        "decode_message::<::orders::domain::OrderPlaced>",
-        "decode_message::<::payments::domain::PaymentTaken>",
+        "read::<::orders::domain::OrderPlaced>",
+        "read::<::payments::domain::PaymentTaken>",
     ] {
         assert!(adapters.contains(named), "{named} in {adapters}");
     }

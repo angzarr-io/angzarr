@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use angzarr_embedded::angzarr_ports::BoxFuture;
-use angzarr_embedded::{hasher_draw, Time};
+use angzarr_embedded::{hasher_draw, Time, UnixTime};
 
 /// The jitter's randomness: a draw uniform in `[0, 1)`.
 type Draw = dyn Fn() -> f64 + Send + Sync;
@@ -27,7 +27,7 @@ type Draw = dyn Fn() -> f64 + Send + Sync;
 pub struct TokioTime {
     draw: Option<Arc<Draw>>,
     /// The wall clock when it was made, and tokio's instant then.
-    origin: (SystemTime, tokio::time::Instant),
+    origin: (UnixTime, tokio::time::Instant),
 }
 
 impl TokioTime {
@@ -36,7 +36,10 @@ impl TokioTime {
     pub fn new() -> TokioTime {
         TokioTime {
             draw: None,
-            origin: (SystemTime::now(), tokio::time::Instant::now()),
+            origin: (
+                UnixTime::from(SystemTime::now()),
+                tokio::time::Instant::now(),
+            ),
         }
     }
 
@@ -77,7 +80,7 @@ impl Time for TokioTime {
         }
     }
 
-    fn now(&self) -> SystemTime {
+    fn now(&self) -> UnixTime {
         let (wall, at) = self.origin;
         wall.checked_add(at.elapsed()).unwrap_or(wall)
     }

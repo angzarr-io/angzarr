@@ -31,7 +31,6 @@
 //! deployment's to enforce, not the kernel's (decision 14.119).
 
 use std::fmt;
-use std::time::UNIX_EPOCH;
 
 use angzarr_ports::Time;
 use angzarr_proto::ids::{self, UuidError};
@@ -205,7 +204,7 @@ impl Sampled {
     /// ([`Time::draw`]). Before the epoch is the epoch.
     pub fn at(time: &dyn Time) -> Sampled {
         let now = time.now();
-        let since = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let since = now.since_epoch();
         let millis = u64::try_from(since.as_millis()).unwrap_or(u64::MAX);
         let mut random = [0_u8; 12];
         for chunk in random.chunks_exact_mut(4) {

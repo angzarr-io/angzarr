@@ -20,7 +20,7 @@ use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{Registry, Timestamp};
-use angzarr_embedded_host::{App, TokioSpawn};
+use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{edge, reads};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
@@ -102,7 +102,13 @@ fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
     let served = read_half(w, &runtime, &cover.aggregate);
     let answered = runtime.block_on(async {
         let gate = Allowed(Allowlist::none().read(ReadOp::Events));
-        let edge = edge(NoCommands, served, gate, Arc::new(TokioSpawn::current()));
+        let edge = edge(
+            NoCommands,
+            served,
+            gate,
+            Arc::new(TokioSpawn::current()),
+            Arc::new(TokioTime::new()),
+        );
         let request = Request::new(Query {
             cover: Some(cover),
             selection,
@@ -394,7 +400,13 @@ fn sends_to_query_server(w: &mut World, order: String) {
     let served = read_half(w, &runtime, &cover.aggregate);
     let refused = runtime.block_on(async {
         let gate = Allowed(Allowlist::none().send(BodyKind::Command, type_url));
-        let edge = edge(NoCommands, served, gate, Arc::new(TokioSpawn::current()));
+        let edge = edge(
+            NoCommands,
+            served,
+            gate,
+            Arc::new(TokioSpawn::current()),
+            Arc::new(TokioTime::new()),
+        );
         edge.handle(Request::new(book)).await.err()
     });
     w.queried.refused = refused;

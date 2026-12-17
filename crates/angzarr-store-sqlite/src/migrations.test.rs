@@ -1,11 +1,11 @@
 //! The adapter's own parts of migrating: sqlx's ledger's time read back,
 //! a backup's name, and a backup that fails leaving nothing.
 
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use super::{backup_path, installed_on, utc_stamp, vacuum_into, vacuum_into_on};
 use crate::test_database::database;
-use angzarr_ports::StoreError;
+use angzarr_ports::{StoreError, UnixTime};
 
 /// Why: the ledger's `installed_on` is SQLite's `CURRENT_TIMESTAMP`, UTC
 /// with a space for the `T`; it reads as that second, before the epoch
@@ -49,13 +49,13 @@ fn an_unreadable_installed_on_is_damage_naming_it() {
 
 #[test]
 fn a_backups_name_is_its_level_and_its_utc_time() {
-    let at = UNIX_EPOCH + Duration::from_millis(1_793_483_107_042);
+    let at = UnixTime::from_since_epoch(Duration::from_millis(1_793_483_107_042));
     assert_eq!(utc_stamp(at), "20261031T214507.042Z");
     assert_eq!(
-        utc_stamp(UNIX_EPOCH + Duration::from_secs(951_825_600)),
+        utc_stamp(UnixTime::from_since_epoch(Duration::from_secs(951_825_600))),
         "20000229T120000.000Z"
     );
-    assert_eq!(utc_stamp(UNIX_EPOCH), "19700101T000000.000Z");
+    assert_eq!(utc_stamp(UnixTime::EPOCH), "19700101T000000.000Z");
     assert_eq!(
         backup_path(std::path::Path::new("/p/state.db"), 4, at),
         std::path::Path::new("/p/state.db.pre-4-20261031T214507.042Z")

@@ -189,7 +189,7 @@ pub(crate) fn process_manager(
     let handlers = component.handles.iter().zip(handled).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
-            match #m::decode_message::<#ty>(event) {
+            match event.read::<#ty>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     let answer = #interface::#method(&self.0, &event, ctx);
                     return #m::managed_answer(answer.map_err(#m::Bug::from));
@@ -221,7 +221,7 @@ pub(crate) fn process_manager(
 
             fn on_event(
                 &self,
-                event: &#root::Any,
+                event: &#m::Received<'_>,
                 ctx: &#m::PolicyContext,
             ) -> ::core::result::Result<::core::option::Option<#m::Reaction>, #m::Bug> {
                 #(#handlers)*
@@ -305,7 +305,7 @@ pub(crate) fn policy(
     events: &[TokenStream],
     refused: bool,
 ) -> TokenStream {
-    let (root, m) = (root(), markup());
+    let m = markup();
     let sources = match sources {
         [one] => quote!(#one),
         several => quote!((#(#several,)*)),
@@ -313,7 +313,7 @@ pub(crate) fn policy(
     let reactions = component.events.iter().zip(events).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
-            match #m::decode_message::<#ty>(event) {
+            match event.read::<#ty>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return #m::policy_answer::<<Self as #m::Policy>::Target, _>(
                         Self::#method(self, &event, ctx),
@@ -341,7 +341,7 @@ pub(crate) fn policy(
 
             fn on_event(
                 &self,
-                event: &#root::Any,
+                event: &#m::Received<'_>,
                 ctx: &#m::PolicyContext,
             ) -> ::core::result::Result<::core::option::Option<#m::Commands<<Self as #m::Policy>::Target>>, #m::Bug> {
                 #(#reactions)*
@@ -355,11 +355,11 @@ pub(crate) fn policy(
 /// projects decoded as its type in `events` (as its layer names it) and
 /// handed to its inherent projection.
 pub(crate) fn projector(component: &Component, head: &Head, events: &[TokenStream]) -> TokenStream {
-    let (root, m) = (root(), markup());
+    let m = markup();
     let projections = component.events.iter().zip(events).map(|(e, ty)| {
         let method = format_ident!("{}", crate::scaffold::method(e.name()));
         quote! {
-            match #m::decode_message::<#ty>(event) {
+            match event.read::<#ty>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(#m::projecting(async move {
                         Self::#method(self, &event, ctx).await
@@ -379,7 +379,7 @@ pub(crate) fn projector(component: &Component, head: &Head, events: &[TokenStrea
         quote! {
                 fn project<'a>(
                     &'a mut self,
-                    event: &'a #root::Any,
+                    event: &'a #m::Received<'a>,
                     ctx: &'a #m::ProjectionContext,
                 ) -> ::core::option::Option<#m::Projecting<'a>> {
                     #(#projections)*

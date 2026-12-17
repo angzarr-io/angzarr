@@ -58,10 +58,6 @@ pub enum SqlError {
     /// A dead letter's replay whose stored warnings name `warning`, no
     /// `ReplayWarning`.
     BadReplayWarning { warning: String },
-    /// A backup, `path`, due before a migration, with no backer given
-    /// (`connect::Settings::backer`): none is taken, and the migration is
-    /// refused.
-    BackupUnbacked { path: String },
     /// The migration ledger's `installed_on` of migration `version`, not
     /// SQLite's `YYYY-MM-DD HH:MM:SS`.
     BadInstalledOn { version: u64, installed_on: String },
@@ -81,7 +77,6 @@ impl SqlError {
             SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
             SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
             SqlError::BadReplayWarning { .. } => code!("bad-replay-warning"),
-            SqlError::BackupUnbacked { .. } => code!("backup-unbacked"),
             SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
         }
     }
@@ -114,7 +109,6 @@ impl SqlError {
             SqlError::BadReplayWarning { warning } => {
                 vec![("warning", Arg::Str(warning.clone()))]
             }
-            SqlError::BackupUnbacked { path } => vec![("path", Arg::Str(path.clone()))],
             SqlError::BadInstalledOn {
                 version,
                 installed_on,
@@ -254,9 +248,6 @@ pub fn errors() -> Vec<SqlError> {
         },
         SqlError::BadReplayWarning {
             warning: "REPLAY_WARNING_LOST".to_string(),
-        },
-        SqlError::BackupUnbacked {
-            path: "/x/state.db.pre-4".to_string(),
         },
         SqlError::BadInstalledOn {
             version: 4,
@@ -421,19 +412,6 @@ pub(crate) fn backup_uncreatable(path: &std::path::Path, error: &std::io::Error)
         cause: SqlError::BackupUncreatable {
             path: target.clone(),
             detail: error.to_string(),
-        }
-        .cause(),
-        target,
-    }
-}
-
-/// A backup due before a migration, at `path`, with no backer to take it:
-/// refused as a backup that cannot be created, nothing made.
-pub(crate) fn backup_unbacked(path: &std::path::Path) -> StoreError {
-    let target = path.display().to_string();
-    StoreError::BackupUncreatable {
-        cause: SqlError::BackupUnbacked {
-            path: target.clone(),
         }
         .cause(),
         target,

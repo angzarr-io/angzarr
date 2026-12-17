@@ -611,7 +611,11 @@ impl<'k> Kernel<'k> {
         let failed = |(_, error): Failed| Report::of(&error);
         match receiver {
             Receiver::Projector(entry) => {
-                let projected = (book, true);
+                let typed = book
+                    .cover
+                    .as_ref()
+                    .map(|cover| port.handed(cover, &book.pages));
+                let projected = (book, &typed.unwrap_or_default(), true);
                 (self.project_book(&entry.name, &*entry.handler, projected, letters)).await
             }
             Receiver::Policy(policy) => {

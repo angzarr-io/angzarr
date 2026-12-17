@@ -5,7 +5,8 @@
 //! `ANGZARR_REASON_DEADLINE_PASSED`, DEADLINE_EXCEEDED, its arg `deadline`
 //! the instant the deadline fell (the call's arrival plus its time, RFC 3339
 //! in UTC with a trailing `Z`; decision 14.156), and its handler is
-//! dropped. A streaming response is timed until its headers, not over its
+//! dropped. The arrival is the host's clock's, and the wait the host's
+//! timer's ([`Time`]). A streaming response is timed until its headers, not over its
 //! body.
 //!
 //! tonic's server (0.14.9) keeps the caller's `grpc-timeout` as well, in a
@@ -21,11 +22,12 @@
 
 use std::convert::Infallible;
 use std::future::Future;
+use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use angzarr_coordinator_base::Coded;
-use angzarr_ports::BoxFuture;
+use angzarr_ports::{BoxFuture, Time, UnixTime};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use tonic::body::Body;
 use tonic::codegen::{http, Service};
@@ -41,13 +43,15 @@ pub(crate) struct Deadline<S> {
     inner: S,
     /// The listener's request timeout, if it has one.
     limit: Option<Duration>,
+    /// The host's time, the deadline's clock and timer.
+    time: Arc<dyn Time>,
 }
 
 impl<S> Deadline<S> {
     /// `inner`, each call cut at the shorter of its caller's deadline and
     /// `limit`.
-    pub(crate) fn new(inner: S, limit: Option<Duration>) -> Deadline<S> {
-        Deadline { inner, limit }
+    pub(crate) fn new(inner: S, limit: Option<Duration>, time: Arc<dyn Time>) -> Deadline<S> {
+        Deadline { inner, limit, time }
     }
 }
 
@@ -70,27 +74,31 @@ where
         let Some(within) = within else {
             return Box::pin(answer);
         };
-        match SystemTime::now().checked_add(within) {
-            Some(fell) => cut_at(answer, within, fell),
+        match self.time.now().checked_add(within) {
+            Some(fell) => cut_at(answer, Arc::clone(&self.time), fell),
             // Past the last instant a clock can name: no deadline at all.
             None => Box::pin(answer),
         }
     }
 }
 
-/// `answer`, or once `within` has passed, the answer that its deadline,
-/// `fell`, passed. The timer starts now, as the call arrives, not when the
-/// answer is first polled.
+/// `answer`, or once the deadline `fell` has passed on `time`, the host's,
+/// the answer that it passed. The deadline is the instant the call arrived
+/// plus its time, so the wait is counted from the arrival, not from when
+/// the answer is first polled.
 fn cut_at<F>(
     answer: F,
-    within: Duration,
-    fell: SystemTime,
+    time: Arc<dyn Time>,
+    fell: UnixTime,
 ) -> BoxFuture<'static, Result<http::Response<Body>, Infallible>>
 where
     F: Future<Output = Result<http::Response<Body>, Infallible>> + Send + 'static,
 {
     let mut answer = Box::pin(answer);
-    let mut timer = Box::pin(tokio::time::sleep(within));
+    let mut timer = Box::pin(async move {
+        let left = fell.duration_since(time.now());
+        time.sleep(left).await;
+    });
     Box::pin(std::future::poll_fn(move |cx| {
         if let Poll::Ready(answered) = answer.as_mut().poll(cx) {
             return Poll::Ready(answered);
@@ -101,7 +109,7 @@ where
 
 /// The answer to a call whose deadline, `fell`, passed:
 /// `ANGZARR_REASON_DEADLINE_PASSED` with the instant.
-fn deadline_passed(fell: SystemTime) -> http::Response<Body> {
+fn deadline_passed(fell: UnixTime) -> http::Response<Body> {
     let deadline = prost_types::Timestamp::from(fell).to_string();
     let coded = Coded::spec(
         AngzarrReason::DeadlinePassed,

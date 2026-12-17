@@ -527,9 +527,10 @@ impl crate::Policy for Twice {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(AccountEvent::Deposited(cents)) = AccountEvent::from_any(event) else {
             return Ok(None);
         };

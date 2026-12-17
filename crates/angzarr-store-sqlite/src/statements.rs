@@ -24,11 +24,12 @@ use prost::Message;
 use prost::Name;
 use prost_types::Timestamp;
 use sea_query::{
-    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, Func, Iden,
-    InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
-    UnionType, UpdateStatement, Value, WithClause,
+    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, ExprTrait,
+    Func, Iden, InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr,
+    SqliteQueryBuilder, UnionType, UpdateStatement, Value, WithClause,
 };
-use sea_query_binder::{SqlxBinder, SqlxValues};
+use sea_query_sqlx::{SqlxBinder, SqlxValues};
+use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
 use crate::error::unavailable;
 use crate::rows;
@@ -40,8 +41,12 @@ use crate::schema::{
 use crate::Dialect;
 
 /// `statement` as SQLite's text and the values it binds, in order.
-pub(crate) fn sqlite(statement: &impl SqlxBinder) -> (String, SqlxValues) {
-    statement.build_sqlx(SqliteQueryBuilder)
+///
+/// The text is asserted safe to sqlx (`AssertSqlSafe`): sea-query wrote
+/// it, and every value is a bound parameter, none spliced into the text.
+pub(crate) fn sqlite(statement: &impl SqlxBinder) -> (SqlStr, SqlxValues) {
+    let (sql, values) = statement.build_sqlx(SqliteQueryBuilder);
+    (AssertSqlSafe(sql).into_sql_str(), values)
 }
 
 /// A stream's key as its rows hold it: the aggregate (column `domain`),
@@ -88,7 +93,7 @@ fn ascending<T, const N: usize>(columns: [T; N]) -> [(T, Order); N] {
 
 /// `select` as a scalar subquery, `(SELECT ..)`.
 fn scalar(select: SelectStatement) -> SimpleExpr {
-    SimpleExpr::SubQuery(None, Box::new(select.into_sub_query_statement()))
+    SimpleExpr::SubQuery(None, Box::new(select.into()))
 }
 
 /// The root's bytes: the key column every statement matches on.
@@ -145,8 +150,8 @@ fn chain(stream: StreamRef<'_>) -> WithClause {
     let ancestor = Query::select()
         .expr(Func::coalesce([scalar(parent), literal("")]))
         .expr(Func::least([
-            upto().into(),
-            Func::coalesce([scalar(fork), upto().into()]).into(),
+            upto(),
+            Func::coalesce([scalar(fork), upto()]).into(),
         ]))
         .from_as(Chain::Table, layer.clone())
         .cond_where(Expr::col((layer.clone(), Chain::Edition)).ne(literal("")))
@@ -401,15 +406,11 @@ pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -
         select.and_where(at(Events::Domain).eq(aggregate));
     }
     if let Some((domain, edition, root)) = after {
-        let key = Expr::tuple([
-            at(Events::Domain).into(),
-            at(Events::Edition).into(),
-            at(Events::Root).into(),
-        ]);
+        let key = Expr::tuple([at(Events::Domain), at(Events::Edition), at(Events::Root)]);
         let past = Expr::tuple([
-            Expr::val(domain.clone()).into(),
-            Expr::val(edition.clone()).into(),
-            Expr::val(root.clone()).into(),
+            Expr::val(domain.clone()),
+            Expr::val(edition.clone()),
+            Expr::val(root.clone()),
         ]);
         select.and_where(key.gt(past));
     }
@@ -1321,7 +1322,7 @@ pub(crate) fn tables_named(name: &str) -> SelectStatement {
     Query::select()
         .expr(Func::count(Expr::col(Asterisk)))
         .from(SqliteMaster::Table)
-        .cond_where(table_named(Expr::val(name).into()))
+        .cond_where(table_named(Expr::val(name)))
         .to_owned()
 }
 
@@ -1515,7 +1516,7 @@ pub(crate) fn raise_stamp(wire: i64) -> UpdateStatement {
         .value(WireStamp::Oldest, wire)
         .value(
             WireStamp::Newest,
-            Func::greatest([Expr::col(WireStamp::Newest).into(), Expr::val(wire).into()]),
+            Func::greatest([Expr::col(WireStamp::Newest), Expr::val(wire)]),
         )
         .to_owned()
 }

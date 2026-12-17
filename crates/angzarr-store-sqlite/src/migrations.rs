@@ -18,23 +18,23 @@
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo};
-use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError};
+use angzarr_ports::{AppliedMigration, Backup, Migration, Migrations, StoreError, UnixTime};
 use file_system::{Fs, Open};
 use os::Mode;
 use prost_types::Timestamp;
+use sea_query::Iden;
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
 use sqlx::Connection;
 
 use crate::connect::{Backer, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{
-    backup_unbacked, backup_uncreatable, migrations_pending, unavailable, SqlError,
-};
+use crate::error::{backup_uncreatable, migrations_pending, unavailable, SqlError};
 use crate::returns::Returns;
+use crate::schema::SqlxMigrations;
 use crate::sqlite::{backfill, empty, into_wal, opening, SqliteStore};
 use crate::statements;
 
@@ -71,6 +71,12 @@ fn down(migrator: &Migrator, version: u64) -> Option<&sqlx::migrate::Migration> 
         .find(|m| m.version as u64 == version && m.migration_type.is_down_migration())
 }
 
+/// The ledger's table, as sqlx's `Migrate` is told to write it: the one
+/// [`ledger`] reads, `_sqlx_migrations` (sqlx's own default name).
+fn ledger_table() -> String {
+    SqlxMigrations::Table.to_string()
+}
+
 /// One row of sqlx's ledger as stored: version, description, installed
 /// on (SQLite's `CURRENT_TIMESTAMP`, UTC), success, checksum, execution
 /// time in nanoseconds.
@@ -82,7 +88,7 @@ pub(crate) async fn ledger(
     conn: &mut SqliteConnection,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
     let (sql, values) = statements::sqlite(&statements::ledger_made());
-    let made: Option<String> = sqlx::query_scalar_with(&sql, values)
+    let made: Option<String> = sqlx::query_scalar_with(sql, values)
         .fetch_optional(&mut *conn)
         .await
         .map_err(opening)?;
@@ -90,7 +96,7 @@ pub(crate) async fn ledger(
         return Ok(Vec::new());
     }
     let (sql, values) = statements::sqlite(&statements::ledger());
-    let rows: Vec<LedgerRow> = sqlx::query_as_with(&sql, values)
+    let rows: Vec<LedgerRow> = sqlx::query_as_with(sql, values)
         .fetch_all(&mut *conn)
         .await
         .map_err(opening)?;
@@ -129,8 +135,8 @@ fn installed_on(version: i64, text: &str) -> Result<Timestamp, StoreError> {
 /// sorts as it happened: prost-types' RFC 3339 text of its second, its
 /// separators dropped, then its milliseconds. Before the epoch is the
 /// epoch.
-pub(crate) fn utc_stamp(at: SystemTime) -> String {
-    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+pub(crate) fn utc_stamp(at: UnixTime) -> String {
+    let since = at.since_epoch();
     let second = Timestamp {
         seconds: i64::try_from(since.as_secs()).unwrap_or(i64::MAX),
         nanos: 0,
@@ -145,7 +151,7 @@ pub(crate) fn utc_stamp(at: SystemTime) -> String {
 /// Where a backup named for `path`, at level `applied`, taken at `at`, is
 /// written: `<path>.pre-<applied>-<UTC time>`, beside the store when
 /// `path` is the store's own file.
-pub(crate) fn backup_path(path: &Path, applied: u64, at: SystemTime) -> PathBuf {
+pub(crate) fn backup_path(path: &Path, applied: u64, at: UnixTime) -> PathBuf {
     let mut name = path.file_name().unwrap_or_default().to_owned();
     name.push(format!(".pre-{applied}-{}", utc_stamp(at)));
     path.with_file_name(name)
@@ -250,7 +256,8 @@ fn writing_options(path: &Path, create: bool, settings: &Settings) -> SqliteConn
 }
 
 /// Where and how a migration backs a store up: on a connection of the
-/// store's read units, named for `at`, taken by `backer` (none: refused).
+/// store's read units, named for `at`, taken by `backer` (none: no
+/// backup is taken).
 #[derive(Clone, Copy)]
 pub(crate) struct Backing<'a> {
     reads: &'a SqlitePool,
@@ -277,12 +284,12 @@ pub(crate) fn backing(connections: &SqliteConnections) -> Option<Backing<'_>> {
 /// Back the store up as `backing` says, as it stands, through a read
 /// unit's connection: the caller holds the write lock on another, with
 /// nothing written yet, so this reads the store as it was. Named by the
-/// backer's time, made on its filesystem; with no backer, refused
-/// (`angzarr-store-sqlite-backup-unbacked`), nothing made.
+/// backer's time, made on its filesystem; with no backer, none is
+/// taken and the migration goes on (the owner's ruling).
 async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(), StoreError> {
     let level = applied.iter().map(|r| r.version).max().unwrap_or(0);
     let Some(backer) = backing.backer else {
-        return Err(backup_unbacked(backing.at));
+        return Ok(());
     };
     let dest = backup_path(backing.at, level, backer.time.now());
     let mut conn = backing
@@ -323,10 +330,14 @@ pub(crate) async fn run_to(
             back_up(backing, &before).await?;
         }
     }
-    tx.ensure_migrations_table().await.map_err(unavailable)?;
+    tx.ensure_migrations_table(&ledger_table())
+        .await
+        .map_err(unavailable)?;
     for version in &planned {
         let migration = up(migrator, *version).expect("a planned version is the build's");
-        tx.apply(migration).await.map_err(unavailable)?;
+        tx.apply(&ledger_table(), migration)
+            .await
+            .map_err(unavailable)?;
     }
     let after = ledger(&mut tx).await?;
     if after
@@ -372,7 +383,9 @@ pub(crate) async fn undo_to(
     }
     for version in &planned {
         let migration = down(migrator, *version).expect("a planned version has its down");
-        tx.revert(migration).await.map_err(unavailable)?;
+        tx.revert(&ledger_table(), migration)
+            .await
+            .map_err(unavailable)?;
     }
     tx.commit().await.map_err(unavailable)?;
     Ok(planned

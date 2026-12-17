@@ -1814,8 +1814,10 @@ mod parts {
             Box::pin(std::future::ready(()))
         }
 
-        fn now(&self) -> std::time::SystemTime {
-            std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123)
+        fn now(&self) -> angzarr_embedded::UnixTime {
+            angzarr_embedded::UnixTime::from_since_epoch(std::time::Duration::from_millis(
+                1_700_000_000_123,
+            ))
         }
 
         fn draw(&self) -> f64 {
@@ -2448,7 +2450,7 @@ mod hosted {
     use std::time::Duration;
 
     use angzarr_embedded::angzarr_ports::metrics::Recorder;
-    use angzarr_embedded::v1::{Cover, EventPage};
+    use angzarr_embedded::v1::Cover;
     use angzarr_embedded::Publishes;
     use angzarr_ports::memory::MemoryStore;
     use test_dir::TestFile;
@@ -2470,7 +2472,7 @@ mod hosted {
         fn publish_committed<'a>(
             &'a self,
             stream: &'a Cover,
-            _pages: &'a [EventPage],
+            _pages: &'a [angzarr_embedded::angzarr_bus::Page],
         ) -> angzarr_embedded::angzarr_ports::BoxFuture<
             'a,
             Result<(), Box<dyn angzarr_embedded::PublishFailure + 'a>>,
@@ -2822,8 +2824,8 @@ mod wedge {
             Box::pin(self.go.notified())
         }
 
-        fn now(&self) -> std::time::SystemTime {
-            std::time::SystemTime::UNIX_EPOCH
+        fn now(&self) -> angzarr_embedded::UnixTime {
+            angzarr_embedded::UnixTime::EPOCH
         }
 
         fn draw(&self) -> f64 {

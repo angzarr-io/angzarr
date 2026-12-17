@@ -12,6 +12,7 @@
 pub fn register(
     registry: &mut ::angzarr_embedded::Registry,
 ) -> ::core::result::Result<(), ::angzarr_embedded::Misconfigured> {
+    registry.codec(codec());
     register_wallet(registry, <crate::default_wallet::DefaultWallet>::default)?;
     register_buy_in(registry, <crate::default_buy_in::DefaultBuyIn>::default)?;
     register_table(registry, <crate::default_table::DefaultTable>::default)?;
@@ -22,6 +23,13 @@ pub fn register(
         crate::default_wallet_table_policy::DefaultWalletTablePolicy,
     >(registry, ::core::default::Default::default())?;
     ::core::result::Result::Ok(())
+}
+/// The application's codec: every message its components' domain layers
+/// declare, each its domain type, by type URL. `register` hands it to the
+/// registry, which decodes through it, once, each event a call reads back
+/// from the store; a host hands it to each byte transport it wires in.
+pub fn codec() -> ::angzarr_embedded::MessageCodec {
+    crate::domain::codec_messages(::angzarr_embedded::MessageCodec::new())
 }
 /// Registers `wallet` (`buyin.v1.WalletState`) with angzarr_embedded: its
 /// adapter over an implementation of `crate::domain::Wallet`, which

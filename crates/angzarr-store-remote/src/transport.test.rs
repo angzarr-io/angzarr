@@ -87,11 +87,16 @@ fn books_with(queue: Vec<Delivery>, settings: SubscribeSettings) -> Books<'stati
         changed: Notify::new(),
         settings,
         time: Box::leak(Box::new(OnTokio::new())),
+        codec: &angzarr_bus::Opaque,
     }
 }
 
 fn received(aggregate: &str, sequence: u64) -> Delivery {
-    delivery(&cover(aggregate, 1), page(sequence, 1))
+    delivery(
+        &cover(aggregate, 1),
+        page(sequence, 1),
+        &angzarr_bus::Opaque,
+    )
 }
 
 /// Why: an edition forked after a run opened is a timeline no listing at
@@ -119,6 +124,7 @@ async fn a_run_subscribes_each_aggregate_once_on_every_timeline_from_its_own_mar
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     }
     .open(opening(&scope, &marks, Start::Beginning))
     .await
@@ -145,6 +151,7 @@ async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     }
     .open(opening(&scope, &marks, Start::Now))
     .await
@@ -169,6 +176,7 @@ async fn received_events_are_delivered_in_order_and_a_repeat_is_dropped() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -201,6 +209,7 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -234,6 +243,7 @@ async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -266,6 +276,7 @@ async fn a_refused_resubscription_ends_the_run_in_an_error() {
         store,
         settings: SubscribeSettings::default(),
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -296,7 +307,11 @@ async fn a_stream_with_a_delivery_out_is_offered_no_other() {
 #[tokio::test]
 async fn an_event_behind_a_held_delivery_of_its_stream_waits_for_its_delay() {
     let feed = books(vec![received("a", 2)]);
-    let when = feed.time.now() + Duration::from_secs(60);
+    let when = feed
+        .time
+        .now()
+        .checked_add(Duration::from_secs(60))
+        .expect("in range");
     feed.state()
         .queue
         .push_front((received("a", 1), Some(when)));
@@ -395,7 +410,10 @@ async fn a_delivery_held_without_a_delay_waits_the_hosts_held() {
         .await
         .unwrap();
     let due = feed.ready().unwrap_err().expect("held until due");
-    assert!(due >= settled + held, "held for the host's held");
+    assert!(
+        due >= settled.checked_add(held).expect("in range"),
+        "held for the host's held"
+    );
 }
 
 /// Why: a held delivery's delay is the bus's retry policy's, the host's to
@@ -419,7 +437,10 @@ async fn a_delay_past_any_instant_holds_the_delivery_as_long_as_one_can() {
     .unwrap();
     let due = feed.ready().unwrap_err().expect("held until due");
     let year = Duration::from_secs(365 * 24 * 3600);
-    assert!(due >= settled + year, "held far off: {due:?}");
+    assert!(
+        due >= settled.checked_add(year).expect("in range"),
+        "held far off: {due:?}"
+    );
 }
 
 /// Why: a writer that ends a subscription again and again with nothing
@@ -452,6 +473,7 @@ async fn a_subscription_ended_again_and_again_backs_off_then_ends_the_run_in_its
         store,
         settings,
         time: Arc::new(OnTokio::new()),
+        codec: Arc::new(angzarr_bus::Opaque),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))

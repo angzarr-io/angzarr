@@ -77,6 +77,7 @@
 
 use std::fmt;
 
+use angzarr_ports::Message;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
 use angzarr_proto::Any;
@@ -880,12 +881,12 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// stream an event is from) are its generated descriptor's, never its
 /// Rust's (ruling R9).
 pub trait AsyncProjector: Send + 'static {
-    /// Project `event` (an event of one of its sources, packed), from its
-    /// handler for the event's type; `None` for a type it
-    /// does not mark. Generated.
+    /// Project `event` (an event of one of its sources, as it is received:
+    /// typed when the kernel holds it), from its handler for the event's
+    /// type; `None` for a type it does not mark. Generated.
     fn project<'a>(
         &'a mut self,
-        event: &'a Any,
+        event: &'a Received<'a>,
         ctx: &'a ProjectionContext,
     ) -> Option<Projecting<'a>>;
 }
@@ -1018,7 +1019,10 @@ async fn project_book<P: AsyncProjector>(projector: &mut P, book: &EventBook) ->
         let Some(payload) = angzarr_router::page_event(page) else {
             continue;
         };
-        let run = projector.project(payload, &ctx);
+        let at = page.sequence.unwrap_or_default();
+        let typed = super::route::handed(&at, &payload.type_url);
+        let event = Received::of(payload, typed);
+        let run = projector.project(&event, &ctx);
         if let Some(run) = run {
             run.await?;
         }
@@ -1208,11 +1212,91 @@ pub fn pack_message<T: DomainMessage>(value: &T) -> Any {
     super::payload::pack(&value.to_wire())
 }
 
+/// A fact's event as its `FactEmit` takes it: `value` packed
+/// ([`pack_message`]), and the value itself kept for the call recording
+/// the fact, which hands it to the handlers it reaches in this process
+/// as made, never decoded. Outside a call, packed alone. What a generated
+/// fact adapter packs each event with.
+pub fn fact_event<T: DomainMessage>(value: &T) -> Any {
+    super::route::offer_events([message_of(value)]);
+    pack_message(value)
+}
+
 /// `T`'s type URL, its wire message's: `/package.Name`. What a
 /// hand-written payload enum's
 /// [`Payload::type_urls`](super::Payload::type_urls) lists.
 pub fn type_url_of<T: DomainMessage>() -> String {
     format!("/{}", <T::Wire as prost::Name>::full_name())
+}
+
+/// `value` as a payload in memory: its wire message's type URL and the
+/// value itself, shared and never encoded. What a hand-written payload
+/// enum's [`Payload::to_message`](super::Payload::to_message) does for a
+/// domain type.
+pub fn message_of<T: DomainMessage>(value: &T) -> Message {
+    Message::new(type_url_of::<T>(), value.clone())
+}
+
+/// An event as its handler receives it (a policy's, a process manager's,
+/// a projector's): its payload packed, as the store holds it, and, when
+/// the kernel holds it in memory, its value typed. An event made in this
+/// process (an aggregate's, handed on after its commit) and one the
+/// application's codec read back from the store once are handed typed:
+/// [`Received::read`] downcasts it, with no decode. One that is bytes
+/// alone (no codec read it) is decoded by the handler that reads it.
+#[derive(Clone, Debug)]
+pub struct Received<'a> {
+    any: &'a Any,
+    typed: Option<Message>,
+}
+
+impl<'a> Received<'a> {
+    /// `any`, its bytes alone: what a handler's own unit test hands it.
+    pub fn packed(any: &'a Any) -> Received<'a> {
+        Received { any, typed: None }
+    }
+
+    /// `any`, with `typed`, its value in memory.
+    pub fn typed(any: &'a Any, typed: Message) -> Received<'a> {
+        Received {
+            any,
+            typed: Some(typed),
+        }
+    }
+
+    /// `any`, with `typed`, its value in memory if it is held.
+    pub(crate) fn of(any: &'a Any, typed: Option<Message>) -> Received<'a> {
+        Received { any, typed }
+    }
+
+    /// Its payload, packed.
+    pub fn any(&self) -> &'a Any {
+        self.any
+    }
+
+    /// Its type URL.
+    pub fn type_url(&self) -> &str {
+        &self.any.type_url
+    }
+
+    /// Its value in memory, when the kernel holds it.
+    pub fn message(&self) -> Option<&Message> {
+        self.typed.as_ref()
+    }
+
+    /// The event as a `T`, if it is one: `Ok(None)` for an event of another
+    /// type, so a caller tries each of its types in turn. Typed, it is the
+    /// value itself, shared, with no decode; bytes alone, it is decoded as
+    /// [`decode_message`] decodes it, failing as that does.
+    pub fn read<T: DomainMessage>(&self) -> Result<Option<std::sync::Arc<T>>, PayloadError> {
+        if super::payload::type_name(self.type_url()) != <T::Wire as prost::Name>::full_name() {
+            return Ok(None);
+        }
+        if let Some(value) = self.typed.as_ref().and_then(Message::downcast::<T>) {
+            return Ok(Some(value));
+        }
+        decode_message::<T>(self.any).map(|value| value.map(std::sync::Arc::new))
+    }
 }
 
 /// `any` as a `T`, if it is one: `Ok(None)` for a payload of another
@@ -1308,6 +1392,9 @@ where
     A: Aggregate<State = A>,
 {
     let Emit { events, next } = emit;
+    // Kept typed beside the packed events, for the handlers in this
+    // process the kernel hands them to after its commit.
+    super::route::offer_events(events.iter().map(|event| event.to_message()));
     let emitted = angzarr_router::aggregate::Emit::of(events.iter().map(|event| event.to_any()));
     match next {
         None => emitted,

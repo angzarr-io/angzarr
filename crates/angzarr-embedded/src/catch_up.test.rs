@@ -200,3 +200,62 @@ fn a_purged_streams_tombstone_is_passed_alone() {
     assert_eq!(position(&store, "bookkeeping", &account), 3);
     assert_eq!(ledgers(), before, "not called for it");
 }
+
+/// A store whose listing and positions are lost for good, or damaged.
+struct Broken(fn() -> crate::StoreError);
+
+impl angzarr_ports::ListStreams for Broken {
+    async fn list_streams(
+        &self,
+        _aggregate: Option<&str>,
+    ) -> Result<Vec<(crate::v1::Cover, u64)>, crate::StoreError> {
+        Err((self.0)())
+    }
+}
+
+impl angzarr_ports::Processed for Broken {
+    async fn processed(
+        &self,
+        _handler: &str,
+    ) -> Result<Vec<(crate::v1::Cover, u64)>, crate::StoreError> {
+        Err((self.0)())
+    }
+}
+
+fn disk() -> angzarr_ports::Cause {
+    angzarr_ports::Cause::new(
+        "angzarr-store-sqlite-unavailable",
+        [(
+            "ext_err_txt",
+            angzarr_ports::Arg::Str("disk I/O error".into()),
+        )],
+    )
+}
+
+/// A store lost for good is answered under STORE_LOST, and a damaged one
+/// under STORE_DAMAGED, each under the status the spec pairs it with, as
+/// every other call answers them; only a store that did not answer is
+/// STORE_UNAVAILABLE. Guards an operator told to send again what only a
+/// restart, or a repair, mends.
+#[test]
+fn a_lost_or_damaged_store_is_answered_under_its_own_key() {
+    use angzarr_router::error::GrpcCode::{DataLoss, Unavailable};
+    let (registry, _store) = behind_on_two();
+    let kernel = Kernel::new(&registry);
+    let answered = |broken: Broken| {
+        let refused = kernel.behind_streams(&broken, "bookkeeping", None);
+        let refused = refused.ready().unwrap_err();
+        (refused.code().to_string(), refused.status())
+    };
+    let lost = answered(Broken(|| crate::StoreError::Lost { cause: disk() }));
+    let damaged = answered(Broken(|| crate::StoreError::Damaged { cause: disk() }));
+    let unanswered = answered(Broken(|| crate::StoreError::transient(disk())));
+    assert_eq!(
+        [lost, damaged, unanswered],
+        [
+            ("ANGZARR_REASON_STORE_LOST".to_string(), Unavailable),
+            ("ANGZARR_REASON_STORE_DAMAGED".to_string(), DataLoss),
+            ("ANGZARR_REASON_STORE_UNAVAILABLE".to_string(), Unavailable),
+        ]
+    );
+}

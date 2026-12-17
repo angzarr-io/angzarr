@@ -279,6 +279,13 @@ pub enum CounterCommand {
 }
 
 impl Payload for CounterCommand {
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        ::angzarr_embedded::Message::new(
+            ::angzarr_embedded::Payload::to_any(self).type_url,
+            self.clone(),
+        )
+    }
+
     fn to_any(&self) -> Any {
         match self {
             CounterCommand::Bump(command) => markup::pack_message(command),
@@ -323,6 +330,13 @@ impl From<Noted> for CounterEvent {
 }
 
 impl Payload for CounterEvent {
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        ::angzarr_embedded::Message::new(
+            ::angzarr_embedded::Payload::to_any(self).type_url,
+            self.clone(),
+        )
+    }
+
     fn to_any(&self) -> Any {
         match self {
             CounterEvent::Bumped(event) => markup::pack_message(event),
@@ -486,7 +500,12 @@ impl Policy for NoteBumps {
     type Sources = Counter;
     type Target = Counter;
 
-    fn on_event(&self, event: &Any, _: &PolicyContext) -> Result<Option<Commands<Counter>>, Bug> {
+    fn on_event(
+        &self,
+        event: &::angzarr_embedded::markup::Received<'_>,
+        _: &PolicyContext,
+    ) -> Result<Option<Commands<Counter>>, Bug> {
+        let event = event.any();
         let Some(_bumped) =
             markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
@@ -554,7 +573,12 @@ impl Policy for BankBumps {
     type Sources = Counter;
     type Target = Bank;
 
-    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Bank>>, Bug> {
+    fn on_event(
+        &self,
+        event: &::angzarr_embedded::markup::Received<'_>,
+        ctx: &PolicyContext,
+    ) -> Result<Option<Commands<Bank>>, Bug> {
+        let event = event.any();
         let Some(bumped) =
             markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
@@ -927,7 +951,12 @@ impl Policy for PlayerBumps {
     type Sources = Player;
     type Target = Counter;
 
-    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Counter>>, Bug> {
+    fn on_event(
+        &self,
+        event: &::angzarr_embedded::markup::Received<'_>,
+        ctx: &PolicyContext,
+    ) -> Result<Option<Commands<Counter>>, Bug> {
+        let event = event.any();
         if type_name(&event.type_url) != MOVE_DECIDED {
             return Ok(None);
         }

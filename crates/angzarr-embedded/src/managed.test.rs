@@ -78,9 +78,10 @@ impl ProcessManager for Tracking {
     /// handled.
     fn on_event(
         &self,
-        event: &angzarr_proto::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
     ) -> Result<Option<Reaction>, crate::markup::Bug> {
+        let event = event.any();
         let at = ctx.trigger().sequence.unwrap_or_default().sequence;
         let mut reaction = Reaction {
             events: vec![recorded(at, self.folded)],
@@ -133,7 +134,7 @@ impl ProcessManager for Untranslating {
 
     fn on_event(
         &self,
-        event: &angzarr_proto::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
     ) -> Result<Option<Reaction>, crate::markup::Bug> {
         self.0.on_event(event, ctx)

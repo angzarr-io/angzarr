@@ -113,39 +113,42 @@ pub mod adapters {
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn record_buy_in_refused_emits(
             emits: RecordBuyInRefusedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RecordBuyInRefusedEmits::BuyInRefusalRecorded(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 RecordBuyInRefusedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::record_buy_in_refused_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn capture_held_emits(
             emits: CaptureHeldEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 CaptureHeldEmits::Captured(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 CaptureHeldEmits::Each(all) => {
                     all.into_iter().flat_map(Self::capture_held_emits).collect()
                 }
             }
         }
-        /// A fact's events, packed, in order.
+        /// A fact's events, packed, in order, each kept in memory for
+        /// the handlers it reaches.
         fn refund_captured_emits(
             emits: RefundCapturedEmits,
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 RefundCapturedEmits::Refunded(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::fact_event(& event)]
                 }
                 RefundCapturedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::refund_captured_emits).collect()
@@ -328,13 +331,13 @@ pub mod adapters {
         }
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<::angzarr_embedded::markup::Reaction>,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<Held>(event) {
+            match event.read::<Held>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     let answer = crate::domain::BuyIn::held(&self.0, &event, ctx);
                     return ::angzarr_embedded::markup::managed_answer(
@@ -350,7 +353,7 @@ pub mod adapters {
                     );
                 }
             }
-            match ::angzarr_embedded::markup::decode_message::<SeatRequested>(event) {
+            match event.read::<SeatRequested>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     let answer = crate::domain::BuyIn::seat_requested(
                         &self.0,
@@ -574,7 +577,7 @@ pub mod adapters {
         type Target = WalletOutput;
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<
@@ -584,7 +587,7 @@ pub mod adapters {
             >,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<BuyInHeld>(event) {
+            match event.read::<BuyInHeld>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,
@@ -653,7 +656,7 @@ pub mod adapters {
         }
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
             ::core::option::Option<
@@ -663,7 +666,7 @@ pub mod adapters {
             >,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<Captured>(event) {
+            match event.read::<Captured>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::angzarr_embedded::markup::policy_answer::<
                         <Self as ::angzarr_embedded::markup::Policy>::Target,

@@ -163,7 +163,7 @@ async fn until(mut done: impl FnMut() -> bool) {
 async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     let server = NatsServer::start();
     let client = async_nats::connect(server.url()).await.expect("connected");
-    let nats = NatsTransport::new(client, Settings::default());
+    let nats = NatsTransport::new(client, Settings::default(), Arc::new(angzarr_bus::Opaque));
     nats.ensure_stream().await.expect("the stream");
     let store = MemoryStore::new();
     let before = App::builder(Arc::new(store.clone()), registry())
@@ -255,7 +255,7 @@ async fn cursor_kept(store: &MemoryStore, name: &str) {
 async fn an_event_never_published_reaches_the_bus_over_jetstream_at_its_next_start() {
     let server = NatsServer::start();
     let client = async_nats::connect(server.url()).await.expect("connected");
-    let nats = NatsTransport::new(client, Settings::default());
+    let nats = NatsTransport::new(client, Settings::default(), Arc::new(angzarr_bus::Opaque));
     nats.ensure_stream().await.expect("the stream");
     let store = MemoryStore::new();
     let seen = Seen::default();

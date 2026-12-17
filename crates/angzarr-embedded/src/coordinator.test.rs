@@ -1813,6 +1813,120 @@ mod rules_version {
         }
     }
 
+    /// Decision 14.170: an aggregate declaring no state has no snapshot to
+    /// start from, so its command's load reads none: the store is never
+    /// asked for one, on its first command or a later one. Guards a load
+    /// that reads the stored snapshot and then discards it.
+    #[test]
+    fn an_aggregate_declaring_no_state_reads_no_snapshot() {
+        let registry = declaring("1.4.2+build.7", None, None);
+        let store = CountsSnapshotReads::default();
+        let kernel = crate::Kernel::new(&registry);
+        let item = |id| {
+            command(
+                cover("order", 1),
+                crate::Any {
+                    type_url: "/orders.v1.AddItem".to_string(),
+                    value: Default::default(),
+                },
+            )
+            .id(id)
+        };
+        for (id, seconds) in [(1, 11), (2, 12)] {
+            kernel
+                .handle_any(&store, item(id), &at(seconds))
+                .ready()
+                .unwrap_or_else(|failure| panic!("command {id} is accepted: {failure:?}"));
+        }
+        assert_eq!(pages(&store.store, &cover("order", 1)).len(), 2);
+        assert_eq!(store.reads(), 0, "no snapshot read");
+        let declared = declaring(
+            "1.4.2+build.7",
+            Some("/orders.v1.OrderState"),
+            Some("orders.v1.OrderState"),
+        );
+        let store = CountsSnapshotReads::default();
+        crate::Kernel::new(&declared)
+            .handle_any(&store, add_item(), &at(10))
+            .ready()
+            .expect("accepted");
+        assert_eq!(
+            store.reads(),
+            1,
+            "one declaring its state reads its snapshot"
+        );
+    }
+
+    /// A store that counts the snapshot reads made of it.
+    #[derive(Default)]
+    struct CountsSnapshotReads {
+        store: MemoryStore,
+        reads: std::sync::atomic::AtomicU64,
+    }
+
+    impl CountsSnapshotReads {
+        fn reads(&self) -> u64 {
+            self.reads.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    impl crate::EventStore for CountsSnapshotReads {
+        async fn write(
+            &self,
+            write: crate::Write<'_>,
+        ) -> Result<crate::Written, crate::StoreError> {
+            self.store.write(write).await
+        }
+
+        async fn read(
+            &self,
+            stream: crate::StreamRef<'_>,
+            from: u64,
+            to: Option<u64>,
+        ) -> Result<crate::Slice, crate::StoreError> {
+            self.store.read(stream, from, to).await
+        }
+
+        async fn find_command(
+            &self,
+            stream: crate::StreamRef<'_>,
+            command_id: angzarr_ports::Uuid,
+        ) -> Result<Vec<crate::v1::EventPage>, crate::StoreError> {
+            self.store.find_command(stream, command_id).await
+        }
+
+        async fn covers(
+            &self,
+            aggregate: &str,
+        ) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
+            self.store.covers(aggregate).await
+        }
+    }
+
+    impl crate::SnapshotStore for CountsSnapshotReads {
+        async fn read_snapshot(
+            &self,
+            stream: crate::StreamRef<'_>,
+        ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.store.read_snapshot(stream).await
+        }
+
+        async fn write_snapshot(
+            &self,
+            stream: crate::StreamRef<'_>,
+            snapshot: &crate::v1::Snapshot,
+        ) -> Result<(), crate::StoreError> {
+            self.store.write_snapshot(stream, snapshot).await
+        }
+    }
+
+    impl crate::PositionStore for CountsSnapshotReads {
+        async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, crate::StoreError> {
+            self.store.position(key).await
+        }
+    }
+
     /// C-0818: an answer whose state is of another type than the registered
     /// one is a handler bug, refused INTERNAL, nothing persisted and no
     /// snapshot stored; it is dead-lettered. The registered type, under any
