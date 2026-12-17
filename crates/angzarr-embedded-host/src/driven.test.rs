@@ -106,9 +106,10 @@ async fn a_sync_inline_call_returns_after_every_reaction_ran() {
 }
 
 /// C-1269 and C-1270: a reaction's failure is not the caller's: the call
-/// is answered its decision, the view's readiness is degraded and not
-/// halted, the table among its held streams; the table's next event
-/// hands the owed event again, and the view is ready once it lands.
+/// is answered its decision, its bug dead-lettered (14.171 Q1), the
+/// view's readiness degraded and not halted, the table among its held
+/// streams; the table's next event hands the owed event again, and once
+/// it lands no stream is held.
 #[tokio::test]
 async fn a_reactions_failure_is_owed_degraded_and_handed_at_the_next_event() {
     let (store, view) = (MemoryStore::new(), View::default());
@@ -130,7 +131,10 @@ async fn a_reactions_failure_is_owed_degraded_and_handed_at_the_next_event() {
     let seated = seen.iter().filter(|t| *t == SEATED).count();
     assert_eq!(seated, 2, "the owed Seated, then the new one: {seen:?}");
     let ready = app.readiness(VIEW).await.unwrap().expect("a component");
-    assert_eq!(ready.conditions().count(), 0, "{ready:?}");
+    // The work done, no stream is held; its letters stay for a replay,
+    // which the position answers once (14.171 Q1).
+    assert!(ready.held_streams.is_empty(), "{ready:?}");
+    assert!(ready.unreplayed_letters > 0, "{ready:?}");
     drop(app.shutdown().await);
 }
 
@@ -151,7 +155,10 @@ async fn owed_work_is_handed_at_the_next_start() {
     let app = sync_inline(&store, &view).await;
     assert!(view.seen().iter().any(|t| t == SEATED), "{:?}", view.seen());
     let ready = app.readiness(VIEW).await.unwrap().expect("a component");
-    assert_eq!(ready.conditions().count(), 0, "{ready:?}");
+    // The work done, no stream is held; its letters stay for a replay,
+    // which the position answers once (14.171 Q1).
+    assert!(ready.held_streams.is_empty(), "{ready:?}");
+    assert!(ready.unreplayed_letters > 0, "{ready:?}");
     drop(app.shutdown().await);
 }
 

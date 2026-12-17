@@ -3067,9 +3067,9 @@ impl<'k> Run<'k> {
         moves: Moves,
     ) -> Result<(), StepError> {
         match moves {
-            // Driven, a failure passes nothing: with no letter to record
-            // it, moving past would lose the work (see `super::driver`).
-            Moves::Past if !self.driver.letters() => Ok(()),
+            // Driven, a failure passes nothing: its work stays owed (see
+            // `super::driver`).
+            Moves::Past if !self.driver.moves_past() => Ok(()),
             Moves::Past => port
                 .write_positions(positions)
                 .await

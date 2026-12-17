@@ -154,8 +154,11 @@ where
         };
         match projector.1.handle(delivery).await {
             Ok(()) => Answer::Handled,
-            // Driven, a failure is owed: never passed nor dead-lettered.
-            Err(Failing::Retryable(report) | Failing::Bug(report)) if item.driven => {
+            // Driven, a failure is owed: never passed; a bug dead-lettered
+            // all the same (14.171 Q1).
+            Err(Failing::Retryable(report)) if item.driven => Answer::Held(report),
+            Err(Failing::Bug(report)) if item.driven => {
+                self.letters.fetch_add(1, Ordering::SeqCst);
                 Answer::Held(report)
             }
             Err(Failing::Retryable(report)) if !item.last => Answer::Held(report),
@@ -174,8 +177,12 @@ where
         let position = [(item.stream, item.recorded, item.sequence + 1)];
         let roots = match policy.react.react(&trigger).await {
             Ok(roots) => roots,
-            // Driven, a policy's bug is owed: its position stays.
-            Err(report) if item.driven => return Answer::Held(report),
+            // Driven, a policy's bug is dead-lettered and owed: its
+            // position stays (14.171 Q1).
+            Err(report) if item.driven => {
+                self.letters.fetch_add(1, Ordering::SeqCst);
+                return Answer::Held(report);
+            }
             Err(report) => {
                 self.letters.fetch_add(1, Ordering::SeqCst);
                 return match self.output(name, &position, None).await {

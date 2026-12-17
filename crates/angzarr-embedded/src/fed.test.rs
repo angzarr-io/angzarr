@@ -178,10 +178,11 @@ async fn a_driven_call_returns_after_every_reaction_ran() {
 }
 
 /// Decision 14.171 (C-1269, C-1270): a downstream failure is not the
-/// caller's error. The call answers its decision; the projector's position
-/// stays at the event, no letter is kept, nothing is retried in the call;
-/// another stream's call hands nothing of it; its stream's next event
-/// hands it again, from the position, before that call returns.
+/// caller's error. The call answers its decision; the projector's bug is
+/// dead-lettered and its position stays at the event, the work owed (the
+/// owner's ruling on Q1), nothing retried in the call; another stream's
+/// call hands nothing of it; its stream's next event hands it again, from
+/// the position, before that call returns.
 #[tokio::test]
 async fn a_downstream_failure_is_owed_and_handed_at_its_streams_next_event() {
     let (store, seen, letters) = (
@@ -203,13 +204,7 @@ async fn a_downstream_failure_is_owed_and_handed_at_its_streams_next_event() {
     );
     assert_eq!(seen.seen(), [("account".to_string(), 0)], "handed once");
     assert_eq!(position(&store, "seen", &cover("account", 1)), 0, "owed");
-    assert!(letters.letters().is_empty(), "nothing dead-lettered");
-    let held = kernel.held_in_memory("seen");
-    assert_eq!(
-        held,
-        [cover("account", 1)],
-        "its readiness names the stream"
-    );
+    assert_eq!(letters.letters().len(), 1, "its bug dead-lettered");
     seen.fail(false);
     call(&store, &kernel, &bus, (2, AccountCmd::Open, 2)).await;
     assert_eq!(
@@ -226,7 +221,6 @@ async fn a_downstream_failure_is_owed_and_handed_at_its_streams_next_event() {
         "the owed event first, then the new"
     );
     assert_eq!(position(&store, "seen", &cover("account", 1)), 2);
-    assert!(kernel.held_in_memory("seen").is_empty(), "nothing owed");
 }
 
 /// Decision 14.171 by 14.166 as amended: a driven runtime's start drives

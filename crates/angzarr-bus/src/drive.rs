@@ -21,10 +21,11 @@
 //! - **Marks are read per stream**, as a stream is to be handed
 //!   ([`Positions::mark`](crate::Positions::mark)): a drive never reads
 //!   every mark of a subscription.
-//! - **Nothing is retried, held for a delay or dead-lettered**: a handler's
+//! - **Nothing is retried, held for a delay or passed**: a handler's
 //!   failure is answered held (its item marked [`Item::driven`](crate::Item::driven), so a
-//!   dispatch neither passes nor dead-letters it), the stream's position
-//!   stays at the event, and the drive goes on with every other stream.
+//!   dispatch never passes it; a permanent one it dead-letters all the
+//!   same, the owner's ruling on 14.171 Q1), the stream's position stays
+//!   at the event, and the drive goes on with every other stream.
 //!   The work stays owed, and is handed again when its stream's next event
 //!   is driven (the lane catches up from the mark first) or at the next
 //!   start. Its standing holds the stream until its position moves. The

@@ -12,10 +12,10 @@
 //! reaction, has run when the call returns. A reaction's failure is not
 //! the caller's: the answer is the call's own decision, the work stays
 //! owed (nothing in a call retries, backs off or holds a delivery, and no
-//! failure setting applies, see angzarr-embedded's `Driver`), held in the
-//! runtime's memory so the handler's readiness is degraded, naming the
-//! stream ([`App::readiness`](crate::App::readiness)), and handed again at
-//! that stream's next event. A failure of the drive itself (the store's)
+//! failure setting applies, see angzarr-embedded's `Driver`; a permanent
+//! failure is dead-lettered as well), the handler's readiness degraded,
+//! naming the stream ([`App::readiness`](crate::App::readiness)), and
+//! handed again at that stream's next event. A failure of the drive itself (the store's)
 //! is logged and told to the host's report callback
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)),
 //! never answered to the call.

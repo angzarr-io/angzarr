@@ -42,7 +42,7 @@ impl<'k> Kernel<'k> {
         page: &EventPage,
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now)).kept_as(driver);
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         let run = Run::new(self, &sampled, &letters).driven_by(driver);
         let marked = (source, recorded, page);
@@ -248,14 +248,15 @@ impl<'k> Kernel<'k> {
             events: Some(book.clone()),
         };
         let projected = project_once(name, handler, &request).await;
-        if !driver.letters() {
-            // Driven, the stream is held in the runtime's memory while its
-            // work is owed (decision 14.165: no letter records it), so the
-            // projector's readiness names it.
+        if !driver.moves_past() {
+            // Driven, a stream whose failure no letter records is held in
+            // the runtime's memory while its work is owed (decision
+            // 14.165), so the projector's readiness names it.
             let cover = book.cover.clone().unwrap_or_default();
             match &projected {
                 Ok(()) => self.memory.release(name, &cover),
-                Err(_) => self.memory.hold(name, &cover),
+                Err((_, true)) => self.memory.hold(name, &cover),
+                Err((_, false)) => {}
             }
         }
         let (error, retryable) = match projected {
@@ -264,9 +265,9 @@ impl<'k> Kernel<'k> {
         };
         let error = KernelError::Router(error);
         let failure = Report::of(&error);
-        // Driven, a failure is kept by no letter and follows no setting:
-        // held, the work owed (see `crate::driver`).
-        if (retryable && !last) || !driver.letters() {
+        // A retryable failure is held while retries remain; driven, none
+        // do, and it is kept by no letter (see `crate::driver`).
+        if retryable && (!last || !driver.moves_past()) {
             return Err(BusAnswer::Held(failure));
         }
         let letters = CallLetters::new(self.dead_letters, Some(now));
@@ -275,6 +276,15 @@ impl<'k> Kernel<'k> {
         match retryable {
             true => write_at_cap(&letters, payload, component, Cause::Kernel(&error), attempt),
             false => dead_letter::write(&letters, payload, component, Cause::Kernel(&error)),
+        }
+        if !driver.moves_past() {
+            // Driven, the bug is lettered and its work owed: held, no
+            // setting followed (see `crate::driver`).
+            let mut port = self.port(store, &letters);
+            return match port.write_letters(None).await {
+                Ok(()) => Err(BusAnswer::Held(failure)),
+                Err(error) => Err(store_failed(error)),
+            };
         }
         let mut port = self.port(store, &letters);
         let passes = self.projector_passes(name, &failure);
@@ -306,7 +316,7 @@ impl<'k> Kernel<'k> {
         page: &EventPage,
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now)).kept_as(driver);
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
         if angzarr_router::page_event(page).is_none() {

@@ -9,7 +9,7 @@
 //! |---|---|
 //! | [`a_drive_hands_what_its_call_committed_and_returns_quiet`] | every event the call committed handed before the drive returns |
 //! | [`a_drive_runs_every_reaction_to_a_reaction_before_it_returns`] | transitively: a policy's outputs handed in the same drive |
-//! | [`a_failure_in_a_drive_is_owed_neither_retried_nor_lettered`] | no retry, hold or letter; the position stays |
+//! | [`a_failure_in_a_drive_is_owed_never_retried`] | no retry or hold; a bug lettered; the position stays |
 //! | [`a_policys_failure_in_a_drive_is_owed_and_sends_nothing`] | a policy's failure leaves its position and sends nothing |
 //! | [`owed_work_is_handed_at_its_streams_next_event_never_at_another_streams`] | "next trigger" is the stream's next event |
 //! | [`a_start_drive_hands_what_changed_since_the_restart_cursor`] | the restart cursor, kept by drives as by serves |
@@ -54,7 +54,7 @@ macro_rules! drive_contract {
         $crate::drive_contract!(@each [$(#[$t])+], $f;
             a_drive_hands_what_its_call_committed_and_returns_quiet,
             a_drive_runs_every_reaction_to_a_reaction_before_it_returns,
-            a_failure_in_a_drive_is_owed_neither_retried_nor_lettered,
+            a_failure_in_a_drive_is_owed_never_retried,
             a_policys_failure_in_a_drive_is_owed_and_sends_nothing,
             owed_work_is_handed_at_its_streams_next_event_never_at_another_streams,
             a_start_drive_hands_what_changed_since_the_restart_cursor,
@@ -161,12 +161,12 @@ pub async fn a_drive_runs_every_reaction_to_a_reaction_before_it_returns<H: Driv
 
 /// Decision 14.171: nothing in a call retries, backs off or holds a
 /// delivery, and a handler run inline has no failure setting: a failure,
-/// retryable or a bug, is handed once, never dead-lettered, and its
-/// position stays at the event, held (reported so) for its stream's next
-/// event; the drive goes on with every other stream.
-pub async fn a_failure_in_a_drive_is_owed_neither_retried_nor_lettered<H: DriveHarness>(
-    harness: H,
-) {
+/// retryable or a bug, is handed once and its position stays at the event,
+/// held (reported so) for its stream's next event; the drive goes on with
+/// every other stream. A bug, a permanent failure, is dead-lettered too
+/// (the owner's ruling on 14.171 Q1), its work still owed: a replay and
+/// the stream's next event may each run it, its position deciding once.
+pub async fn a_failure_in_a_drive_is_owed_never_retried<H: DriveHarness>(harness: H) {
     let aggregates = harness.aggregates();
     let (a, b, c) = (
         stream(&aggregates.first, 1),
@@ -202,7 +202,7 @@ pub async fn a_failure_in_a_drive_is_owed_neither_retried_nor_lettered<H: DriveH
         "a retryable failure handed once"
     );
     assert_eq!(of(&handed, &c), events(&c, 0..1), "the other stream flows");
-    assert_eq!(harness.dead_letters().await, 0, "nothing dead-lettered");
+    assert_eq!(harness.dead_letters().await, 1, "the bug alone lettered");
     assert_eq!(harness.position(super::PROBE, &a).await, 0);
     assert_eq!(harness.position(super::PROBE, &b).await, 0);
     assert_eq!(harness.position(super::PROBE, &c).await, 1);
@@ -215,8 +215,8 @@ pub async fn a_failure_in_a_drive_is_owed_neither_retried_nor_lettered<H: DriveH
 }
 
 /// Decision 14.171: a policy's failure in a drive is owed as a
-/// projector's is: nothing sent, nothing dead-lettered, its position at
-/// the trigger.
+/// projector's is: nothing sent, its position at the trigger; its bug
+/// dead-lettered (14.171 Q1).
 pub async fn a_policys_failure_in_a_drive_is_owed_and_sends_nothing<H: DriveHarness>(harness: H) {
     let aggregates = harness.aggregates();
     let a = stream(&aggregates.first, 1);
@@ -230,7 +230,7 @@ pub async fn a_policys_failure_in_a_drive_is_owed_and_sends_nothing<H: DriveHarn
     let tally = driven(&harness, &bus, Since::After(&cursor)).await;
     assert_eq!(relay.triggers(), vec![trigger(&a, 0)], "handed once");
     assert!(harness.landed(&t).await.is_empty(), "nothing sent");
-    assert_eq!(harness.dead_letters().await, 0, "nothing dead-lettered");
+    assert_eq!(harness.dead_letters().await, 1, "its bug lettered");
     assert_eq!(
         harness.position("relay", &a).await,
         0,

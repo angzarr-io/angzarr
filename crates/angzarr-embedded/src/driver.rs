@@ -10,7 +10,8 @@
 //! - **Driven**: nothing in a call retries, backs off or holds a delivery,
 //!   and a handler run inline has no failure setting: a failure leaves the
 //!   handler's position at the event, its work owed, handed again at its
-//!   stream's next event or the next start.
+//!   stream's next event or the next start; a permanent one is
+//!   dead-lettered as well.
 
 /// Which driver hands an item. See the module.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,19 +31,20 @@ impl Driver {
         }
     }
 
-    /// Whether a handler's failure is dead-lettered. Driven: not. Whether
-    /// a permanent failure in a sync runtime is dead-lettered is open with
-    /// the owner (decision 14.171, Q1); until it is ruled, the least
-    /// committal answer holds: no letter, the work owed.
-    pub(crate) fn letters(self) -> bool {
+    /// Whether a step's failure moves its position past the event. Driven:
+    /// never, its work owed. A permanent failure is dead-lettered under
+    /// either driver; driven, its position stays at the event as well, with
+    /// no park mark, so a replay of the letter and the stream's next event
+    /// may each run it again, the position deciding once (the owner's
+    /// ruling on decision 14.171, Q1).
+    pub(crate) fn moves_past(self) -> bool {
         self == Driver::Served
     }
 
     /// Whether a handler's failure setting (SKIP, PARK, HALT) decides where
     /// its position goes after a failure. Driven: not, the position stays.
-    /// Whether a setting configured on a handler run sync is refused at
-    /// start or ignored is open with the owner (decision 14.171, Q2);
-    /// until it is ruled, it is ignored.
+    /// A setting configured on a handler run sync is ignored, never refused
+    /// at start (the owner's ruling on decision 14.171, Q2).
     pub(crate) fn follows_setting(self) -> bool {
         self == Driver::Served
     }

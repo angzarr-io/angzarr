@@ -175,8 +175,9 @@ pub struct Item<'a> {
     /// is dead-lettered, not held. Never, in a drive.
     pub last: bool,
     /// Handed by a drive ([`Hub::drive`]), the caller's call: a failure is
-    /// neither retried, nor dead-lettered, nor passed by a failure setting.
-    /// It is answered [`Answer::Held`], and its work stays owed, the
+    /// neither retried nor passed by a failure setting (a permanent one is
+    /// dead-lettered all the same). It is answered [`Answer::Held`], and
+    /// its work stays owed, the
     /// position where it was, handed again at its stream's next event or at
     /// the next start.
     pub driven: bool,
@@ -1667,7 +1668,7 @@ where
     }
 
     /// Whether attempt `attempt` is the last under the retry policy: never
-    /// in a drive, which dead-letters nothing.
+    /// in a drive, which retries nothing.
     fn last(&self, attempt: u32) -> bool {
         !self.shared.driven && self.shared.retry.last(attempt)
     }

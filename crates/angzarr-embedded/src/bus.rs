@@ -322,8 +322,9 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
     /// [`angzarr_bus::Hub::drive`]): what the store's change feed names
     /// since `since` handed to every subscription it concerns, the
     /// reactions' own writes after it, so every reaction has run when it
-    /// returns. A failure is never retried, dead-lettered or passed by a
-    /// failure setting (see `crate::driver`): its work stays owed, handed
+    /// returns. A failure is never retried or passed by a failure setting,
+    /// a permanent one dead-lettered (see `crate::driver`): its work stays
+    /// owed, handed
     /// again at its stream's next event or at the next start. Its host's
     /// restart ([`Host::restarting`]) is the change feed it reads: without
     /// one, it drives nothing. Each settlement is reported to `report`, as
@@ -483,6 +484,11 @@ impl<S: Store + Outbox> KernelDispatch<'_, S> {
     /// catch-up the lift runs to read again; held when the store cannot
     /// say. None when it is handed the item.
     async fn stopped(&self, name: &str, item: &Item<'_>) -> Option<Answer> {
+        if !Driver::of(item).follows_setting() {
+            // Driven, no setting parks or halts it (see `crate::driver`):
+            // its stream's next event runs its owed work.
+            return None;
+        }
         let stopped = (self.kernel).stopped(self.store, name, item.stream, item.recorded);
         match stopped.await {
             Ok(false) => None,
