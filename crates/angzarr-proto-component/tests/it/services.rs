@@ -47,6 +47,7 @@ fn every_component_service_has_a_generated_client_and_server() {
         ProjectorService, projector_service_server::ProjectorServiceServer, projector_service_client::ProjectorServiceClient {
             project => "Project", positions => "Positions",
             list_positions => "ListPositions", clear => "Clear",
+            advance => "Advance",
         }
         UpcasterService, upcaster_service_server::UpcasterServiceServer, upcaster_service_client::UpcasterServiceClient {
             upcast => "Upcast",
@@ -155,6 +156,10 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
         (
             "ProjectorService.Clear".to_string(),
             (h("ClearRequest"), h("ClearResponse")),
+        ),
+        (
+            "ProjectorService.Advance".to_string(),
+            (h("AdvanceRequest"), h("AdvanceResponse")),
         ),
         (
             "UpcasterService.Upcast".to_string(),

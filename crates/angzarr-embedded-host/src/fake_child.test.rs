@@ -1137,6 +1137,13 @@ impl ProjectorService for Fake {
     ) -> Result<Response<cpb::ClearResponse>, Status> {
         Err(Status::unimplemented("keeps no position of its own"))
     }
+
+    async fn advance(
+        &self,
+        _: Request<cpb::AdvanceRequest>,
+    ) -> Result<Response<cpb::AdvanceResponse>, Status> {
+        Err(Status::unimplemented("keeps no position of its own"))
+    }
 }
 
 /// The fake as a process manager: CommandHandlerService on Record only,

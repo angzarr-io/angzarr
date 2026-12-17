@@ -186,6 +186,14 @@ impl PositionKeeper for Viewed {
         }
         Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
     }
+
+    fn advance<'a>(
+        &'a self,
+        _: &'a cpb::AdvanceRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        let unasked = CodedError::bug("toy-view-never-advanced", []);
+        Box::pin(std::future::ready(Err(unasked)))
+    }
 }
 
 impl crate::angzarr_router::router::ProjectorHandler for Viewed {

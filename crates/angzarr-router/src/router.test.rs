@@ -527,6 +527,12 @@ impl crate::router::PositionKeeper for Kept {
     ) -> crate::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
     }
+    fn advance<'a>(
+        &'a self,
+        _req: &'a cpb::AdvanceRequest,
+    ) -> crate::send::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        Box::pin(std::future::ready(Ok(cpb::AdvanceResponse {})))
+    }
 }
 
 /// A projector answering `keeper` as its own position.
