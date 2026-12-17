@@ -3613,41 +3613,35 @@ async fn a_backup_before_a_migration_goes_where_the_host_says() {
 }
 
 /// Why: the backup before a migration is named by the host's time and
-/// made on its filesystem, never the store's own clock or disk: given
-/// none, the store takes none and is not migrated (a migration without
-/// its backup is what the backup is there to prevent), refused naming the
-/// backup due, and left as it was.
+/// made on its filesystem, never the store's own clock or disk. Given
+/// none, the store is migrated with no backup (the owner's ruling): the
+/// backup is the host's to ask for, and a host that hands no backer has
+/// not. Guards a migration refused for want of a backer, and a backup
+/// taken on the store's own clock or disk in its stead.
 #[tokio::test]
-async fn a_backup_with_no_backer_refuses_the_migration_and_changes_nothing() {
+async fn a_store_opened_with_no_backer_is_migrated_and_nothing_is_written_beside_it() {
     use crate::connect::{to_write, Settings};
     use angzarr_ports::contract::OpenFixture;
     let opens = Opens::new(&MIGRATOR, false);
     let older = opens.older().await;
-    let before = std::fs::read(&older).unwrap();
+    assert!(raw_ledger(&older).await.len() < build_versions().len());
     let unbacked = Settings {
         backer: None,
         ..crate::test_database::settings()
     };
-    let Err(StoreError::BackupUncreatable { cause, target }) = to_write(&older, &unbacked).await
-    else {
-        panic!("not refused for want of a backer");
-    };
-    assert_eq!(cause.code, code!("backup-unbacked"));
-    assert_eq!(target, older.display().to_string());
-    assert_eq!(backups_of(&older), Vec::<PathBuf>::new(), "none taken");
-    assert_eq!(std::fs::read(&older).unwrap(), before, "nothing changed");
-    let backed = to_write(&older, &crate::test_database::settings())
-        .await
-        .unwrap();
-    backed.close().await;
-    let names: Vec<String> = (backups_of(&older).iter())
-        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+    to_write(&older, &unbacked).await.unwrap().close().await;
+    let applied: Vec<u64> = (raw_ledger(&older).await.iter())
+        .map(|r| r.version)
         .collect();
-    assert_eq!(names.len(), 1, "{names:?}");
-    assert!(
-        names[0].ends_with("-20261031T214507.042Z"),
-        "named by the host's time: {names:?}"
-    );
+    assert_eq!(applied, build_versions(), "every migration applied");
+    assert_eq!(backups_of(&older), Vec::<PathBuf>::new(), "none taken");
+    let own = older.file_name().unwrap().to_string_lossy().into_owned();
+    let beside: Vec<String> = std::fs::read_dir(older.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| ![own.clone(), format!("{own}-wal"), format!("{own}-shm")].contains(name))
+        .collect();
+    assert_eq!(beside, Vec::<String>::new(), "nothing written beside it");
 }
 
 /// This build's set is the migrator's, none with a down, so no undo past
