@@ -249,7 +249,7 @@ impl<'k> Kernel<'k> {
             resequenced: false,
         };
         let (error, retryable) = match project_once(name, handler, &request).await {
-            Ok(()) => return Ok(()),
+            Ok(_) => return Ok(()),
             Err(failed) => failed,
         };
         let error = KernelError::Router(error);

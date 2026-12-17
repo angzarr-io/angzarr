@@ -62,6 +62,10 @@ pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
     pub(crate) sources: Vec<String>,
     pub(crate) handler: Box<dyn DynProjectorHandler>,
+    /// Its descriptor's `accepts_resequenced` (decision 14.168): it takes
+    /// an event older than those it has projected, so a replay of its
+    /// letter below its position is handed to it, resequenced.
+    pub(crate) accepts_resequenced: bool,
 }
 
 /// A registered policy, as angzarr-router dispatches it, held in the
@@ -678,15 +682,15 @@ impl Registry {
         descriptor: ComponentDescriptor,
         projector: impl router::ProjectorHandler + 'static,
     ) -> Result<&mut Self, Misconfigured> {
-        let (described, sources) = DescribedProjector::new(descriptor, projector)?;
+        let (described, declared) = DescribedProjector::new(descriptor, projector)?;
         let name = router::ProjectorHandler::name(&described).to_string();
         self.reader_free(&name)?;
-        let listed: Vec<&str> = sources.iter().map(String::as_str).collect();
-        self.catalog.list_projector(&name, &listed)?;
+        self.catalog.list_projector(&name, &declared)?;
         self.projectors.push(ProjectorEntry {
             name,
-            sources,
+            sources: declared.input_aggregates,
             handler: Box::new(described),
+            accepts_resequenced: declared.accepts_resequenced,
         });
         Ok(self)
     }

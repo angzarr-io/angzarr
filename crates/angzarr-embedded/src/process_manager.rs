@@ -295,9 +295,7 @@ impl Run<'_> {
             if !history.forked_in(&instance) {
                 return Err(failed(StepError::Kernel(not_forked(&instance))));
             }
-            let started = history.snapshot.is_some()
-                || (history.pages.iter()).any(|page| angzarr_router::page_event(page).is_some());
-            if !started && !manager.starts(event_type(trigger)) {
+            if !started(&history) && !manager.starts(event_type(trigger)) {
                 no_instance(manager, &instance, trigger, self.metrics);
                 return port.write_positions(position).await.map_err(store);
             }
@@ -759,6 +757,39 @@ async fn instance_history<S: Store>(
     instance: &Cover,
 ) -> Result<(History, u64), KernelError> {
     read_history(port, instance, |snapshot| manager.snapshot_usable(snapshot)).await
+}
+
+/// Whether `history`, an instance's, has started: a snapshot, or an event
+/// of its own.
+fn started(history: &History) -> bool {
+    history.snapshot.is_some()
+        || (history.pages.iter()).any(|page| angzarr_router::page_event(page).is_some())
+}
+
+/// Why `manager` may not be handed `trigger` of `source` now, under its
+/// start rule (process-managers.md §4): no instance for its correlation
+/// and a type it does not start on is `ANGZARR_REASON_PM_NO_INSTANCE`,
+/// naming the stream and the trigger's type. What a resequenced replay
+/// validates before it runs (decision 14.168, event-receivers.md §4.1);
+/// none when it may.
+pub(super) async fn start_refused<S: Store>(
+    port: &mut StorePort<'_, S>,
+    manager: &ProcessManagerEntry,
+    source: &Cover,
+    trigger: &EventPage,
+) -> Result<Option<Report>, KernelError> {
+    let refused = |stream: &Cover| {
+        let type_url = angzarr_router::page_event(trigger).map_or("", |event| &event.type_url);
+        Report::new(AngzarrReason::PmNoInstance.as_str_name().to_string())
+            .arg(args::STREAM, cover_text(stream).as_str())
+            .arg(args::TYPE_URL, type_url)
+    };
+    let Some(instance) = instance_of(manager, source, trigger) else {
+        return Ok(Some(refused(source)));
+    };
+    let (history, _) = instance_history(port, manager, &instance).await?;
+    let may = started(&history) || manager.starts(event_type(trigger));
+    Ok((!may).then(|| refused(&instance)))
 }
 
 /// `history` of `instance`, at `head`, as a process manager is handed it:

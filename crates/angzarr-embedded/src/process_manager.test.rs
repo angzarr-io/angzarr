@@ -2321,6 +2321,11 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
         replayed.replay.outcome,
         crate::angzarr_ports::ReplayOutcome::Applied
     );
+    assert_eq!(
+        replayed.replay.warnings,
+        [crate::angzarr_ports::ReplayWarning::Resequenced],
+        "below its position: resequenced (C-1248)"
+    );
     assert_eq!(handed.lock().unwrap().len(), 2, "handed once more");
     assert_eq!(pages(&store, &instance(None)).len(), 1, "its event, once");
     let ledger = Cover {
@@ -2338,6 +2343,46 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
     assert_eq!(handed.lock().unwrap().len(), 3, "the deposit alone");
     assert_eq!(pages(&store, &instance(None)).len(), 2);
     assert_eq!(one_kept(&kernel, &store).replays, [replayed.replay]);
+}
+
+/// Decision 14.168 (event-receivers.md §4.1; C-1246): a resequenced
+/// replay to a process manager is validated against its start rule as it
+/// is now: an event it no longer starts on, for a correlation with no
+/// instance, is recorded FAILED ANGZARR_REASON_PM_NO_INSTANCE, nothing
+/// handed and nothing appended. Guards a reattempt that starts an
+/// instance the process manager's rule no longer allows.
+#[test]
+fn a_resequenced_replay_its_start_rule_refuses_is_recorded_pm_no_instance() {
+    let answers = Answers {
+        fails: Some(CodedError::bug("toy-broken", [])),
+        fails_times: Some(1),
+        ..Answers::default()
+    };
+    let (registry, _) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let kernel = skipping(&registry, &log);
+    let open = to_account(AccountCmd::Open, 1, None);
+    let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
+    let letter = one_kept(&kernel, &store);
+    let (restarted, handed) = registered(DEPOSITED, Answers::default());
+    let kernel = skipping(&restarted, &log);
+    let replayed = (kernel.replay_dead_letter(&store, letter.id, &at(30)))
+        .ready()
+        .unwrap()
+        .answer;
+    assert_eq!(
+        replayed.replay.outcome,
+        crate::angzarr_ports::ReplayOutcome::Failed
+    );
+    let Some(crate::v1::angzarr_dead_letter::Why::Reason(why)) = &replayed.replay.why else {
+        panic!("a reason: {replayed:?}");
+    };
+    assert_eq!(why.code, "ANGZARR_REASON_PM_NO_INSTANCE");
+    assert!(handed.lock().unwrap().is_empty(), "nothing handed");
+    assert!(
+        pages(&store, &instance(None)).is_empty(),
+        "nothing appended"
+    );
 }
 
 /// dlq-admin.md §4, refusal entries (decision 14.151): a process manager's

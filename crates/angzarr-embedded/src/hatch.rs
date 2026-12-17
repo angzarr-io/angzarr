@@ -21,7 +21,9 @@
 use std::future::Future;
 
 use angzarr_ports::MaybeSend;
-use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ComponentKind};
+use angzarr_proto::v1::{
+    component_descriptor, ComponentDescriptor, ComponentKind, ProjectorDescriptor,
+};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
 use angzarr_router::router::{PolicyComponent, ProjectorHandler};
@@ -135,12 +137,12 @@ pub(crate) struct DescribedProjector<P> {
 }
 
 impl<P> DescribedProjector<P> {
-    /// `projector` as `descriptor`, a projector's, declares it, with its
-    /// sources.
+    /// `projector` as `descriptor`, a projector's, declares it, with what
+    /// it declares: its sources and whether it accepts resequenced events.
     pub(crate) fn new(
         descriptor: ComponentDescriptor,
         projector: P,
-    ) -> Result<(DescribedProjector<P>, Vec<String>), Misconfigured> {
+    ) -> Result<(DescribedProjector<P>, ProjectorDescriptor), Misconfigured> {
         of_kind(&descriptor, ComponentKind::Projector)?;
         let Some(component_descriptor::Kind::Projector(declared)) = descriptor.kind else {
             unreachable!("of_kind passed a projector's descriptor");
@@ -149,7 +151,7 @@ impl<P> DescribedProjector<P> {
             name: descriptor.name,
             projector,
         };
-        Ok((described, declared.input_aggregates))
+        Ok((described, declared))
     }
 }
 

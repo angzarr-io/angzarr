@@ -1675,8 +1675,9 @@ impl<'k> Kernel<'k> {
         let handed = match (book.pages.is_empty(), via) {
             (true, _) => Ok(()),
             (false, Via::Inline) => {
-                self.project_book(&entry.name, &*entry.handler, book, letters)
-                    .await
+                let projected =
+                    (self.project_book(&entry.name, &*entry.handler, (book, false), letters)).await;
+                projected.map(drop)
             }
             (false, Via::Named { waited, kept }) => {
                 waited
@@ -1719,21 +1720,25 @@ impl<'k> Kernel<'k> {
     /// projector never has a right to) is dead-lettered at once. With
     /// retrying off, a retryable failure is returned and not
     /// dead-lettered, as a step's is.
+    ///
+    /// `resequenced` marks a replay's book below the projector's position
+    /// (decision 14.168, event-receivers.md §4.1): handed with
+    /// ProjectRequest.resequenced set, its answer's preview returned.
     async fn project_book(
         &self,
         name: &str,
         handler: &dyn DynProjectorHandler,
-        book: &EventBook,
+        (book, resequenced): (&EventBook, bool),
         letters: &CallLetters<'_>,
-    ) -> Result<(), Report> {
+    ) -> Result<Option<angzarr_proto::Any>, Report> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
-            resequenced: false,
+            resequenced,
         };
         let mut retries = 0;
         loop {
             let (error, retryable) = match project_once(name, handler, &request).await {
-                Ok(()) => return Ok(()),
+                Ok(preview) => return Ok(preview),
                 Err(failed) => failed,
             };
             let error = KernelError::Router(error);
@@ -2065,15 +2070,15 @@ struct Tries {
 /// [`guarded_dispatch`](super::sync::guarded_dispatch), so a panic is its
 /// [`ProjectorPanicked`](super::ProjectorPanicked) and its own ABORTED its
 /// bug ([`route::from_handler`]), only a retryable bug
-/// ([`Class::BugRetryable`]) may be run again. The failure, and whether
-/// it may.
+/// ([`Class::BugRetryable`]) may be run again. Its answer's preview, or
+/// the failure and whether it may be run again.
 async fn project_once(
     name: &str,
     handler: &dyn DynProjectorHandler,
     request: &cpb::ProjectRequest,
-) -> Result<(), (angzarr_router::error::CodedError, bool)> {
+) -> Result<Option<angzarr_proto::Any>, (angzarr_router::error::CodedError, bool)> {
     let error = match super::sync::guarded_dispatch(name, handler, request).await {
-        Ok(_) => return Ok(()),
+        Ok(answer) => return Ok(answer.preview),
         Err(error) => error,
     };
     let retryable = class(error.grpc as i32) == Class::BugRetryable;

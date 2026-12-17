@@ -10,9 +10,13 @@
 //! lands (APPLIED or DUPLICATE), which hands them; a replay that fails
 //! again, or is still pending, releases nothing. A letter a replay of
 //! which landed is handled: a second replay is recorded DUPLICATE and
-//! delivers nothing (decision 14.168). A letter its handler was
-//! moved past (SKIP) is handed to that handler alone once more, its
-//! position left past it; a refusal callback's letter runs that callback
+//! delivers nothing (decision 14.168). A letter whose events are below
+//! its handler's position (SKIP, or a failure found after an outbox
+//! write) is resequenced: validated against the handler's state as it is
+//! now and reattempted on it, the handler alone, its position left past
+//! it, the replay warned that it ran out of order; a projector is handed
+//! it only when it declares accepts_resequenced. A refusal callback's
+//! letter runs that callback
 //! again, handed the refused command as it was. A halt is the runtime's
 //! memory ([`RuntimeMemory`]): re-derived once a letter is released, it
 //! lifts when no park mark holds the handler any more, and the handler is
@@ -24,15 +28,17 @@ use std::fmt;
 
 use angzarr_ports::{
     Against, CountsAgainst, DeadLetterAt, DeadLetterStore, KeptLetter, LetterId, ListStreams, Mark,
-    Processed, Replay, ReplayOutcome, Write,
+    Processed, Replay, ReplayOutcome, ReplayWarning, Write,
 };
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, ComponentKind};
+use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 use super::catch_up::{CatchUpError, CatchUpScope, StreamCaughtUp};
 use super::*;
 use crate::diagnostic::{DiagnosticToWire, WireDiagnosticExt};
+use crate::error::cover_text;
 
 /// What a delete came to: DeleteDeadLetterResponse's outcome. A delete is
 /// idempotent: an id with no letter is [`Deleted::NoEntry`], never a
@@ -227,8 +233,12 @@ impl<'k> Kernel<'k> {
     /// letter itself never changes, a failure again is the replay's why).
     /// Events that hold their handler are handed to it once more at its
     /// position, past its park and its halt for that step alone; events
-    /// its handler was moved past (SKIP) are handed to it alone, its
-    /// position left where it is; a refusal callback's letter runs that
+    /// below its position (it was moved past them) are RESEQUENCED
+    /// (decision 14.168, event-receivers.md §4.1): validated against its
+    /// state as it is now, reattempted on it, its position left where it
+    /// is, the replay warned [`ReplayWarning::Resequenced`] and a
+    /// projector's handed only if it declares accepts_resequenced; a
+    /// refusal callback's letter runs that
     /// callback again on the refused command as it was, its answer sent
     /// (its outputs' ids the refused command's, so nothing is sent twice);
     /// a command or a fact is sent to its stream again (DUPLICATE when its
@@ -300,8 +310,11 @@ impl<'k> Kernel<'k> {
                 match held_at(store, kept).await.map_err(unavailable)? {
                     Some(held) => self.rehand(store, kept, &held, sampled).await,
                     None => {
-                        let again = Again::Events(book, receiver);
-                        self.hand_again(store, kept, again, sampled).await
+                        let replay = self.resequence(store, kept, (book, receiver), sampled);
+                        Ok(Replay {
+                            warnings: vec![ReplayWarning::Resequenced],
+                            ..replay.await?
+                        })
                     }
                 }
             }
@@ -318,8 +331,8 @@ impl<'k> Kernel<'k> {
                 else {
                     return Ok(receiver_unknown(letter, sampled));
                 };
-                let again = Again::Refusal(request, callback);
-                self.hand_again(store, kept, again, sampled).await
+                self.refusal_again(store, kept, (request, callback), sampled)
+                    .await
             }
             Some(Payload::Undecodable(_)) | None => Err(not_replayable("none")),
         }
@@ -359,36 +372,30 @@ impl<'k> Kernel<'k> {
         })
     }
 
-    /// `kept`, a letter holding no position, handed to its source
-    /// component once more (dlq-admin.md §4): events its handler was moved
-    /// past (SKIP), or a refusal callback's request. Nothing is moved but
-    /// a refusal's trigger its policy's position stays at: a landed replay
-    /// moves that past it. Refused [`DlqAdminError::NotReplayable`] for
-    /// what its handler has not reached yet. APPLIED once it ran, what it
-    /// sent settled; else FAILED, the failure it raised again its why
+    /// `kept`'s refusal callback request handed to `callback` once more
+    /// (dlq-admin.md §4, refusal entries). Nothing is moved but the
+    /// trigger its policy's position stays at: a landed replay moves that
+    /// past it. Refused [`DlqAdminError::NotReplayable`] for a trigger its
+    /// handler has not reached yet. APPLIED once it ran, what it sent
+    /// settled; else FAILED, the failure it raised again its why
     /// ([`why_again`]).
-    async fn hand_again<S: Store>(
+    async fn refusal_again<S: Store>(
         &self,
         store: &S,
         kept: &KeptLetter,
-        again: Again<'_>,
+        (request, callback): (&angzarr_router::pb::RefusedCommand, Callback<'_>),
         sampled: &Sampled,
     ) -> Result<Replay, DlqAdminError> {
         let handler = kept.letter.letter.source_component.as_str();
         let stream = &kept.letter.stream;
         let empty = EventBook::default();
-        let (first, past) = span(again.book().unwrap_or(&empty));
-        let at = StreamRef::try_from(stream).map_err(unavailable)?;
-        let key = angzarr_ports::PositionKey {
-            handler,
-            stream: at,
-        };
-        let position = store.position(key).await.map_err(unavailable)?;
-        let stays = matches!(again, Again::Refusal(..)) && position == first;
+        let (first, past) = span(request.trigger.as_ref().unwrap_or(&empty));
+        let position = position_of(store, handler, stream).await?;
+        let stays = position == first;
         if position < past && !stays {
             return Err(DlqAdminError::NotReplayable {
                 id: kept.id,
-                payload: again.arm().to_string(),
+                payload: "rejected_refusal".to_string(),
             });
         }
         let advance = [Advance {
@@ -401,15 +408,7 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         let mut run = Run::new(self, sampled, &letters);
-        let ran = match again {
-            Again::Events(book, receiver) => {
-                let run = (&mut run, &letters);
-                self.events_again(&mut port, run, receiver, book).await
-            }
-            Again::Refusal(request, callback) => {
-                run.refusal_again(&mut port, callback, request, moved).await
-            }
-        };
+        let ran = run.refusal_again(&mut port, callback, request, moved).await;
         let settled = run.settle(&mut port).await.map_err(|(_, e)| Report::of(&e));
         let written = port.write_letters(Some((stream, first))).await;
         let ran = ran.and(settled).and(written.map_err(|e| Report::of(&e)));
@@ -422,29 +421,149 @@ impl<'k> Kernel<'k> {
         })
     }
 
+    /// `kept`'s events, `book`, below its handler's position (it was moved
+    /// past them: SKIP, or a failure found after an outbox write),
+    /// RESEQUENCED (decision 14.168, event-receivers.md §4.1): validated
+    /// against `receiver`'s current state ([`Kernel::resequence_refused`]),
+    /// then reattempted on it as a new input, its position left where it
+    /// is. Refused [`DlqAdminError::NotReplayable`] for events its handler
+    /// has not reached yet. APPLIED once it ran, what it sent settled, with
+    /// a projector's preview; else FAILED, the check that refused it or
+    /// the failure it raised again its why ([`why_again`]). A failed
+    /// reattempt parks nothing: its run writes no position.
+    async fn resequence<S: Store>(
+        &self,
+        store: &S,
+        kept: &KeptLetter,
+        (book, receiver): (&EventBook, Receiver<'_>),
+        sampled: &Sampled,
+    ) -> Result<Replay, DlqAdminError> {
+        let handler = kept.letter.letter.source_component.as_str();
+        let stream = &kept.letter.stream;
+        let (first, past) = span(book);
+        if position_of(store, handler, stream).await? < past {
+            return Err(DlqAdminError::NotReplayable {
+                id: kept.id,
+                payload: "rejected_events".to_string(),
+            });
+        }
+        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
+        let mut port = self.port(store, &letters);
+        let refused = |report: Report| Replay {
+            why: Some(Why::Reason(report.to_wire())),
+            ..landed(ReplayOutcome::Failed, sampled)
+        };
+        let checked = self.resequence_refused(&mut port, (handler, stream), (book, receiver));
+        let book = match checked.await.map_err(unavailable)? {
+            Ok(book) => book,
+            Err(report) => return Ok(refused(report)),
+        };
+        let mut run = Run::new(self, sampled, &letters);
+        let ran = (self.events_again(&mut port, (&mut run, &letters), receiver, &book)).await;
+        let settled = run.settle(&mut port).await.map_err(|(_, e)| Report::of(&e));
+        let written = port.write_letters(Some((stream, first))).await;
+        let ran = settled.and(written.map_err(|e| Report::of(&e))).and(ran);
+        Ok(match ran {
+            Ok(preview) => Replay {
+                preview,
+                ..landed(ReplayOutcome::Applied, sampled)
+            },
+            Err(failure) => Replay {
+                why: why_again(&letters, kept, Some(failure)),
+                ..landed(ReplayOutcome::Failed, sampled)
+            },
+        })
+    }
+
+    /// Why `book`, events of `stream` below `handler`'s position, may not
+    /// be resequenced to `receiver` now, in the order event-receivers.md
+    /// §4.1 checks: a projector that does not declare accepts_resequenced
+    /// (`ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE`, check "projector"); a
+    /// stream purged past the events (the same key, check "purged") or
+    /// whose edition has ended (`ANGZARR_REASON_EDITION_ENDED`); events
+    /// its aggregate's upcaster refuses now; a process manager's start
+    /// rule ([`start_refused`](super::process_manager::start_refused)).
+    /// Else the book as the receiver is handed it: upcast now.
+    async fn resequence_refused<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        (handler, stream): (&str, &Cover),
+        (book, receiver): (&EventBook, Receiver<'_>),
+    ) -> Result<Result<EventBook, Report>, StoreError> {
+        let not_resequenceable = |check: &str| {
+            Report::new(
+                AngzarrReason::ReplayNotResequenceable
+                    .as_str_name()
+                    .to_string(),
+            )
+            .arg(args::COMPONENT, handler)
+            .arg(args::STREAM, cover_text(stream).as_str())
+            .arg(args::CHECK, check)
+        };
+        if matches!(receiver, Receiver::Projector(entry) if !entry.accepts_resequenced) {
+            return Ok(Err(not_resequenceable("projector")));
+        }
+        let (first, _) = span(book);
+        let slice = port.read_from(stream, first).await?;
+        if slice.pages.first().map(EventPage::plain_sequence) != Some(first) {
+            return Ok(Err(not_resequenceable("purged")));
+        }
+        if slice.pages.iter().any(angzarr_ports::is_ended) {
+            return Ok(Err(edition_ended(stream)));
+        }
+        let pages = (self.registry.catalog())
+            .upcast_pages(&stream.aggregate, book.pages.clone())
+            .await;
+        let pages = match pages {
+            Ok(pages) => pages,
+            Err(error) => {
+                let stream = Box::new(stream.clone());
+                return Ok(Err(Report::of(&KernelError::Upcast { stream, error })));
+            }
+        };
+        let book = EventBook {
+            pages,
+            ..book.clone()
+        };
+        if let (Receiver::Manager(manager), Some(trigger)) = (receiver, book.pages.first()) {
+            let refused = super::process_manager::start_refused(port, manager, stream, trigger);
+            match refused.await {
+                Ok(Some(report)) => return Ok(Err(report)),
+                Ok(None) => {}
+                Err(KernelError::Store(e)) => return Err(e),
+                Err(error) => return Ok(Err(Report::of(&error))),
+            }
+        }
+        Ok(Ok(book))
+    }
+
     /// `book` handed once more to `receiver`, its position not moved: a
-    /// projector's projection ([`Kernel::project_book`]), a policy's
-    /// reaction ([`Run::react_at`]) or a process manager's step
-    /// ([`Run::manage_at`]). Its failure, as a report.
+    /// projector's projection, resequenced ([`Kernel::project_book`]; its
+    /// preview the answer), a policy's reaction ([`Run::react_at`]) or a
+    /// process manager's step ([`Run::manage_at`]). Its failure, as a
+    /// report.
     async fn events_again<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
         (run, letters): (&mut Run<'_>, &CallLetters<'_>),
         receiver: Receiver<'_>,
         book: &EventBook,
-    ) -> Result<(), Report> {
+    ) -> Result<Option<Any>, Report> {
         let failed = |(_, error): Failed| Report::of(&error);
         match receiver {
             Receiver::Projector(entry) => {
-                (self.project_book(&entry.name, &*entry.handler, book, letters)).await
+                let projected = (book, true);
+                (self.project_book(&entry.name, &*entry.handler, projected, letters)).await
             }
             Receiver::Policy(policy) => {
-                (run.react_at(port, policy, book, &[], &[]).await).map_err(failed)
+                let reacted = run.react_at(port, policy, book, &[], &[]).await;
+                reacted.map(|()| None).map_err(failed)
             }
             Receiver::Manager(manager) => {
                 let source = book.cover.clone().unwrap_or_default();
                 let parts = (&source, book.pages.as_slice());
-                (run.manage_at(port, manager, parts, &[], &[]).await).map_err(failed)
+                let managed = run.manage_at(port, manager, parts, &[], &[]).await;
+                managed.map(|()| None).map_err(failed)
             }
         }
     }
@@ -584,32 +703,6 @@ fn receiver<'r>(registry: &'r Registry, letter: &AngzarrDeadLetter) -> Option<Re
     }
 }
 
-/// What a replay hands its receiver again when the letter holds no
-/// position: its events, or a refusal callback's request.
-#[derive(Clone, Copy)]
-enum Again<'a> {
-    Events(&'a EventBook, Receiver<'a>),
-    Refusal(&'a angzarr_router::pb::RefusedCommand, Callback<'a>),
-}
-
-impl Again<'_> {
-    /// The events it is about: its own, or the refused command's trigger.
-    fn book(&self) -> Option<&EventBook> {
-        match self {
-            Again::Events(book, _) => Some(book),
-            Again::Refusal(request, _) => request.trigger.as_ref(),
-        }
-    }
-
-    /// The letter's arm, as a refusal names it.
-    fn arm(&self) -> &'static str {
-        match self {
-            Again::Events(..) => "rejected_events",
-            Again::Refusal(..) => "rejected_refusal",
-        }
-    }
-}
-
 impl Run<'_> {
     /// `request`, the request a refusal callback failed on, handed to
     /// `callback` once more as it was (dlq-admin.md §4, refusal entries;
@@ -644,6 +737,25 @@ impl Run<'_> {
             }
         }
     }
+}
+
+/// `handler`'s position on `stream` in `store`.
+async fn position_of<S: Store>(
+    store: &S,
+    handler: &str,
+    stream: &Cover,
+) -> Result<u64, DlqAdminError> {
+    let stream = StreamRef::try_from(stream).map_err(unavailable)?;
+    let key = angzarr_ports::PositionKey { handler, stream };
+    store.position(key).await.map_err(unavailable)
+}
+
+/// `stream`'s edition has ended: `ANGZARR_REASON_EDITION_ENDED`, naming
+/// the stream and its edition.
+fn edition_ended(stream: &Cover) -> Report {
+    Report::new(AngzarrReason::EditionEnded.as_str_name().to_string())
+        .arg(args::STREAM, cover_text(stream).as_str())
+        .arg(args::EDITION, stream.edition.as_deref().unwrap_or_default())
 }
 
 /// The first sequence of `book` and the one past its last: an empty span
