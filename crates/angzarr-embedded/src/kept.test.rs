@@ -51,6 +51,8 @@ struct Db {
     /// Each Advance it was asked: the event moved past, and the position
     /// the runtime read.
     advanced: Vec<(u64, Option<u64>)>,
+    /// A book holding this sequence fails, a bug, every time.
+    fails_on: Option<u64>,
 }
 
 impl Db {
@@ -275,6 +277,10 @@ impl crate::angzarr_router::router::ProjectorHandler for Viewed {
         let fresh: Vec<&EventPage> = (book.pages.iter())
             .filter(|page| held.is_none_or(|held| page.plain_sequence() > held))
             .collect();
+        let fails = |page: &&EventPage| Some(page.plain_sequence()) == db.fails_on;
+        if fresh.iter().any(fails) {
+            return Err(CodedError::bug("toy-view-refused", []));
+        }
         if let Some(crash) = db.crash_before_commit {
             if fresh.iter().any(|page| page.plain_sequence() == crash) {
                 db.crash_before_commit = None;
@@ -840,6 +846,41 @@ async fn a_self_positioned_registry_projector_keeps_its_own_position_driven_or_s
         assert_eq!(viewed.holds(&stream), Some(1), "its own position");
         assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
     }
+}
+
+/// Why (decision 14.172 as amended): SKIP moves a handler past the event
+/// it failed on. A self-positioned projector's position is its own, so
+/// the runtime tells it so (Advance, from the position it read); recording
+/// nothing, it was handed the failed event again at its next ask, the SKIP
+/// undone and a second letter kept.
+#[tokio::test]
+async fn skip_advances_a_self_positioned_projector_past_the_event_it_failed_on() {
+    let store = MemoryStore::new();
+    let viewed = Viewed::default();
+    viewed.db().fails_on = Some(1);
+    let ours = viewing(&viewed);
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&ours)
+        .log_with(&log)
+        .on_retryable(no_retries())
+        .on_handler_failure(crate::OnHandlerFailure::Skip);
+    let driven = crate::testing::Driven::serving(kernel);
+    for n in 1..=3 {
+        let answered = driven
+            .handle::<Account, _>(&store, nth(n), &at(n as i64))
+            .await;
+        assert!(answered.is_ok(), "{answered:?}");
+    }
+    let stream = cover("account", 1);
+    assert!(
+        viewed.db().advanced.contains(&(1, Some(0))),
+        "told to move past 1 from 0: {:?}",
+        viewed.db().advanced
+    );
+    assert_eq!(viewed.handed(), [0, 1, 2], "1 handed once");
+    assert_eq!(viewed.view(&stream), [0, 2], "1 passed, its view unchanged");
+    assert_eq!(viewed.holds(&stream), Some(2));
+    assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
 }
 
 /// Every path the runtime moves a self-positioned projector on, run with
