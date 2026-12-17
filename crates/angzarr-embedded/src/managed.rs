@@ -71,8 +71,9 @@ pub trait ProcessManager: State + Sync {
     /// does not handle; or its bug, fatal or retryable.
     fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Reaction>, Bug>;
 
-    /// angzarr's `ProcessManagerService.ReactToRefusal`, its ONE refusal
-    /// callback, for the refusal of a command it sent, on its state as
+    /// Its ONE refusal callback (angzarr's `RecordRefusal`, recorded
+    /// through `CommandHandlerService.Record`, decision 14.168), for the
+    /// refusal of a command it sent, on its state as
     /// folded so far: answered as [`ProcessManager::on_event`] answers an
     /// event (the owner's ruling Q3), its outputs' ids derived from the
     /// refused command's (decision 14.145). By default it answers nothing

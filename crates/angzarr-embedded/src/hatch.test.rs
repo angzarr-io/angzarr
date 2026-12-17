@@ -99,6 +99,7 @@ fn projector_descriptor(name: &str, sources: &[&str]) -> ComponentDescriptor {
         rules_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: names(sources.iter().copied()),
+            accepts_resequenced: false,
         })),
     }
 }

@@ -88,7 +88,9 @@ fn recording(w: &Coordinator, aggregate: &str, name: &str, of: &str) -> EventPag
     let cover = w.cover(aggregate, name);
     w.pages(&cover)
         .into_iter()
-        .find(|p| angzarr_embedded::angzarr_router::page_event(p).is_some_and(|a| bare(a) == of))
+        .find(|p| {
+            angzarr_embedded::angzarr_router::page_event(p).is_some_and(|a| bare(a) == recorded(of))
+        })
         .unwrap_or_else(|| panic!("{of} recorded on {aggregate} {name}"))
 }
 

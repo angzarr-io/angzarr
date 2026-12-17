@@ -1723,6 +1723,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), Report> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
+            resequenced: false,
         };
         let mut retries = 0;
         loop {

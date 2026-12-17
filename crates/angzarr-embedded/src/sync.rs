@@ -296,6 +296,7 @@ impl<'w> Waited<'w> {
         }
         let request = angzarr_router::cpb::ProjectRequest {
             events: Some(book.clone()),
+            resequenced: false,
         };
         let cause = match self
             .within(Box::pin(guarded_dispatch(name, handler, &request)))

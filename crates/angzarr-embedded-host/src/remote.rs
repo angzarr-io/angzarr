@@ -1,7 +1,8 @@
 //! A remote component as angzarr-router sees one: an aggregate as a
 //! [`CommandHandler`] over `CommandHandlerService`, a process manager as a
-//! [`ProcessManagerHandler`] over `ProcessManagerService` (handed events
-//! only, decision 14.136), a policy as a [`PolicyComponent`] over
+//! [`ProcessManagerHandler`] over the same `CommandHandlerService`, called
+//! on `Record` only with each event wrapped as a fact (decision 14.168), a
+//! policy as a [`PolicyComponent`] over
 //! `PolicyService`, a projector as a [`ProjectorHandler`] over
 //! `ProjectorService`, each on its child's socket, its descriptor the one
 //! its current child's `ComponentService.Describe` gave.
@@ -50,7 +51,6 @@ use angzarr_embedded::{Description, KernelError, UpcastError, UpcastPort, Upcast
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
-use angzarr_proto_component::v1::process_manager_service_client::ProcessManagerServiceClient;
 use angzarr_proto_component::v1::projector_service_client::ProjectorServiceClient;
 use angzarr_proto_component::v1::upcaster_service_client::UpcasterServiceClient;
 use coded_diagnostic::Report;
@@ -376,10 +376,12 @@ impl RemotePolicyHandler {
     }
 }
 
-/// A remote process manager's handler (decision 14.136): its child serves
-/// `ProcessManagerService`, and the kernel hands it the events of its
-/// sources (its descriptor's inputs), never a command or a fact. Cloning
-/// it is cheap.
+/// A remote process manager's handler (decision 14.168): its child serves
+/// `CommandHandlerService`, called on `Record` only, and the kernel hands
+/// it each event of its sources (its descriptor's inputs) wrapped as the
+/// fact `RecordTrigger`, and each refusal of a command it sent as
+/// `RecordRefusal`, never a command or any other fact. Cloning it is
+/// cheap.
 #[derive(Clone)]
 pub struct RemoteProcessManagerHandler {
     inner: Arc<Remote>,
@@ -428,34 +430,15 @@ impl ProcessManagerHandler for RemoteProcessManagerHandler {
         &self.inner.descriptor.name
     }
 
-    /// `ProcessManagerService.React` on the child: its own events and its
-    /// outputs for the book, with its instance's history, which the kernel
-    /// checks, stamps and writes in one write.
-    async fn react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+    /// `CommandHandlerService.Record` on the child: the wrapped trigger or
+    /// refusal, with its instance's history, answered accepted, its own
+    /// events and its outputs, which the kernel checks, stamps and writes
+    /// in one write.
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
         let req = req.clone();
         self.inner
             .call(move |channel| async move {
-                ProcessManagerServiceClient::new(channel).react(req).await
-            })
-            .await
-    }
-
-    /// `ProcessManagerService.ReactToRefusal` on the child: the refused
-    /// command (its instance set), with the instance's history, answered
-    /// as React is.
-    async fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        let req = req.clone();
-        self.inner
-            .call(move |channel| async move {
-                ProcessManagerServiceClient::new(channel)
-                    .react_to_refusal(req)
-                    .await
+                CommandHandlerServiceClient::new(channel).record(req).await
             })
             .await
     }

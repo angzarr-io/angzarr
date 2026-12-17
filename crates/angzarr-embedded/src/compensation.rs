@@ -60,7 +60,7 @@ type Replied<O> = Box<dyn Fn(&dyn Any) -> Option<O> + Send + Sync>;
 
 /// What a process manager's call answers when the tooling builds it: its
 /// own `events`, and the `outputs` it sends with them, in one outbox write
-/// (decision 14.118; `ProcessManagerResponse`'s `events` and `outputs`).
+/// (decision 14.118; `Accepted`'s `events` and `outputs`, decision 14.168).
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Compensated<E, O> {
     /// Its own events, in order.

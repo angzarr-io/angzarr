@@ -63,6 +63,7 @@ impl CommandHandler for Table {
             true => cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(SEATED)],
                 state: None,
+                outputs: Vec::new(),
             }),
             false => cpb::handle_response::Answer::Refused(any(TABLE_FULL)),
         };
@@ -77,6 +78,7 @@ impl CommandHandler for Table {
             accepted: Some(cpb::Accepted {
                 events: vec![any(ARRIVED)],
                 state: None,
+                outputs: Vec::new(),
             }),
             rules_version: "table-1".to_string(),
         })
@@ -144,6 +146,7 @@ fn summary_descriptor() -> ComponentDescriptor {
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec![AGGREGATE.to_string()],
+            accepts_resequenced: false,
         })),
     }
 }

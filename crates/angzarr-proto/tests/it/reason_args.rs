@@ -255,6 +255,8 @@ fn every_declared_name_has_its_constant() {
         // Decision 14.160's payload kind, and 14.163's suspension root.
         reason_args::KIND,
         reason_args::ROOT,
+        // Decision 14.168's resequencing check.
+        reason_args::CHECK,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }

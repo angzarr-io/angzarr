@@ -2924,16 +2924,18 @@ async fn under_park_a_relayed_bad_fact_is_still_cleared() {
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
-/// `onboarding`, a process manager of the account: each `Opened` it is
-/// handed answered with its own `Recorded` event and a `Record` command
-/// for the ledger, both caused by the page.
+/// `onboarding`, a process manager of the account: each trigger it is
+/// handed to record (decision 14.168) answered with its own `Recorded`
+/// event and a `Record` command for the ledger, the command caused by the
+/// page.
 #[derive(Clone, Default)]
 struct Onboarding {
-    handed: Arc<Mutex<Vec<crate::angzarr_router::cpb::ProcessManagerRequest>>>,
+    /// The trigger of each RecordTrigger it was handed.
+    handed: Arc<Mutex<Vec<crate::v1::EventBook>>>,
     /// It sends its `Record` as a fact: a type the ledger takes as a
     /// command and in no fact handler, its bad output.
     record_as_fact: bool,
-    /// Its React's failure, in place of its answer.
+    /// Its trigger's failure, in place of its answer.
     fails: Option<CodedError>,
     /// The cents of each `Record` it sends: above the ledger's limit, the
     /// ledger refuses it.
@@ -2952,29 +2954,32 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
         ONBOARDING
     }
 
-    async fn react(
+    async fn record(
         &self,
-        req: &crate::angzarr_router::cpb::ProcessManagerRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
+        req: &crate::angzarr_router::cpb::RecordRequest,
+    ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
         use crate::angzarr_router::cpb;
-        self.handed.lock().unwrap().push(req.clone());
+        let fact = (req.fact.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.clone())
+            .unwrap_or_default();
+        if crate::type_name(&fact.type_url) == "io.angzarr.component.v1.RecordRefusal" {
+            return self.on_refusal();
+        }
+        let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
+        let book = trigger.expect("a trigger").trigger.unwrap_or_default();
+        self.handed.lock().unwrap().push(book.clone());
         if let Some(error) = &self.fails {
             return Err(error.clone());
         }
-        let mut response = cpb::ProcessManagerResponse {
-            rules_version: "1.0.0".to_string(),
-            ..cpb::ProcessManagerResponse::default()
-        };
-        for page in &req.events.clone().unwrap_or_default().pages {
+        let mut accepted = cpb::Accepted::default();
+        for page in &book.pages {
             let at = page.sequence.unwrap_or_default();
             let recorded = crate::toys::ledger::Recorded {
                 source_sequence: at.sequence,
                 cents: 0,
             };
-            response.events.push(cpb::ProcessManagerEvent {
-                event: Some(crate::pack(&recorded)),
-                cause: Some(at),
-            });
+            accepted.events.push(crate::pack(&recorded));
             let record = crate::toys::ledger::Record {
                 source_sequence: at.sequence,
                 cents: self.cents,
@@ -2983,23 +2988,27 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
                 true => cpb::output::Body::Fact(crate::pack(&record)),
                 false => cpb::output::Body::Command(crate::pack(&record)),
             };
-            response.outputs.push(cpb::Output {
+            accepted.outputs.push(cpb::Output {
                 root: Some(crate::toys::ledger_root()),
                 body: Some(body),
                 cause: Some(at),
             });
         }
-        Ok(response)
+        Ok(cpb::RecordResponse {
+            accepted: Some(accepted),
+            rules_version: "1.0.0".to_string(),
+        })
     }
+}
 
-    async fn react_to_refusal(
-        &self,
-        _: &crate::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
+impl Onboarding {
+    /// Its refusal callback: a failure for its first calls, as set, then
+    /// nothing.
+    fn on_refusal(&self) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
         let calls = self.refusals.fetch_add(1, Ordering::SeqCst);
         match &self.refusal_fails {
             Some((error, times)) if calls < *times => Err(error.clone()),
-            _ => Ok(crate::angzarr_router::cpb::ProcessManagerResponse {
+            _ => Ok(crate::angzarr_router::cpb::RecordResponse {
                 rules_version: "1.0.0".to_string(),
                 ..Default::default()
             }),

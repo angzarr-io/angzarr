@@ -200,7 +200,10 @@ pub(super) async fn project_request(
         next_sequence: Some(angzarr_proto::v1::Sequence::at(next_sequence)),
         snapshot: None,
     };
-    Ok(ProjectRequest { events: Some(book) })
+    Ok(ProjectRequest {
+        events: Some(book),
+        resequenced: false,
+    })
 }
 
 /// What one catch-up step did.

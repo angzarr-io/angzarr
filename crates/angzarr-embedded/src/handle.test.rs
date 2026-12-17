@@ -3817,6 +3817,7 @@ impl crate::angzarr_router::router::CommandHandler for FailsFacts {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![crate::toys::AccountEvent::Opened.to_any()],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "v2".to_string(),
         })
@@ -4274,6 +4275,7 @@ impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![recorded.to_any()],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "v2".to_string(),
         })

@@ -204,6 +204,25 @@ pub fn reaction_id(
     component: &str,
     index: u32,
 ) -> Result<v1::Uuid, UuidError> {
+    let mut name = reaction_name(cause, component)?;
+    netstring(&mut name, index.to_string().as_bytes());
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+}
+
+/// The fact_id of the `RecordTrigger` a process manager named `component`
+/// records for the event `cause` (decision 14.168; identity-and-streams.md
+/// §3.3): [`reaction_id`]'s name with no index netstring, so it never
+/// equals the id of anything the process manager sends. Never a
+/// deduplication key: the wrapped fact is never stored.
+///
+/// Refuses what [`reaction_id`] refuses.
+pub fn trigger_fact_id(cause: &v1::EventRef, component: &str) -> Result<v1::Uuid, UuidError> {
+    let name = reaction_name(cause, component)?;
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+}
+
+/// [`reaction_id`]'s name, its index netstring not yet appended.
+fn reaction_name(cause: &v1::EventRef, component: &str) -> Result<Vec<u8>, UuidError> {
     let stream = cause.stream.as_ref().ok_or(UuidError::MissingCause)?;
     let root = stream.root.as_ref().ok_or(UuidError::MissingCause)?;
     let at = cause.sequence.as_ref().ok_or(UuidError::MissingCause)?;
@@ -225,19 +244,19 @@ pub fn reaction_id(
         netstring(&mut name, at.sub.to_string().as_bytes());
     }
     netstring(&mut name, component.as_bytes());
-    netstring(&mut name, index.to_string().as_bytes());
-    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+    Ok(name)
 }
 
 /// The id of the `index`-th output (0-based, commands and facts counted
-/// together) a refusal callback (a policy's or a process manager's
-/// ReactToRefusal) of the component named `component` answers for the
-/// refusal of the command `refused` (decision 14.145; identity-and-streams.md
-/// §3.3): UUIDv5([`COMMAND_NAMESPACE`], name), where name is the netstrings
-/// of the refused command's id (canonical lowercase text), `component` and
-/// `index` (decimal). Three netstrings where a [`reaction_id`]'s name has six
-/// or seven, so the two never coincide; not the trigger's, so a
-/// compensation never shares an id with the trigger's own reaction.
+/// together) a refusal callback (a policy's ReactToRefusal, or a process
+/// manager's RecordRefusal) of the component named `component` answers for
+/// the refusal of the command `refused` (decision 14.145;
+/// identity-and-streams.md §3.3): UUIDv5([`COMMAND_NAMESPACE`], name),
+/// where name is the netstrings of the refused command's id (canonical
+/// lowercase text), `component` and `index` (decimal). Three netstrings
+/// where a [`reaction_id`]'s name has six or seven, so the two never
+/// coincide; not the trigger's, so a compensation never shares an id with
+/// the trigger's own reaction.
 ///
 /// Refuses a malformed command id ([`UuidError::Length`]) and an empty
 /// component.
@@ -246,6 +265,24 @@ pub fn refusal_output_id(
     component: &str,
     index: u32,
 ) -> Result<v1::Uuid, UuidError> {
+    let mut name = refusal_name(refused, component)?;
+    netstring(&mut name, index.to_string().as_bytes());
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+}
+
+/// The fact_id of the `RecordRefusal` a process manager named `component`
+/// records for the refusal of the command `refused` (decision 14.168;
+/// identity-and-streams.md §3.3): [`refusal_output_id`]'s name with no
+/// index netstring, so it never equals the id of anything it sends.
+///
+/// Refuses what [`refusal_output_id`] refuses.
+pub fn refusal_fact_id(refused: &v1::Uuid, component: &str) -> Result<v1::Uuid, UuidError> {
+    let name = refusal_name(refused, component)?;
+    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+}
+
+/// [`refusal_output_id`]'s name, its index netstring not yet appended.
+fn refusal_name(refused: &v1::Uuid, component: &str) -> Result<Vec<u8>, UuidError> {
     let refused = uuid::Uuid::from_bytes(refused.to_bytes()?);
     if component.is_empty() {
         return Err(UuidError::EmptyComponent);
@@ -253,6 +290,5 @@ pub fn refusal_output_id(
     let mut name = Vec::with_capacity(56 + component.len());
     netstring(&mut name, refused.hyphenated().to_string().as_bytes());
     netstring(&mut name, component.as_bytes());
-    netstring(&mut name, index.to_string().as_bytes());
-    Ok(uuid::Uuid::new_v5(&COMMAND_NAMESPACE, &name).into())
+    Ok(name)
 }

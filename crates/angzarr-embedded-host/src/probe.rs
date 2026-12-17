@@ -365,10 +365,20 @@ async fn handle(
             answer.map(drop)
         }
         (ComponentKindConfig::Aggregate, Input::Events(book)) if managed => {
+            // Wrapped as its coordinator wraps a trigger (decision 14.168).
+            let trigger = angzarr_embedded::pack(&cpb::RecordTrigger {
+                trigger: Some(*book),
+            });
             RemoteProcessManagerHandler::new(name, descriptor, link, call_timeout)
-                .react(&cpb::ProcessManagerRequest {
-                    events: Some(*book),
-                    ..cpb::ProcessManagerRequest::default()
+                .record(&cpb::RecordRequest {
+                    fact: Some(pb::ReferenceBook {
+                        page: Some(pb::FactPage {
+                            payload: Some(trigger),
+                            ..pb::FactPage::default()
+                        }),
+                        ..pb::ReferenceBook::default()
+                    }),
+                    ..cpb::RecordRequest::default()
                 })
                 .await
                 .map(drop)
@@ -385,6 +395,7 @@ async fn handle(
             RemoteProjectorHandler::new(name, descriptor, link, call_timeout)
                 .dispatch(&cpb::ProjectRequest {
                     events: Some(*book),
+                    resequenced: false,
                 })
                 .await
                 .map(drop)

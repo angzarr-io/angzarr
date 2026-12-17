@@ -462,7 +462,7 @@ impl Business {
         *locked(&self.rules_version) = version.to_string();
     }
 
-    /// Its handler for the fact `name` (a bare name: `ShipmentDispatched`).
+    /// Its handler for the fact `name` (a bare name: `RecordShipmentDispatch`).
     pub(crate) fn declare_fact(&self, name: &str) {
         locked(&self.facts).insert(name.to_string());
     }
@@ -605,8 +605,14 @@ impl Business {
 }
 
 /// The event an input of `name` records: `Record<Event>` records its
-/// event, `AddItem` records `ItemAdded`; a fact records itself.
+/// event, `AddItem` records `ItemAdded`, and a fact the scenarios name in
+/// the imperative records the past-tense event they name for it
+/// (`RecordPaymentCapture` records `PaymentCaptured`); any other fact
+/// records itself.
 pub(crate) fn recorded(name: &str) -> &str {
+    if name == "RecordPaymentCapture" {
+        return "PaymentCaptured";
+    }
     if let Some(event) = name.strip_prefix("Record") {
         return event;
     }
@@ -710,6 +716,7 @@ impl CommandHandler for Process {
                 answer: Some(handle_response::Answer::Accepted(Accepted {
                     events: decided.events,
                     state: Some(decided.state),
+                    outputs: Vec::new(),
                 })),
                 rules_version: decided.rules_version,
             }),
@@ -729,6 +736,7 @@ impl CommandHandler for Process {
                 accepted: Some(Accepted {
                     events: decided.events,
                     state: Some(decided.state),
+                    outputs: Vec::new(),
                 }),
                 rules_version: decided.rules_version,
             }),

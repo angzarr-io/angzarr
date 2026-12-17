@@ -1,8 +1,9 @@
-//! ProcessManagerDispatch (decision 14.118): React rebuilds the instance's
-//! state from its own stream and runs each declared page of the handed book
-//! on the state with the earlier pages' events folded in; ReactToRefusal runs
-//! the one refusal callback the same way. Both answer the PM's events, its
-//! state with them folded in, and its outputs, each naming its cause.
+//! ProcessManagerDispatch (decision 14.168): Record of a wrapped
+//! RecordTrigger rebuilds the instance's state from its own stream and runs
+//! each declared page of the trigger on the state with the earlier pages'
+//! events folded in; Record of a RecordRefusal runs the one refusal callback
+//! the same way. Both answer accepted: the PM's events, its state with them
+//! folded in, and its outputs, each output naming its cause.
 
 use std::sync::{Arc, Mutex};
 
@@ -76,12 +77,47 @@ fn source() -> pb::EventBook {
     }
 }
 
-/// The process manager's event `label`, naming the page at `sequence` as
-/// its cause (decision 14.141).
-fn event(label: &str, sequence: u64) -> cpb::ProcessManagerEvent {
-    cpb::ProcessManagerEvent {
-        event: Some(cover_any(label)),
-        cause: Some(pb::Sequence::at(sequence)),
+/// `fact` as its coordinator hands it: the one page of a ReferenceBook.
+fn wrapped(
+    fact: Any,
+    history: Option<pb::EventBook>,
+    recorded_at: Option<prost_types::Timestamp>,
+) -> cpb::RecordRequest {
+    cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            cover: Some(stream("buyin", None, 7)),
+            page: Some(pb::FactPage {
+                payload: Some(fact),
+                ..Default::default()
+            }),
+        }),
+        history,
+        recorded_at,
+    }
+}
+
+/// `book` wrapped as the RecordTrigger its coordinator records.
+fn trigger(
+    book: Option<pb::EventBook>,
+    history: Option<pb::EventBook>,
+    recorded_at: Option<prost_types::Timestamp>,
+) -> cpb::RecordRequest {
+    wrapped(
+        any_of(&cpb::RecordTrigger { trigger: book }),
+        history,
+        recorded_at,
+    )
+}
+
+/// Its accepted answer: `events`, `state` and `outputs`, at rules version 7.
+fn accepted(events: &[&str], state: &str, outputs: Vec<cpb::Output>) -> cpb::RecordResponse {
+    cpb::RecordResponse {
+        accepted: Some(cpb::Accepted {
+            events: events.iter().map(|label| cover_any(label)).collect(),
+            state: Some(cover_any(state)),
+            outputs,
+        }),
+        rules_version: "7".to_string(),
     }
 }
 
@@ -98,22 +134,17 @@ fn caused(label: &str, sequence: u64) -> cpb::Output {
 // state with all of them folded in, and the outputs, each naming its page.
 // An undeclared page answers nothing.
 #[test]
-fn react_runs_each_page_on_the_state_with_earlier_events_folded_in() {
+fn a_trigger_runs_each_page_on_the_state_with_earlier_events_folded_in() {
     let answer = buyin()
-        .react(&cpb::ProcessManagerRequest {
-            events: Some(source()),
-            history: Some(history()),
-            recorded_at: None,
-        })
-        .expect("reacted");
+        .record(&trigger(Some(source()), Some(history()), None))
+        .expect("recorded");
     assert_eq!(
         answer,
-        cpb::ProcessManagerResponse {
-            events: vec![event("a/h", 3), event("b/h+a/h", 5)],
-            state: Some(cover_any("h,a/h,b/h+a/h")),
-            outputs: vec![caused("a/h", 3), caused("b/h+a/h", 5)],
-            rules_version: "7".to_string(),
-        }
+        accepted(
+            &["a/h", "b/h+a/h"],
+            "h,a/h,b/h+a/h",
+            vec![caused("a/h", 3), caused("b/h+a/h", 5)],
+        )
     );
 }
 
@@ -122,7 +153,7 @@ fn react_runs_each_page_on_the_state_with_earlier_events_folded_in() {
 // instance's root), the acceptance instant and the rules version, so a
 // context applier sees what a later rebuild will.
 #[test]
-fn react_folds_its_events_as_they_will_be_persisted() {
+fn a_trigger_folds_its_events_as_they_will_be_persisted() {
     let seen_at = Arc::new(Mutex::new(Vec::new()));
     let captured = seen_at.clone();
     let rebuilder =
@@ -145,8 +176,8 @@ fn react_folds_its_events_as_they_will_be_persisted() {
                 outputs: vec![],
             })
         });
-    let mut trigger = sequenced_event_page(3, cover_any("a"));
-    trigger.meta = Some(pb::EventMeta {
+    let mut handed = sequenced_event_page(3, cover_any("a"));
+    handed.meta = Some(pb::EventMeta {
         correlation_id: Some(uuid_of(9)),
         ..Default::default()
     });
@@ -154,15 +185,12 @@ fn react_folds_its_events_as_they_will_be_persisted() {
         seconds: 5,
         nanos: 0,
     });
-    pm.react(&cpb::ProcessManagerRequest {
-        events: Some(pb::EventBook {
-            pages: vec![trigger],
-            ..Default::default()
-        }),
-        history: Some(history()),
-        recorded_at: at,
-    })
-    .expect("reacted");
+    let book = pb::EventBook {
+        pages: vec![handed],
+        ..Default::default()
+    };
+    pm.record(&trigger(Some(book), Some(history()), at))
+        .expect("recorded");
     let own = Some(stream("buyin", None, 7));
     let persisted = |n| (own.clone(), n, Some(uuid_of(9)), at, "7".to_string());
     let seen_at = seen_at.lock().unwrap();
@@ -191,7 +219,7 @@ fn stamped(source: pb::Cover, sequence: u64, depth: u32) -> Option<pb::event_met
 }
 
 // A PM's events are folded with the causation their coordinator stamps on
-// them (review r5 F4): React's caused by the handed page, ReactToRefusal's
+// them (review r5 F4): a trigger's caused by the handed page, a refusal's
 // by the refused command's trigger. Guards an applier reading
 // `ctx.meta.causation` folding none while deciding and the stamped one on
 // replay, so the state it decided on is not the state a rebuild gives.
@@ -215,12 +243,12 @@ fn its_events_are_folded_caused_as_their_coordinator_stamps_them() {
             Ok(answer("x"))
         })
         .on_refused(move |_command, _refusal, _state, _ctx| Ok(answer("y")));
-    let mut trigger = sequenced_event_page(3, cover_any("a"));
+    let mut handed = sequenced_event_page(3, cover_any("a"));
     let produced = pb::Produced {
         depth: 2,
         ..Default::default()
     };
-    trigger.meta = Some(pb::EventMeta {
+    handed.meta = Some(pb::EventMeta {
         causation: Some(pb::event_meta::Causation::Command(pb::CommandCause {
             command_id: Some(uuid_of(4)),
             provenance: Some(pb::command_cause::Provenance::Produced(produced)),
@@ -229,17 +257,14 @@ fn its_events_are_folded_caused_as_their_coordinator_stamps_them() {
         ..Default::default()
     });
     let table = stream("table", None, 2);
-    pm.react(&cpb::ProcessManagerRequest {
-        events: Some(pb::EventBook {
-            cover: Some(table.clone()),
-            pages: vec![trigger],
-            ..Default::default()
-        }),
-        history: Some(history()),
-        recorded_at: None,
-    })
-    .expect("reacted");
-    pm.react_to_refusal(&refused(5)).expect("translated");
+    let book = pb::EventBook {
+        cover: Some(table.clone()),
+        pages: vec![handed],
+        ..Default::default()
+    };
+    pm.record(&trigger(Some(book), Some(history()), None))
+        .expect("recorded");
+    pm.record(&refused(5)).expect("translated");
     let causes = causes.lock().unwrap().clone();
     let decided: Vec<_> = causes
         .into_iter()
@@ -255,20 +280,44 @@ fn its_events_are_folded_caused_as_their_coordinator_stamps_them() {
 }
 
 #[test]
-fn react_with_no_book_answers_the_rebuilt_state_alone() {
+fn a_trigger_with_no_book_answers_the_rebuilt_state_alone() {
     let answer = buyin()
-        .react(&cpb::ProcessManagerRequest {
-            history: Some(history()),
-            ..Default::default()
-        })
-        .expect("reacted");
-    assert!(answer.events.is_empty() && answer.outputs.is_empty());
-    assert_eq!(answer.state, Some(cover_any("h")));
+        .record(&trigger(None, Some(history()), None))
+        .expect("recorded");
+    assert_eq!(answer, accepted(&[], "h", vec![]));
+}
+
+// Decision 14.168: a process manager records only the two facts its
+// coordinator wraps. Any other fact is no handler of its, as an
+// aggregate's unregistered fact is, so a fact sent to it by mistake is
+// never run as a trigger.
+#[test]
+fn a_fact_it_does_not_wrap_is_no_fact_handler() {
+    let err = buyin()
+        .record(&wrapped(cover_any("x"), Some(history()), None))
+        .expect_err("not a wrapped fact");
+    assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
+    assert_eq!(err.extras.get("type_url"), Some(&cover_any("x").type_url));
+}
+
+// A wrapped fact whose bytes do not decode as the fact it names is the
+// bad parsing every decode is (decision 14.160), never a trigger of
+// nothing.
+#[test]
+fn a_wrapped_fact_that_does_not_decode_is_undecodable() {
+    let garbled = Any {
+        type_url: crate::type_url(&<cpb::RecordTrigger as prost::Name>::full_name()),
+        value: vec![0xff, 0xff].into(),
+    };
+    let err = buyin()
+        .record(&wrapped(garbled, Some(history()), None))
+        .expect_err("undecodable");
+    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
 }
 
 /// A refusal of the command produced by the event at `cause` of `source()`.
-fn refused(cause: u64) -> cpb::ProcessManagerReactToRefusalRequest {
-    cpb::ProcessManagerReactToRefusalRequest {
+fn refused(cause: u64) -> cpb::RecordRequest {
+    let refused = cpb::RecordRefusal {
         refused: Some(crate::pb::RefusedCommand {
             trigger: Some(source()),
             command: Some(pb::CommandBook {
@@ -293,25 +342,19 @@ fn refused(cause: u64) -> cpb::ProcessManagerReactToRefusalRequest {
             // The process manager instance's own stream (decision 14.151).
             instance: Some(stream("buyin", None, 3)),
         }),
-        history: Some(history()),
-        recorded_at: None,
-    }
+    };
+    wrapped(any_of(&refused), Some(history()), None)
 }
 
-// The owner's ruling Q3, 2026-12-09: ReactToRefusal answers as React
+// The owner's ruling Q3, 2026-12-09: a refusal answers as a trigger
 // does, on the instance's rebuilt state, its outputs naming the trigger
 // event the refused command's provenance names.
 #[test]
-fn translate_answers_as_react_does_caused_by_the_trigger_event() {
-    let answer = buyin().react_to_refusal(&refused(5)).expect("translated");
+fn a_refusal_answers_as_a_trigger_does_caused_by_the_trigger_event() {
+    let answer = buyin().record(&refused(5)).expect("translated");
     assert_eq!(
         answer,
-        cpb::ProcessManagerResponse {
-            events: vec![event("hold/h", 5)],
-            state: Some(cover_any("h,hold/h")),
-            outputs: vec![caused("hold/h", 5)],
-            rules_version: "7".to_string(),
-        }
+        accepted(&["hold/h"], "h,hold/h", vec![caused("hold/h", 5)])
     );
 }
 
@@ -331,7 +374,7 @@ fn translate_hands_the_callback_the_command_refusal_and_trigger() {
             Ok(Reaction::default())
         },
     );
-    pm.react_to_refusal(&refused(3)).expect("translated");
+    pm.record(&refused(3)).expect("translated");
     assert_eq!(
         *handed.lock().unwrap(),
         vec![(
@@ -350,7 +393,7 @@ fn translate_hands_the_callback_the_command_refusal_and_trigger() {
 #[test]
 fn with_no_callback_translate_is_no_refusal_handler() {
     let err = ProcessManagerDispatch::new("buyin", "buyin", folding())
-        .react_to_refusal(&refused(3))
+        .record(&refused(3))
         .expect_err("no callback");
     assert_eq!(err.code, AngzarrReason::NoRefusalHandler.as_str_name());
     assert_eq!(
@@ -376,13 +419,10 @@ fn a_handler_error_or_refusal_is_a_bug() {
             .into())
         });
     let err = failing
-        .react(&cpb::ProcessManagerRequest {
-            events: Some(source()),
-            ..Default::default()
-        })
+        .record(&trigger(Some(source()), None, None))
         .expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    let err = failing.react_to_refusal(&refused(3)).expect_err("a bug");
+    let err = failing.record(&refused(3)).expect_err("a bug");
     assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
         err.extras.get("cause").map(String::as_str),

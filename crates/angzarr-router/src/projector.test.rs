@@ -46,6 +46,7 @@ fn run(aggregate: &str, pages: Vec<pb::EventPage>) -> pb::EventBook {
 fn project(events: pb::EventBook) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: Some(events),
+        resequenced: false,
     }
 }
 
@@ -204,7 +205,13 @@ fn no_finish_answers_no_projection() {
         .on_event(&cover_full_name(), fold_cover)
         .dispatch(&book("order", cover_pages("order", 3)))
         .expect("dispatch");
-    assert_eq!(proj, cpb::ProjectResponse { projection: None });
+    assert_eq!(
+        proj,
+        cpb::ProjectResponse {
+            projection: None,
+            preview: None
+        }
+    );
 }
 
 #[test]

@@ -782,6 +782,7 @@ mod fixtures {
             answer: Some(handle_response::Answer::Accepted(Accepted {
                 events: vec![any(type_url)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: rules_version.to_string(),
         }
@@ -1280,19 +1281,10 @@ mod exposure_edges {
             "QuietManager"
         }
 
-        async fn react(
+        async fn record(
             &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
-        {
-            Ok(Default::default())
-        }
-
-        async fn react_to_refusal(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
-        {
+            _: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError> {
             Ok(Default::default())
         }
     }
@@ -1897,6 +1889,7 @@ mod parts {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![any(MET)],
                     state: Some(any("/test.stated.v1.State")),
+                    outputs: Vec::new(),
                 })),
                 rules_version: VERSION.to_string(),
             })

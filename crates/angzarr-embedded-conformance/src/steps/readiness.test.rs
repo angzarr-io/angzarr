@@ -229,6 +229,7 @@ impl Readied {
                 rules_version: "conformance".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: vec![projector.source.clone()],
+                    accepts_resequenced: false,
                 })),
             };
             registry
@@ -415,10 +416,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(
-        r#"^that event is delivered to "(\w+)" again and fails again$"#,
-        |w, c| Box::pin(async move { delivered_again(w, c.arg(0)).await }),
-    ),
+    when(r#"^that event is delivered to "(\w+)" again$"#, |w, c| {
+        Box::pin(async move { delivered_again(w, c.arg(0)).await })
+    }),
     then(
         r#"^exactly one dead letter is kept for "(\w+)" at that event$"#,
         |w, c| {
@@ -862,21 +862,19 @@ pub(crate) fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLe
         .collect()
 }
 
-/// The held trigger handed again, as a broker's redelivery hands it: it
-/// fails again, under the key of the letter kept first. The runtime never
-/// hands a parked trigger again itself (decision 14.163), so the
-/// redelivery is a catch-up by a kernel that does not read the park
-/// (SKIP), its letter placed at the same trigger.
+/// The held trigger handed again, as a broker's redelivery hands it: its
+/// stream is parked, so the coordinator drops it (decision 14.168) and
+/// nothing is raised. What `name` was handed is cleared first, so the
+/// Then sees what the redelivery handed it alone.
 async fn delivered_again(w: &mut Coordinator, name: String) {
     let order = w.order();
     let first = kept_for(w, &name, &order);
     assert_eq!(first.len(), 1, "one letter kept first: {first:?}");
     w.readied.first_kept = first.into_iter().next();
     let raised = w.log.letters().len();
-    let parking = std::mem::replace(&mut w.failure_setting, OnHandlerFailure::Skip);
+    crate::tests::catch_up::forget_handed(w, &name);
     w.catch_up_all().await;
-    w.failure_setting = parking;
-    assert!(w.log.letters().len() > raised, "it failed again");
+    assert_eq!(w.log.letters().len(), raised, "nothing raised again");
 }
 
 fn one_kept(w: &mut Coordinator, name: String) {
@@ -889,12 +887,6 @@ fn first_kept(w: &mut Coordinator) {
     let name = first.letter.source_component.clone();
     let kept = kept_for(w, &name, &w.order());
     assert_eq!(kept, [first], "the letter kept first, whole");
-    let raised = w.log.letters();
-    let again = raised.last().expect("the letter raised again");
-    assert_ne!(
-        again.occurred_at, kept[0].letter.occurred_at,
-        "raised again at a later time, which the store did not keep"
-    );
 }
 
 // ------------------------------------------- an outbox entry that does not decode

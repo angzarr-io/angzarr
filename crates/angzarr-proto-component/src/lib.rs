@@ -12,8 +12,10 @@
 //! - **Policy**: `React` on one stream's events answers `Output`s (a root,
 //!   a command or fact arm, and the event that caused it); `ReactToRefusal`, the
 //!   one refusal callback, answers a fact.
-//! - **Process manager**: `React` and `ReactToRefusal`, each answering the PM's
-//!   own events, state and outputs (`ProcessManagerResponse`).
+//! - **Process manager**: `CommandHandlerService.Record` of the fact its
+//!   coordinator wraps, `RecordTrigger` (an event it receives) or
+//!   `RecordRefusal` (a refusal of a command it sent), answered `Accepted`
+//!   with its own events, state and outputs (decision 14.168).
 //! - **Projector**: `Project`. **Upcaster**: `Upcast`. **Component**:
 //!   `Describe`, answering core's `ComponentDescriptor`.
 //!

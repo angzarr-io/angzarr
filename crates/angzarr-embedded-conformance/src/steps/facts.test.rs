@@ -225,7 +225,7 @@ fn cancelled(w: &mut Coordinator, order: String) {
 
 fn a_fact(w: &mut Coordinator, external_id: String) {
     let cover = w.order();
-    let book = w.fact(&cover, "ShipmentDispatched", &external_id);
+    let book = w.fact(&cover, "RecordShipmentDispatch", &external_id);
     w.pending.push(book.into());
 }
 

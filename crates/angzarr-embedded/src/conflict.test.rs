@@ -171,6 +171,7 @@ impl CommandHandler for &'static Orders {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(event)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "order-1".to_string(),
         })

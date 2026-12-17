@@ -49,6 +49,7 @@ impl CommandHandler for Table {
                     value: Default::default(),
                 }],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })

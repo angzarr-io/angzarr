@@ -474,7 +474,20 @@ fn not_handed_it(w: &mut Coordinator, name: String) {
         assert!(nothing, "{name} is handed nothing");
         return;
     }
+    if let Some(def) = w.policies.iter().find(|def| def.name == name) {
+        let script = def.script.lock().unwrap();
+        assert!(script.sources.is_empty(), "{name} is handed nothing");
+        return;
+    }
     assert_eq!(books(w, &name), [], "{name} is handed nothing");
+}
+
+/// Forgets what the policy `name` was handed so far, so a Then reads what
+/// it is handed after.
+pub(crate) fn forget_handed(w: &Coordinator, name: &str) {
+    if let Some(def) = w.policies.iter().find(|def| def.name == name) {
+        def.script.lock().unwrap().sources.clear();
+    }
 }
 
 // ------------------------------------------- on demand (decision 14.166)

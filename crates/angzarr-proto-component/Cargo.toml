@@ -24,7 +24,7 @@ tonic-prost = { version = "0.14", optional = true }
 
 [features]
 # The tonic client and server stubs of every service (CommandHandlerService,
-# PolicyService, ProcessManagerService, ProjectorService, UpcasterService,
+# PolicyService, ProjectorService, UpcasterService,
 # ComponentService). Off by default: the messages alone.
 services = ["dep:tonic", "dep:tonic-prost"]
 

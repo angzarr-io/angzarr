@@ -142,6 +142,7 @@ impl angzarr_router::router::ProjectorHandler for View {
         self.seen.lock().unwrap().extend(sequences);
         Ok(cpb::ProjectResponse {
             projection: Some(counted(self.name, count)),
+            preview: None,
         })
     }
 }

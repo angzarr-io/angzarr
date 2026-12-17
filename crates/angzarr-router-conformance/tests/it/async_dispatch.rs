@@ -3,8 +3,8 @@
 //!
 //! The coordinator awaits [`CommandHandler::handle`] and
 //! [`CommandHandler::record`], [`PolicyComponent::react`] and
-//! [`PolicyComponent::react_to_refusal`], [`ProcessManagerHandler::react`] and
-//! [`ProcessManagerHandler::react_to_refusal`], and [`ProjectorHandler::dispatch`].
+//! [`PolicyComponent::react_to_refusal`], [`ProcessManagerHandler::record`],
+//! and [`ProjectorHandler::dispatch`].
 //! The router's own components ([`AggregateDispatch`], [`PolicyDispatch`],
 //! [`ProcessManagerDispatch`], [`ProjectorDispatch`]) wrap the
 //! business code's synchronous functions in a ready future: they answer on
@@ -109,27 +109,43 @@ impl PolicyComponent for AwaitedPolicy {
     }
 }
 
-/// A process manager behind I/O.
+/// A process manager behind I/O: a wrapped trigger answered from
+/// `reactions`, a wrapped refusal from `translation`.
 struct AwaitedProcessManager {
-    reactions: Pending<cpb::ProcessManagerResponse>,
-    translation: Pending<cpb::ProcessManagerResponse>,
+    reactions: Pending<cpb::RecordResponse>,
+    translation: Pending<cpb::RecordResponse>,
 }
 
 impl ProcessManagerHandler for AwaitedProcessManager {
     fn name(&self) -> &str {
         "remote-pm"
     }
-    async fn react(
-        &self,
-        _req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(answer_of(&self.reactions).await)
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        let fact = (req.fact.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.as_ref())
+            .map_or("", |any| angzarr_router::type_name_from_url(&any.type_url));
+        let refusal = fact == <cpb::RecordRefusal as prost::Name>::full_name();
+        let pending = if refusal {
+            &self.translation
+        } else {
+            &self.reactions
+        };
+        Ok(answer_of(pending).await)
     }
-    async fn react_to_refusal(
-        &self,
-        _req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(answer_of(&self.translation).await)
+}
+
+/// The RecordRefusal a process manager's coordinator wraps a refusal in.
+fn wrapped_refusal() -> cpb::RecordRequest {
+    cpb::RecordRequest {
+        fact: Some(angzarr_router::pb::ReferenceBook {
+            page: Some(angzarr_router::pb::FactPage {
+                payload: Some(conf::any_of(&cpb::RecordRefusal::default())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
     }
 }
 
@@ -162,8 +178,8 @@ fn recorded_with(label: &str) -> cpb::RecordResponse {
     }
 }
 
-fn pm_answered_with(label: &str) -> cpb::ProcessManagerResponse {
-    cpb::ProcessManagerResponse {
+fn pm_answered_with(label: &str) -> cpb::RecordResponse {
+    cpb::RecordResponse {
         rules_version: label.to_string(),
         ..Default::default()
     }
@@ -175,6 +191,7 @@ fn projected(label: &str) -> cpb::ProjectResponse {
             type_url: angzarr_router::type_url(label),
             value: Default::default(),
         }),
+        preview: None,
     }
 }
 
@@ -285,8 +302,8 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     assert_eq!(poll!(translated.as_mut()), Poll::Ready(Ok(fact)));
 }
 
-// A remote process manager is held boxed too, and its React and ReactToRefusal
-// are each awaited until it answers (decision 14.118).
+// A remote process manager is held boxed too, and its Record of a wrapped
+// trigger or refusal is awaited until it answers (decision 14.168).
 #[tokio::test]
 async fn a_boxed_process_manager_is_awaited_until_it_answers() {
     let (reactions, pending_reactions) = waiting();
@@ -302,7 +319,7 @@ async fn a_boxed_process_manager_is_awaited_until_it_answers() {
         .expect("one process manager");
 
     let req = conf::order_placed_delivery(&[1]);
-    let mut reacting = pin!(router.dispatch_pm_react(&req));
+    let mut reacting = pin!(router.dispatch_record(&req));
     assert!(poll!(reacting.as_mut()).is_pending());
     reactions.send(pm_answered_with("reacted")).unwrap();
     assert_eq!(
@@ -310,8 +327,8 @@ async fn a_boxed_process_manager_is_awaited_until_it_answers() {
         Poll::Ready(Ok(pm_answered_with("reacted")))
     );
 
-    let req = cpb::ProcessManagerReactToRefusalRequest::default();
-    let mut translating = pin!(router.dispatch_pm_react_to_refusal(&req));
+    let req = wrapped_refusal();
+    let mut translating = pin!(router.dispatch_record(&req));
     assert!(poll!(translating.as_mut()).is_pending());
     translation.send(pm_answered_with("translated")).unwrap();
     assert_eq!(
@@ -419,13 +436,13 @@ async fn the_routers_own_components_answer_on_the_first_poll() {
     let pm: ProcessManagerDispatch<_> = conf::fulfillment_pm("1.0.0", conf::Sends::ReserveStock);
     let delivery = conf::order_placed_delivery(&[3]);
     assert_eq!(
-        first_poll(ProcessManagerHandler::react(&pm, &delivery)).await,
-        pm.react(&delivery)
+        first_poll(ProcessManagerHandler::record(&pm, &delivery)).await,
+        pm.record(&delivery)
     );
-    let refused = cpb::ProcessManagerReactToRefusalRequest::default();
+    let refused = wrapped_refusal();
     assert_eq!(
-        first_poll(ProcessManagerHandler::react_to_refusal(&pm, &refused)).await,
-        pm.react_to_refusal(&refused)
+        first_poll(ProcessManagerHandler::record(&pm, &refused)).await,
+        pm.record(&refused)
     );
 
     let projector: ProjectorDispatch<_> = conf::counter_projector(&["counter"]);
@@ -476,8 +493,8 @@ async fn a_router_hosting_its_own_components_answers_on_the_first_poll() {
         .expect("one process manager");
     let delivery = conf::order_placed_delivery(&[2]);
     assert_eq!(
-        first_poll(router.dispatch_pm_react(&delivery)).await,
-        conf::fulfillment_pm("1.0.0", conf::Sends::Nothing).react(&delivery)
+        first_poll(router.dispatch_record(&delivery)).await,
+        conf::fulfillment_pm("1.0.0", conf::Sends::Nothing).record(&delivery)
     );
 
     let router = RouterBuilder::new()

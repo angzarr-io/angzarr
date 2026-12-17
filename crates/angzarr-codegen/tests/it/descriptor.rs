@@ -189,6 +189,16 @@ fn a_projectors_sources_are_each_owners_aggregate_once_and_an_unowned_event_none
     assert_eq!(board.input_aggregates, ["order", "fulfillment"]);
 }
 
+/// Decision 14.168: a projector's resequenced replay is opt-in, read by
+/// every runtime from its descriptor, so the declaration's
+/// `accepts_resequenced` is copied into it; one that does not declare it
+/// is refused a resequenced replay.
+#[test]
+fn a_projector_descriptor_carries_whether_it_accepts_resequenced_events() {
+    assert!(projector(shipped("projector-shipping-board")).accepts_resequenced);
+    assert!(!projector(descriptor("projector-order-summary-view")).accepts_resequenced);
+}
+
 #[test]
 fn only_the_files_asked_for_are_described() {
     let names: Vec<String> = shipping().into_iter().map(|d| d.name).collect();

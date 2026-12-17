@@ -660,8 +660,9 @@ fn hosted(
     }
 }
 
-/// Whether `descriptor` is a process manager's: its child serves
-/// `ProcessManagerService`, handed events only (decision 14.136).
+/// Whether `descriptor` is a process manager's: its child records the
+/// events it is handed, wrapped as facts, through
+/// `CommandHandlerService.Record` (decisions 14.136 and 14.168).
 pub(crate) fn is_process_manager(descriptor: &pb::ComponentDescriptor) -> bool {
     angzarr_embedded::kind_of(descriptor) == pb::ComponentKind::ProcessManager
 }

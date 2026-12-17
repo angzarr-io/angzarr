@@ -104,6 +104,7 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         }),
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
             input_aggregates: component.sources.clone(),
+            accepts_resequenced: component.accepts_resequenced,
         }),
     };
     ComponentDescriptor {

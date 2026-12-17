@@ -940,7 +940,10 @@ impl<P: AsyncProjector> angzarr_router::router::ProjectorHandler for Projected<P
         let ran = project_book(taken.instance(), events).await;
         drop(taken);
         ran.map_err(|bug| angzarr_router::error::map_handler_error(bug.into()))?;
-        Ok(cpb::ProjectResponse { projection: None })
+        Ok(cpb::ProjectResponse {
+            projection: None,
+            preview: None,
+        })
     }
 }
 

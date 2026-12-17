@@ -541,6 +541,7 @@ impl Catalog {
             name: name.to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
+                accepts_resequenced: false,
             })),
             ..ComponentDescriptor::default()
         });

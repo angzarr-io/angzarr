@@ -96,6 +96,7 @@ impl CommandHandler for OneEvent {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(self.event)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })
@@ -203,8 +204,8 @@ fn seating_descriptor() -> ComponentDescriptor {
 
 const MANAGER: &str = "seating";
 
-/// A process manager of the table: each Seated it is handed answered with
-/// its own Noted event.
+/// A process manager of the table: each Seated it is handed to record
+/// answered with its own Noted event.
 #[derive(Clone, Default)]
 struct Usher(Arc<Mutex<usize>>);
 
@@ -213,29 +214,25 @@ impl ProcessManagerHandler for Usher {
         MANAGER
     }
 
-    async fn react(
+    async fn record(
         &self,
-        request: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        request: &cpb::RecordRequest,
+    ) -> Result<cpb::RecordResponse, CodedError> {
         *self.0.lock().unwrap() += 1;
-        let mut response = cpb::ProcessManagerResponse {
-            rules_version: "1".to_string(),
-            ..cpb::ProcessManagerResponse::default()
+        let fact = (request.fact.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.clone())
+            .unwrap_or_default();
+        let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
+        let book = trigger.ok().and_then(|t| t.trigger).unwrap_or_default();
+        let accepted = cpb::Accepted {
+            events: book.pages.iter().map(|_| any(NOTED)).collect(),
+            ..cpb::Accepted::default()
         };
-        for page in &request.events.clone().unwrap_or_default().pages {
-            response.events.push(cpb::ProcessManagerEvent {
-                event: Some(any(NOTED)),
-                cause: page.sequence,
-            });
-        }
-        Ok(response)
-    }
-
-    async fn react_to_refusal(
-        &self,
-        _: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(cpb::ProcessManagerResponse::default())
+        Ok(cpb::RecordResponse {
+            accepted: Some(accepted),
+            rules_version: "1".to_string(),
+        })
     }
 }
 

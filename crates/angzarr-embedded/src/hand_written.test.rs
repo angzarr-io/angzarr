@@ -888,6 +888,7 @@ impl CommandHandler for PlayerChild {
                     value: Default::default(),
                 }],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "player-1".to_string(),
         })

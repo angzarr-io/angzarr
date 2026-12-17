@@ -56,6 +56,7 @@ impl CommandHandler for &'static Inventory {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![event(STOCK_RESERVED)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: VERSION.to_string(),
         })
@@ -67,6 +68,7 @@ impl CommandHandler for &'static Inventory {
             accepted: Some(cpb::Accepted {
                 events: vec![event(STOCK_RECORDED)],
                 state: None,
+                outputs: Vec::new(),
             }),
             rules_version: VERSION.to_string(),
         })

@@ -145,6 +145,7 @@ impl CommandHandler for Till {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(&format!("/{RUNG}"))],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "till-1".to_string(),
         })

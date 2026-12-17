@@ -925,6 +925,7 @@ impl Coordinator {
                 rules_version: "conformance".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: projected.aggregates.clone(),
+                    accepts_resequenced: false,
                 })),
             };
             registry

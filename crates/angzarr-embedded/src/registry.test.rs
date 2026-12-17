@@ -469,20 +469,11 @@ impl angzarr_router::router::ProcessManagerHandler for Idle {
         "hello"
     }
 
-    async fn react(
+    async fn record(
         &self,
-        _: &angzarr_router::cpb::ProcessManagerRequest,
-    ) -> Result<angzarr_router::cpb::ProcessManagerResponse, angzarr_router::error::CodedError>
-    {
-        Ok(angzarr_router::cpb::ProcessManagerResponse::default())
-    }
-
-    async fn react_to_refusal(
-        &self,
-        _: &angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<angzarr_router::cpb::ProcessManagerResponse, angzarr_router::error::CodedError>
-    {
-        Ok(angzarr_router::cpb::ProcessManagerResponse::default())
+        _: &angzarr_router::cpb::RecordRequest,
+    ) -> Result<angzarr_router::cpb::RecordResponse, angzarr_router::error::CodedError> {
+        Ok(angzarr_router::cpb::RecordResponse::default())
     }
 }
 

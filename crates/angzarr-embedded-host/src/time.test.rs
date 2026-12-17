@@ -205,6 +205,7 @@ impl CommandHandler for Meeting {
                     value: Default::default(),
                 }],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "1.0.0".to_string(),
         })

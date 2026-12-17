@@ -245,6 +245,7 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), BusAnswer> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
+            resequenced: false,
         };
         let (error, retryable) = match project_once(name, handler, &request).await {
             Ok(()) => return Ok(()),

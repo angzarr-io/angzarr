@@ -13,8 +13,10 @@
 //!
 //! - `Handle`, a command, and `Record`, a fact (decision 14.121), to the
 //!   aggregate, once the coordinator has admitted it (decision 14.42);
+//! - `Record`, the trigger or refusal its coordinator wrapped as a fact, to
+//!   the process manager (decision 14.168);
 //! - `React`, one stream's book of events, and `ReactToRefusal`, one refusal of
-//!   a command it sent, to the policy or the process manager;
+//!   a command it sent, to the policy;
 //! - `Project`, one stream's run, to the projector.
 //!
 //! The component may be registered boxed (`Box<dyn DynCommandHandler>` and so
@@ -160,60 +162,46 @@ impl<S> CommandHandler for AggregateDispatch<S> {
 }
 
 /// A process manager as the router sees it, whatever its state type
-/// (decision 14.118): an event handler with its own state, answering its
-/// events, its state and its outputs.
+/// (decision 14.168): its business process serves `CommandHandlerService`
+/// and is called on `Record` only, with each event its coordinator
+/// receives wrapped as a fact (`RecordTrigger`, `RecordRefusal`),
+/// answering accepted: its events, its state and its outputs.
 ///
-/// Kernel-facing, as [`CommandHandler`] is: its calls are awaited, a
+/// Kernel-facing, as [`CommandHandler`] is: its call is awaited, a
 /// [`ProcessManagerDispatch`] answering at once. Held boxed as
 /// `Box<dyn DynProcessManagerHandler>`.
 pub trait ProcessManagerHandler: MaybeSend + MaybeSync {
     /// The component's name.
     fn name(&self) -> &str;
-    /// `ProcessManagerService.React`: one source stream's book of events.
-    fn react(
+    /// `CommandHandlerService.Record`: one wrapped trigger or refusal.
+    fn record(
         &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
-    /// `ProcessManagerService.ReactToRefusal`: one refusal of a command it sent.
-    fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
+        req: &cpb::RecordRequest,
+    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend;
 }
 
-/// [`ProcessManagerHandler`], object-safe: its futures boxed. Every
+/// [`ProcessManagerHandler`], object-safe: its future boxed. Every
 /// `ProcessManagerHandler` is one, and `dyn DynProcessManagerHandler` is a
 /// `ProcessManagerHandler` again.
 pub trait DynProcessManagerHandler: MaybeSend + MaybeSync {
     /// [`ProcessManagerHandler::name`].
     fn name(&self) -> &str;
-    /// [`ProcessManagerHandler::react`], boxed.
-    fn react<'a>(
+    /// [`ProcessManagerHandler::record`], boxed.
+    fn record<'a>(
         &'a self,
-        req: &'a cpb::ProcessManagerRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
-    /// [`ProcessManagerHandler::react_to_refusal`], boxed.
-    fn react_to_refusal<'a>(
-        &'a self,
-        req: &'a cpb::ProcessManagerReactToRefusalRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
+        req: &'a cpb::RecordRequest,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>>;
 }
 
 impl<T: ProcessManagerHandler> DynProcessManagerHandler for T {
     fn name(&self) -> &str {
         ProcessManagerHandler::name(self)
     }
-    fn react<'a>(
+    fn record<'a>(
         &'a self,
-        req: &'a cpb::ProcessManagerRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
-        Box::pin(ProcessManagerHandler::react(self, req))
-    }
-    fn react_to_refusal<'a>(
-        &'a self,
-        req: &'a cpb::ProcessManagerReactToRefusalRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
-        Box::pin(ProcessManagerHandler::react_to_refusal(self, req))
+        req: &'a cpb::RecordRequest,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(ProcessManagerHandler::record(self, req))
     }
 }
 
@@ -221,17 +209,8 @@ impl ProcessManagerHandler for dyn DynProcessManagerHandler + '_ {
     fn name(&self) -> &str {
         DynProcessManagerHandler::name(self)
     }
-    async fn react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        DynProcessManagerHandler::react(self, req).await
-    }
-    async fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        DynProcessManagerHandler::react_to_refusal(self, req).await
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        DynProcessManagerHandler::record(self, req).await
     }
 }
 
@@ -239,17 +218,11 @@ impl<T: ProcessManagerHandler + ?Sized> ProcessManagerHandler for Box<T> {
     fn name(&self) -> &str {
         (**self).name()
     }
-    fn react(
+    fn record(
         &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        (**self).react(req)
-    }
-    fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        (**self).react_to_refusal(req)
+        req: &cpb::RecordRequest,
+    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend {
+        (**self).record(req)
     }
 }
 
@@ -257,19 +230,12 @@ impl<S> ProcessManagerHandler for ProcessManagerDispatch<S> {
     fn name(&self) -> &str {
         ProcessManagerDispatch::name(self)
     }
-    /// [`ProcessManagerDispatch::react`]'s answer, ready.
-    fn react(
+    /// [`ProcessManagerDispatch::record`]'s answer, ready.
+    fn record(
         &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        std::future::ready(ProcessManagerDispatch::react(self, req))
-    }
-    /// [`ProcessManagerDispatch::react_to_refusal`]'s answer, ready.
-    fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        std::future::ready(ProcessManagerDispatch::react_to_refusal(self, req))
+        req: &cpb::RecordRequest,
+    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend {
+        std::future::ready(ProcessManagerDispatch::record(self, req))
     }
 }
 
@@ -641,13 +607,16 @@ impl Router {
         }
     }
 
-    /// `Record`: a fact, with the aggregate (decision 14.121).
+    /// `Record`: a fact, with the aggregate (decision 14.121), or the
+    /// trigger or refusal a process manager's coordinator wrapped as one
+    /// (decision 14.168).
     pub async fn dispatch_record(
         &self,
         req: &cpb::RecordRequest,
     ) -> Result<cpb::RecordResponse, CodedError> {
         match &self.component {
             Component::Aggregate(aggregate) => DynCommandHandler::record(&**aggregate, req).await,
+            Component::ProcessManager(pm) => DynProcessManagerHandler::record(&**pm, req).await,
             _ => Err(wrong_kind()),
         }
     }
@@ -673,32 +642,6 @@ impl Router {
     ) -> Result<cpb::ReactResponse, CodedError> {
         match &self.component {
             Component::Policy(policy) => PolicyComponent::react_to_refusal(policy, req).await,
-            _ => Err(wrong_kind()),
-        }
-    }
-
-    /// `ProcessManagerService.React`: the process manager's answer to one
-    /// stream's book of events (decision 14.118).
-    pub async fn dispatch_pm_react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        match &self.component {
-            Component::ProcessManager(pm) => DynProcessManagerHandler::react(&**pm, req).await,
-            _ => Err(wrong_kind()),
-        }
-    }
-
-    /// `ProcessManagerService.ReactToRefusal`: the process manager's one refusal
-    /// callback, answered as React is (the owner's ruling Q3, 2026-12-09).
-    pub async fn dispatch_pm_react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        match &self.component {
-            Component::ProcessManager(pm) => {
-                DynProcessManagerHandler::react_to_refusal(&**pm, req).await
-            }
             _ => Err(wrong_kind()),
         }
     }

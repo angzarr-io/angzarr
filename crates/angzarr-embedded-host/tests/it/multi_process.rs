@@ -215,6 +215,7 @@ impl CommandHandler for OneEvent {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(self.event)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })
@@ -347,37 +348,34 @@ impl ProcessManagerHandler for Usher {
         MANAGER
     }
 
-    async fn react(
+    async fn record(
         &self,
-        request: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        request: &cpb::RecordRequest,
+    ) -> Result<cpb::RecordResponse, CodedError> {
         self.reacted.fetch_add(1, Ordering::SeqCst);
-        let mut response = cpb::ProcessManagerResponse {
-            rules_version: "1".to_string(),
-            ..cpb::ProcessManagerResponse::default()
+        let fact = (request.fact.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.clone())
+            .unwrap_or_default();
+        let Ok(trigger) = <cpb::RecordTrigger as prost::Message>::decode(fact.value) else {
+            return Ok(cpb::RecordResponse::default());
         };
-        let events = request.events.clone().unwrap_or_default();
+        let events = trigger.trigger.unwrap_or_default();
         let root = events.cover.as_ref().and_then(|c| c.root.clone());
+        let mut accepted = cpb::Accepted::default();
         for page in &events.pages {
-            response.events.push(cpb::ProcessManagerEvent {
-                event: Some(any(NOTED)),
-                cause: page.sequence,
-            });
+            accepted.events.push(any(NOTED));
             let output = command(root.clone(), any(SIT_DOWN));
-            response.outputs.push(cpb::Output {
+            accepted.outputs.push(cpb::Output {
                 cause: page.sequence,
                 ..output
             });
         }
         self.gate.pass().await;
-        Ok(response)
-    }
-
-    async fn react_to_refusal(
-        &self,
-        _: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(cpb::ProcessManagerResponse::default())
+        Ok(cpb::RecordResponse {
+            accepted: Some(accepted),
+            rules_version: "1".to_string(),
+        })
     }
 }
 
@@ -1092,6 +1090,7 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
         rules_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["table".to_string()],
+            accepts_resequenced: false,
         })),
     };
     registry_a

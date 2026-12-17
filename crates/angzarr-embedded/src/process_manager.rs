@@ -1,21 +1,28 @@
 //! A process manager's step through the kernel (angzarr-project's
-//! `docs/design/process-managers.md`; decisions 14.118 and 14.136): an
-//! event handler with its own state and its own stream, handed events
-//! only. For each event of a source stream past its position, the kernel
-//! finds the instance the trigger's correlation names, in the trigger's
-//! edition, which must be forked there (decision 14.152); skips an event
-//! that may not start one when there is none
+//! `docs/design/process-managers.md`; decisions 14.118, 14.136 and 14.168):
+//! an event handler with its own state and its own stream, which decides
+//! through the aggregate pipeline. For each event of a source stream past
+//! its position, the kernel finds the instance the trigger's correlation
+//! names, in the trigger's edition, which must be forked there (decision
+//! 14.152); loads it (its newest valid snapshot and the events after it);
+//! skips an event that may not start one when there is none
 //! (`ANGZARR_REASON_PM_NO_INSTANCE`, logged and counted, never
-//! dead-lettered); hands the rest over with the instance's history;
-//! checks the answer (its rules version, each event one of its own and
-//! each output one it sends, each naming a page of the handed book);
-//! stamps its events with the event that caused each and its outputs as a
+//! dead-lettered); wraps the rest, with no business logic, as the
+//! always-accepted fact `RecordTrigger`, recorded through
+//! `CommandHandlerService.Record` on the instance's stream and never
+//! stored; checks the accepted answer (its rules version, each event one
+//! of its own, each output one it sends naming a page of the trigger);
+//! stamps every event with the trigger as its cause and its outputs as a
 //! policy's; writes its events, its position past the trigger and its
-//! outputs in the outbox in one write; then sends each output as a step of
-//! its own and clears its entry once the step is done.
+//! outputs in the outbox in one write, conditional on the head it loaded
+//! and the position it read, a lost race re-run on the new head; then
+//! sends each output as a step of its own and clears its entry once the
+//! step is done. A refusal of a command it sent is wrapped the same way,
+//! as `RecordRefusal`.
 
 use angzarr_ports::{is_fork, OutboxEntry};
-use angzarr_proto::v1::{EventMeta, Snapshot};
+use angzarr_proto::v1::{fact_page, EventMeta, FactPage, Produced, ReferenceBook, Snapshot};
+use angzarr_router::EventMetaExt;
 
 use super::*;
 use crate::error::cover_text;
@@ -296,17 +303,17 @@ impl Run<'_> {
             }
             let since = history.snapshot.as_ref().map(Snapshot::plain_sequence);
             let recorded_at = self.recorded_at(&history);
-            let request = cpb::ProcessManagerRequest {
-                events: Some(book.clone()),
+            let request = cpb::RecordRequest {
+                fact: Some(wrapped_trigger(manager, &instance, &book)),
                 history: Some(instance_book(&instance, history, head)),
                 recorded_at: Some(recorded_at),
             };
             let request = &request;
-            let react = move || manager.handler.react(request);
+            let react = move || manager.handler.record(request);
             let reacted = self.reacted(port, react, (&book, manager.component()), position);
             let managed = reacted.await.map_err(failed)?;
             let at = (&instance, head, recorded_at);
-            let checked = self.checked(manager, &book, at, managed, None);
+            let checked = self.checked(manager, (&book, trigger), at, managed, None);
             let managed = match checked.and_then(|managed| self.routable(managed)) {
                 Ok(managed) => managed,
                 Err(error) => {
@@ -357,29 +364,32 @@ impl Run<'_> {
         }
     }
 
-    /// `response`, `manager`'s answer to `book`, checked and stamped: its
-    /// rules version the registered one (decision 14.146), each event one
-    /// of its own (`ANGZARR_REASON_UNDECLARED_EVENT`) naming a page of the
-    /// book (`ANGZARR_REASON_CAUSE_NOT_IN_BOOK`; decision 14.141), each
-    /// output one it sends, to the aggregate whose declaration takes its
-    /// type, and naming a page of the book. Each event is stamped for
-    /// `instance` from `head` on, recorded at `recorded_at`
-    /// ([`Run::recorded_at`]), caused by the page it names: produced
-    /// provenance naming that page, the process manager and the page's
-    /// depth + 1, the page's correlation (decision 14.136); each output as
-    /// a policy's ([`answered`]), or, answering the refusal of the command
-    /// `refused`, as a policy's refusal callback's, its id from the refused
-    /// command's ([`refusal_answered`]; decision 14.145).
+    /// `response`, `manager`'s accepted answer to the fact wrapping
+    /// `book`, checked and stamped: its rules version the registered one
+    /// (decision 14.146), each event one of its own
+    /// (`ANGZARR_REASON_UNDECLARED_EVENT`), each output one it sends, to
+    /// the aggregate whose declaration takes its type, and naming a page of
+    /// the book (`ANGZARR_REASON_CAUSE_NOT_IN_BOOK`). Each event is stamped
+    /// for `instance` from `head` on, recorded at `recorded_at`
+    /// ([`Run::recorded_at`]), caused by `trigger`, the page of the book
+    /// the one Record's trigger is (decision 14.168): produced provenance
+    /// naming it, the process manager and its depth + 1, its correlation
+    /// (decision 14.136); each output as a policy's ([`answered`]), or,
+    /// answering the refusal of the command `refused`, as a policy's
+    /// refusal callback's, its id from the refused command's
+    /// ([`refusal_answered`]; decision 14.145). An answer accepting
+    /// nothing is an answer of no events and no outputs.
     fn checked(
         &self,
         manager: &ProcessManagerEntry,
-        book: &EventBook,
+        (book, trigger): (&EventBook, &EventPage),
         (instance, head, recorded_at): (&Cover, u64, prost_types::Timestamp),
-        response: cpb::ProcessManagerResponse,
+        response: cpb::RecordResponse,
         refused: Option<&angzarr_proto::v1::Uuid>,
     ) -> Result<Managed, KernelError> {
+        let accepted = response.accepted.unwrap_or_default();
         // One declaring no state is never snapshotted (decision 14.170).
-        let state = response.state.filter(|_| manager.snapshotted());
+        let state = accepted.state.filter(|_| manager.snapshotted());
         if response.rules_version != manager.rules_version {
             return Err(KernelError::RulesVersionMismatch {
                 stream: Box::new(instance.clone()),
@@ -388,31 +398,21 @@ impl Run<'_> {
             });
         }
         let source = book.cover.clone().unwrap_or_default();
-        let mut pages = Vec::with_capacity(response.events.len());
-        for (sequence, answered_event) in (head..).zip(response.events) {
-            let cause = page_of(book, answered_event.cause.as_ref())
-                .map(|index| &book.pages[index])
-                .ok_or_else(|| {
-                    KernelError::Router(cause_not_in_book(
-                        &manager.name,
-                        book,
-                        answered_event.cause.as_ref(),
-                    ))
-                })?;
-            let event = answered_event.event.unwrap_or_default();
+        let meta = caused_meta(manager, &source, trigger, recorded_at);
+        let mut pages = Vec::with_capacity(accepted.events.len());
+        for (sequence, event) in (head..).zip(accepted.events) {
             manager
-                .owns(event_type(cause), &event)
+                .owns(event_type(trigger), &event)
                 .map_err(KernelError::Router)?;
-            let meta = caused_meta(manager, &source, cause, recorded_at);
             pages.push(EventPage {
                 body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
-                meta: Some(meta),
+                meta: Some(meta.clone()),
                 sequence: Some(Sequence::at(sequence)),
             });
         }
         let mut orders = Vec::new();
         for (page, outputs) in
-            by_cause(&manager.name, book, response.outputs).map_err(KernelError::Router)?
+            by_cause(&manager.name, book, accepted.outputs).map_err(KernelError::Router)?
         {
             let addressed = self
                 .addressed(manager, &source, outputs, refused.is_some())
@@ -445,7 +445,7 @@ impl Run<'_> {
     }
 
     /// `outputs`, `manager`'s for one page of `source`, checked and
-    /// addressed: React's as a policy's React outputs are, each to the
+    /// addressed: a trigger's as a policy's React outputs are, each to the
     /// aggregate whose declaration takes its type ([`check_outputs`]); its
     /// refusal callback's (`refusal`) as a policy's refusal callback's, a
     /// compensation to the trigger's own stream allowed
@@ -596,13 +596,14 @@ impl Run<'_> {
 
 impl Run<'_> {
     /// `delivered`, a command `manager` sent for `book`, refused with
-    /// `refusal` (the target's typed refusal, packed), back to its
-    /// ReactToRefusal (decision 14.136): handed the
+    /// `refusal` (the target's typed refusal, packed), recorded as the
+    /// fact `RecordRefusal` (decisions 14.136 and 14.168): the
     /// refused command with its instance's stream set (the one its
     /// correlation, its trigger's, roots: process-managers.md §3), the
     /// instance's history as loaded now with its head (`next_sequence`,
-    /// where its events are stored from, as React's is) and the time, its
-    /// answer checked and stamped as React's ([`Run::checked`]), its
+    /// where its events are stored from, as a trigger's is) and the time,
+    /// its answer checked and stamped as a trigger's ([`Run::checked`]),
+    /// its events caused by the event that caused the refused command, its
     /// outputs' ids the refused command's (decision 14.145); its events and
     /// outputs in one write, run again on the new head while it loses the
     /// race, then its outputs sent. A retryable failure is run again first
@@ -639,18 +640,19 @@ impl Run<'_> {
             };
             let since = history.snapshot.as_ref().map(Snapshot::plain_sequence);
             let recorded_at = self.recorded_at(&history);
-            let request = cpb::ProcessManagerReactToRefusalRequest {
-                refused: Some(refused.clone()),
+            let request = cpb::RecordRequest {
+                fact: Some(wrapped_refusal(manager, &instance, &refused, delivered)),
                 history: Some(instance_book(&instance, history, head)),
                 recorded_at: Some(recorded_at),
             };
-            let call = || manager.handler.react_to_refusal(&request);
+            let call = || manager.handler.record(&request);
             let (answered, retries) = self.retrying(call).await;
             let answered = answered.map_err(KernelError::Router);
             let checked = answered.and_then(|response| {
                 let refused_id = Some(delivered.command_id());
                 let at = (&instance, head, recorded_at);
-                self.checked(manager, book, at, response, refused_id)
+                let cause = refusal_cause(manager, book, &trigger)?;
+                self.checked(manager, (book, cause), at, response, refused_id)
             });
             let checked = checked.and_then(|managed| self.routable(managed));
             let managed = match checked {
@@ -806,6 +808,99 @@ fn caused_meta(
         Some(recorded_at),
         &manager.rules_version,
     )
+}
+
+/// `book`, one stored event of a source stream (every part of it, upcast),
+/// wrapped as the fact `manager` records on `instance` (decision 14.168;
+/// process-managers.md §1): `RecordTrigger`, produced by the trigger (its
+/// first part, the stored event), the process manager and the trigger's
+/// depth + 1, under the trigger's correlation, its fact_id the trigger's
+/// reaction id with no index ([`angzarr_proto::ids::trigger_fact_id`]).
+/// Never stored: no id of it is a deduplication key.
+fn wrapped_trigger(
+    manager: &ProcessManagerEntry,
+    instance: &Cover,
+    book: &EventBook,
+) -> ReferenceBook {
+    let fact = crate::payload::pack(&cpb::RecordTrigger {
+        trigger: Some(book.clone()),
+    });
+    let trigger = book.pages.first().cloned().unwrap_or_default();
+    let cause = EventRef {
+        stream: book.cover.clone(),
+        sequence: trigger.sequence,
+    };
+    let fact_id = angzarr_proto::ids::trigger_fact_id(&cause, &manager.name).ok();
+    let meta = trigger.meta.unwrap_or_default();
+    let produced = Produced {
+        causation: Some(cause),
+        component: manager.name.clone(),
+        depth: meta.depth() + 1,
+    };
+    wrapped_fact(instance, fact, produced, meta.correlation_id, fact_id)
+}
+
+/// `refused`, the refusal of `delivered`, a command `manager` sent,
+/// wrapped as the fact it records on `instance` (decision 14.168):
+/// `RecordRefusal`, produced as the refused command's own outputs are, by
+/// its trigger, its fact_id the refused command's refusal id with no
+/// index ([`angzarr_proto::ids::refusal_fact_id`]).
+fn wrapped_refusal(
+    manager: &ProcessManagerEntry,
+    instance: &Cover,
+    refused: &angzarr_router::pb::RefusedCommand,
+    delivered: &Identified,
+) -> ReferenceBook {
+    let fact = crate::payload::pack(&cpb::RecordRefusal {
+        refused: Some(refused.clone()),
+    });
+    let fact_id = angzarr_proto::ids::refusal_fact_id(delivered.command_id(), &manager.name).ok();
+    let produced = Produced {
+        causation: delivered.causation().cloned(),
+        component: manager.name.clone(),
+        depth: delivered.depth(),
+    };
+    let correlation = Some(delivered.correlation_id().clone());
+    wrapped_fact(instance, fact, produced, correlation, fact_id)
+}
+
+/// `fact` as the one page a process manager records on `instance`,
+/// `produced` by what it wraps, under `correlation`, with `fact_id`.
+fn wrapped_fact(
+    instance: &Cover,
+    fact: crate::Any,
+    produced: Produced,
+    correlation: Option<angzarr_proto::v1::Uuid>,
+    fact_id: Option<angzarr_proto::v1::Uuid>,
+) -> ReferenceBook {
+    ReferenceBook {
+        cover: Some(instance.clone()),
+        page: Some(FactPage {
+            payload: Some(fact),
+            provenance: Some(fact_page::Provenance::Produced(produced)),
+            fact_id,
+            correlation_id: correlation,
+        }),
+    }
+}
+
+/// The page of `book` that caused the refused command `trigger` names:
+/// what a refusal's events are caused by. None of the book's pages is
+/// `manager`'s bug, ANGZARR_REASON_CAUSE_NOT_IN_BOOK.
+fn refusal_cause<'b>(
+    manager: &ProcessManagerEntry,
+    book: &'b EventBook,
+    trigger: &EventRef,
+) -> Result<&'b EventPage, KernelError> {
+    page_of(book, trigger.sequence.as_ref())
+        .map(|index| &book.pages[index])
+        .ok_or_else(|| {
+            KernelError::Router(cause_not_in_book(
+                &manager.name,
+                book,
+                trigger.sequence.as_ref(),
+            ))
+        })
 }
 
 /// `order` as `origin`'s outbox entry: its id the receiver's dedup key,
