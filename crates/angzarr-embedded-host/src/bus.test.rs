@@ -1228,6 +1228,40 @@ async fn a_failed_read_of_the_stores_identity_fails_a_calls_drive_logged() {
     app.shutdown().await;
 }
 
+/// Why (silent-error audit F11): a serve's failure is logged and counted
+/// (`angzarr.serve_failed`), so an operator's alert on the count fires; a
+/// sync-inline drive's failure, told to the same report callback and the
+/// same log, was not counted, so the alert never fired for an App given
+/// no bus. It is counted once, under the drive's subscription name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_drive_is_counted_as_a_serve_failure() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
+    let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
+        Box::new(Seen::default());
+    let registered = projecting(projector, Scope::aggregate("table"));
+    let app = App::builder(Arc::new(faulty.clone()), registered)
+        .spawn_on(crate::counted::current())
+        .metrics(metrics.clone())
+        .start()
+        .await
+        .expect("the App starts");
+    faulty.fail_identity(1);
+    let at = sampled(1);
+    let call = app.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    call.await.expect("the call's own decision stands");
+
+    let unavailable =
+        angzarr_embedded::KernelError::Store(angzarr_embedded::StoreError::transient(
+            angzarr_embedded::angzarr_ports::Cause::new(angzarr_ports::faulty::INJECTED, []),
+        ));
+    let reason = coded_diagnostic::Diagnostic::code(&unavailable).to_string();
+    assert_eq!(metrics.serve_failures("sync-inline", &reason), 1);
+    app.shutdown().await;
+}
+
 /// What the App's bus over `store` (faulty, for the App alone) hands its
 /// projector `seen`, its rejoins waited on `held` and its reports told to
 /// `reports`.
