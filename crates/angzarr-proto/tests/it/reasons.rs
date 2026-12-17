@@ -130,6 +130,11 @@ const LIVE: &[&str] = &[
     "ANGZARR_REASON_REPUBLISH_AGGREGATE_NOT_OWNED",
     "ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE",
     "ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED",
+    // Decision 14.172 as amended: a self-positioned projector's sequencing
+    // faults, under the coordinator's own kinds.
+    "ANGZARR_REASON_POSITION_MOVED",
+    "ANGZARR_REASON_POSITION_DISCONTINUOUS",
+    "ANGZARR_REASON_POSITION_CONFLICT",
 ];
 
 fn live() -> Vec<&'static str> {
