@@ -13,7 +13,7 @@ use crate::SqliteConnections;
 
 /// `sql`'s one integer answer, on a connection of `pool`.
 async fn answer(pool: &SqlitePool, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .fetch_one(&mut *pool.acquire().await.unwrap())
         .await
         .unwrap()

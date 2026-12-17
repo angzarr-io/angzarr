@@ -16,7 +16,7 @@ use angzarr_ports::angzarr_proto::wire::{self, Shape};
 use angzarr_ports::{StoreError, WireStamp, WireVersion};
 use prost::Message;
 use sea_query::Iden;
-use sea_query_binder::SqlxBinder;
+use sea_query_sqlx::SqlxBinder;
 use sqlx::sqlite::SqliteConnection;
 use sqlx::{Connection, Row};
 
@@ -80,7 +80,7 @@ fn count(counts: &mut ShapeCounts, shape: Shape) {
 
 async fn has_table(conn: &mut SqliteConnection, table: impl Iden) -> Result<bool, StoreError> {
     let (sql, values) = statements::sqlite(&statements::tables_named(&table.to_string()));
-    let found: i64 = sqlx::query_scalar_with(&sql, values)
+    let found: i64 = sqlx::query_scalar_with(sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -95,7 +95,7 @@ async fn rows_of(
         return Ok(0);
     }
     let (sql, values) = statements::sqlite(&statements::rows_in(table));
-    let rows: i64 = sqlx::query_scalar_with(&sql, values)
+    let rows: i64 = sqlx::query_scalar_with(sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -114,7 +114,7 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
     };
     let mut legacy = Vec::new();
     let (sql, values) = statements::sqlite(&statements::stored_pages());
-    let pages = sqlx::query_with(&sql, values)
+    let pages = sqlx::query_with(sql, values)
         .fetch_all(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -159,7 +159,7 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
         }
     }
     let (sql, values) = statements::sqlite(&statements::stored_snapshots());
-    let snapshots = sqlx::query_with(&sql, values)
+    let snapshots = sqlx::query_with(sql, values)
         .fetch_all(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -202,7 +202,7 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
 /// the migration that added the columns, and marked done.
 pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreError> {
     let (sql, values) = statements::sqlite(&statements::backfill_done(WIRE_BACKFILL));
-    let done: i64 = sqlx::query_scalar_with(&sql, values)
+    let done: i64 = sqlx::query_scalar_with(sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -237,7 +237,7 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
 /// `statement` run on `conn`.
 async fn run(conn: &mut SqliteConnection, statement: impl SqlxBinder) -> Result<(), StoreError> {
     let (sql, values) = statements::sqlite(&statement);
-    sqlx::query_with(&sql, values)
+    sqlx::query_with(sql, values)
         .execute(&mut *conn)
         .await
         .map(drop)
@@ -250,7 +250,7 @@ pub(crate) async fn read(conn: &mut SqliteConnection) -> Result<Option<WireStamp
         return Ok(None);
     }
     let (sql, values) = statements::sqlite(&statements::wire_stamp());
-    let row = sqlx::query_with(&sql, values)
+    let row = sqlx::query_with(sql, values)
         .fetch_optional(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -288,7 +288,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         snapshots: 0,
     };
     let (sql, values) = statements::sqlite(&statements::pages_not_of(current));
-    let pages = sqlx::query_with(&sql, values)
+    let pages = sqlx::query_with(sql, values)
         .fetch_all(&mut *tx)
         .await
         .map_err(unavailable)?;
@@ -307,7 +307,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         done.pages += 1;
     }
     let (sql, values) = statements::sqlite(&statements::snapshots_not_of(current));
-    let snapshots = sqlx::query_with(&sql, values)
+    let snapshots = sqlx::query_with(sql, values)
         .fetch_all(&mut *tx)
         .await
         .map_err(unavailable)?;

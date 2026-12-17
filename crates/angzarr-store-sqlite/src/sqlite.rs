@@ -46,10 +46,11 @@ use angzarr_ports::{
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
 use prost_types::Timestamp;
-use sea_query_binder::SqlxBinder;
+use sea_query_sqlx::SqlxBinder;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
-use sqlx::{Connection, Database, Row, Sqlite, Transaction, TransactionManager};
+use sqlx::{Connection, Database, Row, Sqlite, Transaction};
+use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{damaged, no_data_version, unavailable, undecodable, Damage, SqlError};
@@ -125,7 +126,7 @@ impl Conn {
     /// before the call answers ([`Conn::rolled_back`]); a panic, or this
     /// future dropped anywhere before the commit, by dropping the
     /// transaction uncommitted, which rolls it back before its connection
-    /// goes back to the pool (sqlx-core 0.8.6's `Transaction` drop and pool
+    /// goes back to the pool (sqlx-core 0.9.1's `Transaction` drop and pool
     /// return; the invariant is [`pool`]'s).
     async fn written<T>(
         &self,
@@ -180,27 +181,19 @@ impl Conn {
     /// its whole transaction on a connection outside any.
     ///
     /// The dropped transaction's own `ROLLBACK`, queued on the connection's
-    /// thread, runs before this one. sqlx counts the transaction open
-    /// until a `ROLLBACK` of its own succeeds (sqlx-sqlite 0.8.6,
-    /// `Command::Rollback`), so where SQLite ended it first, and sqlx would
-    /// otherwise roll back a transaction that is not there at every later
-    /// take of the connection, one `BEGIN` gives sqlx's `ROLLBACK` a
-    /// transaction to end.
+    /// thread, runs before this one; where SQLite ended the transaction
+    /// first, sqlx's count of it ends there too (sqlx-sqlite 0.9.1,
+    /// `Command::Rollback`, outside any transaction), so the connection
+    /// comes out of the failure outside any. Where it does not (sqlx's
+    /// rollback failed with the transaction still open) and this one fails
+    /// too, that failure is answered.
     async fn rolled_back(&self, conn: &mut SqliteConnection) -> Result<(), StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
         // Fails, harmlessly, where the transaction has ended already.
-        sqlx::query("ROLLBACK").execute(&mut *conn).await.ok();
-        if <Sqlite as Database>::TransactionManager::get_transaction_depth(conn) > 0 {
-            self.sent.fetch_add(2, Ordering::Relaxed);
-            sqlx::query("BEGIN")
-                .execute(&mut *conn)
-                .await
-                .map_err(unavailable)?;
-            <Sqlite as Database>::TransactionManager::rollback(conn)
-                .await
-                .map_err(unavailable)?;
+        match sqlx::query("ROLLBACK").execute(&mut *conn).await {
+            Err(error) if conn.is_in_transaction() => Err(unavailable(error)),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// `body` in one deferred `BEGIN` on a connection of the calls' pool,
@@ -433,7 +426,7 @@ impl SqliteStore {
 /// database: what it says of its result and its failures holds here.
 pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, StoreError> {
     let (sql, values) = statements::sqlite(&statements::integrity_check());
-    let reported: Vec<String> = match sqlx::query_scalar_with(&sql, values)
+    let reported: Vec<String> = match sqlx::query_scalar_with(sql, values)
         .fetch_all(&mut *conn)
         .await
     {
@@ -481,7 +474,7 @@ pub(crate) mod stall;
 /// anything else in its schema.
 pub(crate) async fn empty(conn: &mut SqliteConnection) -> Result<bool, StoreError> {
     let (sql, values) = statements::sqlite(&statements::schema_entries());
-    let entries: i64 = sqlx::query_scalar_with(&sql, values)
+    let entries: i64 = sqlx::query_scalar_with(sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(opening)?;
@@ -498,7 +491,7 @@ type StoredRow = (String, String, Vec<u8>, i64, Vec<u8>);
 pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreError> {
     let (sql, values) =
         statements::sqlite(&statements::backfill_done(statements::EVENTS_META_BACKFILL));
-    let done: i64 = sqlx::query_scalar_with(&sql, values)
+    let done: i64 = sqlx::query_scalar_with(sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -506,7 +499,7 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
         return Ok(());
     }
     let (sql, values) = statements::sqlite(&statements::unfilled());
-    let unfilled: Vec<StoredRow> = sqlx::query_as_with(&sql, values)
+    let unfilled: Vec<StoredRow> = sqlx::query_as_with(sql, values)
         .fetch_all(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -523,14 +516,14 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
         let page = rows::page(&cover, sequence, wire, &bytes)?;
         let fill = statements::fill((aggregate, edition, root), sequence, &page);
         let (sql, values) = statements::sqlite(&fill);
-        sqlx::query_with(&sql, values)
+        sqlx::query_with(sql, values)
             .execute(&mut *conn)
             .await
             .map_err(unavailable)?;
     }
     let ran = statements::backfill_ran(statements::EVENTS_META_BACKFILL);
     let (sql, values) = statements::sqlite(&ran);
-    sqlx::query_with(&sql, values)
+    sqlx::query_with(sql, values)
         .execute(&mut *conn)
         .await
         .map_err(unavailable)?;
@@ -653,7 +646,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn rows(&mut self, statement: impl SqlxBinder) -> Result<Vec<SqliteRow>, StoreError> {
         let (sql, values) = statements::sqlite(&statement);
         self.count();
-        sqlx::query_with(&sql, values)
+        sqlx::query_with(sql, values)
             .fetch_all(&mut *self.conn)
             .await
             .map_err(unavailable)
@@ -663,7 +656,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     async fn execute(&mut self, statement: impl SqlxBinder) -> Result<u64, StoreError> {
         let (sql, values) = statements::sqlite(&statement);
         self.count();
-        let done = sqlx::query_with(&sql, values)
+        let done = sqlx::query_with(sql, values)
             .execute(&mut *self.conn)
             .await
             .map_err(unavailable)?;

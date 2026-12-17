@@ -19,7 +19,8 @@ use std::time::Duration;
 use angzarr_ports::{AppliedMigration, StoreError, Time, WireStamp};
 use file_system::Fs;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoolOptions};
-use sqlx::{ConnectOptions, Connection, Database, Sqlite, TransactionManager};
+use sqlx::{ConnectOptions, Connection, Database, Sqlite};
+use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::unavailable;
@@ -400,7 +401,7 @@ const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
 /// each is taken and held until all `max` are, so none is left to a later
 /// call (or to sqlx's task keeping `min_connections`, which may make some
 /// of them at the same time), then given back, each in this call
-/// (sqlx-core 0.8.6's `PoolConnection::return_to_pool`, the drop's work
+/// (sqlx-core 0.9.1's `PoolConnection::return_to_pool`, the drop's work
 /// run here instead of on a task of the caller's runtime, which a caller
 /// whose runtime ends with the open would drop). Its connections made,
 /// the pool is set to connect through [`NO_VFS`] from then on.
@@ -437,20 +438,20 @@ async fn held(
 /// whatever ends the call. A `Transaction` dropped uncommitted (an error
 /// returned with `?`, a panic unwinding, the call's future dropped between
 /// `BEGIN` and `COMMIT`) queues its `ROLLBACK` on the connection's driver
-/// thread as it drops (sqlx-core 0.8.6, `src/transaction.rs`, `impl Drop
+/// thread as it drops (sqlx-core 0.9.1, `src/transaction.rs`, `impl Drop
 /// for Transaction`: `start_rollback` while it is open), and the
 /// connection goes back to the pool only once its return has run, in
-/// order, behind that: sqlx-core 0.8.6, `src/pool/connection.rs`,
+/// order, behind that: sqlx-core 0.9.1, `src/pool/connection.rs`,
 /// `Floating::return_to_pool` runs `after_release` and then a ping (to
 /// "flush anything time-sensitive like transaction rollbacks") before it
 /// releases the connection to the next caller. A future dropped inside
-/// `begin_with` itself, after its `BEGIN` ran and before the `Transaction`
-/// exists (it awaits a check that the `BEGIN` took), leaves a transaction
-/// nobody owns: the store queues a `ROLLBACK` behind it as it lets the
-/// connection go ([`crate::returns`]), and the ping, behind that, answers
-/// only once it has run. `after_release` here rolls back, and waits for,
-/// whatever is open as the connection comes back, so a rollback that fails
-/// has the pool close the connection (`close_hard`), and closing a
+/// `begin_with` itself is covered by sqlx: the `Transaction` exists, open,
+/// before its `BEGIN` is sent (sqlx-core 0.9.1, `Transaction::begin`), and
+/// a `BEGIN` whose answer is never read is rolled back by the connection's
+/// thread (sqlx-sqlite 0.9.1, `Command::Begin`). `after_release` here
+/// rolls back, and waits for, whatever is open as the connection comes
+/// back (a transaction a host's code began by hand), so a rollback that
+/// fails has the pool close the connection (`close_hard`), and closing a
 /// connection ends its transaction; the pool does not replace it (see
 /// [`held`]). A connection that comes back outside any transaction, every
 /// call that ran to its end, goes back on the ping alone: the rollback

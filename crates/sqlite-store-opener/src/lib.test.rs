@@ -1066,9 +1066,9 @@ fn written_by_82f01b8(home: &Home, path: &Path) {
             .await
             .unwrap();
         for (version, checksum) in CHECKSUMS_82F01B8 {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE _sqlx_migrations SET checksum = x'{checksum}' WHERE version = {version}"
-            ))
+            )))
             .execute(&mut conn)
             .await
             .unwrap();

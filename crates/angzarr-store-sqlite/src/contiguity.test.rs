@@ -44,7 +44,7 @@ async fn insert(
         "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
          VALUES {values}"
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for sequence in sequences {
         let bytes = page(u64::try_from(*sequence).unwrap_or(0), 1).encode_to_vec();
         query = query
