@@ -1158,6 +1158,131 @@ fn a_failed_resequenced_reattempt_parks_nothing() {
     );
 }
 
+/// Account 1's deposit of `cents` (command id `id`) handled by `kernel`
+/// over `keeping`'s store, the keeper failing on it when `fails`.
+fn deposited(
+    keeping: &Keeping,
+    kernel: &Kernel<'_>,
+    (cents, id, t): (i64, u128, i64),
+    fails: bool,
+) {
+    keeping.keeper.failing.store(fails, SeqCst);
+    let deposit = deposit(1, cents, id);
+    let _handled = (kernel.handle::<Account, _>(&keeping.store, deposit, &at(t))).ready();
+    keeping.keeper.failing.store(false, SeqCst);
+}
+
+/// `keeping`'s keeper under PARK.
+fn parking(keeping: &Keeping) -> Kernel<'_> {
+    Kernel::new(&keeping.registry)
+        .log_with(&keeping.log)
+        .on_retryable(no_retries())
+        .on_handler_failure(OnHandlerFailure::Park)
+}
+
+/// Every letter `keeping`'s store keeps, in id order.
+fn kept_all(keeping: &Keeping) -> Vec<KeptLetter> {
+    (keeping
+        .kernel()
+        .list_dead_letters(&keeping.store, None, usize::MAX))
+    .ready()
+    .unwrap()
+}
+
+/// Decision 14.168 (event-receivers.md §4.2; C-1249): a resequenced
+/// replay of a stream another letter parks is HELD, never failed: recorded
+/// PENDING, warned, held_by the letter parking the stream, nothing handed;
+/// asked again it answers that record and records nothing new. When the
+/// parking letter's replay lands the stream is caught up first (the event
+/// dropped while it was parked), and then the held replay runs and is
+/// recorded APPLIED, held by no letter. Guards a reattempt run ahead of
+/// the event that parks its stream, out of order a second time.
+#[test]
+fn a_resequenced_replay_of_a_parked_stream_is_held_and_runs_once_released() {
+    let keeping = Keeping::new();
+    let skipping = keeping.kernel();
+    deposited(&keeping, &skipping, (5, 3, 20), true);
+    let parking = parking(&keeping);
+    deposited(&keeping, &parking, (6, 4, 21), true);
+    deposited(&keeping, &parking, (7, 5, 22), false);
+    let [first, second] = kept_all(&keeping).try_into().expect("two letters");
+    assert!(keeping.recorded().is_empty(), "nothing booked yet");
+    let reacts = keeping.keeper.reacts.load(SeqCst);
+
+    let held = (parking.replay_dead_letter(&keeping.store, first.id, &at(30))).ready();
+    let held = held.unwrap().answer.replay;
+    assert_eq!(held.outcome, ReplayOutcome::Pending);
+    assert_eq!(held.held_by, Some(second.id), "held by the parking letter");
+    assert_eq!(held.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    assert_eq!(keeping.keeper.reacts.load(SeqCst), reacts, "nothing handed");
+    let again = (parking.replay_dead_letter(&keeping.store, first.id, &at(31))).ready();
+    assert_eq!(again.unwrap().answer.replay, held, "that record answered");
+    let kept = parking
+        .dead_letter(&keeping.store, first.id)
+        .ready()
+        .unwrap();
+    assert_eq!(
+        kept.replays,
+        std::slice::from_ref(&held),
+        "nothing new recorded"
+    );
+
+    let released = (parking.replay_dead_letter(&keeping.store, second.id, &at(32))).ready();
+    let released = released.unwrap();
+    assert_eq!(released.answer.replay.outcome, ReplayOutcome::Applied);
+    assert!(matches!(released.caught_up, Some(Ok(_))), "{released:?}");
+    assert_eq!(
+        keeping.recorded(),
+        [3, 4, 2],
+        "the parking letter's event, the one dropped behind it, then the held one"
+    );
+    let ran = parking
+        .dead_letter(&keeping.store, first.id)
+        .ready()
+        .unwrap();
+    let [replay] = ran.replays.as_slice() else {
+        panic!("decided in place: {ran:?}");
+    };
+    assert_eq!(replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(replay.held_by, None, "held by no letter");
+    assert_eq!(
+        replay.replayed_at, held.replayed_at,
+        "asked for when it was"
+    );
+    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+}
+
+/// Decision 14.168 (event-receivers.md §4.2; C-1250): the replays one park
+/// holds run in the order they were asked for (replayed_at, then letter
+/// id), whatever order their events came in, once the stream is released,
+/// here by deleting the parking letter. Guards held replays run in letter
+/// or event order, which is not the operator's.
+#[test]
+fn held_replays_run_in_the_order_they_were_asked_for() {
+    let keeping = Keeping::new();
+    let skipping = keeping.kernel();
+    deposited(&keeping, &skipping, (5, 3, 20), true);
+    deposited(&keeping, &skipping, (6, 4, 21), true);
+    let parking = parking(&keeping);
+    deposited(&keeping, &parking, (7, 5, 22), true);
+    let [earlier, later, parked] = kept_all(&keeping).try_into().expect("three letters");
+    for (letter, t) in [(&later, 30), (&earlier, 31)] {
+        let held = (parking.replay_dead_letter(&keeping.store, letter.id, &at(t))).ready();
+        assert_eq!(held.unwrap().answer.replay.outcome, ReplayOutcome::Pending);
+    }
+    let deleted = (parking.delete_dead_letter(&keeping.store, parked.id, &at(32))).ready();
+    assert!(matches!(deleted.unwrap().caught_up, Some(Ok(_))));
+    assert_eq!(keeping.recorded(), [3, 2], "asked-for order");
+    for letter in [&earlier, &later] {
+        let ran = parking
+            .dead_letter(&keeping.store, letter.id)
+            .ready()
+            .unwrap();
+        let outcomes: Vec<_> = ran.replays.iter().map(|r| r.outcome).collect();
+        assert_eq!(outcomes, [ReplayOutcome::Applied], "{ran:?}");
+    }
+}
+
 /// The reason code of `replay`'s why.
 fn why_code(replay: &angzarr_ports::Replay) -> &str {
     match &replay.why {
