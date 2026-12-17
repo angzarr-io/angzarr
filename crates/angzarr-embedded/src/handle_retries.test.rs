@@ -637,9 +637,7 @@ impl angzarr_router::router::PolicyComponent for FactToLedger {
 /// is not the destination's bug: it is never parked within the retry
 /// policy's cap (decision 14.148), and the fact stays owed in the outbox,
 /// the policy's position past its trigger with the outbox write (decision
-/// 14.118), to send the fact again: the bus holds the trigger and relays
-/// the fact again at each of its deliveries, each run to the kernel's cap,
-/// and past the bus's last the fact is still owed.
+/// 14.118), to send the fact again.
 #[test]
 fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
     let mut registry = crate::Registry::new();
@@ -667,11 +665,7 @@ fn a_policys_fact_its_unreachable_destination_fails_holds_the_policy() {
             &at(30),
         )
         .ready();
-    assert_eq!(
-        waits.waited().len(),
-        3 * 2 + 2,
-        "retried twice in each of the bus's three deliveries, held twice between them"
-    );
+    assert_eq!(waits.waited().len(), 2, "retried");
     assert!(
         log.letters().is_empty(),
         "never parked: {:?}",
@@ -1048,26 +1042,16 @@ async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
     }
 }
 
-/// `step`, a store failure mid-step, never retried in place nor
-/// dead-lettered: the ledger's write attempted once in each of the bus's
-/// `deliveries` of the trigger, the bus's waits between them alone, and
-/// its output still owed.
-fn held_without_a_letter(step: &MidStep, deliveries: usize) {
+/// `step`, a store failure mid-step, neither retried nor dead-lettered:
+/// the ledger's write attempted once, and its output still owed.
+fn held_without_a_letter(step: &MidStep) {
     assert!(
         step.letters.is_empty(),
         "no dead letter: {:?}",
         step.letters
     );
-    assert_eq!(
-        step.waited.len(),
-        deliveries - 1,
-        "no retry in place: {:?}",
-        step.waited
-    );
-    assert_eq!(
-        step.ledger, deliveries,
-        "the ledger's write attempted once a delivery"
-    );
+    assert_eq!(step.waited, [], "no retry in place");
+    assert_eq!(step.ledger, 1, "the ledger's write attempted once");
     assert_eq!(step.owed, 1, "the deposit's output still owed");
 }
 
@@ -1091,15 +1075,13 @@ async fn a_store_lost_mid_step_is_neither_retried_in_place_nor_dead_lettered() {
         "the serve ends on the lost store: {:?}",
         step.drove
     );
-    held_without_a_letter(&step, 1);
+    held_without_a_letter(&step);
 }
 
 /// C-1192, decision 14.164 (health.md section 5): damage is the store's,
-/// never the handler's: a step that met it is never retried in place nor
-/// dead-lettered for it; its delivery is held, as any store failure
-/// inside a delivery is, so its owed output holds its trigger, handed
-/// again by the bus to its cap and passed there; an operator repairs or
-/// restores the store. The output stays owed.
+/// never the handler's: a step that met it is held, never dead-lettered
+/// for it, and never retried in hope; an operator repairs or restores the
+/// store. The output stays owed.
 #[tokio::test]
 async fn a_store_damaged_mid_step_is_neither_retried_nor_dead_lettered() {
     let damaged = crate::StoreError::Damaged {
@@ -1107,13 +1089,12 @@ async fn a_store_damaged_mid_step_is_neither_retried_nor_dead_lettered() {
     };
     let step = against_a_store_failing(damaged).await;
     let outcomes: Vec<_> = step.reported.iter().map(|f| f.outcome).collect();
-    let (held, passed) = (angzarr_bus::Outcome::Held, angzarr_bus::Outcome::Passed);
     assert_eq!(
         outcomes,
-        [held, held, passed],
-        "held to the bus's cap, its output owed, then passed"
+        [angzarr_bus::Outcome::Passed],
+        "its position past with its outbox write, the output owed"
     );
-    held_without_a_letter(&step, 3);
+    held_without_a_letter(&step);
 }
 
 /// A policy whose business code is away: every event it is handed fails

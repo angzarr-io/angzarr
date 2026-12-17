@@ -226,8 +226,9 @@ impl From<Cause> for Fault {
 pub enum Answer {
     /// Handled: the position moves past it.
     Handled,
-    /// Failed and dead-lettered (its letter kept): the position moves past
-    /// it all the same.
+    /// Failed, and the position moves past it all the same: its failure
+    /// dead-lettered (its letter kept), or an output of the handler's left
+    /// owed in an outbox, sent again by the handler's runtime.
     Passed(Fault),
     /// Failed and held: the position stays, and it is delivered again.
     Held(Fault),

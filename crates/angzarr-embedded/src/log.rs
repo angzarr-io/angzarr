@@ -71,7 +71,9 @@
 //!   ([`REASON`]) and its code and args ([`ERROR`]). An item failed names
 //!   its stream ([`STREAM`]), its sequence ([`SEQUENCE`], when it has one)
 //!   and what became of it ([`OUTCOME`]: `held`, handed again after its
-//!   retry delay, and `passed`, dead-lettered and passed, at warn;
+//!   retry delay, and `passed`, its position past it, not handed again,
+//!   at warn (its failure dead-lettered, or a policy's or process
+//!   manager's output owed in the outbox, logged under [`RELAY`]);
 //!   `dead_lettered`, dead-lettered with its stream held, at error). A
 //!   subscription not started (its marks unread, or its restart cursor
 //!   one the change feed no longer keeps, its start's catch-up skipped)
@@ -96,6 +98,18 @@
 //!   dead-lettered or left owed again. At warn under [`RELAY`], naming the
 //!   owner ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its
 //!   code and args ([`ERROR`]).
+//!
+//! - an output left owed in the outbox (never dead-lettered): a policy's
+//!   or a process manager's output whose step failed past the kernel's
+//!   retries and is held to send again (a fact not recorded, a failure
+//!   the kernel would run again), or one owed behind an earlier owed
+//!   output to the same target, unsent. It holds only its target: its
+//!   owner's later outputs to that target wait behind it, its source
+//!   stream and its other targets go on. It is resent at its owner's next
+//!   step, first, and when its subscription is next opened. At warn under
+//!   [`RELAY`], naming the owner ([`COMPONENT`]), the target ([`STREAM`])
+//!   and, for a failed one, its code ([`REASON`]) and its code and args
+//!   ([`ERROR`]).
 //!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
@@ -485,6 +499,33 @@ pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
         error = %failure,
         "a relayed step of owed output failed",
     );
+}
+
+/// An output of `owner`'s to `target` left owed in the outbox, until it is
+/// resent, at warn under [`RELAY`]: its step's `failure` (the kernel ran
+/// it to its retries and holds it to send again), or none for one owed
+/// behind an earlier output to the same target, unsent. It is not
+/// dead-lettered: it is resent at `owner`'s next step, before anything of
+/// that step's, and when its subscription is next opened (a serve's
+/// start, each drive).
+pub(crate) fn output_owed(owner: &str, target: &Cover, failure: Option<&dyn Diagnostic>) {
+    let target = cover_text(target);
+    match failure {
+        Some(failure) => tracing::warn!(
+            target: RELAY,
+            component = %owner,
+            stream = %target,
+            reason = %failure.code(),
+            error = %failure,
+            "an output owed until it is resent",
+        ),
+        None => tracing::warn!(
+            target: RELAY,
+            component = %owner,
+            stream = %target,
+            "an output owed behind an earlier owed output to its target",
+        ),
+    }
 }
 
 /// A snapshot of `stream` the store refused to write, `refused`, at warn

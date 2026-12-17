@@ -155,6 +155,10 @@ pub struct RuntimeMemory {
     /// The turns every bus driven over the store takes, and a SIMPLE
     /// call's hand to the projectors it names ([`RuntimeMemory::turns`]).
     turns: angzarr_bus::Turns,
+    /// The outbox owners (policies and process managers a bus serves)
+    /// whose relay left an output owed in this runtime: each step of one
+    /// sends what it owes first ([`RuntimeMemory::owes`]).
+    owing: Mutex<BTreeSet<String>>,
 }
 
 /// The buses served over a [`RuntimeMemory`].
@@ -187,6 +191,24 @@ impl RuntimeMemory {
 
     fn lock(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn owing(&self) -> MutexGuard<'_, BTreeSet<String>> {
+        self.owing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `owner`'s relay left an output owed in this runtime, not
+    /// known sent since.
+    pub(crate) fn owes(&self, owner: &str) -> bool {
+        self.owing().contains(owner)
+    }
+
+    /// `owner` left an output owed (`true`), or owes none it knows of.
+    pub(crate) fn owing_now(&self, owner: &str, owes: bool) {
+        match owes {
+            true => self.owing().insert(owner.to_string()),
+            false => self.owing().remove(owner),
+        };
     }
 
     /// The store's turns on a handler and a stream (decision 14.171, the

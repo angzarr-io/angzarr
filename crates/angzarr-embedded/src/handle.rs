@@ -1937,6 +1937,10 @@ struct Run<'k> {
     /// Who handed the step: a failure follows its setting only when
     /// served ([`Driver`](super::driver::Driver)).
     driver: super::driver::Driver,
+    /// Each outbox owner's targets an output of it was left owed to in
+    /// this run: its later outputs to one wait behind it, unsent
+    /// ([`Run::relay_entries`]).
+    owed_to: Vec<(String, Cover)>,
 }
 
 /// What the originating command's step came to.
@@ -2151,6 +2155,7 @@ impl<'k> Run<'k> {
             metrics: kernel.metrics,
             replaying: kernel.replaying.clone(),
             driver: super::driver::Driver::Served,
+            owed_to: Vec::new(),
         }
     }
 

@@ -491,11 +491,15 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 /// and the request the callback was handed is dead-lettered whole
 /// (rejected_refusal; decision 14.151).
 ///
-/// **Each output commits on its own.** A policy's outputs for one event
-/// are dispatched in the order it answers them, each a step of its own:
-/// one that fails never holds back the ones after it, which commit
-/// whatever came of it, and a later one may commit while an earlier one
-/// is still owed and sent again. Code that needs one output committed
+/// **Each output commits on its own, holding only its target.**
+/// A policy's outputs for one event are dispatched in the order it answers them, each a step of
+/// its own. One whose step fails past the kernel's retries and is held
+/// to send again (a fact not recorded) stays owed in the outbox, never
+/// dead-lettered, and holds only its own target: later outputs to that
+/// target wait behind it, unsent, so a target records them in order,
+/// while outputs to other targets, and the source stream's later events,
+/// go on. It is resent at the next step, first, and when the
+/// subscription is next opened. Code that needs one output committed
 /// before another chains them: it sends the first, and reacts to the
 /// event that output records by sending the second.
 ///

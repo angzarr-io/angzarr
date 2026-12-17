@@ -78,41 +78,47 @@ impl Run<'_> {
 
     /// [`Run::relay_owed`] for `owner` alone: a process manager, the
     /// registry's or a bus's, or a policy a bus serves.
+    ///
+    /// Each target's entries are sent in their order, and one left owed
+    /// holds the target's later ones unsent ([`Run::relay_entries`]); the
+    /// runtime's memory learns whether `owner` still owes any
+    /// ([`RuntimeMemory::owes`]).
     pub(super) async fn relay_owed_of<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
     ) -> Result<(), Failed> {
-        self.relay_owed_matching(port, owner, None).await
+        let relayed = self.relay_each_owed(port, owner).await;
+        let still = self.owed_to.iter().any(|(name, _)| name == owner.name());
+        self.memory
+            .owing_now(owner.name(), still || relayed.is_err());
+        relayed
     }
 
-    /// [`Run::relay_owed_of`] for the entries `owner` wrote for one
-    /// trigger alone, the event `at` (its stream and sequence): what a bus
-    /// relays when it hands a held trigger again.
-    pub(super) async fn relay_owed_at<S: Store>(
+    /// What `owner`, a policy or a process manager a bus serves, left
+    /// owed, sent before its step sends anything of its own, when the
+    /// runtime's memory says it owes any ([`RuntimeMemory::owes`]): an
+    /// output owed to a target is resent at the owner's next step, and
+    /// holds that step's outputs to the same target behind it.
+    pub(super) async fn relay_owed_first<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
-        at: (&Cover, u64),
     ) -> Result<(), Failed> {
-        self.relay_owed_matching(port, owner, Some(at)).await
+        match self.memory.owes(owner.name()) {
+            true => self.relay_owed_of(port, owner).await,
+            false => Ok(()),
+        }
     }
 
-    /// [`Run::relay_owed_of`], of the entries whose trigger is `only`,
-    /// when it names one.
-    async fn relay_owed_matching<S: Store>(
+    async fn relay_each_owed<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
-        only: Option<(&Cover, u64)>,
     ) -> Result<(), Failed> {
         let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
         let mut failed = None;
-        let owed = port.owed(owner.name()).await.map_err(store)?;
-        let matching = owed
-            .into_iter()
-            .filter(|entry| only.is_none_or(|at| triggered_at(entry, at)));
-        for entry in matching {
+        for entry in port.owed(owner.name()).await.map_err(store)? {
             let order = match Order::unpacked(&entry.message) {
                 Ok(Some(order)) => order,
                 Ok(None) => continue,
@@ -483,10 +489,15 @@ impl Run<'_> {
     /// it, each entry cleared once its step is done, with the dead letters
     /// the step raised ([`StorePort::clear_entry`]). Of the failures, a
     /// store failure whatever failed before it, else the first
-    /// ([`keep_failure`]). The outputs are dispatched in order and commit
-    /// independently: one failed or left owed never holds back a later
-    /// one, so an owner that needs commit order chains its outputs
-    /// ([`crate::Policy`], [`crate::ProcessManager`]).
+    /// ([`keep_failure`]).
+    ///
+    /// The outputs are dispatched in order and commit independently, each
+    /// holding only its own target: one its step leaves owed is logged
+    /// ([`crate::log::output_owed`]) and holds the owner's later outputs
+    /// to that target unsent, owed behind it, in this run, while its
+    /// outputs to other targets go on. An owner that needs commit order
+    /// across targets chains its outputs ([`crate::Policy`],
+    /// [`crate::ProcessManager`]).
     pub(super) async fn relay_entries<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -498,6 +509,11 @@ impl Run<'_> {
     ) -> Result<(), Failed> {
         let mut failed = None;
         for (order, entry) in orders.into_iter().zip(entries) {
+            if self.owes_to(owner, order.cover()) {
+                // Owed behind an earlier output to its target: unsent.
+                crate::log::output_owed(owner.name(), order.cover(), None);
+                continue;
+            }
             let mut path = path.to_vec();
             path.push(Step {
                 stream: order.cover().clone(),
@@ -518,11 +534,23 @@ impl Run<'_> {
                     failed = Some(keep_failure(failed, (path.clone(), store)));
                 }
             }
+            if let (false, Some(error)) = (done, &error) {
+                crate::log::output_owed(owner.name(), order.cover(), Some(error));
+                self.owed_to
+                    .push((owner.name().to_string(), order.cover().clone()));
+                self.memory.owing_now(owner.name(), true);
+            }
             if let Some(error) = error {
                 failed = Some(keep_failure(failed, (path, error)));
             }
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Whether an output of `owner`'s to `target` was left owed in this
+    /// run.
+    fn owes_to(&self, owner: OutboxOwner<'_>, target: &Cover) -> bool {
+        (self.owed_to.iter()).any(|(name, owed)| name == owner.name() && owed == target)
     }
 
     /// `order`'s step, `owner`'s output for `book` (its outbox `entry`),
@@ -968,14 +996,6 @@ fn refusal_cause<'b>(
 
 /// `order` as `origin`'s outbox entry: its id the receiver's dedup key,
 /// its stamped book its message, in its trigger's edition.
-/// Whether `entry` was written for the event `at` (its stream and
-/// sequence).
-pub(super) fn triggered_at(entry: &OutboxEntry, (stream, sequence): (&Cover, u64)) -> bool {
-    let trigger = &entry.trigger;
-    trigger.stream.as_ref() == Some(stream)
-        && trigger.sequence.as_ref().map(|at| at.sequence) == Some(sequence)
-}
-
 pub(super) fn entry(origin: &str, order: &Order) -> OutboxEntry {
     let id = (order.id())
         .and_then(|id| id.to_bytes().ok())

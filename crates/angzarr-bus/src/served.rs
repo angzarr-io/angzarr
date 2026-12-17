@@ -35,8 +35,10 @@ pub enum Outcome {
     /// Held: it will be handed again, after its retry delay. A held item
     /// holds its stream: nothing after it is handed meanwhile.
     Held,
-    /// Dead-lettered and passed: its letter is kept and the stream's
-    /// position is past it; it is not handed again, and the stream goes on.
+    /// Passed: the stream's position is past it; it is not handed again,
+    /// and the stream goes on. Its failure is dead-lettered, its letter
+    /// kept, or, for a handler whose outputs go through an outbox, is an
+    /// output left owed there, sent again by the handler's runtime.
     Passed,
     /// Dead-lettered, and its stream stays held where it was: a delivery
     /// waiting on a sequence no source has, given up at the retry cap. It is

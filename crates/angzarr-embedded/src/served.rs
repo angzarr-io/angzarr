@@ -44,64 +44,21 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
         port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
-        let run = Run::new(self, &sampled, &letters).driven_by(driver);
+        let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
+        let owner = OutboxOwner::Policy(policy);
+        let earlier = run.relay_owed_first(&mut port, owner).await;
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(&mut port, run, policy, marked)).await;
-        let at = (source, page.plain_sequence());
-        Self::letters_kept((&mut port, &letters), at, reacted).await
-    }
-
-    /// What `owner`, a policy or a process manager a bus serves, still owes
-    /// of the event `at` (its stream and sequence), relayed again
-    /// ([`Run::relay_owed_at`]), `sampled`, run by `driver`: what a bus
-    /// does when it hands again a trigger it held for an output left owed
-    /// (`KernelDispatch::react`), the step itself not run again, its
-    /// position past the trigger since its outbox write. Answered as
-    /// [`Kernel::react_served`] answers its relay: what the relayed steps
-    /// recorded, or their failure, a store failure whatever failed before
-    /// it; an entry not done stays owed ([`Kernel::owes`]).
-    pub(crate) async fn relay_held<S: Store>(
-        &self,
-        store: &S,
-        owner: OutboxOwner<'_>,
-        at: (&Cover, u64),
-        (sampled, driver): (Sampled, Driver),
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
-        let relayed = run.relay_owed_at(&mut port, owner, at).await;
-        let settled = self.settled(run, &mut port, relayed).await;
-        Self::letters_kept((&mut port, &letters), at, settled).await
-    }
-
-    /// Whether `owner` still owes an output of the event `at` (its stream
-    /// and sequence): an outbox entry it wrote for it, not cleared.
-    pub(crate) async fn owes<S: Store>(
-        &self,
-        store: &S,
-        owner: &str,
-        at: (&Cover, u64),
-    ) -> Result<bool, StoreError> {
-        let letters = CallLetters::new(self.dead_letters, None);
-        let owed = self.port(store, &letters).owed(owner).await?;
-        Ok(owed
-            .iter()
-            .any(|entry| process_manager::triggered_at(entry, at)))
-    }
-
-    /// `reacted`, a served step's answer on the event `at`, once what it
-    /// raised and did not keep yet (its handler's bug with the position
-    /// held, its answer refused) is kept: it has no caller left, so it is
-    /// kept in the store, placed at the trigger, as an inline step's is. A
-    /// store failure keeping it is the step's answer over its own failure:
-    /// a lost letter is never hidden behind the failure it records.
-    async fn letters_kept<S: Store>(
-        (port, letters): (&mut StorePort<'_, S>, &CallLetters<'_>),
-        at: (&Cover, u64),
-        reacted: Result<Recorded, Failure<Infallible>>,
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let kept = port.write_letters(Some(at)).await;
+        let reacted = owed_first(policy.name(), earlier, reacted);
+        // What the step raised and did not keep yet (its policy's bug with
+        // the position held, its answer refused) has no caller left: kept
+        // in the store, placed at the trigger, as an inline step's is. A
+        // store failure keeping it is the step's answer over its own
+        // failure: a lost letter is never hidden behind the failure it
+        // records.
+        let kept = port
+            .write_letters(Some((source, page.plain_sequence())))
+            .await;
         let reacted = match kept {
             Ok(()) => reacted,
             Err(e) => Err(keep_failure(
@@ -417,6 +374,7 @@ impl<'k> Kernel<'k> {
                 .map(|_| Recorded::default())
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)));
         }
+        let earlier = (run.relay_owed_first(&mut port, OutboxOwner::Manager(manager))).await;
         let stepped = match run.parts(source, page, &[]).await {
             Ok(parts) => {
                 let step = run.run_manager(&mut port, manager, source, (recorded, &parts), &[]);
@@ -424,7 +382,8 @@ impl<'k> Kernel<'k> {
             }
             Err(failed) => Err(failed),
         };
-        self.settled(run, &mut port, stepped).await
+        let settled = self.settled(run, &mut port, stepped).await;
+        owed_first(&manager.name, earlier, settled)
     }
 
     /// Keep the dead letter of `component`'s (a subscription's) delivery at
@@ -504,6 +463,30 @@ impl Run<'_> {
 /// The trigger `delivered`, a policy's reaction, answers.
 fn trigger_of(delivered: &Identified) -> EventRef {
     delivered.causation().cloned().unwrap_or_default()
+}
+
+/// `stepped`, a served step's answer, with what sending its owner's owed
+/// outputs first came to ([`Run::relay_owed_first`], `earlier`): a store
+/// lost for good there is the step's answer, whatever failed in the step,
+/// so the serve ends on it (decision 14.164); any other failure is
+/// logged, naming `owner` ([`crate::log::relay_failed`]), its output owed
+/// again, and the step's answer stands, since that failure is the earlier
+/// trigger's output's, reported when it was first left owed.
+fn owed_first(
+    owner: &str,
+    earlier: Result<(), Failed>,
+    stepped: Result<Recorded, Failure<Infallible>>,
+) -> Result<Recorded, Failure<Infallible>> {
+    match earlier {
+        Ok(()) => stepped,
+        Err((_, StepError::Kernel(error @ KernelError::Store(StoreError::Lost { .. })))) => {
+            Err(keep_failure(stepped.err(), Failure::Kernel(error)))
+        }
+        Err((_, own)) => {
+            crate::log::relay_failed(owner, &own);
+            stepped
+        }
+    }
 }
 
 /// What a bus is answered for a step that failed on `error`, a store
