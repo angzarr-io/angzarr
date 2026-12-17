@@ -1313,13 +1313,18 @@ async fn a_store_lost_under_a_starts_lift_ends_the_start_with_liveness_down() {
             ..AngzarrDeadLetter::default()
         },
     };
+    let parks = [angzarr_embedded::angzarr_ports::Park {
+        stream: angzarr_embedded::StreamRef::try_from(&letter.stream).expect("a stream"),
+        letter: 0,
+    }];
     let kept = Write {
         dead_letters: std::slice::from_ref(&letter),
+        parks: &parks,
         ..Write::by(SEEN)
     };
     EventStore::write(&store, kept)
         .await
-        .expect("the letter kept");
+        .expect("the letter kept, parking its stream");
     let faulty = FaultyStore::new(store.clone());
     let lost = angzarr_embedded::StoreError::Lost {
         cause: Cause::new("x-file-moved", []),

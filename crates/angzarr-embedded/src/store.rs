@@ -177,15 +177,52 @@ pub(crate) async fn write_owned_letters<S: EventStore>(
     store: &S,
     letters: &[DeadLetter],
 ) -> Result<(), StoreError> {
+    write_parking_letters(store, letters, None).await
+}
+
+/// [`write_owned_letters`], each letter of `park`'s handler parking its
+/// stream in the same write (decision 14.168: PARK is state the
+/// coordinator writes with the failure's letter).
+pub(crate) async fn write_parking_letters<S: EventStore>(
+    store: &S,
+    letters: &[DeadLetter],
+    park: Option<Parking<'_>>,
+) -> Result<(), StoreError> {
     let component = |l: &DeadLetter| l.letter.source_component.clone();
     for run in letters.chunk_by(|a, b| component(a) == component(b)) {
+        let owner = run[0].letter.source_component.as_str();
+        let parks = parks_of(run.len(), owner, park)?;
         let write = Write {
             dead_letters: run,
-            ..Write::by(&run[0].letter.source_component)
+            parks: &parks,
+            ..Write::by(owner)
         };
         store.write(write).await?;
     }
     Ok(())
+}
+
+/// A handler's stream to park, by the letters its failure raised.
+#[derive(Clone, Copy)]
+pub(crate) struct Parking<'p> {
+    pub(crate) handler: &'p str,
+    pub(crate) stream: &'p Cover,
+}
+
+/// The parks of `count` letters of `owner`'s: each parks `park`'s stream
+/// when `owner` is its handler; none otherwise.
+fn parks_of<'p>(
+    count: usize,
+    owner: &str,
+    park: Option<Parking<'p>>,
+) -> Result<Vec<angzarr_ports::Park<'p>>, StoreError> {
+    let Some(park) = park.filter(|park| park.handler == owner) else {
+        return Ok(Vec::new());
+    };
+    let stream = StreamRef::try_from(park.stream)?;
+    Ok((0..count)
+        .map(|letter| angzarr_ports::Park { stream, letter })
+        .collect())
 }
 
 /// The store operations a step makes, keyed by the wire `Cover` the kernel
@@ -458,29 +495,37 @@ impl<S: Store> StorePort<'_, S> {
         &mut self,
         trigger: Option<(&Cover, u64)>,
     ) -> Result<(), StoreError> {
-        let letters = self.letters.place(trigger);
-        write_owned_letters(self.store, &letters).await
+        self.park_letters(trigger, None).await
     }
 
-    /// Whether `handler`'s stream `stream` is parked at `position`: a
-    /// letter it failed on as the receiver sits there (decision 14.163;
-    /// `angzarr_ports::letter_holds`). Never, on a store that keeps no
-    /// letters ([`EventStore::letter_reads`]).
+    /// [`StorePort::write_letters`], the letters of `park`'s handler
+    /// parking its stream in the same write (decision 14.168).
+    pub(crate) async fn park_letters(
+        &mut self,
+        trigger: Option<(&Cover, u64)>,
+        park: Option<Parking<'_>>,
+    ) -> Result<(), StoreError> {
+        let letters = self.letters.place(trigger);
+        write_parking_letters(self.store, &letters, park).await
+    }
+
+    /// Whether `handler`'s stream `stream` is parked: its park mark names
+    /// a letter (decision 14.168; `angzarr_ports::parked`). Never, on a
+    /// store that keeps no letters ([`EventStore::letter_reads`]).
     pub(crate) async fn parked(
         &mut self,
         handler: &str,
         stream: &Cover,
-        position: u64,
     ) -> Result<bool, StoreError> {
         let Some(letters) = self.store.letter_reads() else {
             return Ok(false);
         };
         let stream = StreamRef::try_from(stream)?;
-        angzarr_ports::letter_holds(letters, handler, stream, position).await
+        angzarr_ports::parked(letters, handler, stream).await
     }
 
-    /// The streams of `sources` `handler` holds by its letters
-    /// (`angzarr_ports::held_by_letters`): none, on a store that keeps no
+    /// The streams of `sources` `handler` has parked
+    /// (`angzarr_ports::held_by_marks`): none, on a store that keeps no
     /// letters.
     pub(crate) async fn held_streams(
         &mut self,
@@ -491,7 +536,7 @@ impl<S: Store> StorePort<'_, S> {
             return Ok(Vec::new());
         };
         let sources = sources.iter().map(String::as_str);
-        angzarr_ports::held_by_letters(letters, self.store, handler, sources).await
+        angzarr_ports::held_by_marks(letters, handler, sources).await
     }
     /// A process manager's step's one write (decision 14.118): `owner`'s
     /// events `pages` appended to its instance's stream at `expected`, its
@@ -548,6 +593,7 @@ impl<S: Store> StorePort<'_, S> {
         owner: &str,
         id: &angzarr_ports::Uuid,
         trigger: Option<(&Cover, u64)>,
+        park: Option<&Cover>,
     ) -> Result<(), StoreError> {
         let letters = self.letters.place_entry(trigger, Some(*id));
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
@@ -557,9 +603,15 @@ impl<S: Store> StorePort<'_, S> {
         if let (true, Some(outbox)) = (own.is_empty(), self.store.outbox()) {
             return outbox.clear(owner, cleared).await.map(drop);
         }
+        let parking = park.map(|stream| Parking {
+            handler: owner,
+            stream,
+        });
+        let parks = parks_of(own.len(), owner, parking)?;
         let write = Write {
             cleared,
             dead_letters: &own,
+            parks: &parks,
             ..Write::by(owner)
         };
         self.store.write(write).await.map(drop)

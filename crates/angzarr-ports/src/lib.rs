@@ -136,7 +136,7 @@ pub use migrate::{
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
 pub use readiness::{
-    held_at_failure, held_by_letters, letter_holds, Against, CountsAgainst, Holds, LetterCount,
+    held_at_failure, held_by_marks, parked, Against, CountsAgainst, Holds, LetterCount,
     LetterCounts,
 };
 pub use runtime_store::{RuntimeStore, Suspension};

@@ -2332,6 +2332,38 @@ async fn a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_a
     assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
 }
 
+/// Under PARK, a served policy's ReactToRefusal failing on a relayed
+/// refused command parks the trigger's stream, its position already past
+/// the trigger in the write that stored the command (decision 14.168,
+/// event-receivers.md §5: a failure found after the outbox write parks the
+/// stream there), its letter keyed by the refused command's id in the
+/// mark. Guards a refusal callback's failure that parks nothing because
+/// its letter names no stream position.
+#[tokio::test]
+async fn under_park_a_relayed_refusals_callback_failure_parks_the_trigger_stream() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let unanswering = crate::toys::bus_policy(Unanswering);
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), unanswering))
+        .unwrap();
+    owed(&bus).await;
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "its entry is cleared: {pending:?}");
+    let account = cover("account", 1);
+    let kept = store.dead_letters(sref(&account)).ready().unwrap();
+    assert!(
+        matches!(kept[..], [ref one] if matches!(one.at, crate::DeadLetterAt::Command(_))),
+        "one letter, at the refused command's id: {kept:?}"
+    );
+    let marks = crate::DeadLetterStore::park_marks(&store, "answering").ready();
+    let parked: Vec<Cover> = marks.unwrap().into_iter().map(|m| m.stream).collect();
+    assert_eq!(parked, [account], "the trigger's stream parked");
+}
+
 /// A served policy's refusal callback failing as a retryable bug is run
 /// again under the kernel's retry policy, as its React is
 /// (command-handling.md §3): its answer lands, the refused command's entry
@@ -2907,20 +2939,39 @@ async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
-/// Under `OnHandlerFailure::Park` the same bad fact is still done: a
-/// relayed entry was written with the position past its trigger, so its
-/// trigger is dead-lettered and the entry cleared, never sent again.
-/// Guards the bad fact left pending and sent again each time the policy is
-/// served.
+/// Under `OnHandlerFailure::Park` the same bad fact is still done, and
+/// parks: a relayed entry was written with the position past its trigger,
+/// so its trigger is dead-lettered and the entry cleared, never sent
+/// again, and the letter parks the stream there (decision 14.168,
+/// event-receivers.md §5: an output its destination rejects as the
+/// sender's own, found while the outbox is relayed), so the stream's next
+/// event is dropped. Guards the bad fact left pending and sent again each
+/// time the policy is served, and a sender's failure found after its
+/// outbox write that parks nothing.
 #[tokio::test]
-async fn under_park_a_relayed_bad_fact_is_still_cleared() {
-    let (store, pending) = served_bad_fact(crate::OnHandlerFailure::Park).await;
-    assert_eq!(pending, 0, "done, not sent again");
+async fn under_park_a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 0);
+    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let bad = crate::toys::bus_component(BadFact, "account");
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), bad))
+        .unwrap();
+    // Parked at its first trigger, the stream never reaches its head: the
+    // serve ends on what it reported.
+    owed(&bus).await;
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "done, not sent again: {pending:?}");
     assert_eq!(
         stored_letters(&store),
-        ["ANGZARR_REASON_NO_FACT_HANDLER"; 2],
-        "each trigger dead-lettered with the destination's reason"
+        ["ANGZARR_REASON_NO_FACT_HANDLER"],
+        "the first trigger dead-lettered; the next dropped"
     );
+    let marks = crate::DeadLetterStore::park_marks(&store, "bad-fact").ready();
+    let parked: Vec<Cover> = marks.unwrap().into_iter().map(|m| m.stream).collect();
+    assert_eq!(parked, [cover("account", 1)], "its trigger's stream parked");
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
@@ -3132,8 +3183,9 @@ async fn a_served_process_managers_refusal_callback_failing_retryably_is_run_aga
 /// store with the destination's reason, nothing recorded, and its outbox
 /// entry done, so serving it again sends nothing, whatever
 /// `OnHandlerFailure` says (owner's ruling, 2026-12-14: bad parsing never
-/// retries, it is always dead-lettered). Guards the failure mode of the
-/// bad fact left owed, sent again each time it is served.
+/// retries, it is always dead-lettered); under PARK its letter parks the
+/// trigger's stream (decision 14.168). Guards the failure mode of the bad
+/// fact left owed, sent again each time it is served.
 #[tokio::test]
 async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared() {
     for on_bug in [crate::OnHandlerFailure::Skip, crate::OnHandlerFailure::Park] {
@@ -3200,15 +3252,32 @@ async fn served_process_managers_bad_fact(on_bug: crate::OnHandlerFailure) {
         record_as_fact: true,
         ..Onboarding::default()
     };
+    let parks = on_bug != crate::OnHandlerFailure::Skip;
     for _served in 0..2 {
         let mut bus = bus_on(&store, &kernel, &Never);
         bus.subscribe(onboarding(&pm)).unwrap();
-        drain(&mut bus).await;
+        match parks {
+            // Parked at its trigger (decision 14.168), the stream never
+            // reaches its head: the first serve ends on its failure, and
+            // the second is not asked for.
+            true => {
+                owed(&bus).await;
+                serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+            }
+            false => {
+                drain(&mut bus).await;
+            }
+        }
         let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
         assert!(
             pending.is_empty(),
             "{on_bug:?}: done, not sent again: {pending:?}"
         );
+        if parks {
+            let marks = crate::DeadLetterStore::park_marks(&store, ONBOARDING).ready();
+            assert_eq!(marks.unwrap().len(), 1, "its trigger's stream parked");
+            break;
+        }
     }
     assert_eq!(pm.handed.lock().unwrap().len(), 1, "run once");
     assert_eq!(

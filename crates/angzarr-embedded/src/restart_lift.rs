@@ -1,18 +1,19 @@
-//! A restart's catch-up of the handlers its letters no longer halt
-//! (decision 14.165; C-1207; the owner's ruling of 2026-12-16).
+//! A restart's catch-up of the handlers their park marks no longer halt
+//! (decisions 14.165 and 14.168; C-1207; the owner's ruling of
+//! 2026-12-16).
 //!
 //! A halt lives only in the runtime's memory, so a restart re-derives it
-//! from the letters alone: a handler whose letters hold more streams than
-//! its park bound is halted again, and one they hold at none or within the
+//! from the park marks alone: a handler that has parked more streams than
+//! its park bound is halted again, and one with none parked or within the
 //! bound is not. The restart cannot tell a halt that lifted from a handler
-//! that never halted, so the rule is over what the letters say. Each
-//! handler holding at least one letter within its bound catches up every
+//! that never halted, so the rule is over what the marks say. Each
+//! handler with at least one stream parked within its bound catches up every
 //! stream it is behind on at that moment ([`Kernel::catch_up`] of
 //! [`CatchUpScope::Behind`]), as the admin lift of a halt does
 //! ([`Kernel::delete_dead_letter`]'s release, C-1162): the events dropped
 //! while it was halted are read again. A handler with no letter reads no
 //! event and lists no stream (C-1211); one still past its bound stays
-//! halted and reads nothing. Its letters alone are read to tell which.
+//! halted and reads nothing. Its park marks alone are read to tell which.
 
 use super::catch_up::{CatchUpError, CatchUpScope, StreamCaughtUp};
 use super::*;
@@ -65,8 +66,8 @@ impl<'k> Kernel<'k> {
     }
 
     /// `handler` caught up on every stream it is behind on, when its
-    /// letters hold it and do not halt it; `None` when it is not caught
-    /// up. A store that cannot say which letters hold it is the answer.
+    /// park marks hold it and do not halt it; `None` when it is not caught
+    /// up. A store that cannot say which marks hold it is the answer.
     async fn lifted<S: Store + ListStreams + Processed>(
         &self,
         store: &S,

@@ -41,7 +41,7 @@
 //!   stopped ([`Waited::stopped`]; `angzarr-embedded-handler-stopped`), the
 //!   decision committed (decision 14.163). That is how sync works (owner's ruling,
 //!   2026-12-15): the caller learns at once that its read model is held,
-//!   and the answer clears when the letters holding the projector are
+//!   and the answer clears when the letters parking the projector are
 //!   replayed or deleted;
 //! - its run is bounded by the kernel's deadline
 //!   ([`Kernel::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named

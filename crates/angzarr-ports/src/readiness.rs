@@ -34,9 +34,11 @@
 //!
 //! A letter whose sender names no component counts against none.
 //!
-//! Where the held streams and HALTED come from is the runtime's (the
-//! bus's `Standing` for a served handler, the runtime's failure setting
-//! for HALTED); [`LetterCount::readiness`] puts the parts together.
+//! A stream held at a failure is one its park mark names a letter on
+//! ([`held_at_failure`]; decision 14.168, PARK is state), or one a runtime
+//! holds in memory at a retryable failure; HALTED is the runtime's (its
+//! failure setting, re-derived from the marks at a restart).
+//! [`LetterCount::readiness`] puts the parts together.
 //!
 //! [`DeadLetterStore`]: crate::DeadLetterStore
 //! [`DeadLetterStore::letter_counts`]: crate::DeadLetterStore::letter_counts
@@ -49,8 +51,8 @@ use angzarr_proto::v1::angzarr_dead_letter::Payload;
 
 use crate::dyn_store::DynLetterReads;
 use crate::error::StoreError;
-use crate::store::{DeadLetterAt, DeadLetterKey, DeadLetterStore, PositionStore};
-use crate::stream::{PositionKey, StreamRef};
+use crate::store::{DeadLetterStore, ParkMark};
+use crate::stream::StreamRef;
 use angzarr_proto::v1::{
     command_page, fact_page, AngzarrDeadLetter, ComponentKind, ComponentReadiness, Cover,
     ReadinessCondition,
@@ -223,70 +225,54 @@ impl LetterCounts {
     }
 }
 
-/// The streams `component`, run inline, holds at a failure, of those of
-/// `aggregates` (decision 14.161): each where a letter it failed on as the
-/// receiver, about an event, sits at the very sequence its position stays
-/// on, the trigger it dead-lettered and did not move past (a stream its
-/// failure setting parked, decision 14.163, among them). In the order the
-/// store names the streams, each once. A letter it moved past holds
-/// nothing, nor does a stream with no letter of its.
+/// The streams `component` holds at a failure, of those of `aggregates`:
+/// each its park mark names a letter on (decision 14.168, PARK is state:
+/// written by the coordinator at the failure, never read from a letter's
+/// key or what it holds). In [`StreamRef`]'s order, each once. A stream
+/// whose letters left its mark holds nothing.
 pub async fn held_at_failure<'a, S>(
     store: &S,
     component: &str,
     aggregates: impl IntoIterator<Item = &'a str>,
 ) -> Result<Vec<Cover>, StoreError>
 where
-    S: DeadLetterStore + PositionStore,
+    S: DeadLetterStore,
 {
-    held_by_letters(store, store, component, aggregates).await
+    let marks = store.park_marks(component).await?;
+    Ok(of_aggregates(marks, aggregates))
 }
 
-/// [`held_at_failure`], the letters read through `letters` (a store's
-/// [`EventStore::letter_reads`](crate::EventStore::letter_reads)) and the
-/// positions through `positions`.
-pub async fn held_by_letters<'a, P>(
+/// [`held_at_failure`], the marks read through `letters` (a store's
+/// [`EventStore::letter_reads`](crate::EventStore::letter_reads)).
+pub async fn held_by_marks<'a>(
     letters: &dyn DynLetterReads,
-    positions: &P,
     component: &str,
     aggregates: impl IntoIterator<Item = &'a str>,
-) -> Result<Vec<Cover>, StoreError>
-where
-    P: PositionStore + ?Sized,
-{
-    let mut held = Vec::new();
-    for aggregate in aggregates {
-        for stream in letters.lettered_streams(aggregate).await? {
-            let at = StreamRef::try_from(&stream)?;
-            let key = PositionKey {
-                handler: component,
-                stream: at,
-            };
-            let position = positions.position(key).await?;
-            if letter_holds(letters, component, at, position).await? {
-                held.push(stream);
-            }
-        }
-    }
-    Ok(held)
+) -> Result<Vec<Cover>, StoreError> {
+    let marks = letters.park_marks(component).await?;
+    Ok(of_aggregates(marks, aggregates))
 }
 
-/// Whether a letter `component` failed on as the receiver sits at
-/// `position` of `stream`: the stream held there, by that letter
-/// (decisions 14.161 and 14.163).
-pub async fn letter_holds(
+/// The streams of `marks` of one of `aggregates`.
+fn of_aggregates<'a>(
+    marks: Vec<ParkMark>,
+    aggregates: impl IntoIterator<Item = &'a str>,
+) -> Vec<Cover> {
+    let aggregates: Vec<&str> = aggregates.into_iter().collect();
+    (marks.into_iter())
+        .filter(|mark| aggregates.contains(&mark.stream.aggregate.as_str()))
+        .map(|mark| mark.stream)
+        .collect()
+}
+
+/// Whether `component`'s park mark on `stream` names a letter: the
+/// stream parked (decision 14.168).
+pub async fn parked(
     letters: &dyn DynLetterReads,
     component: &str,
     stream: StreamRef<'_>,
-    position: u64,
 ) -> Result<bool, StoreError> {
-    let stays = DeadLetterKey {
-        stream,
-        at: DeadLetterAt::Sequence(position),
-        component,
-    };
-    let letter = letters.letter_at(stays).await?;
-    Ok(letter
-        .is_some_and(|kept| kept.letter.counts_against() == Some(Against::Receiver(component))))
+    Ok(!letters.park_mark(component, stream).await?.is_empty())
 }
 
 #[cfg(test)]

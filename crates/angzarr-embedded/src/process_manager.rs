@@ -152,7 +152,7 @@ impl Run<'_> {
             Cause::Kernel(&error),
         );
         let at = placed_at(&entry.trigger);
-        port.clear_entry(owner.name(), &entry.id, at).await
+        port.clear_entry(owner.name(), &entry.id, at, None).await
     }
 
     /// Run `source`'s process managers on its events, each from its own
@@ -530,10 +530,14 @@ impl Run<'_> {
                 cause: order.trigger().clone(),
             });
             let sent = Box::pin(self.send_owed(port, owner, (book, &order, entry), &path));
-            let (done, error) = sent.await;
+            let (done, error, parks) = sent.await;
             if done {
                 let at = placed_at(order.trigger());
-                let cleared = port.clear_entry(owner.name(), &entry.id, at);
+                let park = match parks {
+                    true => self.parked_after(port, owner.name(), at).await,
+                    false => None,
+                };
+                let cleared = port.clear_entry(owner.name(), &entry.id, at, park);
                 if let Err(e) = cleared.await {
                     let store = StepError::Kernel(KernelError::Store(e));
                     failed = Some(keep_failure(failed, (path.clone(), store)));
@@ -553,8 +557,10 @@ impl Run<'_> {
     /// callback answered, or an output its destination rejects as the
     /// owner's own, its trigger dead-lettered as `owner`'s bug: the
     /// position already past it in the outbox write, whatever the failure
-    /// setting says, process-managers.md §6), and its
-    /// failure. A fact not recorded and a failure the kernel would run
+    /// setting says, process-managers.md §6), its failure, and whether the
+    /// failure is the owner's own bug found after its outbox write, which
+    /// parks the trigger's stream as its setting says ([`Run::parked_after`];
+    /// decision 14.168). A fact not recorded and a failure the kernel would run
     /// again leave the entry pending; so does a policy's refused command, whose entry
     /// its refusal callback's answer replaces ([`Run::translated`]). What
     /// a policy's output wrote is queued at `path`, a process manager's at
@@ -565,10 +571,16 @@ impl Run<'_> {
         owner: OutboxOwner<'_>,
         (book, order, entry): (&EventBook, &Order, &OutboxEntry),
         path: &[Step],
-    ) -> (bool, Option<StepError>) {
+    ) -> (bool, Option<StepError>, bool) {
         let checked = match order.check_logged(self.registry.catalog(), self.letters, book) {
             Ok(checked) => checked,
-            Err(m) => return (true, Some(StepError::Kernel(KernelError::Malformed(m)))),
+            Err(m) => {
+                return (
+                    true,
+                    Some(StepError::Kernel(KernelError::Malformed(m))),
+                    false,
+                )
+            }
         };
         let queued = match owner {
             OutboxOwner::Policy(_) => path,
@@ -576,14 +588,18 @@ impl Run<'_> {
         };
         let sender = (owner.component(), book);
         let (rejected, delivered) = match self.sent(port, sender, checked, &[], queued).await {
-            Ok(unlanded) => return unlanded.map_or((true, None), |u| u.entry()),
+            Ok(Some(Unlanded::SendersBug(error))) => return (true, Some(error), true),
+            Ok(unlanded) => {
+                let (done, error) = unlanded.map_or((true, None), Unlanded::entry);
+                return (done, error, false);
+            }
             Err(refused) => refused,
         };
         let refused = (&rejected, &delivered);
         match owner {
             OutboxOwner::Policy(policy) => {
                 let translated = self.translated(port, policy, book, entry, refused);
-                (false, Box::pin(translated).await)
+                (false, Box::pin(translated).await, false)
             }
             OutboxOwner::Manager(manager) => {
                 let (rejected, delivered) = refused;
@@ -612,15 +628,17 @@ impl Run<'_> {
     /// rejected_refusal, its instance named (decision 14.151), with its
     /// retries when it was retried to the cap. What came of it: whether the
     /// refused command's entry is done (a store's failure leaves it
-    /// pending), and its failure.
+    /// pending), its failure, and whether that failure is its own bug,
+    /// which parks the trigger's stream as its failure setting says
+    /// ([`Run::parked_after`]).
     pub(super) async fn refused_managed<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         manager: &ProcessManagerEntry,
         book: &EventBook,
         (refusal, delivered): (&crate::Any, &Identified),
-    ) -> (bool, Option<StepError>) {
-        let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))));
+    ) -> (bool, Option<StepError>, bool) {
+        let store = |e| (false, Some(StepError::Kernel(KernelError::Store(e))), false);
         let trigger = delivered.causation().cloned().unwrap_or_default();
         let source = trigger.stream.clone().unwrap_or_default();
         // Its correlation is its trigger's, as every output's is
@@ -636,7 +654,7 @@ impl Run<'_> {
         loop {
             let (history, head) = match instance_history(port, manager, &instance).await {
                 Ok(loaded) => loaded,
-                Err(e) => return (false, Some(StepError::Kernel(e))),
+                Err(e) => return (false, Some(StepError::Kernel(e)), false),
             };
             let since = history.snapshot.as_ref().map(Snapshot::plain_sequence);
             let recorded_at = self.recorded_at(&history);
@@ -659,7 +677,7 @@ impl Run<'_> {
                 Ok(managed) => managed,
                 Err(error) => {
                     let bug = self.refusal_bug(manager.component(), refused, error, retries);
-                    return (true, Some(bug));
+                    return (true, Some(bug), true);
                 }
             };
             let entries: Vec<OutboxEntry> = (managed.orders.iter())
@@ -696,7 +714,7 @@ impl Run<'_> {
                     &[],
                 )
                 .await;
-            return (true, relayed.err().map(|(_, error)| error));
+            return (true, relayed.err().map(|(_, error)| error), false);
         }
     }
 

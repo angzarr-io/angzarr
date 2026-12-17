@@ -52,7 +52,7 @@
 //!   failure that would park a stream past its park bound. Its letter is
 //!   the failure's record; the halt is logged at error under [`HANDLER`],
 //!   naming the handler, the park bound ([`PARK_BOUND`]) and the streams
-//!   its letters hold ([`PARKED`]).
+//!   it has parked ([`PARKED`]).
 //!
 //! - damage found in the store while running (decision 14.164): the alert,
 //!   at error under [`STORE`], naming the store's failure: its code
@@ -105,7 +105,7 @@ pub const SUBSCRIPTION: &str = "subscription";
 pub const HANDLER: &str = "angzarr_embedded::handler";
 /// A halted handler's park bound.
 pub const PARK_BOUND: &str = "park_bound";
-/// How many streams a halted handler's letters hold.
+/// How many streams a halted handler has parked.
 pub const PARKED: &str = "parked";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
@@ -202,8 +202,8 @@ pub(crate) fn commutative_accepted(
     );
 }
 
-/// `handler` halted by its failure setting, its letters holding `parked`
-/// streams against its park bound `bound`.
+/// `handler` halted by its failure setting, `parked` streams parked
+/// against its park bound `bound`.
 pub(crate) fn halted(handler: &str, bound: u32, parked: usize) {
     tracing::error!(
         target: HANDLER,

@@ -14,7 +14,7 @@ use angzarr_bus::Answer as BusAnswer;
 
 use super::*;
 use crate::registry::ProcessManagerEntry;
-use crate::store::{step_mark, Stepped};
+use crate::store::{step_mark, Parking, Stepped};
 
 impl<'k> Kernel<'k> {
     /// One policy a bus serves (`policy`, never one of the registry's) on
@@ -230,9 +230,10 @@ impl<'k> Kernel<'k> {
     /// kept in the store, placed at `at`, stamped `now`. Failed, the
     /// failure as the bus settles it: passed, its letter kept and its
     /// failure setting SKIP, or the run not decoding (decision 14.163);
-    /// else held. Under PARK and HALT the letter kept holds the stream
-    /// there, and the bus holds it, handing nothing more while the letter
-    /// stands ([`Kernel::stopped`]). A store lost for good keeping the
+    /// else held. Under PARK and HALT the letter kept parks the stream in
+    /// the same write (its park mark, decision 14.168), and the bus holds
+    /// it, handing nothing more while the mark names a letter
+    /// ([`Kernel::stopped`]). A store lost for good keeping the
     /// letter is [`Answer::Lost`]: the bus ends its serve on it (decision
     /// 14.164).
     pub(crate) async fn project_served<S: Store>(
@@ -265,11 +266,16 @@ impl<'k> Kernel<'k> {
         }
         let mut port = self.port(store, &letters);
         let passes = self.projector_passes(name, &failure);
+        let mut park = None;
         if let (false, Some((stream, _))) = (passes, at) {
             let halts = self.halts_of(name);
             alert_halt(halts, self.registry, &mut port, (name, stream)).await;
+            park = Some(Parking {
+                handler: name,
+                stream,
+            });
         }
-        match port.write_letters(at).await {
+        match port.park_letters(at, park).await {
             Ok(()) if passes => Err(BusAnswer::Passed(failure)),
             Ok(()) => Err(BusAnswer::Held(failure)),
             Err(error) => Err(store_failed(error)),
@@ -351,7 +357,9 @@ impl Run<'_> {
     /// stamped ([`Run::react_to_refusal`]), which replace the refused
     /// command's outbox `entry` in one write, and are relayed in turn.
     /// ReactToRefusal's failure is the policy's bug, the refused command
-    /// dead-lettered and its entry cleared. Of the failures, a store failure
+    /// dead-lettered and its entry cleared, the letter parking the
+    /// trigger's stream as the policy's failure setting says
+    /// ([`Run::parked_after`]; decision 14.168). Of the failures, a store failure
     /// whatever failed before it, else the first ([`keep_failure`]); the
     /// entry is done either way.
     pub(super) async fn translated<S: Store>(
@@ -369,7 +377,8 @@ impl Run<'_> {
             Err(failed) => {
                 let trigger = trigger_of(delivered);
                 let at = process_manager::placed_at(&trigger);
-                let cleared = port.clear_entry(policy.name(), &entry.id, at);
+                let park = self.parked_after(port, policy.name(), at).await;
+                let cleared = port.clear_entry(policy.name(), &entry.id, at, park);
                 return cleared.await.map_or_else(store, |()| Some(failed));
             }
         };

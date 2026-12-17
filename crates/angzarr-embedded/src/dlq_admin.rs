@@ -15,8 +15,10 @@
 //! position left past it; a refusal callback's letter runs that callback
 //! again, handed the refused command as it was. A halt is the runtime's
 //! memory ([`RuntimeMemory`]): re-derived once a letter is released, it
-//! lifts when no letter holds the handler any more, and the handler is
-//! then caught up on the released letter's stream ([`Released`]).
+//! lifts when no park mark holds the handler any more, and the handler is
+//! then caught up on the released letter's stream ([`Released`]). A letter
+//! leaves its park mark when a replay of it lands or when it is deleted
+//! (decision 14.168).
 
 use std::fmt;
 
@@ -205,12 +207,14 @@ impl<'k> Kernel<'k> {
             ..Write::by(handler)
         };
         store.write(write).await.map_err(unavailable)?;
-        let caught_up = match held {
-            Some(_) => {
-                self.released(store, handler, &kept.letter.stream, sampled)
-                    .await
+        // The letter left its park mark with it (decision 14.168): the
+        // stream it parked is released, as is one its position stayed at.
+        let caught_up = match held.is_some() || kept.parks.is_some() {
+            true => {
+                let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);
+                self.released(store, handler, stream, sampled).await
             }
-            None => None,
+            false => None,
         };
         Ok(Released {
             answer: Deleted::Removed,
@@ -260,11 +264,12 @@ impl<'k> Kernel<'k> {
         if !recorded.map_err(unavailable)? {
             return Err(DlqAdminError::NotFound { id });
         }
-        // A second replay released nothing: the first one did.
+        // A second replay released nothing: the first one did. A landed
+        // one took its letter out of its park mark (decision 14.168).
         let caught_up = match replay.outcome.landed() && !handled {
             true => {
-                self.released(store, handler, &kept.letter.stream, sampled)
-                    .await
+                let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);
+                self.released(store, handler, stream, sampled).await
             }
             false => None,
         };
@@ -494,11 +499,12 @@ impl<'k> Kernel<'k> {
     }
 
     /// What a letter of `handler`'s on `stream` released: its halt
-    /// re-derived from the letters still holding it (decision 14.165;
+    /// re-derived from the park marks left (decisions 14.165 and 14.168;
     /// lifted at none, the memory's waiters woken), then, unless it is
-    /// halted still, `handler` caught up: on `stream`, the events that
-    /// waited behind the letter handed in order, or, when its halt lifted,
-    /// on every stream it is behind on. A handler the registry does not
+    /// halted still, `handler` caught up at once: on `stream`, the events
+    /// dropped while it was parked handed in order (none while another
+    /// letter still parks it), or, when its halt lifted, on every stream it
+    /// is behind on. A handler the registry does not
     /// run (a bus serves it) is left to its bus.
     async fn released<S: Store + ListStreams + Processed>(
         &self,
@@ -633,7 +639,7 @@ impl Run<'_> {
                 (Box::pin(delivered).await).map_err(|((_, e), _)| Report::of(&e))
             }
             Callback::Manager(manager) => {
-                let (_, failed) = self.refused_managed(port, manager, &trigger, refused).await;
+                let (_, failed, _) = self.refused_managed(port, manager, &trigger, refused).await;
                 failed.map_or(Ok(()), |e| Err(Report::of(&e)))
             }
         }

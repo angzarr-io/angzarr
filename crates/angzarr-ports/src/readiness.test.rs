@@ -258,48 +258,64 @@ fn an_aggregate_reports_no_condition_and_no_count() {
     assert_eq!(readiness.held_streams, []);
 }
 
-/// Why: a handler run inline holds a stream at a failure by keeping its
-/// position at a trigger it dead-lettered (decision 14.161): its letter at
-/// the very sequence its position stays on names the stream held. A
-/// letter it moved past, another component's letter, and a stream with no
-/// letter hold nothing.
+/// Why: PARK is state (decision 14.168): a stream is held exactly where a
+/// component's park mark names a letter, whatever the letter's key or
+/// where its position stands. A letter written with no park holds
+/// nothing, even at its position, another component's mark is its own,
+/// and a stream of an aggregate not asked about is left out.
 #[test]
-fn a_stream_is_held_where_a_receivers_letter_sits_at_its_position() {
+fn a_stream_is_held_where_its_park_mark_names_a_letter() {
     use crate::contract::{dead_letter, main_stream, mark, put_dead_letters};
     use crate::memory::MemoryStore;
-    use crate::{DeadLetterAt, EventStore, PositionKey, Write};
+    use crate::{DeadLetterAt, EventStore, Park, PositionKey, Write};
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     let store = MemoryStore::new();
-    let (held, passed, other) = (
+    let (held, unparked, elsewhere) = (
         main_stream("order", 1),
         main_stream("order", 2),
-        main_stream("order", 3),
+        main_stream("invoice", 3),
     );
-    let letters = [
-        dead_letter(held, DeadLetterAt::Sequence(4), "summary", 1),
-        dead_letter(passed, DeadLetterAt::Sequence(2), "summary", 2),
-        dead_letter(other, DeadLetterAt::Sequence(2), "audit", 3),
+    let parking = [
+        dead_letter(held, DeadLetterAt::Sequence(9), "summary", 1),
+        dead_letter(elsewhere, DeadLetterAt::Sequence(0), "summary", 2),
     ];
-    let at = |stream, next| {
-        let key = PositionKey {
-            handler: "summary",
-            stream,
-        };
-        mark(key, 0, next)
+    let parks = [
+        Park {
+            stream: held,
+            letter: 0,
+        },
+        Park {
+            stream: elsewhere,
+            letter: 1,
+        },
+    ];
+    let key = PositionKey {
+        handler: "summary",
+        stream: unparked,
     };
-    let marks = [at(held, 4), at(passed, 3)];
+    let marks = [mark(key, 0, 2)];
     runtime.block_on(async {
-        put_dead_letters(&store, &letters).await;
         let write = Write {
-            marks: &marks,
+            dead_letters: &parking,
+            parks: &parks,
             ..Write::by("summary")
         };
         store.write(write).await.unwrap();
-        let found = super::held_at_failure(&store, "summary", ["order", "invoice"]).await;
+        let at_position = dead_letter(unparked, DeadLetterAt::Sequence(2), "summary", 3);
+        put_dead_letters(&store, &[at_position]).await;
+        let positions = Write {
+            marks: &marks,
+            ..Write::by("summary")
+        };
+        store.write(positions).await.unwrap();
+        let found = super::held_at_failure(&store, "summary", ["order"]).await;
         assert_eq!(found, Ok(vec![held.to_cover()]));
         let none = super::held_at_failure(&store, "audit", ["order"]).await;
-        assert_eq!(none, Ok(vec![]), "its position never stayed at its letter");
+        assert_eq!(none, Ok(vec![]), "another component's mark");
+        let reads = store.letter_reads().unwrap();
+        assert_eq!(super::parked(reads, "summary", held).await, Ok(true));
+        assert_eq!(super::parked(reads, "summary", unparked).await, Ok(false));
     });
 }
