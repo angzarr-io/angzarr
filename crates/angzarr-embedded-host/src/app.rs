@@ -1353,7 +1353,7 @@ impl<R: Stores> App<R> {
     async fn drive_at_start(&self, at_start: &[R::Key]) -> Result<(), Misconfigured> {
         for key in at_start {
             if let Some(crate::driven::Undriven::Refused(refused)) =
-                self.drive_from(key, None).await
+                self.drive_from(key, None, None).await
             {
                 return Err(refused);
             }
@@ -1388,6 +1388,7 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         since: Option<&angzarr_embedded::angzarr_ports::ChangeCursor>,
+        excused: Option<(&[String], &Cover)>,
     ) -> Option<crate::driven::Undriven> {
         if !self.driven {
             return None;
@@ -1399,7 +1400,7 @@ impl<R: Stores> App<R> {
                 return None;
             }
         };
-        let driven = crate::driven::drive(&self.core, &store, self.held_of(key), since);
+        let driven = crate::driven::drive(&self.core, &store, self.held_of(key), since, excused);
         let undriven = driven.await.err()?;
         if let crate::driven::Undriven::Failed(failure) = &undriven {
             self.drive_failed(failure);
@@ -1424,9 +1425,10 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         cursor: Option<angzarr_embedded::angzarr_ports::ChangeCursor>,
+        excused: Option<(&[String], &Cover)>,
     ) {
         if let Some(cursor) = cursor {
-            let _undriven = self.drive_from(key, Some(&cursor)).await;
+            let _undriven = self.drive_from(key, Some(&cursor), excused).await;
         }
     }
 
@@ -1608,7 +1610,7 @@ impl<R: Stores> App<R> {
         )
         .await;
         self.retry_kept(key, &retention).await;
-        self.drive_after(key, cursor).await;
+        self.drive_after(key, cursor, None).await;
         answered
     }
 
@@ -1632,7 +1634,7 @@ impl<R: Stores> App<R> {
         )
         .await;
         self.retry_kept(key, &retention).await;
-        self.drive_after(key, cursor).await;
+        self.drive_after(key, cursor, None).await;
         answered
     }
 
@@ -1651,13 +1653,15 @@ impl<R: Stores> App<R> {
         let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
+        let stream = book.cover.clone().unwrap_or_default();
         let answered = off_worker(
             self.core.seams.may_block,
             kernel.handle_sync(&store, book, projectors, sampled),
         )
         .await;
         self.retry_kept(key, &retention).await;
-        self.drive_after(key, cursor).await;
+        self.drive_after(key, cursor, Some((projectors, &stream)))
+            .await;
         answered
     }
 
@@ -1675,13 +1679,15 @@ impl<R: Stores> App<R> {
         let store = Retained::new(observed, &retention);
         let kernel = self.kernel_in(key);
         let cursor = self.drive_cursor(key).await;
+        let stream = book.cover.clone().unwrap_or_default();
         let answered = off_worker(
             self.core.seams.may_block,
             kernel.record_sync(&store, book, projectors, sampled),
         )
         .await;
         self.retry_kept(key, &retention).await;
-        self.drive_after(key, cursor).await;
+        self.drive_after(key, cursor, Some((projectors, &stream)))
+            .await;
         answered
     }
 

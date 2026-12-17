@@ -215,6 +215,23 @@ pub struct Host<'h, S> {
         &'h dyn angzarr_bus::ChangeSource,
         &'h dyn angzarr_bus::CursorKeep,
     )>,
+    excused: Excused<'h>,
+}
+
+/// The projectors a SIMPLE call named and the stream it committed to: its
+/// drive hands them nothing of that stream ([`Host::excusing`]).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Excused<'h> {
+    names: &'h [String],
+    stream: Option<&'h Cover>,
+}
+
+impl Excused<'_> {
+    /// Whether projector `name` is excused `stream`.
+    fn excuses(&self, name: &str, stream: &Cover) -> bool {
+        let same = |of: &&Cover| of.aggregate == stream.aggregate && of.root == stream.root;
+        self.stream.filter(same).is_some() && self.names.iter().any(|named| named == name)
+    }
 }
 
 impl<'h, S> Host<'h, S> {
@@ -241,6 +258,7 @@ impl<'h, S> Host<'h, S> {
             following,
             retry: None,
             restart: None,
+            excused: Excused::default(),
         }
     }
 
@@ -266,6 +284,21 @@ impl<'h, S> Host<'h, S> {
         self
     }
 
+    /// Driven after a SIMPLE call that named `projectors` and committed to
+    /// `stream`: no retry in sync (decision 14.171), so the drive hands
+    /// none of them anything of `stream`. The call handed each its events
+    /// once, from its position; what it left unhanded, its failure
+    /// included, stays owed (dropped, the position where it was) for the
+    /// stream's next event or the next start, and the call waits at most
+    /// one deadline.
+    pub fn excusing(mut self, projectors: &'h [String], stream: &'h Cover) -> Host<'h, S> {
+        self.excused = Excused {
+            names: projectors,
+            stream: Some(stream),
+        };
+        self
+    }
+
     /// Held deliveries retried as `retry` says, not as the kernel retries
     /// a step within it ([`Bus::over`]).
     pub fn retrying(mut self, retry: RetryPolicy) -> Host<'h, S> {
@@ -283,6 +316,7 @@ pub struct KernelDispatch<'h, S> {
     store: &'h S,
     kernel: &'h Kernel<'h>,
     time: &'h dyn Time,
+    excused: Excused<'h>,
 }
 
 /// Subscriptions served from one store on a kernel, each by its own
@@ -358,6 +392,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
             store: host.store,
             kernel: host.kernel,
             time: host.time,
+            excused: host.excused,
         };
         let retry = host.kernel.retryable();
         let policy = host.retry.unwrap_or(RetryPolicy {
@@ -629,6 +664,9 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         name: &'a str,
         item: Item<'a>,
     ) -> Answer {
+        if self.excused.excuses(name, item.stream) {
+            return Answer::Dropped;
+        }
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }

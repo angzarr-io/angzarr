@@ -252,13 +252,11 @@ impl ProjectorHandler for Silent {
 /// Why: the App is the host's convenience layer, and its default timer must
 /// be the host's runtime's (finding F9): a HandleSync whose projector has not
 /// answered is failed once the SIMPLE deadline (30 s) has passed on the
-/// host's clock, and started no thread. Run sync inline, the call returns
-/// after its reactions ran (decision 14.171): the same projector, silent
-/// again when the drive hands it the event, is held owed once a second
-/// deadline passes, so the call is never held past two. The host's clock
-/// here is paused, so only a wait on its timer can see them pass; one on a
-/// thread of its own is still sleeping when the host's clock reaches a
-/// minute and a half.
+/// host's clock, started no thread, and is never held past it: its drive
+/// hands the named projector nothing again (decision 14.171). The host's
+/// clock here is paused, so only a wait on its timer can see 30 s pass; one
+/// on a thread of its own is still sleeping when the host's clock reaches a
+/// minute.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_apps_simple_call_is_timed_on_the_hosts_clock_with_no_thread() {
@@ -295,7 +293,7 @@ fn an_apps_simple_call_timed() {
         assert_eq!(threads(), before, "no thread was started for the deadline");
         let handled = tokio::select! {
             handled = call => handled,
-            () = tokio::time::sleep(Duration::from_secs(90)) => {
+            () = tokio::time::sleep(Duration::from_secs(60)) => {
                 panic!("the deadline was not timed on the host's clock")
             }
         };

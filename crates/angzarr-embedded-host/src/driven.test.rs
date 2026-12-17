@@ -162,3 +162,37 @@ async fn owed_work_is_handed_at_the_next_start() {
     assert!(ready.unreplayed_letters > 0, "{ready:?}");
     drop(app.shutdown().await);
 }
+
+/// Decision 14.171, no retry in sync: a SIMPLE call hands each projector
+/// it names its own events once, in the call. Its drive does not hand
+/// them to it again, whether it answered or failed: a failed one fails the
+/// call, its work owed, so a call waits at most one deadline; the table's
+/// next event hands it the owed event. The view is named and fails: the
+/// call's drive, which also hands the player's SatDown, never hands it
+/// the table's Seated a second time.
+#[tokio::test]
+async fn a_simple_calls_drive_never_hands_a_named_projector_its_events_again() {
+    let (store, view) = (MemoryStore::new(), View::default());
+    let app = sync_inline(&store, &view).await;
+    let named = [VIEW.to_string()];
+    view.failing.store(true, Ordering::SeqCst);
+    let at = sampled(1);
+    let failed = app.handle_sync(send("table", 1, "test.table.v1.Seat"), &named, &at);
+    assert!(
+        failed.await.is_err(),
+        "the named projector's failure is the call's"
+    );
+    let seated = |seen: &[String]| seen.iter().filter(|t| *t == SEATED).count();
+    assert_eq!(seated(&view.seen()), 1, "handed once: {:?}", view.seen());
+
+    view.failing.store(false, Ordering::SeqCst);
+    view.seen.lock().unwrap().clear();
+    let at = sampled(2);
+    let answered = app.handle_sync(send("table", 2, "test.table.v1.Seat"), &named, &at);
+    answered.await.expect("projected");
+    let seen = view.seen();
+    // The call hands the named view the table from its position: the owed
+    // Seated, then the call's own; its drive hands neither again.
+    assert_eq!(seated(&seen), 2, "the owed, then the call's: {seen:?}");
+    drop(app.shutdown().await);
+}

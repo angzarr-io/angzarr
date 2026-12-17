@@ -1535,6 +1535,7 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         store: &store,
         kernel: &kernel,
         time: &Never,
+        excused: Default::default(),
     };
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
@@ -4117,6 +4118,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         store: &store,
         kernel: &kernel,
         time: &Never,
+        excused: Default::default(),
     };
     let account = cover("account", 1);
     let item = |page| angzarr_bus::Item {

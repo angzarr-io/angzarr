@@ -54,6 +54,7 @@ pub(crate) async fn drive<S>(
     store: &Observed<S>,
     held: Held,
     since: Option<&ChangeCursor>,
+    excused: Option<(&[String], &angzarr_embedded::v1::Cover)>,
 ) -> Result<(), Undriven>
 where
     S: Store + Outbox + Processed + Changes + FeedCursors + MaybeSync,
@@ -67,7 +68,11 @@ where
         Duration::MAX,
         Following::FullScan,
     );
-    let mut bus = Bus::driven(host.restarting(store, store));
+    let mut host = host.restarting(store, store);
+    if let Some((projectors, stream)) = excused {
+        host = host.excusing(projectors, stream);
+    }
+    let mut bus = Bus::driven(host);
     bus.registered().map_err(Undriven::Refused)?;
     let since = match since {
         Some(cursor) => Since::After(cursor),
