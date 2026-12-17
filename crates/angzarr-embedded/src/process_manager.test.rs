@@ -2192,9 +2192,10 @@ mod retries {
 
     /// A fact the process manager sends is never dead-lettered (decision
     /// 14.120) and never given up: one its destination cannot record yet,
-    /// its store down through every retry, stays owed in the outbox, and a
-    /// resume sends it once the store is back. Its entry cleared as done
-    /// would lose the fact.
+    /// its store down through every retry, stays owed in the outbox, its
+    /// trigger held, and the bus's next delivery of the trigger sends it
+    /// once the store is back. Its entry cleared as done would lose the
+    /// fact.
     #[test]
     fn a_sent_fact_its_destination_cannot_record_stays_owed_through_the_retry_cap() {
         use angzarr_ports::faulty::{Fault, FaultyStore};
@@ -2222,13 +2223,16 @@ mod retries {
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
-        assert_eq!(waits.waited().len(), 2, "run to the cap");
+        assert_eq!(
+            waits.waited().len(),
+            3,
+            "run to the cap, then held for the bus's delay"
+        );
         assert!(log.letters().is_empty(), "{:?}", log.letters());
         let owed = crate::Outbox::pending(store.inner(), usize::MAX)
             .ready()
             .unwrap();
-        assert_eq!(owed.len(), 1, "the fact is owed: {owed:?}");
-        kernel.resume(&store, &at(2)).ready().unwrap();
+        assert!(owed.is_empty(), "sent, and cleared: {owed:?}");
         let account = pages(store.inner(), &cover("account", 2));
         let received = (account.iter())
             .filter_map(crate::angzarr_router::page_event)

@@ -24,15 +24,22 @@
 //!   relays them (each a step in its target, then cleared); what they
 //!   wrote is the bus's to hand on, as any write's. A crash after the write leaves the entries pending:
 //!   they are relayed when the policy is next served, and the policy is
-//!   not run again for that event. Its failure is the kernel's
+//!   not run again for that event. An output whose relay left it owed
+//!   (held: a fact not recorded, a failure the kernel would run again)
+//!   holds its trigger on the bus: handed again on the bus's retry delay,
+//!   its owed entries are relayed again, the policy not run again; at the
+//!   bus's last attempt, or driven, it is passed, the entry owed until the
+//!   policy is next served or driven. Its failure is the kernel's
 //!   (dead-lettered, the position past it under
 //!   its position as its failure setting says,
 //!   [`OnHandlerFailure`](super::OnHandlerFailure), or held).
 //! - **A process manager's item is its step** (`Kernel::manage_served`),
 //!   served as a policy's is: the kernel's step, its events, its
 //!   position past the event and its outputs written to the outbox in one
-//!   write, then each output sent and its entry cleared. An output left owed is sent when the process manager
-//!   is next served.
+//!   write, then each output sent and its entry cleared. An output its
+//!   relay left owed holds its trigger and is relayed again as a policy's
+//!   is; one left owed past that is sent when the process manager is next
+//!   served.
 //! - **Every receiver is the bus's** (decision 14.171): the registry's,
 //!   subscribed by [`Bus::registered`], and any [`BusPolicy`] or projector
 //!   subscribed beside them under a name of its own. A position is the
@@ -53,12 +60,13 @@
 //!   serve on it, the item unsettled, to be handed again after the restart
 //!   that mends the store.
 
+use std::convert::Infallible;
 use std::future::Future;
 use std::time::Duration;
 
 use angzarr_bus::{
-    Admitted, Answer, Handler, Hub, Item, Pumped, RetryPolicy, Scope, StoreRead, StoreTransport,
-    Transport,
+    Admitted, Answer, Fault, Handler, Hub, Item, Pumped, RetryPolicy, Scope, StoreRead,
+    StoreTransport, Transport,
 };
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::Message;
@@ -71,9 +79,9 @@ use prost_types::Timestamp;
 use super::check::Sampled;
 use super::dead_letter::Component;
 use super::driver::Driver;
-use super::error::KernelError;
+use super::error::{Failure, KernelError};
 use super::handle::served::store_failed;
-use super::handle::{Kernel, OutboxOwner};
+use super::handle::{Kernel, OutboxOwner, Recorded};
 use super::hatch::DescribedPolicy;
 use super::misconfigured::Misconfigured;
 use super::projector::project_request;
@@ -197,6 +205,14 @@ impl BusPolicy {
         match &self.served {
             Served::Policy(entry) => Component::policy(entry.name()),
             Served::Manager(entry) => entry.component(),
+        }
+    }
+
+    /// It, as the owner of the outbox entries its steps write.
+    fn owner(&self) -> OutboxOwner<'_> {
+        match &self.served {
+            Served::Policy(entry) => OutboxOwner::Policy(entry),
+            Served::Manager(entry) => OutboxOwner::Manager(entry),
         }
     }
 }
@@ -728,13 +744,11 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         _: &'a str,
     ) -> Result<(), KernelError> {
         match handler {
-            Handler::Policy(BusPolicy { served }) => {
-                let owner = match served {
-                    Served::Policy(entry) => OutboxOwner::Policy(entry),
-                    Served::Manager(entry) => OutboxOwner::Manager(entry),
-                };
+            Handler::Policy(policy) => {
                 let sampled = Sampled::at(self.time);
-                self.kernel.relay_served(self.store, owner, sampled).await
+                (self.kernel)
+                    .relay_served(self.store, policy.owner(), sampled)
+                    .await
             }
             Handler::Projector { .. } => Ok(()),
         }
@@ -811,6 +825,14 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         kept.await.map_err(KernelError::Store)
     }
 
+    /// A served step's output its relay left owed (held: a fact not
+    /// recorded, a failure the kernel would run again) holds its trigger
+    /// on the bus, though the step's position is past it since its outbox
+    /// write: the bus hands it again on its retry delay, and the owed
+    /// entries are relayed then, the step not run again
+    /// ([`Kernel::relay_held`]). Driven, or at its last attempt, it is
+    /// passed: the entry stays owed, relayed when the subscription is next
+    /// opened (driven, at the next drive).
     async fn react<'a>(&'a self, policy: &'a BusPolicy, name: &'a str, item: Item<'a>) -> Answer {
         self.writable().await;
         // A tombstone is no event a policy is called for: its position
@@ -831,26 +853,9 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
         if let Some(stopped) = self.stopped(name, &item).await {
             return stopped;
         }
-        let bytes = match item.page.encoded(self.codec) {
-            Ok(bytes) => bytes,
-            Err(error) => return Answer::Held(Report::of(&error).into()),
-        };
-        let page = (&bytes, typed(item.page));
-        let sampled = (Sampled::at(self.time), Driver::of(&item));
-        let at = (item.stream, item.recorded);
-        let reacted = match &policy.served {
-            Served::Policy(entry) => {
-                let step = self
-                    .kernel
-                    .react_served(self.store, entry, at, page, sampled);
-                step.await
-            }
-            Served::Manager(entry) => {
-                let step = self
-                    .kernel
-                    .manage_served(self.store, entry, at, page, sampled);
-                step.await
-            }
+        let reacted = match self.stepped(policy, name, &item).await {
+            Ok(reacted) => reacted,
+            Err(answer) => return answer,
         };
         let driven = !Driver::of(&item).follows_setting();
         let Err(failure) = reacted else {
@@ -870,20 +875,85 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             return Answer::Lost(cause.clone());
         }
         let failure = crate::error::fault_of(&failure);
-        let at = match StreamRef::try_from(item.stream) {
-            Ok(stream) => {
-                let position = PositionKey {
-                    handler: name,
-                    stream,
-                };
-                self.store.position(position).await
-            }
-            Err(error) => Err(error),
-        };
-        match at {
-            Ok(at) if at > item.sequence => Answer::Passed(failure),
+        match self.position(name, &item).await {
+            Ok(at) if at > item.sequence => self.past(name, &item, failure).await,
             Err(StoreError::Lost { cause }) => Answer::Lost(cause),
             _ => Answer::Held(failure),
+        }
+    }
+}
+
+impl<S: Store + Outbox> KernelDispatch<'_, S> {
+    /// `policy`'s step on `item`: run, or, for a trigger the bus hands
+    /// again with its position already past it (held for an output left
+    /// owed), its owed outputs relayed again. An item that cannot be put
+    /// in bytes, or a position that cannot be read, is its answer.
+    async fn stepped(
+        &self,
+        policy: &BusPolicy,
+        name: &str,
+        item: &Item<'_>,
+    ) -> Result<Result<Recorded, Failure<Infallible>>, Answer> {
+        let sampled = (Sampled::at(self.time), Driver::of(item));
+        let at = (item.stream, item.recorded);
+        let again = !item.driven && item.attempt > 0;
+        if again {
+            match self.position(name, item).await {
+                Ok(position) if position > item.sequence => {
+                    let trigger = (item.stream, item.sequence);
+                    let relayed =
+                        (self.kernel).relay_held(self.store, policy.owner(), trigger, sampled);
+                    return Ok(relayed.await);
+                }
+                Ok(_) => {}
+                Err(error) => return Err(store_failed(error)),
+            }
+        }
+        let bytes = match item.page.encoded(self.codec) {
+            Ok(bytes) => bytes,
+            Err(error) => return Err(Answer::Held(Report::of(&error).into())),
+        };
+        let page = (&bytes, typed(item.page));
+        Ok(match &policy.served {
+            Served::Policy(entry) => {
+                let step = self
+                    .kernel
+                    .react_served(self.store, entry, at, page, sampled);
+                step.await
+            }
+            Served::Manager(entry) => {
+                let step = self
+                    .kernel
+                    .manage_served(self.store, entry, at, page, sampled);
+                step.await
+            }
+        })
+    }
+
+    /// Subscription `name`'s position on `item`'s stream.
+    async fn position(&self, name: &str, item: &Item<'_>) -> Result<u64, StoreError> {
+        let stream = StreamRef::try_from(item.stream)?;
+        let position = PositionKey {
+            handler: name,
+            stream,
+        };
+        self.store.position(position).await
+    }
+
+    /// What a step that failed with `failure` on `item` answers, its
+    /// position past the event (its outbox write landed): held while
+    /// subscription `name` still owes an output of it, so the bus hands it
+    /// again and its relay is run again; else, or driven, or at its last
+    /// attempt, passed.
+    async fn past(&self, name: &str, item: &Item<'_>, failure: Fault) -> Answer {
+        if item.driven || item.last {
+            return Answer::Passed(failure);
+        }
+        let trigger = (item.stream, item.sequence);
+        match self.kernel.owes(self.store, name, trigger).await {
+            Ok(true) => Answer::Held(failure),
+            Ok(false) => Answer::Passed(failure),
+            Err(error) => store_failed(error),
         }
     }
 }

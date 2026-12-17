@@ -2367,7 +2367,7 @@ mod refused {
 
     /// A bus serving the policy; with `held`, a failure is held for an hour
     /// (on a timer that never fires), so the state after one attempt is
-    /// what a serve leaves.
+    /// what a serve leaves ([`held_once`]).
     pub fn served<'h>(
         store: &'h FaultyStore<MemoryStore>,
         kernel: &'h Kernel<'h>,
@@ -2418,6 +2418,14 @@ mod refused {
     pub fn fact_book() -> String {
         <crate::v1::ReferenceBook as prost::Name>::full_name()
     }
+
+    /// Serve `bus` (one [`served`] `held`), what the store holds asked
+    /// for, until its first failure is reported, then stop: the trigger its relay left owed is held, and
+    /// stopping the serve before the hold's hour is a crash.
+    pub async fn held_once(bus: &mut Bus<'_, FaultyStore<MemoryStore>>) -> angzarr_bus::Served {
+        owed(bus).await;
+        serve_until(bus, |served| !served.failures().is_empty()).await
+    }
 }
 
 /// A refused command whose ReactToRefusal swap did not land stays pending as it
@@ -2428,8 +2436,8 @@ async fn a_pending_refused_command_is_translated_when_the_policy_is_next_served(
     let (store, registry) = refused::crashed(refused::SWAP_FAILS);
     let kernel = kernel(&registry);
     let mut bus = refused::served(&store, &kernel, true);
-    let asked = drain(&mut bus).await;
-    assert_eq!(failures(&asked).len(), 1, "the swap's failure reported");
+    let asked = refused::held_once(&mut bus).await;
+    assert_eq!(asked.failures().len(), 1, "the swap's failure reported");
     let pending = refused::pending(store.inner());
     assert_eq!(pending.len(), 1);
     assert_eq!(
@@ -2490,7 +2498,7 @@ impl crate::toys::DeclaredPolicy for Echoing {
 async fn a_pending_refused_command_is_translated_from_its_trigger() {
     let (store, registry) = refused::crashed(refused::SWAP_FAILS);
     let kernel = kernel(&registry);
-    drain(&mut refused::served(&store, &kernel, true)).await;
+    refused::held_once(&mut refused::served(&store, &kernel, true)).await;
     assert_eq!(refused::pending(store.inner()).len(), 1);
     let host = Host::new(&store, &kernel, &Never, EVERY, FULL).pushed_by(store.inner());
     let mut bus = Bus::new(host);
@@ -3025,7 +3033,7 @@ async fn the_refusal_fact_alone_is_pending_when_its_relay_fails() {
     let (store, registry) = refused::crashed(refused::FACT_RELAY_FAILS);
     let kernel = kernel(&registry);
     let mut bus = refused::served(&store, &kernel, true);
-    drain(&mut bus).await;
+    refused::held_once(&mut bus).await;
     let pending = refused::pending(store.inner());
     assert_eq!(pending.len(), 1, "one entry: {pending:?}");
     assert_eq!(

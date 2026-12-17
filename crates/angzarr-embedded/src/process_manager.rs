@@ -83,9 +83,36 @@ impl Run<'_> {
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
     ) -> Result<(), Failed> {
+        self.relay_owed_matching(port, owner, None).await
+    }
+
+    /// [`Run::relay_owed_of`] for the entries `owner` wrote for one
+    /// trigger alone, the event `at` (its stream and sequence): what a bus
+    /// relays when it hands a held trigger again.
+    pub(super) async fn relay_owed_at<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        owner: OutboxOwner<'_>,
+        at: (&Cover, u64),
+    ) -> Result<(), Failed> {
+        self.relay_owed_matching(port, owner, Some(at)).await
+    }
+
+    /// [`Run::relay_owed_of`], of the entries whose trigger is `only`,
+    /// when it names one.
+    async fn relay_owed_matching<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        owner: OutboxOwner<'_>,
+        only: Option<(&Cover, u64)>,
+    ) -> Result<(), Failed> {
         let store = |e| (Vec::new(), StepError::Kernel(KernelError::Store(e)));
         let mut failed = None;
-        for entry in port.owed(owner.name()).await.map_err(store)? {
+        let owed = port.owed(owner.name()).await.map_err(store)?;
+        let matching = owed
+            .into_iter()
+            .filter(|entry| only.is_none_or(|at| triggered_at(entry, at)));
+        for entry in matching {
             let order = match Order::unpacked(&entry.message) {
                 Ok(Some(order)) => order,
                 Ok(None) => continue,
@@ -456,7 +483,10 @@ impl Run<'_> {
     /// it, each entry cleared once its step is done, with the dead letters
     /// the step raised ([`StorePort::clear_entry`]). Of the failures, a
     /// store failure whatever failed before it, else the first
-    /// ([`keep_failure`]).
+    /// ([`keep_failure`]). The outputs are dispatched in order and commit
+    /// independently: one failed or left owed never holds back a later
+    /// one, so an owner that needs commit order chains its outputs
+    /// ([`crate::Policy`], [`crate::ProcessManager`]).
     pub(super) async fn relay_entries<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -938,6 +968,14 @@ fn refusal_cause<'b>(
 
 /// `order` as `origin`'s outbox entry: its id the receiver's dedup key,
 /// its stamped book its message, in its trigger's edition.
+/// Whether `entry` was written for the event `at` (its stream and
+/// sequence).
+pub(super) fn triggered_at(entry: &OutboxEntry, (stream, sequence): (&Cover, u64)) -> bool {
+    let trigger = &entry.trigger;
+    trigger.stream.as_ref() == Some(stream)
+        && trigger.sequence.as_ref().map(|at| at.sequence) == Some(sequence)
+}
+
 pub(super) fn entry(origin: &str, order: &Order) -> OutboxEntry {
     let id = (order.id())
         .and_then(|id| id.to_bytes().ok())
