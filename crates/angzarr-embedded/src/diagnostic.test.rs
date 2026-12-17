@@ -105,3 +105,35 @@ fn an_arg_with_no_value_is_dropped() {
         .collect();
     assert_eq!(names, ["name", "count", "cause", "bare"]);
 }
+
+/// A list of errors keeps every error, in order, on a wire whose arg has
+/// no list kind: its length as text under its name, then each error nested
+/// under `<name>.<index>`, so its flat pairs and its `Display` read back as
+/// `coded_diagnostic::display` wrote the original.
+#[test]
+fn a_list_of_errors_is_its_length_then_each_error_nested_by_index() {
+    let listed = Report::new("angzarr-embedded-test-many").arg(
+        "errors",
+        Arg::list(&[
+            Report::new("angzarr-embedded-test-first").arg("at", 3_u64),
+            Report::new("angzarr-embedded-test-then"),
+        ]),
+    );
+    let wire = listed.to_wire();
+    let shape: Vec<(&str, String)> = (wire.typed_args.iter())
+        .map(|a| match a.value.as_ref().expect("a value") {
+            Value::Text(text) => (a.name.as_str(), text.clone()),
+            Value::Nested(cause) => (a.name.as_str(), cause.code.clone()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            ("errors", "[2]".to_string()),
+            ("errors.0", "angzarr-embedded-test-first".to_string()),
+            ("errors.1", "angzarr-embedded-test-then".to_string()),
+        ]
+    );
+    assert_eq!(wire.to_report().to_string(), listed.to_string());
+}

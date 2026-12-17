@@ -5,7 +5,11 @@
 //! - [`DiagnosticToWire::to_wire`]: any `Diagnostic` (a `&dyn Diagnostic`
 //!   too) as the wire message, its args typed one to one (`Str` as `text`,
 //!   `Int` as `int`, `Uint` as `uint`, `Nested` as `nested`, a cause with
-//!   no args of its own still `nested`), in the diagnostic's own order.
+//!   no args of its own still `nested`), in the diagnostic's own order. A
+//!   `List` of errors, which the wire's `DiagnosticArg` has no kind for, is
+//!   its length as `text` under its name (`[2]`), then each error `nested`
+//!   under `<name>.<index>`: the pairs `coded_diagnostic::display` writes,
+//!   every error kept in order, read back as those args.
 //! - [`WireDiagnosticExt::to_report`]: the wire message as a [`Report`],
 //!   the same typing back. An arg with no value is dropped.
 //!
@@ -29,16 +33,30 @@ impl<D: Diagnostic + ?Sized> DiagnosticToWire for D {
             typed_args: self
                 .args()
                 .into_iter()
-                .map(|(name, arg)| DiagnosticArg {
-                    name: name.to_string(),
-                    value: Some(match arg {
-                        Arg::Str(text) => Value::Text(text),
-                        Arg::Int(n) => Value::Int(n),
-                        Arg::Uint(n) => Value::Uint(n),
-                        Arg::Nested(cause) => Value::Nested(cause.to_wire()),
-                    }),
-                })
+                .flat_map(|(name, arg)| wire_args(name, arg))
                 .collect(),
+        }
+    }
+}
+
+/// The arg `name` on the wire: one arg, or a list's length and its errors.
+fn wire_args(name: &str, arg: Arg) -> Vec<DiagnosticArg> {
+    let one = |name: String, value| DiagnosticArg {
+        name,
+        value: Some(value),
+    };
+    match arg {
+        Arg::Str(text) => vec![one(name.to_string(), Value::Text(text))],
+        Arg::Int(n) => vec![one(name.to_string(), Value::Int(n))],
+        Arg::Uint(n) => vec![one(name.to_string(), Value::Uint(n))],
+        Arg::Nested(cause) => vec![one(name.to_string(), Value::Nested(cause.to_wire()))],
+        Arg::List(errors) => {
+            let length = one(name.to_string(), Value::Text(format!("[{}]", errors.len())));
+            let each = errors
+                .iter()
+                .enumerate()
+                .map(|(i, error)| one(format!("{name}.{i}"), Value::Nested(error.to_wire())));
+            std::iter::once(length).chain(each).collect()
         }
     }
 }
