@@ -63,11 +63,13 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "post refused: /kinds.v1.PostRefused",
             // The policy and the tally swapped for ones written by hand,
             // by the generated ones' descriptors: the same command id, and
-            // the tally handed the ledger's committed book whole.
+            // the tally handed each of the ledger's events as the bus hands
+            // it, one at a time.
             "swapped",
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",
-            "tally: 2 events from ledger",
+            "tally: 1 events from ledger",
+            "tally: 1 events from ledger",
             "hand-written policy: 49bd00eef2815f39bc2a91179c4619f9",
             "",
         ]
