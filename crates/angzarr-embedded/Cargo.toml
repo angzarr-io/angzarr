@@ -66,9 +66,11 @@ opentelemetry = ["angzarr-ports/opentelemetry"]
 # The kernel's test support (`angzarr_embedded::testing`), for an
 # application's tests: angzarr-ports' MemoryStore and FaultyStore (its
 # `memory` and `faulty` features), and the pipeline on one stream in memory,
-# with no store (`Stream::execute`), for tests of the pipeline's steps.
+# with no store (`Stream::execute`), for tests of the pipeline's steps,
+# and angzarr-bus's test kit (its `contract` feature) for a serve's drain to
+# the heads (`testing::drain_to_heads`).
 # Tests only; an application runs `Kernel::handle`.
-test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
+test-support = ["angzarr-ports/memory", "angzarr-ports/faulty", "angzarr-bus/contract"]
 # The purge capability: purging enabled on the ports, on the SQLite store and
 # in `Kernel::purge`. OFF by default: the default build keeps all history;
 # `Purge` and `Kernel::purge` are in it and refuse (`PurgeNotEnabled`), and

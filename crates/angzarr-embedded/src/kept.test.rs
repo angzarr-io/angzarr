@@ -777,7 +777,7 @@ async fn a_bus_serves_a_self_positioned_projector_from_its_own_marks() {
     let hub = bus.standing();
     let scope = angzarr_bus::Scope::aggregate("account");
     let subscriptions = vec![(VIEW, &scope)];
-    let drained = angzarr_bus::drain_to_heads(&store, &hub, &subscriptions);
+    let drained = angzarr_bus::contract::drain_to_heads(&store, &hub, &subscriptions);
     let (stop, mut watching) = drained.await.unwrap();
     let report = move |report: &angzarr_bus::Report<'_>| watching(report);
     bus.serve(stop, report).await.expect("served");

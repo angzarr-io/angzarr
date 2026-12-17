@@ -329,8 +329,10 @@ const UNBOUND_SUSPENSION: Tag = Tag {
 /// angzarr-embedded (`kept.rs`, its tests `kept.test.rs`: no position
 /// written for it, a book that did not commit handed again and applied
 /// once, handed from its answer, handed nothing while it cannot answer, a
-/// bus serving it from its own marks), but no step binding drives a
-/// self-positioned projector yet.
+/// bus serving it from its own marks, its sequencing faults the store's
+/// own of that kind, advanced past an event SKIP passes and past a
+/// deleted letter's), but no step binding drives a self-positioned
+/// projector yet.
 const UNBOUND_OWN_POSITION: Tag = Tag {
     name: "unbound_projector_own_position",
     why: "a self-positioned projector (decision 14.172) is built and unit-tested, but no step binding drives one yet",

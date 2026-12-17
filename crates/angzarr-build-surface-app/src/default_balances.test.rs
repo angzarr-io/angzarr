@@ -288,9 +288,10 @@ fn served_retrying(port: &BalancePort, store: &Mem) -> (angzarr_bus::Served, Vec
     let served = block_on(async {
         let subscriptions = [("projector-balances", &scope)];
         let standing = bus.standing();
-        let (stop, watching) = angzarr_bus::drain_to_heads(store, &standing, &subscriptions)
-            .await
-            .unwrap();
+        let (stop, watching) =
+            angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
+                .await
+                .unwrap();
         bus.serve(stop, watching).await.unwrap()
     });
     // The backoffs alone: the transport's polls wait `every`.

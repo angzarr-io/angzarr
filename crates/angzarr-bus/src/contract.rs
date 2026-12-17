@@ -71,6 +71,9 @@
 //! **The driven driver's checks** ([`drive`],
 //! [`drive_contract!`](crate::drive_contract)), for a bus a call drives.
 //!
+//! **A drain to the heads** ([`drain_to_heads`]): the stop a test serves
+//! with to serve "what is there now".
+//!
 //! **The transport's checks** ([`transport`]), for any transport (a broker
 //! adapter, the store's): what a delivery carries, redelivery of what was
 //! not settled and of what was held, credit, and purged streams.
@@ -92,6 +95,11 @@ mod support;
 
 #[path = "drive_contract.rs"]
 pub mod drive;
+
+#[path = "drain_contract.rs"]
+mod drain;
+
+pub use drain::drain_to_heads;
 
 pub use broker_like::{Brokerish, Carry};
 

@@ -52,9 +52,10 @@ pub trait Positions: MaybeSend + MaybeSync {
     /// commit (a projector keeping its own position, decision 14.172): the
     /// hub then records no mark after its handler answered an event
     /// handled, and reads the mark back instead ([`Positions::mark`]),
-    /// reporting one not past the event ([`Anomalous::Unmoved`](crate::Anomalous::Unmoved)); an event
-    /// its handler did not handle (dead-lettered and passed) it records
-    /// as any ([`Positions::record`]). False, by default.
+    /// reporting one not past the event
+    /// ([`Anomalous::Unmoved`](crate::Anomalous::Unmoved)); an event its
+    /// handler did not handle (dead-lettered and passed) it records as
+    /// any ([`Positions::record`]). False, by default.
     fn self_recorded(&self) -> bool {
         false
     }

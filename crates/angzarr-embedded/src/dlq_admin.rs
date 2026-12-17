@@ -220,8 +220,9 @@ impl<'k> Kernel<'k> {
         // A projector keeping its own position (decision 14.172) has none
         // in the store to move: it is told to move past the letter's events
         // itself, before the letter goes (a failure between the two leaves
-        // the letter, which its next ask settles), and the letter is
-        // removed alone.
+        // the letter; the delete asked again finds the projector past it,
+        // which its advance answers as done), and the letter is removed
+        // alone.
         let tracked = self.kept(handler).is_none();
         if let (Some(kept_by), Some(held)) = (self.kept(handler), &held) {
             let identity = store.identity().await.map_err(unavailable)?;

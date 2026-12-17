@@ -149,7 +149,7 @@ pub enum Anomalous {
     Unmoved { sequence: u64, mark: u64 },
     /// Its tracker's mark, read again, is `mark`, behind `recorded`, where
     /// this hub last read or recorded it: a mark moved backwards. The
-    /// lane keeps its own.
+    /// lane hands from its own mark still; it records from the one read.
     Behind { recorded: u64, mark: u64 },
     /// Its tracker's mark is `mark`, past `head`, the stream's next
     /// sequence: it claims events the stream does not hold, so events

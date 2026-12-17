@@ -11,10 +11,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::task::Poll;
 
-use angzarr_bus::contract::Scripted;
+use angzarr_bus::contract::{drain_to_heads, Scripted};
 use angzarr_bus::{
-    drain_to_heads, stop, Body, Bus, Credit, Feed, Opening, Pages, PullTransport, Recover,
-    Recovered, Report as Reported, Resolve, Served, Settle, StorePages, Subscription,
+    stop, Body, Bus, Credit, Feed, Opening, Pages, PullTransport, Recover, Recovered,
+    Report as Reported, Resolve, Served, Settle, StorePages, Subscription,
 };
 use angzarr_ports::{BoxFuture, Cause, Changes, FeedCursors};
 

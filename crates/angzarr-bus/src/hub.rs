@@ -472,7 +472,7 @@ impl<'h, T, P, D: Dispatch, R> Hub<'h, T, P, D, R> {
 
     /// Each subscription's name and scope, in the order subscribed: what a
     /// caller needs to say what a serve is to catch up on
-    /// ([`drain_to_heads`](crate::drain_to_heads)).
+    /// ([`Standing::ask`]).
     pub fn subscriptions(&self) -> Vec<(&str, &Scope)> {
         let pools = self.pools.iter();
         pools

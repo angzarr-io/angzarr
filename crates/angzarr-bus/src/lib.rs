@@ -50,8 +50,7 @@
 //!   broker can say a consumer is caught up. [`stop`] makes the signal; on it
 //!   the bus takes no new delivery, settles what is in flight (positions
 //!   recorded first) and closes its transports, and returns what it
-//!   reported ([`Report`], as each delivery settles). [`drain_to_heads`] is
-//!   the stop for "what is there now". Where each subscription stands,
+//!   reported ([`Report`], as each delivery settles). Where each subscription stands,
 //!   served or not and the streams a failure holds, is [`Standing`] (a
 //!   host's readiness, beside its health, decision 14.159), while the
 //!   serve goes on.
@@ -105,7 +104,6 @@
 
 mod credit;
 mod decode;
-mod drain;
 mod hub;
 mod lost;
 mod positions;
@@ -127,7 +125,6 @@ use std::future::Future;
 
 pub use credit::CreditGate;
 pub use decode::DecodeOnce;
-pub use drain::drain_to_heads;
 pub use hub::{Admitted, Answer, CursorKeep, Dispatch, Fault, Hub, Item, Since, MISSING};
 pub use lost::Lost;
 pub use positions::{DurablePositions, MemoryPositions, Positions};
@@ -204,7 +201,7 @@ pub trait Bus {
     /// `report` is called as each delivery settles (not batched, and never
     /// at an "idle" moment: no broker has one), one call at a time, from
     /// whichever task settled it. It may fire the [`StopHandle`] of `stop`
-    /// (see `drain_to_heads` for the ready-made one).
+    /// (a test's ready-made one: `contract::drain_to_heads`).
     fn serve(
         &mut self,
         stop: Stop,
