@@ -271,14 +271,14 @@ const UNBOUND_FAILURE_SETTING: Tag = Tag {
 /// A policy's output rejected as the policy's own failure under PARK
 /// (C-1167's rows, C-1068, C-1076): under decision 14.171 the step writes
 /// its position and its outbox together, then relays, so the rejection is
-/// found after the write, and the stream parks at the position as found.
-/// That park is decision 14.168's park mark in the position store, not a
-/// letter at the position, so these wait for it; rebound when 14.168
-/// merges. C-1167's amendment to that outcome is the 14.171 spec's,
-/// pending its pin.
-const PENDING_PARK_MARK: Tag = Tag {
-    name: "pending_14_168_park_mark",
-    why: "under decision 14.171 the policy's rejection is found after its outbox write moved the position past the trigger, so the stream parks at the position as found: decision 14.168's park mark, not built yet (C-1167's amendment pending the 14.171 spec's pin)",
+/// found after the write, and the stream parks at the position as found,
+/// past the trigger, by decision 14.168's park mark. The runtime does
+/// that; the pinned spec still words these rows with the position at the
+/// trigger. The 14.171 spec (spec/bus-everything c9e8793) amends them to
+/// the position past; rebound when its pin moves.
+const PENDING_SPEC_PARKED_PAST: Tag = Tag {
+    name: "pending_14_171_spec_parked_past",
+    why: "the runtime parks the stream at the position as found, past the trigger (decisions 14.168 and 14.171); the pinned spec still words these rows with the position at the trigger, amended by the 14.171 spec, whose pin has not moved",
 };
 
 /// The DLQ admin (decisions 14.132 and 14.162), served in process and
@@ -497,9 +497,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1166#2", SPACED_PLACEHOLDER),
     ("C-1166#3", SPACED_PLACEHOLDER),
     ("C-1166#4", SPACED_PLACEHOLDER),
-    ("C-1167#1", PENDING_PARK_MARK),
-    ("C-1167#2", PENDING_PARK_MARK),
-    ("C-1167#3", PENDING_PARK_MARK),
+    ("C-1167#1", PENDING_SPEC_PARKED_PAST),
+    ("C-1167#2", PENDING_SPEC_PARKED_PAST),
+    ("C-1167#3", PENDING_SPEC_PARKED_PAST),
     ("C-1168", UNBOUND_FAILURE_SETTING),
     // handler_suspension.feature
     ("C-1176", UNBOUND_SUSPENSION),
@@ -522,13 +522,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1097", UNBOUND_DLQ_ADMIN),
     ("C-1098", SLICE_7D_FACT_STALL),
     ("C-1099", SLICE_7D_FACT_STALL),
-    ("C-1068", PENDING_PARK_MARK),
+    ("C-1068", PENDING_SPEC_PARKED_PAST),
     ("C-1145#1", UNBOUND),
     ("C-1145#2", UNBOUND_FAILURE_SETTING),
     ("C-1145#3", UNBOUND_FAILURE_SETTING),
     // policy_refusal.feature
     ("C-0616", NO_OUTBOX),
-    ("C-1076", PENDING_PARK_MARK),
+    ("C-1076", PENDING_SPEC_PARKED_PAST),
     // process_manager_delivery.feature
     ("C-1000", DIVERGENCE_RELAY_READS_TRIGGER),
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
