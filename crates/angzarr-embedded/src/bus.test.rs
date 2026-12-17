@@ -1440,7 +1440,11 @@ async fn a_host_driven_resend_keeps_each_targets_order() {
     );
 
     store.fail([Fault::Unavailable, Fault::Unavailable]);
-    kernel.resend_owed(&store).await.unwrap();
+    let resent = kernel.resend_owed(&store).await;
+    assert!(
+        resent.is_err(),
+        "the store's failure is answered: {resent:?}"
+    );
     assert_eq!(
         received_cents(inner, 2),
         [0i64; 0],
@@ -1476,9 +1480,15 @@ async fn a_resend_that_fails_again_stays_owed_and_is_logged() {
     store.fail([Fault::Unavailable, Fault::Unavailable]);
     let logged = crate::testing::Logged::new();
     let resent = logged.during(kernel.resend_owed(&store)).await;
+    // The target's write failed: a store's failure, answered whatever
+    // else failed (the owner's rulings, 2026-12-12, "store wins
+    // everywhere").
     assert!(
-        resent.is_ok(),
-        "a step's own failure is the kernel's: {resent:?}"
+        matches!(
+            resent,
+            Err(crate::KernelError::Store(StoreError::Unavailable { .. }))
+        ),
+        "{resent:?}"
     );
     let owed = logged.of(crate::log::RELAY);
     let target = crate::error::cover_text(&cover("account", 2));
@@ -1494,6 +1504,56 @@ async fn a_resend_that_fails_again_stays_owed_and_is_logged() {
     let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
     assert_eq!(pending.len(), 1, "still owed: {pending:?}");
     assert!(kernel.memory().owes("routed"), "the next resend sends it");
+}
+
+/// A served step and the host's resend may relay one owner at once. A
+/// relay that began when the owner owed, and found nothing owed, clears it
+/// only when no relay beside it has left an output owed since: else the
+/// runtime would forget an owed output, which no resend would then send.
+/// Guards the resend's clear racing a step's new owed output.
+#[test]
+fn a_relay_finding_nothing_owed_never_forgets_one_left_owed_beside_it() {
+    let routed = crate::toys::bus_component(Routed(|_| Vec::new()), "account");
+    let owner = OutboxOwner::Policy(entry_of(&routed));
+    let memory = crate::RuntimeMemory::new();
+    assert_eq!(memory.owed_mark("routed"), None);
+    memory.owe(owner);
+    let since = memory.owed_mark("routed");
+    // A step beside the relay leaves an output owed again.
+    memory.owe(owner);
+    memory.paid("routed", since);
+    assert!(memory.owes("routed"), "owed since the relay began");
+    let since = memory.owed_mark("routed");
+    memory.paid("routed", since);
+    assert!(!memory.owes_any(), "nothing owed since: cleared");
+    // A relay that began owing nothing never clears one owed meanwhile.
+    memory.owe(owner);
+    memory.paid("routed", None);
+    assert!(memory.owes("routed"));
+}
+
+/// The host keeps one resend of what is owed running: it starts one only
+/// when something is owed and none runs, and a resend ends only when,
+/// under one look, nothing is owed, so an output left owed as it ends is
+/// never left with no resend to send it; one abandoned (the host stopping)
+/// lets the next start. Guards two resends racing, and one ending with an
+/// output owed and none started for it.
+#[test]
+fn the_host_runs_one_resend_until_nothing_is_owed() {
+    let routed = crate::toys::bus_component(Routed(|_| Vec::new()), "account");
+    let owner = OutboxOwner::Policy(entry_of(&routed));
+    let memory = crate::RuntimeMemory::new();
+    assert!(!memory.start_resend(), "nothing owed, nothing to start");
+    memory.owe(owner);
+    assert!(memory.start_resend());
+    assert!(!memory.start_resend(), "one at a time");
+    assert!(!memory.resend_done(), "owed: it runs on");
+    memory.paid("routed", memory.owed_mark("routed"));
+    assert!(memory.resend_done(), "nothing owed: done");
+    memory.owe(owner);
+    assert!(memory.start_resend(), "done, the next starts");
+    memory.resend_abandoned();
+    assert!(memory.start_resend(), "abandoned, the next starts");
 }
 
 /// Account deposits to the ledger, translating each refusal into a payment
@@ -4025,7 +4085,8 @@ mod relayed_on_open {
     /// nothing `owner` owes, so its next step sends nothing owed first,
     /// and only opening its subscription relays what it left.
     pub fn crashed(kernel: &Kernel<'_>, owner: &str) {
-        kernel.memory().owing_now(owner, false);
+        let memory = kernel.memory();
+        memory.paid(owner, memory.owed_mark(owner));
     }
 
     /// `Onboarding` served, its step on account `n`'s `Opened` written and

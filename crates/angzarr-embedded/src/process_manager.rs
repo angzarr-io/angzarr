@@ -88,10 +88,13 @@ impl Run<'_> {
         port: &mut StorePort<'_, S>,
         owner: OutboxOwner<'_>,
     ) -> Result<(), Failed> {
+        let since = self.memory.owed_mark(owner.name());
         let relayed = self.relay_each_owed(port, owner).await;
         let still = self.owed_to.iter().any(|(name, _)| name == owner.name());
-        self.memory
-            .owing_now(owner.name(), still || relayed.is_err());
+        match still || relayed.is_err() {
+            true => self.memory.owe(owner),
+            false => self.memory.paid(owner.name(), since),
+        }
         relayed
     }
 
@@ -512,6 +515,7 @@ impl Run<'_> {
             if self.owes_to(owner, order.cover()) {
                 // Owed behind an earlier output to its target: unsent.
                 crate::log::output_owed(owner.name(), order.cover(), None);
+                self.memory.owe(owner);
                 continue;
             }
             let mut path = path.to_vec();
@@ -542,7 +546,7 @@ impl Run<'_> {
                 crate::log::output_owed(owner.name(), order.cover(), Some(error));
                 self.owed_to
                     .push((owner.name().to_string(), order.cover().clone()));
-                self.memory.owing_now(owner.name(), true);
+                self.memory.owe(owner);
             }
             if let Some(error) = error {
                 failed = Some(keep_failure(failed, (path, error)));

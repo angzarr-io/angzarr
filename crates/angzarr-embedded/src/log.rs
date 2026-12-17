@@ -115,7 +115,8 @@
 //!   output to the same target, unsent. It holds only its target: its
 //!   owner's later outputs to that target wait behind it, its source
 //!   stream and its other targets go on. It is resent at its owner's next
-//!   step, first, and when its subscription is next opened. At warn under
+//!   step, first, when its subscription is next opened, and at each
+//!   resend its host drives on its own clock. At warn under
 //!   [`RELAY`], naming the owner ([`COMPONENT`]), the target ([`STREAM`])
 //!   and, for a failed one, its code ([`REASON`]) and its code and args
 //!   ([`ERROR`]).
@@ -548,8 +549,9 @@ pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
 /// it to its retries and holds it to send again), or none for one owed
 /// behind an earlier output to the same target, unsent. It is not
 /// dead-lettered: it is resent at `owner`'s next step, before anything of
-/// that step's, and when its subscription is next opened (a serve's
-/// start, each drive).
+/// that step's, when its subscription is next opened (a serve's
+/// start, each drive), and at each resend the host drives
+/// ([`crate::Kernel::resend_owed`]).
 pub(crate) fn output_owed(owner: &str, target: &Cover, failure: Option<&dyn Diagnostic>) {
     let target = cover_text(target);
     match failure {

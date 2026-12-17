@@ -2062,7 +2062,7 @@ pub(crate) enum OutboxOwner<'e> {
 
 impl<'e> OutboxOwner<'e> {
     /// Its name, its entries' origin.
-    fn name(self) -> &'e str {
+    pub(crate) fn name(self) -> &'e str {
         match self {
             OutboxOwner::Policy(policy) => policy.name(),
             OutboxOwner::Manager(manager) => &manager.name,
@@ -2074,6 +2074,34 @@ impl<'e> OutboxOwner<'e> {
         match self {
             OutboxOwner::Policy(policy) => Component::policy(policy.name()),
             OutboxOwner::Manager(manager) => manager.component(),
+        }
+    }
+
+    /// Itself, owned: what the runtime's memory keeps of an owner that
+    /// owes ([`RuntimeMemory`](super::RuntimeMemory)).
+    pub(crate) fn owned(self) -> OwedBy {
+        match self {
+            OutboxOwner::Policy(policy) => OwedBy::Policy(policy.clone()),
+            OutboxOwner::Manager(manager) => OwedBy::Manager(manager.clone()),
+        }
+    }
+}
+
+/// An outbox owner that owes, owned ([`OutboxOwner::owned`]): the runtime's
+/// memory keeps it, so the host's resend reaches an owner a bus serves
+/// beside the registry's as well as the registry's own.
+#[derive(Clone)]
+pub(crate) enum OwedBy {
+    Policy(PolicyEntry),
+    Manager(ProcessManagerEntry),
+}
+
+impl OwedBy {
+    /// The owner it is.
+    pub(crate) fn owner(&self) -> OutboxOwner<'_> {
+        match self {
+            OwedBy::Policy(policy) => OutboxOwner::Policy(policy),
+            OwedBy::Manager(manager) => OutboxOwner::Manager(manager),
         }
     }
 }
