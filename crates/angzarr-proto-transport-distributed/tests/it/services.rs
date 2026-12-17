@@ -67,6 +67,17 @@ fn every_distributed_service_has_a_generated_client_and_server() {
             watch_runtime_readiness => "WatchRuntimeReadiness",
             list_behind_streams => "ListBehindStreams", catch_up => "CatchUp",
         }
+        AdminRegistryService, admin_registry_service_server::AdminRegistryServiceServer, admin_registry_service_client::AdminRegistryServiceClient {
+            register_admin => "RegisterAdmin", deregister_admin => "DeregisterAdmin",
+            list_admin_registrations => "ListAdminRegistrations",
+        }
+        StreamAdminService, stream_admin_service_server::StreamAdminServiceServer, stream_admin_service_client::StreamAdminServiceClient {
+            republish => "Republish",
+        }
+        SuspensionAdminService, suspension_admin_service_server::SuspensionAdminServiceServer, suspension_admin_service_client::SuspensionAdminServiceClient {
+            suspend_stream => "SuspendStream", suspend_aggregate => "SuspendAggregate",
+            resume_suspension => "ResumeSuspension",
+        }
     };
 
     let set = prost_types::FileDescriptorSet::decode(

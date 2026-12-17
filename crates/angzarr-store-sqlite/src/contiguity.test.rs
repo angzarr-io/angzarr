@@ -44,7 +44,7 @@ async fn insert(
         "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
          VALUES {values}"
     );
-    let mut query = sqlx::query(&sql);
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for sequence in sequences {
         let bytes = page(u64::try_from(*sequence).unwrap_or(0), 1).encode_to_vec();
         query = query
@@ -233,7 +233,7 @@ async fn no_import_leaves_its_mark_and_a_gap_is_refused_after_one() {
         (pages.iter())
             .map(|at| ImportRow::Page {
                 stream: stream.to_cover(),
-                page: angzarr_ports::tombstone::page(*at),
+                page: Box::new(angzarr_ports::tombstone::page(*at)),
             })
             .collect()
     };

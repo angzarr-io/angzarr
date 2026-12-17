@@ -26,7 +26,11 @@ async fn the_stream_takes_the_hosts_storage_and_duplicate_window_over_its_contex
         replicas: 1,
         ..Settings::default()
     };
-    let transport = NatsTransport::with_context(context.clone(), settings.clone());
+    let transport = NatsTransport::with_context(
+        context.clone(),
+        settings.clone(),
+        std::sync::Arc::new(angzarr_bus::Opaque),
+    );
     transport.ensure_stream().await.expect("the stream");
     let mut stream = context.get_stream(&settings.stream).await.expect("made");
     let config = stream.info().await.expect("its info").config.clone();

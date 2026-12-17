@@ -635,7 +635,10 @@ impl Pages for Invented<'_> {
                 };
                 Some(Ok(Recovered {
                     sequence,
-                    body: Body::Event(Box::new(page)),
+                    body: Body::Event(Box::new(angzarr_bus::Page::decoded(
+                        page,
+                        &angzarr_bus::Opaque,
+                    ))),
                 }))
             }
             other => other,
@@ -650,7 +653,7 @@ impl Resolve for Reads<'_> {
         &self,
         stream: &Cover,
         sequence: u64,
-    ) -> Result<Option<EventPage>, StoreError> {
+    ) -> Result<Option<angzarr_bus::Page>, StoreError> {
         self.inner.resolve(stream, sequence).await
     }
 }

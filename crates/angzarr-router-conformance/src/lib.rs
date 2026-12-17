@@ -237,6 +237,7 @@ pub fn counter_projector(aggregates: &[&str]) -> ProjectorDispatch<ProjectorStat
 /// projector's delivery.
 pub fn delivery(aggregate: &str, n: u32) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
+        resequenced: false,
         events: Some(pb::EventBook {
             cover: Some(pb::Cover {
                 aggregate: aggregate.to_string(),
@@ -627,6 +628,7 @@ pub fn ledger_fact(fact: &str, prior: u64) -> cpb::RecordRequest {
 /// A run of Increased events of "counter" root `label` at `sequences`.
 pub fn tracked_book(label: &str, sequences: &[u64]) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
+        resequenced: false,
         events: Some(pb::EventBook {
             cover: Some(cover_of("counter", label)),
             pages: sequences.iter().map(|s| increased_page(*s)).collect(),
@@ -761,11 +763,11 @@ pub enum AddItemReturns {
     ThenChain(u32),
 }
 
-/// What the order aggregate's ItemDelivered fact handler returns, or how it
+/// What the order aggregate's RecordItemDelivery fact handler returns, or how it
 /// fails (C-0845, C-0851).
 #[derive(Debug, Clone, Default)]
 pub enum FactReturns {
-    /// Emit of the fact's own event alone.
+    /// Emit of the fact's own event, the ItemDelivered it records, alone.
     #[default]
     Recorded,
     /// Then a step that records OrderNoteAdded of this note.
@@ -891,8 +893,8 @@ fn add_item_emit(item: String, returns: &AddItemReturns) -> Emit<orders::v1::Ord
 
 /// The order aggregate (aggregate "order") behaving as `behaviour`: AddItem
 /// records what business code saw in `seen`, then fails or answers its
-/// Emit; Acknowledge answers no events; the fact ItemDelivered is recorded
-/// as received (or as `behaviour.fact` says).
+/// Emit; Acknowledge answers no events; the fact RecordItemDelivery is
+/// recorded as ItemDelivered (or as `behaviour.fact` says).
 pub fn order_aggregate(
     behaviour: OrderBehaviour,
     seen: OrderSink,
@@ -928,31 +930,36 @@ pub fn order_aggregate(
         .on_command("orders.v1.Acknowledge", |_cmd, _state, _cctx| {
             Ok(Emit::none())
         })
-        .on_fact("orders.v1.ItemDelivered", move |payload, state, cctx| {
-            // A payload that does not decode is PAYLOAD_UNDECODABLE, kind
-            // fact, naming its message type (C-0670).
-            let item = angzarr_router::decode_message::<orders::v1::ItemDelivered>(
-                angzarr_router::error::PayloadKind::Fact,
-                payload,
-            )
-            .bug()?
-            .item;
-            facts.lock().unwrap().push(OrderObserved {
-                handled: angzarr_router::type_name_from_url(&payload.type_url).to_string(),
-                item: item.clone(),
-                items: sorted_items(state),
-                recorded_at: cctx.recorded_at,
-            });
-            let recorded = FactEmit::of([payload.clone()]);
-            match &fact {
-                FactReturns::Recorded => Ok(recorded),
-                FactReturns::ThenDeliveredNote(delivered) => {
-                    let delivered = delivered.clone();
-                    Ok(recorded.then(move |_state, _ctx| Ok(FactEmit::of([note(&delivered)]))))
+        .on_fact(
+            "orders.v1.RecordItemDelivery",
+            move |payload, state, cctx| {
+                // A payload that does not decode is PAYLOAD_UNDECODABLE, kind
+                // fact, naming its message type (C-0670).
+                let item = angzarr_router::decode_message::<orders::v1::RecordItemDelivery>(
+                    angzarr_router::error::PayloadKind::Fact,
+                    payload,
+                )
+                .bug()?
+                .item;
+                facts.lock().unwrap().push(OrderObserved {
+                    handled: angzarr_router::type_name_from_url(&payload.type_url).to_string(),
+                    item: item.clone(),
+                    items: sorted_items(state),
+                    recorded_at: cctx.recorded_at,
+                });
+                // The fact records its own event, ItemDelivered (the
+                // imperative naming of 14.167: a fact asks, its event says).
+                let recorded = FactEmit::of([any_of(&orders::v1::ItemDelivered { item })]);
+                match &fact {
+                    FactReturns::Recorded => Ok(recorded),
+                    FactReturns::ThenDeliveredNote(delivered) => {
+                        let delivered = delivered.clone();
+                        Ok(recorded.then(move |_state, _ctx| Ok(FactEmit::of([note(&delivered)]))))
+                    }
+                    FactReturns::Fails(fails) => Err(fails.fail_as_bug()),
                 }
-                FactReturns::Fails(fails) => Err(fails.fail_as_bug()),
-            }
-        })
+            },
+        )
 }
 
 fn order_event(kind: &str, value: &str) -> angzarr_router::angzarr_proto::Any {
@@ -1019,7 +1026,7 @@ pub fn order_fact(fact: &str, item: &str, history: &[(String, String)]) -> cpb::
             page: Some(fact_page(
                 angzarr_router::angzarr_proto::Any {
                     type_url: angzarr_router::type_url(&format!("orders.v1.{fact}")),
-                    value: orders::v1::ItemDelivered {
+                    value: orders::v1::RecordItemDelivery {
                         item: item.to_string(),
                     }
                     .encode_to_vec()
@@ -1089,14 +1096,25 @@ pub enum Sends {
     Nothing,
 }
 
-/// The fulfillment process manager's request: a book of the order stream
-/// "order-1" holding OrderPlaced at `sequences`, over its instance's stream
-/// with no prior events.
-pub fn order_placed_delivery(sequences: &[u64]) -> cpb::ProcessManagerRequest {
-    cpb::ProcessManagerRequest {
-        events: Some(order_placed_book(sequences)),
+/// The fulfillment process manager's request: the RecordTrigger its
+/// coordinator wraps a book of the order stream "order-1" holding
+/// OrderPlaced at `sequences` in (decision 14.168), over its instance's
+/// stream with no prior events.
+pub fn order_placed_delivery(sequences: &[u64]) -> cpb::RecordRequest {
+    let instance = cover_of("fulfillment", "order-1");
+    let trigger = any_of(&cpb::RecordTrigger {
+        trigger: Some(order_placed_book(sequences)),
+    });
+    cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            cover: Some(instance.clone()),
+            page: Some(pb::FactPage {
+                payload: Some(trigger),
+                ..Default::default()
+            }),
+        }),
         history: Some(pb::EventBook {
-            cover: Some(cover_of("fulfillment", "order-1")),
+            cover: Some(instance),
             ..Default::default()
         }),
         recorded_at: None,

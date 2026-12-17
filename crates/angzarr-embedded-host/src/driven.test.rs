@@ -66,6 +66,7 @@ fn view_descriptor() -> ComponentDescriptor {
         rules_version: "1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["table".to_string(), "player".to_string()],
+            accepts_resequenced: false,
         })),
     }
 }

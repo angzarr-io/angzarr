@@ -108,6 +108,18 @@ fn stream_rows() -> Vec<Row> {
             ],
         ),
         row(
+            StoreError::NotPending {
+                owner: "a".into(),
+                id: angzarr_ports::Uuid::from_bytes([3; 16]),
+            },
+            "angzarr-ports-store-not-pending",
+            Code::Aborted,
+            [
+                ("owner", "a"),
+                ("id", "03030303-0303-0303-0303-030303030303"),
+            ],
+        ),
+        row(
             StoreError::foreign_row("a", "outbox", "b"),
             "angzarr-ports-store-foreign-row",
             Code::Internal,
@@ -383,12 +395,18 @@ fn store_errors_convert_to_keyed_coded() {
     }
 }
 
-/// The table has a row for every variant the ports have: a variant added
+/// The table has a row for every store error variant the ports have: one added
 /// there without a row here fails this, not a client at run time.
 #[test]
 fn the_table_covers_every_store_error_variant() {
     let rows = table();
-    assert_eq!(rows.len(), angzarr_ports::diagnostic_samples().len());
+    // The ports' samples hold the codec's errors beside the store's; a
+    // codec's code names it (`codec-*`), and only the store's are mapped here.
+    let store_errors = angzarr_ports::diagnostic_samples()
+        .into_iter()
+        .filter(|sample| !sample.code().contains("-codec-"))
+        .count();
+    assert_eq!(rows.len(), store_errors);
     let codes: std::collections::BTreeSet<_> = rows.iter().map(|(e, ..)| e.code()).collect();
     assert_eq!(codes.len(), rows.len(), "one row per variant");
 }

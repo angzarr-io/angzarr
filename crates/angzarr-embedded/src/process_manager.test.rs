@@ -1,7 +1,8 @@
-//! A process manager through the kernel, events only (decision 14.136):
-//! `onboarding`, written by hand on angzarr-router's
-//! `ProcessManagerHandler`, follows the account. Each test says which rule
-//! of `docs/design/process-managers.md` it holds the kernel to.
+//! A process manager through the kernel, events only, each wrapped as a
+//! fact it records (decisions 14.136 and 14.168): `onboarding`, written by
+//! hand on angzarr-router's `ProcessManagerHandler`, follows the account.
+//! Each test says which rule of `docs/design/process-managers.md` it holds
+//! the kernel to.
 
 use std::sync::{Arc, Mutex};
 
@@ -36,7 +37,7 @@ struct Answers {
     reported: &'static str,
     /// Its own event's type, in place of `Recorded`.
     event: Option<angzarr_proto::Any>,
-    /// The cause every event and output names in place of its page.
+    /// The cause every output names in place of its page.
     cause: Option<Option<Sequence>>,
     fails: Option<CodedError>,
     /// How many of its first calls `fails` fails: every one when `None`.
@@ -59,8 +60,8 @@ struct Answers {
     /// How many of its refusal callback's first calls `refusal_fails`
     /// fails: every one when `None`.
     refusal_fails_times: Option<usize>,
-    /// Every request its refusal callback was handed.
-    refusals: Arc<Mutex<Vec<cpb::ProcessManagerReactToRefusalRequest>>>,
+    /// Every refusal it was handed to record.
+    refusals: Arc<Mutex<Vec<Refused>>>,
     /// An output its refusal callback answers beside its event.
     refusal_output: Option<cpb::Output>,
     /// The state it answers with its events, as a client library fills
@@ -94,9 +95,42 @@ impl Default for Answers {
     }
 }
 
+/// A trigger `onboarding` was handed to record (decision 14.168): the
+/// request's RecordTrigger unwrapped, beside the request's own parts.
+#[derive(Clone, Debug)]
+struct Handed {
+    /// The fact page as its coordinator wrapped it.
+    fact: crate::v1::FactPage,
+    /// The trigger the fact wraps.
+    events: Option<crate::v1::EventBook>,
+    history: Option<crate::v1::EventBook>,
+    recorded_at: Option<prost_types::Timestamp>,
+}
+
+/// A refusal `onboarding` was handed to record: the request's
+/// RecordRefusal unwrapped, beside the request's own parts.
+#[derive(Clone, Debug)]
+struct Refused {
+    fact: crate::v1::FactPage,
+    refused: Option<crate::v1::RefusedCommand>,
+    history: Option<crate::v1::EventBook>,
+    recorded_at: Option<prost_types::Timestamp>,
+}
+
+/// `req`'s fact page and its payload's full type name.
+fn fact_of(req: &cpb::RecordRequest) -> (crate::v1::FactPage, String) {
+    let page = (req.fact.as_ref())
+        .and_then(|book| book.page.clone())
+        .unwrap_or_default();
+    let name = (page.payload.as_ref())
+        .map(|any| crate::type_name(&any.type_url).to_string())
+        .unwrap_or_default();
+    (page, name)
+}
+
 /// `onboarding`'s state as `req` hands it: the offered snapshot's count,
 /// plus one per event page after it.
-fn folded(req: &cpb::ProcessManagerRequest) -> u64 {
+fn folded(req: &Handed) -> u64 {
     let history = req.history.clone().unwrap_or_default();
     let offered = (history.snapshot.and_then(|s| s.state))
         .map(|state| {
@@ -113,7 +147,7 @@ fn folded(req: &cpb::ProcessManagerRequest) -> u64 {
 struct Onboarding {
     name: &'static str,
     answers: Answers,
-    handed: Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>,
+    handed: Arc<Mutex<Vec<Handed>>>,
 }
 
 impl ProcessManagerHandler for Onboarding {
@@ -121,10 +155,55 @@ impl ProcessManagerHandler for Onboarding {
         self.name
     }
 
-    async fn react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        let (fact, name) = fact_of(req);
+        let payload = fact.payload.clone().unwrap_or_default();
+        if name == "io.angzarr.component.v1.RecordRefusal" {
+            let wrapped = <cpb::RecordRefusal as prost::Message>::decode(payload.value);
+            let wrapped = wrapped.expect("a refusal");
+            let handed = Refused {
+                fact,
+                refused: wrapped.refused,
+                history: req.history.clone(),
+                recorded_at: req.recorded_at,
+            };
+            return self.on_refusal(&handed);
+        }
+        let wrapped = <cpb::RecordTrigger as prost::Message>::decode(payload.value);
+        let wrapped = wrapped.expect("a trigger");
+        let handed = Handed {
+            fact,
+            events: wrapped.trigger,
+            history: req.history.clone(),
+            recorded_at: req.recorded_at,
+        };
+        self.on_trigger(&handed)
+    }
+}
+
+/// What an accepted answer of `onboarding` holds as it is built.
+#[derive(Default)]
+struct Answer {
+    events: Vec<angzarr_proto::Any>,
+    state: Option<angzarr_proto::Any>,
+    outputs: Vec<cpb::Output>,
+}
+
+impl Answer {
+    fn accepted(self, rules_version: &str) -> cpb::RecordResponse {
+        cpb::RecordResponse {
+            accepted: Some(cpb::Accepted {
+                events: self.events,
+                state: self.state,
+                outputs: self.outputs,
+            }),
+            rules_version: rules_version.to_string(),
+        }
+    }
+}
+
+impl Onboarding {
+    fn on_trigger(&self, req: &Handed) -> Result<cpb::RecordResponse, CodedError> {
         let calls = {
             let mut handed = self.handed.lock().unwrap();
             handed.push(req.clone());
@@ -135,10 +214,7 @@ impl ProcessManagerHandler for Onboarding {
                 return Err(error.clone());
             }
         }
-        let mut response = cpb::ProcessManagerResponse {
-            rules_version: self.answers.reported.to_string(),
-            ..cpb::ProcessManagerResponse::default()
-        };
+        let mut response = Answer::default();
         if self.answers.keeps_state {
             let handed = req
                 .events
@@ -158,10 +234,7 @@ impl ProcessManagerHandler for Onboarding {
                 cents: 0,
             };
             let event = (self.answers.event.clone()).unwrap_or_else(|| crate::pack(&recorded));
-            response.events.push(cpb::ProcessManagerEvent {
-                event: Some(event),
-                cause,
-            });
+            response.events.push(event);
             let opened = crate::angzarr_router::page_event(page)
                 .is_some_and(|event| event.type_url.ends_with(OPENED));
             if opened && self.answers.pays {
@@ -191,13 +264,10 @@ impl ProcessManagerHandler for Onboarding {
                 response.outputs.push(output);
             }
         }
-        Ok(response)
+        Ok(response.accepted(self.answers.reported))
     }
 
-    async fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+    fn on_refusal(&self, req: &Refused) -> Result<cpb::RecordResponse, CodedError> {
         let calls = {
             let mut refusals = self.answers.refusals.lock().unwrap();
             refusals.push(req.clone());
@@ -208,21 +278,16 @@ impl ProcessManagerHandler for Onboarding {
                 return Err(error.clone());
             }
         }
-        let refused = req.refused.clone().unwrap_or_default();
-        let trigger = refused.trigger.unwrap_or_default();
         let recorded = ledger::Recorded {
             source_sequence: REFUSED,
             cents: 0,
         };
-        Ok(cpb::ProcessManagerResponse {
-            rules_version: self.answers.reported.to_string(),
-            events: vec![cpb::ProcessManagerEvent {
-                event: Some(crate::pack(&recorded)),
-                cause: trigger.pages.first().and_then(|page| page.sequence),
-            }],
+        let answer = Answer {
+            events: vec![crate::pack(&recorded)],
             outputs: self.answers.refusal_output.clone().into_iter().collect(),
-            ..cpb::ProcessManagerResponse::default()
-        })
+            ..Answer::default()
+        };
+        Ok(answer.accepted(self.answers.reported))
     }
 }
 
@@ -249,10 +314,7 @@ fn descriptor(name: &str, starting: &str) -> ComponentDescriptor {
 
 /// The toys with `onboarding` answering `answers`, started by `starting`:
 /// the registry and what the process manager was handed.
-fn registered(
-    starting: &str,
-    answers: Answers,
-) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
+fn registered(starting: &str, answers: Answers) -> (Registry, Arc<Mutex<Vec<Handed>>>) {
     registered_on(crate::toys::registry(), starting, answers)
 }
 
@@ -261,7 +323,7 @@ fn registered_on(
     registry: Registry,
     starting: &str,
     answers: Answers,
-) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
+) -> (Registry, Arc<Mutex<Vec<Handed>>>) {
     registered_as(registry, NAME, starting, answers)
 }
 
@@ -271,7 +333,7 @@ fn registered_as(
     name: &'static str,
     starting: &str,
     answers: Answers,
-) -> (Registry, Arc<Mutex<Vec<cpb::ProcessManagerRequest>>>) {
+) -> (Registry, Arc<Mutex<Vec<Handed>>>) {
     let handed = Arc::default();
     let onboarding = Onboarding {
         name,
@@ -372,6 +434,61 @@ fn a_starting_event_starts_an_instance_and_its_answer_lands() {
     );
     assert_eq!(position(&store, NAME, &cover("account", 1)), 1);
     assert!(log.letters().is_empty());
+}
+
+/// The trigger as the process manager's coordinator wraps it (decision
+/// 14.168; process-managers.md §1): the fact RecordTrigger on the
+/// instance's stream, produced by the trigger, the process manager and the
+/// trigger's depth + 1, under the trigger's correlation, its fact_id the
+/// trigger's reaction id with no index. A refusal is wrapped the same way
+/// as RecordRefusal, produced by the refused command's trigger, its
+/// fact_id from the refused command's id. Guards a wrapped fact whose
+/// provenance or ids differ from the spec's, which a remote process
+/// manager's client library reads.
+#[test]
+fn a_trigger_and_a_refusal_are_wrapped_as_produced_facts() {
+    let answers = Answers {
+        cents: crate::toys::LEDGER_LIMIT + 1,
+        ..Answers::default()
+    };
+    let refusals = Arc::clone(&answers.refusals);
+    let (registry, handed) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    run(&store, &registry, &log, AccountCmd::Open, 1);
+    let trigger = crate::v1::EventRef {
+        stream: Some(cover("account", 1)),
+        sequence: Some(Sequence::at(0)),
+    };
+    let handed = handed.lock().unwrap().clone();
+    let wrapped = &handed[0].fact;
+    let Some(crate::v1::fact_page::Provenance::Produced(produced)) = &wrapped.provenance else {
+        panic!("produced: {wrapped:?}");
+    };
+    assert_eq!(produced.causation, Some(trigger.clone()));
+    assert_eq!(produced.component, NAME);
+    assert_eq!(
+        produced.depth, 1,
+        "a client's command's event, depth 0, + 1"
+    );
+    assert_eq!(wrapped.correlation_id, Some(correlation()));
+    let id = angzarr_proto::ids::trigger_fact_id(&trigger, NAME).unwrap();
+    assert_eq!(wrapped.fact_id, Some(id));
+    let refusals = refusals.lock().unwrap().clone();
+    let wrapped = &refusals[0].fact;
+    let refused = refusals[0].refused.clone().unwrap();
+    let command_id = (refused.command.as_ref())
+        .and_then(|book| book.page.as_ref())
+        .and_then(|page| page.command_id.clone())
+        .unwrap();
+    let Some(crate::v1::fact_page::Provenance::Produced(produced)) = &wrapped.provenance else {
+        panic!("produced: {wrapped:?}");
+    };
+    assert_eq!(produced.causation, Some(trigger));
+    assert_eq!(produced.component, NAME);
+    assert_eq!(produced.depth, 1, "as the refused command's own");
+    assert_eq!(wrapped.correlation_id, Some(correlation()));
+    let id = angzarr_proto::ids::refusal_fact_id(&command_id, NAME).unwrap();
+    assert_eq!(wrapped.fact_id, Some(id));
 }
 
 /// An event for an instance that exists is handed over whatever its type,
@@ -1387,10 +1504,7 @@ mod races {
 
     /// `onboarding` sending a `Record` the ledger refuses: its refusal
     /// callback runs.
-    fn refused() -> (
-        Registry,
-        Arc<Mutex<Vec<cpb::ProcessManagerReactToRefusalRequest>>>,
-    ) {
+    fn refused() -> (Registry, Arc<Mutex<Vec<Refused>>>) {
         let answers = Answers {
             cents: crate::toys::LEDGER_LIMIT + 1,
             ..Answers::default()
@@ -2229,6 +2343,11 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
         replayed.replay.outcome,
         crate::angzarr_ports::ReplayOutcome::Applied
     );
+    assert_eq!(
+        replayed.replay.warnings,
+        [crate::angzarr_ports::ReplayWarning::Resequenced],
+        "below its position: resequenced (C-1248)"
+    );
     assert_eq!(handed.lock().unwrap().len(), 2, "handed once more");
     assert_eq!(pages(&store, &instance(None)).len(), 1, "its event, once");
     let ledger = Cover {
@@ -2246,6 +2365,46 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
     assert_eq!(handed.lock().unwrap().len(), 3, "the deposit alone");
     assert_eq!(pages(&store, &instance(None)).len(), 2);
     assert_eq!(one_kept(&kernel, &store).replays, [replayed.replay]);
+}
+
+/// Decision 14.168 (event-receivers.md §4.1; C-1246): a resequenced
+/// replay to a process manager is validated against its start rule as it
+/// is now: an event it no longer starts on, for a correlation with no
+/// instance, is recorded FAILED ANGZARR_REASON_PM_NO_INSTANCE, nothing
+/// handed and nothing appended. Guards a reattempt that starts an
+/// instance the process manager's rule no longer allows.
+#[test]
+fn a_resequenced_replay_its_start_rule_refuses_is_recorded_pm_no_instance() {
+    let answers = Answers {
+        fails: Some(CodedError::bug("toy-broken", [])),
+        fails_times: Some(1),
+        ..Answers::default()
+    };
+    let (registry, _) = registered(OPENED, answers);
+    let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
+    let kernel = skipping(&registry, &log);
+    let open = to_account(AccountCmd::Open, 1, None);
+    let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
+    let letter = one_kept(&kernel, &store);
+    let (restarted, handed) = registered(DEPOSITED, Answers::default());
+    let kernel = skipping(&restarted, &log);
+    let replayed = (kernel.replay_dead_letter(&store, letter.id, &at(30)))
+        .ready()
+        .unwrap()
+        .answer;
+    assert_eq!(
+        replayed.replay.outcome,
+        crate::angzarr_ports::ReplayOutcome::Failed
+    );
+    let Some(crate::v1::angzarr_dead_letter::Why::Reason(why)) = &replayed.replay.why else {
+        panic!("a reason: {replayed:?}");
+    };
+    assert_eq!(why.code, "ANGZARR_REASON_PM_NO_INSTANCE");
+    assert!(handed.lock().unwrap().is_empty(), "nothing handed");
+    assert!(
+        pages(&store, &instance(None)).is_empty(),
+        "nothing appended"
+    );
 }
 
 /// dlq-admin.md §4, refusal entries (decision 14.151): a process manager's

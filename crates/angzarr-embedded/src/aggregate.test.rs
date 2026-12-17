@@ -192,6 +192,10 @@ mod tx {
     }
 
     impl Payload for ProbeEvent {
+        fn to_message(&self) -> crate::Message {
+            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+        }
+
         fn to_any(&self) -> crate::Any {
             match self {
                 ProbeEvent::Bumped => pack(&Bumped {}),
@@ -215,6 +219,10 @@ mod tx {
     }
 
     impl Payload for Probe {
+        fn to_message(&self) -> crate::Message {
+            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+        }
+
         fn to_any(&self) -> crate::Any {
             pack(self)
         }
@@ -296,7 +304,7 @@ mod tx {
 
         fn on_event(
             &self,
-            _: &crate::Any,
+            _: &crate::markup::Received<'_>,
             _: &crate::markup::PolicyContext,
         ) -> Result<Option<crate::markup::Commands<ProbeAggregate>>, crate::markup::Bug> {
             Ok(Some(
@@ -478,7 +486,7 @@ mod tx {
 
         fn on_event(
             &self,
-            _: &crate::Any,
+            _: &crate::markup::Received<'_>,
             ctx: &crate::markup::PolicyContext,
         ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug>
         {
@@ -632,6 +640,10 @@ mod applier {
     }
 
     impl Payload for Issue {
+        fn to_message(&self) -> crate::Message {
+            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+        }
+
         fn to_any(&self) -> crate::Any {
             pack(self)
         }
@@ -646,6 +658,10 @@ mod applier {
     }
 
     impl Payload for Issued {
+        fn to_message(&self) -> crate::Message {
+            crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+        }
+
         fn to_any(&self) -> crate::Any {
             pack(self)
         }

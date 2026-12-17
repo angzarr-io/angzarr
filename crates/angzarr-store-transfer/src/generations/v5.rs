@@ -4,8 +4,8 @@
 //! its replays beside it, `DeadLetterReplay`), and a letter's
 //! `undecodable` payload (decision 14.160: an outbox entry whose bytes do
 //! not decode, kept at the no-origin place); and the step that brings
-//! version 4 to it. The current version: what an import lands, through
-//! the build's descriptors, and what an upgrade writes.
+//! version 4 to it. Version 6 ([`super::v6`]) spells its other records
+//! with these types.
 //!
 //! Every other record is spelled as version 4 spells it, so its types are
 //! version 4's; [`Record`], [`DeadLetterRecord`], [`DeadLetter`] and

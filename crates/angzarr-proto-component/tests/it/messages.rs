@@ -10,10 +10,9 @@ use angzarr_proto::v1::{
 };
 use angzarr_proto_component::v1::{
     handle_response, output, upcast_request, upcasted, Accepted, HandleRequest, HandleResponse,
-    NoSequence, Output, ProcessManagerEvent, ProcessManagerReactToRefusalRequest,
-    ProcessManagerRequest, ProcessManagerResponse, ProjectRequest, ProjectResponse, ReactRequest,
-    ReactResponse, RecordRequest, RecordResponse, UpcastPages, UpcastRequest, UpcastResponse,
-    Upcasted,
+    NoSequence, Output, ProjectRequest, ProjectResponse, ReactRequest, ReactResponse,
+    RecordRefusal, RecordRequest, RecordResponse, RecordTrigger, UpcastPages, UpcastRequest,
+    UpcastResponse, Upcasted,
 };
 use prost::{Message, Name};
 
@@ -82,6 +81,7 @@ fn accepted() -> Accepted {
     Accepted {
         events: vec![any("/table.v1.BetPlaced")],
         state: Some(any("/table.v1.TableState")),
+        outputs: Vec::new(),
     }
 }
 
@@ -194,46 +194,40 @@ fn react_to_refusal_takes_the_trigger_the_refused_command_and_the_refusal() {
     });
 }
 
-/// Open question Q3 (2026-12-09): a process manager's ReactToRefusal answers in
-/// the same shape as its React (its own events, state and outputs). Each
-/// event carries its own cause (decision 14.141), never a list beside them.
+/// Decision 14.168: a process manager is called on Record only, each event
+/// its coordinator receives wrapped as RecordTrigger (the source's book)
+/// and each refusal as RecordRefusal (the refused command), and answers the
+/// aggregate's Accepted, whose outputs (3) are what it sends.
 #[test]
-fn a_process_managers_react_and_react_to_refusal_answer_one_shape() {
-    let react = ProcessManagerRequest {
-        events: Some(events()),
-        history: Some(events()),
-        recorded_at: Some(prost_types::Timestamp::default()),
+fn a_process_managers_wrapped_facts_and_its_answer() {
+    let trigger = RecordTrigger {
+        trigger: Some(events()),
     };
-    round_trip(&react);
-    assert_eq!(tags(&react), [ld(1), ld(2), ld(3)]);
-    let translate = ProcessManagerReactToRefusalRequest {
+    round_trip(&trigger);
+    assert_eq!(tags(&trigger), [ld(1)]);
+    let refusal = RecordRefusal {
         refused: Some(RefusedCommand::default()),
-        history: Some(events()),
-        recorded_at: Some(prost_types::Timestamp::default()),
     };
-    round_trip(&translate);
-    assert_eq!(tags(&translate), [ld(1), ld(2), ld(3)]);
-    let response = ProcessManagerResponse {
-        events: vec![ProcessManagerEvent {
-            event: Some(any("/fulfillment.v1.FulfillmentStarted")),
-            cause: Some(Sequence::at(2)),
-        }],
+    round_trip(&refusal);
+    assert_eq!(tags(&refusal), [ld(1)]);
+    let accepted = Accepted {
+        events: vec![any("/fulfillment.v1.FulfillmentStarted")],
         state: Some(any("/fulfillment.v1.FulfillmentState")),
         outputs: vec![Output::default()],
-        rules_version: "1.4.2".into(),
     };
-    round_trip(&response);
-    assert_eq!(tags(&response), [ld(1), ld(2), ld(3), ld(4)]);
-    assert_eq!(tags(&response.events[0]), [ld(1), ld(2)]);
+    round_trip(&accepted);
+    assert_eq!(tags(&accepted), [ld(1), ld(2), ld(3)]);
 }
 
 #[test]
 fn project_takes_one_streams_run() {
     round_trip(&ProjectRequest {
         events: Some(events()),
+        resequenced: true,
     });
     round_trip(&ProjectResponse {
         projection: Some(any("/ledger.v1.WalletLedgerProjection")),
+        preview: Some(any("/ledger.v1.Preview")),
     });
 }
 

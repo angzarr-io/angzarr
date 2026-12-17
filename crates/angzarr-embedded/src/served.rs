@@ -8,14 +8,14 @@
 //! served process manager's step is an inline one's, its events, position
 //! and outbox entries written in one write.
 
-use angzarr_ports::{tombstone, Outbox, OutboxEntry};
+use angzarr_ports::{tombstone, Message, Outbox, OutboxEntry};
 
 use angzarr_bus::Answer as BusAnswer;
 
 use super::*;
 use crate::driver::Driver;
 use crate::registry::ProcessManagerEntry;
-use crate::store::{step_mark, Stepped};
+use crate::store::{step_mark, Parking, Stepped};
 
 impl<'k> Kernel<'k> {
     /// One policy a bus serves (`policy`, never one of the registry's) on
@@ -39,11 +39,12 @@ impl<'k> Kernel<'k> {
         store: &S,
         policy: &PolicyEntry,
         (source, recorded): (&Cover, u64),
-        page: &EventPage,
+        (page, typed): (&EventPage, Option<&Message>),
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
+        port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let run = Run::new(self, &sampled, &letters).driven_by(driver);
         let marked = (source, recorded, page);
         let reacted = (self.react_outboxed(&mut port, run, policy, marked)).await;
@@ -93,7 +94,8 @@ impl<'k> Kernel<'k> {
         let owner = policy.name();
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
             // Landed or covered, the step is done.
-            let marked = port.write_managed(owner, (source, 0, &[]), Some(&position[0]), &[]);
+            let marked =
+                port.write_managed(owner, (source, 0, &[]), Some(&position[0]), (&[], &[]));
             marked.await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
@@ -103,7 +105,8 @@ impl<'k> Kernel<'k> {
         let entries: Vec<OutboxEntry> = (orders.iter())
             .map(|order| process_manager::entry(owner, order))
             .collect();
-        let wrote = port.write_managed(owner, (source, 0, &[]), Some(&position[0]), &entries);
+        let wrote =
+            port.write_managed(owner, (source, 0, &[]), Some(&position[0]), (&entries, &[]));
         match wrote.await.map_err(store_failed)? {
             Stepped::Landed => {}
             // Another instance served the trigger (its outputs its own, in
@@ -222,7 +225,8 @@ impl<'k> Kernel<'k> {
         }
     }
 
-    /// A projector a bus serves (`name`, `handler`) handed `book` once,
+    /// A projector a bus serves (`name`, `handler`) handed `book` once, its
+    /// payloads in memory as `handed` holds them,
     /// its failure classed as an inline projector's is, by the one
     /// classifier ([`project_once`]: a panic or its own ABORTED is its
     /// bug): a retryable one held (the bus retries it, on its delay), but
@@ -231,28 +235,34 @@ impl<'k> Kernel<'k> {
     /// kept in the store, placed at `at`, stamped `now`. Failed, the
     /// failure as the bus settles it: passed, its letter kept and its
     /// failure setting SKIP, or the run not decoding (decision 14.163);
-    /// else held. Under PARK and HALT the letter kept holds the stream
-    /// there, and the bus holds it, handing nothing more while the letter
-    /// stands ([`Kernel::stopped`]). A store lost for good keeping the
+    /// else held. Under PARK and HALT the letter kept parks the stream in
+    /// the same write (its park mark, decision 14.168), and the bus holds
+    /// it, handing nothing more while the mark names a letter
+    /// ([`Kernel::stopped`]). A store lost for good keeping the
     /// letter is [`Answer::Lost`]: the bus ends its serve on it (decision
     /// 14.164).
     pub(crate) async fn project_served<S: Store>(
         &self,
         store: &S,
         (name, handler): (&str, &dyn DynProjectorHandler),
-        book: &EventBook,
+        (book, handed): (&EventBook, Handed),
         (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
         (now, driver): (prost_types::Timestamp, Driver),
     ) -> Result<(), BusAnswer> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
+            resequenced: false,
         };
         let projected = match (driver.moves_past(), self.sync_deadline()) {
             // Driven, a projector is bounded by the SIMPLE deadline: one
             // that has not answered by then holds its work owed, and the
             // call returns.
             (false, Some(deadline)) => {
-                let bounded = within(project_once(name, handler, &request), self.time, deadline);
+                let bounded = within(
+                    project_once(name, handler, &request, &handed),
+                    self.time,
+                    deadline,
+                );
                 match bounded.await {
                     Some(projected) => projected,
                     None => {
@@ -267,21 +277,22 @@ impl<'k> Kernel<'k> {
                     }
                 }
             }
-            _ => project_once(name, handler, &request).await,
+            _ => project_once(name, handler, &request, &handed).await,
         };
         if !driver.moves_past() {
-            // Driven, a stream whose failure no letter records is held in
-            // the runtime's memory while its work is owed (decision
-            // 14.165), so the projector's readiness names it.
+            // Driven, no park mark is written (see `crate::driver`): a
+            // stream whose work stays owed after a failure, retryable or
+            // dead-lettered, is held in the runtime's memory until it is
+            // handed (decision 14.165), so the projector's readiness names
+            // it.
             let cover = book.cover.clone().unwrap_or_default();
             match &projected {
-                Ok(()) => self.memory.release(name, &cover),
-                Err((_, true)) => self.memory.hold(name, &cover),
-                Err((_, false)) => {}
+                Ok(_) => self.memory.release(name, &cover),
+                Err(_) => self.memory.hold(name, &cover),
             }
         }
         let (error, retryable) = match projected {
-            Ok(()) => return Ok(()),
+            Ok(_) => return Ok(()),
             Err(failed) => failed,
         };
         let error = KernelError::Router(error);
@@ -309,11 +320,16 @@ impl<'k> Kernel<'k> {
         }
         let mut port = self.port(store, &letters);
         let passes = self.projector_passes(name, &failure.cause);
+        let mut park = None;
         if let (false, Some((stream, _))) = (passes, at) {
             let halts = self.halts_of(name);
             alert_halt(halts, self.registry, &mut port, (name, stream)).await;
+            park = Some(Parking {
+                handler: name,
+                stream,
+            });
         }
-        match port.write_letters(at).await {
+        match port.park_letters(at, park).await {
             Ok(()) if passes => Err(BusAnswer::Passed(failure)),
             Ok(()) => Err(BusAnswer::Held(failure)),
             Err(error) => Err(store_failed(error)),
@@ -334,11 +350,12 @@ impl<'k> Kernel<'k> {
         store: &S,
         manager: &ProcessManagerEntry,
         (source, recorded): (&Cover, u64),
-        page: &EventPage,
+        (page, typed): (&EventPage, Option<&Message>),
         (sampled, driver): (Sampled, Driver),
     ) -> Result<Recorded, Failure<Infallible>> {
         let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
         let mut port = self.port(store, &letters);
+        port.keep_typed(source, std::slice::from_ref(page), &[typed.cloned()]);
         let mut run = Run::new(self, &sampled, &letters).driven_by(driver);
         if angzarr_router::page_event(page).is_none() {
             let position = Advance {
@@ -395,7 +412,9 @@ impl Run<'_> {
     /// stamped ([`Run::react_to_refusal`]), which replace the refused
     /// command's outbox `entry` in one write, and are relayed in turn.
     /// ReactToRefusal's failure is the policy's bug, the refused command
-    /// dead-lettered and its entry cleared. Of the failures, a store failure
+    /// dead-lettered and its entry cleared, the letter parking the
+    /// trigger's stream as the policy's failure setting says
+    /// ([`Run::parked_after`]; decision 14.168). Of the failures, a store failure
     /// whatever failed before it, else the first ([`keep_failure`]); the
     /// entry is done either way.
     pub(super) async fn translated<S: Store>(
@@ -413,7 +432,8 @@ impl Run<'_> {
             Err(failed) => {
                 let trigger = trigger_of(delivered);
                 let at = process_manager::placed_at(&trigger);
-                let cleared = port.clear_entry(policy.name(), &entry.id, at);
+                let park = self.parked_after(port, policy.name(), at).await;
+                let cleared = port.clear_entry(policy.name(), &entry.id, (at, park), true);
                 return cleared.await.map_or_else(store, |()| Some(failed));
             }
         };
@@ -422,8 +442,11 @@ impl Run<'_> {
             .map(|order| process_manager::entry(policy.name(), order))
             .collect();
         let swap = port.replace_entry(policy.name(), &entry.id, &replacing);
-        if let Err(e) = swap.await {
-            return store(e);
+        match swap.await {
+            Ok(()) => {}
+            // Another relay recorded this refusal first.
+            Err(StoreError::NotPending { .. }) => return None,
+            Err(e) => return store(e),
         }
         let policy = OutboxOwner::Policy(policy);
         let relayed = self.relay_entries(port, policy, event, orders, &replacing, &[]);

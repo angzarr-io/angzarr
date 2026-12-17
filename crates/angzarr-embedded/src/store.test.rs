@@ -289,7 +289,7 @@ fn a_clear_keeps_its_owners_letters_and_others_first() {
     }
     let mut port = StorePort::new(&store, &letters, None);
     let id = angzarr_ports::Uuid::try_from(&crate::toys::command_id(1)).unwrap();
-    let cleared = port.clear_entry(READER, &id, Some((&account, 0)));
+    let cleared = port.clear_entry(READER, &id, (Some((&account, 0)), None), false);
     crate::testing::block_on_ready(cleared).unwrap();
     assert_eq!(letter_writes(&store), [vec![OTHER], vec![READER]]);
     let last = store.writes().pop().unwrap();
@@ -422,9 +422,12 @@ impl angzarr_bus::Publish for Broker {
     fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        pages: &'a [EventPage],
+        pages: &'a [angzarr_ports::Page],
     ) -> impl Future<Output = Result<(), BrokerDown>> + angzarr_ports::MaybeSend + 'a {
-        let sequences: Vec<u64> = pages.iter().map(EventPage::plain_sequence).collect();
+        let sequences: Vec<u64> = pages
+            .iter()
+            .map(angzarr_ports::Page::plain_sequence)
+            .collect();
         let mut tried = self.tried.lock().unwrap();
         let fails = tried.len() < self.failing;
         tried.push((stream.clone(), sequences));
@@ -483,8 +486,8 @@ impl crate::Time for Released {
         self.draw
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 
@@ -722,7 +725,7 @@ fn a_process_managers_publish_given_up_is_reported_once() {
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let managed = port.write_managed(READER, (&account, 0, &pages), None, &[]);
+    let managed = port.write_managed(READER, (&account, 0, &pages), None, (&[], &[]));
     let write = std::pin::pin!(logged.during(managed));
     let (stepped, pending) = released(write, &wait);
     assert!(matches!(stepped, Ok(Stepped::Landed)), "{stepped:?}");

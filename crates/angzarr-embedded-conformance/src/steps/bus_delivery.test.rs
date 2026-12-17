@@ -100,6 +100,7 @@ pub(crate) fn projected(
         rules_version: "conformance".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec![source.to_string()],
+            accepts_resequenced: false,
         })),
     };
     (registry.described_projector(descriptor, projector))

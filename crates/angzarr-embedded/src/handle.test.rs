@@ -231,9 +231,10 @@ impl crate::Policy for Deeper {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(recorded) = <ledger::Recorded as crate::Payload>::from_any(event) else {
             return Ok(None);
         };
@@ -1019,9 +1020,10 @@ impl crate::Policy for DepositsOnly {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
         else {
@@ -1514,12 +1516,14 @@ fn a_handlers_own_setting_overrides_the_applications() {
     assert!(kernel.halted("unlucky", 1));
 }
 
-/// A stream parked under PARK is handed its trigger again by a kernel
-/// under SKIP, which moves past it: SKIP reads no park, so an operator
-/// switching a handler to SKIP drains what it parked, its letter kept
-/// once. Guards a park that outlives the setting that made it.
+/// A stream parked under PARK stays parked under a kernel whose setting
+/// is now SKIP: PARK is state the failure wrote, its park mark, and an
+/// event of a parked stream is dropped whatever the setting (decision
+/// 14.168, event-receivers.md §2 step 3), until a replay or a delete of
+/// its letter releases it. Guards a park lifted by a setting's change,
+/// its event handed again out from under its letter.
 #[test]
-fn under_skip_a_stream_parked_under_park_moves_past() {
+fn a_stream_parked_under_park_stays_parked_under_skip() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
@@ -1536,20 +1540,19 @@ fn under_skip_a_stream_parked_under_park_moves_past() {
         .ready();
     assert!(failed.is_err(), "the policy's failure");
     assert_eq!(position(&store, "unlucky", &cover("account", 1)), held);
+    let account = cover("account", 1);
+    let mark = crate::DeadLetterStore::park_mark(&store, "unlucky", sref(&account));
+    assert_eq!(mark.ready().unwrap().len(), 1, "parked by its letter");
     let skipping = Kernel::new(&registry)
         .log_with(&log)
         .on_handler_failure(OnHandlerFailure::Skip);
     let _again = triggered(&skipping, &store, "unlucky", &at(31));
-    assert_eq!(log.lines().len(), 2, "handed again, and failed again");
+    assert_eq!(log.lines().len(), 1, "handed nothing: dropped");
     assert_eq!(
         position(&store, "unlucky", &cover("account", 1)),
-        held + 1,
-        "past the trigger"
+        held,
+        "still at the trigger"
     );
-    let kept = crate::DeadLetterStore::dead_letters(&store, sref(&cover("account", 1)))
-        .ready()
-        .unwrap();
-    assert_eq!(kept.len(), 1, "kept once, under its key: {kept:?}");
 }
 
 /// Whether a kernel halts a handler with a given number of parked streams
@@ -1622,8 +1625,10 @@ fn under_park_a_policys_trigger_that_does_not_decode_moves_past_it() {
 }
 
 /// Under [`OnHandlerFailure::Park`], a policy's refusal answer that fails is
-/// still dead-lettered as [`StepError::PolicyFailed`], but the policy's
-/// position stays at the trigger.
+/// still dead-lettered as [`StepError::PolicyFailed`], the policy's
+/// position stays at the trigger, and its letter, keyed by the refused
+/// command's id, parks the trigger's stream all the same (decision
+/// 14.168: PARK is state, never read from how a letter is keyed).
 #[test]
 fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
     let plain = registry();
@@ -1650,6 +1655,18 @@ fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
         position(&store, "unanswering-bookkeeping", &cover("account", 1)),
         held,
         "the position stays"
+    );
+    let account = cover("account", 1);
+    let mark = crate::DeadLetterStore::park_mark(&store, "unanswering-bookkeeping", sref(&account));
+    let mark = mark.ready().unwrap();
+    let kept = crate::DeadLetterStore::kept_letters(&store, None, 10)
+        .ready()
+        .unwrap();
+    assert_eq!(mark, [kept[0].id], "its letter parks the trigger's stream");
+    assert!(
+        matches!(kept[0].letter.at, crate::DeadLetterAt::Command(_)),
+        "keyed by the refused command's id: {:?}",
+        kept[0].letter.at
     );
 }
 
@@ -2111,7 +2128,7 @@ impl crate::Policy for SweepNine {
 
     fn on_event(
         &self,
-        _: &crate::Any,
+        _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
         let root = cover("account", 9).root.unwrap();
@@ -2188,7 +2205,7 @@ impl crate::Policy for AnsweringBookkeeping {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
@@ -2224,7 +2241,7 @@ impl crate::Policy for UnansweringBookkeeping {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&Bookkeeping, event, ctx)
@@ -2725,8 +2742,8 @@ impl crate::Time for Waits {
         0.5
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 
@@ -2796,7 +2813,7 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
     assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
     assert_eq!(kernel.time().draw(), 0.5, "no jitter");
-    assert_eq!(kernel.time().now(), std::time::SystemTime::UNIX_EPOCH);
+    assert_eq!(kernel.time().now(), crate::UnixTime::EPOCH);
     assert_eq!(kernel.sync_deadline(), None);
     let waits = Waits::default();
     let timed = crate::testing::Driven::new(Kernel::new(&registry).time_with(&waits));
@@ -3827,6 +3844,7 @@ impl crate::angzarr_router::router::CommandHandler for FailsFacts {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![crate::toys::AccountEvent::Opened.to_any()],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "v2".to_string(),
         })
@@ -4287,6 +4305,7 @@ impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![recorded.to_any()],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "v2".to_string(),
         })

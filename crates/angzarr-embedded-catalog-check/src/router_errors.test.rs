@@ -256,6 +256,7 @@ fn refusing_projector() -> CodedError {
         });
     let run = cpb::ProjectRequest {
         events: Some(taken([0])),
+        resequenced: false,
     };
     raised("dispatch", projector.dispatch(&run))
 }
@@ -266,6 +267,7 @@ fn panicking_projector() -> CodedError {
         .on_event(TAKEN, |_, _, _| panic!("a fold bug"));
     let run = cpb::ProjectRequest {
         events: Some(taken([0, 1])),
+        resequenced: false,
     };
     raised("dispatch", projector.dispatch(&run))
 }
@@ -326,11 +328,20 @@ fn policy_without_callback() -> CodedError {
 
 fn manager_without_callback() -> CodedError {
     let manager = ProcessManagerDispatch::new("toy-pm", "toy-pm", Rebuilder::new(|| ()));
-    let request = cpb::ProcessManagerReactToRefusalRequest {
+    let refusal = cpb::RecordRefusal {
         refused: Some(refused_take()),
+    };
+    let request = cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            page: Some(pb::FactPage {
+                payload: Some(angzarr_embedded::pack(&refusal)),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
         ..Default::default()
     };
-    raised("react_to_refusal", manager.react_to_refusal(&request))
+    raised("record", manager.record(&request))
 }
 
 fn no_component() -> CodedError {

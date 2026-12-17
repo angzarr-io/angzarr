@@ -1567,10 +1567,11 @@ fn steps(component: &Component) -> TokenStream {
             if input.fact {
                 let root = root();
                 return quote! {
-                    /// A fact's events, packed, in order.
+                    /// A fact's events, packed, in order, each kept in memory for
+                    /// the handlers it reaches.
                     fn #convert(emits: #emits) -> ::std::vec::Vec<#root::Any> {
                         match emits {
-                            #(#emits::#events(event) => ::std::vec![#root::markup::pack_message(&event)],)*
+                            #(#emits::#events(event) => ::std::vec![#root::markup::fact_event(&event)],)*
                             #emits::Each(all) => all.into_iter().flat_map(Self::#convert).collect(),
                         }
                     }

@@ -77,9 +77,9 @@ fn test_a_policys_adapter_names_its_sources_event_at_its_packages_layer() {
         squash(&adapters_with(&descriptors(WIRING), WIRING, &[], WIRING_DOMAIN).unwrap());
     for named in [
         "event:&crate::domain::approvals::ApprovalRequested,",
-        "decode_message::<crate::domain::approvals::ApprovalRequested>",
+        "read::<crate::domain::approvals::ApprovalRequested>",
         "event:&crate::domain::scheduler::Fired,",
-        "decode_message::<crate::domain::scheduler::Fired>",
+        "read::<crate::domain::scheduler::Fired>",
     ] {
         assert!(adapters.contains(named), "{named} in {adapters}");
     }
@@ -97,7 +97,7 @@ fn test_a_process_managers_handled_event_is_named_at_its_packages_layer() {
     let adapters =
         squash(&adapters_with(&descriptors(CROSSPM), CROSSPM, &[], CROSSPM_DOMAIN).unwrap());
     assert!(
-        adapters.contains("decode_message::<crate::domain::orders::OrderPlaced>"),
+        adapters.contains("read::<crate::domain::orders::OrderPlaced>"),
         "{adapters}"
     );
 }

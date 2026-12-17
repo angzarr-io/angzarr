@@ -100,9 +100,25 @@ fn pm(name: &'static str) -> ProcessManagerDispatch<LedgerState> {
         })
 }
 
-fn pm_request(aggregate: &str) -> cpb::ProcessManagerRequest {
-    cpb::ProcessManagerRequest {
-        events: trigger(aggregate).events,
+/// The RecordTrigger a process manager's coordinator wraps `aggregate`'s
+/// event in (decision 14.168).
+fn pm_request(aggregate: &str) -> cpb::RecordRequest {
+    wrapped_fact(crate::test_support::any_of(&cpb::RecordTrigger {
+        trigger: trigger(aggregate).events,
+    }))
+}
+
+/// The RecordRefusal a process manager's coordinator wraps a refusal in.
+fn pm_refusal() -> cpb::RecordRequest {
+    wrapped_fact(crate::test_support::any_of(&cpb::RecordRefusal::default()))
+}
+
+fn wrapped_fact(payload: Any) -> cpb::RecordRequest {
+    cpb::RecordRequest {
+        fact: Some(pb::ReferenceBook {
+            page: Some(fact_page(payload)),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }
@@ -234,35 +250,33 @@ fn a_router_runs_its_policy() {
     );
 }
 
-// A process manager is an event handler with its own state (decision
-// 14.118): the router hands it a book of events and answers its events,
-// its outputs and its rules version; ReactToRefusal reaches its one callback.
+// A process manager's business process serves CommandHandlerService on
+// Record only (decision 14.168): the router hands it the trigger its
+// coordinator wrapped and answers accepted, its events, its outputs and its
+// rules version; a wrapped refusal reaches its one callback.
 #[test]
 fn a_router_runs_its_process_manager() {
     let router = RouterBuilder::new()
         .process_manager(pm("pm").on_refused(|_, _, _, _| Ok(Reaction::default())))
         .build()
         .expect("build");
-    let resp = now(router.dispatch_pm_react(&pm_request("order"))).expect("pm");
-    let events: Vec<Any> = (resp.events.iter())
-        .filter_map(|e| e.event.clone())
-        .collect();
-    assert_eq!(label_of(&events), "test.Started");
+    let resp = now(router.dispatch_record(&pm_request("order"))).expect("pm");
+    let accepted = resp.accepted.unwrap_or_default();
+    assert_eq!(label_of(&accepted.events), "test.Started");
     assert_eq!(resp.rules_version, "9");
     assert_eq!(
-        resp.outputs,
+        accepted.outputs,
         policy::caused_by(vec![reserve()], pb::Sequence::at(0))
     );
-    let resp =
-        now(router
-            .dispatch_pm_react_to_refusal(&cpb::ProcessManagerReactToRefusalRequest::default()))
-        .expect("translated");
-    assert!(resp.events.is_empty() && resp.outputs.is_empty());
+    let resp = now(router.dispatch_record(&pm_refusal())).expect("translated");
+    let accepted = resp.accepted.unwrap_or_default();
+    assert!(accepted.events.is_empty() && accepted.outputs.is_empty());
 }
 
 fn run(aggregate: &str) -> cpb::ProjectRequest {
     cpb::ProjectRequest {
         events: trigger(aggregate).events,
+        resequenced: false,
     }
 }
 
@@ -288,43 +302,39 @@ fn a_router_refuses_dispatch_of_another_kind() {
         let router: Router = with_one(RouterBuilder::new(), kind, "one")
             .build()
             .expect("build");
-        let answers = [
+        // Record is an aggregate's verb and a process manager's (decision
+        // 14.168).
+        let answers: [(&[&str], _); 6] = [
             (
-                "aggregate",
+                &["aggregate"],
                 now(router.dispatch_handle(&command("order", "test.Create"))).err(),
             ),
             (
-                "aggregate",
+                &["aggregate", "process manager"],
                 now(router.dispatch_record(&fact("order", "test.Paid"))).err(),
             ),
             (
-                "policy",
+                &["policy"],
                 now(router.dispatch_react(&trigger("order"))).err(),
             ),
             (
-                "policy",
+                &["policy"],
                 now(router.dispatch_react_to_refusal(&crate::pb::RefusedCommand::default())).err(),
             ),
             (
-                "process manager",
-                now(router.dispatch_pm_react(&pm_request("order"))).err(),
+                &["aggregate", "process manager"],
+                now(router.dispatch_record(&pm_request("order"))).err(),
             ),
             (
-                "process manager",
-                now(router.dispatch_pm_react_to_refusal(
-                    &cpb::ProcessManagerReactToRefusalRequest::default(),
-                ))
-                .err(),
-            ),
-            (
-                "projector",
+                &["projector"],
                 now(router.dispatch_project(&run("order"))).err(),
             ),
         ];
-        for (verb_kind, err) in answers {
-            if verb_kind == kind {
+        for (verb_kinds, err) in answers {
+            if verb_kinds.contains(&kind) {
                 continue;
             }
+            let verb_kind = verb_kinds.join(" or ");
             let err = err.unwrap_or_else(|| panic!("a {kind} router answered a {verb_kind} verb"));
             assert_eq!(err.code, no_kind, "{kind} router, {verb_kind} verb");
             assert_eq!(err.grpc, crate::error::GrpcCode::Unimplemented);
@@ -458,18 +468,15 @@ fn a_dyn_twin_is_its_component_again() {
     assert_eq!(ProcessManagerHandler::name(held), "pm");
     assert_eq!(ProcessManagerHandler::name(&boxed_pm), "pm");
     assert_eq!(
-        now(ProcessManagerHandler::react(held, &pm_request("order")))
-            .expect("reacted")
+        now(ProcessManagerHandler::record(held, &pm_request("order")))
+            .expect("recorded")
             .rules_version,
         "9"
     );
     assert_eq!(
-        now(ProcessManagerHandler::react_to_refusal(
-            &boxed_pm,
-            &cpb::ProcessManagerReactToRefusalRequest::default()
-        ))
-        .expect("translated")
-        .rules_version,
+        now(ProcessManagerHandler::record(&boxed_pm, &pm_refusal()))
+            .expect("translated")
+            .rules_version,
         "9"
     );
 

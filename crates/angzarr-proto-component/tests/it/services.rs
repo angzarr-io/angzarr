@@ -44,9 +44,6 @@ fn every_component_service_has_a_generated_client_and_server() {
         PolicyService, policy_service_server::PolicyServiceServer, policy_service_client::PolicyServiceClient {
             react => "React", react_to_refusal => "ReactToRefusal",
         }
-        ProcessManagerService, process_manager_service_server::ProcessManagerServiceServer, process_manager_service_client::ProcessManagerServiceClient {
-            react => "React", react_to_refusal => "ReactToRefusal",
-        }
         ProjectorService, projector_service_server::ProjectorServiceServer, projector_service_client::ProjectorServiceClient {
             project => "Project",
         }
@@ -123,17 +120,6 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
         (
             "CommandHandlerService.Record".to_string(),
             (h("RecordRequest"), h("RecordResponse")),
-        ),
-        (
-            "ProcessManagerService.React".to_string(),
-            (h("ProcessManagerRequest"), h("ProcessManagerResponse")),
-        ),
-        (
-            "ProcessManagerService.ReactToRefusal".to_string(),
-            (
-                h("ProcessManagerReactToRefusalRequest"),
-                h("ProcessManagerResponse"),
-            ),
         ),
         (
             "ComponentService.Describe".to_string(),

@@ -53,7 +53,7 @@ use std::time::Duration;
 
 #[cfg(feature = "purge")]
 use angzarr_ports::tombstone;
-use angzarr_ports::CommitSignal;
+use angzarr_ports::{Codec, CommitSignal, Opaque};
 use angzarr_proto::v1::{Cover, EventPage};
 
 use super::support::{bump, credit, stream, yields, Driven};
@@ -84,6 +84,12 @@ pub trait TransportHarness {
     fn purge(&self, stream: &Cover) -> impl Future<Output = ()>;
     /// The event at `sequence` of `stream`, as the store holds it.
     fn stored(&self, stream: &Cover, sequence: u64) -> impl Future<Output = Option<EventPage>>;
+    /// The codec the transport decodes and encodes through, inside its
+    /// port: what a delivered page is encoded with to be compared with
+    /// the store's bytes. None, by default: every event carried opaque.
+    fn codec(&self) -> &dyn Codec {
+        &Opaque
+    }
     /// Resolves when a check has waited longer than a check should.
     fn deadline(&self) -> Pin<Box<dyn Future<Output = ()> + '_>>;
 }
@@ -124,7 +130,8 @@ pub async fn a_delivery_carries_its_stream_sequence_key_and_body<H: TransportHar
         );
         let stored = harness.stored(&a, sequence).await;
         match delivery.body {
-            Body::Event(page) => assert_eq!(Some(*page), stored),
+            // In memory, and its bytes the store's.
+            Body::Event(page) => assert_eq!(page.encoded(harness.codec()).ok(), stored),
             Body::Reference => assert!(stored.is_some(), "a reference resolves"),
         }
     }

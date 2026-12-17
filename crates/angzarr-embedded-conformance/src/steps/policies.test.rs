@@ -353,7 +353,7 @@ fn sends_arm_to_root(
 }
 
 /// Two outputs as a scenario lists them, in order: `a ReserveStock command
-/// and then a StockHoldRequested fact`, each a type and whether it is a
+/// and then a RecordStockHoldRequest fact`, each a type and whether it is a
 /// fact.
 #[derive(Debug, Default)]
 struct Outputs(Vec<(String, Arm)>);

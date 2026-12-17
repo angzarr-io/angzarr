@@ -435,6 +435,25 @@ fn the_generated_main_hands_the_host_its_runtimes_spawner() {
     }
 }
 
+/// The generated main shuts the application down once its driver
+/// returns, whether the driver succeeded or not, and awaits it: the
+/// store `run` opened is closed then, its write-ahead log checkpointed,
+/// and the children stopped in order. A main that only drops the App
+/// leaves the WAL unmerged and the store's close unawaited.
+#[test]
+fn the_generated_main_shuts_the_application_down_after_its_driver() {
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let main = &file(&files, "src/main.rs").source;
+    let driven = main.find("let driven = driver::drive(&app).await;");
+    let stopped = main.find("let stopped = app.shutdown().await;");
+    let answered = main.find("driven?;");
+    assert!(
+        driven.is_some() && driven < stopped && stopped < answered,
+        "driven, then shut down, then answered:\n{main}"
+    );
+    assert!(main.contains("stopped.stores?;"), "{main}");
+}
+
 #[test]
 fn main_declares_only_the_in_process_components_implementations() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();

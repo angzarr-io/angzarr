@@ -122,15 +122,15 @@ impl HandlerFailures {
 
 /// What a runtime holds about its event handlers' failures in memory,
 /// never in its store (decision 14.165), so a restart, which starts with
-/// an empty one, re-derives it from the letters:
+/// an empty one, re-derives it from the park marks (decision 14.168):
 ///
-/// - **Halted handlers.** A handler is halted from the moment the letters
-///   holding it reach its failure setting's halt (under HALT the first,
-///   under PARK one past its park bound) until NO letter holds it: a halt
-///   clears itself, and nothing else lifts it, so clearing letters down to
+/// - **Halted handlers.** A handler is halted from the moment the streams
+///   it has parked reach its failure setting's halt (under HALT the first,
+///   under PARK one past its park bound) until NO stream is parked: a halt
+///   clears itself, and nothing else lifts it, so releasing streams down to
 ///   within the park bound leaves it halted. A restart re-derives it from
-///   the letters alone: under PARK halted if they number more than the
-///   bound, under HALT if any remains.
+///   the marks alone: under PARK halted if more streams are parked than
+///   the bound, under HALT if any is.
 /// - **Inline transient holds.** A stream an inline handler holds at a
 ///   retryable failure it did not retry (retrying off): a transient is
 ///   never dead-lettered, so no letter records the hold. Readiness names it
@@ -201,9 +201,9 @@ impl RuntimeMemory {
         }
     }
 
-    /// Whether `handler`, `held` of its streams held by its letters, is
+    /// Whether `handler`, `held` of its streams parked (its park marks), is
     /// halted under `setting`: halted once they reach its halt, and kept
-    /// halted until none holds it (decision 14.165). Kept in memory as it
+    /// halted until none is parked (decisions 14.165 and 14.168). Kept in memory as it
     /// is asked, and each change gauged on `metrics`
     /// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt).
     pub(crate) fn halted(

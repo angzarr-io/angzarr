@@ -201,6 +201,9 @@ pub(crate) struct Readied {
     pub(crate) inline: Vec<Projecting>,
     /// The policies served on the App's bus, not the registry.
     pub(crate) bus_policies: Vec<String>,
+    /// The policies run inline whose failed trigger stays owed: held in
+    /// the memory of the runtime that ran it (decision 14.165).
+    inline_owed: Vec<String>,
     /// Whether the kernel keeps a policy's position at a failed trigger.
     stay: bool,
     /// The letters the bus is to have kept before the read.
@@ -226,6 +229,7 @@ impl Readied {
                 rules_version: "conformance".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: vec![projector.source.clone()],
+                    accepts_resequenced: false,
                 })),
             };
             registry
@@ -412,10 +416,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(
-        r#"^that event is delivered to "(\w+)" again and fails again$"#,
-        |w, c| Box::pin(async move { delivered_again(w, c.arg(0)).await }),
-    ),
+    when(r#"^that event is delivered to "(\w+)" again$"#, |w, c| {
+        Box::pin(async move { delivered_again(w, c.arg(0)).await })
+    }),
     then(
         r#"^exactly one dead letter is kept for "(\w+)" at that event$"#,
         |w, c| {
@@ -625,6 +628,9 @@ async fn failed_on_an_event(w: &mut Coordinator, name: String, order: String, pa
         w.readied.letters += 1;
         w.readied.held.push(cover);
         return;
+    }
+    if passed.is_empty() {
+        w.readied.inline_owed.push(name);
     }
     w.speak_of(&order);
     w.begin();
@@ -859,21 +865,19 @@ pub(crate) fn kept_for(w: &Coordinator, name: &str, order: &Cover) -> Vec<DeadLe
         .collect()
 }
 
-/// The held trigger handed again, as a broker's redelivery hands it: it
-/// fails again, under the key of the letter kept first. The runtime never
-/// hands a parked trigger again itself (decision 14.163), so the
-/// redelivery is a catch-up by a kernel that does not read the park
-/// (SKIP), its letter placed at the same trigger.
+/// The held trigger handed again, as a broker's redelivery hands it: its
+/// stream is parked, so the coordinator drops it (decision 14.168) and
+/// nothing is raised. What `name` was handed is cleared first, so the
+/// Then sees what the redelivery handed it alone.
 async fn delivered_again(w: &mut Coordinator, name: String) {
     let order = w.order();
     let first = kept_for(w, &name, &order);
     assert_eq!(first.len(), 1, "one letter kept first: {first:?}");
     w.readied.first_kept = first.into_iter().next();
     let raised = w.log.letters().len();
-    let parking = std::mem::replace(&mut w.failure_setting, OnHandlerFailure::Skip);
+    crate::tests::catch_up::forget_handed(w, &name);
     w.catch_up_all().await;
-    w.failure_setting = parking;
-    assert!(w.log.letters().len() > raised, "it failed again");
+    assert_eq!(w.log.letters().len(), raised, "nothing raised again");
 }
 
 fn one_kept(w: &mut Coordinator, name: String) {
@@ -886,12 +890,6 @@ fn first_kept(w: &mut Coordinator) {
     let name = first.letter.source_component.clone();
     let kept = kept_for(w, &name, &w.order());
     assert_eq!(kept, [first], "the letter kept first, whole");
-    let raised = w.log.letters();
-    let again = raised.last().expect("the letter raised again");
-    assert_ne!(
-        again.occurred_at, kept[0].letter.occurred_at,
-        "raised again at a later time, which the store did not keep"
-    );
 }
 
 // ------------------------------------------- an outbox entry that does not decode
@@ -1082,13 +1080,15 @@ fn asked(w: &mut Coordinator, name: String) {
 pub(crate) fn read(w: &mut Coordinator, name: &str) {
     let runtime = runtime();
     let builder = app_of(w, &runtime);
-    // An inline projector failing still holds its stream in the memory
+    // An inline projector failing, or an inline policy whose failed
+    // trigger stays owed, still holds its stream in the memory
     // of the runtime that ran it (decision 14.165), which a start never
     // rebuilds (decision 14.166): the App catches it up, as an operator
     // triggers it, so its own memory holds what the Givens' runtime did.
     let failing: Vec<String> = (w.readied.inline.iter())
         .filter(|p| !p.failing.lock().unwrap().is_empty())
         .map(|p| p.name.clone())
+        .chain(w.readied.inline_owed.iter().cloned())
         .collect();
     // A served handler's start catches nothing up either (decision
     // 14.166): what the Givens wrote for it to fail on (the letters and

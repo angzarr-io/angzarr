@@ -90,7 +90,7 @@ fn test_adapters_fold_a_decision_and_a_fact_of_several_events() {
     let flat = source.replace([' ', '\n'], "");
     for expected in [
         ".fold(Emit::none(),",
-        "::std::vec![::angzarr_embedded::markup::pack_message(&event)]",
+        "::std::vec![::angzarr_embedded::markup::fact_event(&event)]",
     ] {
         assert!(flat.contains(expected), "{expected}:\n{source}");
     }

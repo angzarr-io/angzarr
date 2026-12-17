@@ -27,6 +27,13 @@ fn the_keys_are_the_distribution_only_ones() {
             "DISTRIBUTED_REASON_PAYLOAD_UNAVAILABLE",
             // A subscriber that stopped taking books (C2: lossless drop).
             "DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW",
+            // The admin application's (decision 14.167).
+            "DISTRIBUTED_REASON_ADMIN_TARGET_MISSING",
+            "DISTRIBUTED_REASON_ADMIN_TARGET_UNREGISTERED",
+            "DISTRIBUTED_REASON_ADMIN_SERVICE_NOT_SERVED",
+            "DISTRIBUTED_REASON_ADMIN_TARGET_UNREACHABLE",
+            "DISTRIBUTED_REASON_ADMIN_REGISTRATION_INVALID",
+            "DISTRIBUTED_REASON_ADMIN_REFLECTION_FAILED",
         ]
     );
 }

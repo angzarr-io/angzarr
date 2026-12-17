@@ -2,7 +2,7 @@
 //! store's to drive, never left to a runtime.
 //!
 //! sqlx gives a dropped `PoolConnection` back on a task spawned on the
-//! runtime of whoever dropped it (sqlx-core 0.8.6, `src/pool/connection.rs`,
+//! runtime of whoever dropped it (sqlx-core 0.9.1, `src/pool/connection.rs`,
 //! `impl Drop for PoolConnection`). A caller whose runtime ends before that
 //! task runs (one built around a single call and dropped when it returns)
 //! drops the task, and the connection with it; a store's pools never
@@ -37,9 +37,13 @@
 //! A connection let go of with a statement still running on its thread
 //! (the call's future dropped mid-statement) is sound once that statement
 //! ends: the commands of its way back run on that thread behind it, its
-//! transaction rolled back first, at once and with no caller driving it
-//! ([`Taken`]'s drop), so no lock it holds waits for the next caller. Its
-//! return waits for the statement, never for the caller.
+//! transaction's rollback queued first, at once and with no caller driving
+//! it, by whatever owned the transaction as it dropped (sqlx's
+//! `Transaction`, a read unit), and a `BEGIN` cancelled before its answer
+//! rolled back by the thread itself (sqlx-sqlite 0.9.1,
+//! `src/connection/worker.rs`, `Command::Begin`), so no lock it holds waits
+//! for the next caller. Its return waits for the statement, never for the
+//! caller.
 
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
@@ -49,7 +53,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnection, SqlitePool};
-use sqlx::{Database, Sqlite, TransactionManager};
+use sqlx::Sqlite;
 
 /// A connection's way back to its pool.
 type Return = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -217,26 +221,16 @@ impl DerefMut for Taken {
 }
 
 impl Drop for Taken {
-    /// Whatever transaction the connection still holds ended at once, and
-    /// the connection taken out of its `PoolConnection` and its way back
-    /// started ([`Returns`]).
-    ///
-    /// The `ROLLBACK` is queued on the connection's own thread now, not
-    /// left to its way back, which waits for a caller to drive it: a
-    /// transaction nobody owns (a call dropped inside sqlx's `begin_with`
-    /// after its `BEGIN IMMEDIATE` ran) holds the file's write lock, and
-    /// every writer, this store's next call among them, would wait on it
-    /// until its busy timeout. It runs behind anything still running on
-    /// that thread, and at depth 0 the thread answers it without touching
-    /// SQLite (sqlx-sqlite 0.8.6, `src/connection/worker.rs`,
-    /// `Command::Rollback`), so a connection let go of outside any
-    /// transaction pays nothing for it.
+    /// The connection taken out of its `PoolConnection` and its way back
+    /// started ([`Returns`]). Its transaction, if it holds one, has had its
+    /// rollback queued already by whatever owned it (see the module's
+    /// docs); the way back's own rollback ([`crate::connect`]'s pool)
+    /// covers what a host's code began by hand.
     ///
     /// The emptied `PoolConnection`, dropped after, spawns only sqlx's
     /// upkeep of the pool's size, which a full pool skips.
     fn drop(&mut self) {
         if let Some(conn) = self.conn.as_mut() {
-            <Sqlite as Database>::TransactionManager::start_rollback(conn);
             self.home.push(conn.return_to_pool());
         }
     }

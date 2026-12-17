@@ -4,7 +4,10 @@ use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
-use angzarr_ports::{DeadLetter, DeadLetterAt, Replay, ReplayOutcome, StoreError, Suspension};
+use angzarr_ports::{
+    DeadLetter, DeadLetterAt, LetterId, Replay, ReplayOutcome, ReplayWarning, StoreError,
+    Suspension,
+};
 use prost::Message;
 use prost_types::Timestamp;
 
@@ -151,15 +154,31 @@ pub(crate) fn stored_why(why: Option<&Why>) -> (Option<&'static str>, Option<Vec
     }
 }
 
+/// A replay's warnings as its column holds them: each name followed by a
+/// space.
+pub(crate) fn stored_warnings(warnings: &[ReplayWarning]) -> String {
+    warnings.iter().map(|w| format!("{} ", w.name())).collect()
+}
+
+/// A replay's stored columns besides its outcome: its warnings' names,
+/// its encoded preview and the id of the letter holding it.
+pub(crate) struct StoredReplayExtras {
+    pub(crate) warnings: String,
+    pub(crate) preview: Option<Vec<u8>>,
+    pub(crate) held_by: Option<i64>,
+}
+
 /// A replay's stored columns about the letter on `cover`, decoded: when
-/// requested, its outcome's name, when decided, its why's kind and bytes.
-/// One that does not decode is [`StoreError::DeadLetterUnreadable`].
+/// requested, its outcome's name, when decided, its why's kind and bytes,
+/// and its warnings, preview and hold. One that does not decode is
+/// [`StoreError::DeadLetterUnreadable`].
 pub(crate) fn replay(
     cover: &Cover,
     replayed_at: &[u8],
     outcome: &str,
     outcome_at: Option<Vec<u8>>,
     why: (Option<String>, Option<Vec<u8>>),
+    extras: StoredReplayExtras,
 ) -> Result<Replay, StoreError> {
     let unreadable = |reason| StoreError::dead_letter_unreadable(cover.clone(), reason);
     let time = |bytes: &[u8]| Timestamp::decode(bytes).map_err(|e| unreadable(undecodable(e)));
@@ -185,11 +204,29 @@ pub(crate) fn replay(
         }),
         _ => None,
     };
+    let warnings = (extras.warnings.split_whitespace())
+        .map(|name| {
+            ReplayWarning::named(name).ok_or_else(|| {
+                unreadable(
+                    SqlError::BadReplayWarning {
+                        warning: name.to_string(),
+                    }
+                    .cause(),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let preview = (extras.preview.as_deref())
+        .map(|bytes| Any::decode(bytes).map_err(|e| unreadable(undecodable(e))))
+        .transpose()?;
     Ok(Replay {
         replayed_at: time(replayed_at)?,
         outcome: named,
         outcome_at: outcome_at.as_deref().map(time).transpose()?,
         why,
+        warnings,
+        preview,
+        held_by: extras.held_by.map(|id| LetterId(id.unsigned_abs())),
     })
 }
 

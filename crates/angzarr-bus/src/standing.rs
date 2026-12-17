@@ -39,7 +39,10 @@
 //! a serve has ended on a store lost for good ([`Lost`](crate::Lost),
 //! decision 14.164), no serve of the bus runs again (only a restart of
 //! the runtime mends the store), so every catch-up asked then or after is
-//! answered with the loss at once, never left waiting. An ask nobody
+//! answered with the loss at once, never left waiting. Once the hub is
+//! gone (dropped: an App's at its shutdown), no serve of it runs either,
+//! and every catch-up asked then or after is answered at once, its
+//! subscription's component stopped (`ANGZARR_REASON_COMPONENT_STOPPED`). An ask nobody
 //! waits on ([`Standing::ask`]) is never answered held: the serve asks it
 //! again itself once the hold's delay has passed, as a broker redelivers
 //! a delivery it was told to hold.
@@ -54,7 +57,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::{CommitSignal, CommitWait, Holds, LetterCount};
-use angzarr_proto::v1::{ComponentKind, ComponentReadiness, Cover};
+use angzarr_proto::v1::{reason_args, AngzarrReason, ComponentKind, ComponentReadiness, Cover};
 use coded_diagnostic::Report as Cause;
 
 use super::transport::Settle;
@@ -114,6 +117,8 @@ struct Shared {
     /// The cause of the store lost for good a serve ended on: no serve of
     /// the bus runs again.
     lost: Mutex<Option<Cause>>,
+    /// Whether its hub is gone: no serve of it runs again.
+    ended: Mutex<bool>,
     changed: CommitSignal,
     /// Rung when a catch-up is asked, or a subscription attached.
     asking: CommitSignal,
@@ -223,7 +228,9 @@ impl Standing {
     /// # Errors
     ///
     /// The cause of the store lost for good that ended a serve of the bus
-    /// (decision 14.164): no serve runs it, now or later.
+    /// (decision 14.164), or, once the hub is gone, its subscription's
+    /// component stopped (`ANGZARR_REASON_COMPONENT_STOPPED`): no serve
+    /// runs it, now or later.
     pub async fn catch_up(&self, name: &str, stream: Cover, head: u64) -> Result<Filled, Cause> {
         let answer = self.queue(name, stream, head, false);
         loop {
@@ -338,6 +345,12 @@ impl Standing {
             settle(asked, Err(cause));
             return;
         }
+        if *locked(&self.shared.ended) {
+            drop(queued);
+            let cause = stopped(&asked.subscription);
+            settle(asked, Err(cause));
+            return;
+        }
         queued.push_back(asked);
         drop(queued);
         self.shared.asking.notify();
@@ -353,6 +366,53 @@ impl Standing {
             settle(one, Err(cause.clone()));
         }
     }
+
+    /// Its hub is gone (dropped): no serve of it runs again, so every
+    /// catch-up asked, and every one asked from now on, is answered at
+    /// once, its subscription's component stopped (see the module).
+    pub(crate) fn ended(&self) {
+        let asked: Vec<Asked> = {
+            let mut queued = locked(&self.shared.asked);
+            *locked(&self.shared.ended) = true;
+            queued.drain(..).collect()
+        };
+        for one in asked {
+            let cause = stopped(&one.subscription);
+            settle(one, Err(cause));
+        }
+    }
+}
+
+/// Why a catch-up asked of `subscription` is answered unfilled once its
+/// hub is gone: the spec's `ANGZARR_REASON_COMPONENT_STOPPED`, a call to a
+/// component arriving once it has stopped, naming it.
+#[derive(Debug)]
+struct Stopped<'s> {
+    component: &'s str,
+}
+
+impl std::fmt::Display for Stopped<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for Stopped<'_> {
+    fn code(&self) -> &str {
+        AngzarrReason::ComponentStopped.as_str_name()
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![(reason_args::COMPONENT, self.component.into())]
+    }
+}
+
+/// The cause a catch-up of `subscription` is answered with once its hub
+/// is gone ([`Stopped`]).
+fn stopped(subscription: &str) -> Cause {
+    Cause::of(&Stopped {
+        component: subscription,
+    })
 }
 
 /// `asked`'s answer left, and its bell rung.

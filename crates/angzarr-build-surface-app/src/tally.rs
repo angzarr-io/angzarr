@@ -7,7 +7,9 @@
 
 use std::convert::Infallible;
 
-use angzarr_embedded::{Aggregate, Any, Decoder, PageContext, Payload, PayloadError, State, pack};
+use angzarr_embedded::{
+    Aggregate, Any, Decoder, Message, PageContext, Payload, PayloadError, State, pack,
+};
 use angzarr_router::aggregate::{AggregateDispatch, Emit};
 use prost::Name as _;
 
@@ -32,6 +34,11 @@ impl Payload for Count {
         pack(self)
     }
 
+    /// The wire value itself, in memory, never encoded.
+    fn to_message(&self) -> Message {
+        Message::new(Count::type_url(), *self)
+    }
+
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         Decoder::new().on::<Count>(|c| c).decode(any)
     }
@@ -44,6 +51,11 @@ impl Payload for Count {
 impl Payload for Counted {
     fn to_any(&self) -> Any {
         pack(self)
+    }
+
+    /// The wire value itself, in memory, never encoded.
+    fn to_message(&self) -> Message {
+        Message::new(Counted::type_url(), *self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {

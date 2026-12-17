@@ -80,6 +80,7 @@ impl CommandHandler for Table {
             Some(SEAT) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(SEATED)],
                 state: None,
+                outputs: Vec::new(),
             }),
             _ => cpb::handle_response::Answer::Refused(table_full()),
         };
@@ -94,6 +95,7 @@ impl CommandHandler for Table {
             accepted: Some(cpb::Accepted {
                 events: vec![any(ARRIVED)],
                 state: None,
+                outputs: Vec::new(),
             }),
             rules_version: "table-1".to_string(),
         })
@@ -229,10 +231,17 @@ pub async fn serve() -> Coordinated {
         sampled(minted.fetch_add(1, Ordering::SeqCst) + 1)
     });
     let reads = angzarr_embedded_serve::reads(store, angzarr_embedded_serve::exposed(&app), &app);
-    let edge = angzarr_embedded_serve::edge(commands, reads, Runner, crate::counted::current());
+    let edge = angzarr_embedded_serve::edge(
+        commands,
+        reads,
+        Runner,
+        crate::counted::current(),
+        Arc::new(crate::TokioTime::new()),
+    );
     let listener = Listener::tcp("127.0.0.1:0".parse().unwrap());
     let running = angzarr_embedded_serve::serve(
-        Server::builder(crate::counted::current()).listen(listener),
+        Server::builder(crate::counted::current(), Arc::new(crate::TokioTime::new()))
+            .listen(listener),
         edge,
     )
     .bind()

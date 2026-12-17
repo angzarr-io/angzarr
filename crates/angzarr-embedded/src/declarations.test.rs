@@ -47,6 +47,8 @@ fn any(full_name: &str) -> Any {
 #[derive(Clone)]
 enum Scripted {
     Events(Vec<&'static str>),
+    /// Its declared event, and a command sent beside it.
+    Sends(&'static str),
     Refusal(&'static str),
 }
 
@@ -63,13 +65,22 @@ impl Order {
     }
 
     fn accepted(&self) -> cpb::Accepted {
-        let events = match &self.answer {
-            Scripted::Events(events) => events.iter().map(|e| any(e)).collect(),
-            Scripted::Refusal(_) => Vec::new(),
+        let (events, outputs) = match &self.answer {
+            Scripted::Events(events) => (events.iter().map(|e| any(e)).collect(), Vec::new()),
+            Scripted::Sends(sent) => (
+                vec![any(ITEM_ADDED)],
+                vec![cpb::Output {
+                    root: Some(crate::toys::root(2)),
+                    body: Some(cpb::output::Body::Command(any(sent))),
+                    cause: None,
+                }],
+            ),
+            Scripted::Refusal(_) => (Vec::new(), Vec::new()),
         };
         cpb::Accepted {
             events,
             state: None,
+            outputs,
         }
     }
 }
@@ -89,7 +100,9 @@ impl CommandHandler for &'static Order {
     async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
         let answer = match &self.answer {
             Scripted::Refusal(refusal) => cpb::handle_response::Answer::Refused(any(refusal)),
-            Scripted::Events(_) => cpb::handle_response::Answer::Accepted(self.accepted()),
+            Scripted::Events(_) | Scripted::Sends(_) => {
+                cpb::handle_response::Answer::Accepted(self.accepted())
+            }
         };
         Ok(HandleResponse {
             answer: Some(answer),
@@ -168,6 +181,31 @@ fn assert_undeclared_event(coded: &CodedError, component: &str, input: &str, eve
     assert_eq!(arg(coded, reason_args::COMPONENT), component);
     assert_eq!(arg(coded, reason_args::INPUT_TYPE), input);
     assert_eq!(arg(coded, reason_args::EVENT_TYPE), event);
+}
+
+/// Decision 14.168: `Accepted.outputs` is a process manager's only. An
+/// aggregate has no sends, so an output it answers is its bug, INTERNAL
+/// UNDECLARED_OUTPUT naming it and the output's type, and nothing of its
+/// answer is stored. Guards an aggregate's output being dropped silently
+/// (or sent) instead.
+#[test]
+fn an_aggregate_answered_with_an_output_is_a_bug() {
+    let order = Order::answering(Scripted::Sends(CANCEL_ORDER), REGISTERED);
+    let registry = registry_of(order, aggregate_descriptor());
+    let store = MemoryStore::new();
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(&registry).log_with(&log);
+    let book = command(stream(), any(ADD_ITEM)).id(1);
+    let failure = kernel
+        .handle_any(&store, book, &at(10))
+        .ready()
+        .expect_err("a failure");
+    let coded = coded(&failure);
+    assert_eq!(coded.code, AngzarrReason::UndeclaredOutput.as_str_name());
+    assert_eq!(coded.grpc, GrpcCode::Internal);
+    assert_eq!(arg(coded, reason_args::COMPONENT), "order");
+    assert_eq!(arg(coded, reason_args::OUTPUT_TYPE), CANCEL_ORDER);
+    assert!(pages(&store, &stream()).is_empty(), "nothing is persisted");
 }
 
 /// C-1089: a command answered with an event its emits does not list is the

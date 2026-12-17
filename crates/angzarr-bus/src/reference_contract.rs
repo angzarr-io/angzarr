@@ -21,8 +21,8 @@ use angzarr_ports::memory::MemoryStore;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    is_fork, Append, BoxFuture, EventStore, Mark, MaybeSend, PositionKey, PositionStore, Processed,
-    StoreError, StreamRef, Write,
+    is_fork, Append, BoxFuture, EventStore, Mark, MaybeSend, Page, PositionKey, PositionStore,
+    Processed, StoreError, StreamRef, Write,
 };
 use angzarr_proto::ids::reaction_id;
 use angzarr_proto::v1::command_cause::Provenance;
@@ -377,11 +377,7 @@ impl<P: crate::Pages<Error = StoreError>> crate::Pages for FaultedPages<'_, P> {
 impl<R: Resolve<Error = StoreError>> Resolve for Faulted<'_, R> {
     type Error = StoreError;
 
-    async fn resolve(
-        &self,
-        stream: &Cover,
-        sequence: u64,
-    ) -> Result<Option<EventPage>, StoreError> {
+    async fn resolve(&self, stream: &Cover, sequence: u64) -> Result<Option<Page>, StoreError> {
         match spend(self.down) {
             true => Err(unreachable()),
             false => self.inner.resolve(stream, sequence).await,
@@ -401,8 +397,8 @@ impl Time for Sleeps {
         Box::pin(tokio::time::sleep(after))
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> angzarr_ports::time::UnixTime {
+        angzarr_ports::time::UnixTime::EPOCH
     }
 
     fn draw(&self) -> f64 {

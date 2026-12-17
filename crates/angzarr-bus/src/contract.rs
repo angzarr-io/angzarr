@@ -102,7 +102,7 @@ use std::pin::{pin, Pin};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
 
-use angzarr_ports::{BoxFuture, CommitSignal, MaybeSend, MaybeSync, StoreError};
+use angzarr_ports::{BoxFuture, CommitSignal, MaybeSend, MaybeSync, Opaque, Page, StoreError};
 use angzarr_proto::ids::reaction_id;
 use angzarr_proto::v1::{event_meta::Causation, Cover, EventPage, EventRef, Sequence, Uuid};
 use coded_diagnostic::Report as Cause;
@@ -1481,7 +1481,7 @@ pub async fn out_of_order_deliveries_are_served_in_stream_order_from_the_store<H
         (
             a.clone(),
             at as u64,
-            Body::Event(Box::new(pages[at].clone())),
+            Body::Event(Box::new(Page::decoded(pages[at].clone(), &Opaque))),
         )
     };
     let script = Scripted::new([(a.clone(), 2, Body::Reference), late(0), late(1)]);
@@ -1602,7 +1602,7 @@ pub async fn a_missing_predecessor_holds_and_is_never_skipped<H: Harness>(
     let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
     append(&harness, &a, 2).await;
     let pages = harness.landed(&a).await;
-    let orphan = Body::Event(Box::new(pages[1].clone()));
+    let orphan = Body::Event(Box::new(Page::decoded(pages[1].clone(), &Opaque)));
     let script = Scripted::new([(b.clone(), 1, orphan)]);
     let probe = Probe::new();
     let mut bus = harness.bus_over(script.clone(), carry);
@@ -1946,7 +1946,7 @@ pub async fn a_missing_predecessor_is_reported_held_then_dead_lettered<H: Harnes
     let (a, b) = (stream(&aggregates.first, 1), stream(&aggregates.first, 2));
     append(&harness, &a, 2).await;
     let pages = harness.landed(&a).await;
-    let orphan = Body::Event(Box::new(pages[1].clone()));
+    let orphan = Body::Event(Box::new(Page::decoded(pages[1].clone(), &Opaque)));
     let script = Scripted::new([(b.clone(), 1, orphan)]);
     let probe = Probe::new();
     let mut bus = harness.bus_over(script.clone(), carry);

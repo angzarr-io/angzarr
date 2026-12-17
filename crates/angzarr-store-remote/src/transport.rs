@@ -11,15 +11,15 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use crate::remote::{cursor, unavailable};
 use crate::RemoteStore;
 use angzarr_bus::{
-    Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, RetryPolicy,
-    Settle, Sink, Start, Stop, Transport,
+    Body, Codec, Delivery, Feed, MaybeSend, Opaque, Opening, OrderingKey, Page, PullTransport,
+    Pumped, RetryPolicy, Settle, Sink, Start, Stop, Transport,
 };
-use angzarr_ports::{ListStreams, StoreError, Time};
+use angzarr_ports::{ListStreams, StoreError, Time, UnixTime};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt, StreamMap};
@@ -130,6 +130,20 @@ impl<I: Interceptor + Clone + Send + Sync> SubscribeTransport<I> {
                 store: store.clone(),
                 settings,
                 time,
+                codec: Arc::new(Opaque),
+            }),
+        }
+    }
+
+    /// Each event received decoded through `codec`, the application's,
+    /// inside the transport: the bus is handed it in memory. Until told,
+    /// every event is carried as its bytes ([`Opaque`]).
+    pub fn decoding(self, codec: Arc<dyn Codec>) -> SubscribeTransport<I> {
+        let subscribed = self.pumped.into_inner();
+        SubscribeTransport {
+            pumped: Pumped::new(Subscribed {
+                codec,
+                ..subscribed
             }),
         }
     }
@@ -153,6 +167,7 @@ struct Subscribed<I> {
     store: RemoteStore<I>,
     settings: SubscribeSettings,
     time: Arc<dyn Time>,
+    codec: Arc<dyn Codec>,
 }
 
 impl<I: Interceptor + Clone + Send + Sync> PullTransport for Subscribed<I> {
@@ -184,6 +199,7 @@ impl<I: Interceptor + Clone + Send + Sync> PullTransport for Subscribed<I> {
             changed: Notify::new(),
             settings: self.settings,
             time: &*self.time,
+            codec: &*self.codec,
         };
         for at in 0..feed.aggregates.len() {
             feed.join(at).await?;
@@ -223,7 +239,7 @@ struct State {
     /// Deliveries not yet handed out, in arrival order, each with the
     /// time, on the host's clock, before which it is not offered (a held
     /// one's delay).
-    queue: VecDeque<(Delivery, Option<SystemTime>)>,
+    queue: VecDeque<(Delivery, Option<UnixTime>)>,
     /// The streams with a delivery out, unsettled.
     out: BTreeSet<OrderingKey>,
     /// Each subscription's ends in a row (by index) with no new event
@@ -246,11 +262,13 @@ struct Books<'s, I> {
     /// The host's time: what a delay is waited out on and a backoff's
     /// jitter drawn from.
     time: &'s dyn Time,
+    /// What each event received is decoded through.
+    codec: &'s dyn Codec,
 }
 
 /// `after` past `now`, or, past the furthest time the clock holds (a
 /// retry policy with no ceiling), as far as a time can be.
-fn due(now: SystemTime, after: Duration) -> SystemTime {
+fn due(now: UnixTime, after: Duration) -> UnixTime {
     let mut wait = after;
     loop {
         if let Some(when) = now.checked_add(wait) {
@@ -260,14 +278,14 @@ fn due(now: SystemTime, after: Duration) -> SystemTime {
     }
 }
 
-/// A delivery of `page` of `stream`.
-fn delivery(stream: &Cover, page: angzarr_proto::v1::EventPage) -> Delivery {
+/// A delivery of `page` of `stream`, decoded through `codec`.
+fn delivery(stream: &Cover, page: angzarr_proto::v1::EventPage, codec: &dyn Codec) -> Delivery {
     Delivery {
         key: OrderingKey::of(stream),
         stream: stream.clone(),
         sequence: page.plain_sequence(),
         attempt: None,
-        body: Body::Event(Box::new(page)),
+        body: Body::Event(Box::new(Page::decoded(page, codec))),
     }
 }
 
@@ -298,7 +316,7 @@ impl<I: Interceptor + Clone + Send + Sync> Books<'_, I> {
     /// The first queued delivery whose stream has none out and whose delay
     /// has passed, handed out; else, when one waits on its delay, the
     /// time the earliest becomes due.
-    fn ready(&self) -> Result<Delivery, Option<SystemTime>> {
+    fn ready(&self) -> Result<Delivery, Option<UnixTime>> {
         let now = self.time.now();
         let mut guard = self.state();
         let state = &mut *guard;
@@ -314,7 +332,7 @@ impl<I: Interceptor + Clone + Send + Sync> Books<'_, I> {
                     // Nothing of its stream is offered before it: a later
                     // event would have the hub recover this one at once.
                     backing_off.insert(queued.key.clone());
-                    due = Some(due.map_or(*when, |earliest: SystemTime| earliest.min(*when)));
+                    due = Some(due.map_or(*when, |earliest: UnixTime| earliest.min(*when)));
                 }
                 _ => {
                     found = Some(at);
@@ -350,7 +368,9 @@ impl<I: Interceptor + Clone + Send + Sync> Books<'_, I> {
             }
             next = sequence + 1;
             new = true;
-            state.queue.push_back((delivery(&stream, page), None));
+            state
+                .queue
+                .push_back((delivery(&stream, page, self.codec), None));
         }
         state.received.insert(key, (stream, next));
         new
@@ -404,7 +424,7 @@ impl<I: Interceptor + Clone + Send + Sync> Feed for Books<'_, I> {
             let delay = async {
                 match due {
                     Some(when) => {
-                        let left = when.duration_since(self.time.now()).unwrap_or_default();
+                        let left = when.duration_since(self.time.now());
                         self.time.sleep(left).await;
                     }
                     None => std::future::pending().await,

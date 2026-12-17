@@ -57,7 +57,7 @@ fn rows(stream: &Cover, pages: Vec<EventPage>) -> Vec<ImportRow> {
         .into_iter()
         .map(|page| ImportRow::Page {
             stream: stream.clone(),
-            page,
+            page: Box::new(page),
         })
         .collect()
 }
@@ -230,7 +230,7 @@ fn a_position_needs_its_edition_and_zero_is_none() {
 fn a_cover_that_is_no_stream_is_malformed() {
     let bad = [ImportRow::Page {
         stream: Cover::default(),
-        page: event(0),
+        page: Box::new(event(0)),
     }];
     assert!(matches!(
         plan(&bad),
@@ -257,7 +257,7 @@ fn position(next: u64) -> ImportRow {
 }
 
 fn letter(body: u8) -> ImportRow {
-    ImportRow::DeadLetter(crate::KeptLetter {
+    ImportRow::DeadLetter(Box::new(crate::KeptLetter {
         id: crate::LetterId(u64::from(body)),
         letter: crate::DeadLetter {
             stream: main_cover(),
@@ -269,7 +269,8 @@ fn letter(body: u8) -> ImportRow {
             },
         },
         replays: Vec::new(),
-    })
+        parks: None,
+    }))
 }
 
 /// WHY: an import is one file into an empty store, so a second row of one

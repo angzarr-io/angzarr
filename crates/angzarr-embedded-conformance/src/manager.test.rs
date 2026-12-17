@@ -1,21 +1,22 @@
 //! A process manager's business process, as its coordinator sees it: a
 //! scripted angzarr-router `ProcessManagerHandler`, registered with
 //! `Registry::described_process_manager` by the descriptor its definition
-//! stands in for (decision 14.136). It is handed events only, with its instance's
-//! history, and answers each page it has a reaction to with its own events
-//! and the outputs the reaction names, each naming that page as its
+//! stands in for (decision 14.136). It is handed events only, each wrapped
+//! as the fact `RecordTrigger` (a refusal of a command it sent as
+//! `RecordRefusal`; decision 14.168), with its instance's history, and
+//! answers accepted: for each page it has a reaction to, its own events and
+//! the outputs the reaction names, each output naming that page as its
 //! cause; a page with no reaction answers one `Noted` event, so every
 //! handed event leaves a trace on its stream.
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_embedded::angzarr_router::cpb::{
-    self, ProcessManagerReactToRefusalRequest, ProcessManagerRequest, ProcessManagerResponse,
-};
+use angzarr_embedded::angzarr_router::cpb::{self, RecordRequest, RecordResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::ProcessManagerHandler;
 use angzarr_embedded::v1::{
-    component_descriptor, ComponentDescriptor, ProcessManagerDescriptor, Sequence, StateDescriptor,
+    component_descriptor, ComponentDescriptor, EventBook, ProcessManagerDescriptor, RefusedCommand,
+    Sequence, StateDescriptor,
 };
 
 use crate::tests::policy::{bare, locked, payload, Reaction};
@@ -32,14 +33,32 @@ pub(crate) struct Answering {
     pub(crate) outputs: Vec<Reaction>,
 }
 
+/// A trigger a process manager was handed to record: its RecordTrigger
+/// unwrapped, beside the request's own parts.
+#[derive(Clone, Debug)]
+pub(crate) struct Handed {
+    /// The trigger the fact wraps.
+    pub(crate) events: Option<EventBook>,
+    pub(crate) history: Option<EventBook>,
+}
+
+/// A refusal a process manager was handed to record: its RecordRefusal
+/// unwrapped, beside the request's own parts.
+#[derive(Clone, Debug)]
+pub(crate) struct RefusalHanded {
+    pub(crate) refused: Option<RefusedCommand>,
+    /// The instance's history it is recorded over.
+    pub(crate) history: Option<EventBook>,
+}
+
 /// A process manager's script, and what it was handed.
 #[derive(Default)]
 pub(crate) struct ManagerScript {
     pub(crate) reactions: Vec<Answering>,
-    /// Every React request it was handed.
-    pub(crate) handed: Vec<ProcessManagerRequest>,
-    /// Every ReactToRefusal request it was handed.
-    pub(crate) refusals: Vec<ProcessManagerReactToRefusalRequest>,
+    /// Every trigger it was handed.
+    pub(crate) handed: Vec<Handed>,
+    /// Every refusal it was handed.
+    pub(crate) refusals: Vec<RefusalHanded>,
     /// What its refusal callback answers the refusal of a command of type
     /// `on`, each naming the event that caused the command as its cause.
     pub(crate) refusal_answers: Vec<Answering>,
@@ -48,8 +67,8 @@ pub(crate) struct ManagerScript {
     pub(crate) fails: Option<CodedError>,
     /// The rules version it reports, when not the one it is registered at.
     pub(crate) reported: Option<String>,
-    /// The cause every event and output names in place of its page:
-    /// unset (`Some(None)`) or another sequence.
+    /// The cause every output names in place of its page: unset
+    /// (`Some(None)`) or another sequence.
     pub(crate) cause: Option<Option<Sequence>>,
     /// The bare names its sends lists, when a scenario names them (in the
     /// destination's package of the first reaction naming each); else
@@ -147,20 +166,39 @@ impl ProcessManagerHandler for Manager {
         &self.name
     }
 
-    async fn react(
-        &self,
-        request: &ProcessManagerRequest,
-    ) -> Result<ProcessManagerResponse, CodedError> {
+    async fn record(&self, request: &RecordRequest) -> Result<RecordResponse, CodedError> {
+        let payload = (request.fact.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.clone())
+            .unwrap_or_default();
+        if bare(&payload) == "RecordRefusal" {
+            let wrapped = <cpb::RecordRefusal as prost::Message>::decode(payload.value);
+            let handed = RefusalHanded {
+                refused: wrapped.expect("a refusal").refused,
+                history: request.history.clone(),
+            };
+            return self.on_refusal(handed);
+        }
+        let wrapped = <cpb::RecordTrigger as prost::Message>::decode(payload.value);
+        let handed = Handed {
+            events: wrapped.expect("a trigger").trigger,
+            history: request.history.clone(),
+        };
+        self.on_trigger(handed)
+    }
+}
+
+impl Manager {
+    /// Its answer to a trigger, as its script says.
+    fn on_trigger(&self, request: Handed) -> Result<RecordResponse, CodedError> {
         let mut script = locked(&self.script);
         script.handed.push(request.clone());
         if let Some(fails) = &script.fails {
             return Err(fails.clone());
         }
         let source = request.events.clone().unwrap_or_default();
-        let mut response = ProcessManagerResponse {
-            rules_version: (script.reported.clone()).unwrap_or_else(|| self.rules_version.clone()),
-            ..ProcessManagerResponse::default()
-        };
+        let rules_version = (script.reported.clone()).unwrap_or_else(|| self.rules_version.clone());
+        let mut response = cpb::Accepted::default();
         for page in &source.pages {
             let Some(event) = angzarr_embedded::angzarr_router::page_event(page) else {
                 continue;
@@ -173,12 +211,7 @@ impl ProcessManagerHandler for Manager {
                 true => vec![NOTED.to_string()],
                 false => reactions.iter().flat_map(|r| r.events.clone()).collect(),
             };
-            response
-                .events
-                .extend(events.iter().map(|name| cpb::ProcessManagerEvent {
-                    event: Some(payload(&self.aggregate, name)),
-                    cause,
-                }));
+            (response.events).extend(events.iter().map(|name| payload(&self.aggregate, name)));
             for reaction in reactions.iter().flat_map(|r| r.outputs.iter()) {
                 response.outputs.push(cpb::Output {
                     cause,
@@ -186,13 +219,14 @@ impl ProcessManagerHandler for Manager {
                 });
             }
         }
-        Ok(response)
+        Ok(RecordResponse {
+            accepted: Some(response),
+            rules_version,
+        })
     }
 
-    async fn react_to_refusal(
-        &self,
-        request: &ProcessManagerReactToRefusalRequest,
-    ) -> Result<ProcessManagerResponse, CodedError> {
+    /// Its answer to a refusal, as its script says.
+    fn on_refusal(&self, request: RefusalHanded) -> Result<RecordResponse, CodedError> {
         let mut script = locked(&self.script);
         script.refusals.push(request.clone());
         if let Some(fails) = &script.refusal_fails {
@@ -205,27 +239,23 @@ impl ProcessManagerHandler for Manager {
             .and_then(|page| page.payload.as_ref())
             .map(bare)
             .unwrap_or_default();
-        let mut response = ProcessManagerResponse {
-            rules_version: self.rules_version.clone(),
-            ..ProcessManagerResponse::default()
-        };
-        let Some(page) = trigger.pages.first() else {
-            return Ok(response);
-        };
-        for answering in script.refusal_answers.iter().filter(|r| r.on == command) {
-            response.events.extend(
-                answering
-                    .events
-                    .iter()
-                    .map(|name| cpb::ProcessManagerEvent {
-                        event: Some(payload(&self.aggregate, name)),
-                        cause: page.sequence,
-                    }),
-            );
-            for output in &answering.outputs {
-                response.outputs.push(output.output(&trigger, page));
+        let mut response = cpb::Accepted::default();
+        if let Some(page) = trigger.pages.first() {
+            for answering in script.refusal_answers.iter().filter(|r| r.on == command) {
+                (response.events).extend(
+                    answering
+                        .events
+                        .iter()
+                        .map(|name| payload(&self.aggregate, name)),
+                );
+                for output in &answering.outputs {
+                    response.outputs.push(output.output(&trigger, page));
+                }
             }
         }
-        Ok(response)
+        Ok(RecordResponse {
+            accepted: Some(response),
+            rules_version: self.rules_version.clone(),
+        })
     }
 }

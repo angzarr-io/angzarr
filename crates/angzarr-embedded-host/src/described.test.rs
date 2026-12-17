@@ -51,6 +51,7 @@ impl Described for Registry {
             rules_version: RULES.to_string(),
             kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
+                accepts_resequenced: false,
             })),
         };
         self.described_projector(descriptor, projector)

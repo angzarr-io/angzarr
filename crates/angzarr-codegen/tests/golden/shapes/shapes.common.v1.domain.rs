@@ -111,3 +111,12 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
         }
     }
 }
+/// This layer's messages, each its domain type, added to `codec`:
+/// what the application's codec (`codec()`, beside `register`) knows
+/// of them, to decode what it reads back and what a byte transport
+/// carries.
+pub fn codec_messages(
+    codec: ::angzarr_embedded::MessageCodec,
+) -> ::angzarr_embedded::MessageCodec {
+    codec
+}

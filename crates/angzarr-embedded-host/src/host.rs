@@ -207,10 +207,10 @@ impl Launcher {
 
     /// The host's time ([`Time`]), which its supervisors run on: their
     /// health checks' intervals, deadlines and graces, a child's start
-    /// limit, and the restart backoff, which waits on it and draws its
-    /// jitter from it (C-1205): a draw uniform in `[0, 1)`, 0 the least
-    /// delay, 0.5 the backoff's own, near 1 the most. Until given, a
-    /// [`TokioTime`].
+    /// limit, its stop's graces, and the restart backoff, which waits on
+    /// it and draws its jitter from it (C-1205): a draw uniform in
+    /// `[0, 1)`, 0 the least delay, 0.5 the backoff's own, near 1 the
+    /// most. Until given, a [`TokioTime`].
     pub fn time_with(mut self, time: Arc<dyn Time>) -> Launcher {
         self.time = time;
         self
@@ -679,8 +679,9 @@ fn hosted(
     }
 }
 
-/// Whether `descriptor` is a process manager's: its child serves
-/// `ProcessManagerService`, handed events only (decision 14.136).
+/// Whether `descriptor` is a process manager's: its child records the
+/// events it is handed, wrapped as facts, through
+/// `CommandHandlerService.Record` (decisions 14.136 and 14.168).
 pub(crate) fn is_process_manager(descriptor: &pb::ComponentDescriptor) -> bool {
     angzarr_embedded::kind_of(descriptor) == pb::ComponentKind::ProcessManager
 }
@@ -1105,8 +1106,8 @@ pub(crate) struct Supervisor {
     pub(crate) output: Arc<dyn ChildOutput>,
     /// The host's spawner, which runs the copies of the child's output.
     pub(crate) spawn: Arc<dyn Spawn>,
-    /// The host's time, its checks', start limit's and restart backoff's
-    /// ([`Launcher::time_with`]).
+    /// The host's time, its checks', start limit's, restart backoff's and
+    /// stop graces' ([`Launcher::time_with`]).
     pub(crate) time: Arc<dyn Time>,
     /// The host's observer ([`Launcher::observed_by`]).
     pub(crate) observer: Observer,
@@ -1463,20 +1464,33 @@ impl Supervisor {
     /// `child`, whose stdin is `stdin`, stopped by the child protocol's
     /// three steps (docs/design/child-protocol.md §5): its stdin closed and
     /// a grace waited for it to exit, then SIGTERM and a second grace, then
-    /// SIGKILL. How it ended.
+    /// SIGKILL, each grace on the host's time. How it ended.
     async fn stop_process(&self, child: &mut Child, stdin: Option<ChildStdin>) -> ChildExit {
         drop(stdin);
         let grace = Duration::from_millis(self.supervision.shutdown_grace_ms);
-        if let Ok(Ok(status)) = tokio::time::timeout(grace, child.wait()).await {
+        if let Some(Ok(status)) = self.within(grace, child.wait()).await {
             return ChildExit::Exited(status.code());
         }
         terminate(child);
         let grace = Duration::from_millis(self.supervision.terminate_grace_ms);
-        if let Ok(Ok(_)) = tokio::time::timeout(grace, child.wait()).await {
+        if let Some(Ok(_)) = self.within(grace, child.wait()).await {
             return ChildExit::Terminated;
         }
         let _ = child.kill().await;
         ChildExit::Killed
+    }
+
+    /// `work`'s output, or `None` once `grace` has passed on the host's
+    /// time first.
+    async fn within<T>(
+        &self,
+        grace: Duration,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        tokio::select! {
+            done = work => Some(done),
+            () = self.time.sleep(grace) => None,
+        }
     }
 
     /// Launches the child and brings it up: [`ready`] on the socket the

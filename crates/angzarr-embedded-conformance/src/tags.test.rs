@@ -361,8 +361,61 @@ const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
     why: "a projector is handed a stream's owed events as one book, and a failure holds the stream at the book's first event, not at the event that failed inside it",
 };
 
+/// Decision 14.167's admin application: a component's registration with
+/// it, its reflection of what each component serves, its forwarding and
+/// its leases, and the embedded host's internal admin API. None is built
+/// in angzarr-embedded yet; its DLQ, readiness and suspension admin are
+/// the kernel's, in process.
+const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
+    name: "unbound_admin_application",
+    why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
+};
+
+/// Decision 14.168's event receiver scenarios (event_receiver.feature):
+/// built in angzarr-embedded (the park mark, release with an immediate
+/// catch-up, a park kept across a restart, a DUPLICATE second replay, a
+/// resequenced replay validated, warned, a projector's by its opt-in and
+/// held by a park) and held to it by angzarr-embedded's own tests
+/// (`dlq_admin.test.rs`, `restart_lift.test.rs`, `bus.test.rs`), but their
+/// Background (an inventory aggregate refusing StockShort, an order policy,
+/// a fulfillment process manager and an order projector) and their steps
+/// are not bound by this runner yet.
+const UNBOUND_RECEIVER: Tag = Tag {
+    name: "unbound_event_receiver",
+    why: "event_receiver.feature's Background and steps (an order policy, a fulfillment process manager and an order projector over an inventory aggregate) are not bound by this runner yet; angzarr-embedded's own tests hold decision 14.168's receiver rules",
+};
+
+/// Decision 14.168's process manager scenarios that need a step this
+/// runner does not bind yet: an instance seeded with a snapshot, a
+/// handler that fails on one stream's event under a setting, two
+/// deliveries or two sources raced at once, a completed instance. The
+/// step itself, a trigger recorded as a fact through Record, is bound by
+/// the process manager scenarios before them and by angzarr-embedded's
+/// own tests (`process_manager.test.rs`).
+const UNBOUND_PM_PIPELINE: Tag = Tag {
+    name: "unbound_pm_pipeline",
+    why: "no step binding seeds a process manager's snapshot, fails it on one stream's event, races two of its deliveries or two sources, or completes an instance yet",
+};
+
+/// A stored snapshot's state upcast as stored (the owner's ruling of
+/// 2026-12-16, beside decision 14.170): no binding drives an upcaster
+/// sidecar over a snapshot yet.
+const UNBOUND_SNAPSHOT_UPCAST: Tag = Tag {
+    name: "unbound_snapshot_upcast",
+    why: "no step binding drives an upcaster sidecar over a stored snapshot's state yet",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
+    // admin.feature
+    ("C-1222", UNBUILT_ADMIN_APPLICATION),
+    ("C-1223", UNBUILT_ADMIN_APPLICATION),
+    ("C-1224", UNBUILT_ADMIN_APPLICATION),
+    ("C-1225", UNBUILT_ADMIN_APPLICATION),
+    ("C-1226", UNBUILT_ADMIN_APPLICATION),
+    ("C-1227", UNBUILT_ADMIN_APPLICATION),
+    ("C-1228", UNBUILT_ADMIN_APPLICATION),
+    ("C-1229", UNBUILT_ADMIN_APPLICATION),
     // answer_declarations.feature
     // component_admission.feature
     ("C-1119", UNBOUND_COMPONENT_TASKS),
@@ -422,6 +475,20 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0636", NO_EDITION_ADMIN),
     ("C-1057", NO_EDITION_ADMIN),
     // edition_propagation.feature
+    // event_receiver.feature
+    ("C-1238", UNBOUND_RECEIVER),
+    ("C-1239", UNBOUND_RECEIVER),
+    ("C-1240", UNBOUND_RECEIVER),
+    ("C-1241", UNBOUND_RECEIVER),
+    ("C-1242", UNBOUND_RECEIVER),
+    ("C-1243", UNBOUND_RECEIVER),
+    ("C-1244", UNBOUND_RECEIVER),
+    ("C-1245", UNBOUND_RECEIVER),
+    ("C-1247", UNBOUND_RECEIVER),
+    ("C-1248", UNBOUND_RECEIVER),
+    ("C-1249", UNBOUND_RECEIVER),
+    ("C-1250", UNBOUND_RECEIVER),
+    ("C-1246", UNBOUND_RECEIVER),
     // fact_flow.feature
     // handler_failure.feature
     ("C-1160#1", SPACED_PLACEHOLDER),
@@ -465,6 +532,12 @@ const TAGGED: &[(&str, Tag)] = &[
     // process_manager_delivery.feature
     ("C-1000", DIVERGENCE_RELAY_READS_TRIGGER),
     ("C-1077", DIVERGENCE_PM_ONE_EVENT),
+    ("C-1232", UNBOUND_PM_PIPELINE),
+    ("C-1233", UNBOUND_PM_PIPELINE),
+    ("C-1234", UNBOUND_PM_PIPELINE),
+    ("C-1235", UNBOUND_PM_PIPELINE),
+    ("C-1236", UNBOUND_PM_PIPELINE),
+    ("C-1237", UNBOUND_PM_PIPELINE),
     // processed_state.feature
     // projector_delivery.feature
     ("C-0838", UNBOUND),
@@ -545,6 +618,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // upcasting.feature
     ("C-0586", UNBOUND),
     ("C-1007", NO_BOOK_INPUT),
+    ("C-1251", UNBOUND_SNAPSHOT_UPCAST),
     // wire_versioning.feature
     ("C-0883", UNBOUND_WIRE_VERSIONING),
     ("C-0884", UNBOUND_WIRE_VERSIONING),

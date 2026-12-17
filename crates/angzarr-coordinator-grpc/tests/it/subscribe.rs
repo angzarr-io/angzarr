@@ -258,8 +258,9 @@ where
         Coordinator::new(commands, reads, tokens.clone()).with_audit(Arc::new(tokens.clone()));
     let edge_spawner = Arc::new(support::Counting::default());
     let server_spawner = Arc::new(support::Counting::default());
-    let edge = Edge::new(Arc::new(coordinator), edge_spawner.clone()).with_follow(follow);
-    let running = Server::builder(server_spawner.clone())
+    let edge =
+        Edge::new(Arc::new(coordinator), edge_spawner.clone(), support::time()).with_follow(follow);
+    let running = Server::builder(server_spawner.clone(), support::time())
         .add_edge(edge.clone())
         .add_event_stream(edge)
         .listen(listener)

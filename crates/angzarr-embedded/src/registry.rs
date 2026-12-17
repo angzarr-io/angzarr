@@ -15,6 +15,7 @@ use std::any::Any as AnyType;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use angzarr_ports::Codec;
 use angzarr_proto::v1::ComponentDescriptor;
 use angzarr_proto::v1::{component_descriptor, ComponentKind};
 use angzarr_router::aggregate::AggregateDispatch;
@@ -65,6 +66,10 @@ pub(crate) struct ProjectorEntry {
     pub(crate) name: String,
     pub(crate) sources: Vec<String>,
     pub(crate) handler: Arc<dyn DynProjectorHandler>,
+    /// Its descriptor's `accepts_resequenced` (decision 14.168): it takes
+    /// an event older than those it has projected, so a replay of its
+    /// letter below its position is handed to it, resequenced.
+    pub(crate) accepts_resequenced: bool,
 }
 
 /// A registered policy, as angzarr-router dispatches it, held in the
@@ -235,11 +240,31 @@ pub struct Registry {
     /// The registered process managers, in registration order.
     managers: Vec<ProcessManagerEntry>,
     projectors: Vec<ProjectorEntry>,
+    /// The application's codec, when the host handed it one
+    /// ([`Registry::codec`]).
+    codec: Option<Arc<dyn Codec>>,
 }
 
 impl Registry {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Read the store back through `codec`, the application's
+    /// ([`MessageCodec`](super::MessageCodec), generated for it): each
+    /// event a call reads back from the store, that it did not commit
+    /// itself, is decoded once, however many handlers it is handed to, and
+    /// handed to each typed. Without one, the events read back are handed
+    /// as bytes, each handler decoding what it reads. An event a call
+    /// commits is handed typed either way: it never was bytes in memory.
+    pub fn codec(&mut self, codec: impl Codec + 'static) -> &mut Self {
+        self.codec = Some(Arc::new(codec));
+        self
+    }
+
+    /// The application's codec, if the host handed it one.
+    pub(crate) fn decoder(&self) -> Option<&dyn Codec> {
+        self.codec.as_deref()
     }
 
     /// What is registered, read-only: every component's descriptor and
@@ -685,15 +710,15 @@ impl Registry {
         descriptor: ComponentDescriptor,
         projector: impl router::ProjectorHandler + 'static,
     ) -> Result<&mut Self, Misconfigured> {
-        let (described, sources) = DescribedProjector::new(descriptor, projector)?;
+        let (described, declared) = DescribedProjector::new(descriptor, projector)?;
         let name = router::ProjectorHandler::name(&described).to_string();
         self.reader_free(&name)?;
-        let listed: Vec<&str> = sources.iter().map(String::as_str).collect();
-        self.catalog.list_projector(&name, &listed)?;
+        self.catalog.list_projector(&name, &declared)?;
         self.projectors.push(ProjectorEntry {
             name,
-            sources,
+            sources: declared.input_aggregates,
             handler: Arc::new(described),
+            accepts_resequenced: declared.accepts_resequenced,
         });
         Ok(self)
     }

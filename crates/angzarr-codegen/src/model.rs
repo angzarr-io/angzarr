@@ -176,6 +176,10 @@ pub(crate) struct Component {
     /// A process manager's `starting_types`: the full names of the events
     /// it handles that may start an instance, as it declares them.
     pub starting_types: Vec<String>,
+    /// A projector's `accepts_resequenced` (decision 14.168): it takes an
+    /// event out of order, so a replay of one it skipped may be
+    /// resequenced to it. False for every other kind.
+    pub accepts_resequenced: bool,
     /// An aggregate's commands and facts; any other kind takes none.
     pub inputs: Vec<Input>,
     /// An aggregate's or a process manager's events, each once: those it
@@ -945,6 +949,7 @@ impl<'a> Markup<'a> {
                 input_aggregate: String::new(),
                 output_aggregate,
                 starting_types: strings_field(&declaration, "starting_types"),
+                accepts_resequenced: bool_field(&declaration, "accepts_resequenced"),
                 inputs: Vec::new(),
                 events: Vec::new(),
                 handles: Vec::new(),
@@ -1345,6 +1350,14 @@ fn string_field(message: &DynamicMessage, name: &str) -> String {
         Some(Value::String(s)) => s.clone(),
         _ => String::new(),
     }
+}
+
+/// A bool field's value: false when unset or not a bool.
+fn bool_field(message: &DynamicMessage, name: &str) -> bool {
+    matches!(
+        message.get_field_by_name(name).as_deref(),
+        Some(Value::Bool(true))
+    )
 }
 
 /// A repeated string field's values.

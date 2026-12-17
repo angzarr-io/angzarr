@@ -142,6 +142,7 @@ impl angzarr_router::router::ProjectorHandler for View {
         self.seen.lock().unwrap().extend(sequences);
         Ok(cpb::ProjectResponse {
             projection: Some(counted(self.name, count)),
+            preview: None,
         })
     }
 }
@@ -223,8 +224,8 @@ impl crate::Time for Timer {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 

@@ -423,7 +423,7 @@ pub(crate) const STEPS: &[Binding<Shipment>] = &[
         },
     ),
     then(
-        r#"^the shipment's ReactToRefusal answer records ShipmentFailed "([^"]+)"( alone, and sends nothing)?$"#,
+        r#"^the shipment's answer to the refusal records ShipmentFailed "([^"]+)"( alone, and sends nothing)?$"#,
         |w, c| {
             translate_records_failed(w, c.arg(0), c.arg(1));
             done()

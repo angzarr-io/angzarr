@@ -110,9 +110,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^"(\w+)" answers (\w+) with an? (\w+) event whose cause is (unset|sequence (\d+))$"#,
+        r#"^"(\w+)" answers (\w+) with an? (\w+) event and an? (\w+) command for "([\w-]+)" "([\w-]+)" whose cause is (?:unset|sequence (\d+))$"#,
         |w, c| {
-            answers_cause(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            answers_output_cause(
+                w,
+                c.arg(0),
+                (c.arg(1), c.arg(2)),
+                (c.arg(3), c.arg(4), c.arg(5)),
+                c.arg(6),
+            );
             done()
         },
     ),
@@ -121,9 +127,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     given(
-        r#"^"(\w+)" answers (\w+) with an? (\w+) event and an? (\w+) event, each caused by the (\w+) event$"#,
+        r#"^"(\w+)" answers (\w+) with an? (\w+) event and an? (\w+) event$"#,
         |w, c| {
-            answers_two_events(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3), c.arg(4));
+            answers_two_events(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3));
             done()
         },
     ),
@@ -608,15 +614,18 @@ fn answers_command(
     answers(w, &name, &on, Vec::new(), vec![output]);
 }
 
-fn answers_cause(
+/// `name` answers `on` with `event` and the `command` for `aggregate`'s
+/// `root`, the command naming `at` as its cause (none: unset) in place of
+/// the event it reacted to (C-1079).
+fn answers_output_cause(
     w: &mut Coordinator,
     name: String,
-    on: String,
-    event: String,
-    _cause: String,
+    (on, event): (String, String),
+    (command, aggregate, root): (String, String, String),
     at: String,
 ) {
-    answers(w, &name, &on, vec![event], Vec::new());
+    let output = command_for(&aggregate, &command, &root);
+    answers(w, &name, &on, vec![event], vec![output]);
     script(w, &name).cause = Some(at.parse().ok().map(Sequence::at));
 }
 
@@ -630,7 +639,6 @@ fn answers_two_events(
     on: String,
     first: String,
     second: String,
-    _cause: String,
 ) {
     answers(w, &name, &on, vec![first, second], Vec::new());
 }
@@ -678,10 +686,7 @@ async fn source_records(
 }
 
 /// The last request `name` was handed.
-fn last_handed(
-    w: &Coordinator,
-    name: &str,
-) -> angzarr_embedded::angzarr_router::cpb::ProcessManagerRequest {
+fn last_handed(w: &Coordinator, name: &str) -> crate::tests::manager::Handed {
     script(w, name).handed.last().cloned().expect("a request")
 }
 

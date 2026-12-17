@@ -57,6 +57,10 @@ macro_rules! payload {
                 pack(self)
             }
 
+            fn to_message(&self) -> angzarr_embedded::Message {
+                angzarr_embedded::Message::new(<$name as prost::Name>::type_url(), self.clone())
+            }
+
             fn from_any(any: &Any) -> Result<Self, PayloadError> {
                 if any.type_url != <$name as prost::Name>::type_url() {
                     return Err(PayloadError::UnknownType {

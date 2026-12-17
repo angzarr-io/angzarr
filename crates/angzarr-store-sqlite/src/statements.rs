@@ -24,24 +24,29 @@ use prost::Message;
 use prost::Name;
 use prost_types::Timestamp;
 use sea_query::{
-    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, Func, Iden,
-    InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr, SqliteQueryBuilder,
-    UnionType, UpdateStatement, Value, WithClause,
+    Alias, Asterisk, CommonTableExpression, Cond, Condition, DeleteStatement, Expr, ExprTrait,
+    Func, Iden, InsertStatement, OnConflict, Order, Query, SelectStatement, SimpleExpr,
+    SqliteQueryBuilder, UnionType, UpdateStatement, Value, WithClause,
 };
-use sea_query_binder::{SqlxBinder, SqlxValues};
+use sea_query_sqlx::{SqlxBinder, SqlxValues};
+use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
 use crate::error::unavailable;
 use crate::rows;
 use crate::schema::{
     Backfills, BulkLoad, Chain, Changes, DeadLetterReplays, DeadLetters, Events, Feed, FeedCursors,
-    Keyed, Outbox, Positions, PragmaDataVersion, PragmaIntegrityCheck, RuntimeState, Snapshots,
-    SqliteMaster, SqlxMigrations, WireStamp,
+    Keyed, Outbox, ParkMarks, Positions, PragmaDataVersion, PragmaIntegrityCheck, RuntimeState,
+    Snapshots, SqliteMaster, SqlxMigrations, WireStamp,
 };
 use crate::Dialect;
 
 /// `statement` as SQLite's text and the values it binds, in order.
-pub(crate) fn sqlite(statement: &impl SqlxBinder) -> (String, SqlxValues) {
-    statement.build_sqlx(SqliteQueryBuilder)
+///
+/// The text is asserted safe to sqlx (`AssertSqlSafe`): sea-query wrote
+/// it, and every value is a bound parameter, none spliced into the text.
+pub(crate) fn sqlite(statement: &impl SqlxBinder) -> (SqlStr, SqlxValues) {
+    let (sql, values) = statement.build_sqlx(SqliteQueryBuilder);
+    (AssertSqlSafe(sql).into_sql_str(), values)
 }
 
 /// A stream's key as its rows hold it: the aggregate (column `domain`),
@@ -88,7 +93,7 @@ fn ascending<T, const N: usize>(columns: [T; N]) -> [(T, Order); N] {
 
 /// `select` as a scalar subquery, `(SELECT ..)`.
 fn scalar(select: SelectStatement) -> SimpleExpr {
-    SimpleExpr::SubQuery(None, Box::new(select.into_sub_query_statement()))
+    SimpleExpr::SubQuery(None, Box::new(select.into()))
 }
 
 /// The root's bytes: the key column every statement matches on.
@@ -145,8 +150,8 @@ fn chain(stream: StreamRef<'_>) -> WithClause {
     let ancestor = Query::select()
         .expr(Func::coalesce([scalar(parent), literal("")]))
         .expr(Func::least([
-            upto().into(),
-            Func::coalesce([scalar(fork), upto().into()]).into(),
+            upto(),
+            Func::coalesce([scalar(fork), upto()]).into(),
         ]))
         .from_as(Chain::Table, layer.clone())
         .cond_where(Expr::col((layer.clone(), Chain::Edition)).ne(literal("")))
@@ -401,15 +406,11 @@ pub(crate) fn stream_after(aggregate: Option<&str>, after: Option<&StoredKey>) -
         select.and_where(at(Events::Domain).eq(aggregate));
     }
     if let Some((domain, edition, root)) = after {
-        let key = Expr::tuple([
-            at(Events::Domain).into(),
-            at(Events::Edition).into(),
-            at(Events::Root).into(),
-        ]);
+        let key = Expr::tuple([at(Events::Domain), at(Events::Edition), at(Events::Root)]);
         let past = Expr::tuple([
-            Expr::val(domain.clone()).into(),
-            Expr::val(edition.clone()).into(),
-            Expr::val(root.clone()).into(),
+            Expr::val(domain.clone()),
+            Expr::val(edition.clone()),
+            Expr::val(root.clone()),
         ]);
         select.and_where(key.gt(past));
     }
@@ -708,8 +709,9 @@ fn stored_id(id: LetterId) -> i64 {
     i64::try_from(id.0).unwrap_or(i64::MAX)
 }
 
-/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
-/// the replays of the letters of `ids`, each letter's oldest first.
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why,
+/// warnings, preview, held_by)`: the replays of the letters of `ids`, each
+/// letter's oldest first.
 pub(crate) fn replays_of(ids: &[LetterId]) -> SelectStatement {
     let ids: Vec<i64> = ids.iter().map(|id| stored_id(*id)).collect();
     replay_rows()
@@ -717,8 +719,9 @@ pub(crate) fn replays_of(ids: &[LetterId]) -> SelectStatement {
         .to_owned()
 }
 
-/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why)`:
-/// every replay, each letter's oldest first. An export's.
+/// Rows `(letter, n, replayed_at, outcome, outcome_at, why_kind, why,
+/// warnings, preview, held_by)`: every replay, each letter's oldest first.
+/// An export's.
 pub(crate) fn export_replays() -> SelectStatement {
     replay_rows()
 }
@@ -733,6 +736,9 @@ fn replay_rows() -> SelectStatement {
             DeadLetterReplays::OutcomeAt,
             DeadLetterReplays::WhyKind,
             DeadLetterReplays::Why,
+            DeadLetterReplays::Warnings,
+            DeadLetterReplays::Preview,
+            DeadLetterReplays::HeldBy,
         ])
         .from(DeadLetterReplays::Table)
         .order_by(DeadLetterReplays::Letter, Order::Asc)
@@ -757,6 +763,9 @@ pub(crate) fn put_replay(
             DeadLetterReplays::OutcomeAt,
             DeadLetterReplays::WhyKind,
             DeadLetterReplays::Why,
+            DeadLetterReplays::Warnings,
+            DeadLetterReplays::Preview,
+            DeadLetterReplays::HeldBy,
         ])
         .values([
             stored_id(id).into(),
@@ -766,18 +775,120 @@ pub(crate) fn put_replay(
             replay.outcome_at.map(|at| at.encode_to_vec()).into(),
             why_kind.into(),
             why.into(),
+            rows::stored_warnings(&replay.warnings).into(),
+            replay.preview.as_ref().map(Message::encode_to_vec).into(),
+            replay.held_by.map(stored_id).into(),
         ])
         .map_err(unavailable)?
         .to_owned())
 }
 
-/// Row `(count(*))`: how many replays the letter of id `id` has, the place
-/// its next takes.
-pub(crate) fn replays_counted(id: LetterId) -> SelectStatement {
+/// Row `(n, outcome)`: the latest replay of the letter of id `id`, if it
+/// has one.
+pub(crate) fn latest_replay(id: LetterId) -> SelectStatement {
     Query::select()
-        .expr(Func::count(Expr::col(Asterisk)))
+        .columns([DeadLetterReplays::N, DeadLetterReplays::Outcome])
         .from(DeadLetterReplays::Table)
         .cond_where(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
+        .order_by(DeadLetterReplays::N, Order::Desc)
+        .limit(1)
+        .to_owned()
+}
+
+/// Delete the letter of id `id`'s replay at place `n`.
+pub(crate) fn remove_replay(id: LetterId, n: u64) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetterReplays::Table)
+        .cond_where(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
+        .cond_where(Expr::col(DeadLetterReplays::N).eq(i64::try_from(n).unwrap_or(i64::MAX)))
+        .to_owned()
+}
+
+/// Put the letter of id `id`, `owner`'s, in `owner`'s park mark on
+/// `stream`.
+pub(crate) fn put_park(id: LetterId, owner: &str, stream: StreamRef<'_>) -> InsertStatement {
+    let (aggregate, edition, root) = stream_key(stream);
+    Query::insert()
+        .into_table(ParkMarks::Table)
+        .columns([
+            ParkMarks::Letter,
+            ParkMarks::Component,
+            ParkMarks::Domain,
+            ParkMarks::Edition,
+            ParkMarks::Root,
+        ])
+        .values_panic([
+            stored_id(id).into(),
+            owner.into(),
+            aggregate.into(),
+            edition.into(),
+            root.into(),
+        ])
+        .on_conflict(
+            OnConflict::column(ParkMarks::Letter)
+                .update_columns([ParkMarks::Domain, ParkMarks::Edition, ParkMarks::Root])
+                .to_owned(),
+        )
+        .to_owned()
+}
+
+/// Take the letter of id `id` out of its park mark.
+pub(crate) fn remove_park(id: LetterId) -> DeleteStatement {
+    Query::delete()
+        .from_table(ParkMarks::Table)
+        .cond_where(Expr::col(ParkMarks::Letter).eq(stored_id(id)))
+        .to_owned()
+}
+
+/// Row `(id)`: the letter kept under `key`.
+pub(crate) fn letter_id(key: DeadLetterKey<'_>) -> SelectStatement {
+    Query::select()
+        .column(DeadLetters::Id)
+        .from(DeadLetters::Table)
+        .cond_where(letter_of(key))
+        .to_owned()
+}
+
+/// Rows `(letter)`: `owner`'s park mark on `stream`, by id.
+pub(crate) fn park_mark(owner: &str, stream: StreamRef<'_>) -> SelectStatement {
+    Query::select()
+        .column(ParkMarks::Letter)
+        .from(ParkMarks::Table)
+        .cond_where(Expr::col(ParkMarks::Component).eq(owner))
+        .cond_where(keyed::<ParkMarks>(stream_key(stream)))
+        .order_by(ParkMarks::Letter, Order::Asc)
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, letter)`: every park mark of `owner`'s, by
+/// stream, each by id.
+pub(crate) fn park_marks(owner: &str) -> SelectStatement {
+    park_rows()
+        .cond_where(Expr::col(ParkMarks::Component).eq(owner))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, letter)`: the streams the letters of
+/// `ids` park.
+pub(crate) fn parks_of(ids: &[LetterId]) -> SelectStatement {
+    let ids: Vec<i64> = ids.iter().map(|id| stored_id(*id)).collect();
+    park_rows()
+        .cond_where(Expr::col(ParkMarks::Letter).is_in(ids))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, letter)`: every park mark. An export's.
+pub(crate) fn export_parks() -> SelectStatement {
+    park_rows()
+}
+
+fn park_rows() -> SelectStatement {
+    let [domain, edition, root] = ParkMarks::KEY;
+    Query::select()
+        .columns([domain, edition, root, ParkMarks::Letter])
+        .from(ParkMarks::Table)
+        .order_by_columns(ascending(ParkMarks::KEY))
+        .order_by(ParkMarks::Letter, Order::Asc)
         .to_owned()
 }
 
@@ -1211,7 +1322,7 @@ pub(crate) fn tables_named(name: &str) -> SelectStatement {
     Query::select()
         .expr(Func::count(Expr::col(Asterisk)))
         .from(SqliteMaster::Table)
-        .cond_where(table_named(Expr::val(name).into()))
+        .cond_where(table_named(Expr::val(name)))
         .to_owned()
 }
 
@@ -1405,7 +1516,7 @@ pub(crate) fn raise_stamp(wire: i64) -> UpdateStatement {
         .value(WireStamp::Oldest, wire)
         .value(
             WireStamp::Newest,
-            Func::greatest([Expr::col(WireStamp::Newest).into(), Expr::val(wire).into()]),
+            Func::greatest([Expr::col(WireStamp::Newest), Expr::val(wire)]),
         )
         .to_owned()
 }

@@ -166,7 +166,7 @@ impl Gathered {
                 self.pages
                     .entry(key(StreamRef::try_from(stream)?))
                     .or_default()
-                    .push(page.clone());
+                    .push((**page).clone());
             }
             ImportRow::Snapshot { stream, snapshot } => {
                 if self
@@ -194,7 +194,7 @@ impl Gathered {
                     return twice(&letter.stream, "dead-letter-id", &kept.id.0.to_string());
                 }
                 let place = (key(k.stream), k.at, k.component.to_string());
-                if self.letters.insert(place, kept.clone()).is_some() {
+                if self.letters.insert(place, (**kept).clone()).is_some() {
                     let at = match k.at {
                         DeadLetterAt::Sequence(n) => n.to_string(),
                         DeadLetterAt::Command(id) => id.to_string(),

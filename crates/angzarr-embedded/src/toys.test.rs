@@ -325,6 +325,7 @@ pub fn projector_descriptor<S: AsRef<str>>(
         kind: Some(crate::v1::component_descriptor::Kind::Projector(
             crate::v1::ProjectorDescriptor {
                 input_aggregates: sources.iter().map(|s| s.as_ref().to_string()).collect(),
+                accepts_resequenced: false,
             },
         )),
     }
@@ -947,6 +948,10 @@ pub enum AccountEvent {
 }
 
 impl Payload for AccountCmd {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         match self {
             AccountCmd::Open => pack(&account::cmd::Open {}),
@@ -974,6 +979,10 @@ fn account_commands() -> Decoder<AccountCmd> {
 }
 
 impl Payload for AccountFact {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         match self {
             AccountFact::PaymentReceived(cents) => {
@@ -996,6 +1005,10 @@ fn account_facts() -> Decoder<AccountFact> {
 }
 
 impl Payload for AccountEvent {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         match self {
             AccountEvent::Opened => pack(&account::Opened {}),
@@ -1301,6 +1314,10 @@ pub fn set(item: &str, count: i64) -> Any {
 }
 
 impl Payload for ShelfCmd {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         match self {
             ShelfCmd::Set(set) => pack(set),
@@ -1340,6 +1357,10 @@ fn shelf_events() -> Decoder<ShelfEvent> {
 }
 
 impl Payload for ShelfEvent {
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(crate::Payload::to_any(self).type_url, self.clone())
+    }
+
     fn to_any(&self) -> Any {
         match self {
             ShelfEvent::WasSet(set) => pack(set),
@@ -1536,6 +1557,10 @@ impl Payload for ledger::Record {
         pack(self)
     }
 
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(self.to_any().type_url, self.clone())
+    }
+
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         Decoder::new().on::<ledger::Record>(|r| r).decode(any)
     }
@@ -1548,6 +1573,10 @@ impl Payload for ledger::Record {
 impl Payload for ledger::Recorded {
     fn to_any(&self) -> Any {
         pack(self)
+    }
+
+    fn to_message(&self) -> crate::Message {
+        crate::Message::new(self.to_any().type_url, self.clone())
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -1614,9 +1643,10 @@ impl Policy for Bookkeeping {
 
     fn on_event(
         &self,
-        event: &Any,
+        event: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
     ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let cents = match AccountEvent::from_any(event) {
             Ok(AccountEvent::Deposited(cents)) => cents,
             Ok(_) => 0,
@@ -1647,7 +1677,7 @@ impl Policy for TwoLedgers {
 
     fn on_event(
         &self,
-        _: &Any,
+        _: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
     ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
         let record = ledger::Record {
@@ -1934,9 +1964,10 @@ impl crate::Policy for Unlucky {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
         else {
@@ -1974,9 +2005,10 @@ impl crate::Policy for Undecodable {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         _ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(_)) =
             crate::toys::AccountEvent::from_any(event)
         else {

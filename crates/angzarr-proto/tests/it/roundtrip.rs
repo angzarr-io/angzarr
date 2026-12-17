@@ -459,6 +459,7 @@ fn a_component_descriptor_names_its_kind_by_arm() {
         }),
         component_descriptor::Kind::Projector(ProjectorDescriptor {
             input_aggregates: vec!["wallet".into()],
+            accepts_resequenced: true,
         }),
     ];
     for (kind, tag) in kinds.into_iter().zip([ld(3), ld(4), ld(5), ld(6)]) {

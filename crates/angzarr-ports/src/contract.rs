@@ -135,8 +135,8 @@ use crate::store::Purge;
 use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
     ExportRow, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
-    OutboxEntry, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, Store, Watch, Write, Written, NO_ORIGIN,
+    OutboxEntry, Park, ParkMark, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
+    Replay, ReplayOutcome, ReplayWarning, Store, Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -3163,6 +3163,63 @@ where
     assert_eq!(store.pending(10).await, Ok(vec![theirs]));
 }
 
+/// Decision 14.168 (event-receivers.md §4): a write that claims its
+/// owner's outbox entry clears it, and lands only while the entry is
+/// pending as its owner's: a second write claiming it is refused
+/// [`StoreError::NotPending`] and lands nothing, its letter and its own
+/// entries included, and so is a claim of another component's entry.
+/// Guards a refusal recorded twice, once by each relay that raced to it.
+pub async fn a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let (ours, theirs) = (entry(1, "order-wallet", 1), entry(2, "order-ledger", 2));
+    put_outbox(&store, &[ours.clone(), theirs.clone()]).await;
+    let answered = [entry(3, "order-wallet", 3)];
+    let claim = [ours.id];
+    let claiming = || Write {
+        outbox: &answered,
+        claimed: &claim,
+        ..Write::by("order-wallet")
+    };
+    store.write(claiming()).await.unwrap();
+    let left = store.pending(10).await.unwrap();
+    assert!(
+        same_entries(&left, &[&theirs, &answered[0]]),
+        "claimed and cleared, the answer added: {left:?}"
+    );
+    store
+        .clear("order-wallet", &[answered[0].id])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.write(claiming()).await,
+        Err(StoreError::NotPending {
+            owner: "order-wallet".into(),
+            id: ours.id,
+        }),
+        "claimed again: refused"
+    );
+    assert_eq!(
+        store.pending(10).await,
+        Ok(vec![theirs.clone()]),
+        "nothing landed"
+    );
+    let foreign = [theirs.id];
+    let claimed = Write {
+        claimed: &foreign,
+        ..Write::by("order-wallet")
+    };
+    assert!(
+        matches!(
+            store.write(claimed).await,
+            Err(StoreError::NotPending { .. })
+        ),
+        "not its owner's"
+    );
+    assert_eq!(store.pending(10).await, Ok(vec![theirs]), "left pending");
+}
+
 /// Write `entries` with one page appended to `stream` at `expected`: the
 /// step of a component whose output beyond its stream is `entries`.
 async fn put_outbox_on<S: EventStore>(
@@ -3737,6 +3794,9 @@ where
             "ANGZARR_REASON_HANDLER_UNAVAILABLE",
             [("component".to_string(), "summary".to_string())],
         ))),
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     assert_eq!(store.record_replay(id, &failed).await, Ok(true));
     assert_eq!(summary_letters(&store).await, 1, "a failed replay counts");
@@ -3745,6 +3805,9 @@ where
         outcome: ReplayOutcome::Applied,
         outcome_at: Some(at(21)),
         why: None,
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     assert_eq!(store.record_replay(id, &applied).await, Ok(true));
     assert_eq!(
@@ -3753,6 +3816,7 @@ where
             id,
             letter: letter.clone(),
             replays: vec![failed, applied.clone()],
+            parks: None,
         })),
         "each replay beside the letter, oldest first, the letter unchanged"
     );
@@ -3762,6 +3826,171 @@ where
         Ok(false),
         "no such letter"
     );
+}
+
+/// `store`'s letter of `id`, which must be kept.
+async fn kept_of<S: DeadLetterStore>(store: &S, id: LetterId) -> KeptLetter {
+    store.kept_letter(id).await.unwrap().unwrap()
+}
+
+/// A write of `owner`'s keeping `letters` and parking `stream` by each.
+async fn park_by<S: EventStore>(
+    store: &S,
+    owner: &str,
+    stream: StreamRef<'_>,
+    letters: &[DeadLetter],
+) {
+    let parks: Vec<Park<'_>> = (0..letters.len())
+        .map(|letter| Park { stream, letter })
+        .collect();
+    store
+        .write(Write {
+            dead_letters: letters,
+            parks: &parks,
+            ..Write::by(owner)
+        })
+        .await
+        .unwrap();
+}
+
+/// Why: PARK is state the coordinator writes at the failure, the letter and
+/// the park mark in one write (decision 14.168, event-receivers.md §5),
+/// never inferred from what a letter holds: a write's park adds its letter
+/// to its owner's mark on the stream, and a second letter parking the same
+/// stream is added beside it. A mark is its owner's alone: another
+/// component's on the same stream is empty, and a letter written with no
+/// park parks nothing. A letter raised again under a key already kept
+/// parks by the letter kept (keep-first).
+pub async fn a_park_lands_its_letter_in_its_owners_mark_with_its_write<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let other = main_stream("order", 2);
+    let first = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
+    put_dead_letters(
+        &store,
+        &[dead_letter(other, DeadLetterAt::Sequence(1), "summary", 1)],
+    )
+    .await;
+    park_by(&store, "summary", s, std::slice::from_ref(&first)).await;
+    let ids = ids_of(&every_kept(&store).await);
+    let (unparked, parked) = (ids[0], ids[1]);
+    assert_eq!(store.park_mark("summary", s).await, Ok(vec![parked]));
+    assert_eq!(
+        store.park_mark("summary", other).await,
+        Ok(vec![]),
+        "no park"
+    );
+    assert_eq!(store.park_mark("auditor", s).await, Ok(vec![]), "owner's");
+    assert_eq!(kept_of(&store, parked).await.parks, Some(s.to_cover()));
+    assert_eq!(kept_of(&store, unparked).await.parks, None);
+    let second = dead_letter(s, DeadLetterAt::Sequence(2), "summary", 2);
+    park_by(&store, "summary", s, &[first.clone(), second]).await;
+    let kept = ids_of(&every_kept(&store).await);
+    assert_eq!(kept.len(), 3, "the first kept once: {kept:?}");
+    let both = vec![parked, kept[2]];
+    assert_eq!(store.park_mark("summary", s).await, Ok(both.clone()));
+    assert_eq!(
+        store.park_marks("summary").await,
+        Ok(vec![ParkMark {
+            stream: s.to_cover(),
+            letters: both,
+        }]),
+        "every stream parked, with its mark"
+    );
+    assert_eq!(store.park_marks("auditor").await, Ok(vec![]));
+}
+
+/// Why: an empty mark releases its stream (event-receivers.md §5), and a
+/// letter leaves the mark when a replay of it lands (APPLIED or
+/// DUPLICATE) or when it is deleted: a FAILED replay leaves the stream
+/// parked; an applied one, a removal by id, a removal by key and a drain
+/// each take their letter out, in the same commit, and the mark empties
+/// when its last letter goes.
+pub async fn a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let letter = |n| dead_letter(s, DeadLetterAt::Sequence(n), "summary", 1);
+    let letters = [letter(1), letter(2), letter(3), letter(4)];
+    park_by(&store, "summary", s, &letters).await;
+    let ids = ids_of(&every_kept(&store).await);
+    let at = Timestamp::default();
+    let failed = Replay::decided(at, ReplayOutcome::Failed);
+    assert_eq!(store.record_replay(ids[0], &failed).await, Ok(true));
+    assert_eq!(
+        store.park_mark("summary", s).await,
+        Ok(ids.clone()),
+        "failed"
+    );
+    let applied = Replay::decided(at, ReplayOutcome::Applied);
+    assert_eq!(store.record_replay(ids[0], &applied).await, Ok(true));
+    assert_eq!(store.park_mark("summary", s).await, Ok(ids[1..].to_vec()));
+    let removing = [ids[1]];
+    let by_id = Write {
+        removed_letters: &removing,
+        ..Write::by("summary")
+    };
+    store.write(by_id).await.unwrap();
+    assert_eq!(store.park_mark("summary", s).await, Ok(ids[2..].to_vec()));
+    let by_key = [letters[2].key().unwrap()];
+    store.remove_dead_letters(&by_key).await.unwrap();
+    assert_eq!(store.park_mark("summary", s).await, Ok(ids[3..].to_vec()));
+    store.drain_dead_letters(s).await.unwrap();
+    assert_eq!(store.park_mark("summary", s).await, Ok(vec![]), "drained");
+    assert_eq!(store.park_marks("summary").await, Ok(vec![]), "released");
+}
+
+/// Why: a resequenced replay HELD by a park is recorded PENDING, with the
+/// letter that holds it, and decided when the stream is released
+/// (decision 14.168): its decision replaces the pending record, so a
+/// letter shows one record per replay, never a pending one beside its
+/// outcome. A replay's warnings and preview are kept as given. A replay
+/// after a decided one is added after it.
+pub async fn a_held_replay_is_decided_in_place_with_its_warnings_and_preview<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    put_dead_letters(
+        &store,
+        &[
+            dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1),
+            dead_letter(s, DeadLetterAt::Sequence(2), "summary", 2),
+        ],
+    )
+    .await;
+    let ids = ids_of(&every_kept(&store).await);
+    let at = Timestamp {
+        seconds: 5,
+        nanos: 0,
+    };
+    let held = Replay {
+        warnings: vec![ReplayWarning::Resequenced],
+        held_by: Some(ids[0]),
+        ..Replay::decided(at, ReplayOutcome::Pending)
+    };
+    assert_eq!(store.record_replay(ids[1], &held).await, Ok(true));
+    assert_eq!(kept_of(&store, ids[1]).await.replays, vec![held]);
+    let decided = Replay {
+        warnings: vec![ReplayWarning::Resequenced],
+        preview: Some(Any {
+            type_url: "/summary.Preview".to_string(),
+            value: vec![1, 2].into(),
+        }),
+        ..Replay::decided(at, ReplayOutcome::Applied)
+    };
+    assert_eq!(store.record_replay(ids[1], &decided).await, Ok(true));
+    assert_eq!(
+        kept_of(&store, ids[1]).await.replays,
+        vec![decided.clone()],
+        "the decision in the pending record's place, as given"
+    );
+    let again = Replay::decided(at, ReplayOutcome::Duplicate);
+    assert_eq!(store.record_replay(ids[1], &again).await, Ok(true));
+    assert_eq!(kept_of(&store, ids[1]).await.replays, vec![decided, again]);
 }
 
 /// Q5 (owner, 2026-10-31): a dead letter lands in the same atomic write
@@ -4144,6 +4373,9 @@ where
         outcome: ReplayOutcome::Applied,
         outcome_at: None,
         why: None,
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
     };
     store.record_replay(id, &replay).await.unwrap();
     seen.push(steady(&store, "a replay recorded").await);
@@ -5064,7 +5296,7 @@ fn page_rows(stream: StreamRef<'_>, pages: &[EventPage]) -> Vec<ImportRow> {
         .iter()
         .map(|page| ImportRow::Page {
             stream: stream.to_cover(),
-            page: page.clone(),
+            page: Box::new(page.clone()),
         })
         .collect()
 }
@@ -5207,7 +5439,7 @@ where
     };
     let letter = |body| {
         let letter = dead_letter(s, DeadLetterAt::Sequence(1), "c", body);
-        ImportRow::DeadLetter(kept(letter, u64::from(body)))
+        ImportRow::DeadLetter(Box::new(kept(letter, u64::from(body))))
     };
     for (twice, kind, place) in [
         ([snapshot(0), snapshot(1)], "snapshot", ""),
@@ -5455,7 +5687,7 @@ where
     let letter = dead_letter(s, DeadLetterAt::Command(command(7)), "c", 1);
     imported(
         &store,
-        &[ImportRow::DeadLetter(kept(letter.clone(), 1))],
+        &[ImportRow::DeadLetter(Box::new(kept(letter.clone(), 1)))],
         "a letter alone",
     )
     .await;
@@ -5472,6 +5704,7 @@ pub fn kept(letter: DeadLetter, id: u64) -> KeptLetter {
         id: LetterId(id),
         letter,
         replays: Vec::new(),
+        parks: None,
     }
 }
 
@@ -5480,7 +5713,8 @@ pub fn kept(letter: DeadLetter, id: u64) -> KeptLetter {
 /// replay records are operational state an export carries): an imported
 /// letter is read back and exported under its own id with its replays, and
 /// a letter kept after the import is given an id above every imported
-/// one, never one of theirs.
+/// one, never one of theirs. Each letter keeps the stream it parks (the
+/// park mark) and each replay its warnings, preview and hold.
 pub async fn an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them<S>(store: S)
 where
     S: Store + Import + Export + DeadLetterStore,
@@ -5494,13 +5728,26 @@ where
         outcome: ReplayOutcome::Duplicate,
         outcome_at: None,
         why: None,
+        held_by: None,
+        preview: None,
+        warnings: Vec::new(),
+    };
+    let replay = Replay {
+        warnings: vec![ReplayWarning::Resequenced],
+        preview: Some(Any {
+            type_url: "/summary.Preview".to_string(),
+            value: vec![3].into(),
+        }),
+        held_by: Some(LetterId(9)),
+        ..replay
     };
     let mut first = kept(dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1), 5);
     first.replays.push(replay);
+    first.parks = Some(s.to_cover());
     let second = kept(no_origin_letter(command(2), "summary"), 9);
     let rows = [
-        ImportRow::DeadLetter(first.clone()),
-        ImportRow::DeadLetter(second.clone()),
+        ImportRow::DeadLetter(Box::new(first.clone())),
+        ImportRow::DeadLetter(Box::new(second.clone())),
     ];
     imported(&store, &rows, "two letters").await;
     assert_eq!(
@@ -5511,15 +5758,19 @@ where
         store.kept_letter(LetterId(9)).await,
         Ok(Some(second.clone()))
     );
-    let exported: Vec<(LetterId, Vec<Replay>)> = (store.export().await.unwrap().into_iter())
+    assert_eq!(store.park_mark("summary", s).await, Ok(vec![first.id]));
+    type Exported = (LetterId, Vec<Replay>, Option<Cover>);
+    let exported: Vec<Exported> = (store.export().await.unwrap().into_iter())
         .filter_map(|row| match row {
-            ExportRow::DeadLetter { id, replays, .. } => Some((id, replays)),
+            ExportRow::DeadLetter {
+                id, replays, parks, ..
+            } => Some((id, replays, parks)),
             _ => None,
         })
         .collect();
     assert!(
-        exported.contains(&(first.id, first.replays.clone()))
-            && exported.contains(&(second.id, Vec::new())),
+        exported.contains(&(first.id, first.replays.clone(), first.parks.clone()))
+            && exported.contains(&(second.id, Vec::new(), None)),
         "exported under their ids with their replays: {exported:?}"
     );
     put_dead_letters(
@@ -5574,7 +5825,7 @@ where
         handler: "p".to_string(),
         next: 2,
     });
-    rows.push(ImportRow::DeadLetter(kept(letter.clone(), 1)));
+    rows.push(ImportRow::DeadLetter(Box::new(kept(letter.clone(), 1))));
     rows.extend(page_rows(forked, &own));
     imported(&store, &rows, "every kind").await;
     let mut want = pages_of(main, &mains);
@@ -5788,6 +6039,7 @@ macro_rules! store_contract {
             an_outbox_entry_keeps_its_edition,
             a_write_holding_another_components_entry_is_refused,
             a_write_clears_only_its_owners_entries,
+            a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,
             a_store_keeping_an_outbox_offers_it,
         );
     };
@@ -5815,6 +6067,9 @@ macro_rules! store_contract {
             a_letter_raised_again_keeps_its_id_and_a_removed_ones_is_never_given_again,
             a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
             a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
+            a_park_lands_its_letter_in_its_owners_mark_with_its_write,
+            a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
+            a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {

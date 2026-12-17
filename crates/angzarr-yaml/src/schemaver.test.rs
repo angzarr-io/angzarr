@@ -125,7 +125,6 @@ fn a_current_document_passes_through() {
     for l in [with_steps(), zero_steps()] {
         let text = doc(l.current(), "# keep me\nkept:   x\n");
         assert_eq!(l.upgrade(None, &text, 2).unwrap(), None, "{}", l.kind());
-        assert_eq!(l.upgrade_keeping(None, &text, 2).unwrap(), None);
         assert_eq!(l.load(None, &text).unwrap(), parse(&text).unwrap());
     }
 }
@@ -240,7 +239,6 @@ fn keyless_in_a_kind_with_no_older_generation_is_current() {
             );
             assert_eq!(l.load(None, text).unwrap(), doc, "{}: {text:?}", l.kind());
             assert_eq!(l.upgrade(None, text, 2).unwrap(), None, "{text:?}");
-            assert_eq!(l.upgrade_keeping(None, text, 2).unwrap(), None, "{text:?}");
         }
         // Still refused: a stamp below the floor, a newer one, and a stamp
         // that is no integer.
@@ -393,36 +391,6 @@ fn an_empty_file_of_a_kind_with_no_older_generation_is_current() {
             "{text:?}"
         );
         assert_eq!(l.upgrade(None, text, 2).unwrap(), None, "{text:?}");
-        assert_eq!(l.upgrade_keeping(None, text, 2).unwrap(), None, "{text:?}");
-    }
-}
-
-/// TestUpgrade_CommentOnlyKeepsItsComments: a comment-only file's comments
-/// are its whole content; an upgrade does not throw them away.
-#[test]
-fn a_comment_only_file_keeps_its_comments_when_upgraded() {
-    let l = Migrations::new("fresh", 1)
-        .step(0, added_a)
-        .build()
-        .unwrap();
-    let up = l.upgrade_keeping(None, "# keep me\n", 2).unwrap().unwrap();
-    assert!(up.text.contains("# keep me"), "{:?}", up.text);
-    assert!(up.comments_kept);
-    assert_eq!(
-        parse(&up.text).unwrap(),
-        parse("schema_version: 1\nadded_a: yes\n").unwrap()
-    );
-    // The comments come first, on lines of their own; an empty file gets
-    // no blank line.
-    let migrated = "schema_version: 1\nadded_a: yes\n";
-    for (text, want) in [
-        ("# keep me\n", format!("# keep me\n{migrated}")),
-        ("# no newline", format!("# no newline\n{migrated}")),
-        ("", migrated.to_string()),
-    ] {
-        let up = l.upgrade_keeping(None, text, 2).unwrap().unwrap();
-        assert_eq!(up.text, want, "{text:?}");
-        assert!(up.comments_kept, "{text:?}");
     }
 }
 

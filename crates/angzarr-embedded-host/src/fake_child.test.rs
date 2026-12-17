@@ -25,7 +25,8 @@
 //!
 //! `ANGZARR_FAKE_KIND` makes it another kind (unset: an aggregate):
 //!
-//! - `process_manager`: a `ProcessManagerService` of `ANGZARR_FAKE_INPUT`'s
+//! - `process_manager`: a `CommandHandlerService` recording the
+//!   `RecordTrigger` and `RecordRefusal` facts of `ANGZARR_FAKE_INPUT`'s
 //!   events whose starting types are `ANGZARR_FAKE_STARTING`'s,
 //!   comma-separated, answering each event it is handed with one own
 //!   [`noted`] event (its value the instance's next sequence) caused by
@@ -95,9 +96,6 @@ use angzarr_proto_component::v1::component_service_server::{
     ComponentService, ComponentServiceServer,
 };
 use angzarr_proto_component::v1::policy_service_server::{PolicyService, PolicyServiceServer};
-use angzarr_proto_component::v1::process_manager_service_server::{
-    ProcessManagerService, ProcessManagerServiceServer,
-};
 use angzarr_proto_component::v1::projector_service_server::{
     ProjectorService, ProjectorServiceServer,
 };
@@ -690,9 +688,11 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
             kind::PROJECTOR => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(ProjectorServiceServer::new(fake)),
+            // A process manager serves CommandHandlerService, called on
+            // Record only (decision 14.168).
             kind::PROCESS_MANAGER => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
-                .add_service(ProcessManagerServiceServer::new(fake)),
+                .add_service(CommandHandlerServiceServer::new(FakeManager)),
             _ => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(CommandHandlerServiceServer::new(fake)),
@@ -896,6 +896,7 @@ impl ComponentService for Fake {
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
+                accepts_resequenced: false,
             }),
             kind::PROCESS_MANAGER => Kind::ProcessManager(pb::ProcessManagerDescriptor {
                 aggregate: aggregate.clone(),
@@ -971,6 +972,7 @@ impl CommandHandlerService for Fake {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![noted(next)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: rules_version(),
         }))
@@ -992,6 +994,7 @@ impl CommandHandlerService for Fake {
             accepted: Some(cpb::Accepted {
                 events: vec![noted(next)],
                 state: None,
+                outputs: Vec::new(),
             }),
             rules_version: rules_version(),
         }))
@@ -1105,45 +1108,67 @@ impl ProjectorService for Fake {
                 return Err(fail(tonic::Code::Aborted, "VIEW_STALE"));
             }
         }
-        Ok(Response::new(cpb::ProjectResponse { projection: None }))
+        Ok(Response::new(cpb::ProjectResponse {
+            projection: None,
+            preview: None,
+        }))
     }
 }
 
+/// The fake as a process manager: CommandHandlerService on Record only,
+/// each trigger and refusal wrapped as a fact by its coordinator (decision
+/// 14.168).
+struct FakeManager;
+
 #[tonic::async_trait]
-impl ProcessManagerService for Fake {
-    async fn react(
+impl CommandHandlerService for FakeManager {
+    async fn handle(
         &self,
-        request: Request<cpb::ProcessManagerRequest>,
-    ) -> Result<Response<cpb::ProcessManagerResponse>, Status> {
-        let request = request.into_inner();
-        let book = request.events.unwrap_or_default();
-        let next = request.history.as_ref().map_or(0, pb::EventBook::head);
-        let mut events = Vec::new();
-        for (page, next) in book.pages.iter().zip(next..) {
-            let type_url = angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
-            log(&format!("handle {type_url}"));
-            events.push(cpb::ProcessManagerEvent {
-                event: Some(noted(next)),
-                cause: page.sequence,
-            });
-        }
-        Ok(Response::new(cpb::ProcessManagerResponse {
-            events,
-            rules_version: rules_version(),
-            ..cpb::ProcessManagerResponse::default()
-        }))
+        _: Request<cpb::HandleRequest>,
+    ) -> Result<Response<cpb::HandleResponse>, Status> {
+        Err(Status::unimplemented("a process manager takes no command"))
     }
 
-    async fn react_to_refusal(
+    async fn record(
         &self,
-        request: Request<cpb::ProcessManagerReactToRefusalRequest>,
-    ) -> Result<Response<cpb::ProcessManagerResponse>, Status> {
-        let refused = request.into_inner().refused.unwrap_or_default();
-        let typed = (refused.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
-        log(&format!("refused {typed}"));
-        Ok(Response::new(cpb::ProcessManagerResponse {
+        request: Request<cpb::RecordRequest>,
+    ) -> Result<Response<cpb::RecordResponse>, Status> {
+        let request = request.into_inner();
+        let fact = (request.fact.as_ref())
+            .and_then(|fact| fact.page.as_ref())
+            .and_then(|page| page.payload.clone())
+            .unwrap_or_default();
+        let events = match angzarr_router::type_name_from_url(&fact.type_url) {
+            "io.angzarr.component.v1.RecordRefusal" => {
+                let wrapped = <cpb::RecordRefusal as prost::Message>::decode(fact.value);
+                let refused = (wrapped.map_err(|e| Status::data_loss(e.to_string()))?)
+                    .refused
+                    .unwrap_or_default();
+                let typed = (refused.refusal.as_ref()).map_or("", |any| any.type_url.as_str());
+                log(&format!("refused {typed}"));
+                Vec::new()
+            }
+            _ => {
+                let wrapped = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
+                let wrapped = wrapped.map_err(|e| Status::data_loss(e.to_string()))?;
+                let book = wrapped.trigger.unwrap_or_default();
+                let next = request.history.as_ref().map_or(0, pb::EventBook::head);
+                let mut events = Vec::new();
+                for (page, next) in book.pages.iter().zip(next..) {
+                    let type_url =
+                        angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
+                    log(&format!("handle {type_url}"));
+                    events.push(noted(next));
+                }
+                events
+            }
+        };
+        Ok(Response::new(cpb::RecordResponse {
+            accepted: Some(cpb::Accepted {
+                events,
+                ..cpb::Accepted::default()
+            }),
             rules_version: rules_version(),
-            ..cpb::ProcessManagerResponse::default()
         }))
     }
 }
@@ -1192,4 +1217,45 @@ fn status(
         details: std::iter::once(info).chain(typed).map(Into::into).collect(),
     };
     Status::with_details(code, message, rpc.encode_to_vec().into())
+}
+
+/// The host's time as a test moves it: each sleep is recorded, moves the
+/// clock past it and ends at once, so a wait of any length is the host's
+/// to end and a test sees which waits were asked for.
+pub(crate) struct Virtual {
+    now: std::sync::Mutex<std::time::SystemTime>,
+    slept: std::sync::Mutex<Vec<std::time::Duration>>,
+}
+
+impl Virtual {
+    pub(crate) fn new() -> Virtual {
+        Virtual {
+            now: std::sync::Mutex::new(std::time::UNIX_EPOCH),
+            slept: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every sleep asked for, in order.
+    pub(crate) fn slept(&self) -> Vec<std::time::Duration> {
+        self.slept.lock().unwrap().clone()
+    }
+}
+
+impl angzarr_embedded::Time for Virtual {
+    fn sleep(
+        &self,
+        after: std::time::Duration,
+    ) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+        self.slept.lock().unwrap().push(after);
+        *self.now.lock().unwrap() += after;
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> angzarr_embedded::UnixTime {
+        angzarr_embedded::UnixTime::from(*self.now.lock().unwrap())
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
 }

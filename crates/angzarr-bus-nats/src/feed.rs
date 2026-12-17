@@ -187,9 +187,12 @@ impl NatsFeed<'_> {
         let (Some(stream), Ok(page)) = (stream, page) else {
             return Read::Foreign(message);
         };
+        let sequence = page.plain_sequence();
+        // In memory: decoded here, inside the port, once for every feed.
+        let page = self.transport.decode.page(&stream, page);
         let delivery = Delivery {
             key: OrderingKey::of(&stream),
-            sequence: page.plain_sequence(),
+            sequence,
             attempt: None,
             stream,
             body: Body::Event(Box::new(page)),

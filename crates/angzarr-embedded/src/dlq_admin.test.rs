@@ -31,6 +31,10 @@ struct Fails {
     seen: Arc<Mutex<Vec<(Cover, u64)>>>,
     /// The code of its bug: "toy-view-down" unless set.
     code: Arc<Mutex<Option<&'static str>>>,
+    /// The sequences it was handed marked resequenced, in order.
+    resequenced: Arc<Mutex<Vec<u64>>>,
+    /// The preview it answers each book with, if any.
+    preview: Arc<Mutex<Option<angzarr_proto::Any>>>,
 }
 
 impl Fails {
@@ -77,8 +81,14 @@ impl crate::angzarr_router::router::ProjectorHandler for Fails {
         let mut seen = self.seen.lock().unwrap();
         for page in &book.pages {
             seen.push((stream.clone(), page.plain_sequence()));
+            if request.resequenced {
+                self.resequenced.lock().unwrap().push(page.plain_sequence());
+            }
         }
-        Ok(cpb::ProjectResponse::default())
+        Ok(cpb::ProjectResponse {
+            preview: self.preview.lock().unwrap().clone(),
+            ..cpb::ProjectResponse::default()
+        })
     }
 }
 
@@ -92,6 +102,19 @@ fn with(projector: &Fails) -> Registry {
     let mut registry = registry();
     registry
         .handler_projector(&["account"], projector.clone())
+        .unwrap();
+    registry
+}
+
+/// [`with`], `projector` declaring accepts_resequenced (decision 14.168).
+fn declaring(projector: &Fails) -> Registry {
+    let mut registry = registry();
+    let mut descriptor = crate::toys::projector_descriptor("summary", &["account"]);
+    if let Some(crate::v1::component_descriptor::Kind::Projector(declared)) = &mut descriptor.kind {
+        declared.accepts_resequenced = true;
+    }
+    registry
+        .described_projector(descriptor, projector.clone())
         .unwrap();
     registry
 }
@@ -113,9 +136,19 @@ impl Parked {
     /// second (sequence 3), the projector failing every book of account 1
     /// under `setting`: under PARK, account 1 parked at 0 by one letter.
     fn new(setting: OnHandlerFailure) -> Parked {
+        Parked::registered(setting, with)
+    }
+
+    /// [`Parked::new`], the projector declaring accepts_resequenced.
+    fn declaring(setting: OnHandlerFailure) -> Parked {
+        Parked::registered(setting, declaring)
+    }
+
+    /// [`Parked::new`], the projector registered by `register`.
+    fn registered(setting: OnHandlerFailure, register: fn(&Fails) -> Registry) -> Parked {
         let projector = Fails::on(cover("account", 1));
         let parked = Parked {
-            registry: with(&projector),
+            registry: register(&projector),
             projector,
             store: MemoryStore::new(),
             memory: Arc::default(),
@@ -198,6 +231,61 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
     assert!(again.caught_up.is_none(), "nothing released");
 }
 
+/// A second letter of the projector's on account 1, keyed by a command id,
+/// written into account 1's park mark beside the first: the stream parked
+/// by two letters (decision 14.168: a mark is a set of letters).
+fn second_park(parked: &Parked) -> LetterId {
+    let account = cover("account", 1);
+    let mut letter = parked.letter().letter;
+    letter.at = DeadLetterAt::Command(angzarr_ports::Uuid::from_bytes([9; 16]));
+    let parks = [angzarr_ports::Park {
+        stream: angzarr_ports::StreamRef::try_from(&account).unwrap(),
+        letter: 0,
+    }];
+    let letters = [letter];
+    let write = Write {
+        dead_letters: &letters,
+        parks: &parks,
+        ..Write::by("summary")
+    };
+    EventStore::write(&parked.store, write).ready().unwrap();
+    let mark = DeadLetterStore::park_mark(&parked.store, "summary", sref(&account));
+    let mark = mark.ready().unwrap();
+    assert_eq!(mark.len(), 2, "parked by both: {mark:?}");
+    *mark.last().unwrap()
+}
+
+/// Decision 14.168 (event-receivers.md §2): a stream is released when its
+/// park mark empties, and not before. Deleting one of two letters parking
+/// account 1 hands nothing, the stream still parked by the other; deleting
+/// the other releases it, and what waited runs at once, in order. Guards a
+/// release read from the deleted letter alone, which hands the stream's
+/// events while another letter still parks it.
+#[test]
+fn a_stream_parked_by_two_letters_is_released_when_its_mark_empties() {
+    let parked = Parked::new(OnHandlerFailure::Park);
+    let first = parked.letter();
+    let second = second_park(&parked);
+    parked.projector.mended();
+    let kernel = parked.kernel();
+    let deleted = (kernel.delete_dead_letter(&parked.store, first.id, &at(30))).ready();
+    assert_eq!(deleted.unwrap().answer, Deleted::Removed);
+    assert!(
+        parked.projector.seen_on(&cover("account", 1)).is_empty(),
+        "still parked by the second letter: nothing handed"
+    );
+    let deleted = (kernel.delete_dead_letter(&parked.store, second, &at(31))).ready();
+    let deleted = deleted.unwrap();
+    assert!(matches!(deleted.caught_up, Some(Ok(_))), "{deleted:?}");
+    let past = letter_past(&first);
+    assert_eq!(
+        parked.projector.seen_on(&cover("account", 1)),
+        (past..4).collect::<Vec<_>>(),
+        "released: what waited handed at once, in order"
+    );
+    assert_eq!(parked.position(1), 4);
+}
+
 /// `diagnostic`'s args, each by name, its value as text.
 fn texts(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
     use crate::v1::diagnostic_arg::Value;
@@ -240,6 +328,10 @@ fn a_replay_that_lands_hands_the_letter_and_what_waited_in_order() {
     .unwrap();
     assert_eq!(replayed.answer.replay.outcome, ReplayOutcome::Applied);
     assert_eq!(replayed.answer.replay.replayed_at, at(30).now);
+    assert!(
+        replayed.answer.replay.warnings.is_empty(),
+        "at the position: not resequenced"
+    );
     assert!(matches!(replayed.caught_up, Some(Ok(_))), "{replayed:?}");
     assert_eq!(
         parked.projector.seen_on(&cover("account", 1)),
@@ -258,6 +350,37 @@ fn a_replay_that_lands_hands_the_letter_and_what_waited_in_order() {
         0,
         "a landed replay stops counting"
     );
+}
+
+/// Decision 14.168 (event-receivers.md §4, C-1239): a letter a replay of
+/// which landed is handled, so a second replay is recorded DUPLICATE beside
+/// the first, hands nothing and releases nothing. Guards a second replay
+/// handing the letter's events again (a projector applying them twice).
+#[test]
+fn a_second_replay_of_a_landed_letter_is_recorded_duplicate_and_hands_nothing() {
+    let parked = Parked::new(OnHandlerFailure::Park);
+    let letter = parked.letter();
+    parked.projector.mended();
+    let kernel = parked.kernel();
+    let first = (kernel.replay_dead_letter(&parked.store, letter.id, &at(30)))
+        .ready()
+        .unwrap();
+    assert_eq!(first.answer.replay.outcome, ReplayOutcome::Applied);
+    let handed = parked.projector.seen_on(&cover("account", 1));
+    let second = (kernel.replay_dead_letter(&parked.store, letter.id, &at(40)))
+        .ready()
+        .unwrap();
+    assert_eq!(second.answer.replay.outcome, ReplayOutcome::Duplicate);
+    assert_eq!(second.answer.replay.replayed_at, at(40).now);
+    assert!(second.caught_up.is_none(), "nothing released again");
+    assert_eq!(
+        parked.projector.seen_on(&cover("account", 1)),
+        handed,
+        "nothing handed again"
+    );
+    let kept = parked.letter();
+    let outcomes: Vec<_> = kept.replays.iter().map(|replay| replay.outcome).collect();
+    assert_eq!(outcomes, [ReplayOutcome::Applied, ReplayOutcome::Duplicate]);
 }
 
 /// Decision 14.162 (A4), C-1155/C-1160: a replay that fails again is
@@ -645,14 +768,15 @@ fn a_letter_its_handler_has_not_reached_is_not_replayable_and_records_nothing() 
 }
 
 /// dlq-admin.md §4, event entries (decision 14.162): a letter whose
-/// handler was moved past it (SKIP) is re-delivered to that handler alone:
+/// handler, a projector declaring accepts_resequenced, was moved past it
+/// (SKIP) is re-delivered to that handler alone:
 /// its events handed once, its position never rewound, and the replay
 /// recorded APPLIED, the letter no longer counting. Guards a SKIP letter
 /// refused replay, one replayed by rewinding the position (handing what
 /// followed it twice), and one handed again by a later run.
 #[test]
 fn a_passed_letters_replay_hands_its_events_once_and_nothing_twice() {
-    let parked = Parked::new(OnHandlerFailure::Skip);
+    let parked = Parked::declaring(OnHandlerFailure::Skip);
     let letters = parked.kept();
     let letter = letters[0].clone();
     let Some(Letter::RejectedEvents(book)) = &letter.letter.letter.payload else {
@@ -700,6 +824,107 @@ fn a_passed_letters_replay_hands_its_events_once_and_nothing_twice() {
         letters.len() as u64 - 1,
         "the replayed letter stops counting"
     );
+}
+
+/// The SKIP letter of [`Parked`]'s projector on account 1, below its
+/// position, and the projector mended: what a resequenced replay replays.
+fn passed_letter(parked: &Parked) -> KeptLetter {
+    let letter = parked.kept()[0].clone();
+    assert!(parked.position(1) >= letter_past(&letter), "passed");
+    parked.projector.mended();
+    letter
+}
+
+/// Decision 14.168 (event-receivers.md §4.1; C-1245, C-1248): a projector
+/// that does not declare accepts_resequenced is not handed a replay of a
+/// letter below its position: the replay is recorded FAILED,
+/// ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE with the check "projector",
+/// warned as resequenced, and the letter stays as it was. Guards a replay
+/// handing an older event to a read model that keeps the newer, which
+/// would ignore it or overwrite newer state with it.
+#[test]
+fn a_projector_not_declaring_accepts_resequenced_is_refused_a_resequenced_replay() {
+    let parked = Parked::new(OnHandlerFailure::Skip);
+    let letter = passed_letter(&parked);
+    let replayed = (parked
+        .kernel()
+        .replay_dead_letter(&parked.store, letter.id, &at(30)))
+    .ready()
+    .unwrap();
+    let replay = &replayed.answer.replay;
+    assert_eq!(replay.outcome, ReplayOutcome::Failed);
+    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    let Some(Why::Reason(why)) = &replay.why else {
+        panic!("a reason: {replay:?}");
+    };
+    assert_eq!(why.code, "ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE");
+    use crate::v1::diagnostic_arg::Value;
+    let args: Vec<(String, String)> = (why.typed_args.iter())
+        .filter_map(|arg| match &arg.value {
+            Some(Value::Text(text)) => Some((arg.name.clone(), text.clone())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        args.contains(&("check".to_string(), "projector".to_string())),
+        "{args:?}"
+    );
+    assert!(
+        args.contains(&("component".to_string(), "summary".to_string())),
+        "{args:?}"
+    );
+    assert!(
+        parked.projector.seen_on(&cover("account", 1)).is_empty(),
+        "nothing handed"
+    );
+    let kept = parked
+        .kernel()
+        .dead_letter(&parked.store, letter.id)
+        .ready();
+    assert_eq!(kept.unwrap().letter, letter.letter, "the letter as it was");
+}
+
+/// Decision 14.168 (event-receivers.md §4.1; C-1247, C-1248): a projector
+/// declaring accepts_resequenced is handed a replay of a letter below its
+/// position as its event alone, ProjectRequest.resequenced set; the
+/// replay is recorded APPLIED, warned as resequenced, with the preview
+/// the projector answered, and its position stays. Guards a resequenced
+/// book handed unmarked (the projector cannot tell it from a new one), and
+/// a preview the operator never sees.
+#[test]
+fn a_declaring_projectors_resequenced_replay_is_marked_and_its_preview_kept() {
+    let parked = Parked::declaring(OnHandlerFailure::Skip);
+    let letter = passed_letter(&parked);
+    let preview = crate::pack(&crate::toys::ledger::Record {
+        source_sequence: 7,
+        cents: 3,
+    });
+    *parked.projector.preview.lock().unwrap() = Some(preview.clone());
+    let passed = parked.position(1);
+    let replayed = (parked
+        .kernel()
+        .replay_dead_letter(&parked.store, letter.id, &at(30)))
+    .ready()
+    .unwrap();
+    let replay = &replayed.answer.replay;
+    assert_eq!(replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    assert_eq!(replay.preview, Some(preview));
+    let Some(Letter::RejectedEvents(book)) = &letter.letter.letter.payload else {
+        panic!("events: {letter:?}");
+    };
+    let lettered: Vec<u64> = book.pages.iter().map(EventPage::plain_sequence).collect();
+    assert_eq!(
+        *parked.projector.resequenced.lock().unwrap(),
+        lettered,
+        "the letter's events alone, marked resequenced"
+    );
+    assert_eq!(parked.position(1), passed, "the position stays");
+    let kept = parked
+        .kernel()
+        .dead_letter(&parked.store, letter.id)
+        .ready();
+    assert_eq!(kept.unwrap().replays, [replayed.answer.replay]);
 }
 
 /// What the cause of `book`'s first page is: its sequence.
@@ -860,10 +1085,10 @@ impl Keeping {
 
 /// dlq-admin.md §4, event entries: a policy that failed on an event and
 /// was moved past it (SKIP) is handed the event again by its replay, its
-/// command sent once; a second replay sends nothing twice (its command's
-/// id derives from the trigger, so the ledger answers it DUPLICATE), and
-/// the position stays past. Guards a policy's SKIP letter refused replay,
-/// or a replay that books the deposit twice.
+/// command sent once; a second replay is recorded DUPLICATE and hands
+/// nothing (decision 14.168), and the position stays past. Guards a
+/// policy's SKIP letter refused replay, or a replay that books the deposit
+/// twice.
 #[test]
 fn a_passed_policy_letters_replay_sends_its_command_once() {
     let keeping = Keeping::new();
@@ -876,9 +1101,14 @@ fn a_passed_policy_letters_replay_sends_its_command_once() {
     keeping.keeper.failing.store(false, SeqCst);
     let first = keeping.replay(letter.id, 30);
     assert_eq!(first.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(
+        first.replay.warnings,
+        [angzarr_ports::ReplayWarning::Resequenced],
+        "below the position: resequenced (C-1248)"
+    );
     assert_eq!(keeping.recorded(), [2], "the deposit booked, once");
     let again = keeping.replay(letter.id, 31);
-    assert_eq!(again.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(again.replay.outcome, ReplayOutcome::Duplicate);
     assert_eq!(keeping.recorded(), [2], "never booked twice");
     assert_eq!(
         position(&keeping.store, "keeper", &cover("account", 1)),
@@ -889,11 +1119,251 @@ fn a_passed_policy_letters_replay_sends_its_command_once() {
     assert_eq!(kept.replays, [first.replay, again.replay]);
 }
 
+/// The keeper's SKIP letter of a deposit to `stream`, below its position,
+/// the keeper failing on it and then mended.
+fn skipped_deposit(keeping: &Keeping, stream: &Cover) -> KeptLetter {
+    keeping.keeper.failing.store(true, SeqCst);
+    let deposit = command(stream.clone(), AccountCmd::Deposit(5).to_any()).id(3);
+    let kernel = keeping.kernel();
+    let _failed = (kernel.handle::<Account, _>(&keeping.store, deposit, &at(20))).ready();
+    keeping.keeper.failing.store(false, SeqCst);
+    keeping.letter()
+}
+
+/// Decision 14.168 (event-receivers.md §4.1): a resequenced replay's
+/// reattempt that fails is recorded FAILED, warned as resequenced, and
+/// parks nothing and halts nothing, its position never at the event, even
+/// under PARK. Guards a failed reattempt that parks a stream its handler
+/// had moved past, stopping every later event of it.
+#[test]
+fn a_failed_resequenced_reattempt_parks_nothing() {
+    let keeping = Keeping::new();
+    let letter = skipped_deposit(&keeping, &cover("account", 1));
+    let passed = position(&keeping.store, "keeper", &cover("account", 1));
+    keeping.keeper.failing.store(true, SeqCst);
+    let parking = Kernel::new(&keeping.registry)
+        .log_with(&keeping.log)
+        .on_retryable(no_retries())
+        .on_handler_failure(OnHandlerFailure::Park);
+    let replayed = (parking.replay_dead_letter(&keeping.store, letter.id, &at(30))).ready();
+    let replay = replayed.unwrap().answer.replay;
+    assert_eq!(replay.outcome, ReplayOutcome::Failed);
+    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    let marks = DeadLetterStore::park_marks(&keeping.store, "keeper").ready();
+    assert!(marks.unwrap().is_empty(), "nothing parked");
+    assert!(!parking.halted("keeper", 0), "nothing halted");
+    assert_eq!(
+        position(&keeping.store, "keeper", &cover("account", 1)),
+        passed
+    );
+}
+
+/// Account 1's deposit of `cents` (command id `id`) handled by `kernel`
+/// over `keeping`'s store, the keeper failing on it when `fails`.
+fn deposited(
+    keeping: &Keeping,
+    kernel: &Kernel<'_>,
+    (cents, id, t): (i64, u128, i64),
+    fails: bool,
+) {
+    keeping.keeper.failing.store(fails, SeqCst);
+    let deposit = deposit(1, cents, id);
+    let _handled = (kernel.handle::<Account, _>(&keeping.store, deposit, &at(t))).ready();
+    keeping.keeper.failing.store(false, SeqCst);
+}
+
+/// `keeping`'s keeper under PARK.
+fn parking(keeping: &Keeping) -> Kernel<'_> {
+    Kernel::new(&keeping.registry)
+        .log_with(&keeping.log)
+        .on_retryable(no_retries())
+        .on_handler_failure(OnHandlerFailure::Park)
+}
+
+/// Every letter `keeping`'s store keeps, in id order.
+fn kept_all(keeping: &Keeping) -> Vec<KeptLetter> {
+    (keeping
+        .kernel()
+        .list_dead_letters(&keeping.store, None, usize::MAX))
+    .ready()
+    .unwrap()
+}
+
+/// Decision 14.168 (event-receivers.md §4.2; C-1249): a resequenced
+/// replay of a stream another letter parks is HELD, never failed: recorded
+/// PENDING, warned, held_by the letter parking the stream, nothing handed;
+/// asked again it answers that record and records nothing new. When the
+/// parking letter's replay lands the stream is caught up first (the event
+/// dropped while it was parked), and then the held replay runs and is
+/// recorded APPLIED, held by no letter. Guards a reattempt run ahead of
+/// the event that parks its stream, out of order a second time.
+#[test]
+fn a_resequenced_replay_of_a_parked_stream_is_held_and_runs_once_released() {
+    let keeping = Keeping::new();
+    let skipping = keeping.kernel();
+    deposited(&keeping, &skipping, (5, 3, 20), true);
+    let parking = parking(&keeping);
+    deposited(&keeping, &parking, (6, 4, 21), true);
+    deposited(&keeping, &parking, (7, 5, 22), false);
+    let [first, second] = kept_all(&keeping).try_into().expect("two letters");
+    assert!(keeping.recorded().is_empty(), "nothing booked yet");
+    let reacts = keeping.keeper.reacts.load(SeqCst);
+
+    let held = (parking.replay_dead_letter(&keeping.store, first.id, &at(30))).ready();
+    let held = held.unwrap().answer.replay;
+    assert_eq!(held.outcome, ReplayOutcome::Pending);
+    assert_eq!(held.held_by, Some(second.id), "held by the parking letter");
+    assert_eq!(held.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    assert_eq!(keeping.keeper.reacts.load(SeqCst), reacts, "nothing handed");
+    let again = (parking.replay_dead_letter(&keeping.store, first.id, &at(31))).ready();
+    assert_eq!(again.unwrap().answer.replay, held, "that record answered");
+    let kept = parking
+        .dead_letter(&keeping.store, first.id)
+        .ready()
+        .unwrap();
+    assert_eq!(
+        kept.replays,
+        std::slice::from_ref(&held),
+        "nothing new recorded"
+    );
+
+    let released = (parking.replay_dead_letter(&keeping.store, second.id, &at(32))).ready();
+    let released = released.unwrap();
+    assert_eq!(released.answer.replay.outcome, ReplayOutcome::Applied);
+    assert!(matches!(released.caught_up, Some(Ok(_))), "{released:?}");
+    assert_eq!(
+        keeping.recorded(),
+        [3, 4, 2],
+        "the parking letter's event, the one dropped behind it, then the held one"
+    );
+    let ran = parking
+        .dead_letter(&keeping.store, first.id)
+        .ready()
+        .unwrap();
+    let [replay] = ran.replays.as_slice() else {
+        panic!("decided in place: {ran:?}");
+    };
+    assert_eq!(replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(replay.held_by, None, "held by no letter");
+    assert_eq!(
+        replay.replayed_at, held.replayed_at,
+        "asked for when it was"
+    );
+    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+}
+
+/// Decision 14.168 (event-receivers.md §4.2; C-1250): the replays one park
+/// holds run in the order they were asked for (replayed_at, then letter
+/// id), whatever order their events came in, once the stream is released,
+/// here by deleting the parking letter. Guards held replays run in letter
+/// or event order, which is not the operator's.
+#[test]
+fn held_replays_run_in_the_order_they_were_asked_for() {
+    let keeping = Keeping::new();
+    let skipping = keeping.kernel();
+    deposited(&keeping, &skipping, (5, 3, 20), true);
+    deposited(&keeping, &skipping, (6, 4, 21), true);
+    let parking = parking(&keeping);
+    deposited(&keeping, &parking, (7, 5, 22), true);
+    let [earlier, later, parked] = kept_all(&keeping).try_into().expect("three letters");
+    for (letter, t) in [(&later, 30), (&earlier, 31)] {
+        let held = (parking.replay_dead_letter(&keeping.store, letter.id, &at(t))).ready();
+        assert_eq!(held.unwrap().answer.replay.outcome, ReplayOutcome::Pending);
+    }
+    let deleted = (parking.delete_dead_letter(&keeping.store, parked.id, &at(32))).ready();
+    assert!(matches!(deleted.unwrap().caught_up, Some(Ok(_))));
+    assert_eq!(keeping.recorded(), [3, 2], "asked-for order");
+    for letter in [&earlier, &later] {
+        let ran = parking
+            .dead_letter(&keeping.store, letter.id)
+            .ready()
+            .unwrap();
+        let outcomes: Vec<_> = ran.replays.iter().map(|r| r.outcome).collect();
+        assert_eq!(outcomes, [ReplayOutcome::Applied], "{ran:?}");
+    }
+}
+
+/// The reason code of `replay`'s why.
+fn why_code(replay: &angzarr_ports::Replay) -> &str {
+    match &replay.why {
+        Some(Why::Reason(why)) => &why.code,
+        other => panic!("a reason: {other:?}"),
+    }
+}
+
+/// Decision 14.168 (event-receivers.md §4.1; C-1246): a resequenced
+/// replay is validated against the stream as it is now: one whose stream
+/// was purged past the event is recorded FAILED
+/// ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE, check "purged", and nothing
+/// is reacted to. Guards a reattempt of an event its stream no longer
+/// holds, which would act on history the purge removed.
+#[test]
+fn a_resequenced_replay_of_a_purged_event_is_refused() {
+    let keeping = Keeping::new();
+    let account = cover("account", 1);
+    let letter = skipped_deposit(&keeping, &account);
+    let head = pages(&keeping.store, &account).len() as u64;
+    (keeping.store.purge(sref(&account), head)).ready().unwrap();
+    let letters = [letter.letter.clone()];
+    let write = Write {
+        dead_letters: &letters,
+        ..Write::by("keeper")
+    };
+    EventStore::write(&keeping.store, write).ready().unwrap();
+    let reacts = keeping.keeper.reacts.load(SeqCst);
+    let replay = keeping.replay(keeping.letter().id, 30).replay;
+    assert_eq!(replay.outcome, ReplayOutcome::Failed);
+    assert_eq!(
+        why_code(&replay),
+        "ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE"
+    );
+    let Some(Why::Reason(why)) = &replay.why else {
+        unreachable!()
+    };
+    let check = (why.typed_args.iter()).find(|arg| arg.name == "check");
+    assert_eq!(
+        check.and_then(|arg| arg.value.clone()),
+        Some(crate::v1::diagnostic_arg::Value::Text("purged".to_string()))
+    );
+    assert_eq!(
+        keeping.keeper.reacts.load(SeqCst),
+        reacts,
+        "nothing reacted to"
+    );
+}
+
+/// Decision 14.168 (event-receivers.md §4.1; C-1246): a resequenced
+/// replay of an event of an edition that has since ended is recorded
+/// FAILED ANGZARR_REASON_EDITION_ENDED, and nothing is reacted to. Guards
+/// a reattempt that acts on an edition closed to every new input.
+#[test]
+fn a_resequenced_replay_on_an_ended_edition_is_refused() {
+    use angzarr_ports::Editions as _;
+    let keeping = Keeping::new();
+    let stream = crate::toys::cover_in("account", 1, "what-if");
+    crate::toys::fork(&keeping.store, &stream);
+    let letter = skipped_deposit(&keeping, &stream);
+    (keeping
+        .store
+        .end_edition("what-if", &crate::v1::EventMeta::default()))
+    .ready()
+    .expect("ended");
+    let reacts = keeping.keeper.reacts.load(SeqCst);
+    let replay = keeping.replay(letter.id, 30).replay;
+    assert_eq!(replay.outcome, ReplayOutcome::Failed);
+    assert_eq!(why_code(&replay), "ANGZARR_REASON_EDITION_ENDED");
+    assert_eq!(
+        keeping.keeper.reacts.load(SeqCst),
+        reacts,
+        "nothing reacted to"
+    );
+}
+
 /// dlq-admin.md §4, refusal entries (decision 14.151): a refusal callback
 /// that failed is run again by its letter's replay, handed the refused
 /// command as it was, and its answer sent: the replay recorded APPLIED,
-/// its command booked once, a second replay sending it nothing twice (its
-/// id derives from the refused command's), and no later run calling the
+/// its command booked once, a second replay recorded DUPLICATE without
+/// running the callback (decision 14.168), and no later run calling the
 /// callback again. Guards a refusal letter refused replay, a replay that
 /// re-sends the refused command in place of the callback, or one that
 /// books the translation twice.
@@ -919,7 +1389,8 @@ fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() 
     assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "run again");
     assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked");
     let again = keeping.replay(letter.id, 31);
-    assert_eq!(again.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(again.replay.outcome, ReplayOutcome::Duplicate);
+    assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "not run again");
     assert_eq!(keeping.recorded(), [TRANSLATED], "never booked twice");
     let reacts = keeping.keeper.reacts.load(SeqCst);
     let kernel = keeping.kernel();
@@ -933,7 +1404,7 @@ fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() 
     );
     assert_eq!(
         keeping.keeper.translations.load(SeqCst),
-        3,
+        2,
         "the callback not run again"
     );
     assert_eq!(keeping.letter().replays, [first.replay, again.replay]);

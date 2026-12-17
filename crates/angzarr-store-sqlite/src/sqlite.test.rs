@@ -17,7 +17,7 @@
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_ports::contract::{
@@ -34,9 +34,11 @@ use angzarr_ports::{
 use prost::Message;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
+use sqlx::{ConnectOptions, Connection, Sqlite};
+use sqlx_core::transaction::TransactionManager;
 
-use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use super::{into_wal, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use crate::test_database::pause;
 use crate::test_database::{database, open, open_existing, open_in_memory, Database};
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
@@ -770,16 +772,16 @@ async fn a_write_holds_no_transaction_open_after_it_returns() {
     drop((a, b));
 }
 
-/// Leave on a connection of `store`'s what sqlx leaves behind when a call
-/// is cancelled inside `begin_with("BEGIN IMMEDIATE")`: the `BEGIN` ran,
-/// the driver counts the connection at depth 1, and no `Transaction`
-/// exists to roll it back; then give the connection back to the pool, as
-/// the dropped call does. No timing.
+/// Leave on a connection of `store`'s a transaction nobody owns: a
+/// `BEGIN IMMEDIATE` begun by hand, the driver counting the connection at
+/// depth 1, and no `Transaction` to roll it back; then give the
+/// connection back to the pool, as a host's code that let go of it would.
+/// No timing.
 async fn orphan(store: &SqliteStore) {
     let mut conn = store.connection().await.unwrap();
     <Sqlite as sqlx::Database>::TransactionManager::begin(
         &mut *conn,
-        Some("BEGIN IMMEDIATE".into()),
+        Some(sqlx::SqlSafeStr::into_sql_str("BEGIN IMMEDIATE")),
     )
     .await
     .unwrap();
@@ -798,10 +800,9 @@ async fn orphaned(path: &Path) -> SqliteStore {
     store
 }
 
-/// A client that cancels a call drops the handler's future inside sqlx's
-/// `begin_with`, leaving a real `BEGIN IMMEDIATE` open on a connection with
-/// no owner: unended, it would hold the file's write lock and refuse every
-/// later `begin_with` on that connection ("attempted to call begin_with at
+/// Why: a connection given back holding a `BEGIN IMMEDIATE` nobody owns
+/// would, unended, hold the file's write lock and refuse every later
+/// `begin_with` on that connection ("attempted to call begin_with at
 /// non-zero transaction depth"). The pool rolls it back as the connection
 /// comes back, so the next write lands.
 #[tokio::test]
@@ -816,9 +817,9 @@ async fn a_write_after_an_orphaned_transaction_lands() {
     drop(reopened);
 }
 
-/// The same, reached the way a client reaches it: a write future dropped
-/// after each successive poll, so some drops fall inside `begin_with` and
-/// some elsewhere in the write. After every one the next write lands.
+/// Why: a client that cancels a call drops the handler's future at any
+/// point, some drops falling inside `begin_with` and some elsewhere in the
+/// write: after every one the next write lands.
 #[tokio::test]
 async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     let path = database();
@@ -856,6 +857,79 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     }
     assert!(finished, "the write ran to its end within the polls tried");
     drop(store);
+}
+
+/// Why: a call cancelled inside sqlx's `begin_with`, its `BEGIN
+/// IMMEDIATE` sent and its answer never read, must leave its connection
+/// outside any transaction and the file's write lock free, by sqlx alone:
+/// the store queues no rollback of its own as it lets a connection go
+/// (`returns::Taken`), and every other writer would wait on the lock until
+/// its busy timeout. sqlx 0.9 rolls such a `BEGIN` back on the
+/// connection's own thread (sqlx-sqlite 0.9.1, `Command::Begin`, its
+/// answer unacknowledged; and `Transaction::begin` queues a rollback as it
+/// drops).
+///
+/// The interleaving is forced, not hoped for: the watcher holds the write
+/// lock, so the holder's thread, running the `BEGIN IMMEDIATE`, waits in
+/// SQLite's busy handler and cannot answer; the first poll sends the
+/// command (the holder's command channel is empty, so the send completes
+/// at once) and is pending. The call is dropped there, then the lock let
+/// go: the `BEGIN` runs with nobody to read its answer. A `SELECT 1` on
+/// the holder, which ends no transaction, answers only after the holder's
+/// thread has finished with the `BEGIN`, so the checks after it see the
+/// outcome, whatever the timing.
+#[tokio::test]
+async fn a_begin_cancelled_before_its_answer_lets_go_of_the_write_lock() {
+    let path = database();
+    let mut holder = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .busy_timeout(Duration::from_secs(60))
+        .connect()
+        .await
+        .unwrap();
+    let mut watcher = raw(&path).await;
+    sqlx::query("PRAGMA busy_timeout = 0")
+        .execute(&mut watcher)
+        .await
+        .unwrap();
+    let lock = watcher.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    {
+        let mut begin = std::pin::pin!(holder.begin_with("BEGIN IMMEDIATE"));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(begin.as_mut(), &mut cx).is_pending(),
+            "the BEGIN waits on the watcher's lock, unanswered"
+        );
+    }
+    lock.rollback().await.unwrap();
+    let one: i64 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&mut holder)
+        .await
+        .unwrap();
+    assert_eq!(one, 1);
+    assert!(
+        !holder.is_in_transaction(),
+        "the cancelled BEGIN left no transaction on its connection"
+    );
+    assert!(
+        !write_lock_held(&mut watcher).await,
+        "the cancelled BEGIN let go of the write lock"
+    );
+    drop(holder);
+}
+
+/// Whether another connection holds the file's write lock, as `conn`
+/// (busy timeout 0) finds it: its own `BEGIN IMMEDIATE` refused busy.
+async fn write_lock_held(conn: &mut SqliteConnection) -> bool {
+    match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => {
+            tx.rollback().await.unwrap();
+            false
+        }
+        Err(sqlx::Error::Database(busy)) if busy.code().as_deref() == Some("5") => true,
+        Err(other) => panic!("not refused busy: {other}"),
+    }
 }
 
 /// Why: a connection given back to the pool inside a transaction nobody
@@ -1034,14 +1108,15 @@ async fn an_edition_stream_reads_as_main() {
 
 /// How SQLite plans `read`, a read of one stream, a row per step of the
 /// plan, on a migrated database.
-async fn plan_of(path: &Path, read: &impl sea_query_binder::SqlxBinder) -> Vec<String> {
+async fn plan_of(path: &Path, read: &impl sea_query_sqlx::SqlxBinder) -> Vec<String> {
     let mut conn = raw(path).await;
     let (sql, values) = crate::statements::sqlite(read);
-    let explain = format!("EXPLAIN QUERY PLAN {sql}");
-    let rows = sqlx::query_as_with::<_, (i64, i64, i64, String), _>(&explain, values)
-        .fetch_all(&mut conn)
-        .await
-        .unwrap();
+    let explain = format!("EXPLAIN QUERY PLAN {}", sql.as_str());
+    let rows =
+        sqlx::query_as_with::<_, (i64, i64, i64, String), _>(sqlx::AssertSqlSafe(explain), values)
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
     rows.into_iter().map(|(.., detail)| detail).collect()
 }
 
@@ -1233,7 +1308,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -1424,7 +1499,7 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
         .await
         .unwrap();
     let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    MIGRATOR.run_direct(&mut *tx).await.unwrap();
+    MIGRATOR.run_direct(None, &mut *tx, false).await.unwrap();
     let (read, ()) = tokio::join!(open_existing(&path), async {
         pause(Duration::from_millis(50)).await;
         tx.commit().await.unwrap();
@@ -1433,14 +1508,6 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     assert_eq!(store.covers("tasks").await, Ok(vec![]));
     assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
     drop((store, writer));
-}
-
-#[tokio::test]
-async fn a_pause_lasts_as_long_as_it_says() {
-    let started = Instant::now();
-    pause(Duration::from_millis(30)).await;
-    assert!(started.elapsed() >= Duration::from_millis(30));
-    pause(Duration::ZERO).await;
 }
 
 /// Each way a database's applied migrations can disagree with this build's
@@ -1571,7 +1638,11 @@ fn every_migration_runs_inside_the_open_transaction() {
     for migration in MIGRATOR.iter() {
         assert!(!migration.no_tx, "{}", migration.version);
         assert!(
-            !migration.sql.to_ascii_lowercase().contains("journal_mode"),
+            !migration
+                .sql
+                .as_str()
+                .to_ascii_lowercase()
+                .contains("journal_mode"),
             "{}",
             migration.version
         );
@@ -3241,14 +3312,16 @@ fn reversible_build() -> &'static Migrator {
                 version,
                 description.clone(),
                 MigrationType::ReversibleUp,
-                format!("CREATE TABLE {table} (x)").into(),
+                sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!(
+                    "CREATE TABLE {table} (x)"
+                ))),
                 false,
             ));
             set.push(Migration::new(
                 version,
                 description,
                 MigrationType::ReversibleDown,
-                format!("DROP TABLE {table}").into(),
+                sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!("DROP TABLE {table}"))),
                 false,
             ));
         }
@@ -3290,7 +3363,10 @@ async fn with_content(path: &Path, migrator: &'static Migrator) {
 /// Run `sql` on the store at `path`, on a connection of the test's own.
 async fn tamper(path: &Path, sql: &str) {
     let mut conn = raw(path).await;
-    sqlx::query(sql).execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
 }
 

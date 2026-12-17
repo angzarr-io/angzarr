@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::{
-    Append, Backoff, DeadLetter, EventStore, Head, LetterId, ListStreams, Mark, OutboxEntry,
+    Append, Backoff, DeadLetter, EventStore, Head, LetterId, ListStreams, Mark, OutboxEntry, Park,
     PositionKey, PositionStore, Processed, Slice, SnapshotStore, StoreError, StreamRef, Time,
     Unavailability, Uuid, Write, WriteLockHook, Written,
 };
@@ -51,8 +51,10 @@ pub struct KeptWrite {
     marks: Vec<(Cover, u64, u64)>,
     outbox: Vec<OutboxEntry>,
     cleared: Vec<Uuid>,
+    claimed: Vec<Uuid>,
     dead_letters: Vec<DeadLetter>,
     removed_letters: Vec<LetterId>,
+    parks: Vec<(Cover, usize)>,
 }
 
 impl KeptWrite {
@@ -72,8 +74,12 @@ impl KeptWrite {
                 .collect(),
             outbox: write.outbox.to_vec(),
             cleared: write.cleared.to_vec(),
+            claimed: write.claimed.to_vec(),
             dead_letters: write.dead_letters.to_vec(),
             removed_letters: write.removed_letters.to_vec(),
+            parks: (write.parks.iter())
+                .map(|park| (park.stream.to_cover(), park.letter))
+                .collect(),
         }
     }
 
@@ -116,14 +122,24 @@ impl KeptWrite {
             }),
             None => None,
         };
+        let parks: Vec<Park<'_>> = (self.parks.iter())
+            .map(|(stream, letter)| {
+                Ok(Park {
+                    stream: StreamRef::try_from(stream)?,
+                    letter: *letter,
+                })
+            })
+            .collect::<Result<_, StoreError>>()?;
         let write = Write {
             owner: &self.owner,
             events,
             marks: &marks,
             outbox: &self.outbox,
             cleared: &self.cleared,
+            claimed: &self.claimed,
             dead_letters: &self.dead_letters,
             removed_letters: &self.removed_letters,
+            parks: &parks,
         };
         match hook {
             Some(hook) => store.write_hooked(write, hook).await,

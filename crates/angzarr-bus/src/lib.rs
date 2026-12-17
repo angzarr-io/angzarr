@@ -102,6 +102,7 @@
 //!   prost-types and tokio's timer).
 
 mod credit;
+mod decode;
 mod drain;
 mod hub;
 mod lost;
@@ -122,6 +123,7 @@ pub mod contract;
 use std::future::Future;
 
 pub use credit::CreditGate;
+pub use decode::DecodeOnce;
 pub use drain::drain_to_heads;
 pub use hub::{Admitted, Answer, CursorKeep, Dispatch, Fault, Hub, Item, Since, MISSING};
 pub use lost::Lost;
@@ -142,6 +144,9 @@ pub use transport::{
 /// The host's time, which the bus waits on and draws its jitter from, and
 /// the backoff curve its retry policy and patience wait on.
 pub use angzarr_ports::{Backoff, Time};
+// The page a bus carries, and the codec a byte transport turns it into
+// bytes and back with: a transport's crate names them here.
+pub use angzarr_ports::{Codec, CodecError, Message, Opaque, Page, PageBody};
 /// The ports' bounds that differ by target, as the bus uses them.
 pub use angzarr_ports::{MaybeSend, MaybeSync};
 /// The wire types, as the bus names them.

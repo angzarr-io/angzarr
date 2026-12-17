@@ -101,8 +101,8 @@ impl Time for Waits {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> angzarr_embedded::UnixTime {
+        angzarr_embedded::UnixTime::EPOCH
     }
 }
 

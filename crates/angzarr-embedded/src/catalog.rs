@@ -523,25 +523,27 @@ impl Catalog {
         Ok(())
     }
 
-    /// List projector `name`, of the events of `sources`, at least one.
-    /// Refused for no source, a name listed already and a remote source.
+    /// List projector `name` as `declared`: of the events of its sources,
+    /// at least one, and whether it accepts resequenced events. Refused for
+    /// no source, a name listed already and a remote source.
     pub(crate) fn list_projector(
         &mut self,
         name: &str,
-        sources: &[&str],
+        declared: &ProjectorDescriptor,
     ) -> Result<(), Misconfigured> {
+        let sources: Vec<&str> = (declared.input_aggregates.iter())
+            .map(String::as_str)
+            .collect();
         if sources.is_empty() {
             return Err(Misconfigured::NoInputAggregate {
                 component: name.to_string(),
                 kind: ComponentKind::Projector.as_str_name().to_string(),
             });
         }
-        self.reader(name, sources, &self.projectors)?;
+        self.reader(name, &sources, &self.projectors)?;
         self.projectors.push(ComponentDescriptor {
             name: name.to_string(),
-            kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-                input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
-            })),
+            kind: Some(component_descriptor::Kind::Projector(declared.clone())),
             ..ComponentDescriptor::default()
         });
         Ok(())

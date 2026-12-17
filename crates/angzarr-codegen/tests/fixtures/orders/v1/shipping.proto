@@ -43,10 +43,11 @@ message FulfillmentToShippingPolicy {
   };
 }
 
-// A projector of two owners' events, and an event without one.
+// A projector of two owners' events, and an event without one, that
+// accepts an event out of order (decision 14.168).
 message ShippingBoard {
   option (io.angzarr.v1.component) = {
     component_name: "projector-shipping-board"
-    projector: {}
+    projector: {accepts_resequenced: true}
   };
 }

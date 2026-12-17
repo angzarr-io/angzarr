@@ -2,7 +2,7 @@
 //! its aggregates.
 //!
 //! - A `kind: aggregate` child describing a process manager is a
-//!   `ProcessManagerService` child, handed its sources' events by the
+//!   `CommandHandlerService` child, recording its sources' events by the
 //!   kernel (decision 14.136), its start rule the kernel's, from its
 //!   descriptor's `starting_types`.
 //! - A `component` entry of `kind: policy` is a `PolicyService` child, run
@@ -158,6 +158,7 @@ fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
         answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
             events: vec![payload],
             state: None,
+            outputs: Vec::new(),
         })),
         rules_version: rules_version.to_string(),
     }
@@ -187,6 +188,7 @@ impl CommandHandler for Table {
             accepted: Some(cpb::Accepted {
                 events: vec![fact_input(req)],
                 state: None,
+                outputs: Vec::new(),
             }),
             rules_version: "Table-1".to_string(),
         })
@@ -286,8 +288,8 @@ fn process_manager(log: &Path) -> Host {
 }
 
 /// A `kind: aggregate` child that describes a process manager is handed
-/// back as a process manager over `ProcessManagerService` (decision
-/// 14.136), never as an aggregate taking commands.
+/// back as a process manager recording facts over `CommandHandlerService`
+/// (decisions 14.136 and 14.168), never as an aggregate taking commands.
 #[test]
 fn a_process_manager_child_comes_up_as_a_process_manager() {
     let log = log_file("pm-comes-up");
@@ -309,7 +311,8 @@ fn a_process_manager_child_comes_up_as_a_process_manager() {
 }
 
 /// The kernel hands the remote process manager its source's events
-/// through `ProcessManagerService.React`: the table's `Seated` reaches the
+/// through `CommandHandlerService.Record`, each wrapped as `RecordTrigger`
+/// (decision 14.168): the table's `Seated` reaches the
 /// child, and its own event lands on its instance's stream, rooted at the
 /// event's correlation.
 #[test]

@@ -116,6 +116,7 @@ fn a_condition_reports_its_last_failure_until_cleared() {
             failures: vec![RuntimeFailure {
                 condition: RuntimeCondition::Unwritable as i32,
                 cause: Some(failure("second")),
+                store: String::new(),
             }],
         }
     );

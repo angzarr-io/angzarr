@@ -179,8 +179,8 @@ impl Time for Never {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from(clock())
     }
 }
 
@@ -196,8 +196,8 @@ impl Time for Soon {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::try_from(clock()).expect("the tests' clock is after the epoch")
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from(clock())
     }
 }
 
@@ -488,6 +488,40 @@ async fn a_dropped_bus_serves_no_handler_a_catch_up_can_reach() {
         matches!(gone, Err(crate::CatchUpError::ComponentNotFound { .. })),
         "{gone:?}"
     );
+}
+
+/// Why: a catch-up of a handler a bus serves waits for the bus's next
+/// serve; a bus dropped while it waits serves nothing again, so the
+/// caller would wait for ever. It is answered at once, as a catch-up asked
+/// after the drop is: the handler not found, no bus serving it. Forced:
+/// polled until it waits, the bus dropped, polled again.
+#[tokio::test]
+async fn a_catch_up_waiting_on_a_bus_dropped_is_answered_not_found() {
+    use std::future::Future as _;
+    let registry = registry();
+    let store = MemoryStore::new();
+    opened(&store, &registry, 1, 5);
+    let worker = Worker::new("worker");
+    let kernel = kernel(&registry);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    work(&mut bus, &worker, 1).unwrap();
+    let named = crate::CatchUpScope::Stream(cover("account", 1));
+    let sampled = at(30);
+    let mut caught = std::pin::pin!(kernel.catch_up(&store, "worker", named, &sampled));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(
+        caught.as_mut().poll(&mut cx).is_pending(),
+        "waits for a serve"
+    );
+    drop(bus);
+    let std::task::Poll::Ready(answered) = caught.as_mut().poll(&mut cx) else {
+        panic!("a catch-up waits for a serve of a bus dropped");
+    };
+    assert!(
+        matches!(answered, Err(crate::CatchUpError::ComponentNotFound { .. })),
+        "{answered:?}"
+    );
+    assert!(worker.done().is_empty(), "nothing handed");
 }
 
 /// A store that does not push is polled: its change token, on the timer.
@@ -1092,7 +1126,7 @@ impl crate::Policy for Answering {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -1328,7 +1362,7 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
         &store,
         entry_of(&served),
         at,
-        &opening,
+        (&opening, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1341,7 +1375,7 @@ async fn a_store_failure_keeping_a_served_policys_letter_is_the_steps_answer() {
         &store,
         entry_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1398,7 +1432,7 @@ async fn a_served_policys_bug_never_moves_a_position_back_over_what_another_inst
             &store,
             entry_of(&unlucky),
             (&cover("account", 1), 1),
-            &page,
+            (&page, None),
             (at_clock(), crate::driver::Driver::Served),
         )
         .await;
@@ -1473,7 +1507,7 @@ async fn a_served_step_another_instance_covered_is_done_and_writes_nothing() {
             &store,
             entry_of(&bookkeeping),
             (&account, 1),
-            &page,
+            (&page, None),
             (at_clock(), crate::driver::Driver::Served),
         )
         .await;
@@ -1507,7 +1541,7 @@ async fn a_served_tombstones_mark_another_instance_covered_is_done() {
             &store,
             entry_of(&bookkeeping),
             (&account, 1),
-            &page,
+            (&page, None),
             (at_clock(), crate::driver::Driver::Served),
         )
         .await;
@@ -1537,10 +1571,12 @@ async fn a_tombstones_mark_another_instance_covered_is_handled() {
         time: &Never,
         excused: Default::default(),
         paused: None,
+        codec: &angzarr_ports::Opaque,
     };
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     let account = cover("account", 1);
-    let page = angzarr_ports::tombstone::page(1);
+    let page =
+        angzarr_ports::Page::decoded(angzarr_ports::tombstone::page(1), &angzarr_ports::Opaque);
     let item = angzarr_bus::Item {
         stream: &account,
         sequence: 1,
@@ -1613,7 +1649,7 @@ async fn a_served_policys_meta_event_mark_another_instance_covered_is_done() {
         &store,
         entry_of(&bookkeeping),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1635,7 +1671,7 @@ async fn a_served_policy_with_no_outputs_another_instance_covered_is_done() {
         &store,
         entry_of(&unlucky),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1658,7 +1694,7 @@ async fn a_served_process_managers_meta_event_mark_another_instance_covered_is_d
         &store,
         manager_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1683,7 +1719,7 @@ async fn a_served_process_manager_with_no_instance_another_instance_covered_is_d
         &store,
         manager_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1712,7 +1748,7 @@ async fn a_served_process_managers_step_another_instance_covered_is_done_and_sen
         &store,
         manager_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1794,7 +1830,7 @@ async fn a_served_policy_moves_past_a_meta_event_or_tombstone_alone() {
                 &store,
                 entry_of(&served),
                 at,
-                &page,
+                (&page, None),
                 (at_clock(), crate::driver::Driver::Served),
             )
             .await;
@@ -1823,7 +1859,7 @@ async fn a_served_process_manager_moves_past_a_meta_event_alone() {
         &store,
         manager_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -1861,7 +1897,7 @@ async fn a_served_output_given_up_at_the_retry_cap_is_cleared_from_the_outbox() 
             &store,
             entry_of(&bookkeeping),
             (&account, 0),
-            &page,
+            (&page, None),
             (at_clock(), crate::driver::Driver::Served),
         )
         .await;
@@ -2284,7 +2320,7 @@ impl crate::Policy for Echoing {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -2341,7 +2377,7 @@ impl crate::Policy for Unanswering {
 
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
         crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
@@ -2395,6 +2431,120 @@ async fn a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_a
         panic!("rejected_refusal: {payload:?}");
     };
     assert_eq!(refused.command.unwrap().cover.unwrap().aggregate, "ledger");
+}
+
+/// `Answering`, its ReactToRefusal first clearing its pending entries in
+/// `store`, as another relay that handled the refusal first would, then
+/// answering, or failing when it `fails`.
+struct Raced {
+    store: MemoryStore,
+    fails: bool,
+}
+
+impl crate::Policy for Raced {
+    type Sources = Account;
+    type Target = crate::toys::Ledger;
+
+    fn on_event(
+        &self,
+        event: &crate::markup::Received<'_>,
+        ctx: &crate::markup::PolicyContext,
+    ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug> {
+        crate::Policy::on_event(&crate::toys::Bookkeeping, event, ctx)
+    }
+
+    fn on_refused(
+        &self,
+        refused: &crate::Refused,
+    ) -> Result<Vec<crate::angzarr_router::cpb::Output>, crate::markup::Bug> {
+        cleared_by_another_relay(&self.store, "answering");
+        if self.fails {
+            return Err(crate::markup::IntoBug::into_bug(
+                crate::markup::Report::new("toy-raced-broken"),
+            ));
+        }
+        crate::Policy::on_refused(&Answering, refused)
+    }
+}
+
+impl crate::toys::DeclaredPolicy for Raced {
+    const NAME: &'static str = "answering";
+    const SENDS: &'static [crate::markup::TypeName] =
+        <Answering as crate::toys::DeclaredPolicy>::SENDS;
+}
+
+/// Decision 14.168 (event-receivers.md §4): a refusal is handled once,
+/// when the write that records it clears the refused command's outbox
+/// entry, on condition that it is still pending. A served policy's
+/// ReactToRefusal answered after another relay handled the refusal
+/// (forced here: the callback clears the entry first) writes nothing: its
+/// refusal fact is not added or sent, and its failure keeps no letter and
+/// parks nothing. Guards a refusal recorded twice, once by each relay that
+/// raced to it.
+#[tokio::test]
+async fn a_policys_refusal_another_relay_handled_first_records_nothing() {
+    for fails in [false, true] {
+        let store = MemoryStore::new();
+        let registry = registry();
+        opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+        let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+        let mut bus = bus_on(&store, &kernel, &Never);
+        let raced = Raced {
+            store: store.clone(),
+            fails,
+        };
+        let raced = crate::toys::bus_policy(raced);
+        bus.subscribe(angzarr_bus::Subscription::policy(n(1), raced))
+            .unwrap();
+        drain(&mut bus).await;
+        assert_eq!(
+            refused::received(&store),
+            0,
+            "fails {fails}: no refusal fact"
+        );
+        assert!(
+            refused::pending(&store).is_empty(),
+            "fails {fails}: nothing added"
+        );
+        assert!(
+            stored_letters(&store).is_empty(),
+            "fails {fails}: no letter"
+        );
+        let marks = crate::DeadLetterStore::park_marks(&store, "answering").ready();
+        assert!(marks.unwrap().is_empty(), "fails {fails}: nothing parked");
+    }
+}
+
+/// Under PARK, a served policy's ReactToRefusal failing on a relayed
+/// refused command parks the trigger's stream, its position already past
+/// the trigger in the write that stored the command (decision 14.168,
+/// event-receivers.md §5: a failure found after the outbox write parks the
+/// stream there), its letter keyed by the refused command's id in the
+/// mark. Guards a refusal callback's failure that parks nothing because
+/// its letter names no stream position.
+#[tokio::test]
+async fn under_park_a_relayed_refusals_callback_failure_parks_the_trigger_stream() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, crate::toys::LEDGER_LIMIT + 1);
+    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let unanswering = crate::toys::bus_policy(Unanswering);
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), unanswering))
+        .unwrap();
+    owed(&bus).await;
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "its entry is cleared: {pending:?}");
+    let account = cover("account", 1);
+    let kept = store.dead_letters(sref(&account)).ready().unwrap();
+    assert!(
+        matches!(kept[..], [ref one] if matches!(one.at, crate::DeadLetterAt::Command(_))),
+        "one letter, at the refused command's id: {kept:?}"
+    );
+    let marks = crate::DeadLetterStore::park_marks(&store, "answering").ready();
+    let parked: Vec<Cover> = marks.unwrap().into_iter().map(|m| m.stream).collect();
+    assert_eq!(parked, [account], "the trigger's stream parked");
 }
 
 /// A served policy's refusal callback failing as a retryable bug is run
@@ -2556,10 +2706,11 @@ fn served_first_under(
     };
     let handler: &dyn DynProjectorHandler = &projector;
     let first = (Some((&account, 0)), 0, false);
+    let book = (&book, crate::route::Handed::default());
     let served = kernel.project_served(
         &store,
         ("faulting", handler),
-        &book,
+        book,
         first,
         (at(30).now, crate::driver::Driver::Served),
     );
@@ -2978,33 +3129,54 @@ async fn a_relayed_bad_fact_dead_letters_its_trigger_and_is_cleared() {
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
-/// Under `OnHandlerFailure::Park` the same bad fact is still done: a
-/// relayed entry was written with the position past its trigger, so its
-/// trigger is dead-lettered and the entry cleared, never sent again.
-/// Guards the bad fact left pending and sent again each time the policy is
-/// served.
+/// Under `OnHandlerFailure::Park` the same bad fact is still done, and
+/// parks: a relayed entry was written with the position past its trigger,
+/// so its trigger is dead-lettered and the entry cleared, never sent
+/// again, and the letter parks the stream there (decision 14.168,
+/// event-receivers.md §5: an output its destination rejects as the
+/// sender's own, found while the outbox is relayed), so the stream's next
+/// event is dropped. Guards the bad fact left pending and sent again each
+/// time the policy is served, and a sender's failure found after its
+/// outbox write that parks nothing.
 #[tokio::test]
-async fn under_park_a_relayed_bad_fact_is_still_cleared() {
-    let (store, pending) = served_bad_fact(crate::OnHandlerFailure::Park).await;
-    assert_eq!(pending, 0, "done, not sent again");
+async fn under_park_a_relayed_bad_fact_is_cleared_and_parks_its_trigger_stream() {
+    let store = MemoryStore::new();
+    let registry = registry();
+    opened(&store, &registry, 1, 0);
+    let kernel = kernel(&registry).on_handler_failure(crate::OnHandlerFailure::Park);
+    let mut bus = bus_on(&store, &kernel, &Never);
+    let bad = crate::toys::bus_component(BadFact, "account");
+    bus.subscribe(angzarr_bus::Subscription::policy(n(1), bad))
+        .unwrap();
+    // Parked at its first trigger, the stream never reaches its head: the
+    // serve ends on what it reported.
+    owed(&bus).await;
+    serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+    let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
+    assert!(pending.is_empty(), "done, not sent again: {pending:?}");
     assert_eq!(
         stored_letters(&store),
-        ["ANGZARR_REASON_NO_FACT_HANDLER"; 2],
-        "each trigger dead-lettered with the destination's reason"
+        ["ANGZARR_REASON_NO_FACT_HANDLER"],
+        "the first trigger dead-lettered; the next dropped"
     );
+    let marks = crate::DeadLetterStore::park_marks(&store, "bad-fact").ready();
+    let parked: Vec<Cover> = marks.unwrap().into_iter().map(|m| m.stream).collect();
+    assert_eq!(parked, [cover("account", 1)], "its trigger's stream parked");
     assert_eq!(streams(&store), [cover("account", 1)], "nothing recorded");
 }
 
-/// `onboarding`, a process manager of the account: each `Opened` it is
-/// handed answered with its own `Recorded` event and a `Record` command
-/// for the ledger, both caused by the page.
+/// `onboarding`, a process manager of the account: each trigger it is
+/// handed to record (decision 14.168) answered with its own `Recorded`
+/// event and a `Record` command for the ledger, the command caused by the
+/// page.
 #[derive(Clone, Default)]
 struct Onboarding {
-    handed: Arc<Mutex<Vec<crate::angzarr_router::cpb::ProcessManagerRequest>>>,
+    /// The trigger of each RecordTrigger it was handed.
+    handed: Arc<Mutex<Vec<crate::v1::EventBook>>>,
     /// It sends its `Record` as a fact: a type the ledger takes as a
     /// command and in no fact handler, its bad output.
     record_as_fact: bool,
-    /// Its React's failure, in place of its answer.
+    /// Its trigger's failure, in place of its answer.
     fails: Option<CodedError>,
     /// The cents of each `Record` it sends: above the ledger's limit, the
     /// ledger refuses it.
@@ -3014,38 +3186,62 @@ struct Onboarding {
     refusal_fails: Option<(CodedError, usize)>,
     /// How many times its refusal callback was called.
     refusals: Arc<AtomicUsize>,
+    /// Its refusal callback answers a `Recorded` event of
+    /// [`REFUSAL_RECORDED`] in place of nothing.
+    refusal_records: bool,
+    /// A store whose pending entries of its own its refusal callback
+    /// clears before it answers: another relay that handled the refusal
+    /// first.
+    raced_by: Option<MemoryStore>,
 }
 
 const ONBOARDING: &str = "onboarding";
+
+/// The source sequence of the `Recorded` its refusal callback answers.
+const REFUSAL_RECORDED: u64 = 999;
+
+/// Clear every pending outbox entry of `owner`'s in `store`: another relay
+/// handling a refusal first, as a test forces the race.
+fn cleared_by_another_relay(store: &MemoryStore, owner: &str) {
+    let pending = crate::Outbox::pending(store, 10).ready().unwrap();
+    let ids: Vec<_> = (pending.iter())
+        .filter(|entry| entry.origin == owner)
+        .map(|entry| entry.id)
+        .collect();
+    crate::Outbox::clear(store, owner, &ids).ready().unwrap();
+}
 
 impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
     fn name(&self) -> &str {
         ONBOARDING
     }
 
-    async fn react(
+    async fn record(
         &self,
-        req: &crate::angzarr_router::cpb::ProcessManagerRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
+        req: &crate::angzarr_router::cpb::RecordRequest,
+    ) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
         use crate::angzarr_router::cpb;
-        self.handed.lock().unwrap().push(req.clone());
+        let fact = (req.fact.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.clone())
+            .unwrap_or_default();
+        if crate::type_name(&fact.type_url) == "io.angzarr.component.v1.RecordRefusal" {
+            return self.on_refusal();
+        }
+        let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
+        let book = trigger.expect("a trigger").trigger.unwrap_or_default();
+        self.handed.lock().unwrap().push(book.clone());
         if let Some(error) = &self.fails {
             return Err(error.clone());
         }
-        let mut response = cpb::ProcessManagerResponse {
-            rules_version: "1.0.0".to_string(),
-            ..cpb::ProcessManagerResponse::default()
-        };
-        for page in &req.events.clone().unwrap_or_default().pages {
+        let mut accepted = cpb::Accepted::default();
+        for page in &book.pages {
             let at = page.sequence.unwrap_or_default();
             let recorded = crate::toys::ledger::Recorded {
                 source_sequence: at.sequence,
                 cents: 0,
             };
-            response.events.push(cpb::ProcessManagerEvent {
-                event: Some(crate::pack(&recorded)),
-                cause: Some(at),
-            });
+            accepted.events.push(crate::pack(&recorded));
             let record = crate::toys::ledger::Record {
                 source_sequence: at.sequence,
                 cents: self.cents,
@@ -3054,25 +3250,40 @@ impl crate::angzarr_router::router::ProcessManagerHandler for Onboarding {
                 true => cpb::output::Body::Fact(crate::pack(&record)),
                 false => cpb::output::Body::Command(crate::pack(&record)),
             };
-            response.outputs.push(cpb::Output {
+            accepted.outputs.push(cpb::Output {
                 root: Some(crate::toys::ledger_root()),
                 body: Some(body),
                 cause: Some(at),
             });
         }
-        Ok(response)
+        Ok(cpb::RecordResponse {
+            accepted: Some(accepted),
+            rules_version: "1.0.0".to_string(),
+        })
     }
+}
 
-    async fn react_to_refusal(
-        &self,
-        _: &crate::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<crate::angzarr_router::cpb::ProcessManagerResponse, CodedError> {
+impl Onboarding {
+    /// Its refusal callback: a failure for its first calls, as set, then
+    /// nothing.
+    fn on_refusal(&self) -> Result<crate::angzarr_router::cpb::RecordResponse, CodedError> {
         let calls = self.refusals.fetch_add(1, Ordering::SeqCst);
+        if let Some(store) = &self.raced_by {
+            cleared_by_another_relay(store, ONBOARDING);
+        }
+        let mut accepted = crate::angzarr_router::cpb::Accepted::default();
+        if self.refusal_records {
+            let recorded = crate::toys::ledger::Recorded {
+                source_sequence: REFUSAL_RECORDED,
+                cents: 0,
+            };
+            accepted.events.push(crate::pack(&recorded));
+        }
         match &self.refusal_fails {
             Some((error, times)) if calls < *times => Err(error.clone()),
-            _ => Ok(crate::angzarr_router::cpb::ProcessManagerResponse {
+            _ => Ok(crate::angzarr_router::cpb::RecordResponse {
                 rules_version: "1.0.0".to_string(),
-                ..Default::default()
+                accepted: Some(accepted),
             }),
         }
     }
@@ -3152,6 +3363,58 @@ async fn a_process_manager_on_the_bus_steps_as_an_inline_one_and_resume_leaves_i
     assert_eq!(ledger_records(&store), [0]);
 }
 
+/// Decision 14.168 (event-receivers.md §4): a refusal is handled once,
+/// when the write that records it clears the refused command's outbox
+/// entry, on condition that it is still pending. A served process
+/// manager's RecordRefusal answered after another relay handled the
+/// refusal (forced here: the callback clears the entry first) records
+/// nothing: its event is not appended, and nothing is dead-lettered, its
+/// answer or its failure alike. Guards a refusal recorded twice, once by
+/// each relay that raced to it.
+#[tokio::test]
+async fn a_process_managers_refusal_another_relay_handled_first_records_nothing() {
+    for fails in [false, true] {
+        let store = MemoryStore::new();
+        let registry = registry();
+        opened(&store, &registry, 1, 5);
+        let kernel = Kernel::new(&registry)
+            .on_retryable(no_retries())
+            .on_handler_failure(crate::OnHandlerFailure::Park);
+        let mut bus = bus_on(&store, &kernel, &Never);
+        let pm = Onboarding {
+            cents: crate::toys::LEDGER_LIMIT + 1,
+            refusal_records: true,
+            refusal_fails: fails.then(|| (CodedError::bug("toy-onboarding-broken", []), 1)),
+            raced_by: Some(store.clone()),
+            ..Onboarding::default()
+        };
+        bus.subscribe(onboarding(&pm)).unwrap();
+        drain(&mut bus).await;
+        assert_eq!(
+            pm.refusals.load(Ordering::SeqCst),
+            1,
+            "fails {fails}: called"
+        );
+        let recorded: Vec<u64> = (pages(&store, &onboarding_instance(&store)).iter())
+            .filter_map(crate::angzarr_router::page_event)
+            .filter_map(|event| {
+                <crate::toys::ledger::Recorded as prost::Message>::decode(&*event.value).ok()
+            })
+            .map(|recorded| recorded.source_sequence)
+            .collect();
+        assert!(
+            !recorded.contains(&REFUSAL_RECORDED),
+            "fails {fails}: the refusal not recorded again: {recorded:?}"
+        );
+        assert!(
+            stored_letters(&store).is_empty(),
+            "fails {fails}: no letter"
+        );
+        let marks = crate::DeadLetterStore::park_marks(&store, ONBOARDING).ready();
+        assert!(marks.unwrap().is_empty(), "fails {fails}: nothing parked");
+    }
+}
+
 /// A served process manager's refusal callback failing as a retryable bug
 /// is its handler failing (process-managers.md §6, command-handling.md
 /// §3): run again under the kernel's retry policy until it answers, the
@@ -3194,8 +3457,9 @@ async fn a_served_process_managers_refusal_callback_failing_retryably_is_run_aga
 /// store with the destination's reason, nothing recorded, and its outbox
 /// entry done, so serving it again sends nothing, whatever
 /// `OnHandlerFailure` says (owner's ruling, 2026-12-14: bad parsing never
-/// retries, it is always dead-lettered). Guards the failure mode of the
-/// bad fact left owed, sent again each time it is served.
+/// retries, it is always dead-lettered); under PARK its letter parks the
+/// trigger's stream (decision 14.168). Guards the failure mode of the bad
+/// fact left owed, sent again each time it is served.
 #[tokio::test]
 async fn a_served_process_managers_bad_fact_dead_letters_its_trigger_and_is_cleared() {
     for on_bug in [crate::OnHandlerFailure::Skip, crate::OnHandlerFailure::Park] {
@@ -3242,7 +3506,7 @@ async fn a_served_process_managers_unparseable_trigger_moves_past_under_stay() {
             &store,
             manager_of(&served),
             at,
-            &page,
+            (&page, None),
             (at_clock(), crate::driver::Driver::Served),
         ))
         .await;
@@ -3268,15 +3532,32 @@ async fn served_process_managers_bad_fact(on_bug: crate::OnHandlerFailure) {
         record_as_fact: true,
         ..Onboarding::default()
     };
+    let parks = on_bug != crate::OnHandlerFailure::Skip;
     for _served in 0..2 {
         let mut bus = bus_on(&store, &kernel, &Never);
         bus.subscribe(onboarding(&pm)).unwrap();
-        drain(&mut bus).await;
+        match parks {
+            // Parked at its trigger (decision 14.168), the stream never
+            // reaches its head: the first serve ends on its failure, and
+            // the second is not asked for.
+            true => {
+                owed(&bus).await;
+                serve_until(&mut bus, |served| !served.failures().is_empty()).await;
+            }
+            false => {
+                drain(&mut bus).await;
+            }
+        }
         let pending = crate::Outbox::pending(&store, 10).ready().unwrap();
         assert!(
             pending.is_empty(),
             "{on_bug:?}: done, not sent again: {pending:?}"
         );
+        if parks {
+            let marks = crate::DeadLetterStore::park_marks(&store, ONBOARDING).ready();
+            assert_eq!(marks.unwrap().len(), 1, "its trigger's stream parked");
+            break;
+        }
     }
     assert_eq!(pm.handed.lock().unwrap().len(), 1, "run once");
     assert_eq!(
@@ -3350,7 +3631,7 @@ mod relayed_on_open {
             store,
             entry_of(served),
             at,
-            &page,
+            (&page, None),
             (at_clock(), crate::driver::Driver::Served),
         );
         assert!(stepped.await.is_err(), "the relay failed");
@@ -3374,7 +3655,7 @@ mod relayed_on_open {
             store,
             manager_of(served),
             (&account, 0),
-            &page,
+            (&page, None),
             (at_clock(), crate::driver::Driver::Served),
         );
         assert!(stepped.await.is_err(), "the send failed");
@@ -3481,7 +3762,7 @@ async fn a_relayed_steps_own_failure_on_open_leaves_its_entry_pending() {
         &store,
         entry_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     );
     assert!(stepped.await.is_err(), "the relay failed");
@@ -3510,7 +3791,7 @@ async fn a_sent_outputs_own_failure_on_open_leaves_it_owed() {
         &store,
         manager_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     );
     assert!(stepped.await.is_err(), "the send failed");
@@ -3584,7 +3865,7 @@ async fn a_pending_entry_whose_trigger_cannot_be_upcast_on_open_stays_and_is_ans
         &store,
         entry_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     );
     assert!(stepped.await.is_err(), "the relay failed");
@@ -3617,7 +3898,7 @@ async fn an_owed_output_whose_trigger_cannot_be_upcast_on_open_stays_and_is_answ
         &store,
         manager_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     );
     assert!(stepped.await.is_err(), "the send failed");
@@ -3747,7 +4028,7 @@ async fn a_store_failure_keeping_a_relayed_steps_letter_is_answered() {
         &store,
         entry_of(&bad),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     );
     assert!(stepped.await.is_err(), "its letter unkept");
@@ -3793,7 +4074,7 @@ async fn a_store_failure_after_an_outputs_own_failure_is_a_served_steps_answer()
         &store,
         entry_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -3817,7 +4098,7 @@ impl crate::Policy for Rerouting {
 
     fn on_event(
         &self,
-        _: &crate::Any,
+        _: &crate::markup::Received<'_>,
         _: &crate::markup::PolicyContext,
     ) -> Result<Option<crate::markup::Commands<Account>>, crate::markup::Bug> {
         let deposit = AccountCmd::Deposit(1);
@@ -3873,7 +4154,7 @@ async fn a_store_failure_after_a_replacements_own_failure_is_a_served_steps_answ
         &store,
         entry_of(&served),
         at,
-        &page,
+        (&page, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -4031,7 +4312,7 @@ async fn bookkeeping_reading_through(
         &store,
         entry_of(&served),
         at,
-        &opening,
+        (&opening, None),
         (at_clock(), crate::driver::Driver::Served),
     ))
     .await;
@@ -4125,6 +4406,7 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         time: &Never,
         excused: Default::default(),
         paused: None,
+        codec: &angzarr_ports::Opaque,
     };
     let account = cover("account", 1);
     let item = |page| angzarr_bus::Item {
@@ -4136,14 +4418,15 @@ async fn a_served_items_write_meeting_a_lost_store_answers_lost() {
         driven: false,
         page,
     };
-    let tombstone = angzarr_ports::tombstone::page(1);
+    let carried = |page| angzarr_ports::Page::decoded(page, &angzarr_ports::Opaque);
+    let tombstone = carried(angzarr_ports::tombstone::page(1));
     let bookkeeping = crate::toys::bus_policy(crate::toys::Bookkeeping);
     lose(&store);
     let answer = dispatch
         .react(&bookkeeping, "bookkeeping", item(&tombstone))
         .await;
     assert_eq!(answer, Answer::Lost(cause()), "a tombstone's mark");
-    let opening = account_page(store.inner(), 0);
+    let opening = carried(account_page(store.inner(), 0));
     let faulting: Box<dyn DynProjectorHandler> = Box::new(Faulting { panics: false });
     lose(&store);
     let first = angzarr_bus::Item {
@@ -4177,11 +4460,12 @@ async fn an_unwritable_runtime_hands_nothing_by_any_path_until_it_clears() {
         time: &Never,
         excused: Default::default(),
         paused: host.paused.clone(),
+        codec: &angzarr_ports::Opaque,
     };
     let worker = Worker::new("worker");
     let projector: Box<dyn DynProjectorHandler> = Box::new(worker.clone());
     let account = cover("account", 1);
-    let page = account_page(&store, 0);
+    let page = angzarr_ports::Page::decoded(account_page(&store, 0), &angzarr_ports::Opaque);
     let item = angzarr_bus::Item {
         stream: &account,
         sequence: 0,

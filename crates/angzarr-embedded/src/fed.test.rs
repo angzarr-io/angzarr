@@ -70,8 +70,8 @@ impl Time for Never {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(50)
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::from_since_epoch(Duration::from_secs(50))
     }
 }
 

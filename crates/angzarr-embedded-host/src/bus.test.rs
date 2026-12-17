@@ -95,6 +95,7 @@ impl CommandHandler for OneEvent {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(self.event)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "1".to_string(),
         })
@@ -202,8 +203,8 @@ pub(crate) fn seating_descriptor() -> ComponentDescriptor {
 
 const MANAGER: &str = "seating";
 
-/// A process manager of the table: each Seated it is handed answered with
-/// its own Noted event.
+/// A process manager of the table: each Seated it is handed to record
+/// answered with its own Noted event.
 #[derive(Clone, Default)]
 struct Usher(Arc<Mutex<usize>>);
 
@@ -212,29 +213,25 @@ impl ProcessManagerHandler for Usher {
         MANAGER
     }
 
-    async fn react(
+    async fn record(
         &self,
-        request: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
+        request: &cpb::RecordRequest,
+    ) -> Result<cpb::RecordResponse, CodedError> {
         *self.0.lock().unwrap() += 1;
-        let mut response = cpb::ProcessManagerResponse {
-            rules_version: "1".to_string(),
-            ..cpb::ProcessManagerResponse::default()
+        let fact = (request.fact.as_ref())
+            .and_then(|book| book.page.as_ref())
+            .and_then(|page| page.payload.clone())
+            .unwrap_or_default();
+        let trigger = <cpb::RecordTrigger as prost::Message>::decode(fact.value);
+        let book = trigger.ok().and_then(|t| t.trigger).unwrap_or_default();
+        let accepted = cpb::Accepted {
+            events: book.pages.iter().map(|_| any(NOTED)).collect(),
+            ..cpb::Accepted::default()
         };
-        for page in &request.events.clone().unwrap_or_default().pages {
-            response.events.push(cpb::ProcessManagerEvent {
-                event: Some(any(NOTED)),
-                cause: page.sequence,
-            });
-        }
-        Ok(response)
-    }
-
-    async fn react_to_refusal(
-        &self,
-        _: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(cpb::ProcessManagerResponse::default())
+        Ok(cpb::RecordResponse {
+            accepted: Some(accepted),
+            rules_version: "1".to_string(),
+        })
     }
 }
 
@@ -276,6 +273,7 @@ fn described(name: &str, sources: &[String]) -> ComponentDescriptor {
         kind: Some(component_descriptor::Kind::Projector(
             angzarr_embedded::v1::ProjectorDescriptor {
                 input_aggregates: sources.to_vec(),
+                accepts_resequenced: false,
             },
         )),
     }
@@ -414,6 +412,35 @@ async fn an_apps_bus_is_served_on_one_task_handed_to_the_hosts_spawner() {
     let stopped = app.shutdown().await;
     assert!(stopped.bus.expect("its bus").is_ok());
     assert_eq!(counting.spawned(), 1, "stopping spawns nothing");
+}
+
+/// Why: a host keeps the App's standing ([`App::standing`]) to ask a
+/// triggered catch-up of a subscription its bus serves. Once the App has
+/// shut down, no serve of its bus runs again, so a catch-up asked then
+/// would wait for ever: it is answered at once, the subscription's
+/// component stopped (`ANGZARR_REASON_COMPONENT_STOPPED`), nothing
+/// handed. Polled once: no timing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_asked_after_the_app_shut_down_is_answered_at_once_stopped() {
+    use coded_diagnostic::Diagnostic as _;
+    let (seen, usher) = (Seen::default(), Usher::default());
+    let app = App::builder(Arc::new(MemoryStore::new()), on_bus(&seen, &usher))
+        .spawn_on(crate::counted::current())
+        .bus_from_store(Duration::from_millis(10))
+        .start()
+        .await
+        .expect("the bus serves");
+    let standing = app.standing().expect("it serves a bus");
+    drop(app.shutdown().await);
+    let mut asked = std::pin::pin!(standing.catch_up("projector-table-seen", cover("table"), 2));
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(answered) = std::future::Future::poll(asked.as_mut(), &mut cx)
+    else {
+        panic!("a catch-up asked after the shutdown waits for a serve that never runs");
+    };
+    let stopped = answered.expect_err("nothing serves it");
+    assert_eq!(stopped.code(), "ANGZARR_REASON_COMPONENT_STOPPED");
+    assert!(seen.pages().is_empty(), "nothing handed");
 }
 
 /// An executor that drops every task it is handed, unrun.
@@ -696,7 +723,7 @@ impl angzarr_embedded::angzarr_bus::Publish for Flaky {
     async fn publish<'a>(
         &'a self,
         _: &'a Cover,
-        _: &'a [EventPage],
+        _: &'a [angzarr_embedded::angzarr_bus::Page],
     ) -> Result<(), angzarr_embedded::StoreError> {
         Ok(())
     }
@@ -720,8 +747,8 @@ impl angzarr_embedded::Time for Held {
         0.25
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> angzarr_embedded::UnixTime {
+        angzarr_embedded::UnixTime::EPOCH
     }
 }
 
@@ -1210,13 +1237,18 @@ async fn a_store_lost_under_a_starts_lift_ends_the_start_with_liveness_down() {
             ..AngzarrDeadLetter::default()
         },
     };
+    let parks = [angzarr_embedded::angzarr_ports::Park {
+        stream: angzarr_embedded::StreamRef::try_from(&letter.stream).expect("a stream"),
+        letter: 0,
+    }];
     let kept = Write {
         dead_letters: std::slice::from_ref(&letter),
+        parks: &parks,
         ..Write::by(SEEN)
     };
     EventStore::write(&store, kept)
         .await
-        .expect("the letter kept");
+        .expect("the letter kept, parking its stream");
     let faulty = FaultyStore::new(store.clone());
     let lost = angzarr_embedded::StoreError::Lost {
         cause: Cause::new("x-file-moved", []),

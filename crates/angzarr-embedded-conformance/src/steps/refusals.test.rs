@@ -176,6 +176,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
+        r#"^"(\w+)"'s refusal callback is handed the refusal once, with the (\w+) event, the (\w+) command as it was sent, and that (\w+), over the state of instance "([^"]+)"$"#,
+        |w, c| {
+            let name: String = c.arg(0);
+            over_instance(w, &name, c.arg(4));
+            translate_called_once(w, name, c.arg(1), c.arg(2), c.arg(3));
+            done()
+        },
+    ),
+    then(
         r"^ReactToRefusal answers one output: the (\w+) fact for the trigger's root, its cause the \w+ event$",
         |w, c| {
             answers_one_output(w, c.arg(0));
@@ -564,6 +573,19 @@ fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     script.refusals[0].clone()
 }
 
+/// The process manager `name`'s one refusal was recorded over the history
+/// of its instance `correlation` (decision 14.168: through the pipeline its
+/// events take).
+fn over_instance(w: &Coordinator, name: &str, correlation: String) {
+    let def = (w.managers.iter().find(|def| def.name == name)).expect("the process manager");
+    let script = locked(&def.script);
+    let history = (script.refusals.first()).and_then(|handed| handed.history.clone());
+    let cover = history
+        .and_then(|book| book.cover)
+        .expect("its instance's history");
+    assert_eq!(cover, w.cover(&def.aggregate, &correlation));
+}
+
 fn wallet_refuses(w: &mut Coordinator, wallet: String, refusal: String) {
     assert_eq!(w.business("wallet").delivered().len(), 1);
     let translation = the_translation(w, "BuyInToWallet");
@@ -626,7 +648,7 @@ fn exactly_one_fact(w: &mut Coordinator, aggregate: String) {
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     assert_eq!(
         fact_payload(&delivered[0]).map(|p| bare(&p)),
-        Some("HoldFundsDeclined".to_string())
+        Some("RecordHoldDecline".to_string())
     );
 }
 
@@ -636,7 +658,7 @@ fn no_own_fact(w: &mut Coordinator) {
     assert!(
         delivered
             .iter()
-            .all(|d| fact_payload(d).is_some_and(|p| bare(&p) == "HoldFundsDeclined")),
+            .all(|d| fact_payload(d).is_some_and(|p| bare(&p) == "RecordHoldDecline")),
         "{delivered:?}"
     );
 }
@@ -652,7 +674,7 @@ fn no_handler_by_command(w: &mut Coordinator, name: String, command: String) {
 /// The refusal fact delivered to the policy's source.
 fn the_refusal_fact(w: &mut Coordinator) -> Delivered {
     let input = holds_funds(w).inputs[0].clone();
-    let delivered = facts(w, &input, "HoldFundsDeclined");
+    let delivered = facts(w, &input, "RecordHoldDecline");
     assert_eq!(delivered.len(), 1, "{delivered:?}");
     delivered[0].clone()
 }
@@ -759,7 +781,7 @@ fn release_applied(w: &mut Coordinator, wallet: String, fact: String) {
 }
 
 fn stake_released(w: &mut Coordinator) {
-    let delivered = facts(w, "wallet", "HoldReleased");
+    let delivered = facts(w, "wallet", "ReleaseHold");
     let release = delivered[0].id().expect("its id");
     let stake = (w.business("wallet").delivered().into_iter())
         .find_map(|d| d.command().and(d.id()))

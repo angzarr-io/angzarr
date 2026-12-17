@@ -61,20 +61,8 @@ impl ProcessManagerHandler for RcProcessManager {
     fn name(&self) -> &str {
         &self.0
     }
-    async fn react(
-        &self,
-        _req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(cpb::ProcessManagerResponse {
-            rules_version: across_an_await(Rc::clone(&self.0)).await,
-            ..Default::default()
-        })
-    }
-    async fn react_to_refusal(
-        &self,
-        _req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(cpb::ProcessManagerResponse {
+    async fn record(&self, _req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        Ok(cpb::RecordResponse {
             rules_version: across_an_await(Rc::clone(&self.0)).await,
             ..Default::default()
         })
@@ -147,7 +135,7 @@ fn a_router_hosts_components_that_are_not_send() {
         .process_manager(RcProcessManager(Rc::from("rc")))
         .build()
         .expect("one process manager");
-    let answer = now(router.dispatch_pm_react(&cpb::ProcessManagerRequest::default()));
+    let answer = now(router.dispatch_record(&cpb::RecordRequest::default()));
     assert_eq!(answer.expect("answered").rules_version, "rc");
 
     let router = RouterBuilder::new()
@@ -169,12 +157,7 @@ fn components_that_are_not_send_box_through_their_twins() {
     let projector: Box<dyn DynProjectorHandler> = Box::new(RcProjector(Rc::from("rc")));
     assert!(now(CommandHandler::handle(&aggregate, &Default::default())).is_ok());
     assert!(now(CommandHandler::record(&aggregate, &Default::default())).is_ok());
-    assert!(now(ProcessManagerHandler::react(&pm, &Default::default())).is_ok());
-    assert!(now(ProcessManagerHandler::react_to_refusal(
-        &pm,
-        &Default::default()
-    ))
-    .is_ok());
+    assert!(now(ProcessManagerHandler::record(&pm, &Default::default())).is_ok());
     assert!(now(PolicyComponent::react(&policy, &Default::default())).is_ok());
     assert!(now(PolicyComponent::react_to_refusal(
         &policy,

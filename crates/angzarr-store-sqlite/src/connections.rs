@@ -194,10 +194,11 @@ impl SqliteConnections {
 }
 
 /// Close `pool` once every connection of it is back in it, and wait until
-/// each is closed. sqlx-core 0.8.6's `Pool::close` (`src/pool/inner.rs`,
+/// each is closed. sqlx-core 0.9.1's `Pool::close` (`src/pool/inner.rs`,
 /// `PoolInner::close`) closes the idle connections one after another, but
-/// one still on its way back would be closed by its return instead, at the
-/// same time as the others. SQLite removes a WAL at the last close of the
+/// one still on its way back is closed by its own return instead
+/// (`src/pool/connection.rs`, `Floating::return_to_pool` on a closed pool),
+/// apart from the pool's loop. SQLite removes a WAL at the last close of the
 /// file only, and two connections closing at once can each find the other
 /// still open, so neither removes it. Waiting for every connection to be
 /// idle first ([`Returns::settle`]) makes the closes one after another,

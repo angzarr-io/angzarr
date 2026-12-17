@@ -33,6 +33,11 @@ impl<P> Pumped<P> {
     pub fn inner(&self) -> &P {
         &self.pull
     }
+
+    /// The pull transport, no longer pumped: to be built on further.
+    pub fn into_inner(self) -> P {
+        self.pull
+    }
 }
 
 impl<P: PullTransport> Transport for Pumped<P>

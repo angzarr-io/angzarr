@@ -12,8 +12,9 @@
 
 use std::collections::BTreeMap;
 
+use angzarr_ports::Message;
 use angzarr_proto::Any;
-use prost::{Message, Name};
+use prost::Name;
 
 use coded_diagnostic::Report;
 
@@ -24,6 +25,12 @@ use super::wire::WireError;
 pub trait Payload: Sized {
     /// Pack this value as the message for its current type: [`pack`].
     fn to_any(&self) -> Any;
+
+    /// This value as a payload in memory: its current type's URL and the
+    /// value it holds, shared and never encoded
+    /// ([`markup::message_of`](super::markup::message_of)). What the
+    /// kernel hands the handlers in this process after its commit.
+    fn to_message(&self) -> Message;
 
     /// Unpack a payload of one of the current types. Any other type URL is
     /// [`PayloadError::UnknownType`], never skipped: an older type must be
@@ -42,6 +49,10 @@ impl Payload for std::convert::Infallible {
         match *self {}
     }
 
+    fn to_message(&self) -> Message {
+        match *self {}
+    }
+
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         Err(PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -55,7 +66,7 @@ impl Payload for std::convert::Infallible {
 
 /// `message` as an `Any` whose type URL is its [`Name::type_url`]
 /// (`/pkg.v1.Foo`, as angzarr writes them).
-pub fn pack<M: Message + Name>(message: &M) -> Any {
+pub fn pack<M: prost::Message + Name>(message: &M) -> Any {
     Any {
         type_url: M::type_url(),
         value: message.encode_to_vec().into(),
@@ -68,7 +79,7 @@ pub fn pack<M: Message + Name>(message: &M) -> Any {
 /// the domain type cannot hold is [`PayloadError::Invalid`].
 pub fn decode_as<W, D>(any: &Any) -> Result<D, PayloadError>
 where
-    W: Message + Default,
+    W: prost::Message + Default,
     D: TryFrom<W, Error = WireError>,
 {
     let wire = W::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
@@ -117,7 +128,7 @@ impl<E: 'static> Decoder<E> {
     }
 
     /// Decode `M`'s type URL as `M`, then `wrap` it.
-    pub fn on<M: Message + Name + Default + 'static>(mut self, wrap: fn(M) -> E) -> Self {
+    pub fn on<M: prost::Message + Name + Default + 'static>(mut self, wrap: fn(M) -> E) -> Self {
         self.by_name.insert(
             M::full_name(),
             Box::new(move |bytes| M::decode(bytes).map(wrap)),

@@ -628,6 +628,14 @@ impl ::angzarr_embedded::Payload for WalletCommand {
             WalletCommand::Hold(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            WalletCommand::Deposit(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            WalletCommand::Hold(value) => ::angzarr_embedded::markup::message_of(value),
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -910,6 +918,19 @@ impl ::angzarr_embedded::Payload for WalletFact {
             }
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            WalletFact::RecordBuyInRefused(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            WalletFact::CaptureHeld(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            WalletFact::RefundCaptured(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -991,6 +1012,19 @@ impl ::angzarr_embedded::Payload for WalletEvent {
             WalletEvent::Refunded(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
             }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            WalletEvent::BuyInRefusalRecorded(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            WalletEvent::Deposited(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            WalletEvent::Held(value) => ::angzarr_embedded::markup::message_of(value),
+            WalletEvent::Captured(value) => ::angzarr_embedded::markup::message_of(value),
+            WalletEvent::Refunded(value) => ::angzarr_embedded::markup::message_of(value),
         }
     }
     fn from_any(
@@ -1080,6 +1114,17 @@ impl ::angzarr_embedded::Payload for BuyInEvent {
             }
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            BuyInEvent::BuyInStarted(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            BuyInEvent::BuyInHeld(value) => ::angzarr_embedded::markup::message_of(value),
+            BuyInEvent::BuyInFailed(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -1144,6 +1189,16 @@ impl ::angzarr_embedded::Payload for TableCommand {
             }
             TableCommand::SeatPlayer(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            TableCommand::JoinTable(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            TableCommand::SeatPlayer(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -1319,6 +1374,14 @@ impl ::angzarr_embedded::Payload for TableEvent {
                 ::angzarr_embedded::markup::pack_message(value)
             }
             TableEvent::Seated(value) => ::angzarr_embedded::markup::pack_message(value),
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            TableEvent::SeatRequested(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+            TableEvent::Seated(value) => ::angzarr_embedded::markup::message_of(value),
         }
     }
     fn from_any(
@@ -1745,6 +1808,38 @@ impl ::angzarr_embedded::markup::DomainMessage for Seated {
         Seated::try_from(wire)
     }
 }
+/// This layer's messages, each its domain type, added to `codec`:
+/// what the application's codec (`codec()`, beside `register`) knows
+/// of them, to decode what it reads back and what a byte transport
+/// carries.
+pub fn codec_messages(
+    codec: ::angzarr_embedded::MessageCodec,
+) -> ::angzarr_embedded::MessageCodec {
+    codec
+        .message::<WalletState>()
+        .message::<Deposit>()
+        .message::<DepositRefused>()
+        .message::<Hold>()
+        .message::<InsufficientFunds>()
+        .message::<RecordBuyInRefused>()
+        .message::<CaptureHeld>()
+        .message::<RefundCaptured>()
+        .message::<BuyInRefusalRecorded>()
+        .message::<Deposited>()
+        .message::<Held>()
+        .message::<Captured>()
+        .message::<Refunded>()
+        .message::<BuyInState>()
+        .message::<BuyInStarted>()
+        .message::<BuyInHeld>()
+        .message::<BuyInFailed>()
+        .message::<TableState>()
+        .message::<JoinTable>()
+        .message::<TableFull>()
+        .message::<SeatPlayer>()
+        .message::<SeatRequested>()
+        .message::<Seated>()
+}
 
 /// Wallet: the interface of `buyin.v1.WalletState`, generated from its protos:
 /// its first implementation, `DefaultWallet`, is yours (`angzarr scaffold rust`
@@ -1819,6 +1914,11 @@ impl ::angzarr_embedded::Payload for BuyInCommand {
             BuyInCommand::Hold(value) => ::angzarr_embedded::markup::pack_message(value),
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            BuyInCommand::Hold(value) => ::angzarr_embedded::markup::message_of(value),
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -1848,6 +1948,13 @@ impl ::angzarr_embedded::Payload for BuyInRefusal {
         match self {
             BuyInRefusal::InsufficientFunds(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            BuyInRefusal::InsufficientFunds(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }
@@ -2027,6 +2134,13 @@ impl ::angzarr_embedded::Payload for WalletTablePolicyCommand {
             }
         }
     }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            WalletTablePolicyCommand::SeatPlayer(value) => {
+                ::angzarr_embedded::markup::message_of(value)
+            }
+        }
+    }
     fn from_any(
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
@@ -2058,6 +2172,13 @@ impl ::angzarr_embedded::Payload for WalletTablePolicyRefusal {
         match self {
             WalletTablePolicyRefusal::TableFull(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
+            }
+        }
+    }
+    fn to_message(&self) -> ::angzarr_embedded::Message {
+        match self {
+            WalletTablePolicyRefusal::TableFull(value) => {
+                ::angzarr_embedded::markup::message_of(value)
             }
         }
     }

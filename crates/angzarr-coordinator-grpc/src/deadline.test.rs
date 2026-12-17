@@ -116,7 +116,7 @@ fn passed_at(response: &http::Response<Body>) -> SystemTime {
 #[tokio::test]
 async fn a_call_past_its_callers_own_deadline_is_answered_that_it_passed() {
     let sent = SystemTime::now();
-    let response = answer(Deadline::new(Hung, None), call(Some("100m"))).await;
+    let response = answer(Deadline::new(Hung, None, tokio_time()), call(Some("100m"))).await;
     let answered = SystemTime::now();
     let fell = passed_at(&response);
     assert!(
@@ -133,7 +133,11 @@ async fn a_call_past_its_callers_own_deadline_is_answered_that_it_passed() {
 async fn the_shorter_of_the_callers_deadline_and_the_request_timeout_is_kept() {
     for (limit, header) in [(LONG, "100m"), (SHORT, "1H")] {
         let sent = SystemTime::now();
-        let response = answer(Deadline::new(Hung, Some(limit)), call(Some(header))).await;
+        let response = answer(
+            Deadline::new(Hung, Some(limit), tokio_time()),
+            call(Some(header)),
+        )
+        .await;
         let answered = SystemTime::now();
         let fell = passed_at(&response);
         assert!(
@@ -143,12 +147,46 @@ async fn the_shorter_of_the_callers_deadline_and_the_request_timeout_is_kept() {
     }
 }
 
+/// The host's time on tokio's timer ([`OnTokio`](crate::on_tokio::OnTokio)).
+fn tokio_time() -> std::sync::Arc<dyn angzarr_ports::Time> {
+    std::sync::Arc::new(crate::on_tokio::OnTokio::new())
+}
+
+/// The host's time standing at an instant, every wait on it already over.
+struct Passed(angzarr_ports::UnixTime);
+
+impl angzarr_ports::Time for Passed {
+    fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> angzarr_ports::UnixTime {
+        self.0
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// Why: a library waits only on its host's time. A call's deadline is
+/// kept on the host's clock and timer: the instant it fell is the host's
+/// now plus the time it had, and a host whose time has passed it cuts the
+/// call at once, however long the deadline (never on tokio's own timer).
+#[tokio::test]
+async fn a_calls_deadline_is_kept_on_the_hosts_time() {
+    let arrived = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let time = std::sync::Arc::new(Passed(angzarr_ports::UnixTime::from(arrived)));
+    let response = answer(Deadline::new(Hung, Some(LONG), time), call(None)).await;
+    assert_eq!(passed_at(&response), arrived + LONG);
+}
+
 /// Why: a deadline only ever answers a call its handler has not; an answer
 /// given in time is the caller's, whatever deadline it had, or none.
 #[tokio::test]
 async fn a_call_answered_in_time_is_its_handlers_answer() {
     for (limit, header) in [(Some(LONG), Some("1H")), (None, None)] {
-        let response = answer(Deadline::new(Answers, limit), call(header)).await;
+        let response = answer(Deadline::new(Answers, limit, tokio_time()), call(header)).await;
         assert_eq!(response.headers()[MARK], "yes", "{limit:?}, {header:?}");
     }
 }

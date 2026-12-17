@@ -107,6 +107,7 @@ impl CommandHandler for Remote {
                     cents: 1,
                 })],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: REMOTE_RULES.to_string(),
         })

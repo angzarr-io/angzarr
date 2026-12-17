@@ -182,7 +182,10 @@ impl<P> ProjectorDispatch<P> {
             Some(finish) => Some(call_handler(|| finish(&mut projection, events))?),
             None => None,
         };
-        Ok(cpb::ProjectResponse { projection })
+        Ok(cpb::ProjectResponse {
+            projection,
+            preview: None,
+        })
     }
 }
 

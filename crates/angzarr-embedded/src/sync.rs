@@ -41,7 +41,7 @@
 //!   stopped ([`Waited::stopped`]; `angzarr-embedded-handler-stopped`), the
 //!   decision committed (decision 14.163). That is how sync works (owner's ruling,
 //!   2026-12-15): the caller learns at once that its read model is held,
-//!   and the answer clears when the letters holding the projector are
+//!   and the answer clears when the letters parking the projector are
 //!   replayed or deleted;
 //! - its run is bounded by the kernel's deadline
 //!   ([`Kernel::sync_within`]), timed on the kernel's [`Time`](angzarr_ports::Time): a named
@@ -52,6 +52,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::task::Poll;
 use std::time::Duration;
@@ -65,6 +66,7 @@ use coded_diagnostic::{code, Arg, Diagnostic, Report};
 use super::error::KernelError;
 use super::handle::{keep_failure, Handled, Weighed};
 use super::registry::Registry;
+use super::route::Handed;
 
 #[cfg(doc)]
 use super::handle::Kernel;
@@ -170,6 +172,7 @@ pub(crate) async fn guarded_dispatch(
     name: &str,
     handler: &dyn DynProjectorHandler,
     request: &angzarr_router::cpb::ProjectRequest,
+    handed: Handed,
 ) -> Result<angzarr_router::cpb::ProjectResponse, CodedError> {
     let panicked = |payload: Box<dyn std::any::Any + Send>| {
         ProjectorPanicked {
@@ -178,16 +181,19 @@ pub(crate) async fn guarded_dispatch(
         }
         .coded()
     };
-    let mut work = match catch_unwind(AssertUnwindSafe(|| handler.dispatch(request))) {
+    let dispatch = || super::route::handing(handed, || handler.dispatch(request));
+    let mut work = match catch_unwind(AssertUnwindSafe(dispatch)) {
         Ok(work) => work,
         Err(payload) => return Err(panicked(payload)),
     };
-    std::future::poll_fn(
-        |cx| match catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx))) {
+    std::future::poll_fn(|cx| {
+        match catch_unwind(AssertUnwindSafe(|| {
+            Future::poll(std::pin::Pin::new(&mut work), cx)
+        })) {
             Ok(poll) => poll,
             Err(payload) => Poll::Ready(Err(panicked(payload))),
-        },
-    )
+        }
+    })
     .await
     .map_err(super::route::from_handler)
 }
@@ -288,7 +294,7 @@ impl<'w> Waited<'w> {
         &mut self,
         name: &str,
         handler: &dyn DynProjectorHandler,
-        book: &EventBook,
+        (book, handed): (&EventBook, Handed),
         kept: bool,
     ) -> Result<(), Report> {
         if let Some(failed) = &self.failed {
@@ -296,9 +302,10 @@ impl<'w> Waited<'w> {
         }
         let request = angzarr_router::cpb::ProjectRequest {
             events: Some(book.clone()),
+            resequenced: false,
         };
         let cause = match self
-            .within(Box::pin(guarded_dispatch(name, handler, &request)))
+            .within(Box::pin(guarded_dispatch(name, handler, &request, handed)))
             .await
         {
             Some(Ok(response)) if kept => {

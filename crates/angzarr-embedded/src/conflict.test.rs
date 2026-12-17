@@ -171,6 +171,7 @@ impl CommandHandler for &'static Orders {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                 events: vec![any(event)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: "order-1".to_string(),
         })
@@ -305,8 +306,8 @@ impl crate::Time for AtOnce {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 

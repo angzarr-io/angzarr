@@ -13,7 +13,7 @@ use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::{Registry, Sampled};
-use angzarr_embedded_host::{App, TokioSpawn};
+use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{edge, ServedApp};
 use angzarr_proto_transport_distributed::v1::edition_admin_service_server::EditionAdminService;
 use angzarr_proto_transport_distributed::v1::EndEditionRequest;
@@ -71,6 +71,7 @@ fn end_through(
             NoReads,
             Allowed(allowlist),
             Arc::new(TokioSpawn::current()),
+            Arc::new(TokioTime::new()),
         );
         let request = Request::new(EndEditionRequest {
             name: name.to_string(),

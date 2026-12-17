@@ -41,11 +41,17 @@
 //! code (`ANGZARR_REASON_EDITION_NOT_FORKED`): a client is answered, a
 //! reaction is dead-lettered. The kernel creates no edition.
 
-use angzarr_proto::v1::{Cover, EventPage, Snapshot, Uuid};
+use angzarr_proto::v1::{Cover, EventPage, Sequence, Snapshot, Uuid};
+
+use std::collections::HashMap;
+
+use angzarr_ports::{Codec, Message, Page};
+use angzarr_proto::Any;
 
 use super::dead_letter::CallLetters;
 use super::log::{self, Lost};
 use super::publish::Publishing;
+use super::route::Handed;
 use super::state_cache::StateCache;
 
 pub use angzarr_ports::{
@@ -177,15 +183,52 @@ pub(crate) async fn write_owned_letters<S: EventStore>(
     store: &S,
     letters: &[DeadLetter],
 ) -> Result<(), StoreError> {
+    write_parking_letters(store, letters, None).await
+}
+
+/// [`write_owned_letters`], each letter of `park`'s handler parking its
+/// stream in the same write (decision 14.168: PARK is state the
+/// coordinator writes with the failure's letter).
+pub(crate) async fn write_parking_letters<S: EventStore>(
+    store: &S,
+    letters: &[DeadLetter],
+    park: Option<Parking<'_>>,
+) -> Result<(), StoreError> {
     let component = |l: &DeadLetter| l.letter.source_component.clone();
     for run in letters.chunk_by(|a, b| component(a) == component(b)) {
+        let owner = run[0].letter.source_component.as_str();
+        let parks = parks_of(run.len(), owner, park)?;
         let write = Write {
             dead_letters: run,
-            ..Write::by(&run[0].letter.source_component)
+            parks: &parks,
+            ..Write::by(owner)
         };
         store.write(write).await?;
     }
     Ok(())
+}
+
+/// A handler's stream to park, by the letters its failure raised.
+#[derive(Clone, Copy)]
+pub(crate) struct Parking<'p> {
+    pub(crate) handler: &'p str,
+    pub(crate) stream: &'p Cover,
+}
+
+/// The parks of `count` letters of `owner`'s: each parks `park`'s stream
+/// when `owner` is its handler; none otherwise.
+fn parks_of<'p>(
+    count: usize,
+    owner: &str,
+    park: Option<Parking<'p>>,
+) -> Result<Vec<angzarr_ports::Park<'p>>, StoreError> {
+    let Some(park) = park.filter(|park| park.handler == owner) else {
+        return Ok(Vec::new());
+    };
+    let stream = StreamRef::try_from(park.stream)?;
+    Ok((0..count)
+        .map(|letter| angzarr_ports::Park { stream, letter })
+        .collect())
 }
 
 /// The store operations a step makes, keyed by the wire `Cover` the kernel
@@ -207,6 +250,12 @@ pub(crate) struct StorePort<'s, S> {
     publish: Option<Publishing<'s>>,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
+    /// The call's events in memory, typed: what it committed, as their
+    /// handlers made them, and what it read back and decoded once.
+    typed: Typed<'s>,
+    /// The typed payloads of the next write's pages ([`StorePort::typing`]),
+    /// kept once it lands.
+    staged: Vec<Option<Message>>,
 }
 
 impl<'s, S> StorePort<'s, S> {
@@ -220,7 +269,60 @@ impl<'s, S> StorePort<'s, S> {
             letters,
             publish,
             cache: None,
+            typed: Typed::default(),
+            staged: Vec::new(),
         }
+    }
+
+    /// This port, decoding what it reads back through `codec`, the
+    /// application's, when it has one.
+    pub(crate) fn decoding(mut self, codec: Option<&'s dyn Codec>) -> StorePort<'s, S> {
+        self.typed.codec = codec;
+        self
+    }
+
+    /// The next write's pages typed as `messages` (each page's in order,
+    /// `None` for one held as bytes alone): kept, and published so, once
+    /// the write lands; dropped if it does not, for another writer's event
+    /// may then stand at those sequences.
+    pub(crate) fn typing(&mut self, messages: &[Option<Message>]) {
+        self.staged = messages.to_vec();
+    }
+
+    /// `pages`, committed on `stream`, kept typed as `messages` (each
+    /// page's in order, `None` for one held as bytes alone).
+    pub(crate) fn keep_typed(
+        &mut self,
+        stream: &Cover,
+        pages: &[EventPage],
+        messages: &[Option<Message>],
+    ) {
+        for (page, message) in pages.iter().zip(messages) {
+            if let Some(message) = message {
+                let at = page.sequence.unwrap_or_default();
+                self.typed.keep(stream, &at, message.clone());
+            }
+        }
+    }
+
+    /// The typed payloads of `pages`, events of `stream` a handler is
+    /// handed: each as the call holds it in memory, or, read back from the
+    /// store, decoded once through the application's codec and kept for
+    /// every other handler it is handed to. A page no codec reads (none,
+    /// or bytes it refuses) is handed as bytes alone, which the handler
+    /// decodes, failing as it would.
+    pub(crate) fn handed(&mut self, stream: &Cover, pages: &[EventPage]) -> Handed {
+        let mut handed = Handed::default();
+        for page in pages {
+            let Some(any) = angzarr_router::page_event(page) else {
+                continue;
+            };
+            let at = page.sequence.unwrap_or_default();
+            if let Some(message) = self.typed.read(stream, &at, any) {
+                handed.push(&at, message);
+            }
+        }
+        handed
     }
 
     /// This port, keeping the streams' latest states in `cache`.
@@ -267,19 +369,30 @@ impl<'s, S> StorePort<'s, S> {
     /// answers, so here is where a publish given up is decided, and
     /// reported, once: logged ([`log::publish_given_up`]) and counted
     /// (`Metrics::publish_failed`). Its events still reach a subscription
-    /// from the store (`crate::publish`).
-    async fn published(&self, stream: &Cover, pages: &[EventPage]) {
+    /// from the store (`crate::publish`). Each page is published in memory
+    /// ([`Page`]): typed as the call holds it, else decoded once through the
+    /// application's codec, else as its bytes.
+    async fn published(&mut self, stream: &Cover, pages: &[EventPage]) {
         let (Some(publishing), Some(first), Some(last)) =
             (self.publish, pages.first(), pages.last())
         else {
             return;
         };
-        if let Err(given_up) = publishing.committed(stream, pages).await {
+        let pages: Vec<Page> = (pages.iter())
+            .map(|page| {
+                let typed = angzarr_router::page_event(page).and_then(|any| {
+                    let at = page.sequence.unwrap_or_default();
+                    self.typed.read(stream, &at, any)
+                });
+                Page::typed(page.clone(), typed)
+            })
+            .collect();
+        if let Err(given_up) = publishing.committed(stream, &pages).await {
             let sequences = (first.plain_sequence(), last.plain_sequence());
             let failure = &*given_up.failure;
             log::publish_given_up(stream, sequences, given_up.attempts, failure);
             (publishing.metrics).publish_failed(&stream.aggregate, failure.code());
-        }
+        };
     }
 }
 
@@ -305,7 +418,9 @@ impl<S: Store> StorePort<'_, S> {
             expected,
             pages,
         );
+        let staged = std::mem::take(&mut self.staged);
         let written = self.store.write(write).await?;
+        self.keep_typed(stream, pages, &staged);
         // Committed: the write stands whatever the publish answers.
         self.published(stream, pages).await;
         if !positions.is_empty() {
@@ -458,29 +573,37 @@ impl<S: Store> StorePort<'_, S> {
         &mut self,
         trigger: Option<(&Cover, u64)>,
     ) -> Result<(), StoreError> {
-        let letters = self.letters.place(trigger);
-        write_owned_letters(self.store, &letters).await
+        self.park_letters(trigger, None).await
     }
 
-    /// Whether `handler`'s stream `stream` is parked at `position`: a
-    /// letter it failed on as the receiver sits there (decision 14.163;
-    /// `angzarr_ports::letter_holds`). Never, on a store that keeps no
-    /// letters ([`EventStore::letter_reads`]).
+    /// [`StorePort::write_letters`], the letters of `park`'s handler
+    /// parking its stream in the same write (decision 14.168).
+    pub(crate) async fn park_letters(
+        &mut self,
+        trigger: Option<(&Cover, u64)>,
+        park: Option<Parking<'_>>,
+    ) -> Result<(), StoreError> {
+        let letters = self.letters.place(trigger);
+        write_parking_letters(self.store, &letters, park).await
+    }
+
+    /// Whether `handler`'s stream `stream` is parked: its park mark names
+    /// a letter (decision 14.168; `angzarr_ports::parked`). Never, on a
+    /// store that keeps no letters ([`EventStore::letter_reads`]).
     pub(crate) async fn parked(
         &mut self,
         handler: &str,
         stream: &Cover,
-        position: u64,
     ) -> Result<bool, StoreError> {
         let Some(letters) = self.store.letter_reads() else {
             return Ok(false);
         };
         let stream = StreamRef::try_from(stream)?;
-        angzarr_ports::letter_holds(letters, handler, stream, position).await
+        angzarr_ports::parked(letters, handler, stream).await
     }
 
-    /// The streams of `sources` `handler` holds by its letters
-    /// (`angzarr_ports::held_by_letters`): none, on a store that keeps no
+    /// The streams of `sources` `handler` has parked
+    /// (`angzarr_ports::held_by_marks`): none, on a store that keeps no
     /// letters.
     pub(crate) async fn held_streams(
         &mut self,
@@ -491,7 +614,7 @@ impl<S: Store> StorePort<'_, S> {
             return Ok(Vec::new());
         };
         let sources = sources.iter().map(String::as_str);
-        angzarr_ports::held_by_letters(letters, self.store, handler, sources).await
+        angzarr_ports::held_by_marks(letters, handler, sources).await
     }
     /// A process manager's step's one write (decision 14.118): `owner`'s
     /// events `pages` appended to its instance's stream at `expected`, its
@@ -506,7 +629,7 @@ impl<S: Store> StorePort<'_, S> {
         owner: &str,
         (stream, expected, pages): (&Cover, u64, &[EventPage]),
         mark: Option<&Advance<'_>>,
-        outbox: &[OutboxEntry],
+        (outbox, claimed): (&[OutboxEntry], &[angzarr_ports::Uuid]),
     ) -> Result<Stepped, StoreError> {
         let marks = match mark {
             Some(mark) => vec![mark.mark()?],
@@ -524,10 +647,13 @@ impl<S: Store> StorePort<'_, S> {
             events,
             marks: &marks,
             outbox,
+            claimed,
             ..Write::by(owner)
         };
+        let staged = std::mem::take(&mut self.staged);
         let stepped = step_write(self.store, write).await?;
         if matches!(stepped, Stepped::Landed) {
+            self.keep_typed(stream, pages, &staged);
             // Committed: the write stands whatever the publish answers.
             self.published(stream, pages).await;
         }
@@ -542,31 +668,52 @@ impl<S: Store> StorePort<'_, S> {
     /// without its letter (a letter is keyed by its place: written again,
     /// it is the one letter). With no letter of `owner`'s own to keep, the
     /// clear is the store's outbox's alone ([`Outbox::clear`]); with one,
-    /// a write keeping it, so the entry is never cleared without it.
+    /// a write keeping it, so the entry is never cleared without it. A
+    /// `claim` (a refusal's record, decision 14.168) is a write
+    /// conditional on the entry still pending ([`Write::claimed`]): one
+    /// another relay cleared first writes nothing of `owner`'s, the
+    /// refusal handled there.
     pub(crate) async fn clear_entry(
         &mut self,
         owner: &str,
         id: &angzarr_ports::Uuid,
-        trigger: Option<(&Cover, u64)>,
+        (trigger, park): (Option<(&Cover, u64)>, Option<&Cover>),
+        claim: bool,
     ) -> Result<(), StoreError> {
         let letters = self.letters.place_entry(trigger, Some(*id));
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
             (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
         write_owned_letters(self.store, &others).await?;
-        let cleared = std::slice::from_ref(id);
-        if let (true, Some(outbox)) = (own.is_empty(), self.store.outbox()) {
-            return outbox.clear(owner, cleared).await.map(drop);
+        let ids = std::slice::from_ref(id);
+        if let (true, false, Some(outbox)) = (own.is_empty(), claim, self.store.outbox()) {
+            return outbox.clear(owner, ids).await.map(drop);
         }
+        let (cleared, claimed): (&[_], &[_]) = match claim {
+            true => (&[], ids),
+            false => (ids, &[]),
+        };
+        let parking = park.map(|stream| Parking {
+            handler: owner,
+            stream,
+        });
+        let parks = parks_of(own.len(), owner, parking)?;
         let write = Write {
             cleared,
+            claimed,
             dead_letters: &own,
+            parks: &parks,
             ..Write::by(owner)
         };
-        self.store.write(write).await.map(drop)
+        match self.store.write(write).await {
+            Ok(_) | Err(StoreError::NotPending { .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// `owner`'s outbox entry `id` replaced by `outbox`, in one write: a
-    /// refused command's entry by what its refusal callback answered.
+    /// refused command's entry by what its refusal callback answered,
+    /// claimed (decision 14.168: the refusal handled once): refused
+    /// [`StoreError::NotPending`] when another relay recorded it first.
     pub(crate) async fn replace_entry(
         &mut self,
         owner: &str,
@@ -575,7 +722,7 @@ impl<S: Store> StorePort<'_, S> {
     ) -> Result<(), StoreError> {
         let write = Write {
             outbox,
-            cleared: std::slice::from_ref(id),
+            claimed: std::slice::from_ref(id),
             ..Write::by(owner)
         };
         self.store.write(write).await.map(drop)
@@ -591,6 +738,55 @@ impl<S: Store> StorePort<'_, S> {
         Ok((pending.into_iter())
             .filter(|entry| entry.origin == owner)
             .collect())
+    }
+}
+
+/// A call's events in memory, typed, by stream, sequence and type URL:
+/// those it committed, as their handlers made them, and those it read back
+/// and decoded once through `codec`, the application's, when it has one.
+#[derive(Default)]
+struct Typed<'s> {
+    codec: Option<&'s dyn Codec>,
+    held: HashMap<(StreamKey, (u64, u32), String), Message>,
+}
+
+/// A stream, as a key: its aggregate, edition and root.
+type StreamKey = (String, Option<String>, Vec<u8>);
+
+fn stream_key(stream: &Cover) -> StreamKey {
+    let root = stream.root.as_ref().map(|root| root.value.to_vec());
+    (
+        stream.aggregate.clone(),
+        stream.edition.clone(),
+        root.unwrap_or_default(),
+    )
+}
+
+impl Typed<'_> {
+    /// `message`, the payload of `stream`'s event (or part) at `at`.
+    fn keep(&mut self, stream: &Cover, at: &Sequence, message: Message) {
+        let key = (
+            stream_key(stream),
+            (at.sequence, at.sub),
+            message.type_url().to_string(),
+        );
+        self.held.insert(key, message);
+    }
+
+    /// The payload `any` of `stream`'s event (or part) at `at`, typed: as
+    /// held, or decoded through the codec and held from then on.
+    fn read(&mut self, stream: &Cover, at: &Sequence, any: &Any) -> Option<Message> {
+        let key = (
+            stream_key(stream),
+            (at.sequence, at.sub),
+            any.type_url.clone(),
+        );
+        if let Some(message) = self.held.get(&key) {
+            return Some(message.clone());
+        }
+        let message = self.codec?.decode(any).ok()?;
+        self.held.insert(key, message.clone());
+        Some(message)
     }
 }
 

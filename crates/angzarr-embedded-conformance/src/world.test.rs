@@ -68,8 +68,8 @@ impl Time for Waits {
         0.5
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> angzarr_embedded::UnixTime {
+        angzarr_embedded::UnixTime::EPOCH
     }
 }
 
@@ -946,6 +946,7 @@ impl Coordinator {
                 rules_version: "conformance".to_string(),
                 kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
                     input_aggregates: projected.aggregates.clone(),
+                    accepts_resequenced: false,
                 })),
             };
             registry

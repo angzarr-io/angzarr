@@ -89,12 +89,23 @@
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 //!
+//! # Messages
+//!
+//! [`Message`] is a payload in memory, typed, and [`Codec`] what turns one
+//! into bytes and back, an application's (generated): typed in process,
+//! bytes only in the store and inside a byte transport ([`message`]).
+//! [`Page`] is an event page in memory, what a bus carries: a byte
+//! transport turns the store's pages into it and back through the codec,
+//! inside its port, and what the codec does not know travels as its bytes
+//! ([`Opaque`]).
+//!
 //! # Time
 //!
 //! [`Time`] is the host's clock, timer and randomness: every part of
 //! angzarr that waits, stamps or jitters takes it from its host, here
-//! beside the ports for the same reason as the metrics. [`time::Inert`]
-//! is what a part given none runs on.
+//! beside the ports for the same reason as the metrics. Its clock reads a
+//! [`UnixTime`], angzarr's own instant. [`time::Inert`] is what a part
+//! given none runs on.
 //!
 //! [`runtime_readiness::RuntimeConditions`] is a runtime's own readiness
 //! (decision 14.164): the conditions that drain it or restart it, and the
@@ -105,7 +116,9 @@ mod changes;
 mod error;
 pub mod import;
 pub mod jitter;
+pub mod message;
 mod notify;
+mod page;
 mod readiness;
 mod runtime_store;
 mod send;
@@ -131,12 +144,14 @@ pub mod memory;
 pub use changes::{ChangeCursor, Changed, Changes, FeedCursors, StreamChange, CHANGES_PAGE};
 pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
 pub use error::{Arg, Cause, Recovery, StoreError, Unavailability};
+pub use message::{Codec, CodecError, Message, Typed};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
+pub use page::{Opaque, Page, PageBody};
 pub use readiness::{
-    held_at_failure, held_by_letters, letter_holds, Against, CountsAgainst, Holds, LetterCount,
+    held_at_failure, held_by_marks, parked, Against, CountsAgainst, Holds, LetterCount,
     LetterCounts,
 };
 pub use runtime_store::{RuntimeStore, Suspension};
@@ -145,12 +160,13 @@ pub use store::Purge;
 pub use store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
     DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, Import,
-    ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN, UNNAMED_STORE,
+    ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Park,
+    ParkMark, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
+    Replay, ReplayOutcome, ReplayWarning, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN,
+    UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
-pub use time::{Backoff, Time};
+pub use time::{Backoff, Time, UnixTime};
 pub use wire::{Shape, WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 
@@ -175,14 +191,16 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
     include!(concat!(env!("OUT_DIR"), "/locales.rs")),
 );
 
-/// One value of every [`StoreError`] variant, each once, for the catalog
-/// parity test: each one's code must have a message in every locale, using
-/// exactly its args ([`coded_diagnostic::catalog::check`]).
+/// One value of every [`StoreError`] and [`CodecError`] variant, each
+/// once, for the catalog parity test: each one's code must have a message
+/// in every locale, using exactly its args
+/// ([`coded_diagnostic::catalog::check`]).
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    error::samples()
-        .into_iter()
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>)
-        .collect()
+    let stores = (error::samples().into_iter())
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
+    let codecs = (message::samples().into_iter())
+        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
+    stores.chain(codecs).collect()
 }
 
 /// The wire types and `uuid`, as the ports use them.

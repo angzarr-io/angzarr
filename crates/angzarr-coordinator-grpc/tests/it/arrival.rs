@@ -22,7 +22,7 @@ fn tcp_addr(running: &angzarr_coordinator_grpc::Running, index: usize) -> Socket
 }
 
 async fn serve(listener: Listener) -> Result<angzarr_coordinator_grpc::Running, ListenError> {
-    Server::builder(support::spawner())
+    Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(listener)
         .bind()
@@ -70,7 +70,7 @@ async fn declaring_loopback_on_a_non_loopback_bind_is_refused_at_bind() {
 async fn a_refused_declaration_binds_nothing() {
     let dir = TestDir::new("grpc-refuse");
     let socket = support::socket_in(&dir, "a.sock");
-    let error = Server::builder(support::spawner())
+    let error = Server::builder(support::spawner(), support::time())
         .listen(Listener::uds(&socket))
         .listen(Listener::tcp("0.0.0.0:0".parse().unwrap()).declare(Arrival::Loopback))
         .bind()
@@ -121,7 +121,7 @@ async fn each_listener_of_a_server_declares_its_own_arrival() {
         support::socket_in(&dir, "a.sock"),
         support::socket_in(&dir, "b.sock"),
     );
-    let running = Server::builder(support::spawner())
+    let running = Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(Listener::uds(&a))
         .listen(Listener::uds(&b).declare(Arrival::Ip))

@@ -782,6 +782,7 @@ mod fixtures {
             answer: Some(handle_response::Answer::Accepted(Accepted {
                 events: vec![any(type_url)],
                 state: None,
+                outputs: Vec::new(),
             })),
             rules_version: rules_version.to_string(),
         }
@@ -1280,19 +1281,10 @@ mod exposure_edges {
             "QuietManager"
         }
 
-        async fn react(
+        async fn record(
             &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
-        {
-            Ok(Default::default())
-        }
-
-        async fn react_to_refusal(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
-        {
+            _: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError> {
             Ok(Default::default())
         }
     }
@@ -1822,8 +1814,10 @@ mod parts {
             Box::pin(std::future::ready(()))
         }
 
-        fn now(&self) -> std::time::SystemTime {
-            std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_123)
+        fn now(&self) -> angzarr_embedded::UnixTime {
+            angzarr_embedded::UnixTime::from_since_epoch(std::time::Duration::from_millis(
+                1_700_000_000_123,
+            ))
         }
 
         fn draw(&self) -> f64 {
@@ -1897,6 +1891,7 @@ mod parts {
                 answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
                     events: vec![any(MET)],
                     state: Some(any("/test.stated.v1.State")),
+                    outputs: Vec::new(),
                 })),
                 rules_version: VERSION.to_string(),
             })
@@ -2070,8 +2065,10 @@ mod parts {
     /// with its letter counted from the store, never BEHIND (it runs in
     /// its trigger's chain); the aggregate the letter is about reports
     /// nothing; a name no component has, no readiness. Removing the
-    /// letter clears it, and a host waiting for the change is woken by the
-    /// removal, not by polling.
+    /// letter uncounts it, and a host waiting for the change is woken by
+    /// the removal, not by polling. The trigger's work stays owed (an App
+    /// with no bus drives it; decisions 14.165 and 14.171), so the policy
+    /// stays DEGRADED, its stream held, until the work is handed.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_components_readiness_counts_its_kept_letters_and_wakes_at_their_removal() {
         use angzarr_embedded::v1::{ComponentKind, ReadinessCondition};
@@ -2110,8 +2107,9 @@ mod parts {
         let cleared = changed.await.unwrap().expect("a policy");
         assert_eq!(
             (conditions(&cleared), cleared.unreplayed_letters),
-            (vec![], 0)
+            (vec![ReadinessCondition::Degraded], 0)
         );
+        assert_eq!(cleared.held_streams, [cover("left", 1)], "still owed");
     }
 
     /// Why: a handler run sync inline that holds a stream at a failure
@@ -2483,7 +2481,7 @@ mod hosted {
     use std::time::Duration;
 
     use angzarr_embedded::angzarr_ports::metrics::Recorder;
-    use angzarr_embedded::v1::{Cover, EventPage};
+    use angzarr_embedded::v1::Cover;
     use angzarr_embedded::Publishes;
     use angzarr_ports::memory::MemoryStore;
     use test_dir::TestFile;
@@ -2505,7 +2503,7 @@ mod hosted {
         fn publish_committed<'a>(
             &'a self,
             stream: &'a Cover,
-            _pages: &'a [EventPage],
+            _pages: &'a [angzarr_embedded::angzarr_bus::Page],
         ) -> angzarr_embedded::angzarr_ports::BoxFuture<
             'a,
             Result<(), Box<dyn angzarr_embedded::PublishFailure + 'a>>,
@@ -2907,8 +2905,8 @@ mod wedge {
             Box::pin(self.go.notified())
         }
 
-        fn now(&self) -> std::time::SystemTime {
-            std::time::SystemTime::UNIX_EPOCH
+        fn now(&self) -> angzarr_embedded::UnixTime {
+            angzarr_embedded::UnixTime::EPOCH
         }
 
         fn draw(&self) -> f64 {

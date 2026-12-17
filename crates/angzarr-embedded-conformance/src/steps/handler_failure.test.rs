@@ -59,14 +59,13 @@ fn sources(w: &Coordinator, name: &str) -> Vec<String> {
         .clone()
 }
 
-/// Whether `name` is halted, as a host reads it: the streams its letters
-/// hold, against the runtime's memory.
+/// Whether `name` is halted, as a host reads it: the streams its park
+/// marks hold, against the runtime's memory.
 async fn halted(w: &Coordinator, name: &str) -> bool {
     let letters = (w.store.letter_reads()).expect("the store keeps letters");
     let sources = sources(w, name);
     let aggregates = sources.iter().map(String::as_str);
-    let held =
-        angzarr_embedded::angzarr_ports::held_by_letters(letters, &w.store, name, aggregates);
+    let held = angzarr_embedded::angzarr_ports::held_by_marks(letters, name, aggregates);
     let held = held.await.expect("the letters are read");
     let registry = w.registry();
     w.kernel(&registry).halted(name, held.len())
@@ -958,11 +957,9 @@ fn passes_not_again(w: &mut Coordinator, name: String, order: String, event: Str
 async fn none_parked(w: &mut Coordinator, name: String) {
     for order in ["order-1"] {
         let cover = w.cover("order", order);
-        let position = w.position(&name, &cover);
         let stream = StreamRef::try_from(&cover).expect("a stream");
         let letters = (w.store.letter_reads()).expect("the store keeps letters");
-        let parked =
-            angzarr_embedded::angzarr_ports::letter_holds(letters, &name, stream, position);
+        let parked = angzarr_embedded::angzarr_ports::parked(letters, &name, stream);
         assert!(!parked.await.expect("read"), "{order} parked");
     }
     assert!(!halted(w, &name).await, "{name} not halted");
@@ -1197,8 +1194,8 @@ async fn parked_at(w: &mut Coordinator, order: String, event: String, name: Stri
     assert_eq!(w.position(&name, &cover), at, "at {event}");
     let stream = StreamRef::try_from(&cover).expect("a stream");
     let letters = (w.store.letter_reads()).expect("the store keeps letters");
-    let parked = angzarr_embedded::angzarr_ports::letter_holds(letters, &name, stream, at);
-    assert!(parked.await.expect("read"), "parked by its letter");
+    let parked = angzarr_embedded::angzarr_ports::parked(letters, &name, stream);
+    assert!(parked.await.expect("read"), "parked by its park mark");
 }
 
 fn command_lettered(w: &mut Coordinator, command: String, reason: String) {

@@ -16,7 +16,7 @@ use crate::toys::{
     at, command, cover, opened, pages, registry, Account, AccountCmd, Bookkeeping, BrokerDown,
     Edit as _,
 };
-use crate::v1::{Cover, EventPage};
+use crate::v1::Cover;
 use crate::{Kernel, MemoryDeadLetters, Payload as _};
 
 /// A broker that records what it is given, and whether the store held each
@@ -47,16 +47,21 @@ impl angzarr_bus::Publish for Recorder<'_> {
     fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        published: &'a [EventPage],
+        published: &'a [angzarr_ports::Page],
     ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
     {
         let held = pages(self.store, stream);
-        let committed = published.iter().all(|page| held.contains(page));
+        let committed = (published.iter()).all(|page| {
+            page.encoded(&angzarr_ports::Opaque)
+                .is_ok_and(|page| held.contains(&page))
+        });
         let sequences = published.iter().map(|page| page.plain_sequence()).collect();
         (self.published.lock().unwrap()).push((stream.clone(), sequences, committed));
         std::future::ready(match self.failing {
             true => Err(BrokerDown::at(
-                published.first().map_or(0, EventPage::plain_sequence),
+                published
+                    .first()
+                    .map_or(0, angzarr_ports::Page::plain_sequence),
             )),
             false => Ok(()),
         })
@@ -115,8 +120,8 @@ impl crate::Time for Waits {
         0.0
     }
 
-    fn now(&self) -> std::time::SystemTime {
-        std::time::SystemTime::UNIX_EPOCH
+    fn now(&self) -> crate::UnixTime {
+        crate::UnixTime::EPOCH
     }
 }
 
@@ -174,7 +179,9 @@ fn a_brokers_error_is_erased_with_its_code_args_and_source() {
     let store = MemoryStore::new();
     opened(&store, &registry(), 1, 0);
     let account = cover("account", 1);
-    let committed = pages(&store, &account);
+    let committed: Vec<angzarr_ports::Page> = (pages(&store, &account).into_iter())
+        .map(|page| angzarr_ports::Page::decoded(page, &angzarr_ports::Opaque))
+        .collect();
     let recorder = Recorder::new(&store, true);
     let publishes: &dyn crate::Publishes = &recorder;
     let failed = publishes.publish_committed(&account, &committed).ready();

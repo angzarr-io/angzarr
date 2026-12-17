@@ -28,7 +28,7 @@
 //!    described, and may come up not serving;
 //! 4. hands back, by its kind, a [`RemoteCommandHandler`] over
 //!    `CommandHandlerService`, a [`RemoteProcessManagerHandler`] over
-//!    `ProcessManagerService` (a `kind = "aggregate"` entry whose
+//!    `CommandHandlerService.Record` (a `kind = "aggregate"` entry whose
 //!    descriptor is a process manager's), a [`RemotePolicyHandler`] over
 //!    `PolicyService`, a [`RemoteProjectorHandler`] over
 //!    `ProjectorService` or a [`RemoteUpcaster`] over `UpcasterService`

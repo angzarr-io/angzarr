@@ -106,6 +106,7 @@ mod book;
 mod bus;
 mod catalog;
 mod check;
+mod codec;
 mod compensation;
 mod coordinator;
 mod dead_letter;
@@ -159,6 +160,12 @@ mod crossing;
 #[path = "hand_written.test.rs"]
 mod hand_written;
 
+// An event handed from its commit to the handlers in process as the value
+// made, and what the store gives back decoded once.
+#[cfg(test)]
+#[path = "typed_delivery.test.rs"]
+mod typed_delivery;
+
 // A fact on an ended stream is the aggregate's to decide, not the kernel's.
 #[cfg(test)]
 #[path = "late_fact.test.rs"]
@@ -195,8 +202,12 @@ pub use angzarr_bus;
 pub use angzarr_ports;
 /// The host's time: what the kernel waits, times and draws on
 /// ([`Kernel::time_with`]); and the curve every backoff waits on.
-pub use angzarr_ports::time::{Backoff, Inert, Time};
+pub use angzarr_ports::time::{Backoff, Inert, Time, UnixTime};
 pub use angzarr_ports::Spawn;
+/// A payload in memory, and the application's codec port: what the kernel
+/// hands its handlers typed, and what its generated [`MessageCodec`]
+/// implements.
+pub use angzarr_ports::{Codec, CodecError, Message};
 /// angzarr-proto, angzarr's wire types (`io.angzarr.v1`, whose messages
 /// are also [`v1`], and [`ids`]), re-exported so an application names the
 /// copy the kernel is built on without pinning it itself.
@@ -220,6 +231,7 @@ pub use catalog::{Catalog, Description};
 pub use check::{
     check, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed, Sampled,
 };
+pub use codec::MessageCodec;
 /// coded-diagnostic, the crate every error here implements
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.

@@ -130,11 +130,11 @@ use super::policy::{
     refusal_answered, Order,
 };
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
-use super::route::{self, Rejected};
+use super::route::{self, Handed, Rejected};
 use super::snapshot_policy::{SnapshotPolicy, EVERY_WRITE};
 use super::state_cache::StateCache;
 use super::store::StreamRef;
-use super::store::{Advance, DeadLetter, Store, StoreError, StorePort};
+use super::store::{Advance, DeadLetter, Parking, Store, StoreError, StorePort};
 use super::stream::{Envelope, Stream};
 use super::sync::Waited;
 use super::target::Target;
@@ -581,7 +581,9 @@ impl<'k> Kernel<'k> {
         store: &'s S,
         letters: &'s CallLetters<'s>,
     ) -> StorePort<'s, S> {
-        StorePort::new(store, letters, self.publishing()).cached(self.cache.as_ref())
+        StorePort::new(store, letters, self.publishing())
+            .cached(self.cache.as_ref())
+            .decoding(self.registry.decoder())
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
@@ -716,10 +718,11 @@ impl<'k> Kernel<'k> {
             || super::route::is_unparseable_report(failure)
     }
 
-    /// Projector `name`'s stream `stream` held at its letter (decision
-    /// 14.163): the halt alerted when the letter halts it, then the letter
-    /// kept, where its run starts; the position is not moved. A letter not
-    /// kept leaves the run owed, handed again.
+    /// Projector `name`'s stream `stream` held at its letter (decisions
+    /// 14.163 and 14.168): the halt alerted when the letter halts it, then
+    /// the letter kept, where its run starts, parking the stream in the
+    /// same write; the position is not moved. A letter not kept leaves the
+    /// run owed, handed again.
     async fn held_at_letter<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -727,13 +730,17 @@ impl<'k> Kernel<'k> {
         stream: &Cover,
     ) -> Result<(), StoreError> {
         alert_halt(self.halts_of(name), self.registry, port, (name, stream)).await;
-        port.write_letters(None).await
+        let park = Parking {
+            handler: name,
+            stream,
+        };
+        port.park_letters(None, Some(park)).await
     }
 
-    /// Whether event handler `component`, `held` of its streams held by
-    /// its letters, is halted (decisions 14.163 and 14.165): from when they
-    /// reach its failure setting's halt until none holds it. What a host
-    /// reports as HALTED.
+    /// Whether event handler `component`, `held` of its streams parked (its
+    /// park marks), is halted (decisions 14.163, 14.165 and 14.168): from
+    /// when they reach its failure setting's halt until none is parked.
+    /// What a host reports as HALTED.
     pub fn halted(&self, component: &str, held: usize) -> bool {
         let setting = self.failure_setting(component);
         (self.memory).halted(component, (setting, held), self.metrics)
@@ -1579,7 +1586,11 @@ impl<'k> Kernel<'k> {
             Ok(held) if asks(held) && self.projector_stopped(port, entry, (cover, held)).await => {
                 return via.stopped(entry, book);
             }
-            Ok(held) if held >= end => return via.again(entry, book).await,
+            Ok(held) if held >= end => {
+                // Typed as the call holds them, or decoded once.
+                let handed = port.handed(cover, &book.pages);
+                return via.again(entry, (book, handed)).await;
+            }
             Ok(held) if held < first => match port.read_from(cover, held).await {
                 Ok(slice) => {
                     let missed = (slice.pages.into_iter())
@@ -1698,13 +1709,18 @@ impl<'k> Kernel<'k> {
     ) -> Result<(), Report> {
         let raised = letters.count();
         let inline = matches!(via, Via::Inline);
+        // The events' typed payloads: held by the call, or decoded once.
+        let typed = port.handed(cover, &book.pages);
         let handed = match (book.pages.is_empty(), via) {
             (true, _) => Ok(()),
             (false, Via::Inline) => {
-                self.project_book(&entry.name, &*entry.handler, book, letters)
-                    .await
+                let book = (book, &typed, false);
+                let projected =
+                    (self.project_book(&entry.name, &*entry.handler, book, letters)).await;
+                projected.map(drop)
             }
             (false, Via::Named { waited, kept }) => {
+                let book = (book, typed);
                 waited
                     .project(&entry.name, &*entry.handler, book, *kept)
                     .await
@@ -1745,20 +1761,25 @@ impl<'k> Kernel<'k> {
     /// projector never has a right to) is dead-lettered at once. With
     /// retrying off, a retryable failure is returned and not
     /// dead-lettered, as a step's is.
+    ///
+    /// `resequenced` marks a replay's book below the projector's position
+    /// (decision 14.168, event-receivers.md §4.1): handed with
+    /// ProjectRequest.resequenced set, its answer's preview returned.
     async fn project_book(
         &self,
         name: &str,
         handler: &dyn DynProjectorHandler,
-        book: &EventBook,
+        (book, handed, resequenced): (&EventBook, &Handed, bool),
         letters: &CallLetters<'_>,
-    ) -> Result<(), Report> {
+    ) -> Result<Option<angzarr_proto::Any>, Report> {
         let request = cpb::ProjectRequest {
             events: Some(book.clone()),
+            resequenced,
         };
         let mut retries = 0;
         loop {
-            let (error, retryable) = match project_once(name, handler, &request).await {
-                Ok(()) => return Ok(()),
+            let (error, retryable) = match project_once(name, handler, &request, handed).await {
+                Ok(preview) => return Ok(preview),
                 Err(failed) => failed,
             };
             let error = KernelError::Router(error);
@@ -1871,11 +1892,17 @@ impl<'w> Via<'_, 'w> {
     /// A book at or below the projector's position: an inline projector
     /// was handed it (by another instance) and is not handed it again; a
     /// named one is, unmarked, as the call waits on its answer (a resend's
-    /// DUPLICATE among them).
-    async fn again(&mut self, entry: &ProjectorEntry, book: &EventBook) -> Result<(), Report> {
+    /// DUPLICATE among them), its payloads in memory as `handed` holds
+    /// them.
+    async fn again(
+        &mut self,
+        entry: &ProjectorEntry,
+        (book, handed): (&EventBook, Handed),
+    ) -> Result<(), Report> {
         match self {
             Via::Inline => Ok(()),
             Via::Named { waited, kept } => {
+                let book = (book, handed);
                 waited
                     .project(&entry.name, &*entry.handler, book, *kept)
                     .await
@@ -2096,15 +2123,17 @@ struct Tries {
 /// [`guarded_dispatch`](super::sync::guarded_dispatch), so a panic is its
 /// [`ProjectorPanicked`](super::ProjectorPanicked) and its own ABORTED its
 /// bug ([`route::from_handler`]), only a retryable bug
-/// ([`Class::BugRetryable`]) may be run again. The failure, and whether
-/// it may.
-async fn project_once(
+/// ([`Class::BugRetryable`]) may be run again. Its answer's preview, or
+/// the failure and whether it may be run again.
+pub(crate) async fn project_once(
     name: &str,
     handler: &dyn DynProjectorHandler,
     request: &cpb::ProjectRequest,
-) -> Result<(), (angzarr_router::error::CodedError, bool)> {
-    let error = match super::sync::guarded_dispatch(name, handler, request).await {
-        Ok(_) => return Ok(()),
+    handed: &Handed,
+) -> Result<Option<angzarr_proto::Any>, (angzarr_router::error::CodedError, bool)> {
+    let dispatched = super::sync::guarded_dispatch(name, handler, request, handed.clone());
+    let error = match dispatched.await {
+        Ok(answer) => return Ok(answer.preview),
         Err(error) => error,
     };
     let retryable = class(error.grpc as i32) == Class::BugRetryable;
@@ -2486,6 +2515,7 @@ impl<'k> Run<'k> {
         let decided = self.decided(&contextual).await?;
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
+            port.typing(&decided.typed);
             port.write(&cover, head, &pages, &[])
                 .await
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
@@ -2657,14 +2687,11 @@ impl<'k> Run<'k> {
     }
 
     /// Whether event handler `handler`, at `position` on `stream`, is handed
-    /// nothing there (decision 14.163): its stream parked, a letter it
-    /// failed on sitting at its position ([`StorePort::parked`]); or the
-    /// handler halted, from when the streams its letters hold reach its
-    /// failure setting's halt until none does ([`RuntimeMemory`]; decision
-    /// 14.165). Under SKIP nothing
-    /// stops it: a stream parked under another setting is handed its
-    /// trigger again, which fails under its kept letter's key and moves
-    /// past.
+    /// nothing there (decision 14.163): its stream parked, its park mark
+    /// naming a letter ([`StorePort::parked`]; decision 14.168), whatever
+    /// its setting now; or, under PARK and HALT, the handler halted, from
+    /// when the streams it has parked reach its failure setting's halt
+    /// until none is ([`RuntimeMemory`]; decision 14.165).
     pub(super) async fn stopped<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -2966,7 +2993,14 @@ impl<'k> Run<'k> {
     where
         Call: std::future::Future<Output = Result<T, angzarr_router::error::CodedError>>,
     {
-        let (reacted, retries) = self.retrying(react).await;
+        // The events' typed payloads, beside the call: what the call holds
+        // in memory, or decodes once, for every handler it is handed to.
+        let handed = (book.cover.as_ref())
+            .map(|cover| port.handed(cover, &book.pages))
+            .unwrap_or_default();
+        let mut react = react;
+        let typed = || route::handing(handed.clone(), &mut react);
+        let (reacted, retries) = self.retrying(typed).await;
         let error = match reacted {
             Ok(answer) => return Ok(answer),
             Err(error) => error,
@@ -3085,12 +3119,12 @@ impl<'k> Run<'k> {
     /// handler's own failure is dead-lettered: past the trigger under
     /// [`OnHandlerFailure::Skip`]; held at it under
     /// [`OnHandlerFailure::Park`] and [`OnHandlerFailure::Halt`], the
-    /// letters raised placed at the trigger and the position moved up to
-    /// it (past framework pages before it), so the letter sits where the
-    /// position stays and parks the stream ([`parked`]). Under PARK a
-    /// failure that parks a stream past the park bound halts the handler,
-    /// and is alerted ([`log::halted`]); under HALT every failure that
-    /// holds is.
+    /// letters raised placed at the trigger, the handler's parking the
+    /// stream in the same write (its park mark, decision 14.168), and the
+    /// position moved up to it (past framework pages before it). Under
+    /// PARK a failure that parks a stream past the park bound halts the
+    /// handler, and is alerted ([`log::halted`]); under HALT every failure
+    /// that holds is.
     async fn past_bug<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -3112,7 +3146,11 @@ impl<'k> Run<'k> {
         for advance in held {
             let trigger = advance.next.saturating_sub(1);
             self.alert_halt(port, advance.handler, advance.stream).await;
-            port.write_letters(Some((advance.stream, trigger)))
+            let park = Parking {
+                handler: advance.handler,
+                stream: advance.stream,
+            };
+            port.park_letters(Some((advance.stream, trigger)), Some(park))
                 .await
                 .map_err(store)?;
             if trigger > advance.held {
@@ -3139,6 +3177,25 @@ impl<'k> Run<'k> {
         stream: &Cover,
     ) {
         alert_halt(self.halts(handler), self.registry, port, (handler, stream)).await;
+    }
+
+    /// The stream `handler`'s failure found after its outbox write parks,
+    /// as its failure setting says (decision 14.168, event-receivers.md
+    /// §5): the trigger's, placed at `at`, under PARK and HALT, its halt
+    /// alerted as at any failure that holds; none under SKIP. Its
+    /// position is already past the trigger, and stays there.
+    pub(super) async fn parked_after<'c, S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        handler: &str,
+        at: Option<(&'c Cover, u64)>,
+    ) -> Option<&'c Cover> {
+        let (stream, _) = at?;
+        if self.failure_of(handler).mode == OnHandlerFailure::Skip {
+            return None;
+        }
+        self.alert_halt(port, handler, stream).await;
+        Some(stream)
     }
 
     /// `checked`, an output `sender` sent for its trigger, as a step of its
@@ -3492,6 +3549,7 @@ impl<'k> Run<'k> {
             }
             return Ok(Stepped::Nothing);
         }
+        port.typing(&decided.typed);
         port.write(&cover, head, &pages, positions)
             .await
             .map_err(store)?;
@@ -3582,22 +3640,25 @@ impl Halts<'_> {
 }
 
 /// Whether `handler`, at `position` on `stream`, is handed nothing there
-/// as `halts` says ([`Run::stopped`]): never under SKIP, nor at the letter
-/// a replay re-delivers; its stream parked by a letter at its position; or
-/// the handler halted, the streams its letters hold having reached its
-/// halt and not yet all cleared.
+/// as `halts` says ([`Run::stopped`]): never at the letter a replay
+/// re-delivers; its stream parked (its park mark names a letter, whatever
+/// the setting now: decision 14.168); or, under PARK and HALT, the handler
+/// halted, the streams it has parked having reached its halt and not yet
+/// all released.
 async fn stopped_by<S: Store>(
     halts: Halts<'_>,
     registry: &Registry,
     port: &mut StorePort<'_, S>,
     (handler, stream, position): (&str, &Cover, u64),
 ) -> Result<bool, StoreError> {
-    let replayed = halts.replays((handler, stream, position));
-    if halts.setting.mode == OnHandlerFailure::Skip || replayed {
+    if halts.replays((handler, stream, position)) {
         return Ok(false);
     }
-    if port.parked(handler, stream, position).await? {
+    if port.parked(handler, stream).await? {
         return Ok(true);
+    }
+    if halts.setting.mode == OnHandlerFailure::Skip {
+        return Ok(false);
     }
     let held = port
         .held_streams(handler, &registry.sources_of(handler))
