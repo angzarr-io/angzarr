@@ -150,7 +150,7 @@ pub use store::{
     ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
-pub use time::Time;
+pub use time::{Backoff, Time};
 pub use wire::{Shape, WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 

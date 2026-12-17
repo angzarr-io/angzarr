@@ -179,7 +179,7 @@ fn a_retryable_failure_is_retried_within_the_call() {
     let retry = OnRetryable::default();
     assert_eq!(
         *waits.0.lock().unwrap(),
-        vec![retry.backoff(0, 0.0), retry.backoff(1, 0.0)]
+        vec![retry.backoff.delay(0, 0.0), retry.backoff.delay(1, 0.0)]
     );
     assert!(ended(&inner, &cover_in("account", 1, "what-if")));
 }

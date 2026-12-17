@@ -374,10 +374,12 @@ async fn the_kernel_follows_the_configs_retry_setting() {
         OnRetryable {
             max_retries: 5,
             max_race_runs: std::num::NonZeroU32::new(4).unwrap(),
-            initial_backoff: Duration::from_millis(50),
-            multiplier: 3.0,
-            max_backoff: Duration::from_millis(1_000),
-            jitter: 0.5,
+            backoff: angzarr_embedded::Backoff {
+                initial: Duration::from_millis(50),
+                multiplier: 3.0,
+                max: Duration::from_millis(1_000),
+                jitter: 0.5,
+            },
         }
     );
     drop(app);

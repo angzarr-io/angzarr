@@ -404,10 +404,12 @@ pub const CAP: u32 = 2;
 pub fn retry() -> RetryPolicy {
     RetryPolicy {
         cap: Some(CAP),
-        initial: Duration::from_millis(1),
-        multiplier: 1.0,
-        max: Duration::from_millis(1),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(1),
+            multiplier: 1.0,
+            max: Duration::from_millis(1),
+            jitter: 0.0,
+        },
     }
 }
 

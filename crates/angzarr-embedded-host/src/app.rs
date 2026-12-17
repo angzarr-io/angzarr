@@ -76,7 +76,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Publish, PullTransport, RetryPolicy, Served, Standing};
+use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Served, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds};
@@ -84,13 +84,13 @@ use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
 };
 use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
-use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, Lifted, StreamCaughtUp};
 use angzarr_embedded::{
-    CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
-    HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
-    Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache, StoreError,
-    StreamRef, Time, WriteWatch, WriteWatches,
+    Backoff, CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting,
+    Handled, HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable,
+    Publishes, Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache,
+    StoreError, StreamRef, Time, WriteWatch, WriteWatches,
 };
+use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, Lifted, StreamCaughtUp};
 use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
 use angzarr_store_sqlite::SqliteStore;
@@ -494,12 +494,9 @@ struct Seams {
     may_block: bool,
     /// The backoff a bus serve that ended on a failure rejoins on
     /// ([`AppBuilder::rejoin_on`]).
-    rejoin: RetryPolicy,
+    rejoin: Backoff,
     /// The host's report callback ([`AppBuilder::on_serve_report`]).
     serve_report: crate::bus::OnReport,
-    /// The backoff a write the medium refused is retried on
-    /// ([`AppBuilder::retry_kept_on`]).
-    kept: RetryPolicy,
 }
 
 impl Default for Seams {
@@ -514,7 +511,6 @@ impl Default for Seams {
             may_block: true,
             rejoin: crate::bus::REJOIN,
             serve_report: crate::bus::unheard(),
-            kept: crate::bus::REJOIN,
         }
     }
 }
@@ -547,28 +543,14 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// The backoff its bus's serve rejoins on when it ends on a failure
-    /// (decision 14.164; angzarr-project's `health.md` §6): each wait
-    /// `initial` times `multiplier` to the attempt, at most `max`, moved
-    /// up to `jitter` of it either side at random from the draw of
-    /// [`AppBuilder::time_with`]'s time, waited out on it, and back
-    /// to the first once a rejoined serve receives a message. `cap` is not
-    /// read: a serve rejoins until stopped. Until given, gRPC's connection
-    /// backoff (`crate::bus::REJOIN`).
-    pub fn rejoin_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
-        self.seams.rejoin = backoff;
-        self
-    }
-
-    /// The backoff a write the store's medium refused is retried on until
-    /// it lands (decision 14.164; angzarr-project's `health.md` §4): each
-    /// wait `initial` times `multiplier` to the attempt, at most `max`,
-    /// moved up to `jitter` of it either side at random from the draw of
-    /// [`AppBuilder::time_with`]'s time, waited out on it, back to the first
-    /// once a kept write is done. `cap` is not read: a kept write is
-    /// retried until it lands. Until given, gRPC's connection backoff
+    /// (decision 14.164; angzarr-project's `health.md` §6): each wait the
+    /// curve's delay for the attempt ([`Backoff::delay`]), its jitter drawn
+    /// from [`AppBuilder::time_with`]'s time and waited out on it, and back
+    /// to the first once a rejoined serve receives a message. A serve
+    /// rejoins until stopped. Until given, gRPC's connection backoff
     /// (`crate::bus::REJOIN`).
-    pub fn retry_kept_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
-        self.seams.kept = backoff;
+    pub fn rejoin_on(mut self, backoff: Backoff) -> AppBuilder<R> {
+        self.seams.rejoin = backoff;
         self
     }
 
@@ -1273,8 +1255,9 @@ impl<R: Stores> App<R> {
     /// The writes `retention` keeps for the store of `key` retried, when it
     /// keeps one and none is being retried: on a task handed to the host's
     /// spawner, through the store observed (so a retry that commits clears
-    /// UNWRITABLE), on the host's timer and the kept writes' backoff
-    /// ([`AppBuilder::retry_kept_on`]). Decision 14.164; `health.md` §4.
+    /// UNWRITABLE), on the host's time and gRPC's connection backoff
+    /// (`crate::bus::REJOIN`), until it lands. Decision 14.164; `health.md`
+    /// §4.
     async fn retry_kept(&self, key: &R::Key, retention: &Arc<Retention>) {
         let Some(spawn) = &self.spawn else {
             return;
@@ -1288,9 +1271,10 @@ impl<R: Stores> App<R> {
             return;
         };
         let time = Arc::clone(&self.core.seams.time);
-        let backoff = self.core.seams.kept;
         spawn.spawn(Box::pin(async move {
-            retention.retry(&store, &*time, backoff, None).await;
+            retention
+                .retry(&store, &*time, crate::bus::REJOIN, None)
+                .await;
         }));
     }
 

@@ -32,8 +32,11 @@ async fn runner(channel: Channel) -> App<OneStore<MemoryStore>> {
         .spawn_on(crate::counted::current())
         .on_retryable(OnRetryable {
             max_retries: 1,
-            initial_backoff: Duration::ZERO,
-            max_backoff: Duration::ZERO,
+            backoff: angzarr_embedded::Backoff {
+                initial: Duration::ZERO,
+                max: Duration::ZERO,
+                ..OnRetryable::default().backoff
+            },
             ..OnRetryable::default()
         })
         .start()

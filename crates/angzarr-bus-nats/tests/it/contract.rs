@@ -110,10 +110,13 @@ impl Live for NatsLive {
     /// that long.
     fn patience(&self) -> Patience {
         Patience {
-            initial: Duration::from_millis(1),
-            multiplier: 2.0,
-            max: Duration::from_millis(10),
             share: 0.5,
+            backoff: angzarr_bus::Backoff {
+                initial: Duration::from_millis(1),
+                multiplier: 2.0,
+                max: Duration::from_millis(10),
+                jitter: 0.0,
+            },
         }
     }
 

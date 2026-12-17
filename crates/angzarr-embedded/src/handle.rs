@@ -144,7 +144,7 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::time::Inert;
-use angzarr_ports::{tombstone, Editions, Time};
+use angzarr_ports::{tombstone, Backoff, Editions, Time};
 use angzarr_router::router::DynProjectorHandler;
 use coded_diagnostic::Report;
 
@@ -206,11 +206,10 @@ struct Replaying {
 /// or its policy holds it (but a policy's fact its destination's bug
 /// fails is parked at the cap, decision 14.147); a command its caller waits
 /// for is handed back as last answered, and not dead-lettered (owner
-/// ruling, 2026-10-31). The `n`th retry (from 0) waits `initial_backoff` times
-/// `multiplier` to the `n`, at most `max_backoff`, moved at random either
-/// side by up to `jitter` (0 to 1) of it
-/// ([`angzarr_ports::jitter::jittered`]), its draw uniform in `[0, 1)`
-/// ([`Time::draw`]). On by default; `max_retries = 0`
+/// ruling, 2026-10-31). The `n`th retry (from 0) waits its `backoff`
+/// curve's delay `n` ([`Backoff::delay`]: `initial` times `multiplier` to
+/// the `n`, at most `max`, moved at random either side by up to `jitter`
+/// of it), its draw the host's ([`Time::draw`]). On by default; `max_retries = 0`
 /// turns it off: a retryable failure goes back to the caller at once and
 /// is not dead-lettered.
 ///
@@ -241,15 +240,8 @@ pub struct OnRetryable {
     /// Runs of business code, the first included, while it loses the race
     /// at its write: the race re-run cap (decision 14.84).
     pub max_race_runs: NonZeroU32,
-    /// The wait before the first retry.
-    pub initial_backoff: std::time::Duration,
-    /// What each retry's wait is the last one's times (at least 1).
-    pub multiplier: f64,
-    /// The longest wait between retries, before its jitter.
-    pub max_backoff: std::time::Duration,
-    /// The most a wait is moved at random either side, as a fraction of
-    /// it (0 to 1), so retries of many failures do not land together.
-    pub jitter: f64,
+    /// The waits between retries and between a race's runs.
+    pub backoff: Backoff,
 }
 
 impl Default for OnRetryable {
@@ -260,10 +252,12 @@ impl Default for OnRetryable {
         OnRetryable {
             max_retries: 3,
             max_race_runs: DEFAULT_RACE_RUNS,
-            initial_backoff: std::time::Duration::from_millis(100),
-            multiplier: 2.0,
-            max_backoff: std::time::Duration::from_secs(5),
-            jitter: 0.2,
+            backoff: Backoff {
+                initial: std::time::Duration::from_millis(100),
+                multiplier: 2.0,
+                max: std::time::Duration::from_secs(5),
+                jitter: 0.2,
+            },
         }
     }
 }
@@ -273,25 +267,6 @@ pub use angzarr_ports::jitter::hasher_draw;
 #[cfg(target_arch = "wasm32")]
 #[path = "handle_wasm.test.rs"]
 mod wasm_contract;
-
-impl OnRetryable {
-    /// The wait before retry `retry` (from 0), moved by its jitter's
-    /// `draw` (in `[0, 1)`): `initial_backoff * multiplier^retry`, at most
-    /// `max_backoff`, then up to `jitter` of it either side
-    /// ([`angzarr_ports::jitter::jittered`]: a draw of 0 the least, 0.5
-    /// none). A multiplier below 1 is 1, a jitter outside `[0, 1]` the
-    /// nearer end.
-    pub fn backoff(&self, retry: u32, draw: f64) -> std::time::Duration {
-        let grown = self.initial_backoff.as_secs_f64()
-            * self
-                .multiplier
-                .max(1.0)
-                .powi(i32::try_from(retry).unwrap_or(i32::MAX));
-        let base = grown.min(self.max_backoff.as_secs_f64());
-        let base = std::time::Duration::try_from_secs_f64(base).unwrap_or(self.max_backoff);
-        angzarr_ports::jitter::jittered(base, self.jitter, draw)
-    }
-}
 
 /// What a command's handling answers (decision 14.124): accepted, with
 /// what its acceptance came to (`A`: a [`Handled`], or a SIMPLE call's
@@ -971,8 +946,7 @@ impl<'k> Kernel<'k> {
             if retries >= self.retry.max_retries {
                 return Err(KernelError::Store(unended(error)));
             }
-            let backoff = self.retry.backoff(retries, self.time.draw());
-            self.time.sleep(backoff).await;
+            self.time.backoff(&self.retry.backoff, retries).await;
             retries += 1;
         }
     }
@@ -989,8 +963,7 @@ impl<'k> Kernel<'k> {
         if !retryable || tries.retries >= self.retry.max_retries {
             return Err(failure);
         }
-        let backoff = self.retry.backoff(tries.retries, self.time.draw());
-        self.time.sleep(backoff).await;
+        self.time.backoff(&self.retry.backoff, tries.retries).await;
         tries.retries += 1;
         Ok(())
     }
@@ -1009,8 +982,9 @@ impl<'k> Kernel<'k> {
                 cap,
             }));
         }
-        let backoff = self.retry.backoff(tries.races - 1, self.time.draw());
-        self.time.sleep(backoff).await;
+        self.time
+            .backoff(&self.retry.backoff, tries.races - 1)
+            .await;
         Ok(())
     }
 
@@ -1779,8 +1753,7 @@ impl<'k> Kernel<'k> {
                 );
                 return Err(Report::of(&error));
             }
-            let backoff = self.retry.backoff(retries, self.time.draw());
-            self.time.sleep(backoff).await;
+            self.time.backoff(&self.retry.backoff, retries).await;
             retries += 1;
         }
     }
@@ -2343,8 +2316,9 @@ impl<'k> Run<'k> {
             return Err(Failure::Kernel(given_up));
         }
         log::contention(command.aggregate(), refused, log::Lost::Rerun);
-        let backoff = self.retry.backoff(tries.races - 1, self.time.draw());
-        self.time.sleep(backoff).await;
+        self.time
+            .backoff(&self.retry.backoff, tries.races - 1)
+            .await;
         Ok(true)
     }
 
@@ -2400,8 +2374,7 @@ impl<'k> Run<'k> {
             }
             return Ok(false);
         }
-        let backoff = self.retry.backoff(tries.retries, self.time.draw());
-        self.time.sleep(backoff).await;
+        self.time.backoff(&self.retry.backoff, tries.retries).await;
         tries.retries += 1;
         Ok(true)
     }
@@ -2979,8 +2952,7 @@ impl<'k> Run<'k> {
             let answered = call().await.map_err(route::from_handler);
             match &answered {
                 Err(error) if self.policy_retried(error) && retries < self.retry.max_retries => {
-                    let backoff = self.retry.backoff(retries, self.time.draw());
-                    self.time.sleep(backoff).await;
+                    self.time.backoff(&self.retry.backoff, retries).await;
                     retries += 1;
                 }
                 _ => return (answered, retries),

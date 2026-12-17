@@ -3,7 +3,7 @@
 //! over a state made by hand (no connection: the channel is lazy and never
 //! dialled).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use angzarr_bus::{Body, Credit, Delivery, OrderingKey, Scope};
 use angzarr_ports::contract::{edition_stream, page};
@@ -12,6 +12,7 @@ use angzarr_proto_transport_distributed::v1::AggregateFrom;
 use tonic::transport::Endpoint;
 
 use super::*;
+use crate::on_tokio::OnTokio;
 use crate::writer::{Asked, Then, Writer};
 
 /// How long a test waits for what must not come.
@@ -82,6 +83,7 @@ fn books_with(queue: Vec<Delivery>, settings: SubscribeSettings) -> Books<'stati
         state: Mutex::new(state),
         changed: Notify::new(),
         settings,
+        time: Box::leak(Box::new(OnTokio::new())),
     }
 }
 
@@ -113,6 +115,7 @@ async fn a_run_subscribes_each_aggregate_once_on_every_timeline_from_its_own_mar
     Subscribed {
         store,
         settings: SubscribeSettings::default(),
+        time: Arc::new(OnTokio::new()),
     }
     .open(opening(&scope, &marks, Start::Beginning))
     .await
@@ -138,6 +141,7 @@ async fn opened_now_an_unmarked_stream_is_subscribed_from_its_head() {
     Subscribed {
         store,
         settings: SubscribeSettings::default(),
+        time: Arc::new(OnTokio::new()),
     }
     .open(opening(&scope, &marks, Start::Now))
     .await
@@ -161,6 +165,7 @@ async fn received_events_are_delivered_in_order_and_a_repeat_is_dropped() {
     let transport = Subscribed {
         store,
         settings: SubscribeSettings::default(),
+        time: Arc::new(OnTokio::new()),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -192,6 +197,7 @@ async fn an_ended_subscription_resubscribes_from_what_was_received() {
     let transport = Subscribed {
         store,
         settings: SubscribeSettings::default(),
+        time: Arc::new(OnTokio::new()),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -224,6 +230,7 @@ async fn a_subscription_dropped_too_slow_resubscribes_from_its_cursors() {
     let transport = Subscribed {
         store,
         settings: SubscribeSettings::default(),
+        time: Arc::new(OnTokio::new()),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -255,6 +262,7 @@ async fn a_refused_resubscription_ends_the_run_in_an_error() {
     let transport = Subscribed {
         store,
         settings: SubscribeSettings::default(),
+        time: Arc::new(OnTokio::new()),
     };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
@@ -285,7 +293,7 @@ async fn a_stream_with_a_delivery_out_is_offered_no_other() {
 #[tokio::test]
 async fn an_event_behind_a_held_delivery_of_its_stream_waits_for_its_delay() {
     let feed = books(vec![received("a", 2)]);
-    let when = Instant::now() + Duration::from_secs(60);
+    let when = feed.time.now() + Duration::from_secs(60);
     feed.state()
         .queue
         .push_front((received("a", 1), Some(when)));
@@ -379,7 +387,7 @@ async fn a_delivery_held_without_a_delay_waits_the_hosts_held() {
     let feed = books_with(Vec::new(), settings);
     let token = received("a", 1);
     feed.state().out.insert(token.key.clone());
-    let settled = Instant::now();
+    let settled = feed.time.now();
     feed.settle(token, Settle::Held { after: None })
         .await
         .unwrap();
@@ -397,7 +405,7 @@ async fn a_delay_past_any_instant_holds_the_delivery_as_long_as_one_can() {
     let feed = books(Vec::new());
     let token = received("a", 1);
     feed.state().out.insert(token.key.clone());
-    let settled = Instant::now();
+    let settled = feed.time.now();
     feed.settle(
         token,
         Settle::Held {
@@ -428,19 +436,25 @@ async fn a_subscription_ended_again_and_again_backs_off_then_ends_the_run_in_its
     let settings = SubscribeSettings {
         resubscribe: angzarr_bus::RetryPolicy {
             cap: Some(2),
-            initial: Duration::from_millis(20),
-            multiplier: 2.0,
-            max: Duration::from_millis(40),
-            jitter: 0.0,
+            backoff: angzarr_bus::Backoff {
+                initial: Duration::from_millis(20),
+                multiplier: 2.0,
+                max: Duration::from_millis(40),
+                jitter: 0.0,
+            },
         },
         ..SubscribeSettings::default()
     };
-    let transport = Subscribed { store, settings };
+    let transport = Subscribed {
+        store,
+        settings,
+        time: Arc::new(OnTokio::new()),
+    };
     let feed = transport
         .open(opening(&scope, &[], Start::Beginning))
         .await
         .unwrap();
-    let began = Instant::now();
+    let began = tokio::time::Instant::now();
     let ended = tokio::time::timeout(Duration::from_secs(5), feed.next()).await;
     let Ok(Err(StoreError::Unavailable { cause, .. })) = ended else {
         panic!("the run ends in the writer's status, not {ended:?}");

@@ -27,6 +27,7 @@ use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
 
 use crate::config::Supervision;
+use angzarr_embedded::Backoff;
 
 /// What the supervisor does with a child whose health it has just seen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,23 +131,25 @@ impl Vitals {
     }
 }
 
-/// The restart backoff's delay `attempt` (0 the first), after gRPC's
-/// connection backoff (decision 14.164; `health.md` §8): `supervision`'s
-/// `initial_backoff_ms` times its `restart_backoff_multiplier` to the
-/// `attempt`, at most its `max_backoff_ms`, then moved either side by up
-/// to its `restart_backoff_jitter`'s fraction of that at random
-/// ([`angzarr_embedded::angzarr_ports::jitter::jittered`], every backoff's jitter),
-/// `draw` uniform in `[0, 1)` (0 the least, 0.5 none), to the
-/// millisecond.
+/// `supervision`'s restart backoff as the curve every backoff waits on,
+/// after gRPC's connection backoff (decision 14.164; `health.md` §8):
+/// from its `initial_backoff_ms`, times its `restart_backoff_multiplier`
+/// each restart, at most its `max_backoff_ms`, jittered by its
+/// `restart_backoff_jitter`.
+pub(crate) fn restart_backoff(supervision: &Supervision) -> Backoff {
+    Backoff {
+        initial: Duration::from_millis(supervision.initial_backoff_ms.get()),
+        multiplier: supervision.restart_backoff_multiplier.get(),
+        max: Duration::from_millis(supervision.max_backoff_ms.get()),
+        jitter: supervision.restart_backoff_jitter.get(),
+    }
+}
+
+/// The restart backoff's delay `attempt` (0 the first): its curve's
+/// ([`restart_backoff`], [`Backoff::delay`]), `draw` uniform in `[0, 1)`
+/// (0 the least, 0.5 none), to the millisecond.
 pub(crate) fn restart_delay(supervision: &Supervision, attempt: u32, draw: f64) -> Duration {
-    let initial = supervision.initial_backoff_ms.get() as f64;
-    let max = supervision.max_backoff_ms.get() as f64;
-    let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
-    let multiplier = supervision.restart_backoff_multiplier.get();
-    let base = (initial * multiplier.powi(exponent)).min(max) / 1_000.0;
-    let base = Duration::try_from_secs_f64(base).unwrap_or(Duration::MAX);
-    let jitter = supervision.restart_backoff_jitter.get();
-    let delay = angzarr_embedded::angzarr_ports::jitter::jittered(base, jitter, draw);
+    let delay = restart_backoff(supervision).delay(attempt, draw);
     // In whole milliseconds, as every supervision time is; a cast from a
     // float saturates, so no delay overflows.
     Duration::from_millis((delay.as_secs_f64() * 1_000.0).round() as u64)

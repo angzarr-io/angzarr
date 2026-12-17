@@ -524,10 +524,12 @@ fn quick() -> OnRetryable {
     OnRetryable {
         max_retries: 3,
         max_race_runs: angzarr_embedded::DEFAULT_RACE_RUNS,
-        initial_backoff: Duration::from_millis(5),
-        multiplier: 1.0,
-        max_backoff: Duration::from_millis(5),
-        jitter: 0.0,
+        backoff: angzarr_embedded::Backoff {
+            initial: Duration::from_millis(5),
+            multiplier: 1.0,
+            max: Duration::from_millis(5),
+            jitter: 0.0,
+        },
     }
 }
 

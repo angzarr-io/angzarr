@@ -80,10 +80,12 @@ fn three_runs() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
         max_race_runs: std::num::NonZeroU32::new(3).unwrap(),
-        initial_backoff: std::time::Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: std::time::Duration::from_secs(1),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: std::time::Duration::from_millis(10),
+            multiplier: 2.0,
+            max: std::time::Duration::from_secs(1),
+            jitter: 0.0,
+        },
     }
 }
 

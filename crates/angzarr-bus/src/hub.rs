@@ -1325,7 +1325,7 @@ where
             let state = run.lock();
             state.waited.get(&key(stream)).copied().unwrap_or_default()
         };
-        let mut step = self.shared.patience.wait(waited.tries);
+        let mut step = (self.shared.patience).wait(waited.tries, self.shared.timer.draw());
         if let Some(budget) = self.shared.budget {
             let left = budget.saturating_sub(waited.spent);
             if left.is_zero() {
@@ -1774,9 +1774,10 @@ where
                 }
                 Err(error) => error,
             };
-            let step = patience.wait(tries);
+            let step = patience.wait(tries, self.shared.timer.draw());
+            let ceiling = patience.backoff.base(tries) >= patience.backoff.max;
             tries = tries.saturating_add(1);
-            if !reported && step >= patience.max {
+            if !reported && ceiling {
                 reported = true;
                 let unstarted = Unstarted::MarksUnread {
                     subscription: run.pool.name.clone(),

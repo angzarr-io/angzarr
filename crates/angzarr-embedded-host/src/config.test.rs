@@ -368,10 +368,12 @@ fn the_retry_and_policy_settings_are_the_kernels() {
         OnRetryable {
             max_retries: 5,
             max_race_runs: std::num::NonZeroU32::new(4).unwrap(),
-            initial_backoff: Duration::from_millis(50),
-            multiplier: 3.0,
-            max_backoff: Duration::from_millis(1_000),
-            jitter: 0.5,
+            backoff: angzarr_embedded::Backoff {
+                initial: Duration::from_millis(50),
+                multiplier: 3.0,
+                max: Duration::from_millis(1_000),
+                jitter: 0.5,
+            },
         }
     );
     let mode = |m| on_handler_failure(m);

@@ -420,10 +420,12 @@ fn capped() -> OnRetryable {
     OnRetryable {
         max_retries: 3,
         max_race_runs: crate::DEFAULT_RACE_RUNS,
-        initial_backoff: std::time::Duration::from_millis(10),
-        multiplier: 3.0,
-        max_backoff: std::time::Duration::from_millis(50),
-        jitter: 0.5,
+        backoff: crate::Backoff {
+            initial: std::time::Duration::from_millis(10),
+            multiplier: 3.0,
+            max: std::time::Duration::from_millis(50),
+            jitter: 0.5,
+        },
     }
 }
 
@@ -452,10 +454,12 @@ fn retrying_is_on_by_default() {
         OnRetryable {
             max_retries: 3,
             max_race_runs: crate::DEFAULT_RACE_RUNS,
-            initial_backoff: Duration::from_millis(100),
-            multiplier: 2.0,
-            max_backoff: Duration::from_secs(5),
-            jitter: 0.2,
+            backoff: crate::Backoff {
+                initial: Duration::from_millis(100),
+                multiplier: 2.0,
+                max: Duration::from_secs(5),
+                jitter: 0.2,
+            },
         }
     );
 }

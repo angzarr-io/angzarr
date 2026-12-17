@@ -75,8 +75,9 @@ use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
-    self, Delivery, Feed, Following, Handler, Lost as _, MaybeSend, Opening, PullTransport, Pumped,
-    RetryPolicy, Served, Settle, Standing, Stop, StopHandle, StoreTransport, Subscription,
+    self, Backoff, Delivery, Feed, Following, Handler, Lost as _, MaybeSend, Opening,
+    PullTransport, Pumped, Served, Settle, Standing, Stop, StopHandle, StoreTransport,
+    Subscription,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -243,8 +244,7 @@ where
 /// wait 1.6 times the one before, at most 120 s, each moved up to a fifth
 /// either side at random (decision 14.164; angzarr-project's `health.md`
 /// §6; gRPC's `connection-backoff.md`).
-pub(crate) const REJOIN: RetryPolicy = RetryPolicy {
-    cap: None,
+pub(crate) const REJOIN: Backoff = Backoff {
     initial: Duration::from_secs(1),
     multiplier: 1.6,
     max: Duration::from_secs(120),
@@ -365,7 +365,7 @@ fn heard(report: &angzarr_bus::Report<'_>, received: &AtomicBool) {
 /// each failure logged, counted on `metrics` and told to `report`, the
 /// host's callback, which is told each serve's reports too.
 pub(crate) struct Rejoin<'r> {
-    pub(crate) backoff: RetryPolicy,
+    pub(crate) backoff: Backoff,
     pub(crate) time: &'r dyn Time,
     pub(crate) metrics: &'r dyn Metrics,
     pub(crate) report: &'r (dyn Fn(&Report<'_>) + Send + Sync),
@@ -393,9 +393,7 @@ impl Rejoin<'_> {
         if stop.is_fired() {
             return false;
         }
-        let mut waited = self
-            .time
-            .sleep(self.backoff.after(attempt, self.time.draw()));
+        let mut waited = self.time.backoff(&self.backoff, attempt);
         let mut fired = std::pin::pin!(stop.fired());
         std::future::poll_fn(|cx| {
             if fired.as_mut().poll(cx).is_ready() {

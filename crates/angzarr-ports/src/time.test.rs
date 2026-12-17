@@ -2,7 +2,7 @@
 
 use std::time::{Duration, SystemTime};
 
-use super::{Inert, Time};
+use super::{Backoff, Inert, Time};
 
 /// Poll `future` once, with a waker that does nothing.
 fn poll_once<F: std::future::Future + ?Sized>(
@@ -39,4 +39,62 @@ fn a_shared_time_is_the_time_it_shares() {
     assert_eq!(Time::now(&shared), SystemTime::UNIX_EPOCH);
     assert_eq!(Time::draw(&shared), 0.5);
     assert!(poll_once(Time::sleep(&shared, Duration::from_secs(1)).as_mut()).is_ready());
+}
+
+/// A curve as gRPC's connection backoff draws it: from a second, 1.6
+/// times each, at most two minutes, a fifth either side.
+fn grpc() -> Backoff {
+    Backoff {
+        initial: Duration::from_secs(1),
+        multiplier: 1.6,
+        max: Duration::from_secs(120),
+        jitter: 0.2,
+    }
+}
+
+/// Why: every retry of angzarr's waits on this one curve, so its growth
+/// and its ceiling are the contract: `initial * multiplier^n`, at most
+/// `max`, the ceiling held however many retries (an attempt past what an
+/// exponent holds included).
+#[test]
+fn a_curve_grows_by_its_multiplier_to_its_ceiling() {
+    let curve = grpc();
+    assert_eq!(curve.base(0), Duration::from_secs(1));
+    assert_eq!(curve.base(1), Duration::from_millis(1600));
+    assert_eq!(curve.base(2), Duration::from_millis(2560));
+    assert_eq!(curve.base(20), Duration::from_secs(120));
+    assert_eq!(curve.base(u32::MAX), Duration::from_secs(120));
+}
+
+/// Why: a multiplier below one (or not a number) would shrink each delay
+/// to nothing, a busy loop: it is one, every delay the first.
+#[test]
+fn a_multiplier_below_one_or_nan_is_one() {
+    for multiplier in [0.5, 0.0, -2.0, f64::NAN] {
+        let curve = Backoff {
+            multiplier,
+            ..grpc()
+        };
+        assert_eq!(curve.base(5), Duration::from_secs(1), "{multiplier}");
+    }
+}
+
+/// Why: jitter spreads many retries either side of the curve, never only
+/// shorter: a draw of 0 is the least (`1 - jitter` of it), 0.5 the
+/// curve's own, near 1 the most.
+#[test]
+fn a_delay_is_moved_either_side_by_its_draw() {
+    let curve = grpc();
+    assert_eq!(curve.delay(0, 0.0), Duration::from_millis(800));
+    assert_eq!(curve.delay(0, 0.5), Duration::from_secs(1));
+    assert_eq!(curve.delay(0, 1.0), Duration::from_millis(1200));
+}
+
+/// Why: a time waits out a curve's delay drawn from its own randomness:
+/// the inert time, drawing the middle and sleeping not at all, is done at
+/// once whatever the attempt.
+#[test]
+fn a_time_waits_out_a_curves_delay() {
+    let mut waited = Inert.backoff(&grpc(), 3);
+    assert!(poll_once(waited.as_mut()).is_ready());
 }

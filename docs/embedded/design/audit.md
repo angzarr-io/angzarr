@@ -1455,9 +1455,10 @@ ABORTED `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`) and is not dead-lettered:
 the caller holds it. A policy's own call failing retryably (its dispatch answering a
 retryable status) is run again the same way, and at its
 retries its trigger is dead-lettered with them. `Kernel::on_retryable(OnRetryable
-{ max_retries, max_race_runs, initial_backoff, multiplier, max_backoff,
-jitter })`: retry `n` (from 0) waits `initial_backoff * multiplier^n`, at
-most `max_backoff`, less up to `jitter` of it at random. On by default (3
+{ max_retries, max_race_runs, backoff })`: retry `n` (from 0) waits the
+`backoff` curve's delay `n` (angzarr-ports' `Backoff`, every backoff's:
+`initial * multiplier^n`, at most `max`, moved either side by up to
+`jitter` of it at random). On by default (3
 retries, from 100 ms, doubling, at most 5 s, a fifth at random; 10 race
 runs); `max_retries = 0` turns retrying off, and the race re-run cap is at
 least one run. `Kernel::time_with(&dyn Time)` sets the timer and the

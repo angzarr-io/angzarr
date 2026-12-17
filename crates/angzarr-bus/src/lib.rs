@@ -132,8 +132,9 @@ pub use transport::{
     Transport,
 };
 
-/// The host's time, which the bus waits on and draws its jitter from.
-pub use angzarr_ports::Time;
+/// The host's time, which the bus waits on and draws its jitter from, and
+/// the backoff curve its retry policy and patience wait on.
+pub use angzarr_ports::{Backoff, Time};
 /// The ports' bounds that differ by target, as the bus uses them.
 pub use angzarr_ports::{MaybeSend, MaybeSync};
 /// The wire types, as the bus names them.

@@ -179,8 +179,11 @@ impl Broken {
         };
         let retry = match self.is(Flaw::HoldsBugs) {
             true => RetryPolicy {
-                initial: Duration::from_millis(1),
-                max: Duration::from_millis(1),
+                backoff: angzarr_bus::Backoff {
+                    initial: Duration::from_millis(1),
+                    max: Duration::from_millis(1),
+                    ..retry().backoff
+                },
                 ..retry()
             },
             false => retry(),

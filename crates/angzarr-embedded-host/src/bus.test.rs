@@ -899,8 +899,7 @@ async fn a_serve_rejoins_on_the_hosts_own_backoff() {
         Box::new(seen.clone());
     let subscription =
         Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
-    let backoff = angzarr_embedded::angzarr_bus::RetryPolicy {
-        cap: None,
+    let backoff = angzarr_embedded::Backoff {
         initial: Duration::from_millis(30),
         multiplier: 1.0,
         max: Duration::from_millis(30),

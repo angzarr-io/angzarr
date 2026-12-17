@@ -5,7 +5,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus::RetryPolicy;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, Cause, EventStore, StoreError, StreamRef, Uuid, Write};
@@ -35,8 +34,7 @@ impl Time for Waited {
 }
 
 /// gRPC's connection backoff, with no jitter drawn.
-const BACKOFF: RetryPolicy = RetryPolicy {
-    cap: None,
+const BACKOFF: crate::Backoff = crate::Backoff {
     initial: Duration::from_secs(1),
     multiplier: 1.6,
     max: Duration::from_secs(120),

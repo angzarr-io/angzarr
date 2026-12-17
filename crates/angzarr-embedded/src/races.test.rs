@@ -282,7 +282,7 @@ impl Time for Waits {
 /// The kernel's backoffs before its first `n` re-runs, jitter drawn 0.5.
 fn backoffs(n: u32) -> Vec<Duration> {
     let retry = OnRetryable::default();
-    (0..n).map(|k| retry.backoff(k, 0.5)).collect()
+    (0..n).map(|k| retry.backoff.delay(k, 0.5)).collect()
 }
 
 /// A kernel retrying as `retry` says, waiting on `waits`.

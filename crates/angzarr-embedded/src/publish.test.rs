@@ -132,8 +132,11 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
     let (log, waits, measured) = (MemoryDeadLetters::new(), Waits::default(), Measured::new());
     let retry = crate::OnRetryable {
         max_retries: 1,
-        initial_backoff: Duration::from_millis(5),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(5),
+            jitter: 0.0,
+            ..crate::OnRetryable::default().backoff
+        },
         ..crate::OnRetryable::default()
     };
     let kernel = Kernel::new(&registry)

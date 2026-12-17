@@ -84,8 +84,8 @@ pub(crate) struct GivenUp<'a> {
 impl<'k> Publishing<'k> {
     /// `pages`, committed on `stream`, published; a publish that fails
     /// tried again up to `retry`'s `max_retries` times, retry `n` (from 0)
-    /// after [`OnRetryable::backoff`]`(n, time.draw())` waited out on
-    /// `time`. Given up ([`GivenUp`]) when its last attempt fails too.
+    /// after its backoff's delay `n` waited out on `time`
+    /// ([`Time::backoff`]). Given up ([`GivenUp`]) when its last attempt fails too.
     pub(crate) async fn committed<'a>(
         self,
         stream: &'a Cover,
@@ -105,8 +105,7 @@ impl<'k> Publishing<'k> {
                 // Not the last attempt: the next one answers in its place.
                 Err(_superseded) => {}
             }
-            let backoff = self.retry.backoff(retries, self.time.draw());
-            self.time.sleep(backoff).await;
+            self.time.backoff(&self.retry.backoff, retries).await;
             retries += 1;
         }
     }

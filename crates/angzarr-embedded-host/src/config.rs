@@ -121,10 +121,12 @@ pub fn on_retryable(retry: &RetryConfig) -> OnRetryable {
         // At least one run (decision 14.84): a config's 0 is one.
         max_race_runs: std::num::NonZeroU32::new(retry.max_race_runs)
             .unwrap_or(std::num::NonZeroU32::MIN),
-        initial_backoff: std::time::Duration::from_millis(retry.initial_backoff_ms),
-        multiplier: retry.multiplier,
-        max_backoff: std::time::Duration::from_millis(retry.max_backoff_ms),
-        jitter: retry.jitter,
+        backoff: angzarr_embedded::Backoff {
+            initial: std::time::Duration::from_millis(retry.initial_backoff_ms),
+            multiplier: retry.multiplier,
+            max: std::time::Duration::from_millis(retry.max_backoff_ms),
+            jitter: retry.jitter,
+        },
     }
 }
 

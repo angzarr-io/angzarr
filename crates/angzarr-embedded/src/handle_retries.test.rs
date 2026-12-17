@@ -29,10 +29,12 @@ fn deposit(n: u128, cents: i64) -> crate::v1::CommandBook {
 fn two_retries() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
-        initial_backoff: Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: Duration::from_secs(1),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: Duration::from_millis(10),
+            multiplier: 2.0,
+            max: Duration::from_secs(1),
+            jitter: 0.0,
+        },
         ..OnRetryable::default()
     }
 }

@@ -25,5 +25,9 @@ mod transport;
 #[path = "writer.test.rs"]
 mod writer;
 
+#[cfg(test)]
+#[path = "on_tokio.test.rs"]
+mod on_tokio;
+
 pub use remote::{Bearer, RemoteStore};
 pub use transport::{SubscribeSettings, SubscribeTransport};

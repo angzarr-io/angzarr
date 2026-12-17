@@ -2131,8 +2131,11 @@ mod refused {
     ) -> Bus<'h, FaultyStore<MemoryStore>> {
         let hour = Duration::from_secs(3600);
         let policy = angzarr_bus::RetryPolicy {
-            initial: hour,
-            max: hour,
+            backoff: angzarr_bus::Backoff {
+                initial: hour,
+                max: hour,
+                ..angzarr_bus::RetryPolicy::default().backoff
+            },
             ..angzarr_bus::RetryPolicy::default()
         };
         let host = Host::new(store, kernel, &Never, EVERY, FULL).pushed_by(store.inner());

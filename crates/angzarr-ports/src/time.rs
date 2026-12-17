@@ -7,7 +7,9 @@
 //!
 //! The host gives one implementation for the whole process: a tokio host
 //! one on its runtime's timer (angzarr-embedded-host's `TokioTime`), a
-//! browser one on its own timer, a test one it moves itself.
+//! browser one on its own timer, a test one it moves itself. [`Backoff`]
+//! is every retry's curve, its jitter drawn from [`Time::draw`] and its
+//! delay waited out on [`Time::sleep`] ([`Time::backoff`]).
 
 use std::time::{Duration, SystemTime};
 
@@ -33,6 +35,12 @@ pub trait Time: MaybeSend + MaybeSync {
     /// A draw uniform in `[0, 1)`: the jitter's randomness, and a minted
     /// id's.
     fn draw(&self) -> f64;
+
+    /// Waits out `curve`'s delay before retry `attempt` (from 0), its
+    /// jitter drawn from [`Time::draw`] ([`Backoff::delay`]).
+    fn backoff(&self, curve: &Backoff, attempt: u32) -> BoxFuture<'_, ()> {
+        self.sleep(curve.delay(attempt, self.draw()))
+    }
 }
 
 /// A borrowed time is the time it borrows.
@@ -85,6 +93,45 @@ impl Time for Inert {
 
     fn draw(&self) -> f64 {
         0.5
+    }
+}
+
+/// A backoff's curve: the delay before retry `n` (from 0) is `initial`
+/// times `multiplier` to the `n`, at most `max`, then moved at random
+/// either side by up to `jitter` (0 to 1) of it
+/// ([`jittered`](crate::jitter::jittered)), after gRPC's connection
+/// backoff (`connection-backoff.md`). Every backoff of angzarr's is one:
+/// the bus's retry policy and its patience, the embedded kernel's retries,
+/// an App's rejoin and kept writes, a host's restart backoff and the
+/// remote store's resubscription. How many retries there are, where any
+/// bound, is its user's, beside it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backoff {
+    /// The first retry's delay.
+    pub initial: Duration,
+    /// Each delay over the one before; below 1, or NaN, is 1.
+    pub multiplier: f64,
+    /// The longest delay, before its jitter.
+    pub max: Duration,
+    /// How far each delay is moved at random either side, as a fraction
+    /// of it, 0 to 1 (outside it, the nearer end; NaN, none).
+    pub jitter: f64,
+}
+
+impl Backoff {
+    /// The delay before retry `attempt` (from 0), before its jitter:
+    /// `initial * multiplier^attempt`, at most `max`.
+    pub fn base(&self, attempt: u32) -> Duration {
+        let exponent = i32::try_from(attempt).unwrap_or(i32::MAX);
+        let grown = self.initial.as_secs_f64() * self.multiplier.max(1.0).powi(exponent);
+        let capped = grown.min(self.max.as_secs_f64()).max(0.0);
+        Duration::try_from_secs_f64(capped).map_or(self.max, |delay| delay.min(self.max))
+    }
+
+    /// The delay before retry `attempt` (from 0), moved by `draw`
+    /// (uniform in `[0, 1)`: 0 the least, 0.5 none, near 1 the most).
+    pub fn delay(&self, attempt: u32, draw: f64) -> Duration {
+        crate::jitter::jittered(self.base(attempt), self.jitter, draw)
     }
 }
 

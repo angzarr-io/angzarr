@@ -885,10 +885,12 @@ async fn every_delivery_waiting_on_a_held_stream_is_held_for_the_retry_delay() {
     let script = Scripted::new([reference(1), reference(2)]);
     let policy = RetryPolicy {
         cap: None,
-        initial: Duration::from_millis(200),
-        multiplier: 2.0,
-        max: Duration::from_secs(10),
-        jitter: 0.0,
+        backoff: angzarr_bus::Backoff {
+            initial: Duration::from_millis(200),
+            multiplier: 2.0,
+            max: Duration::from_secs(10),
+            jitter: 0.0,
+        },
     };
     let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 2);
@@ -922,7 +924,10 @@ async fn a_held_delay_is_jittered_either_side_by_the_hosts_draw() {
         rig.spy.failing.lock().unwrap().push(0);
         let script = Scripted::new([reference(0)]);
         let policy = RetryPolicy {
-            jitter: 0.2,
+            backoff: angzarr_bus::Backoff {
+                jitter: 0.2,
+                ..delayed(Duration::from_millis(200)).backoff
+            },
             ..delayed(Duration::from_millis(200))
         };
         let mut hub = rig.hub_timed(script.clone(), Drawn(draw)).retrying(policy);
@@ -950,10 +955,12 @@ async fn a_stream_held_at_a_failure_is_named_until_its_position_moves() {
     let script = Scripted::new([reference(1)]);
     let policy = RetryPolicy {
         cap: None,
-        initial: Duration::from_millis(200),
-        multiplier: 1.0,
-        max: Duration::from_secs(1),
-        jitter: 0.0,
+        backoff: angzarr_bus::Backoff {
+            initial: Duration::from_millis(200),
+            multiplier: 1.0,
+            max: Duration::from_secs(1),
+            jitter: 0.0,
+        },
     };
     let mut hub = rig.hub(script).retrying(policy);
     rig.project(&mut hub, "projector", 1);
@@ -990,10 +997,12 @@ async fn a_held_event_is_not_handed_again_before_its_retry_delay_whatever_arrive
     let delay = Duration::from_millis(200);
     let policy = RetryPolicy {
         cap: None,
-        initial: delay,
-        multiplier: 2.0,
-        max: Duration::from_secs(10),
-        jitter: 0.0,
+        backoff: angzarr_bus::Backoff {
+            initial: delay,
+            multiplier: 2.0,
+            max: Duration::from_secs(10),
+            jitter: 0.0,
+        },
     };
     let mut hub = rig.hub(script).retrying(policy);
     rig.project(&mut hub, "projector", 2);
@@ -1045,10 +1054,12 @@ async fn a_held_event_is_handed_again_after_one_retry_delay_not_two() {
 fn delayed(delay: Duration) -> RetryPolicy {
     RetryPolicy {
         cap: None,
-        initial: delay,
-        multiplier: 2.0,
-        max: Duration::from_secs(10),
-        jitter: 0.0,
+        backoff: angzarr_bus::Backoff {
+            initial: delay,
+            multiplier: 2.0,
+            max: Duration::from_secs(10),
+            jitter: 0.0,
+        },
     }
 }
 
@@ -1554,9 +1565,12 @@ fn tracked<'r>(rig: &'r Rig, script: Scripted, tracker: &Arc<Counting>) -> impl 
 /// 1, 2, 4, then 8 ms each.
 fn brief() -> angzarr_bus::Patience {
     angzarr_bus::Patience {
-        initial: Duration::from_millis(1),
-        multiplier: 2.0,
-        max: Duration::from_millis(8),
+        backoff: angzarr_bus::Backoff {
+            initial: Duration::from_millis(1),
+            multiplier: 2.0,
+            max: Duration::from_millis(8),
+            ..angzarr_bus::Patience::default().backoff
+        },
         ..angzarr_bus::Patience::default()
     }
 }
@@ -1616,8 +1630,11 @@ async fn an_endless_patience_retries_in_place_until_stopped() {
     let rig = Rig::with(4).await;
     rig.probe.recovery_down.store(true, Ordering::SeqCst);
     let endless = angzarr_bus::Patience {
-        initial: Duration::MAX,
-        max: Duration::MAX,
+        backoff: angzarr_bus::Backoff {
+            initial: Duration::MAX,
+            max: Duration::MAX,
+            ..angzarr_bus::Patience::default().backoff
+        },
         ..angzarr_bus::Patience::default()
     };
     let script = Scripted::new([reference(3)]);
@@ -1858,10 +1875,12 @@ async fn a_letter_that_meets_a_lost_store_ends_the_serve_and_is_never_asked_agai
     let script = Scripted::new([reference(2)]);
     let policy = RetryPolicy {
         cap: Some(1),
-        initial: Duration::from_millis(1),
-        multiplier: 1.0,
-        max: Duration::from_millis(1),
-        jitter: 0.0,
+        backoff: angzarr_bus::Backoff {
+            initial: Duration::from_millis(1),
+            multiplier: 1.0,
+            max: Duration::from_millis(1),
+            jitter: 0.0,
+        },
     };
     let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 1);
@@ -1882,10 +1901,12 @@ async fn a_predecessor_the_store_lacks_is_a_loss_dead_lettered_at_the_cap() {
     let script = Scripted::new([reference(2)]);
     let policy = RetryPolicy {
         cap: Some(1),
-        initial: Duration::from_millis(1),
-        multiplier: 1.0,
-        max: Duration::from_millis(1),
-        jitter: 0.0,
+        backoff: angzarr_bus::Backoff {
+            initial: Duration::from_millis(1),
+            multiplier: 1.0,
+            max: Duration::from_millis(1),
+            jitter: 0.0,
+        },
     };
     let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 1);
@@ -2062,10 +2083,12 @@ async fn a_letter_that_cannot_be_kept_is_retried_in_the_hub() {
     let script = Scripted::new([reference(2)]);
     let policy = RetryPolicy {
         cap: Some(1),
-        initial: Duration::from_millis(1),
-        multiplier: 1.0,
-        max: Duration::from_millis(1),
-        jitter: 0.0,
+        backoff: angzarr_bus::Backoff {
+            initial: Duration::from_millis(1),
+            multiplier: 1.0,
+            max: Duration::from_millis(1),
+            jitter: 0.0,
+        },
     };
     let mut hub = rig.hub(script.clone()).retrying(policy);
     rig.project(&mut hub, "projector", 1);

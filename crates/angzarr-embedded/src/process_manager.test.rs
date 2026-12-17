@@ -1253,7 +1253,7 @@ mod races {
 
     /// The kernel's backoffs before its first `n` re-runs, jitter drawn 0.5.
     fn backoffs(n: u32) -> Vec<std::time::Duration> {
-        (0..n).map(|k| capped(1).backoff(k, 0.5)).collect()
+        (0..n).map(|k| capped(1).backoff.delay(k, 0.5)).collect()
     }
 
     /// `payload` handled over `store`, retrying as `retry` says, waiting
@@ -1921,7 +1921,7 @@ mod retries {
         let (store, waits) = (MemoryStore::new(), Waits::default());
         assert_eq!(run_retrying(&store, answers, &waits), 3);
         let retry = OnRetryable::default();
-        let backoffs = vec![retry.backoff(0, 0.5), retry.backoff(1, 0.5)];
+        let backoffs = vec![retry.backoff.delay(0, 0.5), retry.backoff.delay(1, 0.5)];
         assert_eq!(waits.waited(), backoffs, "backed off longer each retry");
         assert_eq!(
             pages(&store, &instance(None)).len(),
@@ -1991,7 +1991,7 @@ mod retries {
         let (calls, letters) = refused_retrying(&store, Some(2), &waits);
         assert_eq!(calls, 3);
         let retry = OnRetryable::default();
-        let backoffs = vec![retry.backoff(0, 0.5), retry.backoff(1, 0.5)];
+        let backoffs = vec![retry.backoff.delay(0, 0.5), retry.backoff.delay(1, 0.5)];
         assert_eq!(waits.waited(), backoffs, "backed off longer each retry");
         assert!(letters.is_empty(), "{letters:?}");
         assert_eq!(

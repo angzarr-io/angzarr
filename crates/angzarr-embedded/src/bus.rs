@@ -312,10 +312,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         let retry = host.kernel.retryable();
         let policy = host.retry.unwrap_or(RetryPolicy {
             cap: (retry.max_retries > 0).then_some(retry.max_retries),
-            initial: retry.initial_backoff,
-            multiplier: retry.multiplier,
-            max: retry.max_backoff,
-            jitter: retry.jitter,
+            backoff: retry.backoff,
         });
         let reads = StoreRead::new(host.store);
         let hub = Hub::reading(transport, host.store, dispatch, reads, host.time);

@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use crate::remote::{cursor, unavailable};
 use crate::RemoteStore;
@@ -19,7 +19,7 @@ use angzarr_bus::{
     Body, Delivery, Feed, MaybeSend, Opening, OrderingKey, PullTransport, Pumped, RetryPolicy,
     Settle, Sink, Start, Stop, Transport,
 };
-use angzarr_ports::{ListStreams, StoreError};
+use angzarr_ports::{ListStreams, StoreError, Time};
 use angzarr_proto::v1::{Cover, EventBook};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt, StreamMap};
@@ -42,8 +42,8 @@ pub struct SubscribeSettings {
     pub held: Duration,
     /// How a subscription the writer ended is subscribed again, by the
     /// bus's retry policy: the `n`th end in a row with no new event
-    /// received since waits the policy's delay after attempt `n` (no
-    /// jitter: the transport draws none), and an end with the writer's
+    /// received since waits the policy's backoff's delay `n`, its jitter
+    /// drawn from the host's time ([`Time::backoff`]), and an end with the writer's
     /// status at the policy's cap ends the run in that status, so the host
     /// is told why the writer keeps ending it. An end without a status
     /// never ends the run: it is subscribed again after the same delays,
@@ -66,10 +66,12 @@ impl SubscribeSettings {
     /// events first, so that is never a run's end.
     pub const DEFAULT_RESUBSCRIBE: RetryPolicy = RetryPolicy {
         cap: Some(7),
-        initial: Duration::from_millis(100),
-        multiplier: 2.0,
-        max: Duration::from_secs(5),
-        jitter: 0.0,
+        backoff: angzarr_ports::Backoff {
+            initial: Duration::from_millis(100),
+            multiplier: 2.0,
+            max: Duration::from_secs(5),
+            jitter: 0.0,
+        },
     };
 }
 
@@ -106,18 +108,25 @@ pub struct SubscribeTransport {
 
 impl SubscribeTransport {
     /// A transport over `store` (where the bus reads, too), on the default
-    /// [`SubscribeSettings`].
-    pub fn new(store: &RemoteStore) -> SubscribeTransport {
-        SubscribeTransport::with(store, SubscribeSettings::default())
+    /// [`SubscribeSettings`], waiting and drawing on `time`, the host's.
+    pub fn new(store: &RemoteStore, time: Arc<dyn Time>) -> SubscribeTransport {
+        SubscribeTransport::with(store, SubscribeSettings::default(), time)
     }
 
     /// A transport over `store` (where the bus reads, too), paced as
-    /// `settings` say.
-    pub fn with(store: &RemoteStore, settings: SubscribeSettings) -> SubscribeTransport {
+    /// `settings` say, waiting and drawing on `time`, the host's: a held
+    /// delivery's delay and a resubscription's backoff are waited out on
+    /// it, and the backoff's jitter is drawn from it.
+    pub fn with(
+        store: &RemoteStore,
+        settings: SubscribeSettings,
+        time: Arc<dyn Time>,
+    ) -> SubscribeTransport {
         SubscribeTransport {
             pumped: Pumped::new(Subscribed {
                 store: store.clone(),
                 settings,
+                time,
             }),
         }
     }
@@ -140,6 +149,7 @@ impl Transport for SubscribeTransport {
 struct Subscribed {
     store: RemoteStore,
     settings: SubscribeSettings,
+    time: Arc<dyn Time>,
 }
 
 impl PullTransport for Subscribed {
@@ -170,6 +180,7 @@ impl PullTransport for Subscribed {
             state: Mutex::new(state),
             changed: Notify::new(),
             settings: self.settings,
+            time: &*self.time,
         };
         for at in 0..feed.aggregates.len() {
             feed.join(at).await?;
@@ -207,8 +218,9 @@ struct State {
     /// the opening, then past each event received.
     received: BTreeMap<OrderingKey, (Cover, u64)>,
     /// Deliveries not yet handed out, in arrival order, each with the
-    /// instant before which it is not offered (a held one's delay).
-    queue: VecDeque<(Delivery, Option<Instant>)>,
+    /// time, on the host's clock, before which it is not offered (a held
+    /// one's delay).
+    queue: VecDeque<(Delivery, Option<SystemTime>)>,
     /// The streams with a delivery out, unsettled.
     out: BTreeSet<OrderingKey>,
     /// Each subscription's ends in a row (by index) with no new event
@@ -228,11 +240,14 @@ struct Books<'s> {
     /// A settlement freed a stream or returned a delivery.
     changed: Notify,
     settings: SubscribeSettings,
+    /// The host's time: what a delay is waited out on and a backoff's
+    /// jitter drawn from.
+    time: &'s dyn Time,
 }
 
-/// `after` past `now`, or, past the furthest instant the clock holds
-/// (a retry policy with no ceiling), as far as an instant can be.
-fn due(now: Instant, after: Duration) -> Instant {
+/// `after` past `now`, or, past the furthest time the clock holds (a
+/// retry policy with no ceiling), as far as a time can be.
+fn due(now: SystemTime, after: Duration) -> SystemTime {
     let mut wait = after;
     loop {
         if let Some(when) = now.checked_add(wait) {
@@ -279,11 +294,11 @@ impl Books<'_> {
 
     /// The first queued delivery whose stream has none out and whose delay
     /// has passed, handed out; else, when one waits on its delay, the
-    /// instant the earliest becomes due.
-    fn ready(&self) -> Result<Delivery, Option<Instant>> {
+    /// time the earliest becomes due.
+    fn ready(&self) -> Result<Delivery, Option<SystemTime>> {
+        let now = self.time.now();
         let mut guard = self.state();
         let state = &mut *guard;
-        let now = Instant::now();
         let mut due = None;
         let mut backing_off = BTreeSet::new();
         let mut found = None;
@@ -296,7 +311,7 @@ impl Books<'_> {
                     // Nothing of its stream is offered before it: a later
                     // event would have the hub recover this one at once.
                     backing_off.insert(queued.key.clone());
-                    due = Some(due.map_or(*when, |earliest: Instant| earliest.min(*when)));
+                    due = Some(due.map_or(*when, |earliest: SystemTime| earliest.min(*when)));
                 }
                 _ => {
                     found = Some(at);
@@ -362,7 +377,7 @@ impl Books<'_> {
         if let Some(status) = status.filter(|_| policy.last(ends)) {
             return Err(unavailable(&status));
         }
-        tokio::time::sleep(policy.after(ends, 0.0)).await;
+        self.time.backoff(&policy.backoff, ends).await;
         self.join(at).await
     }
 }
@@ -385,7 +400,10 @@ impl Feed for Books<'_> {
             let reading = !self.holds_enough();
             let delay = async {
                 match due {
-                    Some(when) => tokio::time::sleep_until(when.into()).await,
+                    Some(when) => {
+                        let left = when.duration_since(self.time.now()).unwrap_or_default();
+                        self.time.sleep(left).await;
+                    }
                     None => std::future::pending().await,
                 }
             };
@@ -420,7 +438,7 @@ impl Feed for Books<'_> {
             // Offered again once it has waited, its stream kept in order so
             // nothing of the stream overtakes it. The wait is its own, never
             // the settlement's: a stop is not made to wait for it.
-            let when = due(Instant::now(), after.unwrap_or(self.settings.held));
+            let when = due(self.time.now(), after.unwrap_or(self.settings.held));
             state.queue.push_front((token.clone(), Some(when)));
         }
         state.out.remove(&token.key);

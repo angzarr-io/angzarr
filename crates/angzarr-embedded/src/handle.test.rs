@@ -2829,7 +2829,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().initial_backoff],
+        [crate::OnRetryable::default().backoff.initial],
         "run again once, after the first backoff"
     );
     assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
@@ -2870,7 +2870,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     );
     assert_eq!(
         *waits.0.lock().unwrap(),
-        [crate::OnRetryable::default().initial_backoff],
+        [crate::OnRetryable::default().backoff.initial],
         "run again once, after the first backoff"
     );
     assert!(log.lines().is_empty(), "{:?}", log.lines());
