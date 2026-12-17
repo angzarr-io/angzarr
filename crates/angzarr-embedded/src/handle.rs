@@ -709,10 +709,10 @@ impl<'k> Kernel<'k> {
         port.park_letters(None, Some(park)).await
     }
 
-    /// Whether event handler `component`, `held` of its streams held by
-    /// its letters, is halted (decisions 14.163 and 14.165): from when they
-    /// reach its failure setting's halt until none holds it. What a host
-    /// reports as HALTED.
+    /// Whether event handler `component`, `held` of its streams parked (its
+    /// park marks), is halted (decisions 14.163, 14.165 and 14.168): from
+    /// when they reach its failure setting's halt until none is parked.
+    /// What a host reports as HALTED.
     pub fn halted(&self, component: &str, held: usize) -> bool {
         let setting = self.failure_setting(component);
         (self.memory).halted(component, (setting, held), self.metrics)

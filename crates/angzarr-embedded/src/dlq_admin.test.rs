@@ -198,6 +198,61 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
     assert!(again.caught_up.is_none(), "nothing released");
 }
 
+/// A second letter of the projector's on account 1, keyed by a command id,
+/// written into account 1's park mark beside the first: the stream parked
+/// by two letters (decision 14.168: a mark is a set of letters).
+fn second_park(parked: &Parked) -> LetterId {
+    let account = cover("account", 1);
+    let mut letter = parked.letter().letter;
+    letter.at = DeadLetterAt::Command(angzarr_ports::Uuid::from_bytes([9; 16]));
+    let parks = [angzarr_ports::Park {
+        stream: angzarr_ports::StreamRef::try_from(&account).unwrap(),
+        letter: 0,
+    }];
+    let letters = [letter];
+    let write = Write {
+        dead_letters: &letters,
+        parks: &parks,
+        ..Write::by("summary")
+    };
+    EventStore::write(&parked.store, write).ready().unwrap();
+    let mark = DeadLetterStore::park_mark(&parked.store, "summary", sref(&account));
+    let mark = mark.ready().unwrap();
+    assert_eq!(mark.len(), 2, "parked by both: {mark:?}");
+    *mark.last().unwrap()
+}
+
+/// Decision 14.168 (event-receivers.md §2): a stream is released when its
+/// park mark empties, and not before. Deleting one of two letters parking
+/// account 1 hands nothing, the stream still parked by the other; deleting
+/// the other releases it, and what waited runs at once, in order. Guards a
+/// release read from the deleted letter alone, which hands the stream's
+/// events while another letter still parks it.
+#[test]
+fn a_stream_parked_by_two_letters_is_released_when_its_mark_empties() {
+    let parked = Parked::new(OnHandlerFailure::Park);
+    let first = parked.letter();
+    let second = second_park(&parked);
+    parked.projector.mended();
+    let kernel = parked.kernel();
+    let deleted = (kernel.delete_dead_letter(&parked.store, first.id, &at(30))).ready();
+    assert_eq!(deleted.unwrap().answer, Deleted::Removed);
+    assert!(
+        parked.projector.seen_on(&cover("account", 1)).is_empty(),
+        "still parked by the second letter: nothing handed"
+    );
+    let deleted = (kernel.delete_dead_letter(&parked.store, second, &at(31))).ready();
+    let deleted = deleted.unwrap();
+    assert!(matches!(deleted.caught_up, Some(Ok(_))), "{deleted:?}");
+    let past = letter_past(&first);
+    assert_eq!(
+        parked.projector.seen_on(&cover("account", 1)),
+        (past..4).collect::<Vec<_>>(),
+        "released: what waited handed at once, in order"
+    );
+    assert_eq!(parked.position(1), 4);
+}
+
 /// `diagnostic`'s args, each by name, its value as text.
 fn texts(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
     use crate::v1::diagnostic_arg::Value;
