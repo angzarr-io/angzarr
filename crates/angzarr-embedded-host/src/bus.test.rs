@@ -827,13 +827,16 @@ impl angzarr_embedded::Time for Held {
 /// gRPC's connection backoff (1 s, then 1.6 times longer, moved up to a
 /// fifth either side at random) waited out on the host's timer; meanwhile its
 /// handler is not served and the runtime stays ready; each failure is
-/// counted (`angzarr.serve_failed`, per subscription and reason). No serve
-/// attached before the rejoin, so the rejoin is the subscription's first
-/// serve, which saves the feed's position as its restart cursor and
-/// catches nothing up: what the handler is owed is handed by the rejoined
-/// serve at a catch-up an operator triggers ([`App::catch_up`]).
+/// counted (`angzarr.serve_failed`, per subscription and reason). The
+/// first serve saved the feed's position as the subscription's restart
+/// cursor before its transport failed to open (the cursor is taken before
+/// the transport opens), and the event is committed after it while no
+/// serve runs: the rejoin hands it by itself, as any start hands what
+/// changed since the cursor, and a catch-up an operator triggers after it
+/// finds the handler level, so the event is handed once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
+    use angzarr_ports::{FeedCursors as _, PositionStore as _};
     let store = MemoryStore::new();
     let seen = Seen::default();
     let held = Held::default();
@@ -851,6 +854,8 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         .await
         .expect("the bus serves");
     let standing = app.standing().expect("it serves a bus");
+    let name = "projector-table-seen";
+    until(|| futures_ready(store.feed_cursor(name)).unwrap().is_some()).await;
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
         .await
         .expect("handled");
@@ -864,15 +869,26 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
     held.go.notify_one();
     until(|| held.waits.lock().unwrap().len() == 2).await;
     held.go.notify_one();
-    within(standing.wait("projector-table-seen")).await;
-    assert!(seen.pages().is_empty(), "the rejoin caught nothing up");
+    within(standing.wait(name)).await;
+    // The rejoin's handing is done once its position landed: the
+    // catch-up after it finds the handler level.
+    let table = cover("table");
+    let at = angzarr_ports::PositionKey {
+        handler: name,
+        stream: angzarr_ports::StreamRef::try_from(&table).expect("a stream"),
+    };
+    until(|| futures_ready(store.position(at)).unwrap() == 1).await;
     let stream = angzarr_embedded::CatchUpScope::Stream(cover("table"));
     let at = sampled(2);
-    let caught = app.catch_up(&(), "projector-table-seen", stream, &at);
+    let caught = app.catch_up(&(), name, stream, &at);
     let caught = caught.await.expect("answered");
     let outcomes: Vec<_> = caught.iter().map(|c| c.outcome).collect();
-    assert_eq!(outcomes, [angzarr_embedded::CatchUpOutcome::CaughtUp]);
-    assert_eq!(seen.pages().len(), 1, "what it is owed, by the catch-up");
+    assert_eq!(outcomes, [angzarr_embedded::CatchUpOutcome::Level]);
+    assert_eq!(
+        seen.pages().len(),
+        1,
+        "what it is owed, by the rejoin, once"
+    );
 
     // The transport's failure, as the bus carries it: the store's
     // unavailable, under its code.
