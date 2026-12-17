@@ -1713,6 +1713,13 @@ impl crate::angzarr_router::router::PositionKeeper for SelfPositioned {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ClearResponse, CodedError>> {
         Box::pin(std::future::ready(Ok(cpb::ClearResponse {})))
     }
+
+    fn advance<'a>(
+        &'a self,
+        _: &'a cpb::AdvanceRequest,
+    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::AdvanceResponse, CodedError>> {
+        Box::pin(std::future::ready(Ok(cpb::AdvanceResponse {})))
+    }
 }
 
 /// The registry with `projector` registered for the accounts, keeping its
