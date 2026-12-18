@@ -298,6 +298,16 @@ fn served_under(
     store: &MemoryStore,
     registry: &Registry,
     db: &Arc<Mutex<Db>>,
+    under: (OnHandlerFailure, crate::OnRetryable),
+) -> Served {
+    serve_on(store, registry, db, under).ready()
+}
+
+/// [`served_under`] over any store.
+async fn serve_on<S: crate::Store>(
+    store: &S,
+    registry: &Registry,
+    db: &Arc<Mutex<Db>>,
     (mode, retry): (OnHandlerFailure, crate::OnRetryable),
 ) -> Served {
     let (handle, stop) = angzarr_bus::stop();
@@ -322,7 +332,7 @@ fn served_under(
     };
     let ended = Ingest::new(store, &kernel)
         .serve(INGESTER, stop, report)
-        .ready();
+        .await;
     Served {
         ended,
         reports: reports.into_inner().unwrap(),
@@ -739,4 +749,47 @@ fn every_ask_carries_the_stores_identity() {
     assert_eq!(ended, Ok(Ingested::Stopped));
     let stamp = Some(crate::v1::Uuid::from_bytes([9; 16]));
     assert_eq!(db.lock().unwrap().stamped, [stamp.clone(), stamp]);
+}
+
+/// The letters `store` keeps, store-wide, each its letter as kept.
+async fn kept_letters<S: crate::DeadLetterStore>(store: &S) -> Vec<crate::v1::AngzarrDeadLetter> {
+    let kept = store.kept_letters(None, usize::MAX).await.unwrap();
+    kept.into_iter().map(|kept| kept.letter.letter).collect()
+}
+
+/// WHY: the ingester's bug is dead-lettered (decision 14.173), and a
+/// letter only the log holds cannot be listed, deleted or replayed by the
+/// DLQ admin, nor hold a park across a restart. A fact with no root names
+/// no stream and its serve no trigger, so it is kept at the no-origin
+/// place, by its fact id: the store keeps the letter the log raised.
+#[test]
+fn the_letter_of_a_fact_with_no_root_is_kept_in_the_store() {
+    let (served, store, _) = rootless_pi_3(OnHandlerFailure::Park);
+
+    lettered_pi_3(&served);
+    assert_eq!(kept_letters(&store).ready(), served.letters);
+}
+
+/// WHY: escalation 2 of the ingester's build: SQLite keeps a letter about a
+/// fact with no root as the memory store does, at the no-origin place; a
+/// store that refused it would leave the ingester's bug in the log alone.
+#[tokio::test]
+async fn sqlite_keeps_the_letter_of_a_fact_with_no_root() {
+    let store = angzarr_store_sqlite::SqliteStore::over(
+        angzarr_store_sqlite::connect::in_memory(&Default::default())
+            .await
+            .unwrap(),
+    );
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        rootless: Some(3),
+        ..Db::default()
+    }));
+    let registry = with_payments(&db);
+    let under = (OnHandlerFailure::Park, no_retries());
+
+    let served = serve_on(&store, &registry, &db, under).await;
+
+    lettered_pi_3(&served);
+    assert_eq!(kept_letters(&store).await, served.letters);
 }
