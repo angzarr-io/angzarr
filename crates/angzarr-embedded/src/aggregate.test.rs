@@ -371,8 +371,7 @@ mod tx {
         registry.declared_policy(Probing).unwrap();
         let log = MemoryDeadLetters::new();
         let clock = crate::toys::Clock::at(50);
-        let kernel =
-            crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
+        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -546,7 +545,7 @@ mod tx {
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
         let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
 
-        let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
         kernel
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready()
@@ -578,9 +577,9 @@ mod tx {
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let reports = crate::testing::Reports::new();
-        let refusing = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
-            .reporting_to(&reports);
+        let reports = crate::toys::Reports::new();
+        let refusing =
+            crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
         let handled = refusing
             .handle::<Account, _>(&store, deposit(), &at(50))
             .ready();

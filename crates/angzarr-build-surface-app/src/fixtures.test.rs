@@ -11,8 +11,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
+use angzarr_embedded::Driven;
+use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::markup::{self, DomainMessage};
-use angzarr_embedded::testing::{Driven, MemoryStore, Reports, block_on_ready};
+use angzarr_embedded::testing::{MemoryStore, block_on_ready};
 use angzarr_embedded::v1::{
     ClientProvenance, CommandBook, CommandPage, Cover, EventPage, Uuid, command_page,
 };
@@ -204,7 +206,7 @@ pub fn reported<D: Aggregate>(
             ..angzarr_embedded::OnRetryable::default()
         },
     ))
-    .reporting_to(reports);
+    .told(reports.told());
     block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n)))
 }
 
@@ -310,5 +312,48 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
             return out;
         }
         std::thread::park();
+    }
+}
+
+/// The failures each drive of a [`Driven`] reported, kept in the order
+/// reported ([`Reports::told`] is its observer): a reaction's failure is
+/// read here, never in a call's answer.
+pub(crate) struct Reports {
+    kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
+    told: Box<angzarr_embedded::Told>,
+}
+
+impl Reports {
+    /// Nothing reported yet.
+    pub(crate) fn new() -> Reports {
+        let kept = Arc::<Mutex<Vec<angzarr_bus::Failed>>>::default();
+        let keeping = Arc::clone(&kept);
+        let told = move |report: &angzarr_bus::Report<'_>| {
+            if let angzarr_bus::Report::Failed(failed) = report {
+                keeping.lock().unwrap().push((*failed).clone());
+            }
+        };
+        Reports {
+            kept,
+            told: Box::new(told),
+        }
+    }
+
+    /// The observer a [`Driven`] is told its reports by.
+    pub(crate) fn told(&self) -> &angzarr_embedded::Told {
+        &*self.told
+    }
+
+    /// Every failure reported, in order.
+    pub(crate) fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.kept.lock().unwrap().clone()
+    }
+
+    /// The failures of subscription `name`, in order.
+    pub(crate) fn of(&self, name: &str) -> Vec<angzarr_bus::Failed> {
+        let failed = self.failed().into_iter();
+        failed
+            .filter(|failed| failed.subscription == name)
+            .collect()
     }
 }

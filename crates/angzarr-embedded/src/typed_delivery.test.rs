@@ -370,7 +370,7 @@ fn tally(by: i64, n: u8) -> (CommandBook, Sampled) {
 
 /// `book` handled by `registry`'s kernel over `store`, accepted.
 fn handle(registry: &Registry, store: &MemoryStore, (book, sampled): (CommandBook, Sampled)) {
-    let kernel = crate::testing::Driven::new(Kernel::new(registry));
+    let kernel = crate::Driven::new(Kernel::new(registry));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");

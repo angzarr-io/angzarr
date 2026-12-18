@@ -136,13 +136,13 @@ fn handled(
     Result<crate::Answer, Failure<std::convert::Infallible>>,
     Vec<angzarr_bus::Failed>,
 ) {
-    let (log, reports) = (MemoryDeadLetters::new(), crate::testing::Reports::new());
+    let (log, reports) = (MemoryDeadLetters::new(), crate::toys::Reports::new());
     let kernel = Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries())
         .on_handler_failure(crate::OnHandlerFailure::Skip);
-    let answered = crate::testing::Driven::serving(kernel)
-        .reporting_to(&reports)
+    let answered = crate::Driven::serving(kernel)
+        .told(reports.told())
         .handle::<Account, _>(store, book, &at(seconds))
         .ready();
     (answered, reports.failed())
@@ -158,9 +158,9 @@ fn driven(
     book: CommandBook,
     seconds: i64,
 ) -> Vec<angzarr_bus::Failed> {
-    let (log, reports) = (MemoryDeadLetters::new(), crate::testing::Reports::new());
-    let kernel = crate::testing::Driven::new(Kernel::new(registry).log_with(&log));
-    let answered = (kernel.reporting_to(&reports))
+    let (log, reports) = (MemoryDeadLetters::new(), crate::toys::Reports::new());
+    let kernel = crate::Driven::new(Kernel::new(registry).log_with(&log));
+    let answered = (kernel.told(reports.told()))
         .handle::<Account, _>(store, book, &at(seconds))
         .ready();
     assert!(answered.is_ok(), "the commit stands: {answered:?}");

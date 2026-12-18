@@ -1387,7 +1387,7 @@ impl<R: Stores> App<R> {
     /// the drive itself is reported, as a call's is.
     async fn drive_at_start(&self, at_start: &[R::Key]) -> Result<(), Misconfigured> {
         for key in at_start {
-            if let Some(crate::driven::Undriven::Refused(refused)) =
+            if let Some(angzarr_embedded::Undriven::Refused(refused)) =
                 self.drive_from(key, None, None).await
             {
                 return Err(refused);
@@ -1424,7 +1424,7 @@ impl<R: Stores> App<R> {
         key: &R::Key,
         since: Option<&angzarr_embedded::angzarr_ports::ChangeCursor>,
         excused: Option<(&[String], &Cover)>,
-    ) -> Option<crate::driven::Undriven> {
+    ) -> Option<angzarr_embedded::Undriven> {
         if !self.driven {
             return None;
         }
@@ -1437,7 +1437,7 @@ impl<R: Stores> App<R> {
         };
         let driven = crate::driven::drive(&self.core, &store, self.held_of(key), since, excused);
         let undriven = driven.await.err()?;
-        if let crate::driven::Undriven::Failed(failure) = &undriven {
+        if let angzarr_embedded::Undriven::Failed(failure) = &undriven {
             self.drive_failed(key, failure);
         }
         Some(undriven)

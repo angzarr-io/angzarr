@@ -96,7 +96,7 @@ fn three_runs() -> OnRetryable {
 fn a_kernel_with_no_log_still_keeps_the_dead_letters_its_steps_wrote() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
@@ -113,7 +113,7 @@ fn a_kernel_given_a_log_writes_each_dead_letters_line_to_it() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let _ = kernel
@@ -228,7 +228,7 @@ fn a_cover_of_another_aggregate_is_refused_as_the_wrong_aggregate() {
 #[test]
 fn the_state_a_command_left_is_its_commits_with_no_read_after_it() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let handled = kernel
@@ -252,7 +252,7 @@ fn the_state_a_command_left_is_its_commits_with_no_read_after_it() {
 #[test]
 fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let sweep = command(cover("account", 1), AccountCmd::Sweep.to_any()).id(3);
@@ -277,7 +277,7 @@ fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
 fn a_policy_steps_target_has_no_state_in_the_call() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
@@ -298,7 +298,7 @@ fn a_policy_steps_target_has_no_state_in_the_call() {
 #[test]
 fn a_stream_the_call_never_loaded_has_no_state_in_it() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
@@ -318,7 +318,7 @@ fn a_stream_the_call_never_loaded_has_no_state_in_it() {
 #[test]
 fn a_duplicate_has_no_state_of_its_own() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     kernel
@@ -343,7 +343,7 @@ fn a_duplicate_has_no_state_of_its_own() {
 fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
@@ -365,7 +365,7 @@ fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
 #[test]
 fn an_aggregates_refusal_comes_back_typed_as_its_rejection() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
     let withdraw = command(cover("account", 1), AccountCmd::Withdraw(10).to_any()).id(3);
@@ -442,7 +442,7 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
 #[test]
 fn a_shaped_command_is_decided_from_the_state_and_sent_at_its_head() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let (handled, seen) = kernel
@@ -473,7 +473,7 @@ fn a_shaped_command_is_decided_from_the_state_and_sent_at_its_head() {
 #[test]
 fn a_shape_that_makes_nothing_sends_nothing_and_answers_its_value() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let (handled, value) = kernel
@@ -495,8 +495,8 @@ fn a_shape_that_makes_nothing_sends_nothing_and_answers_its_value() {
 fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
     let registry = registry();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).time_with(&waits));
-    let other = crate::testing::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(&registry).time_with(&waits));
+    let other = crate::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let shaped = Cell::new(0);
@@ -529,12 +529,12 @@ fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
 fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
     let registry = registry();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .on_retryable(three_runs())
             .time_with(&waits),
     );
-    let other = crate::testing::Driven::new(Kernel::new(&registry));
+    let other = crate::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let shaped = Cell::new(0u128);
@@ -575,7 +575,7 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
 fn a_shaped_load_that_fails_retryably_is_tried_again() {
     let registry = registry();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .on_retryable(three_runs())
             .time_with(&waits),
@@ -598,7 +598,7 @@ fn a_shaped_load_that_fails_retryably_is_tried_again() {
 fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
     let registry = registry();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .on_retryable(three_runs())
             .time_with(&waits),
@@ -626,7 +626,7 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
 #[test]
 fn a_shaped_command_the_aggregate_refuses_comes_back_typed() {
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
     let (answer, value) = kernel
@@ -763,7 +763,7 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
     registry
         .command_handler("till", Suspending, descriptor)
         .unwrap();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(no_retries()));
     let store = MemoryStore::new();
     let ring = |n: u128| {
         command(

@@ -1,15 +1,24 @@
-//! A kernel whose registry's receivers run sync inline, as an App given no
-//! bus runs them (decision 14.171): each call made through the kernel,
-//! then its bus driven from the change-feed cursor taken before the call
-//! until it is quiet. Tests of the kernel and the conformance world build
-//! one in place of a bare [`Kernel`] and call it as they would the kernel:
-//! every other method of the kernel is reached through it unchanged.
+//! A kernel whose registry's receivers run sync inline (decision 14.171;
+//! angzarr-project's `bus-interface.md` §8, "One hub, two drivers"): each
+//! call made through the kernel, then its bus driven from the change-feed
+//! cursor taken before the call until it is quiet. The one drive of the
+//! sync inline configuration: an App given no bus drives its store's bus
+//! with [`Driven::drive`] (angzarr-embedded-host's `driven`), and a host
+//! with no App, or a test, builds one in place of a bare [`Kernel`] and
+//! calls it as it would the kernel: every other method of the kernel is
+//! reached through it unchanged.
 //!
-//! [`Driven::serving`] drives with a served bus's semantics instead
-//! ([`Bus::drive_served`]): retries waited out on the kernel's timer and
-//! each handler's failure setting followed, as the async configuration
-//! (a served in-process bus) runs them, made deterministic. Tests of
-//! retries, failure settings and halts build that one.
+//! What each drive reports, a reaction's failure (no caller's answer) or a
+//! sequencing anomaly, is told to the host's observer ([`Driven::told`]);
+//! a drive's own failure is never a call's ([`Driven::handle`] and the
+//! rest answer the kernel's decision alone).
+//!
+//! `Driven::serving` (with `test-support`) drives with a served bus's
+//! semantics instead ([`Bus::drive_served`]): retries waited out on the
+//! kernel's timer and each handler's failure setting followed, as the
+//! async configuration (a served in-process bus) runs them, made
+//! deterministic. Tests of retries, failure settings and halts build that
+//! one.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -17,61 +26,59 @@ use std::time::Duration;
 use angzarr_ports::{ChangeCursor, Changes, FeedCursors};
 
 use crate::v1::{CommandBook, Cover, ReferenceBook};
+
 use crate::{
-    Aggregate, Answer, Bus, Failure, Handled, HandledSync, Host, Kernel, KernelError, Outbox,
-    Processed, Sampled, Store,
+    Aggregate, Answer, Bus, Failure, Handled, HandledSync, Host, Kernel, KernelError,
+    Misconfigured, Outbox, Processed, Sampled, Store,
 };
 
 /// A kernel fed by the bus, driven after each call. See the module.
 pub struct Driven<'k> {
     kernel: Kernel<'k>,
     served: bool,
-    told: Option<&'k Told>,
-    reports: Option<&'k Reports>,
+    told: Option<&'k Observer<'k>>,
 }
 
 /// A host's observer of what each drive reports, as a serve reports it:
 /// a reaction's failure, no caller's answer, is seen here.
 pub type Told = dyn Fn(&angzarr_bus::Report<'_>) + Send + Sync;
 
-/// The failures each drive of a [`Driven`] reported, kept in the order
-/// reported ([`Driven::reporting_to`]): where a test reads a reaction's
-/// failure, its cause and the status a caller of the step would have been
-/// answered, since a call's answer is its own decision alone.
-#[derive(Default)]
-pub struct Reports(std::sync::Mutex<Vec<angzarr_bus::Failed>>);
+/// A [`Told`] that may borrow for `'k`, as a host's own closure does.
+type Observer<'k> = dyn Fn(&angzarr_bus::Report<'_>) + Send + Sync + 'k;
 
-impl Reports {
-    /// Nothing reported yet.
-    pub fn new() -> Reports {
-        Reports::default()
+/// Why a drive did not run its bus to quiet: the bus refused a receiver
+/// of the kernel's registry (a host's start fails on it), or the drive
+/// failed (the store's failure, a host's to report). Its code and args
+/// are the refusal's or the failure's own.
+#[derive(Debug)]
+pub enum Undriven {
+    /// The bus refused a receiver of the registry.
+    Refused(Misconfigured),
+    /// The drive failed.
+    Failed(KernelError),
+}
+
+impl std::fmt::Display for Undriven {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
     }
+}
 
-    /// `report` kept, if it is a failure.
-    pub fn keep(&self, report: &angzarr_bus::Report<'_>) {
-        if let angzarr_bus::Report::Failed(failed) = report {
-            self.locked().push((*failed).clone());
+impl std::error::Error for Undriven {}
+
+impl coded_diagnostic::Diagnostic for Undriven {
+    fn code(&self) -> &str {
+        match self {
+            Undriven::Refused(refused) => refused.code(),
+            Undriven::Failed(failed) => failed.code(),
         }
     }
 
-    /// Every failure reported, in order.
-    pub fn failed(&self) -> Vec<angzarr_bus::Failed> {
-        self.locked().clone()
-    }
-
-    /// The failures of subscription `name`, in order.
-    pub fn of(&self, name: &str) -> Vec<angzarr_bus::Failed> {
-        let failed = self.locked();
-        (failed.iter())
-            .filter(|failed| failed.subscription == name)
-            .cloned()
-            .collect()
-    }
-
-    fn locked(&self) -> std::sync::MutexGuard<'_, Vec<angzarr_bus::Failed>> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        match self {
+            Undriven::Refused(refused) => refused.args(),
+            Undriven::Failed(failed) => failed.args(),
+        }
     }
 }
 
@@ -82,31 +89,23 @@ impl<'k> Driven<'k> {
             kernel,
             served: false,
             told: None,
-            reports: None,
         }
     }
 
     /// `kernel`, each call through it driven with a served bus's
     /// semantics. See the module.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn serving(kernel: Kernel<'k>) -> Driven<'k> {
         Driven {
             kernel,
             served: true,
             told: None,
-            reports: None,
         }
     }
 
     /// Each drive's reports told to `told`, the host's observer.
-    pub fn told(mut self, told: &'k Told) -> Driven<'k> {
+    pub fn told(mut self, told: &'k Observer<'k>) -> Driven<'k> {
         self.told = Some(told);
-        self
-    }
-
-    /// Each drive's failures kept in `reports`, beside what
-    /// [`Driven::told`] is told.
-    pub fn reporting_to(mut self, reports: &'k Reports) -> Driven<'k> {
-        self.reports = Some(reports);
         self
     }
 
@@ -129,7 +128,7 @@ impl<'k> Driven<'k> {
         let since = cursor(store).await;
         let answered = self.kernel.handle::<D, S>(store, book, sampled).await;
         // A drive's own failure is never the caller's (an App reports it).
-        let _undriven = self.drive(store, since, None).await;
+        let _undriven = self.drive(store, since.as_ref(), None).await;
         answered
     }
 
@@ -147,7 +146,7 @@ impl<'k> Driven<'k> {
         let since = cursor(store).await;
         let answered = self.kernel.record::<D, S>(store, book, sampled).await;
         // A drive's own failure is never the caller's (an App reports it).
-        let _undriven = self.drive(store, since, None).await;
+        let _undriven = self.drive(store, since.as_ref(), None).await;
         answered
     }
 
@@ -164,7 +163,7 @@ impl<'k> Driven<'k> {
         let since = cursor(store).await;
         let answered = self.kernel.handle_any(store, book, sampled).await;
         // A drive's own failure is never the caller's (an App reports it).
-        let _undriven = self.drive(store, since, None).await;
+        let _undriven = self.drive(store, since.as_ref(), None).await;
         answered
     }
 
@@ -181,7 +180,7 @@ impl<'k> Driven<'k> {
         let since = cursor(store).await;
         let answered = self.kernel.record_any(store, book, sampled).await;
         // A drive's own failure is never the caller's (an App reports it).
-        let _undriven = self.drive(store, since, None).await;
+        let _undriven = self.drive(store, since.as_ref(), None).await;
         answered
     }
 
@@ -202,7 +201,9 @@ impl<'k> Driven<'k> {
         let answered = (self.kernel).handle_sync(store, book, projectors, sampled);
         let answered = answered.await;
         // A drive's own failure is never the caller's (an App reports it).
-        let _undriven = self.drive(store, since, Some((projectors, &stream))).await;
+        let _undriven = self
+            .drive(store, since.as_ref(), Some((projectors, &stream)))
+            .await;
         answered
     }
 
@@ -223,7 +224,9 @@ impl<'k> Driven<'k> {
         let answered = (self.kernel).record_sync(store, book, projectors, sampled);
         let answered = answered.await;
         // A drive's own failure is never the caller's (an App reports it).
-        let _undriven = self.drive(store, since, Some((projectors, &stream))).await;
+        let _undriven = self
+            .drive(store, since.as_ref(), Some((projectors, &stream)))
+            .await;
         answered
     }
 
@@ -242,21 +245,22 @@ impl<'k> Driven<'k> {
         let since = cursor(store).await;
         let purged = self.kernel.purge(store, stream, expected, sampled).await;
         // A drive's own failure is never the caller's (an App reports it).
-        let _undriven = self.drive(store, since, None).await;
+        let _undriven = self.drive(store, since.as_ref(), None).await;
         purged
     }
 
-    /// The bus over `store` driven from `since` (the restart read, when
-    /// `None`) until it is quiet: its failure, if it met one. Panics on a
-    /// registry whose receivers the bus refuses. A call
-    /// through it drives from the cursor taken before the call; a test
-    /// standing for a start drives the restart read.
+    /// The bus over `store`, every receiver of the registry subscribed,
+    /// driven from `since` (the restart read, when `None`) until it is
+    /// quiet, the projectors `excused` names handed nothing of its stream
+    /// ([`Host::excusing`]): why it did not, if it did not. A call through
+    /// it drives from the cursor taken before the call; a start drives the
+    /// restart read, so work a stopped run left owed is handed then.
     pub async fn drive<S>(
         &self,
         store: &S,
-        since: Option<ChangeCursor>,
+        since: Option<&ChangeCursor>,
         excused: Option<(&[String], &Cover)>,
-    ) -> Result<(), KernelError>
+    ) -> Result<(), Undriven>
     where
         S: Store + Outbox + Processed + Changes + FeedCursors,
     {
@@ -265,33 +269,30 @@ impl<'k> Driven<'k> {
         let following = angzarr_bus::Following::FullScan;
         // A read that fails is the store's failure: never a drive under
         // no identity.
-        let identity = store.identity().await.map_err(KernelError::Store)?;
+        let identity = store.identity().await;
+        let identity = identity.map_err(|cause| Undriven::Failed(KernelError::Store(cause)))?;
         let host = Host::new(store, kernel, kernel.time(), Duration::MAX, following);
         let mut host = host.restarting(store, store).identified(identity);
         if let Some((projectors, stream)) = excused {
             host = host.excusing(projectors, stream);
         }
         let mut bus = Bus::driven(host);
-        // A registry whose receivers the bus refuses is a test built wrong.
-        let registered = bus.registered();
-        registered.expect("the registry's receivers subscribe");
-        let since = match &since {
+        bus.registered().map_err(Undriven::Refused)?;
+        let since = match since {
             Some(cursor) => angzarr_bus::Since::After(cursor),
             None => angzarr_bus::Since::Restart,
         };
-        let (told, reports) = (self.told, self.reports);
+        let told = self.told;
         let report = move |report: &angzarr_bus::Report<'_>| {
-            if let Some(reports) = reports {
-                reports.keep(report);
-            }
             if let Some(told) = told {
                 told(report);
             }
         };
-        match self.served {
-            true => bus.drive_served(since, report).await.map(drop),
-            false => bus.drive(since, report).await.map(drop),
-        }
+        let drove = match self.served {
+            true => bus.drive_served(since, report).await,
+            false => bus.drive(since, report).await,
+        };
+        drove.map(drop).map_err(Undriven::Failed)
     }
 }
 

@@ -71,7 +71,7 @@ fn a_facts_events_reach_the_handlers_through_the_codec_once_each() {
     let mut registry = angzarr_embedded::Registry::new();
     crate::register(&mut registry).expect("the app registers");
     registry.codec(counted.clone());
-    let kernel = angzarr_embedded::testing::Driven::new(angzarr_embedded::Kernel::new(&registry));
+    let kernel = angzarr_embedded::Driven::new(angzarr_embedded::Kernel::new(&registry));
     let store = angzarr_embedded::testing::MemoryStore::new();
     let wallet = crate::fixtures::cover_of("wallet", crate::fixtures::root(1));
     let table = crate::fixtures::cover_of("table", crate::fixtures::root(2));

@@ -20,9 +20,7 @@
 //! policy off as a typed aggregate's do.
 //!
 //! Its kernel is driven as an App with no bus drives it, through the
-//! public test fixture, `::angzarr_embedded::testing::Driven` (the
-//! `test-support` feature, which the crate's dev-dependency on itself
-//! turns on): every reaction has run when a call returns, and what a
+//! public sync inline drive, `::angzarr_embedded::Driven`: every reaction has run when a call returns, and what a
 //! reaction committed is read from the store.
 
 use std::convert::Infallible;
@@ -40,11 +38,11 @@ use ::angzarr_embedded::markup::{
     self, Bug, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed,
     Ingests, IntoBug as _, Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
-use ::angzarr_embedded::testing::Driven;
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
     EventPage, ReferenceBook, StateDescriptor, Uuid,
 };
+use ::angzarr_embedded::Driven;
 use ::angzarr_embedded::{
     type_name, Aggregate, Answer, Answered, Any, Coordinated, CoordinatorPort, Handled, Kernel,
     MemoryDeadLetters, OnRetryable, Payload, PayloadError, Registry, Sampled, State, Timestamp,

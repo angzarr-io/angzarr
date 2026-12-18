@@ -473,7 +473,7 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
-    let handled = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
+    let handled = crate::Driven::new(Kernel::new(&registry).log_with(&log))
         .handle_any(&store, ring, &at(1))
         .ready()
         .expect("handled");
@@ -644,7 +644,7 @@ fn a_remote_policy_step_carries_its_triggers_correlation() {
     registry.dispatch_policy(till_to_bank()).unwrap();
     let log = MemoryDeadLetters::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring")).correlated(6);
-    crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
+    crate::Driven::new(Kernel::new(&registry).log_with(&log))
         .handle_any(&MemoryStore::new(), ring, &at(1))
         .ready()
         .expect("handled");

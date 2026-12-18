@@ -11,11 +11,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use angzarr_embedded::Driven;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
 use angzarr_embedded::angzarr_router::cpb::Output;
 use angzarr_embedded::angzarr_router::policy::fact;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::testing::{Driven, Reports, block_on_ready};
+use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
@@ -412,7 +413,7 @@ fn started_retrying(policy: &Flaky) -> Started {
             .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
             .time_with(&waits),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), &sampled(2)));
     Started {
         answered,

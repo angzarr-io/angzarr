@@ -16,9 +16,10 @@ use angzarr_ports::memory::MemoryStore;
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, GrpcCode, RetryableStatus};
-use crate::testing::{Driven, Reports};
 use crate::toys::prelude::*;
+use crate::toys::Reports;
 use crate::toys::{at, command, cover, ledger_root, opened, registry, Account, AccountCmd, Edit};
+use crate::Driven;
 use crate::{Failure, Kernel, KernelError, MemoryDeadLetters, OnRetryable, Payload};
 
 /// `registry`'s kernel on a served bus, retrying as `retry` says, waiting
@@ -33,7 +34,7 @@ fn served<'k>(
         .log_with(log)
         .on_retryable(retry)
         .time_with(waits);
-    Driven::serving(kernel).reporting_to(reports)
+    Driven::serving(kernel).told(reports.told())
 }
 
 /// How many outputs the policies owe: written to the outbox with their
@@ -984,7 +985,7 @@ struct MidStep {
     /// The failures the bus reported.
     reported: Vec<angzarr_bus::Failed>,
     /// How the drive after the call ended: a store lost for good ends it.
-    drove: Result<(), KernelError>,
+    drove: Result<(), crate::Undriven>,
     /// The dead letters raised.
     letters: Vec<crate::v1::AngzarrDeadLetter>,
     /// The backoffs waited out.
@@ -1028,7 +1029,7 @@ async fn against_a_store_failing(error: crate::StoreError) -> MidStep {
         answered.is_ok(),
         "the call answers its commit: {answered:?}"
     );
-    let drove = kernel.drive(&store, since, None).await;
+    let drove = kernel.drive(&store, since.as_ref(), None).await;
     let ledger = (store.writes().iter())
         .filter(|write| (write.wrote.as_ref()).is_some_and(|(s, _)| s.aggregate == "ledger"))
         .count();
@@ -1070,7 +1071,9 @@ async fn a_store_lost_mid_step_is_neither_retried_in_place_nor_dead_lettered() {
     assert!(
         matches!(
             &step.drove,
-            Err(KernelError::Store(crate::StoreError::Lost { .. }))
+            Err(crate::Undriven::Failed(KernelError::Store(
+                crate::StoreError::Lost { .. }
+            )))
         ),
         "the serve ends on the lost store: {:?}",
         step.drove

@@ -1723,7 +1723,7 @@ pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
 
 /// Handle `book` through the kernel over `store`, its reactions run on the
 /// bus sync inline as an App given no bus runs them
-/// ([`crate::testing::Driven`]), logging dead letters to nowhere the test
+/// ([`crate::Driven`]), logging dead letters to nowhere the test
 /// reads.
 pub fn handle<D: Aggregate>(
     store: &impl Fed,
@@ -1735,7 +1735,7 @@ pub fn handle<D: Aggregate>(
     let kernel = crate::Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries());
-    let driven = crate::testing::Driven::new(kernel);
+    let driven = crate::Driven::new(kernel);
     driven.handle::<D, _>(store, book, sampled).ready()
 }
 
@@ -1751,12 +1751,12 @@ pub fn record<D: Aggregate>(
     let kernel = crate::Kernel::new(registry)
         .log_with(&log)
         .on_retryable(no_retries());
-    let driven = crate::testing::Driven::new(kernel);
+    let driven = crate::Driven::new(kernel);
     driven.record::<D, _>(store, book, sampled).ready()
 }
 
 /// A store a bus is fed from: its outbox, its positions, its change feed
-/// and its restart cursors ([`crate::testing::Driven`]).
+/// and its restart cursors ([`crate::Driven`]).
 pub trait Fed:
     Store
     + crate::Outbox
@@ -2084,11 +2084,69 @@ impl crate::toys::DeclaredPolicy for Undecodable {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
+/// The failures each drive of a [`crate::Driven`] reported, kept in the
+/// order reported ([`Reports::told`] is its observer): where a test reads
+/// a reaction's failure, its cause and the status a caller of the step
+/// would have been answered, since a call's answer is its own decision
+/// alone.
+pub struct Reports {
+    kept: Kept,
+    told: Box<crate::Told>,
+}
+
+type Kept = std::sync::Arc<std::sync::Mutex<Vec<angzarr_bus::Failed>>>;
+
+impl Reports {
+    /// Nothing reported yet.
+    pub fn new() -> Reports {
+        let kept = Kept::default();
+        let keeping = std::sync::Arc::clone(&kept);
+        let told = move |report: &angzarr_bus::Report<'_>| {
+            if let angzarr_bus::Report::Failed(failed) = report {
+                let mut kept = keeping
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                kept.push((*failed).clone());
+            }
+        };
+        Reports {
+            kept,
+            told: Box::new(told),
+        }
+    }
+
+    /// The observer a [`crate::Driven`] is told its reports by: each
+    /// failure kept.
+    pub fn told(&self) -> &crate::Told {
+        &*self.told
+    }
+
+    /// Every failure reported, in order.
+    pub fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.locked().clone()
+    }
+
+    /// The failures of subscription `name`, in order.
+    pub fn of(&self, name: &str) -> Vec<angzarr_bus::Failed> {
+        let failed = self.locked();
+        (failed.iter())
+            .filter(|failed| failed.subscription == name)
+            .cloned()
+            .collect()
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, Vec<angzarr_bus::Failed>> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
 /// The one failure the drives reported of subscription `name`
-/// ([`crate::testing::Reports`]): where a reaction's failure is read, its
-/// cause and the status a caller of the step would have been answered.
+/// ([`Reports`]): where a reaction's failure is read, its cause and the
+/// status a caller of the step would have been answered.
 #[track_caller]
-pub fn one_failure(reports: &crate::testing::Reports, name: &str) -> angzarr_bus::Failed {
+pub fn one_failure(reports: &Reports, name: &str) -> angzarr_bus::Failed {
     let failed = reports.of(name);
     assert_eq!(
         failed.len(),

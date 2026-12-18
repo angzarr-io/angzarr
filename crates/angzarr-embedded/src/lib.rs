@@ -117,6 +117,7 @@ mod coordinator;
 mod dead_letter;
 mod diagnostic;
 mod digest;
+mod driven_kernel;
 mod driver;
 mod error;
 mod failures;
@@ -253,6 +254,7 @@ pub use coded_diagnostic;
 pub use dead_letter::{dead_letter_line, DeadLetterLog, MemoryDeadLetters, DEAD_LETTER_PREFIX};
 pub use diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 pub use digest::Folded;
+pub use driven_kernel::{Driven, Told, Undriven};
 pub use error::{
     class, Class, Downstream, Failure, KernelError, PayloadError, Recovery, ReplayError, Step,
     StepError, UpcastError, UpcasterUndescribed,

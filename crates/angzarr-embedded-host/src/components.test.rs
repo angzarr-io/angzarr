@@ -12,24 +12,26 @@
 //!   child that describes itself as another kind is refused at start.
 //!
 //! Each reader is fed by the bus (decision 14.171), as an App feeds it:
-//! the kernel is driven through `angzarr_embedded::testing::Driven`, with
+//! the kernel is driven through `angzarr_embedded::Driven`, with
 //! a served bus's semantics where a test is of retries, and a reader's
 //! failure, never the call's, is read from the bus's reports and the
 //! dead letters.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::angzarr_bus::Outcome;
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
-use angzarr_embedded::testing::{Driven, Reports};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
     Uuid,
 };
+use angzarr_embedded::Driven;
 use angzarr_embedded::{
     Any, EventStore, Failure, Kernel, MemoryDeadLetters, OnRetryable, Registry, Sampled, StreamRef,
     Timestamp, UpcasterReadiness,
@@ -602,7 +604,7 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
     let log = MemoryDeadLetters::new();
     let reports = Reports::new();
     let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
-        .reporting_to(&reports);
+        .told(reports.told());
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -650,7 +652,7 @@ fn a_remote_projectors_business_status_is_its_bug() {
     let log = MemoryDeadLetters::new();
     let reports = Reports::new();
     let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
-        .reporting_to(&reports);
+        .told(reports.told());
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -692,7 +694,7 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
     let log = MemoryDeadLetters::new();
     let reports = Reports::new();
     let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
-        .reporting_to(&reports);
+        .told(reports.told());
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -754,7 +756,7 @@ fn a_remote_projectors_retryable_failure_driven_is_reported_and_owed() {
     let log = MemoryDeadLetters::new();
     let reports = Reports::new();
     let kernel = Driven::new(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
-        .reporting_to(&reports);
+        .told(reports.told());
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -867,7 +869,7 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
     let log = MemoryDeadLetters::new();
     let reports = Reports::new();
     let kernel = Driven::serving(Kernel::new(&registry).log_with(&log).on_retryable(quick()))
-        .reporting_to(&reports);
+        .told(reports.told());
 
     let handled = block_on(kernel.handle_any(
         &store,
@@ -1274,4 +1276,39 @@ fn a_sidecar_serving_no_health_is_refused_at_start() {
             timeout_ms: 3_600_000,
         })
     );
+}
+
+/// The failures each drive of a [`Driven`] reported, kept in the order
+/// reported ([`Reports::told`] is its observer): a reaction's failure is
+/// read here, never in a call's answer.
+pub(crate) struct Reports {
+    kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
+    told: Box<angzarr_embedded::Told>,
+}
+
+impl Reports {
+    /// Nothing reported yet.
+    pub(crate) fn new() -> Reports {
+        let kept = Arc::<Mutex<Vec<angzarr_bus::Failed>>>::default();
+        let keeping = Arc::clone(&kept);
+        let told = move |report: &angzarr_bus::Report<'_>| {
+            if let angzarr_bus::Report::Failed(failed) = report {
+                keeping.lock().unwrap().push((*failed).clone());
+            }
+        };
+        Reports {
+            kept,
+            told: Box::new(told),
+        }
+    }
+
+    /// The observer a [`Driven`] is told its reports by.
+    pub(crate) fn told(&self) -> &angzarr_embedded::Told {
+        &*self.told
+    }
+
+    /// Every failure reported, in order.
+    pub(crate) fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.kept.lock().unwrap().clone()
+    }
 }

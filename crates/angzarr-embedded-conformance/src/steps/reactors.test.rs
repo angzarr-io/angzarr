@@ -700,7 +700,10 @@ async fn drive(w: &mut Coordinator, since: Option<ChangeCursor>) {
     let registry = w.registry();
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
-    let driven = w.logged.during(kernel.drive(&store, since, None)).await;
+    let driven = w
+        .logged
+        .during(kernel.drive(&store, since.as_ref(), None))
+        .await;
     driven.expect("the drive ends");
 }
 

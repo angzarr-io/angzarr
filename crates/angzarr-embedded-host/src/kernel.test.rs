@@ -220,7 +220,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
         .unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = angzarr_embedded::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = angzarr_embedded::Driven::new(Kernel::new(&registry).log_with(&log));
 
     let handled = block_on(kernel.handle_any(
         &store,

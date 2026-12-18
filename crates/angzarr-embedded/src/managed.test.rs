@@ -198,7 +198,7 @@ fn run(
     let page = book.page.as_mut().unwrap();
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(n));
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(registry)
             .log_with(log)
             .on_retryable(no_retries()),
@@ -382,14 +382,14 @@ fn under_park_a_history_that_does_not_decode_moves_the_process_manager_past() {
     let page = book.page.as_mut().unwrap();
     page.correlation_id = Some(correlation());
     page.command_id = Some(crate::toys::command_id(2));
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
             .on_handler_failure(crate::OnHandlerFailure::Park),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let handled = kernel.handle::<Account, _>(&store, book, &at(2)).ready();
     assert!(handled.is_ok(), "the call's own answer: {handled:?}");
     let failed = crate::toys::one_failure(&reports, NAME);

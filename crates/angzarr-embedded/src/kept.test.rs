@@ -343,7 +343,7 @@ fn viewing(projector: &Viewed) -> Registry {
 /// driven bus.
 fn handled(store: &impl crate::toys::Fed, registry: &Registry, book: CommandBook, seconds: i64) {
     let log = MemoryDeadLetters::new();
-    let handled = crate::testing::Driven::new(Kernel::new(registry).log_with(&log))
+    let handled = crate::Driven::new(Kernel::new(registry).log_with(&log))
         .handle::<Account, _>(store, book, &at(seconds))
         .ready();
     let _answered = handled;
@@ -451,7 +451,7 @@ async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all()
             .unwrap(),
     );
     let without = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&without));
+    let kernel = crate::Driven::new(Kernel::new(&without));
     for n in 1..=2 {
         let sampled = at(n as i64);
         (kernel.handle::<Account, _>(&store, nth(n), &sampled))
@@ -462,7 +462,7 @@ async fn a_projector_of_another_stores_history_clears_itself_and_is_handed_all()
     let viewed = Viewed::default().applied(&stream, &[0, 1, 2, 3, 4]);
     viewed.db().stamped = Some(vec![9; 16]);
     let ours = viewing(&viewed);
-    let (kernel, sampled) = (crate::testing::Driven::new(Kernel::new(&ours)), at(3));
+    let (kernel, sampled) = (crate::Driven::new(Kernel::new(&ours)), at(3));
     (kernel.handle::<Account, _>(&store, nth(3), &sampled))
         .await
         .unwrap();
@@ -493,7 +493,7 @@ fn a_purges_tombstone_drops_a_self_positioned_projectors_rows() {
         handled(&store, &ours, nth(n), n as i64);
     }
     assert_eq!(viewed.view(&stream), [0, 1, 2]);
-    let kernel = crate::testing::Driven::new(Kernel::new(&ours));
+    let kernel = crate::Driven::new(Kernel::new(&ours));
     let sampled = at(10);
     let purged = kernel.purge(&store, crate::toys::sref(&stream), 3, &sampled);
     assert_eq!(purged.ready().unwrap(), 3);
@@ -835,8 +835,8 @@ async fn a_self_positioned_registry_projector_keeps_its_own_position_driven_or_s
         let log = MemoryDeadLetters::new();
         let kernel = Kernel::new(&ours).log_with(&log).on_retryable(no_retries());
         let driven = match served {
-            false => crate::testing::Driven::new(kernel),
-            true => crate::testing::Driven::serving(kernel),
+            false => crate::Driven::new(kernel),
+            true => crate::Driven::serving(kernel),
         };
         for n in 1..=2 {
             let answered = driven
@@ -867,7 +867,7 @@ async fn skip_advances_a_self_positioned_projector_past_the_event_it_failed_on()
         .log_with(&log)
         .on_retryable(no_retries())
         .on_handler_failure(crate::OnHandlerFailure::Skip);
-    let driven = crate::testing::Driven::serving(kernel);
+    let driven = crate::Driven::serving(kernel);
     for n in 1..=3 {
         let answered = driven
             .handle::<Account, _>(&store, nth(n), &at(n as i64))
@@ -908,7 +908,7 @@ fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
     };
     handled(&store, &ours, nth(1), 1);
     viewed.db().fails_on = Some(1);
-    let served = crate::testing::Driven::serving(kernel());
+    let served = crate::Driven::serving(kernel());
     for n in 2..=3 {
         let _answered = (served.handle::<Account, _>(&store, nth(n), &at(n as i64))).ready();
     }

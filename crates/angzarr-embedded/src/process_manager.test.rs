@@ -388,7 +388,7 @@ fn run(
     payload: AccountCmd,
     n: u128,
 ) {
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(registry)
             .log_with(log)
             .on_retryable(no_retries()),
@@ -531,8 +531,7 @@ fn a_process_managers_events_are_never_recorded_before_its_streams_last() {
     let (registry, handed) = registered(OPENED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let clock = crate::toys::Clock::default();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
     for (n, payload, seconds) in [(1, AccountCmd::Open, 10), (2, AccountCmd::Deposit(5), 5)] {
         clock.set(seconds);
         let (book, sampled) = (to_account(payload, n, None), at(seconds));
@@ -555,7 +554,7 @@ fn a_non_starting_event_with_no_instance_is_skipped() {
     let (registry, handed) = registered(DEPOSITED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let metrics = angzarr_ports::metrics::Recorder::new();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
@@ -705,14 +704,14 @@ fn under_park_an_unparseable_input_moves_a_process_manager_past_and_its_own_bug_
         };
         let (registry, _) = registered(OPENED, answers);
         let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-        let reports = crate::testing::Reports::new();
-        let kernel = crate::testing::Driven::serving(
+        let reports = crate::toys::Reports::new();
+        let kernel = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(no_retries())
                 .on_handler_failure(crate::OnHandlerFailure::Park),
         )
-        .reporting_to(&reports);
+        .told(reports.told());
         let failed = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -753,8 +752,8 @@ fn a_store_failure_keeping_a_process_managers_letter_is_the_steps_answer() {
     let store = FaultyStore::new(MemoryStore::new());
     // The account's write lands; the letter's write fails.
     store.fail([Fault::Sound, Fault::Unavailable]);
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
     let answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
@@ -782,9 +781,8 @@ fn an_instance_not_forked_in_the_edition_holds_the_position() {
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let account = cover_in("account", 1, "what-if");
     fork(&store, &account);
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
     let answered = kernel
         .handle::<Account, _>(
             &store,
@@ -823,7 +821,7 @@ fn an_editions_process_manager_starts_at_the_sources_fork() {
     let account = cover_in("account", 1, "what-if");
     fork(&store, &account);
     fork(&store, &instance(Some("what-if")));
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -966,7 +964,7 @@ fn an_output_left_in_the_outbox_is_sent_on_resume() {
         edition: None,
     };
     store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -1009,7 +1007,7 @@ fn an_owed_entry_that_does_not_decode_is_dead_lettered_and_cleared() {
         MemoryDeadLetters::new(),
     );
     store.fail([Fault::Sound, Fault::Sound, Fault::Unavailable]);
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -1099,7 +1097,7 @@ fn an_owed_entry_with_no_trigger_on_record_that_does_not_decode_is_lettered_and_
     use angzarr_ports::{OutboxEntry, Write};
     let (registry, _handed) = registered(OPENED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -1154,12 +1152,12 @@ fn a_catch_up_runs_a_step_owed_by_position() {
     let (registry, handed) = registered(OPENED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let bare = crate::toys::registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&bare).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&bare).on_retryable(no_retries()));
     let _answered = kernel
         .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
         .ready();
     assert!(handed.lock().unwrap().is_empty());
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -1182,13 +1180,13 @@ fn a_catch_up_runs_every_step_owed_on_a_stream() {
     let (registry, handed) = registered(OPENED, Answers::default());
     let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
     let bare = crate::toys::registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&bare).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&bare).on_retryable(no_retries()));
     for (n, payload) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(5))] {
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(payload, n, None), &at(n as i64))
             .ready();
     }
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -1415,7 +1413,7 @@ mod races {
             .log_with(log)
             .on_retryable(retry)
             .time_with(waits);
-        crate::testing::Driven::new(kernel)
+        crate::Driven::new(kernel)
             .handle::<Account, _>(store, to_account(payload, 1, None), &at(1))
             .ready()
     }
@@ -1633,7 +1631,7 @@ mod failing_destinations {
         // failing, `onboarding`'s then `welcoming`'s.
         let failing = [Fault::Sound, Fault::Unavailable];
         store.fail([[Fault::Sound].as_slice(), &failing, &failing].concat());
-        let kernel = crate::testing::Driven::new(Kernel::new(&registry));
+        let kernel = crate::Driven::new(Kernel::new(&registry));
         let _answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -1643,8 +1641,7 @@ mod failing_destinations {
         };
         assert_eq!(owed(store.inner()), 2, "{:?}", store.writes());
         let down_once = two_on(crate::toys::ledger_failing_first(down));
-        let kernel =
-            crate::testing::Driven::new(Kernel::new(&down_once).on_retryable(no_retries()));
+        let kernel = crate::Driven::new(Kernel::new(&down_once).on_retryable(no_retries()));
         store.fail([Fault::Unavailable]);
         let resumed = kernel.resume(&store, &at(3)).ready();
         assert!(
@@ -1696,8 +1693,8 @@ mod failing_destinations {
         let (registry, _handed) = registered_as(down_once, NAME, OPENED, twice);
         let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
         script(&store);
-        let reports = crate::testing::Reports::new();
-        let kernel = crate::testing::Driven::new(Kernel::new(&registry)).reporting_to(&reports);
+        let reports = crate::toys::Reports::new();
+        let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
         let answered = kernel
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
@@ -1793,7 +1790,7 @@ mod failing_destinations {
             "the destination's reason: {:?}",
             letter.why
         );
-        let kernel = crate::testing::Driven::new(
+        let kernel = crate::Driven::new(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(no_retries()),
@@ -1821,7 +1818,7 @@ mod failing_destinations {
         };
         let (registry, _handed) = registered(OPENED, answers);
         let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
-        let kernel = crate::testing::Driven::new(
+        let kernel = crate::Driven::new(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(no_retries())
@@ -1866,8 +1863,7 @@ mod failing_destinations {
         let (registry, _handed) = registered_on(down_once, OPENED, answers);
         let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
         let clock = crate::toys::Clock::default();
-        let kernel =
-            crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
+        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&clock));
         let book = to_account(AccountCmd::Open, 1, None);
         clock.set(10);
         let _owed = kernel.handle::<Account, _>(&store, book, &at(10)).ready();
@@ -1921,7 +1917,7 @@ mod failing_destinations {
         let (registry, _handed) = registered_on(down_once, starting, answers);
         let (store, log) = (MemoryStore::new(), MemoryDeadLetters::new());
         stored_credited(&store);
-        let kernel = crate::testing::Driven::new(
+        let kernel = crate::Driven::new(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(no_retries()),
@@ -2033,7 +2029,7 @@ mod retries {
             .log_with(&log)
             .on_retryable(retry)
             .time_with(waits);
-        let _answered = crate::testing::Driven::serving(kernel)
+        let _answered = crate::Driven::serving(kernel)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let calls = handed.lock().unwrap().len();
@@ -2110,7 +2106,7 @@ mod retries {
             .log_with(&log)
             .on_retryable(retry)
             .time_with(waits);
-        let _answered = crate::testing::Driven::serving(kernel)
+        let _answered = crate::Driven::serving(kernel)
             .handle::<Account, _>(store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let calls = refusals.lock().unwrap().len();
@@ -2180,7 +2176,7 @@ mod retries {
             .log_with(&log)
             .on_retryable(retry)
             .time_with(&waits);
-        let _answered = crate::testing::Driven::serving(kernel)
+        let _answered = crate::Driven::serving(kernel)
             .handle::<Account, _>(&store, to_account(AccountCmd::Open, 1, None), &at(1))
             .ready();
         let wrote = store.writes();
@@ -2223,7 +2219,7 @@ mod retries {
             max_retries: 2,
             ..OnRetryable::default()
         };
-        let kernel = crate::testing::Driven::serving(
+        let kernel = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(retry)
@@ -2250,8 +2246,8 @@ mod retries {
 
 /// `registry`'s kernel on a served bus, logging to `log`, its handlers'
 /// failures moved past (SKIP).
-fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> crate::testing::Driven<'k> {
-    crate::testing::Driven::serving(
+fn skipping<'k>(registry: &'k Registry, log: &'k MemoryDeadLetters) -> crate::Driven<'k> {
+    crate::Driven::serving(
         Kernel::new(registry)
             .log_with(log)
             .on_retryable(no_retries())
@@ -2576,7 +2572,7 @@ fn run_cached(
     n: u128,
 ) {
     let rarely = crate::SnapshotPolicy::every(std::num::NonZeroU64::new(1000).unwrap());
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(registry)
             .on_retryable(no_retries())
             .snapshot_policy(&rarely)
@@ -2673,7 +2669,7 @@ async fn a_parked_process_managers_letter_replays_on_the_bus() {
         .log_with(&log)
         .on_retryable(no_retries())
         .on_handler_failure(crate::OnHandlerFailure::Park);
-    let driven = crate::testing::Driven::serving(kernel);
+    let driven = crate::Driven::serving(kernel);
     let open = to_account(AccountCmd::Open, 1, None);
     let _answered = driven.handle::<Account, _>(&store, open, &at(1)).await;
     let letter = one_kept(&driven, &store);

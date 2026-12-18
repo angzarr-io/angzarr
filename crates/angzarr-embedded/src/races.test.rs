@@ -630,9 +630,9 @@ fn a_policy_step_losing_every_race_is_dead_lettered_at_the_cap() {
         max_race_runs: runs(3),
         ..OnRetryable::default()
     };
-    let reports = crate::testing::Reports::new();
-    let handled = crate::testing::Driven::serving(kernel(&registry, &log, &waits, retry))
-        .reporting_to(&reports)
+    let reports = crate::toys::Reports::new();
+    let handled = crate::Driven::serving(kernel(&registry, &log, &waits, retry))
+        .told(reports.told())
         .handle_any(
             &store,
             command(cover("bell", 1), any("/toy.bell.v1.Ring")),

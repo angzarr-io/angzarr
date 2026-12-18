@@ -1260,8 +1260,8 @@ impl<'k> Kernel<'k> {
     /// how many events were removed. The tombstone the purge appended is
     /// an event of the stream as any other: the bus hands it to the
     /// stream's readers (decision 14.171), driven after the call or served
-    /// (`testing::Driven::purge` in the tests; an
-    /// App drives it). A purge that removed none appended no tombstone; a
+    /// (`Driven::purge`; an App drives
+    /// it). A purge that removed none appended no tombstone; a
     /// refused one (a stale `expected`) changed nothing and is the call's
     /// [`Failure::Kernel`].
     ///

@@ -12,7 +12,8 @@
 //!
 //! **A call.** The store's change feed is read for a cursor before the
 //! call's commit; once the kernel has answered, the bus is driven from it
-//! (`angzarr_bus::Hub::drive`), so every reaction, and every reaction to a
+//! (angzarr-embedded's `Driven::drive`, the drive a host with no App and
+//! the conformance suite run too), so every reaction, and every reaction to a
 //! reaction, has run when the call returns. A reaction's failure is not
 //! the caller's: the answer is the call's own decision, the work stays
 //! owed (nothing in a call retries, backs off or holds a delivery, and no
@@ -36,25 +37,18 @@
 //! left owed is handed then, though its stream has no other event. A
 //! receiver the bus refuses fails the start.
 
-use std::time::Duration;
-
-use angzarr_embedded::angzarr_bus::{Following, MaybeSync, Since};
+use angzarr_embedded::angzarr_bus::MaybeSync;
 use angzarr_embedded::angzarr_ports::{ChangeCursor, Changes, FeedCursors};
-use angzarr_embedded::{
-    Bus, Host as BusHost, KernelError, Misconfigured, Observed, Outbox, Processed, Store,
-};
+use angzarr_embedded::{Driven, Observed, Outbox, Processed, Store, Undriven};
 
 use crate::app::{Core, Held};
 use crate::bus::Report;
 
-/// Why a drive did not run: its bus refused a receiver, or it failed.
-pub(crate) enum Undriven {
-    Refused(Misconfigured),
-    Failed(KernelError),
-}
-
 /// The bus over `store`, every receiver of the registry subscribed, driven
-/// from `since` (the start's restart read, when `None`) until it is quiet.
+/// from `since` (the start's restart read, when `None`) until it is quiet
+/// ([`Driven::drive`], the one drive of the sync inline configuration):
+/// each report counted on the kernel's metrics and told to the host's
+/// report callback.
 pub(crate) async fn drive<S>(
     core: &Core,
     store: &Observed<S>,
@@ -66,32 +60,16 @@ where
     S: Store + Outbox + Processed + Changes + FeedCursors + MaybeSync,
 {
     let kernel = core.kernel(held);
-    // A drive is never polled: the bus's timer is unused.
-    let host = BusHost::new(
-        store,
-        &kernel,
-        core.time(),
-        Duration::MAX,
-        Following::FullScan,
-    );
-    let identity = crate::bus::identity(store).await;
-    let identity = identity.map_err(|cause| Undriven::Failed(KernelError::Store(cause)))?;
-    let mut host = host.restarting(store, store).identified(identity);
-    if let Some((projectors, stream)) = excused {
-        host = host.excusing(projectors, stream);
-    }
-    let mut bus = Bus::driven(host);
-    bus.registered().map_err(Undriven::Refused)?;
-    let since = match since {
-        Some(cursor) => Since::After(cursor),
-        None => Since::Restart,
-    };
     let (told, metrics) = (core.report(), kernel.measured_by());
-    let driven = bus.drive(since, |report| {
+    let report = move |report: &angzarr_embedded::angzarr_bus::Report<'_>| {
         crate::bus::counted(report, metrics);
         told(&Report::Served(report));
-    });
-    driven.await.map(drop).map_err(Undriven::Failed)
+    };
+    let driven = Driven::new(kernel).told(&report);
+    // Boxed: a bus's drive is a large future, awaited deep in a host's own
+    // (an App's start, each call), whose layout would pass the compiler's
+    // query depth.
+    Box::pin(driven.drive(store, since, excused)).await
 }
 
 #[cfg(test)]

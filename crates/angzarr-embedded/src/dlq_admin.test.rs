@@ -169,8 +169,8 @@ impl Parked {
 
     /// A kernel on a served bus, as the application serving the
     /// projector runs it: its retries, setting and halts followed.
-    fn kernel(&self) -> crate::testing::Driven<'_> {
-        crate::testing::Driven::serving(
+    fn kernel(&self) -> crate::Driven<'_> {
+        crate::Driven::serving(
             Kernel::new(&self.registry)
                 .log_with(&self.log)
                 .on_retryable(no_retries())
@@ -491,7 +491,7 @@ fn a_letter_whose_component_is_not_running_is_replayed_failed_receiver_unknown()
     let parked = Parked::new(OnHandlerFailure::Park);
     let letter = parked.letter();
     let bare = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&bare));
+    let kernel = crate::Driven::new(Kernel::new(&bare));
     let replayed = (kernel.replay_dead_letter(&parked.store, letter.id, &at(30)))
         .ready()
         .unwrap();
@@ -1051,8 +1051,8 @@ impl Keeping {
     }
 
     /// A kernel on a served bus: its retries and setting followed.
-    fn kernel(&self) -> crate::testing::Driven<'_> {
-        crate::testing::Driven::serving(
+    fn kernel(&self) -> crate::Driven<'_> {
+        crate::Driven::serving(
             Kernel::new(&self.registry)
                 .log_with(&self.log)
                 .on_retryable(no_retries())
@@ -1171,7 +1171,7 @@ fn a_failed_resequenced_reattempt_parks_nothing() {
 /// over `keeping`'s store, the keeper failing on it when `fails`.
 fn deposited(
     keeping: &Keeping,
-    kernel: &crate::testing::Driven<'_>,
+    kernel: &crate::Driven<'_>,
     (cents, id, t): (i64, u128, i64),
     fails: bool,
 ) {
@@ -1182,8 +1182,8 @@ fn deposited(
 }
 
 /// `keeping`'s keeper under PARK.
-fn parking(keeping: &Keeping) -> crate::testing::Driven<'_> {
-    crate::testing::Driven::serving(
+fn parking(keeping: &Keeping) -> crate::Driven<'_> {
+    crate::Driven::serving(
         Kernel::new(&keeping.registry)
             .log_with(&keeping.log)
             .on_retryable(no_retries())
@@ -1621,7 +1621,7 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     beside
         .handler_projector(&["account"], projector.clone())
         .unwrap();
-    let kernel = crate::testing::Driven::new(Kernel::new(&beside).on_retryable(no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&beside).on_retryable(no_retries()));
     let account = cover("account", 1);
     let keeper_at = position(&keeping.store, "keeper", &account);
     let kept = kernel

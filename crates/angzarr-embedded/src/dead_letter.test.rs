@@ -130,7 +130,7 @@ fn a_line_shows_each_arm_of_its_why() {
 fn a_panicking_ingest_is_answered_to_its_sender_and_never_dead_lettered() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
 
     let bad = fact(

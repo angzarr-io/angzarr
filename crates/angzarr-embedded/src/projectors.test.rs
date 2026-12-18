@@ -82,9 +82,9 @@ fn reported<D: Aggregate>(
     Result<Answer, Failure<std::convert::Infallible>>,
     Vec<angzarr_bus::Failed>,
 ) {
-    let (log, reports) = (MemoryDeadLetters::new(), crate::testing::Reports::new());
-    let answered = crate::testing::Driven::new(Kernel::new(registry).log_with(&log))
-        .reporting_to(&reports)
+    let (log, reports) = (MemoryDeadLetters::new(), crate::toys::Reports::new());
+    let answered = crate::Driven::new(Kernel::new(registry).log_with(&log))
+        .told(reports.told())
         .handle::<D, _>(store, book, &at(seconds))
         .ready();
     (answered, reports.failed())

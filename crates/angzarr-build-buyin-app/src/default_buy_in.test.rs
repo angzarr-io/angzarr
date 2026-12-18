@@ -5,12 +5,13 @@
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_embedded::Driven;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
-use angzarr_embedded::testing::{Driven, Reports, block_on_ready};
+use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::{
     Answer, Bus, BusPolicy, DeadLetterStore as _, Failure, GeneratedDescriptors as _, Host, Kernel,
@@ -203,7 +204,7 @@ fn joined_retrying(switch: &Switch) -> Joined {
             .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
             .time_with(&waits),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let answered = block_on(kernel.handle::<adapters::Table, _>(&store, join(), &sampled(2)));
     Joined {
         answered,
@@ -387,4 +388,39 @@ fn a_plain_bug_is_dead_lettered_at_once_on_the_bus() {
     assert!(waited.is_empty(), "{waited:?}");
     assert_eq!(kept_letters(&store).len(), 1);
     assert!(!held(&store));
+}
+
+/// The failures each drive of a [`Driven`] reported, kept in the order
+/// reported ([`Reports::told`] is its observer): a reaction's failure is
+/// read here, never in a call's answer.
+pub(crate) struct Reports {
+    kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
+    told: Box<angzarr_embedded::Told>,
+}
+
+impl Reports {
+    /// Nothing reported yet.
+    pub(crate) fn new() -> Reports {
+        let kept = Arc::<Mutex<Vec<angzarr_bus::Failed>>>::default();
+        let keeping = Arc::clone(&kept);
+        let told = move |report: &angzarr_bus::Report<'_>| {
+            if let angzarr_bus::Report::Failed(failed) = report {
+                keeping.lock().unwrap().push((*failed).clone());
+            }
+        };
+        Reports {
+            kept,
+            told: Box::new(told),
+        }
+    }
+
+    /// The observer a [`Driven`] is told its reports by.
+    pub(crate) fn told(&self) -> &angzarr_embedded::Told {
+        &*self.told
+    }
+
+    /// Every failure reported, in order.
+    pub(crate) fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.kept.lock().unwrap().clone()
+    }
 }

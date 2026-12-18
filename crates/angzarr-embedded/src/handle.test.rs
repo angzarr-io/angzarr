@@ -67,7 +67,7 @@ fn ledger_cover() -> crate::v1::Cover {
 #[track_caller]
 fn reported<A: std::fmt::Debug, E: std::fmt::Debug>(
     answered: Result<A, E>,
-    reports: &crate::testing::Reports,
+    reports: &crate::toys::Reports,
     name: &str,
 ) -> angzarr_bus::Failed {
     assert!(answered.is_ok(), "the call's own decision: {answered:?}");
@@ -82,7 +82,7 @@ fn a_policys_events_carry_the_derived_command_id_as_causation_and_no_trigger() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -141,13 +141,13 @@ fn a_refused_policy_step_that_is_not_translated_keeps_the_commands_commit_and_is
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Skip),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -288,7 +288,7 @@ fn a_deep_chain_is_never_stopped_by_its_depth() {
     registry.declared_policy(Bookkeeping).unwrap();
     registry.declared_policy(Deeper).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -336,7 +336,7 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let metrics = angzarr_ports::metrics::Recorder::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).metrics(&metrics));
+    let kernel = crate::Driven::new(Kernel::new(&registry).metrics(&metrics));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -371,7 +371,7 @@ fn a_command_to_an_edition_not_forked_is_refused_and_writes_nothing() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     let stream = cover_in("account", 1, "what-if");
     let open = command(stream.clone(), AccountCmd::Open.to_any());
@@ -488,7 +488,7 @@ fn an_editions_policy_starts_at_its_fork_not_at_mains_earlier_events() {
     let ledger = crate::target_cover::<Bookkeeping>(&account, &ledger_root());
     crate::toys::fork(&store, &ledger);
     let log = MemoryDeadLetters::new();
-    crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
+    crate::Driven::new(Kernel::new(&registry).log_with(&log))
         .handle::<Account, _>(
             &store,
             command(account, AccountCmd::Deposit(5).to_any()),
@@ -626,7 +626,7 @@ fn a_hand_written_policy_translates_no_refusal() {
 fn a_book_for_another_aggregate_is_refused() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     let failure = kernel
         .handle::<Ledger, _>(
@@ -656,7 +656,7 @@ fn each_step_loads_what_the_steps_before_it_committed() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -757,9 +757,8 @@ fn a_failing_policy_step_still_hands_the_committed_events_to_the_projectors() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -807,9 +806,8 @@ fn a_panicking_projector_is_reported_and_the_projectors_after_it_still_run() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(Kernel::new(&registry).log_with(&log))
-        .reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log)).told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -881,7 +879,7 @@ fn a_purge_through_the_kernel_hands_its_tombstone_to_the_projectors() {
         .handler_projector(&["account"], seen.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 5);
 
@@ -907,7 +905,7 @@ fn a_purge_that_changes_nothing_announces_nothing() {
     registry
         .handler_projector(&["account"], seen.clone())
         .unwrap();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(&registry));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 5);
 
@@ -947,7 +945,7 @@ fn projectors_run_after_commit_over_their_sources_streams() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -999,7 +997,7 @@ fn a_duplicate_runs_no_projector_and_commits_nothing() {
         .handler_projector(&["account"], deposits.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &crate::toys::registry(), 1, 0);
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
@@ -1022,7 +1020,7 @@ fn handle_is_a_send_future_over_a_send_store() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let handled = send(kernel.handle::<Account, _>(&store, deposit(3, 25), &at(30)))
@@ -1092,13 +1090,13 @@ fn a_policys_error_dead_letters_its_step_and_moves_its_position_past_it() {
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Skip),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1198,18 +1196,17 @@ fn a_kernel_parks_a_handlers_failure_by_default() {
     let park = crate::FailureSetting::default();
     assert_eq!(park.mode, OnHandlerFailure::Park);
     assert_eq!(park.park_bound.get(), 100);
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     assert_eq!(kernel.failure_setting("unlucky"), park);
-    let skip = crate::testing::Driven::new(
-        Kernel::new(&registry).on_handler_failure(OnHandlerFailure::Skip),
-    );
+    let skip =
+        crate::Driven::new(Kernel::new(&registry).on_handler_failure(OnHandlerFailure::Skip));
     assert_eq!(skip.failure_setting("unlucky").mode, OnHandlerFailure::Skip);
     let halt = crate::FailureSetting {
         mode: OnHandlerFailure::Halt,
         park_bound: std::num::NonZeroU32::new(3).unwrap(),
     };
     let own = crate::HandlerFailures::new().component("unlucky", halt);
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .on_handler_failure(OnHandlerFailure::Skip)
             .handler_failures(&own),
@@ -1229,13 +1226,13 @@ fn under_park_a_policys_error_parks_its_stream() {
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Park),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1286,14 +1283,14 @@ fn after_two_parked(setting: OnHandlerFailure, bound: u32) -> (bool, MemoryDeadL
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(setting)
             .park_bound(std::num::NonZeroU32::new(bound).unwrap()),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     for n in 1..=3 {
         opened(&store, &plain, n, 0);
@@ -1383,14 +1380,14 @@ fn under_skip_a_call_reacts_to_its_own_event_after_a_passed_catch_up() {
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries())
             .on_handler_failure(OnHandlerFailure::Skip),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     // Opened (0) and an unlucky deposit (1), the policy never handed them.
     opened(&store, &plain, 1, 13);
@@ -1454,15 +1451,15 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let bound = std::num::NonZeroU32::new(1).unwrap();
-    let reports = crate::testing::Reports::new();
+    let reports = crate::toys::Reports::new();
     let kernel = || {
-        crate::testing::Driven::serving(
+        crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_handler_failure(OnHandlerFailure::Park)
                 .park_bound(bound),
         )
-        .reporting_to(&reports)
+        .told(reports.told())
     };
     let running = kernel();
     let store = MemoryStore::new();
@@ -1532,7 +1529,7 @@ fn under_skip_one_call_hands_the_events_after_a_failure() {
     opened(&store, &plain, 1, 13);
     crate::toys::handle::<Account>(&store, &plain, deposit_to(1, 5), &at(20)).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Skip),
@@ -1572,14 +1569,14 @@ fn a_handlers_own_setting_overrides_the_applications() {
         park_bound: crate::DEFAULT_PARK_BOUND,
     };
     let own = crate::HandlerFailures::new().component("unlucky", halt);
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Skip)
             .handler_failures(&own),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1626,15 +1623,15 @@ fn a_readiness_read_before_the_park_mark_lands_neither_clears_nor_gauges_the_hal
     let recorder: &'static Recorder = Box::leak(Box::new(Recorder::new()));
     let memory = Arc::new(crate::RuntimeMemory::new());
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(registry)
             .log_with(&log)
             .handler_failures(own)
             .metrics(recorder)
             .remember_in(memory.clone()),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = Recording::default();
     opened(store.inner(), &plain, 1, 0);
     crate::toys::caught_up(store.inner(), registry, &cover("account", 1));
@@ -1697,13 +1694,13 @@ fn a_stream_parked_under_park_stays_parked_under_skip() {
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let held = position(&store, "unlucky", &cover("account", 1));
-    let reports = crate::testing::Reports::new();
-    let parking = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let parking = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Park),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let failed = parking
         .handle::<Account, _>(&store, deposit(3, 13), &at(30))
         .ready();
@@ -1717,7 +1714,7 @@ fn a_stream_parked_under_park_stays_parked_under_skip() {
     let account = cover("account", 1);
     let mark = crate::DeadLetterStore::park_mark(&store, "unlucky", sref(&account));
     assert_eq!(mark.ready().unwrap().len(), 1, "parked by its letter");
-    let skipping = crate::testing::Driven::serving(
+    let skipping = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Skip),
@@ -1767,13 +1764,13 @@ fn under_park_a_policys_trigger_that_does_not_decode_moves_past_it() {
     let mut registry = registry();
     registry.declared_policy(Undecodable).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Park),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -1821,13 +1818,13 @@ fn under_park_a_policys_refusal_answer_error_parks_its_stream() {
     let mut registry = registry();
     registry.declared_policy(UnansweringBookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Park),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -1866,7 +1863,7 @@ fn a_filtered_policy_reaches_its_target_only_for_the_events_it_targets() {
     let mut registry = registry();
     registry.declared_policy(DepositsOnly).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     for book in [
         command(cover("account", 1), AccountCmd::Open.to_any()).id(1),
@@ -1947,13 +1944,13 @@ fn unroutable_policy_command(on_bug: OnHandlerFailure) -> MemoryStore {
         )
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(on_bug),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     let failure = kernel
         .handle::<Account, _>(
@@ -2020,7 +2017,7 @@ fn a_commands_chain_reacts_to_everything_its_policies_still_owe_in_order() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     for n in [3, 4] {
@@ -2073,7 +2070,7 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
         .handler_projector(&["account"], two.clone())
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &crate::toys::registry(), 1, 7);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -2107,7 +2104,7 @@ fn a_triggers_commands_are_indexed_in_target_order() {
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -2138,7 +2135,7 @@ fn every_policy_on_a_source_runs_for_each_of_its_events_in_registration_order() 
     registry.declared_policy(TwoLedgers).unwrap();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = Recording::default();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     for (book, second) in [(open, 30), (deposit(2, 5), 31)] {
@@ -2190,7 +2187,7 @@ fn a_policy_step_moves_its_position_in_its_own_write_before_its_events() {
     registry.declared_policy(TwoLedgers).unwrap();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
@@ -2238,9 +2235,8 @@ fn a_step_the_store_failed_is_run_when_its_stream_next_commits() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     let account = cover("account", 1);
@@ -2349,7 +2345,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
     let mut registry = registry();
     registry.declared_policy(SweepNine).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = Recording::default();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     kernel
@@ -2477,7 +2473,7 @@ fn a_policys_translate_reads_the_refused_command_and_its_refusal() {
         .declared_policy(AnsweringBookkeeping(std::sync::Arc::clone(&refusals)))
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     kernel
@@ -2539,7 +2535,7 @@ fn a_translated_refusal_is_recorded_on_the_triggers_stream() {
         .declared_policy(AnsweringBookkeeping(Answered::default()))
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -2607,13 +2603,13 @@ fn a_policys_refusal_answer_error_dead_letters_as_policy_failed() {
     let mut registry = registry();
     registry.declared_policy(UnansweringBookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Skip),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
@@ -2694,7 +2690,7 @@ fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_the_next_start() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
@@ -2755,7 +2751,7 @@ fn a_step_found_applied_when_sent_again_settles_its_stream_once() {
     let plain = registry();
     let registry = two_hops();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
@@ -2803,8 +2799,7 @@ fn a_step_found_applied_on_its_retry_finishes_the_chain(faults: Vec<Fault>) {
     let plain = registry();
     let registry = two_hops();
     let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
-    let kernel =
-        crate::testing::Driven::serving(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log).time_with(&waits));
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     crate::toys::caught_up(store.inner(), &registry, &cover("account", 1));
@@ -2851,7 +2846,7 @@ fn a_catch_up_runs_a_new_policy_over_its_sources_history() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 7);
     opened(&store, &plain, 2, 9);
@@ -2888,7 +2883,7 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     triggered(&kernel, &store, "bookkeeping", &at(30));
@@ -2908,7 +2903,7 @@ fn a_caught_up_step_that_already_landed_is_a_duplicate() {
 fn a_store_that_cannot_write_fails_the_command_with_nothing_written() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries()),
@@ -2962,8 +2957,7 @@ fn a_policy_step_failing_once_lands_on_its_retry(error: crate::StoreError) {
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel =
-        crate::testing::Driven::serving(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log).time_with(&waits));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     // The deposit's write, the policy's outbox write, then its step's.
@@ -3018,7 +3012,7 @@ fn a_policy_steps_unavailable_store_is_run_again() {
 fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     use std::task::{Context, Poll, Waker};
     let registry = registry();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry));
+    let kernel = crate::Driven::new(Kernel::new(&registry));
     let mut cx = Context::from_waker(Waker::noop());
     let mut hour = kernel.time().sleep(std::time::Duration::from_secs(3600));
     assert_eq!(hour.as_mut().poll(&mut cx), Poll::Ready(()));
@@ -3026,7 +3020,7 @@ fn a_kernel_given_no_time_waits_for_nothing_and_times_no_call() {
     assert_eq!(kernel.time().now(), crate::UnixTime::EPOCH);
     assert_eq!(kernel.sync_deadline(), None);
     let waits = Waits::default();
-    let timed = crate::testing::Driven::new(Kernel::new(&registry).time_with(&waits));
+    let timed = crate::Driven::new(Kernel::new(&registry).time_with(&waits));
     assert_eq!(timed.sync_deadline(), Some(crate::DEFAULT_SYNC_DEADLINE));
 }
 
@@ -3040,8 +3034,7 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     store.fail(failing(
@@ -3082,8 +3075,7 @@ fn a_lost_race_whose_rollback_failed_is_still_run_again() {
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     let rollback = crate::StoreError::Lost {
@@ -3123,8 +3115,7 @@ fn an_outside_callers_lost_race_with_an_expected_sequence_is_run_again_and_check
     let registry = registry();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     store.fail(failing(
@@ -3276,14 +3267,14 @@ fn unchecked_refusal_under(
         .component_policy(Unchecked::answering(answer), output_aggregate)
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
+    let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    crate::testing::Driven::serving(
+    crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(setting),
     )
-    .reporting_to(&reports)
+    .told(reports.told())
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3394,9 +3385,9 @@ fn a_refusal_callbacks_output_caused_by_no_page_of_its_book_is_the_policys_bug()
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let reports = crate::testing::Reports::new();
-    let failure = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
-        .reporting_to(&reports)
+    let reports = crate::toys::Reports::new();
+    let failure = crate::Driven::new(Kernel::new(&registry).log_with(&log))
+        .told(reports.told())
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3588,7 +3579,7 @@ fn a_policys_outputs_are_delivered_stamped_each_by_its_index() {
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).correlated(5);
-    crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
+    crate::Driven::new(Kernel::new(&registry).log_with(&log))
         .handle::<Account, _>(&store, open, &at(30))
         .ready()
         .expect("delivered");
@@ -3636,15 +3627,15 @@ fn a_fact_of_no_handlers_type(
         )
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
+    let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::testing::Driven::serving(
+    let failure = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries())
             .on_handler_failure(on_bug),
     )
-    .reporting_to(&reports)
+    .told(reports.told())
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3754,14 +3745,14 @@ fn under_park_a_bad_fact_before_a_delivered_output_parks_its_stream() {
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let reports = crate::testing::Reports::new();
-    let failed = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let failed = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries())
             .on_handler_failure(OnHandlerFailure::Park),
     )
-    .reporting_to(&reports)
+    .told(reports.told())
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3862,14 +3853,14 @@ fn a_destination_handlers_own_invalid_argument_moves_the_sender_past() {
             )
             .unwrap();
         let log = MemoryDeadLetters::new();
-        let reports = crate::testing::Reports::new();
+        let reports = crate::toys::Reports::new();
         let store = MemoryStore::new();
-        let failure = crate::testing::Driven::serving(
+        let failure = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_handler_failure(on_bug),
         )
-        .reporting_to(&reports)
+        .told(reports.told())
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -3966,15 +3957,15 @@ fn a_fact_rejected(
         )
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
+    let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::testing::Driven::serving(
+    let failure = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries())
             .on_handler_failure(on_bug),
     )
-    .reporting_to(&reports)
+    .told(reports.told())
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -4064,13 +4055,13 @@ fn a_policys_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let reports = crate::testing::Reports::new();
-    let failure = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let failure = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries()),
     )
-    .reporting_to(&reports)
+    .told(reports.told())
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -4201,9 +4192,9 @@ fn a_refusal_callbacks_undeclared_output_is_the_policys_bug() {
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let reports = crate::testing::Reports::new();
-    let failure = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
-        .reporting_to(&reports)
+    let reports = crate::toys::Reports::new();
+    let failure = crate::Driven::new(Kernel::new(&registry).log_with(&log))
+        .told(reports.told())
         .handle::<Account, _>(
             &store,
             command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -4284,13 +4275,13 @@ fn a_refusal_fact_answered_with_a_rejection_holds_the_policy_and_is_never_dead_l
         .unwrap();
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let reports = crate::testing::Reports::new();
-    let failure = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let failure = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries()),
     )
-    .reporting_to(&reports)
+    .told(reports.told())
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -4374,13 +4365,13 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Park),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let account = cover("account", 1);
@@ -4413,9 +4404,8 @@ fn a_step_the_store_failed_is_still_owed_after_a_later_commands_chain() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     // The deposit's write, then the policy's outbox write fails.
@@ -4463,7 +4453,7 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries()),
@@ -4512,7 +4502,7 @@ fn two_commands_settling_one_stream_at_once_book_every_event_once() {
 fn second_chain(inner: &MemoryStore) {
     let mut registry = crate::toys::registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    crate::testing::Driven::new(Kernel::new(&registry).on_retryable(crate::toys::no_retries()))
+    crate::Driven::new(Kernel::new(&registry).on_retryable(crate::toys::no_retries()))
         .handle::<Account, _>(inner, deposit(4, 5), &at(31))
         .ready()
         .expect("the second command and its chain");
@@ -4532,8 +4522,7 @@ fn a_mark_another_chain_covered_before_it_landed_does_not_fail_the_call() {
     use angzarr_ports::faulty::At;
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).on_retryable(crate::toys::no_retries()));
+    let kernel = crate::Driven::new(Kernel::new(&registry).on_retryable(crate::toys::no_retries()));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     // Armed at the first chain's position read; its writes after that are
@@ -4568,9 +4557,8 @@ fn a_duplicates_mark_never_moves_a_position_back_over_what_another_chain_settled
     use angzarr_ports::faulty::At;
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = crate::testing::Driven::serving(
-        Kernel::new(&registry).on_retryable(crate::toys::no_retries()),
-    );
+    let kernel =
+        crate::Driven::serving(Kernel::new(&registry).on_retryable(crate::toys::no_retries()));
     let store = Recording::default();
     opened(&store, &registry, 1, 0);
     // Armed at the first chain's position read; its reads after that are
@@ -4681,14 +4669,14 @@ fn first_of_two_outputs_faults(on_bug: OnHandlerFailure) -> (MemoryStore, Memory
         )
         .unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
+    let reports = crate::toys::Reports::new();
     let store = MemoryStore::new();
-    let failure = crate::testing::Driven::serving(
+    let failure = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(on_bug),
     )
-    .reporting_to(&reports)
+    .told(reports.told())
     .handle::<Account, _>(
         &store,
         command(cover("account", 1), AccountCmd::Open.to_any()),
@@ -4777,7 +4765,7 @@ fn a_held_output_stays_owed_and_the_rest_are_delivered() {
     let mut registry = registry();
     registry.declared_policy(TwoLedgers).unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries()),
@@ -4829,11 +4817,10 @@ fn a_store_failure_after_an_outputs_own_failure_is_the_reactions_answer() {
     let plain = registry();
     let mut registry = crate::toys::ledger_failing_first(down);
     registry.declared_policy(TwoLedgers).unwrap();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
-        Kernel::new(&registry).on_retryable(crate::toys::no_retries()),
-    )
-    .reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel =
+        crate::Driven::serving(Kernel::new(&registry).on_retryable(crate::toys::no_retries()))
+            .told(reports.told());
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -4883,8 +4870,8 @@ fn a_store_failure_keeping_a_policys_letter_is_the_steps_answer() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
     let store = Recording::default();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -4929,9 +4916,8 @@ fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
     let mut registry = crate::toys::failing_ledger(faults);
     registry.declared_policy(TwoLedgers).unwrap();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
     let store = MemoryStore::new();
     opened(&store, &plain, 1, 0);
     let account = cover("account", 1);
@@ -5038,7 +5024,7 @@ fn resume_paying(store: &MemoryStore) {
     let mut registry = registry();
     registry.component_policy(PaymentToTwo, "account").unwrap();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::new(
+    let kernel = crate::Driven::new(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(crate::toys::no_retries()),
@@ -5094,11 +5080,10 @@ fn a_policys_fact_the_store_refuses_as_its_edition_ended_is_skipped() {
     crate::toys::caught_up(store.inner(), &registry, &one);
     store.fail([Fault::Sound, Fault::Sound, Fault::Error(ended)]);
     let deposit = command(one.clone(), AccountCmd::Deposit(5).to_any());
-    let deposited = crate::testing::Driven::serving(
-        Kernel::new(&registry).on_retryable(crate::toys::no_retries()),
-    )
-    .handle::<Account, _>(&store, deposit, &at(30))
-    .ready();
+    let deposited =
+        crate::Driven::serving(Kernel::new(&registry).on_retryable(crate::toys::no_retries()))
+            .handle::<Account, _>(&store, deposit, &at(30))
+            .ready();
     let wrote = store.writes();
     assert_eq!(
         wrote[2].wrote.as_ref().map(|w| &w.0),

@@ -162,7 +162,7 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
         .unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
     let note = || record_to_ledger(4).correlated(4);
     let handled = kernel.handle_any(&store, note(), &at(9)).ready().unwrap();
     assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
@@ -239,7 +239,7 @@ fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
         .unwrap();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
     let note = |id| record_to_ledger(id).correlated(4);
     kernel.handle_any(&store, note(4), &at(9)).ready().unwrap();
     kernel.handle_any(&store, note(5), &at(5)).ready().unwrap();
@@ -328,9 +328,9 @@ fn remote_registry(remote: Boxed) -> Registry {
 /// last, the deposit's call answering its own commit (decision 14.171).
 #[track_caller]
 fn open_then_deposit(
-    kernel: &crate::testing::Driven<'_>,
+    kernel: &crate::Driven<'_>,
     store: &MemoryStore,
-    reports: &crate::testing::Reports,
+    reports: &crate::toys::Reports,
 ) -> angzarr_bus::Failed {
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     kernel
@@ -363,9 +363,8 @@ fn an_unreachable_remote_handler_is_retried_by_position() {
     let registry = remote_registry(Box::new(Flaky { up: up.clone() }));
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
 
     let origin = kernel
         .handle_any(&store, record_to_ledger(3), &at(9))
@@ -465,7 +464,7 @@ fn retrying_is_on_by_default() {
     use std::time::Duration;
     let registry = crate::toys::registry();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(Kernel::new(&registry).log_with(&log));
+    let kernel = crate::Driven::serving(Kernel::new(&registry).log_with(&log));
     assert_eq!(
         kernel.retryable(),
         OnRetryable {
@@ -494,7 +493,7 @@ fn a_retryable_failure_is_retried_with_backoff_and_jitter_then_handed_back() {
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let waits = Waits::drawing(0.25);
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
@@ -525,7 +524,7 @@ fn no_retries_turns_retrying_off() {
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(OnRetryable {
@@ -553,7 +552,7 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(OnRetryable {
@@ -604,15 +603,15 @@ fn a_policy_steps_retryable_failure_is_dead_lettered_after_the_cap() {
         let store = MemoryStore::new();
         let log = MemoryDeadLetters::new();
         let waits = Waits::default();
-        let reports = crate::testing::Reports::new();
-        let kernel = crate::testing::Driven::serving(
+        let reports = crate::toys::Reports::new();
+        let kernel = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(capped())
                 .time_with(&waits)
                 .on_handler_failure(setting),
         )
-        .reporting_to(&reports);
+        .told(reports.told());
         let held = open_then_deposit(&kernel, &store, &reports);
         assert_eq!(
             held.status,
@@ -637,7 +636,7 @@ fn a_success_within_the_cap_writes_nothing_extra() {
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
@@ -714,7 +713,7 @@ fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
@@ -836,7 +835,7 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
         let store = MemoryStore::new();
         let log = MemoryDeadLetters::new();
         let waits = Waits::default();
-        let kernel = crate::testing::Driven::serving(
+        let kernel = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(capped())
@@ -890,7 +889,7 @@ fn dead_lettered(lines: &[String], cause: &str) {
 #[track_caller]
 fn nothing_left_owed(registry: &Registry, store: &MemoryStore) {
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(Kernel::new(registry).log_with(&log));
+    let kernel = crate::Driven::serving(Kernel::new(registry).log_with(&log));
     let resumed = kernel
         .resume(store, &at(9))
         .ready()
@@ -934,9 +933,8 @@ fn an_unknown_code_failed_under_a_fatal_status_is_a_dead_lettered_bug() {
         );
 
         let log = MemoryDeadLetters::new();
-        let reports = crate::testing::Reports::new();
-        let kernel = crate::testing::Driven::new(Kernel::new(&registry).log_with(&log))
-            .reporting_to(&reports);
+        let reports = crate::toys::Reports::new();
+        let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
         let held = open_then_deposit(&kernel, &store, &reports);
         assert_eq!(code_of(&held), "TOY_LEDGER_BROKE", "{grpc:?}");
         assert_eq!(
@@ -960,8 +958,8 @@ fn a_policys_one_failed_output_moves_its_position_in_one_write() {
     use angzarr_ports::faulty::FaultyStore;
     let registry = faulty(GrpcCode::Internal);
     let store = FaultyStore::new(MemoryStore::new());
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::new(Kernel::new(&registry)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry)).told(reports.told());
     let open = command(cover("account", 1), AccountCmd::Open.to_any()).id(1);
     let _opened = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
     let deposit = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(2);
@@ -994,13 +992,13 @@ fn under_park_a_destinations_bug_in_a_policys_step_moves_it_past() {
     let registry = faulty(GrpcCode::Internal);
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_handler_failure(OnHandlerFailure::Park),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let held = open_then_deposit(&kernel, &store, &reports);
     assert_eq!(code_of(&held), "TOY_LEDGER_BROKE");
     assert_eq!(log.lines().len(), 1, "{:?}", log.lines());
@@ -1073,14 +1071,14 @@ fn under_park_a_policys_unparseable_input_moves_past_and_its_own_bug_parks() {
         let registry = reacting_with(error.clone());
         let store = MemoryStore::new();
         let log = MemoryDeadLetters::new();
-        let reports = crate::testing::Reports::new();
-        let kernel = crate::testing::Driven::serving(
+        let reports = crate::toys::Reports::new();
+        let kernel = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(no_retries())
                 .on_handler_failure(OnHandlerFailure::Park),
         )
-        .reporting_to(&reports);
+        .told(reports.told());
         let failed = open_then_deposit(&kernel, &store, &reports);
         assert_eq!(
             failed.status,
@@ -1136,9 +1134,8 @@ fn a_handlers_bug_is_dead_lettered_with_its_code_as_the_cause() {
     dead_lettered(&log.lines(), cause);
 
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
     let held = open_then_deposit(&kernel, &store, &reports);
     assert_eq!(code_of(&held), "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(
@@ -1215,7 +1212,7 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
     for setting in [OnHandlerFailure::Skip, OnHandlerFailure::Park] {
         let (registry, store) = refused_into(CodedError::bug("TOY_ACCOUNT_FACT_BROKE", []));
         let log = MemoryDeadLetters::new();
-        let kernel = crate::testing::Driven::serving(
+        let kernel = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(no_retries())
@@ -1262,14 +1259,14 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     });
     let log = MemoryDeadLetters::new();
     let waits = Waits::default();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
             .time_with(&waits),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let opened = kernel.handle_any(&store, open(), &at(9)).ready();
     assert!(opened.is_ok(), "the opening's own answer: {opened:?}");
     assert_eq!(waits.micros()[..3], [10_000, 30_000, 50_000]);
@@ -1280,9 +1277,8 @@ fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     assert_eq!(owed(&store), 1, "the refusal fact owed");
 
     let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel =
-        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log)).reporting_to(&reports);
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::Driven::new(Kernel::new(&registry).log_with(&log)).told(reports.told());
     kernel.drive(&store, None, None).ready().expect("started");
     assert_eq!(owed(&store), 1, "owed there still");
     assert!(log.lines().is_empty(), "{:?}", log.lines());
@@ -1354,7 +1350,7 @@ fn a_handlers_bug_is_dead_lettered_and_writes_nothing() {
     let registry = account_opening_with(|| Err(crate::route::bug(&AccountBroke { seat: 3 })));
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -1405,7 +1401,7 @@ fn a_handlers_refusal_is_the_commands_answer() {
     let registry = crate::toys::registry();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),
@@ -1482,7 +1478,7 @@ fn a_handlers_retryable_bug_is_retried_to_the_cap_then_handed_back() {
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
     let waits = Waits::drawing(0.25);
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(capped())
@@ -1521,7 +1517,7 @@ fn a_success_within_the_cap_writes_once_and_nothing_extra() {
         let store = MemoryStore::new();
         let log = MemoryDeadLetters::new();
         let waits = Waits::default();
-        let kernel = crate::testing::Driven::serving(
+        let kernel = crate::Driven::serving(
             Kernel::new(&registry)
                 .log_with(&log)
                 .on_retryable(capped())
@@ -1554,7 +1550,7 @@ fn an_aggregates_unknown_command_is_the_routers_unknown_command_type() {
     let registry = crate::toys::registry();
     let store = MemoryStore::new();
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries()),

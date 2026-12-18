@@ -116,7 +116,7 @@ fn after_account_1_fails(setting: OnHandlerFailure, how: How) -> (Fails, MemoryS
     let projector = Fails::on(&[cover("account", 1)], how);
     let registry = with(&projector);
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
@@ -175,7 +175,7 @@ fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
     let projector = Fails::on(&[cover("account", 1)], How::Bug);
     let registry = with(&projector);
     let log = MemoryDeadLetters::new();
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())
@@ -257,7 +257,7 @@ fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
     let projector = Fails::on(&[cover("account", 1)], How::Retryable);
     let registry = with(&projector);
     let log = MemoryDeadLetters::new();
-    let kernel = || crate::testing::Driven::new(Kernel::new(&registry).log_with(&log));
+    let kernel = || crate::Driven::new(Kernel::new(&registry).log_with(&log));
     let running = kernel();
     let store = MemoryStore::new();
     opened(&store, &registry_without(), 1, 0);
@@ -307,7 +307,7 @@ fn a_projector_follows_its_own_setting() {
         park_bound: NonZeroU32::MIN,
     };
     let own = crate::HandlerFailures::new().component("summary", halt);
-    let kernel = crate::testing::Driven::serving(
+    let kernel = crate::Driven::serving(
         Kernel::new(&registry)
             .log_with(&log)
             .on_retryable(no_retries())

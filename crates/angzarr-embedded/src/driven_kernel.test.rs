@@ -384,7 +384,7 @@ async fn a_simple_calls_own_hand_and_a_concurrent_drive_hand_its_event_once() {
     assert!(polled(simple.as_mut(), POLLS).is_pending());
     assert!(gate.parked(), "the call's own hand is parked on account 1");
 
-    let mut drive = std::pin::pin!(driven.drive(&store, before, None));
+    let mut drive = std::pin::pin!(driven.drive(&store, before.as_ref(), None));
     let _driving = polled(drive.as_mut(), POLLS);
     gate.open();
     let std::task::Poll::Ready(answer) = polled(simple.as_mut(), POLLS) else {

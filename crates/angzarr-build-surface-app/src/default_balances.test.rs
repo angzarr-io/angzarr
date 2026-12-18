@@ -10,11 +10,12 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use angzarr_embedded::Driven;
 use angzarr_embedded::angzarr_bus::{self, Bus as _};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::Projected;
-use angzarr_embedded::testing::{Driven, Reports, block_on_ready};
+use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::AngzarrDeadLetter;
 use angzarr_embedded::v1::Uuid;
 use angzarr_embedded::v1::component_descriptor::Kind;
@@ -161,7 +162,7 @@ fn opened_retrying(port: &BalancePort) -> Opened {
             .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
             .time_with(&waits),
     )
-    .reporting_to(&reports);
+    .told(reports.told());
     let book = send("wallet", 1, any(Open { bonus: 5 }), None);
     let answered = block_on(kernel.handle::<adapters::Wallet, _>(&store, book, &sampled(1)));
     Opened {

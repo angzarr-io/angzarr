@@ -105,7 +105,7 @@ pub(crate) struct Coordinator {
     /// a host's observer sees it.
     failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
     /// The observer telling [`Coordinator::failed`].
-    told: Box<angzarr_embedded::testing::Told>,
+    told: Box<angzarr_embedded::Told>,
     pub(crate) policies: Vec<PolicyDef>,
     /// The process managers, handed events only (decision 14.136).
     pub(crate) managers: Vec<crate::tests::manager::ManagerDef>,
@@ -980,10 +980,7 @@ impl Coordinator {
     }
 
     /// The kernel over `registry`, as the scenario configures it.
-    pub(crate) fn kernel<'k>(
-        &'k self,
-        registry: &'k Registry,
-    ) -> angzarr_embedded::testing::Driven<'k> {
+    pub(crate) fn kernel<'k>(&'k self, registry: &'k Registry) -> angzarr_embedded::Driven<'k> {
         let kernel = Kernel::new(registry)
             .metrics(&self.metrics)
             .log_with(&*self.log)
@@ -1001,8 +998,8 @@ impl Coordinator {
         // configuration's failure handling, as a served in-process bus
         // runs them, made deterministic.
         let driven = match self.served {
-            true => angzarr_embedded::testing::Driven::serving(kernel),
-            false => angzarr_embedded::testing::Driven::new(kernel),
+            true => angzarr_embedded::Driven::serving(kernel),
+            false => angzarr_embedded::Driven::new(kernel),
         };
         driven.told(&*self.told)
     }

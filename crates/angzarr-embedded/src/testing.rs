@@ -13,8 +13,6 @@
 //! - angzarr-ports' [`MemoryStore`] and [`FaultyStore`] (its `memory` and
 //!   `faulty` features), re-exported: the store-agnostic half lives with
 //!   the ports, and this module adds what needs the kernel.
-//! - [`Driven`]: a kernel whose receivers run sync inline, its bus driven
-//!   after each call, as an App given no bus runs them (decision 14.171).
 //! - [`Logged`]: the kernel's log seam ([`crate::log`]) captured, its
 //!   events by target and their fields as text.
 //! - [`drain_to_heads`]: angzarr-bus's drain to the heads (its test kit),
@@ -34,10 +32,6 @@ pub use angzarr_bus::contract::drain_to_heads;
 mod logged;
 pub use logged::{Logged, LoggedEvent};
 
-#[path = "driven_kernel.rs"]
-mod driven_kernel;
-pub use driven_kernel::{Driven, Reports, Told};
-
 use std::convert::Infallible;
 
 use crate::v1::event_meta::Causation;
@@ -46,8 +40,8 @@ use crate::v1::{
     Sequence, Uuid,
 };
 use crate::{
-    Aggregate, Answer, CommandBookExt, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
-    Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
+    Aggregate, Answer, CommandBookExt, Driven, EventStore, Failure, Handled, Kernel, OnRetryable,
+    Payload, Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
 };
 
 /// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
