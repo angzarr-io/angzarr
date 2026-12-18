@@ -650,6 +650,64 @@ fn an_aggregate_taking_a_command_an_ingester_sends_is_refused() {
     assert_eq!(registry.kind_of("account"), None);
 }
 
+/// C-1301. WHY: an aggregate described again (a child restarted,
+/// C-0563) is listed by its new descriptor whole, its commands among it:
+/// one that newly takes a command a registered ingester sends would let
+/// the ingester send it as a fact nobody records, the order-independent
+/// refusal bypassed. The new descriptor is refused, UNDECLARED_OUTPUT
+/// naming the ingester and the command, and the old one kept.
+#[test]
+fn an_aggregate_described_again_to_take_a_command_an_ingester_sends_is_refused() {
+    use crate::v1::component_descriptor::Kind;
+    use coded_diagnostic::Diagnostic as _;
+    let command = <account::cmd::Withdraw as prost::Name>::full_name();
+    let mut registry = Registry::new();
+    let mut without = crate::toys::generated::<crate::toys::Account>();
+    if let Some(Kind::Aggregate(aggregate)) = without.kind.as_mut() {
+        aggregate.commands.retain(|c| c.type_name != command);
+    }
+    let description = (registry.described_handler("account", Unasked, without))
+        .expect("it takes no command an ingester sends");
+    let ingester = Payments { db: Arc::default() };
+    let descriptor = ingester_descriptor(INGESTER, &[payment_received(), command.clone()]);
+    (registry.described_ingester(descriptor, ingester)).expect("no aggregate takes it yet");
+
+    let refused = description
+        .replace(crate::toys::generated::<crate::toys::Account>())
+        .expect_err("refused");
+
+    assert_eq!(refused.code(), "ANGZARR_REASON_UNDECLARED_OUTPUT");
+    let named = |arg: &str, wanted: &str| {
+        (refused.args().into_iter())
+            .any(|(name, value)| name == arg && format!("{value:?}").contains(wanted))
+    };
+    assert!(named("output_type", &command), "{refused:?}");
+    assert!(named("component", INGESTER), "{refused:?}");
+    assert!(!registry.catalog().takes_command(&command), "the old kept");
+}
+
+/// An aggregate's handler that is never asked anything: what registers an
+/// aggregate by its descriptor alone.
+struct Unasked;
+
+impl crate::angzarr_router::router::CommandHandler for Unasked {
+    fn name(&self) -> &str {
+        "account"
+    }
+
+    fn command_types(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        unreachable!("registered, never asked")
+    }
+
+    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        unreachable!("registered, never asked")
+    }
+}
+
 /// WHY: the ingester records a position only when Advance asks, after
 /// every fact before it is recorded (decision 14.173, the projector's
 /// rule): a crash between the facts and the advance reads them again,
