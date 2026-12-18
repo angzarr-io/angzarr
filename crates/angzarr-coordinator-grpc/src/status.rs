@@ -43,6 +43,10 @@ pub const ERROR_DOMAIN: &str = "angzarr.io";
 /// The type URL of an `ErrorInfo` detail.
 pub const ERROR_INFO_TYPE_URL: &str = "type.googleapis.com/google.rpc.ErrorInfo";
 
+/// The type URL of a `DiagnosticList` detail: the errors a status answers,
+/// typed.
+pub const DIAGNOSTIC_LIST_TYPE_URL: &str = "type.googleapis.com/io.angzarr.v1.DiagnosticList";
+
 /// tonic's code for a [`Code`]: the same wire number.
 pub fn tonic_code(code: Code) -> tonic::Code {
     match code {

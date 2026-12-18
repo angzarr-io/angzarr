@@ -85,7 +85,7 @@ impl From<&StoreError> for Coded {
                     error.code(),
                     [("errors".to_string(), format!("[{}]", errors.len()))],
                 )
-                .with_listed("errors", errors.iter().map(Coded::from))
+                .with_errors(errors.iter().map(Coded::from))
             }
             StoreError::Unavailable { .. } => {
                 Coded::spec(AngzarrReason::StoreUnavailable, cause_args(error))

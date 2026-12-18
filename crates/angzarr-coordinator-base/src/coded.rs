@@ -28,9 +28,10 @@ pub struct Coded {
     pub code: Code,
     pub key: String,
     pub args: BTreeMap<String, String>,
-    /// The errors each list arg holds, by the arg's name (`errors`), in
-    /// order, each coded as it is alone.
-    pub listed: Vec<(String, Vec<Coded>)>,
+    /// The errors it lists, in the order they happened, each coded as it
+    /// is alone: a store's cascade, its failed write then its rollback's
+    /// failure. Empty for an error alone.
+    pub errors: Vec<Coded>,
 }
 
 impl Coded {
@@ -44,18 +45,13 @@ impl Coded {
             code,
             key: key.into(),
             args: args.into_iter().collect(),
-            listed: Vec::new(),
+            errors: Vec::new(),
         }
     }
 
-    /// This with the list arg `name` holding `errors`, in order.
-    pub fn with_listed(
-        mut self,
-        name: impl Into<String>,
-        errors: impl IntoIterator<Item = Coded>,
-    ) -> Coded {
-        self.listed
-            .push((name.into(), errors.into_iter().collect()));
+    /// This listing `errors`, in the order they happened.
+    pub fn with_errors(mut self, errors: impl IntoIterator<Item = Coded>) -> Coded {
+        self.errors.extend(errors);
         self
     }
 
@@ -63,7 +59,7 @@ impl Coded {
     /// order the errors happened: one `ErrorInfo` each.
     pub fn each(&self) -> Vec<&Coded> {
         std::iter::once(self)
-            .chain((self.listed.iter()).flat_map(|(_, errors)| errors.iter().flat_map(Coded::each)))
+            .chain((self.errors.iter()).flat_map(Coded::each))
             .collect()
     }
 
@@ -107,15 +103,12 @@ impl Coded {
             match arg {
                 Arg::List(errors) => {
                     flat.push((name.to_string(), list_length(&errors)));
-                    let each = errors.iter().map(|e| Coded::from_diagnostic(code, &**e));
-                    listed.push((name.to_string(), each.collect()));
+                    listed.extend(errors.iter().map(|e| Coded::from_diagnostic(code, &**e)));
                 }
                 arg => flatten_into(&mut flat, name, arg),
             }
         }
-        let mut coded = Coded::new(code, diagnostic.code(), flat);
-        coded.listed = listed;
-        coded
+        Coded::new(code, diagnostic.code(), flat).with_errors(listed)
     }
 }
 
@@ -183,16 +176,18 @@ impl std::error::Error for Coded {}
 /// its name, every error in order (diagnostics.md §1).
 impl From<&Coded> for angzarr_proto::v1::Diagnostic {
     fn from(coded: &Coded) -> Self {
-        let is_list = |name: &String| coded.listed.iter().any(|(list, _)| list == name);
+        let is_list = |name: &String| name == "errors" && !coded.errors.is_empty();
         let text = (coded.args.iter()).filter(|(name, _)| !is_list(name));
         let mut wire = angzarr_proto::v1::Diagnostic::with_text_args(
             coded.key.clone(),
             text.map(|(name, value)| (name.clone(), value.clone())),
         );
-        wire.typed_args
-            .extend(coded.listed.iter().map(|(name, errors)| {
-                angzarr_proto::v1::DiagnosticArg::list(name.clone(), errors.iter().map(Into::into))
-            }));
+        if !coded.errors.is_empty() {
+            wire.typed_args.push(angzarr_proto::v1::DiagnosticArg::list(
+                "errors",
+                coded.errors.iter().map(Into::into),
+            ));
+        }
         wire
     }
 }
