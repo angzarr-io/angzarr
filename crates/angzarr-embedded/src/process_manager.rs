@@ -576,7 +576,12 @@ impl Run<'_> {
         owner: OutboxOwner<'_>,
         (book, order, entry): (&EventBook, &Order, &OutboxEntry),
     ) -> (bool, Option<StepError>, Clearing) {
-        let checked = match order.check_logged(self.registry.catalog(), self.letters, book) {
+        let logged = (
+            self.letters as &dyn DeadLetterLog,
+            book,
+            owner.component().kind,
+        );
+        let checked = match order.check_logged(self.registry.catalog(), logged) {
             Ok(checked) => checked,
             Err(m) => {
                 return (

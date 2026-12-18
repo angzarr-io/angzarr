@@ -172,6 +172,7 @@ impl BusPolicy {
             served: Served::Policy(PolicyEntry {
                 dispatch: std::sync::Arc::from(dispatch),
                 output_aggregate,
+                kind: ComponentKind::Policy,
             }),
         }
     }
@@ -192,8 +193,8 @@ impl BusPolicy {
         }
     }
 
-    /// Its kind: a policy or a process manager, as its readiness and its
-    /// dead letters name it.
+    /// Its kind: a policy, a reactor or a process manager, as its readiness
+    /// and its dead letters name it.
     pub fn kind(&self) -> ComponentKind {
         self.component().kind
     }
@@ -201,7 +202,7 @@ impl BusPolicy {
     /// Its kind, as its dead letters name it.
     fn component(&self) -> Component<'_> {
         match &self.served {
-            Served::Policy(entry) => Component::policy(entry.name()),
+            Served::Policy(entry) => entry.component(),
             Served::Manager(entry) => entry.component(),
         }
     }

@@ -129,6 +129,7 @@ mod payload;
 mod policy;
 mod projector;
 mod publish;
+mod reactor;
 mod registry;
 mod retained;
 mod root;

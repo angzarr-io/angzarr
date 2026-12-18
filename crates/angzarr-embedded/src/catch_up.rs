@@ -531,9 +531,12 @@ impl<'k> Kernel<'k> {
         let projector = (self.registry.projectors().iter()).find(|entry| entry.name == component);
         match (self.registry.kind_of(component), projector) {
             (Some(ComponentKind::Projector), Some(entry)) => Ok(Handler::Projector(entry)),
-            (Some(ComponentKind::Policy | ComponentKind::ProcessManager), _) => {
-                Ok(Handler::Stepped)
-            }
+            (
+                Some(
+                    ComponentKind::Policy | ComponentKind::Reactor | ComponentKind::ProcessManager,
+                ),
+                _,
+            ) => Ok(Handler::Stepped),
             (Some(ComponentKind::Aggregate), _) => {
                 Err(CatchUpError::NotEventHandler { component: named() })
             }

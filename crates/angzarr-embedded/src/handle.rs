@@ -110,6 +110,7 @@ use angzarr_proto::v1::angzarr_dead_letter::Payload;
 
 use super::aggregate::Aggregate;
 use super::book::CommandBookExt;
+use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Identified, Input, Sampled};
 use super::coordinator::{
     decide, deduplicate, load, read_history, write_snapshot, Deduplicated, History,
@@ -121,8 +122,7 @@ use super::error::{Downstream, Failure, KernelError, Recovery, Step, StepError};
 use super::failures::{FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory};
 use super::log;
 use super::policy::{
-    answered, by_cause, cause_not_in_book, check_outputs, check_refusal_outputs, page_of,
-    refusal_answered, Order,
+    answered, by_cause, cause_not_in_book, check_refusal_outputs, page_of, refusal_answered, Order,
 };
 use super::registry::{PolicyEntry, ProcessManagerEntry, ProjectorEntry, Registry};
 use super::route::{self, Handed, Rejected};
@@ -2072,7 +2072,7 @@ impl<'e> OutboxOwner<'e> {
     /// Its kind, as its dead letters name it.
     fn component(self) -> Component<'e> {
         match self {
-            OutboxOwner::Policy(policy) => Component::policy(policy.name()),
+            OutboxOwner::Policy(policy) => policy.component(),
             OutboxOwner::Manager(manager) => manager.component(),
         }
     }
@@ -2519,7 +2519,8 @@ impl<'k> Run<'k> {
         positions: &[Advance<'_>],
         path: &[Step],
     ) -> Result<(), (StepError, Moves)> {
-        let checked = match order.check_logged(self.registry.catalog(), self.letters, event) {
+        let logged = (self.letters as &dyn DeadLetterLog, event, policy.kind);
+        let checked = match order.check_logged(self.registry.catalog(), logged) {
             Ok(checked) => checked,
             Err(m) => {
                 let error = StepError::Kernel(KernelError::Malformed(m));
@@ -2529,7 +2530,7 @@ impl<'k> Run<'k> {
                 return Err((error, Moves::BySetting));
             }
         };
-        let sender = (Component::policy(policy.name()), event);
+        let sender = (policy.component(), event);
         let (error, moves) = match self.sent(port, sender, checked, positions).await {
             Ok(None) => return Ok(()),
             // A typed refusal goes to the policy's ReactToRefusal.
@@ -2572,10 +2573,11 @@ impl<'k> Run<'k> {
         let request = &cpb::ReactRequest {
             events: Some(event.clone()),
         };
-        let component = Component::policy(policy.name());
+        let component = policy.component();
         let react = move || policy.dispatch.react(request);
         let reacted = self.reacted(port, react, (event, component), position);
-        let orders = match checked_orders(policy, event, reacted.await?.outputs) {
+        let catalog = self.registry.catalog();
+        let orders = match checked_orders(policy, catalog, event, reacted.await?.outputs) {
             Ok(orders) => orders,
             Err(error) => {
                 let error = KernelError::Router(error);
@@ -2586,8 +2588,10 @@ impl<'k> Run<'k> {
             }
         };
         let catalog = self.registry.catalog();
-        let malformed = (orders.iter())
-            .find_map(|order| order.check_logged(catalog, self.letters, event).err());
+        let malformed = (orders.iter()).find_map(|order| {
+            let logged = (self.letters as &dyn DeadLetterLog, event, policy.kind);
+            order.check_logged(catalog, logged).err()
+        });
         match malformed {
             None => Ok(orders),
             Some(malformed) => {
@@ -2998,8 +3002,7 @@ impl<'k> Run<'k> {
             },
             Err(error) => KernelError::Router(error),
         };
-        let component = Component::policy(policy.name());
-        Err(self.refusal_bug(component, request, error, retries))
+        Err(self.refusal_bug(policy.component(), request, error, retries))
     }
 
     /// The first of `orders` the kernel would refuse as any input
@@ -3476,13 +3479,14 @@ mod end_edition_tests;
 /// ([`answered`]) with that page as its trigger.
 fn checked_orders(
     policy: &PolicyEntry,
+    catalog: &Catalog,
     event: &EventBook,
     outputs: Vec<cpb::Output>,
 ) -> Result<Vec<Order>, angzarr_router::error::CodedError> {
     let source = event.cover.clone().unwrap_or_default();
     let mut orders = Vec::new();
     for (page, outputs) in by_cause(policy.name(), event, outputs)? {
-        let addressed = check_outputs(policy.declared(), &source, outputs)?;
+        let addressed = policy.addressed(catalog, &source, outputs)?;
         let trigger = EventRef {
             stream: Some(source.clone()),
             sequence: page.sequence,

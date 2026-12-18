@@ -58,7 +58,10 @@ impl GeneratedDescriptors for [(&str, &[u8])] {
 
 /// `descriptor`, held to the coordinator's rules, when it is of
 /// `expected`'s kind.
-fn of_kind(descriptor: &ComponentDescriptor, expected: ComponentKind) -> Result<(), Misconfigured> {
+pub(crate) fn of_kind(
+    descriptor: &ComponentDescriptor,
+    expected: ComponentKind,
+) -> Result<(), Misconfigured> {
     validate_descriptor(descriptor)?;
     let kind = kind_of(descriptor);
     if kind == expected {

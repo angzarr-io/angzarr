@@ -27,8 +27,8 @@ use angzarr_proto::Any;
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
-    EventDescriptor, FactDescriptor, PolicyDescriptor, ProjectorDescriptor, RootField, Snapshot,
-    StateDescriptor,
+    EventDescriptor, FactDescriptor, PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor,
+    RootField, Snapshot, StateDescriptor,
 };
 
 use super::error::UpcastError;
@@ -376,6 +376,8 @@ pub struct Catalog {
     remotes: BTreeSet<String>,
     /// The policies' descriptors, in registration order.
     policies: Vec<ComponentDescriptor>,
+    /// The reactors' descriptors, in registration order (decision 14.173).
+    reactors: Vec<ComponentDescriptor>,
     /// The projectors' descriptors, in registration order.
     projectors: Vec<ComponentDescriptor>,
 }
@@ -481,7 +483,9 @@ impl Catalog {
         manager: Option<&str>,
     ) -> Result<(), Misconfigured> {
         self.free(aggregate)?;
-        let listed = (self.policies.iter().chain(&self.projectors))
+        let listed = (self.policies.iter())
+            .chain(&self.reactors)
+            .chain(&self.projectors)
             .find(|reader| reads(reader, aggregate))
             .map(|reader| reader.name.as_str());
         if let Some(reader) = listed.or(manager) {
@@ -518,6 +522,33 @@ impl Catalog {
                 output_aggregate: declared.output_aggregate.to_string(),
                 sends: declared.sends.to_vec(),
             })),
+            ..ComponentDescriptor::default()
+        });
+        Ok(())
+    }
+
+    /// List reactor `name` as `declared` (decision 14.173): of the events
+    /// of its sources, at least one, sending its `sends`, each to the
+    /// aggregate whose declaration takes its type, and whether it is
+    /// declared idempotent. Refused for no source, a name listed already
+    /// and a remote source.
+    pub(crate) fn list_reactor(
+        &mut self,
+        name: &str,
+        declared: &ReactorDescriptor,
+    ) -> Result<(), Misconfigured> {
+        let sources = &declared.input_aggregates;
+        if sources.is_empty() {
+            return Err(Misconfigured::NoInputAggregate {
+                component: name.to_string(),
+                kind: ComponentKind::Reactor.as_str_name().to_string(),
+            });
+        }
+        let read: Vec<&str> = sources.iter().map(String::as_str).collect();
+        self.reader(name, &read, &self.reactors)?;
+        self.reactors.push(ComponentDescriptor {
+            name: name.to_string(),
+            kind: Some(component_descriptor::Kind::Reactor(declared.clone())),
             ..ComponentDescriptor::default()
         });
         Ok(())
@@ -837,6 +868,11 @@ impl Catalog {
     /// host holds its config's in-process policies to.
     pub fn policy_names(&self) -> impl Iterator<Item = &str> {
         self.policies.iter().map(|policy| policy.name.as_str())
+    }
+
+    /// The registered reactors' names, in registration order.
+    pub(crate) fn reactor_names(&self) -> impl Iterator<Item = &str> {
+        self.reactors.iter().map(|reactor| reactor.name.as_str())
     }
 
     /// The registered projectors' names, in registration order: what a

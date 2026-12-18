@@ -203,14 +203,6 @@ pub(crate) struct Component<'a> {
 }
 
 impl<'a> Component<'a> {
-    /// The policy `name`.
-    pub(crate) fn policy(name: &'a str) -> Self {
-        Component {
-            name,
-            kind: ComponentKind::Policy,
-        }
-    }
-
     /// The projector `name`.
     pub(crate) fn projector(name: &'a str) -> Self {
         Component {
