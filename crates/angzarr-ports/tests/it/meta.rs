@@ -368,6 +368,11 @@ enum Bug {
     ParkDropped,
     /// A replay that lands leaves its letter in the park mark.
     LandedReplayKeepsPark,
+    /// A write's feed parks are dropped: its letters kept, parking no
+    /// feed.
+    FeedParkDropped,
+    /// A replay that lands leaves its letter in its feed's park mark.
+    LandedReplayKeepsFeedPark,
     /// A write's claims are cleared as its clears are, the write landing
     /// whether or not they were pending.
     ClaimUnchecked,
@@ -678,6 +683,7 @@ struct Bent<'a> {
     letters: Vec<DeadLetter>,
     removed: Vec<LetterId>,
     parks: Vec<angzarr_ports::Park<'a>>,
+    feed_parks: Vec<angzarr_ports::FeedPark<'a>>,
 }
 
 impl Bent<'_> {
@@ -697,6 +703,7 @@ impl Bent<'_> {
             dead_letters: &self.letters,
             removed_letters: &self.removed,
             parks: &self.parks,
+            feed_parks: &self.feed_parks,
         }
     }
 
@@ -1056,6 +1063,11 @@ impl EventStore for Broken {
             true => Vec::new(),
             false => write.parks.to_vec(),
         };
+        let feed_parks =
+            match self.is(Bug::FeedParkDropped) || letters.len() != write.dead_letters.len() {
+                true => Vec::new(),
+                false => write.feed_parks.to_vec(),
+            };
         let (outbox, letters) = match self.bug {
             Bug::ForeignRowsTaken => (
                 (outbox.into_iter()).filter(|e| e.origin == owner).collect(),
@@ -1079,6 +1091,7 @@ impl EventStore for Broken {
                 .bent_removed(write.owner, write.removed_letters)
                 .await?,
             parks,
+            feed_parks,
         };
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
             return Ok(Written::default());
@@ -1889,6 +1902,22 @@ impl Outbox for Broken {
     }
 }
 
+impl Broken {
+    /// The letter of `id` and the feed mark it is in, if it parks a feed.
+    async fn feed_parked(
+        &self,
+        id: LetterId,
+    ) -> Result<Option<(DeadLetter, angzarr_ports::FeedParkMark)>, StoreError> {
+        let Some(kept) = self.inner.kept_letter(id).await? else {
+            return Ok(None);
+        };
+        let owner = &kept.letter.letter.source_component;
+        let marks = self.inner.feed_park_marks(owner).await?;
+        let mark = marks.into_iter().find(|mark| mark.letters.contains(&id));
+        Ok(mark.map(|mark| (kept.letter, mark)))
+    }
+}
+
 impl DeadLetterStore for Broken {
     async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
         let mut letters = match self.bug {
@@ -2019,7 +2048,25 @@ impl DeadLetterStore for Broken {
             true => self.inner.kept_letter(id).await?,
             false => None,
         };
+        let feed_parked = match self.is(Bug::LandedReplayKeepsFeedPark) {
+            true => self.feed_parked(id).await?,
+            false => None,
+        };
         let recorded = self.inner.record_replay(id, replay).await?;
+        if let Some((letter, mark)) = feed_parked {
+            let parks = [angzarr_ports::FeedPark {
+                feed: &mark.feed,
+                held: mark.held.as_deref(),
+                past: mark.past.as_deref(),
+                letter: 0,
+            }];
+            let write = Write {
+                dead_letters: std::slice::from_ref(&letter),
+                feed_parks: &parks,
+                ..Write::by(&letter.letter.source_component)
+            };
+            self.inner.write(write).await?;
+        }
         if let Some(KeptLetter {
             letter,
             parks: Some(stream),
@@ -2050,6 +2097,13 @@ impl DeadLetterStore for Broken {
 
     async fn park_marks(&self, owner: &str) -> Result<Vec<angzarr_ports::ParkMark>, StoreError> {
         self.inner.park_marks(owner).await
+    }
+
+    async fn feed_park_marks(
+        &self,
+        owner: &str,
+    ) -> Result<Vec<angzarr_ports::FeedParkMark>, StoreError> {
+        self.inner.feed_park_marks(owner).await
     }
 
     async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
@@ -3327,6 +3381,8 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
         a_park_lands_its_letter_in_its_owners_mark_with_its_write,
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
+        a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
+        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
         a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
         an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
     );
@@ -4261,6 +4317,17 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         broken,
         ParkDropped,
         LandedReplayKeepsPark,
+    );
+    catches!(
+        a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
+        broken,
+        FeedParkDropped,
+    );
+    catches!(
+        a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
+        broken,
+        FeedParkDropped,
+        LandedReplayKeepsFeedPark,
     );
     catches!(
         a_claimed_entry_is_cleared_and_the_write_lands_only_while_it_is_pending,

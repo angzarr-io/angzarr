@@ -159,11 +159,11 @@ pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{
     edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, Import,
-    ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry, Park,
-    ParkMark, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
-    Replay, ReplayOutcome, ReplayWarning, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN,
-    UNNAMED_STORE,
+    DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, FeedPark,
+    FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox,
+    OutboxEntry, Park, ParkMark, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
+    ReadUntilTime, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, Store, Watch, Write,
+    Written, NO_ORIGIN, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, Time, UnixTime};

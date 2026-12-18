@@ -892,6 +892,10 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         }
         read
     }
+
+    async fn feed_park_marks(&self, owner: &str) -> Result<Vec<crate::FeedParkMark>, StoreError> {
+        self.inner.feed_park_marks(owner).await
+    }
 }
 
 /// A read unit over a [`FaultyStore`]: as hollow as the store is, its

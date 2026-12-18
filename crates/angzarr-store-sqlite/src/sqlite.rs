@@ -37,10 +37,10 @@ use angzarr_ports::tombstone;
 use angzarr_ports::{
     edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
     CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
-    EventStore, Export, ExportRow, FeedCursors, Head, Import, ImportRow, Imported, KeptLetter,
-    LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark, PositionKey,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
+    EventStore, Export, ExportRow, FeedCursors, FeedParkMark, Head, Import, ImportRow, Imported,
+    KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
+    PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
+    Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
     Suspension, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
@@ -1675,6 +1675,10 @@ impl DeadLetterStore for SqliteStore {
             }
         }
         Ok(marks)
+    }
+
+    async fn feed_park_marks(&self, _owner: &str) -> Result<Vec<FeedParkMark>, StoreError> {
+        Ok(Vec::new())
     }
 }
 

@@ -55,6 +55,16 @@ pub struct KeptWrite {
     dead_letters: Vec<DeadLetter>,
     removed_letters: Vec<LetterId>,
     parks: Vec<(Cover, usize)>,
+    feed_parks: Vec<KeptFeedPark>,
+}
+
+/// A write's feed park ([`angzarr_ports::FeedPark`]), owned.
+#[derive(Clone, Debug, PartialEq)]
+struct KeptFeedPark {
+    feed: String,
+    held: Option<Vec<u8>>,
+    past: Option<Vec<u8>>,
+    letter: usize,
 }
 
 impl KeptWrite {
@@ -79,6 +89,14 @@ impl KeptWrite {
             removed_letters: write.removed_letters.to_vec(),
             parks: (write.parks.iter())
                 .map(|park| (park.stream.to_cover(), park.letter))
+                .collect(),
+            feed_parks: (write.feed_parks.iter())
+                .map(|park| KeptFeedPark {
+                    feed: park.feed.to_string(),
+                    held: park.held.map(<[u8]>::to_vec),
+                    past: park.past.map(<[u8]>::to_vec),
+                    letter: park.letter,
+                })
                 .collect(),
         }
     }
@@ -130,6 +148,14 @@ impl KeptWrite {
                 })
             })
             .collect::<Result<_, StoreError>>()?;
+        let feed_parks: Vec<angzarr_ports::FeedPark<'_>> = (self.feed_parks.iter())
+            .map(|park| angzarr_ports::FeedPark {
+                feed: &park.feed,
+                held: park.held.as_deref(),
+                past: park.past.as_deref(),
+                letter: park.letter,
+            })
+            .collect();
         let write = Write {
             owner: &self.owner,
             events,
@@ -140,6 +166,7 @@ impl KeptWrite {
             dead_letters: &self.dead_letters,
             removed_letters: &self.removed_letters,
             parks: &parks,
+            feed_parks: &feed_parks,
         };
         match hook {
             Some(hook) => store.write_hooked(write, hook).await,
