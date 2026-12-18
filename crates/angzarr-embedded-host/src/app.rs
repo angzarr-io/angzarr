@@ -2229,4 +2229,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "runtime_health.test.rs"]
-mod runtime_health_tests;
+pub(crate) mod runtime_health_tests;

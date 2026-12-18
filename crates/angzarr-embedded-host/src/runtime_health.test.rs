@@ -142,14 +142,14 @@ impl Time for Instant {
 /// clears them first. Opened before the App's shutdown, which waits out
 /// each store's wedge watch, itself waiting on this timer.
 #[derive(Clone, Default)]
-struct Gated {
+pub(crate) struct Gated {
     open: Arc<AtomicBool>,
     opened: Arc<Notify>,
 }
 
 impl Gated {
     /// Every wait, held or to come, over at once.
-    fn open(&self) {
+    pub(crate) fn open(&self) {
         self.open.store(true, Ordering::SeqCst);
         self.opened.notify_waiters();
     }
