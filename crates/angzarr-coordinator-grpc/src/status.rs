@@ -1,11 +1,14 @@
 //! A failure as a `tonic::Status`: the status code of its [`Code`], the key
-//! as the message, and a `google.rpc.ErrorInfo` detail holding the key as
-//! its reason and the args as its metadata (decision 14.37). A business
-//! refusal is never a status: it is an OK answer (decision 14.124).
+//! as the message, a `google.rpc.ErrorInfo` detail holding the key as its
+//! reason and the args as its metadata (decision 14.37), then an
+//! `io.angzarr.v1.DiagnosticList` detail holding its errors typed. A
+//! business refusal is never a status: it is an OK answer (decision
+//! 14.124).
 
 use std::collections::BTreeMap;
 
 use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_proto::v1::{Diagnostic, DiagnosticList};
 use angzarr_proto::Any;
 use prost::Message;
 use tonic::codegen::Bytes;
@@ -68,34 +71,34 @@ pub fn tonic_code(code: Code) -> tonic::Code {
     }
 }
 
-/// A status of `code`, its message `key`, its details an `ErrorInfo` of
-/// `key` and `args`.
-fn with_error_info(
-    code: tonic::Code,
-    key: &str,
-    args: impl IntoIterator<Item = (String, String)>,
-) -> Status {
-    with_error_infos(code, key, [error_info_of(key, args.into_iter().collect())])
-}
-
-/// A status of `code`, its message `key`, its details `infos`, in order.
-fn with_error_infos(
-    code: tonic::Code,
-    key: &str,
-    infos: impl IntoIterator<Item = ErrorInfo>,
-) -> Status {
+/// A status of `code`, its message `coded`'s key, its details an
+/// `ErrorInfo` of its key and args, then a `DiagnosticList` of its errors,
+/// or of itself alone when it lists none.
+fn with_details(code: tonic::Code, coded: &Coded) -> Status {
+    let info = error_info_of(&coded.key, coded.args.clone());
+    let items = match coded.errors.as_slice() {
+        [] => vec![Diagnostic::from(coded)],
+        errors => errors.iter().map(Diagnostic::from).collect(),
+    };
     let details = RpcStatus {
         code: code as i32,
-        message: key.to_string(),
-        details: infos
-            .into_iter()
-            .map(|info| Any {
+        message: coded.status_message().to_string(),
+        details: vec![
+            Any {
                 type_url: ERROR_INFO_TYPE_URL.to_string(),
                 value: info.encode_to_vec().into(),
-            })
-            .collect(),
+            },
+            Any {
+                type_url: DIAGNOSTIC_LIST_TYPE_URL.to_string(),
+                value: DiagnosticList { items }.encode_to_vec().into(),
+            },
+        ],
     };
-    Status::with_details(code, key, Bytes::from(details.encode_to_vec()))
+    Status::with_details(
+        code,
+        coded.status_message(),
+        Bytes::from(details.encode_to_vec()),
+    )
 }
 
 /// An `ErrorInfo` of `key` and `metadata`, in angzarr's domain.
@@ -107,15 +110,15 @@ fn error_info_of(key: &str, metadata: BTreeMap<String, String>) -> ErrorInfo {
     }
 }
 
-/// `coded` as the status it answers: its code, its key as the message, and
-/// an `ErrorInfo` with its key and args, then one for each error it lists
-/// ([`Coded::listed`]), in the order they happened: `ErrorInfo`'s metadata is
-/// a flat map, so a list is several of them, never encoded in one. A
-/// business refusal is never one: it is an OK answer's refused arm
+/// `coded` as the status it answers: its code, its key as the message, one
+/// `ErrorInfo` with its key and args, and a `DiagnosticList` of the errors
+/// it lists ([`Coded::errors`]), typed, in the order they happened, or of
+/// itself alone when it lists none: `ErrorInfo`'s metadata is a flat map
+/// we do not own, so the errors travel in angzarr's own detail beside it.
+/// A business refusal is never one: it is an OK answer's refused arm
 /// (decision 14.124).
 pub fn status(coded: &Coded) -> Status {
-    let infos = (coded.each().into_iter()).map(|each| error_info_of(&each.key, each.args.clone()));
-    with_error_infos(tonic_code(coded.code), coded.status_message(), infos)
+    with_details(tonic_code(coded.code), coded)
 }
 
 /// Whatever answers as a [`Coded`], as the status it answers.
@@ -127,7 +130,8 @@ pub fn status_of(refusal: &dyn Refusal) -> Status {
 /// stale, revoked or malformed. Not a [`Code`] of a refusal (a refusal is
 /// never unauthenticated), so it has its own constructor.
 pub fn unauthenticated(key: &str, args: impl IntoIterator<Item = (String, String)>) -> Status {
-    with_error_info(tonic::Code::Unauthenticated, key, args)
+    let coded = Coded::new(Code::Unknown, key, args);
+    with_details(tonic::Code::Unauthenticated, &coded)
 }
 
 /// The `ErrorInfo` a status carries, if it carries one.
