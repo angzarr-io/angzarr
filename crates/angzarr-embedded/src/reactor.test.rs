@@ -726,3 +726,40 @@ async fn an_idempotent_reactor_is_never_asked_and_runs_on_every_delivery() {
     );
     assert_eq!(ledger_records(inner), [(0, reaction(0))], "recorded once");
 }
+
+/// Decision 14.173: ReactToRefusal is an effect, so the verdict is asked
+/// before it too, handed the refusal and its key (the refused command's
+/// id, with the reactor's name): a refused command's compensation runs
+/// only on DELIVER.
+#[tokio::test]
+async fn a_refusal_is_verdicted_before_its_effect() {
+    let store = MemoryStore::new();
+    let mut booker = Booker::delivering();
+    // Over the ledger's limit: the ledger refuses the Record.
+    booker.cents = Some(crate::toys::LEDGER_LIMIT + 1);
+    let registry = with(&booker);
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let live = || {
+        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        crate::toys::handle::<crate::toys::Account>(
+            &store,
+            &crate::toys::registry(),
+            book,
+            &at(10),
+        )
+        .unwrap();
+    };
+    let compensated = || (booker.seen().iter()).any(|seen| matches!(seen, Seen::Compensated(..)));
+    served((&store, &store), &kernel, live, compensated).await;
+    let refused = reaction(0).expect("the refused command's id");
+    let refusal_key = crate::ids::refusal_fact_id(&refused, BOOKER).ok();
+    assert_eq!(
+        booker.seen(),
+        [
+            Seen::Asked(Some(0), key(0)),
+            Seen::Booked(0, key(0)),
+            Seen::Asked(None, refusal_key.clone()),
+            Seen::Compensated(refusal_key),
+        ]
+    );
+}
