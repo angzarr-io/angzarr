@@ -165,16 +165,20 @@ impl Conn {
 
     /// `done`, a transaction's outcome on `conn`; when it failed, the
     /// connection first rolled back ([`Conn::rolled_back`]), and a failure
-    /// to roll back answered in its place.
+    /// to roll back answered after the transaction's, never in its place
+    /// ([`StoreError::then`]: the transaction's failure is the cause).
     async fn ended<T>(
         &self,
         conn: &mut SqliteConnection,
         done: Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        if done.is_err() {
-            self.rolled_back(conn).await?;
+        let Err(failed) = done else {
+            return done;
+        };
+        match self.rolled_back(conn).await {
+            Ok(()) => Err(failed),
+            Err(rollback) => Err(failed.then(rollback)),
         }
-        done
     }
 
     /// `conn` out of the transaction a failure left, by an explicit
@@ -191,7 +195,7 @@ impl Conn {
     /// `Command::Rollback`, outside any transaction), so the connection
     /// comes out of the failure outside any. Where it does not (sqlx's
     /// rollback failed with the transaction still open) and this one fails
-    /// too, that failure is answered.
+    /// too, that failure is answered, after the transaction's own.
     async fn rolled_back(&self, conn: &mut SqliteConnection) -> Result<(), StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
         self.rollback.rolled_back(conn).await.map_err(unavailable)

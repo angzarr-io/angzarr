@@ -462,7 +462,7 @@ impl Run<'_> {
         match swap.await {
             Ok(()) => {}
             // Another relay recorded this refusal first.
-            Err(StoreError::NotPending { .. }) => return None,
+            Err(e) if matches!(e.first(), StoreError::NotPending { .. }) => return None,
             Err(e) => return store(e),
         }
         let policy = OutboxOwner::Policy(policy);
@@ -478,8 +478,8 @@ fn trigger_of(delivered: &Identified) -> EventRef {
 
 /// `stepped`, a served step's answer, with what sending its owner's owed
 /// outputs first came to ([`Run::relay_owed_first`], `earlier`): a store
-/// lost for good there is the step's answer, whatever failed in the step,
-/// so the serve ends on it (decision 14.164); any other failure is
+/// lost for good there (a cascade whose first is one too) is the step's
+/// answer, whatever failed in the step, so the serve ends on it (decision 14.164); any other failure is
 /// logged, naming `owner` ([`crate::log::relay_failed`]), its output owed
 /// again, and the step's answer stands, since that failure is the earlier
 /// trigger's output's, reported when it was first left owed.
@@ -490,7 +490,9 @@ fn owed_first(
 ) -> Result<Recorded, Failure<Infallible>> {
     match earlier {
         Ok(()) => stepped,
-        Err((_, StepError::Kernel(error @ KernelError::Store(StoreError::Lost { .. })))) => {
+        Err((_, StepError::Kernel(error @ KernelError::Store(_))))
+            if error.lost_cause().is_some() =>
+        {
             Err(keep_failure(stepped.err(), Failure::Kernel(error)))
         }
         Err((_, own)) => {
@@ -502,12 +504,12 @@ fn owed_first(
 
 /// What a bus is answered for a step that failed on `error`, a store
 /// failure: [`BusAnswer::Lost`] for a store lost for good (decision
-/// 14.164), its serve to end on it; held, as the kernel's store failure,
-/// for any other.
+/// 14.164, a cascade whose first is one too), its serve to end on it;
+/// held, as the kernel's store failure, for any other.
 pub(crate) fn store_failed(error: StoreError) -> BusAnswer {
-    match error {
-        StoreError::Lost { cause } => BusAnswer::Lost(cause),
-        error => BusAnswer::Held(crate::error::fault_of_kernel(&KernelError::Store(error))),
+    match error.first() {
+        StoreError::Lost { cause } => BusAnswer::Lost(cause.clone()),
+        _ => BusAnswer::Held(crate::error::fault_of_kernel(&KernelError::Store(error))),
     }
 }
 

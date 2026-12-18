@@ -318,7 +318,10 @@ impl Run<'_> {
                 }
                 // Another instance did the step: none of this one's relayed.
                 Ok(Stepped::Covered) => return Ok(()),
-                Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
+                Err(e)
+                    if matches!(e.first(), StoreError::Conflict { .. })
+                        && races < self.retry.max_race_runs.get() =>
+                {
                     self.time.backoff(&self.retry.backoff, races - 1).await;
                     races += 1;
                     continue;
@@ -733,13 +736,18 @@ impl Run<'_> {
                     write_snapshot(port, &instance, snapshot, since, self.snapshots).await;
                 }
                 Ok(Stepped::Covered) => {}
-                Err(StoreError::Conflict { .. }) if races < self.retry.max_race_runs.get() => {
+                Err(e)
+                    if matches!(e.first(), StoreError::Conflict { .. })
+                        && races < self.retry.max_race_runs.get() =>
+                {
                     self.time.backoff(&self.retry.backoff, races - 1).await;
                     races += 1;
                     continue;
                 }
                 // Another relay recorded this refusal first.
-                Err(StoreError::NotPending { .. }) => return (false, None, Clearing::DONE),
+                Err(e) if matches!(e.first(), StoreError::NotPending { .. }) => {
+                    return (false, None, Clearing::DONE)
+                }
                 Err(e) => return store(e),
             }
             if !managed.pages.is_empty() {

@@ -67,6 +67,13 @@ fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
                     out.push_str(&format!(" {name}={}", cause.code));
                     push(out, &format!("{name}."), &cause.args);
                 }
+                Arg::List(errors) => {
+                    out.push_str(&format!(" {name}=[{}]", errors.len()));
+                    for (i, error) in errors.iter().enumerate() {
+                        out.push_str(&format!(" {name}.{i}={}", error.code()));
+                        push(out, &format!("{name}.{i}."), &error.args());
+                    }
+                }
             }
         }
     }
@@ -83,8 +90,19 @@ fn every() -> Vec<(StoreError, &'static str, Recovery)> {
         migration_errors(),
         purge_errors(),
         runtime_errors(),
+        cascades(),
     ]
     .concat()
+}
+
+/// A failure and the failures in its wake: recovered as its first is (a
+/// conflict whose rollback then failed is still re-read and run again).
+fn cascades() -> Vec<(StoreError, &'static str, Recovery)> {
+    vec![(
+        StoreError::conflict(stream(), 1, 2).then(StoreError::transient(io())),
+        code!("store-cascade"),
+        Recovery::Retry,
+    )]
 }
 
 /// The runtime store's refusals: a lift of a suspension not in place is
@@ -605,6 +623,15 @@ fn every_error_is_a_diagnostic_with_its_own_code_and_args() {
                         .zip(&c.args)
                         .all(|((dn, da), (cn, ca))| dn == cn && same(da, ca))
             }
+            (diagnostic::Arg::List(theirs), Arg::List(ours)) => {
+                theirs.len() == ours.len()
+                    && theirs.iter().zip(ours).all(|(d, e)| {
+                        d.code() == e.code()
+                            && d.args().len() == e.args().len()
+                            && (d.args().iter().zip(e.args()))
+                                .all(|((dn, da), (en, ea))| *dn == en && same(da, &ea))
+                    })
+            }
             _ => false,
         }
     }
@@ -725,4 +752,74 @@ fn a_failure_to_answer_names_its_class_and_each_other_class_has_its_own_args() {
     assert_eq!(StoreError::unwritable(io()).recovery(), Recovery::Retry);
     assert_eq!(Unavailability::Transient.as_str(), "transient");
     assert_eq!(Unavailability::Unwritable.as_str(), "unwritable");
+}
+
+/// Why (audit finding F10): a failure whose cleanup then fails has two
+/// errors, and the first is the cause. A cascade keeps every one, in order,
+/// and spreads a cascade on either side into it, so the list is flat and
+/// the first is always the error that started it.
+#[test]
+fn a_cascade_keeps_every_error_in_order_the_first_first() {
+    let conflict = StoreError::conflict(stream(), 1, 2);
+    let rollback = StoreError::transient(io());
+    let lost = StoreError::Lost { cause: io() };
+    let cascade = conflict.clone().then(rollback.clone()).then(lost.clone());
+    assert_eq!(
+        cascade,
+        StoreError::Cascade {
+            errors: vec![conflict.clone(), rollback.clone(), lost.clone()]
+        }
+    );
+    assert_eq!(
+        conflict.clone().then(rollback.clone().then(lost.clone())),
+        cascade,
+        "a cascade after is spread, never nested"
+    );
+    assert_eq!(cascade.first(), &conflict);
+    assert_eq!(
+        conflict.first(),
+        &conflict,
+        "an error alone is its own first"
+    );
+    assert_eq!(
+        cascade.args(),
+        vec![("errors", Arg::List(vec![conflict, rollback, lost]))]
+    );
+}
+
+/// Why: whatever classifies a store error reads its first, so a conflict
+/// that then failed to roll back is still a conflict: its recovery
+/// (re-read and run again), its stream, a mark it covers.
+#[test]
+fn a_cascade_is_classified_as_its_first_error() {
+    let rollback = || StoreError::transient(io());
+    let conflict = StoreError::conflict(stream(), 1, 2).then(rollback());
+    assert_eq!(conflict.recovery(), Recovery::Retry);
+    assert_eq!(conflict.stream(), Some(&stream()));
+    let moved = StoreError::position_moved("h", stream(), 1, 3).then(rollback());
+    assert!(moved.covers_mark(3));
+    assert!(!moved.covers_mark(4));
+    let damaged = StoreError::Damaged { cause: io() }.then(rollback());
+    assert_eq!(damaged.recovery(), Recovery::Bug);
+    assert_eq!(damaged.stream(), None);
+}
+
+/// A cascade displays as every diagnostic does: its list's length, then
+/// each error under its index, every error's code and args in the log
+/// line.
+#[test]
+fn a_cascade_displays_each_error_under_its_index() {
+    let cascade = StoreError::conflict(stream(), 1, 2).then(StoreError::transient(io()));
+    assert_eq!(
+        cascade.to_string(),
+        format!(
+            "{} errors=[2] errors.0={} errors.0.stream=account/{} errors.0.expected=1 \
+             errors.0.actual=2 errors.1={} errors.1.class=transient errors.1.cause=annals-store-sql-io \
+             errors.1.cause.errno=10",
+            code!("store-cascade"),
+            code!("store-conflict"),
+            v1::Uuid::from_bytes([7; 16]),
+            code!("store-unavailable"),
+        )
+    );
 }

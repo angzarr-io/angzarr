@@ -481,3 +481,31 @@ async fn a_failed_write_whose_rollback_fails_answers_both_errors_the_writes_firs
         "{failed}"
     );
 }
+
+/// Why: what classifies the answer reads its first error, so a write that
+/// lost its race and then failed to roll back is still a lost race (re-read
+/// and run again), about its stream, never the rollback's class.
+#[tokio::test]
+async fn a_conflict_whose_rollback_fails_is_still_a_conflict() {
+    let path = database();
+    let mut store = open(&path).await.unwrap();
+    let s = stream(1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    store.conn.rollback = Arc::new(FailingRollback);
+    let failed = append(&store, s, 0, &[page(0, 1)])
+        .await
+        .expect_err("the stream is at 1, not 0");
+    assert!(
+        matches!(
+            failed.first(),
+            StoreError::Conflict {
+                expected: 0,
+                actual: 1,
+                ..
+            }
+        ),
+        "{failed}"
+    );
+    assert_eq!(failed.recovery(), angzarr_ports::Recovery::Retry);
+    assert_eq!(failed.stream(), Some(&s.to_cover()));
+}

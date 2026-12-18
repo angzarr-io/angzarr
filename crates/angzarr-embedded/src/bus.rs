@@ -886,9 +886,9 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             }
             Err(error) => Err(error),
         };
-        match at {
-            Ok(at) if at > item.sequence => Answer::Passed(failure),
-            Err(StoreError::Lost { cause }) => Answer::Lost(cause),
+        match at.as_ref().map_err(StoreError::first) {
+            Ok(at) if *at > item.sequence => Answer::Passed(failure),
+            Err(StoreError::Lost { cause }) => Answer::Lost(cause.clone()),
             _ => Answer::Held(failure),
         }
     }
