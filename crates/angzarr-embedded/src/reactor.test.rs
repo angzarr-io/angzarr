@@ -695,6 +695,42 @@ async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
     assert_eq!(ledger_records(inner), [(0, reaction(0))], "recorded once");
 }
 
+/// Decision 14.173: an output already recorded at its destination, its
+/// trigger handed again (the reactor's position not moved past it), is
+/// sent again under the same reaction id and answered DUPLICATE: the
+/// destination holds it once (C-1293).
+#[tokio::test]
+async fn an_output_sent_again_under_its_reaction_id_is_recorded_once() {
+    let store = MemoryStore::new();
+    let booker = Booker::new(|outputs| Ok(verdict(cpb::ReactorVerdict::Skip, outputs)));
+    let registry = with(&booker);
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let live = || {
+        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        crate::toys::handle::<crate::toys::Account>(
+            &store,
+            &crate::toys::registry(),
+            book,
+            &at(10),
+        )
+        .unwrap();
+        // What the earlier delivery sent landed; its position did not move.
+        let record = ledger::Record {
+            source_sequence: 0,
+            cents: 0,
+        };
+        let mut sent = crate::toys::command(the_ledger(), record.to_any());
+        if let Some(page) = sent.page.as_mut() {
+            page.command_id = reaction(0);
+        }
+        crate::toys::handle::<crate::toys::Ledger>(&store, &crate::toys::registry(), sent, &at(11))
+            .unwrap();
+    };
+    let past = || position(&store, BOOKER, &account()) >= 1;
+    served((&store, &store), &kernel, live, past).await;
+    assert_eq!(ledger_records(&store), [(0, reaction(0))], "held once");
+}
+
 /// Decision 14.173: a reactor declared idempotent implements no verdict
 /// and is never asked: its runtime answers DELIVER in the verdict's place,
 /// so every delivery runs its effect, a redelivery's included, with the
