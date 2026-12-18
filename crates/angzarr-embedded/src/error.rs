@@ -461,25 +461,10 @@ impl KernelError {
         use angzarr_proto::v1::reason_args as args;
         use angzarr_proto::v1::AngzarrReason;
         let (reason, extras) = match self {
-            KernelError::Store(StoreError::EditionNotForked { stream }) => (
-                AngzarrReason::EditionNotForked,
-                [
-                    (args::STREAM.to_string(), cover_text(stream)),
-                    (
-                        args::EDITION.to_string(),
-                        stream.edition.clone().unwrap_or_default(),
-                    ),
-                ]
-                .into(),
-            ),
-            KernelError::Store(error @ StoreError::Unavailable { .. }) => {
-                (AngzarrReason::StoreUnavailable, store_cause_args(error))
-            }
-            KernelError::Store(error @ StoreError::Lost { .. }) => {
-                (AngzarrReason::StoreLost, store_cause_args(error))
-            }
-            KernelError::Store(error @ StoreError::Damaged { .. }) => {
-                (AngzarrReason::StoreDamaged, store_cause_args(error))
+            KernelError::Store(error) => {
+                let (reason, mut extras) = store_forwarded(error.first())?;
+                extras.extend(cascaded_args(error));
+                (reason, extras)
             }
             KernelError::Upcast {
                 stream,
@@ -564,6 +549,46 @@ impl KernelError {
 /// [`KernelError::Store`] forwards them.
 /// A store's failure to answer as its key's args: its `cause` alone,
 /// flattened, never the `class` the runtime reads (decision 14.164).
+/// The spec key and args a store's `error` (a cascade's first, the cause)
+/// is forwarded under, if it is one the coordinator answers: a write to a
+/// stream its edition does not hold, naming the stream and its edition;
+/// the store unable to answer (decision 14.164), for contention or its
+/// medium, lost for good, or damaged, its cause.
+fn store_forwarded(
+    error: &StoreError,
+) -> Option<(angzarr_proto::v1::AngzarrReason, Vec<(String, String)>)> {
+    use angzarr_proto::v1::reason_args as args;
+    use angzarr_proto::v1::AngzarrReason;
+    let reason = match error {
+        StoreError::EditionNotForked { stream } => {
+            let edition = stream.edition.clone().unwrap_or_default();
+            return Some((
+                AngzarrReason::EditionNotForked,
+                vec![
+                    (args::STREAM.to_string(), cover_text(stream)),
+                    (args::EDITION.to_string(), edition),
+                ],
+            ));
+        }
+        StoreError::Unavailable { .. } => AngzarrReason::StoreUnavailable,
+        StoreError::Lost { .. } => AngzarrReason::StoreLost,
+        StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
+        _ => return None,
+    };
+    Some((reason, store_cause_args(error)))
+}
+
+/// A cascade's every error, flattened after its first's cause: `errors`,
+/// its length, and each under `errors.<index>`, so a failure in the
+/// first's wake (its rollback's) is answered too; nothing for an error
+/// alone.
+fn cascaded_args(error: &StoreError) -> Vec<(String, String)> {
+    match error {
+        StoreError::Cascade { .. } => super::route::flat_args(&store_report(error)),
+        _ => Vec::new(),
+    }
+}
+
 fn store_cause_args(error: &StoreError) -> Vec<(String, String)> {
     (super::route::flat_args(&store_report(error)).into_iter())
         .filter(|(name, _)| name != "class")
@@ -675,7 +700,10 @@ impl KernelError {
     /// it is one.
     pub(crate) fn lost_cause(&self) -> Option<&angzarr_ports::Cause> {
         match self {
-            KernelError::Store(StoreError::Lost { cause }) => Some(cause),
+            KernelError::Store(error) => match error.first() {
+                StoreError::Lost { cause } => Some(cause),
+                _ => None,
+            },
             _ => None,
         }
     }

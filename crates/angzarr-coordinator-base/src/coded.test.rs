@@ -185,3 +185,89 @@ fn a_coded_is_the_wire_diagnostic() {
         ]
     );
 }
+
+/// A diagnostic with a list of errors is coded with the list's length in
+/// its args and each error listed, coded as it is alone and named by its
+/// place: a transport whose item is one flat map (gRPC's `ErrorInfo`) then
+/// carries one item per error, in order, rather than an encoding inside
+/// one.
+#[test]
+fn a_list_of_errors_is_its_length_and_each_error_listed_in_order() {
+    let report = Report::new("outer").arg("at", 7u64).arg(
+        "errors",
+        Arg::list(&[
+            Report::new("first").arg("cause", Arg::nested(&Report::new("io").arg("errno", 5u64))),
+            Report::new("then"),
+        ]),
+    );
+    let coded = Coded::from_diagnostic(Code::Aborted, &report);
+    assert_eq!(coded.key, "outer");
+    assert_eq!(
+        coded.args,
+        args([("at", "7"), ("errors", "[2]")]).into_iter().collect()
+    );
+    type Listed<'c> = (&'c str, &'c str, Vec<(String, String)>);
+    let listed: Vec<Listed> = (coded.listed.iter())
+        .map(|(place, c)| {
+            (
+                place.as_str(),
+                c.key.as_str(),
+                c.args.clone().into_iter().collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "errors.0",
+                "first",
+                args([("cause", "io"), ("cause.errno", "5")])
+            ),
+            ("errors.1", "then", vec![]),
+        ]
+    );
+    let keys: Vec<&str> = coded.each().into_iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(keys, ["outer", "first", "then"]);
+}
+
+/// A flat transport (a dead-letter line, a log) carries a list as
+/// `coded_diagnostic::display` writes it: its length under its name, then
+/// each error as a wrapped cause under `<name>.<index>`, every error kept.
+#[test]
+fn flat_args_write_a_list_as_its_length_then_each_error_by_index() {
+    let report = Report::new("outer").arg(
+        "errors",
+        Arg::list(&[Report::new("first").arg("at", 3u64), Report::new("then")]),
+    );
+    assert_eq!(
+        flat_args(&report),
+        args([
+            ("errors", "[2]"),
+            ("errors.0", "first"),
+            ("errors.0.at", "3"),
+            ("errors.1", "then"),
+        ])
+    );
+}
+
+/// On the wire a listed error is a nested arg under its place, after the
+/// text args, so the wire diagnostic keeps every error in order.
+#[test]
+fn a_coded_with_listed_errors_is_the_wire_diagnostic_with_each_nested() {
+    let coded = Coded::new(Code::Internal, "K", args([("errors", "[1]")])).with_listed([(
+        "errors.0".to_string(),
+        Coded::new(Code::Internal, "first", []),
+    )]);
+    let wire = angzarr_proto::v1::Diagnostic::from(&coded);
+    assert_eq!(
+        wire.typed_args,
+        [
+            angzarr_proto::v1::DiagnosticArg::text("errors", "[1]"),
+            angzarr_proto::v1::DiagnosticArg::nested(
+                "errors.0",
+                angzarr_proto::v1::Diagnostic::with_text_args("first", [])
+            ),
+        ]
+    );
+}

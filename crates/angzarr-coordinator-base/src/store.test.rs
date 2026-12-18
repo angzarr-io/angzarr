@@ -39,6 +39,12 @@ fn table() -> Vec<Row> {
     rows.extend(purge_rows());
     rows.extend(runtime_rows());
     rows.extend(failure_rows());
+    rows.push(row(
+        StoreError::conflict(cover(None), 1, 2).then(StoreError::transient(io())),
+        "angzarr-ports-store-cascade",
+        Code::Aborted,
+        [("errors", "[2]")],
+    ));
     rows
 }
 
@@ -433,4 +439,39 @@ fn an_unwritable_store_is_answered_store_unavailable_with_its_cause_alone() {
     let coded = Coded::from(&StoreError::unwritable(io()));
     let transient = Coded::from(&StoreError::transient(io()));
     assert_eq!(coded, transient);
+}
+
+/// Why (audit finding F10): a conflict whose rollback then failed is
+/// answered under the status its first error is (ABORTED: re-read and run
+/// again), and lists every error, each coded as it is alone (the rollback's
+/// failure its spec key, STORE_UNAVAILABLE), so a gRPC status carries one
+/// `ErrorInfo` per error, in order.
+#[test]
+fn a_cascade_has_its_firsts_status_and_lists_each_error_coded_alone() {
+    let conflict = StoreError::conflict(cover(None), 1, 2);
+    let rollback = StoreError::transient(io());
+    let coded = Coded::from(&conflict.clone().then(rollback.clone()));
+    assert_eq!(coded.code, Code::Aborted);
+    assert_eq!(
+        coded.listed,
+        [
+            ("errors.0".to_string(), Coded::from(&conflict)),
+            ("errors.1".to_string(), Coded::from(&rollback)),
+        ]
+    );
+    let keys: Vec<&str> = coded.each().into_iter().map(|c| c.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "angzarr-ports-store-cascade",
+            "angzarr-ports-store-conflict",
+            "ANGZARR_REASON_STORE_UNAVAILABLE"
+        ]
+    );
+    let lost = Coded::from(&StoreError::Lost { cause: io() }.then(rollback));
+    assert_eq!(
+        lost.code,
+        Code::Unavailable,
+        "a lost store first: UNAVAILABLE"
+    );
 }

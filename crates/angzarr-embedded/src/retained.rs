@@ -266,7 +266,7 @@ async fn retried<S: EventStore>(
 /// (its runtime condition says so, `crate::Observed`); else this write
 /// abandoned, logged ([`crate::log::kept_write_abandoned`]).
 fn failed(error: &StoreError) -> Retried {
-    match error {
+    match error.first() {
         StoreError::Unavailable { .. } => Retried::Again,
         StoreError::Lost { .. } | StoreError::Damaged { .. } => Retried::GiveUp,
         _ => {
@@ -299,7 +299,7 @@ impl<'r, S> Retained<'r, S> {
         if let Err(StoreError::Unavailable {
             class: Unavailability::Unwritable,
             ..
-        }) = outcome
+        }) = outcome.as_ref().map_err(StoreError::first)
         {
             self.retention.keep(KeptWrite::of(write));
         }

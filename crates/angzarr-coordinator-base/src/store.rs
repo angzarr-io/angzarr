@@ -19,6 +19,11 @@
 //! a backup its open cannot create (refused at open), a migration the build cannot run to
 //! INVALID_ARGUMENT, a purge in a build without the `purge` feature
 //! UNIMPLEMENTED (the capability not enabled in this service).
+//!
+//! A cascade (a failure, then each in its wake) is coded under its own
+//! `angzarr-ports-store-cascade`, with the status its first error is coded
+//! under, and each of its errors listed ([`Coded::listed`]), coded as it is
+//! alone: on gRPC, one `ErrorInfo` each, in order.
 
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
@@ -73,6 +78,17 @@ fn status(error: &StoreError) -> Code {
 impl From<&StoreError> for Coded {
     fn from(error: &StoreError) -> Coded {
         match error {
+            StoreError::Cascade { errors } => {
+                let code = Coded::from(error.first()).code;
+                let listed = (errors.iter().enumerate())
+                    .map(|(i, each)| (format!("errors.{i}"), Coded::from(each)));
+                Coded::new(
+                    code,
+                    error.code(),
+                    [("errors".to_string(), format!("[{}]", errors.len()))],
+                )
+                .with_listed(listed)
+            }
             StoreError::Unavailable { .. } => {
                 Coded::spec(AngzarrReason::StoreUnavailable, cause_args(error))
             }

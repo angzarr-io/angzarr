@@ -81,7 +81,7 @@ pub struct RetrySeed {
     pub max_retries: Option<u32>,
     /// `max_race_runs`: the race re-run cap, the first run included; at
     /// least 1 (the host refuses 0 when it loads the config).
-    pub max_race_runs: Option<u32>,
+    pub max_race_runs: Option<std::num::NonZeroU32>,
 }
 
 /// What `angzarr scaffold app` writes a new host config and manifest from.
@@ -720,7 +720,10 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
     ];
     let retry: Vec<(String, Value)> = [
         ("max_retries", seed.retry.max_retries),
-        ("max_race_runs", seed.retry.max_race_runs),
+        (
+            "max_race_runs",
+            seed.retry.max_race_runs.map(|runs| runs.get()),
+        ),
     ]
     .into_iter()
     .filter_map(|(key, value)| value.map(|v| pair(key, Value::scalar(v.to_string()))))

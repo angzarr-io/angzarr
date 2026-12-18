@@ -291,6 +291,12 @@ const ACCOUNT: Component<'static> = Component {
     kind: ComponentKind::Aggregate,
 };
 
+/// The policy every letter of a policy's names below.
+const BOOKKEEPING: Component<'static> = Component {
+    name: "bookkeeping",
+    kind: ComponentKind::Policy,
+};
+
 /// A letter names the component that could not take its payload, and its
 /// kind (`source_component`, `source_component_kind`), retried or not: a
 /// policy, a projector, or an aggregate of the kind the registry holds it as.
@@ -302,7 +308,7 @@ fn a_letter_names_its_component_and_its_kind() {
     let payload = || angzarr_dead_letter::Payload::RejectedCommand(deposit_book());
     for component in [
         ACCOUNT,
-        Component::policy("bookkeeping"),
+        BOOKKEEPING,
         Component::projector("balances"),
         Component::aggregate(registry().catalog(), "account"),
     ] {
@@ -314,7 +320,6 @@ fn a_letter_names_its_component_and_its_kind() {
             assert_eq!(letter.source_component_kind(), component.kind);
         }
     }
-    assert_eq!(Component::policy("bookkeeping").kind, ComponentKind::Policy);
     assert_eq!(
         Component::projector("balances").kind,
         ComponentKind::Projector
@@ -492,7 +497,7 @@ fn a_malformed_books_letter_names_its_payloads_type() {
     };
     let letter = super::letter(
         angzarr_dead_letter::Payload::RejectedCommand(produced),
-        Component::policy("bookkeeping"),
+        BOOKKEEPING,
         Cause::Kernel(&crate::KernelError::Malformed(Malformed::NoRoot)),
     );
     assert_eq!(
@@ -525,7 +530,7 @@ fn a_malformed_books_letter_names_its_payloads_type() {
     );
     let answered = super::letter(
         events(),
-        Component::policy("bookkeeping"),
+        BOOKKEEPING,
         Cause::MalformedReaction {
             malformed: &Malformed::NoRoot,
             named: ("ledger", "toy.ledger.cmd.v1.Record"),

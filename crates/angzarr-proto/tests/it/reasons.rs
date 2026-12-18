@@ -135,6 +135,9 @@ const LIVE: &[&str] = &[
     "ANGZARR_REASON_POSITION_MOVED",
     "ANGZARR_REASON_POSITION_DISCONTINUOUS",
     "ANGZARR_REASON_POSITION_CONFLICT",
+    // Decision 14.173: a reactor's verdict neither DELIVER nor SKIP, or a
+    // DELIVER carrying outputs.
+    "ANGZARR_REASON_REACTOR_VERDICT_INVALID",
 ];
 
 fn live() -> Vec<&'static str> {

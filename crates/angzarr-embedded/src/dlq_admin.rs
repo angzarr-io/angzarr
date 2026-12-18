@@ -860,8 +860,8 @@ fn receiver<'r>(registry: &'r Registry, letter: &AngzarrDeadLetter) -> Option<Re
         ComponentKind::Projector => (registry.projectors().iter())
             .find(|entry| entry.name == name)
             .map(Receiver::Projector),
-        ComponentKind::Policy => (registry.all_policies())
-            .find(|policy| policy.name() == name)
+        kind @ (ComponentKind::Policy | ComponentKind::Reactor) => (registry.all_policies())
+            .find(|policy| policy.name() == name && policy.kind == kind)
             .map(Receiver::Policy),
         ComponentKind::ProcessManager => (registry.all_managers())
             .find(|manager| manager.name == name)

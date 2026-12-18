@@ -29,6 +29,7 @@ pub mod error;
 pub mod policy;
 pub mod process_manager;
 pub mod projector;
+pub mod reactor;
 pub mod rebuild;
 pub mod router;
 pub mod send;

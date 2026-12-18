@@ -135,6 +135,7 @@ mod payload;
 mod policy;
 mod projector;
 mod publish;
+mod reactor;
 mod registry;
 mod retained;
 mod root;
@@ -626,6 +627,16 @@ fn store_samples() -> Vec<StoreError> {
             target: "/p/state.db.pre-4-20261031T120000.000Z".to_string(),
         },
         StoreError::PurgeNotEnabled,
+        // A write's failure, then its rollback's.
+        StoreError::Conflict {
+            stream: Box::new(sample_stream()),
+            expected: 1,
+            actual: 2,
+        }
+        .then(StoreError::transient(Cause::new(
+            "angzarr-store-sqlite-io",
+            [("errno", angzarr_ports::Arg::Uint(5))],
+        ))),
     ]
 }
 

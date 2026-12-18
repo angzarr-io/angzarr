@@ -30,6 +30,7 @@ fn keyed(e: &DecodeError) -> (String, Vec<(String, String)>) {
                 Arg::Uint(n) => n.to_string(),
                 Arg::Int(n) => n.to_string(),
                 Arg::Nested(d) => d.code().to_string(),
+                Arg::List(errors) => format!("[{}]", errors.len()),
             };
             (name.to_string(), text)
         })

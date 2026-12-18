@@ -58,6 +58,12 @@ fn every_component_service_has_a_generated_client_and_server() {
         UpcasterService, upcaster_service_server::UpcasterServiceServer, upcaster_service_client::UpcasterServiceClient {
             upcast => "Upcast",
         }
+        ReactorService, reactor_service_server::ReactorServiceServer, reactor_service_client::ReactorServiceClient {
+            verdict => "Verdict", react => "React", react_to_refusal => "ReactToRefusal",
+        }
+        IngesterService, ingester_service_server::IngesterServiceServer, ingester_service_client::IngesterServiceClient {
+            read => "Read", positions => "Positions", advance => "Advance",
+        }
     };
 
     let set = prost_types::FileDescriptorSet::decode(angzarr_proto_component::FILE_DESCRIPTOR_SET)
@@ -168,6 +174,12 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             (h("AdvanceRequest"), h("AdvanceResponse")),
         ),
         (
+            "UpcasterService.Upcast".to_string(),
+            (h("UpcastRequest"), h("UpcastResponse")),
+        ),
+        // Decision 14.173: a reactor's verdict and effects; React and
+        // ReactToRefusal answer a policy's ReactResponse.
+        (
             "ReactorService.Verdict".to_string(),
             (h("VerdictRequest"), h("VerdictResponse")),
         ),
@@ -179,6 +191,7 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             "ReactorService.ReactToRefusal".to_string(),
             (h("ReactorRefusal"), h("ReactResponse")),
         ),
+        // Decision 14.173: the ingester's pull and its position asks.
         (
             "IngesterService.Read".to_string(),
             (h("ReadRequest"), h("ReadResponse")),
@@ -190,10 +203,6 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
         (
             "IngesterService.Advance".to_string(),
             (h("FeedAdvanceRequest"), h("FeedAdvanceResponse")),
-        ),
-        (
-            "UpcasterService.Upcast".to_string(),
-            (h("UpcastRequest"), h("UpcastResponse")),
         ),
     ]);
     assert_eq!(found, expected);

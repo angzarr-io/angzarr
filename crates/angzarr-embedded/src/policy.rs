@@ -512,8 +512,9 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 /// dead-lettered, and holds only its own target: later outputs to that
 /// target wait behind it, unsent, so a target records them in order,
 /// while outputs to other targets, and the source stream's later events,
-/// go on. It is resent at the next step, first, and when the
-/// subscription is next opened. Code that needs one output committed
+/// go on. It is resent at the next step, first, when the
+/// subscription is next opened, and at each resend the host drives on
+/// its own clock ([`Kernel::resend_owed`](crate::Kernel::resend_owed)). Code that needs one output committed
 /// before another chains them: it sends the first, and reacts to the
 /// event that output records by sending the second.
 ///
@@ -675,16 +676,16 @@ impl Order {
         check(self.input.clone(), catalog)
     }
 
-    /// [`Order::check`], a malformed reaction being the policy's answer
-    /// refused: only a bug makes one, and the event it answered, `trigger`,
-    /// is dead-lettered with it (`rejected_events`), never the reaction,
-    /// which was never delivered. One for an aggregate the kernel cannot route
-    /// is one (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, C-0736).
+    /// [`Order::check`], a malformed reaction being the answer of its
+    /// sender, of kind `kind`, refused: only a bug makes one, and the event
+    /// it answered, `trigger`, is dead-lettered with it (`rejected_events`),
+    /// from its sender, never the reaction, which was never delivered. One
+    /// for an aggregate the kernel cannot route is one
+    /// (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`, C-0736).
     pub(crate) fn check_logged(
         &self,
         catalog: &Catalog,
-        dead_letters: &dyn DeadLetterLog,
-        trigger: &EventBook,
+        (dead_letters, trigger, kind): (&dyn DeadLetterLog, &EventBook, ComponentKind),
     ) -> Result<Checked, Malformed> {
         self.check(catalog).inspect_err(|malformed| {
             let command_type = self
@@ -694,7 +695,10 @@ impl Order {
             dead_letter::write(
                 dead_letters,
                 Letter::RejectedEvents(trigger.clone()),
-                Component::policy(&self.component),
+                Component {
+                    name: &self.component,
+                    kind,
+                },
                 Cause::MalformedReaction {
                     malformed,
                     named: (self.cover().aggregate.as_str(), command_type),

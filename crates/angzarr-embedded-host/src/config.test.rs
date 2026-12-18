@@ -297,9 +297,9 @@ mod strict {
             "{args:?}"
         );
         let one = parse(&stamped("retry:\n  max_race_runs: 1\n"), "angzarr.yaml");
-        assert_eq!(one.unwrap().retry.max_race_runs, 1);
+        assert_eq!(one.unwrap().retry.max_race_runs.get(), 1);
         let default = parse(&stamped(""), "angzarr.yaml").unwrap();
-        assert_eq!(default.retry.max_race_runs, 10);
+        assert_eq!(default.retry.max_race_runs.get(), 10);
     }
 
     /// The code of `cause`'s problem, and its key path if it has one.
@@ -381,7 +381,7 @@ fn the_retry_and_policy_settings_are_the_kernels() {
     assert_eq!(
         on_retryable(&RetryConfig {
             max_retries: 5,
-            max_race_runs: 4,
+            max_race_runs: std::num::NonZeroU32::new(4).unwrap(),
             initial_backoff_ms: 50,
             multiplier: 3.0,
             max_backoff_ms: 1_000,

@@ -400,8 +400,9 @@ pub struct RetryConfig {
     /// `RetryCapExhausted`, a policy's command dead-lettered and a command
     /// its caller waits for answered. At least 1: there is no mode that
     /// hands a lost race back unrun, and angzarr-embedded-host refuses 0
-    /// when it loads the config (`race-runs-zero`).
-    pub max_race_runs: u32,
+    /// when it loads the config (`race-runs-zero`); one built in code
+    /// cannot be 0.
+    pub max_race_runs: NonZeroU32,
     /// The wait before the first retry.
     pub initial_backoff_ms: u64,
     /// What each retry's wait is the last one's times.
@@ -418,7 +419,7 @@ impl Default for RetryConfig {
     fn default() -> Self {
         RetryConfig {
             max_retries: 3,
-            max_race_runs: 10,
+            max_race_runs: NonZeroU32::new(10).expect("10 is not 0"),
             initial_backoff_ms: 100,
             multiplier: 2.0,
             max_backoff_ms: 5_000,

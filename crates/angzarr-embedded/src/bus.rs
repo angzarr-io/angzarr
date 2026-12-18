@@ -29,8 +29,11 @@
 //!   trigger is passed (its position is past it since the outbox write),
 //!   the source stream and the outputs to other targets go on, and the
 //!   policy's later outputs to that target wait behind it, unsent. What
-//!   it owes is sent at its next step, first, and when it is next served
-//!   (`Run::relay_owed_first`, `Kernel::relay_served`). Its failure is the kernel's
+//!   it owes is sent at its next step, first, when it is next served,
+//!   and at each resend its host drives on its own clock, so a quiet
+//!   policy still delivers it (`Run::relay_owed_first`,
+//!   `Kernel::relay_served`, [`Kernel::resend_owed`](super::Kernel::resend_owed)).
+//!   Its failure is the kernel's
 //!   (dead-lettered, the position past it under
 //!   its position as its failure setting says,
 //!   [`OnHandlerFailure`](super::OnHandlerFailure), or held).
@@ -172,6 +175,7 @@ impl BusPolicy {
             served: Served::Policy(PolicyEntry {
                 dispatch: std::sync::Arc::from(dispatch),
                 output_aggregate,
+                kind: ComponentKind::Policy,
             }),
         }
     }
@@ -192,8 +196,8 @@ impl BusPolicy {
         }
     }
 
-    /// Its kind: a policy or a process manager, as its readiness and its
-    /// dead letters name it.
+    /// Its kind: a policy, a reactor or a process manager, as its readiness
+    /// and its dead letters name it.
     pub fn kind(&self) -> ComponentKind {
         self.component().kind
     }
@@ -201,7 +205,7 @@ impl BusPolicy {
     /// Its kind, as its dead letters name it.
     fn component(&self) -> Component<'_> {
         match &self.served {
-            Served::Policy(entry) => Component::policy(entry.name()),
+            Served::Policy(entry) => entry.component(),
             Served::Manager(entry) => entry.component(),
         }
     }
@@ -886,9 +890,9 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
             }
             Err(error) => Err(error),
         };
-        match at {
-            Ok(at) if at > item.sequence => Answer::Passed(failure),
-            Err(StoreError::Lost { cause }) => Answer::Lost(cause),
+        match at.as_ref().map_err(StoreError::first) {
+            Ok(at) if *at > item.sequence => Answer::Passed(failure),
+            Err(StoreError::Lost { cause }) => Answer::Lost(cause.clone()),
             _ => Answer::Held(failure),
         }
     }

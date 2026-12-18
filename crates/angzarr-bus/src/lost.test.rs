@@ -25,3 +25,14 @@ fn only_a_store_lost_for_good_is_lost() {
         assert!(!other.is_lost(), "{other:?} is not lost");
     }
 }
+
+/// A cascade is lost as its first error is: a store lost whose rollback
+/// then failed is still lost, and a contention whose rollback was lost is
+/// still contention (the first is the cause).
+#[test]
+fn a_cascade_is_lost_as_its_first_error_is() {
+    let lost = StoreError::Lost { cause: cause() }.then(StoreError::transient(cause()));
+    assert!(lost.is_lost());
+    let contended = StoreError::transient(cause()).then(StoreError::Lost { cause: cause() });
+    assert!(!contended.is_lost());
+}

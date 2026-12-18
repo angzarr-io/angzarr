@@ -1347,6 +1347,215 @@ async fn an_owed_output_is_logged_as_owed_until_it_is_resent() {
     assert_eq!(pending.len(), 2, "both owed: {pending:?}");
 }
 
+/// The routed policy's outputs to the accounts `routes` names for each
+/// trigger, served on account 1's events `at`, in order, as a bus hands
+/// them: the store's first write (the first step's outbox write) lands,
+/// and the next `failing` writes fail (each a send of an output, or its
+/// retry: [`retrying_once`]); every later write lands.
+async fn routed_owing(
+    kernel: &Kernel<'_>,
+    store: &angzarr_ports::faulty::FaultyStore<MemoryStore>,
+    routed: &BusPolicy,
+    (at, failing): (&[u64], usize),
+) {
+    use angzarr_ports::faulty::Fault;
+    let unavailable = std::iter::repeat_with(|| Fault::Unavailable).take(failing);
+    store.fail(std::iter::once(Fault::Sound).chain(unavailable));
+    let account = cover("account", 1);
+    for &at in at {
+        let page = account_page(store.inner(), at);
+        let _reacted = kernel
+            .react_served(
+                store,
+                entry_of(routed),
+                (&account, at),
+                (&page, None),
+                (at_clock(), crate::driver::Driver::Served),
+            )
+            .await;
+    }
+}
+
+/// The owner's ruling (the host-clock resend): an owner with no further
+/// traffic still delivers what it owes. A served policy's output to
+/// account 2, left owed past the kernel's retries, with no event of its
+/// source after its trigger and no serve opened again, is sent when the
+/// host drives the resend ([`Kernel::resend_owed`]), and nothing is owed
+/// after. Guards an owed output stranded until its owner's next event or
+/// the next serve, which a quiet owner may never see.
+#[tokio::test]
+async fn a_quiet_owners_owed_output_is_sent_when_the_host_resends() {
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = retrying_once(&registry);
+    let routed = crate::toys::bus_component(
+        Routed(|at| match at {
+            0 => vec![2],
+            _ => vec![],
+        }),
+        "account",
+    );
+    routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
+    let inner = store.inner();
+    assert_eq!(received_cents(inner, 2), [0i64; 0], "owed, not recorded");
+    assert!(kernel.memory().owes("routed"), "the runtime knows it owes");
+
+    kernel.resend_owed(&store).await.unwrap();
+    assert_eq!(received_cents(inner, 2), [0], "resent, with no traffic");
+    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
+    assert!(pending.is_empty(), "cleared once sent: {pending:?}");
+    assert!(!kernel.memory().owes("routed"), "nothing owed after");
+}
+
+/// The owner's ruling: per-target order holds across a host-driven
+/// resend. An owed output to account 2 and a later one to account 2 owed
+/// behind it: a resend that fails the first again sends neither (the
+/// later never overtakes it), and the next resend sends both, in their
+/// order. Guards the resend relaying an owed target's later output past
+/// the one it waits behind.
+#[tokio::test]
+async fn a_host_driven_resend_keeps_each_targets_order() {
+    use angzarr_ports::faulty::Fault;
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = retrying_once(&registry);
+    let routed = crate::toys::bus_component(
+        Routed(|at| match at {
+            0 => vec![2],
+            _ => vec![2, 3],
+        }),
+        "account",
+    );
+    // The first output fails at its step and its retry, and both again at
+    // the next step's resend of it, first.
+    routed_owing(&kernel, &store, &routed, (&[0, 1], 4)).await;
+    let inner = store.inner();
+    assert_eq!(received_cents(inner, 3), [1], "the other target's landed");
+    assert_eq!(
+        received_cents(inner, 2),
+        [0i64; 0],
+        "both to account 2 owed"
+    );
+
+    store.fail([Fault::Unavailable, Fault::Unavailable]);
+    let resent = kernel.resend_owed(&store).await;
+    assert!(
+        resent.is_err(),
+        "the store's failure is answered: {resent:?}"
+    );
+    assert_eq!(
+        received_cents(inner, 2),
+        [0i64; 0],
+        "the later output never overtakes the one it waits behind"
+    );
+    kernel.resend_owed(&store).await.unwrap();
+    assert_eq!(received_cents(inner, 2), [0, 1], "recorded in order");
+    assert!(!kernel.memory().owes("routed"), "nothing owed after");
+}
+
+/// The owner's ruling: a host-driven resend that fails again is never
+/// silent and never drops what is owed. The output stays owed (in the
+/// outbox, and in the runtime's memory, so the host's next resend sends
+/// it), and is logged under the relay's target as owed until it is
+/// resent, naming the policy, its target and its failure. Guards a failed
+/// resend that forgets the output or says nothing.
+#[tokio::test]
+async fn a_resend_that_fails_again_stays_owed_and_is_logged() {
+    use angzarr_ports::faulty::Fault;
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    let registry = registry();
+    opened(store.inner(), &registry, 1, 5);
+    let kernel = retrying_once(&registry);
+    let routed = crate::toys::bus_component(
+        Routed(|at| match at {
+            0 => vec![2],
+            _ => vec![],
+        }),
+        "account",
+    );
+    routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
+
+    store.fail([Fault::Unavailable, Fault::Unavailable]);
+    let logged = crate::testing::Logged::new();
+    let resent = logged.during(kernel.resend_owed(&store)).await;
+    // The target's write failed: a store's failure, answered whatever
+    // else failed (the owner's rulings, 2026-12-12, "store wins
+    // everywhere").
+    assert!(
+        matches!(
+            resent,
+            Err(crate::KernelError::Store(StoreError::Unavailable { .. }))
+        ),
+        "{resent:?}"
+    );
+    let owed = logged.of(crate::log::RELAY);
+    let target = crate::error::cover_text(&cover("account", 2));
+    let said = (owed.iter()).find(|event| {
+        event.field("message") == Some("an output owed until it is resent")
+            && event.field("stream") == Some(target.as_str())
+    });
+    let said = said.unwrap_or_else(|| panic!("not logged as owed: {owed:?}"));
+    assert_eq!(said.field("component"), Some("routed"));
+    assert!(said.field("reason").is_some(), "{said:?}");
+    let inner = store.inner();
+    assert_eq!(received_cents(inner, 2), [0i64; 0], "not recorded");
+    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
+    assert_eq!(pending.len(), 1, "still owed: {pending:?}");
+    assert!(kernel.memory().owes("routed"), "the next resend sends it");
+}
+
+/// A served step and the host's resend may relay one owner at once. A
+/// relay that began when the owner owed, and found nothing owed, clears it
+/// only when no relay beside it has left an output owed since: else the
+/// runtime would forget an owed output, which no resend would then send.
+/// Guards the resend's clear racing a step's new owed output.
+#[test]
+fn a_relay_finding_nothing_owed_never_forgets_one_left_owed_beside_it() {
+    let routed = crate::toys::bus_component(Routed(|_| Vec::new()), "account");
+    let owner = OutboxOwner::Policy(entry_of(&routed));
+    let memory = crate::RuntimeMemory::new();
+    assert_eq!(memory.owed_mark("routed"), None);
+    memory.owe(owner);
+    let since = memory.owed_mark("routed");
+    // A step beside the relay leaves an output owed again.
+    memory.owe(owner);
+    memory.paid("routed", since);
+    assert!(memory.owes("routed"), "owed since the relay began");
+    let since = memory.owed_mark("routed");
+    memory.paid("routed", since);
+    assert!(!memory.owes("routed"), "nothing owed since: cleared");
+    // A relay that began owing nothing never clears one owed meanwhile.
+    memory.owe(owner);
+    memory.paid("routed", None);
+    assert!(memory.owes("routed"));
+}
+
+/// The host keeps one resend of what is owed running: it starts one only
+/// when something is owed and none runs, and a resend ends only when,
+/// under one look, nothing is owed, so an output left owed as it ends is
+/// never left with no resend to send it; one abandoned (the host stopping)
+/// lets the next start. Guards two resends racing, and one ending with an
+/// output owed and none started for it.
+#[test]
+fn the_host_runs_one_resend_until_nothing_is_owed() {
+    let routed = crate::toys::bus_component(Routed(|_| Vec::new()), "account");
+    let owner = OutboxOwner::Policy(entry_of(&routed));
+    let memory = crate::RuntimeMemory::new();
+    assert!(!memory.start_resend(), "nothing owed, nothing to start");
+    memory.owe(owner);
+    assert!(memory.start_resend());
+    assert!(!memory.start_resend(), "one at a time");
+    assert!(!memory.resend_done(), "owed: it runs on");
+    memory.paid("routed", memory.owed_mark("routed"));
+    assert!(memory.resend_done(), "nothing owed: done");
+    memory.owe(owner);
+    assert!(memory.start_resend(), "done, the next starts");
+    memory.resend_abandoned();
+    assert!(memory.start_resend(), "abandoned, the next starts");
+}
+
 /// Account deposits to the ledger, translating each refusal into a payment
 /// of 0 cents, a fact of the account.
 struct Answering;
@@ -3876,7 +4085,8 @@ mod relayed_on_open {
     /// nothing `owner` owes, so its next step sends nothing owed first,
     /// and only opening its subscription relays what it left.
     pub fn crashed(kernel: &Kernel<'_>, owner: &str) {
-        kernel.memory().owing_now(owner, false);
+        let memory = kernel.memory();
+        memory.paid(owner, memory.owed_mark(owner));
     }
 
     /// `Onboarding` served, its step on account `n`'s `Opened` written and

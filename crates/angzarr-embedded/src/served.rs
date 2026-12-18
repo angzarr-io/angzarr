@@ -149,6 +149,44 @@ impl<'k> Kernel<'k> {
             .await
     }
 
+    /// What every outbox owner (a policy or a process manager, the
+    /// registry's or a bus's) owes in `store`, resent, once: the host's
+    /// resend, which it drives on its own clock, so an owner with no
+    /// further traffic still delivers its owed outputs (the owner's
+    /// ruling). An owed output is otherwise sent again only at its owner's
+    /// next step or when its subscription is next opened.
+    ///
+    /// The owners are those the runtime's memory knows owe, each relayed as opening its
+    /// subscription relays it ([`Kernel::relay_served`], one sample of the
+    /// kernel's time each): each target's entries in their order, one that
+    /// fails again holding the target's later ones unsent behind it, still
+    /// owed and logged as owed ([`crate::log::output_owed`]), a step's own
+    /// failure logged ([`crate::log::relay_failed`]) and answered `Ok`. An
+    /// owner found owing nothing is forgotten. Each owner's own failure (a
+    /// store's, or an upcaster not reached) is logged too, naming it; of
+    /// them, a store lost for good is answered, else the first; every
+    /// owner is relayed whatever failed before it.
+    ///
+    /// It waits on nothing: the host calls it when a resend is due, on its
+    /// own clock and backoff, told when an owner is left owing
+    /// ([`RuntimeMemory::on_owing`]), until [`RuntimeMemory::resend_done`];
+    /// [`RuntimeMemory::start_resend`] keeps one such resend running.
+    pub async fn resend_owed<S: Store>(&self, store: &S) -> Result<(), KernelError> {
+        let mut failed: Option<KernelError> = None;
+        for owed in self.memory.owing_owners() {
+            let sampled = Sampled::at(self.time);
+            let Err(error) = self.relay_served(store, owed.owner(), sampled).await else {
+                continue;
+            };
+            crate::log::relay_failed(owed.owner().name(), &error);
+            let kept = failed.as_ref().map(angzarr_bus::Lost::is_lost);
+            if kept.is_none() || (kept == Some(false) && angzarr_bus::Lost::is_lost(&error)) {
+                failed = Some(error);
+            }
+        }
+        failed.map_or(Ok(()), Err)
+    }
+
     /// What opening a subscription answers of `relayed`, the owed work it
     /// relayed in `run`, once settled ([`Self::settled`]): a store failure,
     /// a relayed step's or one keeping the dead letters the steps raised,
@@ -462,7 +500,7 @@ impl Run<'_> {
         match swap.await {
             Ok(()) => {}
             // Another relay recorded this refusal first.
-            Err(StoreError::NotPending { .. }) => return None,
+            Err(e) if matches!(e.first(), StoreError::NotPending { .. }) => return None,
             Err(e) => return store(e),
         }
         let policy = OutboxOwner::Policy(policy);
@@ -478,8 +516,8 @@ fn trigger_of(delivered: &Identified) -> EventRef {
 
 /// `stepped`, a served step's answer, with what sending its owner's owed
 /// outputs first came to ([`Run::relay_owed_first`], `earlier`): a store
-/// lost for good there is the step's answer, whatever failed in the step,
-/// so the serve ends on it (decision 14.164); any other failure is
+/// lost for good there (a cascade whose first is one too) is the step's
+/// answer, whatever failed in the step, so the serve ends on it (decision 14.164); any other failure is
 /// logged, naming `owner` ([`crate::log::relay_failed`]), its output owed
 /// again, and the step's answer stands, since that failure is the earlier
 /// trigger's output's, reported when it was first left owed.
@@ -490,7 +528,9 @@ fn owed_first(
 ) -> Result<Recorded, Failure<Infallible>> {
     match earlier {
         Ok(()) => stepped,
-        Err((_, StepError::Kernel(error @ KernelError::Store(StoreError::Lost { .. })))) => {
+        Err((_, StepError::Kernel(error @ KernelError::Store(_))))
+            if error.lost_cause().is_some() =>
+        {
             Err(keep_failure(stepped.err(), Failure::Kernel(error)))
         }
         Err((_, own)) => {
@@ -502,12 +542,12 @@ fn owed_first(
 
 /// What a bus is answered for a step that failed on `error`, a store
 /// failure: [`BusAnswer::Lost`] for a store lost for good (decision
-/// 14.164), its serve to end on it; held, as the kernel's store failure,
-/// for any other.
+/// 14.164, a cascade whose first is one too), its serve to end on it;
+/// held, as the kernel's store failure, for any other.
 pub(crate) fn store_failed(error: StoreError) -> BusAnswer {
-    match error {
-        StoreError::Lost { cause } => BusAnswer::Lost(cause),
-        error => BusAnswer::Held(crate::error::fault_of_kernel(&KernelError::Store(error))),
+    match error.first() {
+        StoreError::Lost { cause } => BusAnswer::Lost(cause.clone()),
+        _ => BusAnswer::Held(crate::error::fault_of_kernel(&KernelError::Store(error))),
     }
 }
 

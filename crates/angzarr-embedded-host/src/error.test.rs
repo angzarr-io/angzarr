@@ -16,6 +16,7 @@ fn texts(error: &HostError) -> Vec<(&str, String)> {
                 Arg::Int(n) => n.to_string(),
                 Arg::Uint(n) => n.to_string(),
                 Arg::Nested(cause) => cause.code().to_string(),
+                Arg::List(errors) => format!("[{}]", errors.len()),
             };
             (name, value)
         })

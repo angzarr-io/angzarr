@@ -109,6 +109,9 @@ pub struct SqliteStore {
 pub(crate) struct Conn {
     held: SqliteConnections,
     sent: AtomicU64,
+    /// How a failed transaction's connection is taken out of it: the
+    /// store's own [`Statement`], unless a test fails it.
+    pub(crate) rollback: Arc<dyn Rollback>,
 }
 
 impl Conn {
@@ -162,16 +165,20 @@ impl Conn {
 
     /// `done`, a transaction's outcome on `conn`; when it failed, the
     /// connection first rolled back ([`Conn::rolled_back`]), and a failure
-    /// to roll back answered in its place.
+    /// to roll back answered after the transaction's, never in its place
+    /// ([`StoreError::then`]: the transaction's failure is the cause).
     async fn ended<T>(
         &self,
         conn: &mut SqliteConnection,
         done: Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        if done.is_err() {
-            self.rolled_back(conn).await?;
+        let Err(failed) = done else {
+            return done;
+        };
+        match self.rolled_back(conn).await {
+            Ok(()) => Err(failed),
+            Err(rollback) => Err(failed.then(rollback)),
         }
-        done
     }
 
     /// `conn` out of the transaction a failure left, by an explicit
@@ -188,14 +195,10 @@ impl Conn {
     /// `Command::Rollback`, outside any transaction), so the connection
     /// comes out of the failure outside any. Where it does not (sqlx's
     /// rollback failed with the transaction still open) and this one fails
-    /// too, that failure is answered.
+    /// too, that failure is answered, after the transaction's own.
     async fn rolled_back(&self, conn: &mut SqliteConnection) -> Result<(), StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
-        // Fails, harmlessly, where the transaction has ended already.
-        match sqlx::query("ROLLBACK").execute(&mut *conn).await {
-            Err(error) if conn.is_in_transaction() => Err(unavailable(error)),
-            _ => Ok(()),
-        }
+        self.rollback.rolled_back(conn).await.map_err(unavailable)
     }
 
     /// `body` in one deferred `BEGIN` on a connection of the calls' pool,
@@ -313,6 +316,7 @@ impl SqliteStore {
             conn: Conn {
                 held: connections,
                 sent: AtomicU64::new(0),
+                rollback: Arc::new(Statement),
             },
             migrator,
             name,
@@ -471,6 +475,37 @@ pub(crate) trait Midway: Send + Sync {
 #[cfg(test)]
 #[path = "stall.test.rs"]
 pub(crate) mod stall;
+
+/// How a failed transaction's connection is taken out of it
+/// ([`Conn::rolled_back`]): the store's own is [`Statement`]. A test's
+/// fails it, which SQLite gives no way to force, to prove what a failed
+/// rollback answers.
+pub(crate) trait Rollback: Send + Sync {
+    /// `conn` out of its failed transaction; a failure only where the
+    /// transaction is still open.
+    fn rolled_back<'c>(
+        &'c self,
+        conn: &'c mut SqliteConnection,
+    ) -> BoxFuture<'c, Result<(), sqlx::Error>>;
+}
+
+/// An explicit `ROLLBACK`, which fails, harmlessly, where the transaction
+/// has ended already: that failure is no failure.
+pub(crate) struct Statement;
+
+impl Rollback for Statement {
+    fn rolled_back<'c>(
+        &'c self,
+        conn: &'c mut SqliteConnection,
+    ) -> BoxFuture<'c, Result<(), sqlx::Error>> {
+        Box::pin(async move {
+            match sqlx::query("ROLLBACK").execute(&mut *conn).await {
+                Err(error) if conn.is_in_transaction() => Err(error),
+                _ => Ok(()),
+            }
+        })
+    }
+}
 
 /// Whether the database holds nothing committed: no table, index or
 /// anything else in its schema.

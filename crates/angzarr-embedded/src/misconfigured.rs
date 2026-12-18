@@ -288,8 +288,8 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
 /// (docs/design/component-descriptors.md §4), in order: a rules version; a
 /// kind of component dispatched to, so neither none nor the upcaster arm,
 /// a sidecar's (decision 14.155); an aggregate's or a process manager's
-/// aggregate; a policy's input and output aggregates; a projector's input
-/// aggregates. A state is never required: one declaring none is never
+/// aggregate; a policy's input and output aggregates; a projector's and a
+/// reactor's input aggregates (decision 14.173). A state is never required: one declaring none is never
 /// snapshotted (decision 14.170). The one
 /// check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
@@ -333,8 +333,15 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             }
             return Ok(());
         }
-        // Decision 14.173's reactor, which no registration here takes yet.
-        Some(Kind::Reactor(_)) => return Ok(()),
+        Some(Kind::Reactor(reactor)) => {
+            if reactor.input_aggregates.is_empty() {
+                return Err(Misconfigured::NoInputAggregate {
+                    component: component(),
+                    kind: kind_name(),
+                });
+            }
+            return Ok(());
+        }
         // An ingester has no sources (an outside feed wakes it) and no
         // aggregate; what its sends name is held to the catalog when it is
         // registered ([`Registry::described_ingester`](super::Registry::described_ingester)).

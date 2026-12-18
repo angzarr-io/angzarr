@@ -259,6 +259,8 @@ fn every_declared_name_has_its_constant() {
         reason_args::CHECK,
         // Decision 14.172 as amended: what a discontinuous position found.
         reason_args::FOUND,
+        // Decision 14.173: the verdict an invalid one answered.
+        reason_args::VERDICT,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }

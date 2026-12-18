@@ -5,7 +5,8 @@
 //! (generated for a Rust component, a child's for a remote one) and keeps
 //! its handler: an aggregate's angzarr-router `CommandHandler` and, for a
 //! typed [`Aggregate`], its factory; a policy's
-//! `PolicyComponent`; a projector's `ProjectorHandler`; a remote aggregate's
+//! `PolicyComponent`; a reactor's `ReactorComponent`, and its verdict; a
+//! projector's `ProjectorHandler`; a remote aggregate's
 //! [`CoordinatorPort`]. Every registration answers `Result<_,`
 //! [`Misconfigured`]`>`: a refused one lists and keeps nothing.
 //!
@@ -17,8 +18,9 @@ use std::sync::Arc;
 
 use angzarr_ports::Codec;
 use angzarr_proto::v1::ComponentDescriptor;
-use angzarr_proto::v1::{component_descriptor, ComponentKind};
+use angzarr_proto::v1::{component_descriptor, ComponentKind, ReactorDescriptor};
 use angzarr_router::aggregate::AggregateDispatch;
+use angzarr_router::reactor::{DynReactorVerdict, ReactorComponent, ReactorVerdict};
 use angzarr_router::router::{
     self as router, DynCommandHandler, DynIngesterComponent, DynPolicyComponent,
     DynProcessManagerHandler, DynProjectorHandler,
@@ -30,6 +32,7 @@ use super::hatch::{DescribedPolicy, DescribedProjector};
 use super::markup::{self, AsyncProjector};
 use super::misconfigured::Misconfigured;
 use super::payload::Payload;
+use super::reactor::Reacting;
 use super::route;
 use super::target::{CoordinatorPort, Target};
 use super::upcast::{UpcastPort, Upcaster};
@@ -86,15 +89,22 @@ pub(crate) struct IngesterEntry {
     pub(crate) handler: Arc<dyn DynIngesterComponent>,
 }
 
-/// A registered policy, as angzarr-router dispatches it, held in the
-/// registry's one list in registration order; its dispatch shared, so the
-/// bus that feeds it holds the registry's own.
+/// A registered policy or reactor (decision 14.173), as a policy's step
+/// dispatches it, held in the registry's one list in registration order;
+/// its dispatch shared, so the bus that feeds it holds the registry's own.
+/// A reactor's dispatch is its [`Reacting`](super::reactor::Reacting): its
+/// verdict, then its effect, in a policy's React's place.
 #[derive(Clone)]
 pub(crate) struct PolicyEntry {
     pub(crate) dispatch: Arc<dyn DynPolicyComponent>,
-    /// The one aggregate its commands may go to (`PolicyDescriptor.output_aggregate`):
-    /// what the kernel addresses them to (decision 14.42).
+    /// The one aggregate a policy's commands may go to
+    /// (`PolicyDescriptor.output_aggregate`): what the kernel addresses
+    /// them to (decision 14.42). Empty for a reactor, whose each output
+    /// goes to the aggregate whose declaration takes its type.
     pub(crate) output_aggregate: String,
+    /// `COMPONENT_KIND_POLICY` or `COMPONENT_KIND_REACTOR`: what its dead
+    /// letters and its readiness name it.
+    pub(crate) kind: ComponentKind,
 }
 
 impl PolicyEntry {
@@ -110,12 +120,64 @@ impl PolicyEntry {
 
     /// What its outputs are held to: its name, output aggregate and `sends`.
     pub(crate) fn declared(&self) -> super::policy::Declared<'_> {
+        self.declared_to(&self.output_aggregate)
+    }
+
+    /// Its declaration, its outputs' aggregate `output_aggregate`.
+    fn declared_to<'a>(&'a self, output_aggregate: &'a str) -> super::policy::Declared<'a> {
         super::policy::Declared {
             name: self.dispatch.name(),
-            output_aggregate: &self.output_aggregate,
+            output_aggregate,
             sends: self.dispatch.sends(),
         }
     }
+
+    /// It, as a dead letter's source.
+    pub(crate) fn component(&self) -> super::dead_letter::Component<'_> {
+        super::dead_letter::Component {
+            name: self.name(),
+            kind: self.kind,
+        }
+    }
+
+    /// `outputs` of its React for `trigger`'s stream, checked and addressed
+    /// ([`check_outputs`](super::policy::check_outputs)): a policy's each
+    /// to its one output aggregate; a reactor's each to the aggregate
+    /// `catalog` says takes its type, as a process manager's (none when no
+    /// aggregate here does, so the order is refused as malformed at its
+    /// step).
+    pub(crate) fn addressed(
+        &self,
+        catalog: &Catalog,
+        trigger: &angzarr_proto::v1::Cover,
+        outputs: Vec<angzarr_router::cpb::Output>,
+    ) -> Result<
+        Vec<(angzarr_proto::v1::Cover, super::policy::OutputBody)>,
+        angzarr_router::error::CodedError,
+    > {
+        use super::policy::check_outputs;
+        if self.kind != ComponentKind::Reactor {
+            return check_outputs(self.declared(), trigger, outputs);
+        }
+        let mut addressed = Vec::with_capacity(outputs.len());
+        for output in outputs {
+            let destination = taker(catalog, &output);
+            let checked = check_outputs(self.declared_to(&destination), trigger, vec![output]);
+            addressed.extend(checked?);
+        }
+        Ok(addressed)
+    }
+}
+
+/// The aggregate whose declaration `catalog` holds takes `output`'s type,
+/// as a command or a fact; empty when none does.
+fn taker(catalog: &Catalog, output: &angzarr_router::cpb::Output) -> String {
+    use angzarr_router::cpb::output::Body;
+    let Some(Body::Command(payload) | Body::Fact(payload)) = &output.body else {
+        return String::new();
+    };
+    let name = super::payload::type_name(&payload.type_url);
+    catalog.taker(name).unwrap_or_default()
 }
 
 /// A registered process manager (decision 14.136), as its descriptor
@@ -290,7 +352,7 @@ impl Registry {
     }
 
     /// The kind of the component registered as `name`: a projector, a
-    /// policy or a process manager by its registered name, an aggregate
+    /// policy, a reactor or a process manager by its registered name, an aggregate
     /// handled here by its own; `None` for a name none is registered as.
     /// What its readiness reports it as (decision 14.159).
     pub fn kind_of(&self, name: &str) -> Option<ComponentKind> {
@@ -300,6 +362,9 @@ impl Registry {
         }
         if catalog.policy_names().any(|n| n == name) {
             return Some(ComponentKind::Policy);
+        }
+        if catalog.reactor_names().any(|n| n == name) {
+            return Some(ComponentKind::Reactor);
         }
         if self.managers.iter().any(|entry| entry.name == name) {
             return Some(ComponentKind::ProcessManager);
@@ -572,6 +637,67 @@ impl Registry {
         self.policies.push(PolicyEntry {
             dispatch: Arc::from(dispatch),
             output_aggregate,
+            kind: ComponentKind::Policy,
+        });
+        Ok(self)
+    }
+
+    /// Register `reactor` (decision 14.173), an event handler that may do
+    /// I/O, written as angzarr-router's `ReactorComponent` and serving its
+    /// own `ReactorVerdict`, as `descriptor`, its generated descriptor,
+    /// declares it: its name, its sources and its `sends`. Run on a
+    /// policy's step ([`Reacting`](super::reactor::Reacting)): before each
+    /// effect, its trigger's or a refusal's, its verdict is asked; DELIVER
+    /// runs the effect, SKIP sends the outputs the verdict carries instead.
+    /// Its outputs go to any aggregate, each to the one whose declaration
+    /// takes its type. In the ONE list, after the policies registered
+    /// before it. Refused for a descriptor that is not a reactor's
+    /// ([`Misconfigured::DescriptorOfAnotherKind`]) or declares it
+    /// idempotent ([`Misconfigured::DescriptorNotItsComponent`]: one
+    /// registers by [`Registry::idempotent_reactor`]), no source, a name
+    /// registered already and a remote source.
+    pub fn reactor<R>(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        reactor: R,
+    ) -> Result<&mut Self, Misconfigured>
+    where
+        R: ReactorComponent + ReactorVerdict + 'static,
+    {
+        let reactor = Arc::new(reactor);
+        let verdict: Arc<dyn DynReactorVerdict> = reactor.clone();
+        self.push_reactor(Reacting::new(descriptor, reactor, Some(verdict))?)
+    }
+
+    /// Register `reactor` (decision 14.173), declared idempotent by
+    /// `descriptor`, its generated descriptor: every effect it runs
+    /// tolerates running again, so it implements no verdict, and its
+    /// runtime answers DELIVER in the verdict's place, with no call
+    /// ([`Delivers`](super::reactor::Delivers)); every delivery, a
+    /// redelivery included, runs its effect. Otherwise as
+    /// [`Registry::reactor`] registers one, and refused as it is, but for a
+    /// descriptor NOT declaring it idempotent
+    /// ([`Misconfigured::DescriptorNotItsComponent`]): its verdict could
+    /// not be asked.
+    pub fn idempotent_reactor(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        reactor: impl ReactorComponent + 'static,
+    ) -> Result<&mut Self, Misconfigured> {
+        self.push_reactor(Reacting::new(descriptor, Arc::new(reactor), None)?)
+    }
+
+    fn push_reactor(
+        &mut self,
+        (reacting, declared): (Reacting, ReactorDescriptor),
+    ) -> Result<&mut Self, Misconfigured> {
+        let name = router::PolicyComponent::name(&reacting).to_string();
+        self.reader_free(&name)?;
+        self.catalog.list_reactor(&name, &declared)?;
+        self.policies.push(PolicyEntry {
+            dispatch: Arc::new(reacting),
+            output_aggregate: String::new(),
+            kind: ComponentKind::Reactor,
         });
         Ok(self)
     }
@@ -631,12 +757,13 @@ impl Registry {
         Ok(self)
     }
 
-    /// Whether a reader is registered as `name`: a policy, a projector or
-    /// a process manager, whose positions are keyed by its name, or an
-    /// ingester, whose letters are.
+    /// Whether a reader is registered as `name`: a policy, a reactor, a
+    /// projector or a process manager, whose positions are keyed by its
+    /// name, or an ingester, whose letters are.
     pub(crate) fn reads_as(&self, name: &str) -> bool {
         let catalog = &self.catalog;
         (catalog.policy_names())
+            .chain(catalog.reactor_names())
             .chain(catalog.projector_names())
             .chain(self.managers.iter().map(|entry| entry.name.as_str()))
             .chain(self.ingesters.iter().map(|entry| entry.name.as_str()))

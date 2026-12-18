@@ -168,9 +168,11 @@ impl CatchUpError {
                 GrpcCode::FailedPrecondition
             }
             CatchUpError::RequestInvalid { .. } => GrpcCode::InvalidArgument,
-            CatchUpError::StoreUnavailable {
-                cause: StoreError::Damaged { .. },
-            } => GrpcCode::DataLoss,
+            CatchUpError::StoreUnavailable { cause }
+                if matches!(cause.first(), StoreError::Damaged { .. }) =>
+            {
+                GrpcCode::DataLoss
+            }
             CatchUpError::StoreUnavailable { .. }
             | CatchUpError::StoreLost { .. }
             | CatchUpError::PositionUnanswered { .. } => GrpcCode::Unavailable,
@@ -193,13 +195,11 @@ impl Diagnostic for CatchUpError {
             CatchUpError::NotEventHandler { .. } => AngzarrReason::ComponentNotEventHandler,
             CatchUpError::ScopeUnread { .. } => AngzarrReason::CatchUpScopeUnread,
             CatchUpError::RequestInvalid { .. } => AngzarrReason::CatchUpRequestInvalid,
-            CatchUpError::StoreUnavailable {
-                cause: StoreError::Lost { .. },
-            } => AngzarrReason::StoreLost,
-            CatchUpError::StoreUnavailable {
-                cause: StoreError::Damaged { .. },
-            } => AngzarrReason::StoreDamaged,
-            CatchUpError::StoreUnavailable { .. } => AngzarrReason::StoreUnavailable,
+            CatchUpError::StoreUnavailable { cause } => match cause.first() {
+                StoreError::Lost { .. } => AngzarrReason::StoreLost,
+                StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
+                _ => AngzarrReason::StoreUnavailable,
+            },
             CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
             CatchUpError::PositionUnanswered { .. } => AngzarrReason::ProjectorPositionUnanswered,
         };
@@ -531,9 +531,12 @@ impl<'k> Kernel<'k> {
         let projector = (self.registry.projectors().iter()).find(|entry| entry.name == component);
         match (self.registry.kind_of(component), projector) {
             (Some(ComponentKind::Projector), Some(entry)) => Ok(Handler::Projector(entry)),
-            (Some(ComponentKind::Policy | ComponentKind::ProcessManager), _) => {
-                Ok(Handler::Stepped)
-            }
+            (
+                Some(
+                    ComponentKind::Policy | ComponentKind::Reactor | ComponentKind::ProcessManager,
+                ),
+                _,
+            ) => Ok(Handler::Stepped),
             (Some(ComponentKind::Aggregate), _) => {
                 Err(CatchUpError::NotEventHandler { component: named() })
             }
