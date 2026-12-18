@@ -587,3 +587,48 @@ fn a_cascade_is_lost_only_when_its_first_error_is() {
     assert_eq!(contended.lost_cause(), None);
     assert!(!contended.is_lost());
 }
+
+/// Why: a store that could not answer, whose rollback then failed too, is
+/// answered under the coordinator's key with its first error's cause, and
+/// every error of the cascade is listed, each typed with its own args: a
+/// reader sees the rollback's failure too, and never an `errors=[N]`
+/// count and indexed text in place of the errors.
+#[test]
+fn a_store_cascade_is_answered_with_each_of_its_errors_listed() {
+    use super::KernelError;
+    use angzarr_ports::{Arg, Cause, StoreError};
+    use angzarr_proto::v1::AngzarrReason;
+    use std::collections::BTreeMap;
+    let down = StoreError::transient(Cause::new("x-down", [("errno", Arg::Uint(5))]));
+    let lost = StoreError::Lost {
+        cause: Cause::new("x-rollback", []),
+    };
+    let coded = KernelError::Store(down.clone().then(lost.clone()))
+        .as_coded()
+        .expect("the store unavailable key");
+    assert_eq!(coded.code, AngzarrReason::StoreUnavailable.as_str_name());
+    assert_eq!(
+        coded.extras,
+        BTreeMap::from([
+            ("cause".to_string(), "x-down".to_string()),
+            ("cause.errno".to_string(), "5".to_string()),
+        ]),
+        "the first's cause, and no list as text"
+    );
+    let listed: Vec<(&str, Option<&String>)> = (coded.errors.iter())
+        .map(|e| (e.code.as_str(), e.extras.get("cause")))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                coded_diagnostic::Diagnostic::code(&down),
+                Some(&"x-down".to_string())
+            ),
+            (
+                coded_diagnostic::Diagnostic::code(&lost),
+                Some(&"x-rollback".to_string())
+            ),
+        ]
+    );
+}
