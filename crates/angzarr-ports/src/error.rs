@@ -228,7 +228,8 @@ pub enum StoreError {
     /// happened: a transaction's failure, then its `ROLLBACK`'s. Every one
     /// is kept, none answered in another's place. The first is the cause,
     /// and the error is what the first is ([`StoreError::first`]): its
-    /// recovery, its stream, its status, its condition. Built with
+    /// recovery, its stream, its status; a runtime's conditions judge
+    /// every one ([`StoreError::errors`]). Built with
     /// [`StoreError::then`], so it holds two or more, none of them a
     /// cascade.
     Cascade { errors: Vec<StoreError> },
@@ -255,6 +256,17 @@ impl StoreError {
         match self {
             StoreError::Cascade { errors } => errors,
             error => vec![error],
+        }
+    }
+
+    /// Every error this is, in the order they happened: a
+    /// [`StoreError::Cascade`]'s, or this one alone. What a judge of every
+    /// error reads (a runtime's conditions), where [`StoreError::first`]
+    /// is what classifies the error.
+    pub fn errors(&self) -> &[StoreError] {
+        match self {
+            StoreError::Cascade { errors } => errors,
+            error => std::slice::from_ref(error),
         }
     }
 

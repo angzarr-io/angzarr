@@ -137,6 +137,70 @@ async fn a_watched_store_tells_its_watch_of_contention_and_commits() {
     assert!(!conditions.holds(RuntimeCondition::StoreLocked));
 }
 
+/// A failure, then its rollback's: a write refused for a race the store
+/// is sure of (a conflict), whose rollback found the store lost.
+fn conflict_then(rollback: StoreError) -> StoreError {
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    StoreError::conflict(stream, 0, 1).then(rollback)
+}
+
+/// The owner's ruling (2026-12-17), conditions scan every error: a
+/// cascade's later error sets the condition it is, though its first, the
+/// cause, sets none. A write that conflicted and whose rollback found the
+/// store lost is STORE_LOST, liveness down; read as its first alone, a lost
+/// store would pass as a race and the runtime would stay live on a store
+/// that is gone.
+#[test]
+fn a_cascade_sets_the_condition_of_every_error_it_holds() {
+    let (store, conditions) = observed();
+    let lost = conflict_then(StoreError::Lost { cause: cause() });
+    assert!(store.wrote::<()>(Err(lost.clone())).is_err());
+    assert!(conditions.holds(RuntimeCondition::StoreLost));
+    assert!(!conditions.statuses().liveness, "a lost store is liveness");
+
+    let (store, conditions) = observed();
+    let damaged = conflict_then(StoreError::Damaged { cause: cause() });
+    assert!(store.answered::<()>(Err(damaged.clone())).is_err());
+    assert_eq!(
+        conditions.readiness().failures[0].cause,
+        Some(damaged.to_wire()),
+        "the condition carries the whole cascade"
+    );
+    assert!(conditions.holds(RuntimeCondition::StoreDamaged));
+}
+
+/// The ruling as it meets the race rule (`health.md` §4): a refusal the
+/// store is sure of clears UNWRITABLE, but not when an error in its wake
+/// is the medium refusing; that sets UNWRITABLE.
+#[test]
+fn a_sure_refusal_whose_rollback_the_medium_refuses_sets_unwritable() {
+    let (store, conditions) = observed();
+    let refused = conflict_then(StoreError::unwritable(cause()));
+    assert!(store.wrote::<()>(Err(refused)).is_err());
+    assert!(conditions.holds(RuntimeCondition::Unwritable));
+}
+
+/// The ruling for STORE_LOCKED (decision 14.164): contention anywhere in a
+/// cascade continues the watch's run of it, as contention alone does, so a
+/// store whose rollbacks meet another process's lock still drains the
+/// runtime.
+#[tokio::test]
+async fn contention_in_a_cascades_wake_continues_the_watchs_run() {
+    let conditions = RuntimeConditions::new();
+    let watch = crate::WriteWatch::new(conditions.clone(), "store");
+    let store = Observed::new(FaultyStore::new(MemoryStore::new()), conditions.clone())
+        .watched(std::sync::Arc::clone(&watch));
+    let busy = || conflict_then(StoreError::transient(cause()));
+    store
+        .inner()
+        .fail([Fault::Error(busy()), Fault::Error(busy())]);
+    assert!(append(&store).await.is_err());
+    watch.tick();
+    assert!(append(&store).await.is_err());
+    watch.tick();
+    assert!(conditions.holds(RuntimeCondition::StoreLocked));
+}
+
 /// A memory store whose calls on the ports a bus is served on answer
 /// `refusal` while it holds one, and the store's answer otherwise.
 #[derive(Default)]

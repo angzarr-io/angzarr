@@ -80,14 +80,12 @@ impl From<&StoreError> for Coded {
         match error {
             StoreError::Cascade { errors } => {
                 let code = Coded::from(error.first()).code;
-                let listed = (errors.iter().enumerate())
-                    .map(|(i, each)| (format!("errors.{i}"), Coded::from(each)));
                 Coded::new(
                     code,
                     error.code(),
                     [("errors".to_string(), format!("[{}]", errors.len()))],
                 )
-                .with_listed(listed)
+                .with_listed("errors", errors.iter().map(Coded::from))
             }
             StoreError::Unavailable { .. } => {
                 Coded::spec(AngzarrReason::StoreUnavailable, cause_args(error))

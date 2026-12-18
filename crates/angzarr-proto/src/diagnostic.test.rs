@@ -47,3 +47,31 @@ fn flat_args_flattens_every_arg_type_and_nested_causes_recursively() {
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
 }
+
+/// Where text is all there is (diagnostics.md §5), a list of errors is its
+/// length under its name and each error flattened as a wrapped cause under
+/// `<name>.<index>`, every error kept in order, as `coded_diagnostic`
+/// displays it; in a message it stays the list arm.
+#[test]
+fn flat_args_flatten_a_list_as_its_length_then_each_error_by_index() {
+    let first = Diagnostic::with_text_args("first", [("at".to_string(), "3".to_string())]);
+    let d = Diagnostic {
+        code: "top".into(),
+        typed_args: vec![DiagnosticArg {
+            name: "errors".into(),
+            value: Some(Value::List(crate::v1::DiagnosticList {
+                items: vec![first, Diagnostic::with_text_args("then", [])],
+            })),
+        }],
+    };
+    assert_eq!(
+        d.flat_args(),
+        [
+            ("errors", "[2]"),
+            ("errors.0", "first"),
+            ("errors.0.at", "3"),
+            ("errors.1", "then"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+    );
+}

@@ -6,7 +6,7 @@
 //! | Outcome | Condition |
 //! |---|---|
 //! | a write fails in the unwritable class | UNWRITABLE set |
-//! | a write commits, or is refused for a race the store is sure of | UNWRITABLE cleared |
+//! | a write commits, or is refused for a race the store is sure of with no error in its wake the medium refusing | UNWRITABLE cleared |
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
 //! | any call meets the store lost ([`StoreError::Lost`]) | STORE_LOST set (liveness) |
@@ -14,8 +14,9 @@
 //! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
 //! | a watched write commits | STORE_LOCKED cleared |
 //!
-//! Each condition set carries the failure that set or last kept it, as a
-//! wire `Diagnostic`. Contention (the transient class) sets nothing by
+//! Every error a failure holds is judged (a cascade's each, in its order),
+//! and each condition set carries the failure that set or last kept it,
+//! whole, as a wire `Diagnostic`. Contention (the transient class) sets nothing by
 //! itself: it passes, and counting each one would flap readiness under
 //! load; only a run of it lasting past the wedge bound does. STORE_LOST and
 //! STORE_DAMAGED are never cleared here: only a restart (and, for damage,
@@ -85,8 +86,9 @@ impl<S> Observed<S> {
     }
 
     /// `outcome`, a write's, seen: a commit, or a refusal the store is
-    /// sure of, clears UNWRITABLE (another writer committed meanwhile);
-    /// the medium refusing sets it. The watch, if any, is told it.
+    /// sure of, clears UNWRITABLE (another writer committed meanwhile),
+    /// unless an error in its wake is the medium refusing; the medium
+    /// refusing sets it. The watch, if any, is told it.
     fn wrote<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
         if let Some(watch) = &self.watch {
             match &outcome {
@@ -96,8 +98,13 @@ impl<S> Observed<S> {
             }
         }
         match &outcome {
-            Err(error) if !sure(error) => self.failed(error, RuntimeCondition::Unwritable),
-            _ => self.conditions.clear(RuntimeCondition::Unwritable),
+            Ok(_) => self.conditions.clear(RuntimeCondition::Unwritable),
+            Err(error) => {
+                let set = self.failed(error, RuntimeCondition::Unwritable);
+                if sure(error) && !set.contains(&RuntimeCondition::Unwritable) {
+                    self.conditions.clear(RuntimeCondition::Unwritable);
+                }
+            }
         }
         outcome
     }
@@ -107,41 +114,65 @@ impl<S> Observed<S> {
     fn answered<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
         match &outcome {
             Ok(_) => self.conditions.clear(RuntimeCondition::StoreUnreadable),
-            Err(error) => self.failed(error, RuntimeCondition::StoreUnreadable),
+            Err(error) => {
+                self.failed(error, RuntimeCondition::StoreUnreadable);
+            }
         }
         outcome
     }
 
-    /// `error` seen: the medium refusing sets `unwritable` (UNWRITABLE on a
-    /// write, STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
-    /// STORE_DAMAGED and an alert; anything else nothing. A cascade is
-    /// seen as its first error, the cause, and reported whole.
-    fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) {
-        let condition = match error.first() {
-            StoreError::Unavailable {
-                class: Unavailability::Unwritable,
-                ..
-            } => unwritable,
-            StoreError::Lost { .. } => RuntimeCondition::StoreLost,
-            StoreError::Damaged { .. } => {
-                crate::log::store_damaged(error);
-                RuntimeCondition::StoreDamaged
+    /// `error` seen, every error it holds ([`StoreError::errors`]): the
+    /// medium refusing sets `unwritable` (UNWRITABLE on a write,
+    /// STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
+    /// STORE_DAMAGED and an alert; anything else nothing. Each condition
+    /// set carries the whole error, a cascade reported whole. The
+    /// conditions set.
+    fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) -> Vec<RuntimeCondition> {
+        let mut set = Vec::new();
+        for condition in error
+            .errors()
+            .iter()
+            .filter_map(|each| condition_of(each, unwritable))
+        {
+            if set.contains(&condition) {
+                continue;
             }
-            _ => return,
-        };
-        self.conditions.set(condition, Some(error.to_wire()));
+            if condition == RuntimeCondition::StoreDamaged {
+                crate::log::store_damaged(error);
+            }
+            self.conditions.set(condition, Some(error.to_wire()));
+            set.push(condition);
+        }
+        set
     }
 }
 
-/// Whether `error` (a cascade's first) is contention, which passes.
-fn contended(error: &StoreError) -> bool {
-    matches!(
-        error.first(),
+/// The condition `error`, one error alone, sets: `unwritable` for the
+/// medium refusing, STORE_LOST, STORE_DAMAGED; none for anything else.
+fn condition_of(error: &StoreError, unwritable: RuntimeCondition) -> Option<RuntimeCondition> {
+    match error {
         StoreError::Unavailable {
-            class: Unavailability::Transient,
+            class: Unavailability::Unwritable,
             ..
-        }
-    )
+        } => Some(unwritable),
+        StoreError::Lost { .. } => Some(RuntimeCondition::StoreLost),
+        StoreError::Damaged { .. } => Some(RuntimeCondition::StoreDamaged),
+        _ => None,
+    }
+}
+
+/// Whether `error` holds contention, any error of it: a run of it is what
+/// the watch judges STORE_LOCKED by.
+fn contended(error: &StoreError) -> bool {
+    error.errors().iter().any(|each| {
+        matches!(
+            each,
+            StoreError::Unavailable {
+                class: Unavailability::Transient,
+                ..
+            }
+        )
+    })
 }
 
 /// Whether `error` (a cascade's first) is a refusal the store is sure of:
