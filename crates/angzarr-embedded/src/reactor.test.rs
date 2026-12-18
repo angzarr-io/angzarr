@@ -571,10 +571,15 @@ async fn an_undeclared_output_a_skip_carries_is_refused() {
 /// Decision 14.173: a verdict that fails (the outside system unreachable)
 /// is the step's failure, under the reactor's failure setting, the effect
 /// not run: dead-lettered at the retry cap, then SKIP moves the position
-/// past the trigger and PARK holds it.
+/// past the trigger, and PARK and HALT hold it (C-1291; HALT's stop of the
+/// whole handler is the shared step's, as a policy's).
 #[tokio::test]
 async fn a_failed_verdict_follows_the_failure_setting() {
-    for (mode, held) in [(OnHandlerFailure::Skip, 2), (OnHandlerFailure::Park, 0)] {
+    for (mode, held) in [
+        (OnHandlerFailure::Skip, 2),
+        (OnHandlerFailure::Park, 0),
+        (OnHandlerFailure::Halt, 0),
+    ] {
         let store = MemoryStore::new();
         let booker = Booker::new(|_| {
             let unreachable = RetryableStatus::Unavailable;
