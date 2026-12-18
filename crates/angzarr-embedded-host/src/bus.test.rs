@@ -618,8 +618,11 @@ fn letters(store: &MemoryStore, stream: &Cover) -> Vec<angzarr_embedded::DeadLet
 /// its halt lost to the host's readiness once the letters fall within the
 /// bound, and a bus-served handler, which the registry does not hold,
 /// counted as holding no stream, so never halted under PARK and its halt
-/// cleared at its next step. Readiness is read only after the clearing,
-/// so the halt is the bus's.
+/// cleared at its next step. A letter is cleared only once the bus holds
+/// its stream, the halt its park met decided (its letter is kept before
+/// the bus counts its parked streams, so a letter seen is no halt met
+/// yet), and readiness is read only after the clearing, so the halt is
+/// the bus's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
     use angzarr_embedded::v1::ReadinessCondition;
@@ -637,14 +640,15 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
         .await
         .expect("the bus serves");
     served(app.standing(), &[BROKEN]).await;
+    let standing = app.standing().expect("on the bus");
     app.handle(send("table", 1, "test.table.v1.Seat"), &sampled(1))
         .await
         .expect("handled");
-    until(|| !letters(&store, &cover("table")).is_empty()).await;
+    until(|| standing.held(BROKEN).contains(&cover("table"))).await;
     app.handle(send("player", 2, "test.player.v1.SitDown"), &sampled(2))
         .await
         .expect("handled");
-    until(|| !letters(&store, &cover("player")).is_empty()).await;
+    until(|| standing.held(BROKEN).contains(&cover("player"))).await;
 
     let player = letters(&store, &cover("player"));
     let keys: Vec<_> = player.iter().map(|l| l.key().unwrap()).collect();

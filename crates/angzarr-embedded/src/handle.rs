@@ -729,7 +729,7 @@ impl<'k> Kernel<'k> {
             stream,
         };
         port.park_letters(None, Some(park)).await?;
-        alert_halt(self.halts_of(name), self.registry, port, name).await;
+        alert_halt(self.halts_of(name), self.registry, port, (name, stream)).await;
         Ok(())
     }
 
@@ -2850,7 +2850,8 @@ impl<'k> Run<'k> {
             port.park_letters(Some((advance.stream, trigger)), Some(park))
                 .await
                 .map_err(store)?;
-            self.alert_halt(port, advance.handler).await;
+            self.alert_halt(port, (advance.handler, advance.stream))
+                .await;
             if trigger > advance.held {
                 let up = Advance {
                     next: trigger,
@@ -2866,9 +2867,14 @@ impl<'k> Run<'k> {
     /// parked a stream (decision 14.163): under HALT, always; under PARK,
     /// when its parked streams pass its park bound. The halt is kept in the
     /// runtime's memory from then on (decision 14.165). Read after the
-    /// failure's letter is kept; a store that cannot say is no alert.
-    async fn alert_halt<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
-        alert_halt(self.halts(handler), self.registry, port, handler).await;
+    /// failure's letter has kept `parked` parked, which counts whatever a
+    /// release has done since; a store that cannot say is no alert.
+    async fn alert_halt<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        (handler, parked): (&str, &Cover),
+    ) {
+        alert_halt(self.halts(handler), self.registry, port, (handler, parked)).await;
     }
 
     /// The stream `handler`'s failure found after its outbox write parks,
@@ -3352,22 +3358,28 @@ async fn stopped_by<S: Store>(
 }
 
 /// Alert that `handler` halts at the failure whose letter has just parked
-/// a stream, as `halts` says (decision 14.163): under HALT, always; under
-/// PARK, when its parked streams pass its park bound. The halt is kept in
-/// the runtime's memory from then on (decision 14.165). Read after the
-/// failure's letter is kept, so the halt is never in memory before the
+/// stream `parked`, as `halts` says (decision 14.163): under HALT, always;
+/// under PARK, when its parked streams pass its park bound. The halt is
+/// kept in the runtime's memory from then on (decision 14.165). Read after
+/// the failure's letter is kept, so the halt is never in memory before the
 /// mark that makes it: a read between them would find the halt and no
-/// mark. A store that cannot say is no alert.
+/// mark. `parked` counts as parked whatever the read finds: the halt
+/// starts when its mark lands, so a release of its letter landing between
+/// the write and the read does not unmake it (only the release of the
+/// last letter lifts a halt). A store that cannot say is no alert.
 async fn alert_halt<S: Store>(
     halts: Halts<'_>,
     registry: &Registry,
     port: &mut StorePort<'_, S>,
-    handler: &str,
+    (handler, parked): (&str, &Cover),
 ) {
     let sources = registry.sources_of(handler);
-    let Ok(held) = port.held_streams(handler, &sources).await else {
+    let Ok(mut held) = port.held_streams(handler, &sources).await else {
         return;
     };
+    if !held.contains(parked) {
+        held.push(parked.clone());
+    }
     let parked = held.len();
     if (halts.memory).raise(handler, (halts.setting, parked), halts.metrics) {
         log::halted(handler, halts.setting.park_bound.get(), parked);

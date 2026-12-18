@@ -536,10 +536,10 @@ impl Run<'_> {
                 };
                 let claim = clearing.claims;
                 let cleared = port.clear_entry(owner.name(), &entry.id, (at, park), claim);
-                match cleared.await {
-                    Ok(()) if park.is_some() => self.alert_halt(port, owner.name()).await,
-                    Ok(()) => {}
-                    Err(e) => {
+                match (cleared.await, park) {
+                    (Ok(()), Some(parked)) => self.alert_halt(port, (owner.name(), parked)).await,
+                    (Ok(()), None) => {}
+                    (Err(e), _) => {
                         let store = StepError::Kernel(KernelError::Store(e));
                         failed = Some(keep_failure(failed, (path.clone(), store)));
                     }

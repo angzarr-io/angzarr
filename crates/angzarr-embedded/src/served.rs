@@ -369,13 +369,13 @@ impl<'k> Kernel<'k> {
             }),
             _ => None,
         };
-        let parks = park.is_some();
+        let parked = park.map(|park| park.stream);
         match port.park_letters(at, park).await {
             Ok(()) if passes => Err(BusAnswer::Passed(failure)),
             Ok(()) => {
-                if parks {
+                if let Some(parked) = parked {
                     let halts = self.halts_of(name);
-                    alert_halt(halts, self.registry, &mut port, name).await;
+                    alert_halt(halts, self.registry, &mut port, (name, parked)).await;
                 }
                 Err(BusAnswer::Held(failure))
             }
@@ -486,8 +486,8 @@ impl Run<'_> {
                 if let Err(e) = cleared.await {
                     return store(e);
                 }
-                if park.is_some() {
-                    self.alert_halt(port, policy.name()).await;
+                if let Some(parked) = park {
+                    self.alert_halt(port, (policy.name(), parked)).await;
                 }
                 return Some(failed);
             }
