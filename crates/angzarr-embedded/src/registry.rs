@@ -651,8 +651,11 @@ impl Registry {
     /// it may record. It is run by a serve the host hands its task
     /// ([`Ingest::serve`](super::Ingest::serve)), never inside a call.
     /// Refused for a descriptor that is not an ingester's
-    /// ([`Misconfigured::DescriptorOfAnotherKind`]) and a name registered
-    /// already.
+    /// ([`Misconfigured::DescriptorOfAnotherKind`]), a name registered
+    /// already, and sends naming a command an aggregate registered here
+    /// takes ([`Misconfigured::IngesterSendsCommand`]): an ingester records
+    /// facts only. Any other type its sends name it may not record is
+    /// refused as it answers it, its bug.
     pub fn described_ingester(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -660,6 +663,16 @@ impl Registry {
     ) -> Result<&mut Self, Misconfigured> {
         let declared = super::hatch::ingester_of(&descriptor)?;
         self.reader_free(&descriptor.name)?;
+        let commands = declared.sends.iter();
+        if let Some(command) = commands
+            .into_iter()
+            .find(|sent| self.catalog.takes_command(sent))
+        {
+            return Err(Misconfigured::IngesterSendsCommand {
+                component: descriptor.name,
+                output_type: command.clone(),
+            });
+        }
         self.ingesters.push(IngesterEntry {
             name: descriptor.name,
             sends: declared.sends,

@@ -704,6 +704,10 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             from_type: "toy.v0.Credited".to_string(),
             to_type: "toy.v9.Bonus".to_string(),
         },
+        Misconfigured::IngesterSendsCommand {
+            component: "ingester-payments".to_string(),
+            output_type: "toy.account.cmd.v1.Withdraw".to_string(),
+        },
     ]
 }
 
