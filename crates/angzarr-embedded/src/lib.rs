@@ -118,6 +118,7 @@ mod failures;
 mod fixture;
 mod handle;
 mod hatch;
+mod ingester;
 mod kept;
 pub mod log;
 mod managed;
@@ -258,6 +259,7 @@ pub use handle::{
     DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
+pub use ingester::{Ingest, Ingested, Ingesting};
 pub use kept::KeptPositions;
 pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};

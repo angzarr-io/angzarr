@@ -1,6 +1,8 @@
 //! Router: the one component of one business process (owner ruling: one
 //! coordinator, one component, one business process). A component is one
-//! aggregate, policy, process manager or projector. It upcasts nothing: the
+//! aggregate, policy, process manager or projector. An ingester
+//! ([`IngesterComponent`], decision 14.173) is handed to the runtime that
+//! pulls from it. It upcasts nothing: the
 //! coordinator upcasts every payload and event through the component's
 //! upcaster sidecar before the router sees it (decision 14.39).
 //!
@@ -518,6 +520,90 @@ impl<P> ProjectorHandler for ProjectorDispatch<P> {
         req: &cpb::ProjectRequest,
     ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
         std::future::ready(ProjectorDispatch::dispatch(self, req))
+    }
+}
+
+/// An ingester as a runtime holds it (decision 14.173;
+/// angzarr-project's `docs/design/ingesters.md`): the inbound mirror of a
+/// projector, woken by an outside feed, never by angzarr's events. Its
+/// business process holds the feed's client, which its host handed it;
+/// the coordinator pulls ([`read`](Self::read)), records each fact it
+/// answers, then tells it to move past them ([`advance`](Self::advance)).
+/// It keeps its own position in each feed it reads, as a projector that
+/// keeps its own position does ([`PositionKeeper`], decision 14.172): the
+/// runtime keeps none and asks it ([`positions`](Self::positions)). What
+/// it may record, its `sends`, is its descriptor's.
+///
+/// Kernel-facing, as [`CommandHandler`] is: its calls are awaited. Held
+/// boxed as `Arc<dyn DynIngesterComponent>`.
+pub trait IngesterComponent: MaybeSend + MaybeSync {
+    /// The component's name.
+    fn name(&self) -> &str;
+    /// `IngesterService.Read`: one feed's records after a position, as
+    /// facts, and the position past them; answered once the feed has
+    /// records, or empty at the call's deadline.
+    fn read(
+        &self,
+        req: &cpb::ReadRequest,
+    ) -> impl Future<Output = Result<cpb::ReadResponse, CodedError>> + MaybeSend;
+    /// `IngesterService.Positions`: where it is on every feed it reads.
+    fn positions(
+        &self,
+        req: &cpb::FeedPositionsRequest,
+    ) -> impl Future<Output = Result<cpb::FeedPositionsResponse, CodedError>> + MaybeSend;
+    /// `IngesterService.Advance`: a feed's position moved past what the
+    /// coordinator recorded, from the position it read; at or past it,
+    /// nothing changes; anywhere else, refused
+    /// `ANGZARR_REASON_POSITION_MOVED`.
+    fn advance(
+        &self,
+        req: &cpb::FeedAdvanceRequest,
+    ) -> impl Future<Output = Result<cpb::FeedAdvanceResponse, CodedError>> + MaybeSend;
+}
+
+/// [`IngesterComponent`], object-safe: its futures boxed. Every
+/// `IngesterComponent` is one.
+pub trait DynIngesterComponent: MaybeSend + MaybeSync {
+    /// [`IngesterComponent::name`].
+    fn name(&self) -> &str;
+    /// [`IngesterComponent::read`], boxed.
+    fn read<'a>(
+        &'a self,
+        req: &'a cpb::ReadRequest,
+    ) -> BoxFuture<'a, Result<cpb::ReadResponse, CodedError>>;
+    /// [`IngesterComponent::positions`], boxed.
+    fn positions<'a>(
+        &'a self,
+        req: &'a cpb::FeedPositionsRequest,
+    ) -> BoxFuture<'a, Result<cpb::FeedPositionsResponse, CodedError>>;
+    /// [`IngesterComponent::advance`], boxed.
+    fn advance<'a>(
+        &'a self,
+        req: &'a cpb::FeedAdvanceRequest,
+    ) -> BoxFuture<'a, Result<cpb::FeedAdvanceResponse, CodedError>>;
+}
+
+impl<T: IngesterComponent> DynIngesterComponent for T {
+    fn name(&self) -> &str {
+        IngesterComponent::name(self)
+    }
+    fn read<'a>(
+        &'a self,
+        req: &'a cpb::ReadRequest,
+    ) -> BoxFuture<'a, Result<cpb::ReadResponse, CodedError>> {
+        Box::pin(IngesterComponent::read(self, req))
+    }
+    fn positions<'a>(
+        &'a self,
+        req: &'a cpb::FeedPositionsRequest,
+    ) -> BoxFuture<'a, Result<cpb::FeedPositionsResponse, CodedError>> {
+        Box::pin(IngesterComponent::positions(self, req))
+    }
+    fn advance<'a>(
+        &'a self,
+        req: &'a cpb::FeedAdvanceRequest,
+    ) -> BoxFuture<'a, Result<cpb::FeedAdvanceResponse, CodedError>> {
+        Box::pin(IngesterComponent::advance(self, req))
     }
 }
 
