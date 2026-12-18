@@ -426,14 +426,14 @@ fn a_replay_that_fails_again_is_recorded_failed_and_the_letter_stays_as_kept() {
     assert!(parked.projector.seen_on(&cover("account", 1)).is_empty());
 }
 
-/// Decision 14.165, C-1162: a halt is memory, lifted when the last letter
-/// holding its handler is cleared, its waiters woken, and what the
-/// handler was owed then runs. Guards a halt that outlives its letters,
-/// or lifts silently, a host watching readiness never woken.
+/// Decisions 14.165 and 14.176, C-1162: under HALT a halt is lifted when
+/// the last letter holding its handler is cleared, the halt gauge set to
+/// 0 (decision 14.164: no probe shows a halt), and what the handler was
+/// owed then runs, on every stream it is behind on. Guards a halt that
+/// outlives its letters, a gauge left at 1 by its lift, or a lift that
+/// leaves the events dropped under it unread.
 #[test]
-fn clearing_the_last_holding_letter_lifts_the_halt_and_wakes_the_memory() {
-    use std::future::Future as _;
-    use std::task::{Context, Poll, Waker};
+fn clearing_the_last_holding_letter_lifts_the_halt() {
     let parked = Parked::new(OnHandlerFailure::Halt);
     assert!(parked.kernel().halted("summary", 1), "halted by its letter");
     assert!(
@@ -442,16 +442,21 @@ fn clearing_the_last_holding_letter_lifts_the_halt_and_wakes_the_memory() {
     );
     let letter = parked.letter();
     parked.projector.mended();
-    let mut wait = std::pin::pin!(parked.memory.changed());
-    let deleted = (parked
-        .kernel()
-        .delete_dead_letter(&parked.store, letter.id, &at(30)))
-    .ready()
-    .unwrap();
+    let recorder = angzarr_ports::metrics::Recorder::new();
+    let deleting = crate::Driven::serving(
+        Kernel::new(&parked.registry)
+            .log_with(&parked.log)
+            .on_retryable(no_retries())
+            .on_handler_failure(parked.setting)
+            .remember_in(Arc::clone(&parked.memory))
+            .metrics(&recorder),
+    );
+    let deleted = (deleting.delete_dead_letter(&parked.store, letter.id, &at(30)))
+        .ready()
+        .unwrap();
     assert_eq!(deleted.answer, crate::toys::removed());
-    let mut cx = Context::from_waker(Waker::noop());
-    assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()), "woken");
     assert!(!parked.kernel().halted("summary", 0));
+    assert_eq!(recorder.halted("summary"), Some(false), "the gauge cleared");
     assert_eq!(parked.projector.seen_on(&cover("account", 2)), [0, 1, 2]);
     let caught = deleted.caught_up.expect("released").expect("caught up");
     assert!(

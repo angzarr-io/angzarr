@@ -214,8 +214,8 @@ impl ParkedView {
     }
 }
 
-/// Why: a start re-derives a parked handler's halt and catches it up on
-/// what it is behind on; for this projector, behind by its own answer.
+/// Why: a start catches a parked handler its marks do not halt up on what
+/// it is behind on; for this projector, behind by its own answer.
 #[test]
 fn a_restart_lift_keeps_off_the_store_position() {
     let store = guarded();

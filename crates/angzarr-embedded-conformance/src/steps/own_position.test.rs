@@ -74,6 +74,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { parked_by_letter(w, c.arg(0), c.arg(1)).await }),
     ),
     given(
+        r#"^"(\w+)" parked order "([\w-]+)" at sequence (\d+) by a dead letter$"#,
+        |w, c| Box::pin(async move { parked_at(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    given(
+        r#"^a replay of the letter was applied by "(\w+)", and the coordinator crashed before recording it$"#,
+        |w, c| Box::pin(async move { replay_crashed(w, c.arg(0)).await }),
+    ),
+    given(
         r#"^"(\w+)" follows SKIP and holds order "([\w-]+)" at sequence (\d+)$"#,
         |w, c| {
             let (name, order, at): (String, String, u64) = (c.arg(0), c.arg(1), c.arg(2));
@@ -212,6 +220,17 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"(\w+)" holds nothing of the stream's view, at sequence (\d+)$"#,
         |w, c| {
             view_dropped(w, c.arg(0), c.arg(1));
+            done()
+        },
+    ),
+    then(
+        r"^the replay is recorded APPLIED and the stream released$",
+        |w, _| Box::pin(async move { replay_settled(w).await }),
+    ),
+    then(
+        r#"^the event at sequence (\d+) is not handed to "(\w+)" again$"#,
+        |w, c| {
+            not_handed_again(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -374,6 +393,7 @@ fn sequencing(
     let text = |at: u64| at.to_string();
     let root = stream.root.clone().unwrap_or_default();
     CodedError {
+        errors: Vec::new(),
         code: reason.as_str_name().to_string(),
         extras: [
             ("stream".to_string(), format!("{}/{root}", stream.aggregate)),
@@ -697,6 +717,66 @@ async fn parked_by_letter(w: &mut Coordinator, name: String, at: u64) {
     );
 }
 
+/// Projector `name`, holding order `order_name` at the event before `at`,
+/// parked at `at` by its letter.
+async fn parked_at(w: &mut Coordinator, name: String, order_name: String, at: u64) {
+    holds(w, name.clone(), order_name, at - 1);
+    parked_by_letter(w, name, at).await;
+}
+
+/// The letter's replay handed to `name`, which applied it (its commit
+/// landed), and the replay's record lost: the store failed it, as a crash
+/// between the two commits leaves them.
+async fn replay_crashed(w: &mut Coordinator, name: String) {
+    use angzarr_embedded::angzarr_ports::faulty::FaultyStore;
+    let registry = w.registry();
+    let [letter] = letter_ids(w, &name).await[..] else {
+        panic!("one letter of {name}");
+    };
+    let sampled = w.next_sample();
+    let faulty = FaultyStore::new(w.store.clone());
+    faulty.fail_replay_record(1);
+    let kernel = w.kernel(&registry);
+    let replayed = w
+        .logged
+        .during(kernel.replay_dead_letter(&faulty, letter, &sampled));
+    assert!(replayed.await.is_err(), "the record lost");
+    let cover = stream(w);
+    let applied = def(w, &name).db().view(&cover);
+    let at = parked_sequence(w, &name).await;
+    assert!(applied.contains(&at), "applied: {applied:?}");
+}
+
+/// `name`'s letters, by id, as the DLQ admin lists them.
+async fn letter_ids(w: &Coordinator, name: &str) -> Vec<angzarr_embedded::angzarr_ports::LetterId> {
+    let registry = w.registry();
+    let kernel = w.kernel(&registry);
+    let listed = kernel.list_dead_letters(&w.store, None, usize::MAX).await;
+    (listed.expect("listed").into_iter())
+        .filter(|kept| kept.letter.letter.source_component == name)
+        .map(|kept| kept.id)
+        .collect()
+}
+
+/// The sequence `name`'s one letter is at.
+async fn parked_sequence(w: &Coordinator, name: &str) -> u64 {
+    let kept = one_letter(w, name).await;
+    match kept.letter.at {
+        angzarr_embedded::angzarr_ports::DeadLetterAt::Sequence(at) => at,
+        other => panic!("a letter of events: {other:?}"),
+    }
+}
+
+/// `name`'s one letter, as the DLQ admin reads it.
+async fn one_letter(w: &Coordinator, name: &str) -> angzarr_embedded::angzarr_ports::KeptLetter {
+    let [id] = letter_ids(w, name).await[..] else {
+        panic!("one letter of {name}");
+    };
+    let registry = w.registry();
+    let kernel = w.kernel(&registry);
+    kernel.dead_letter(&w.store, id).await.expect("read")
+}
+
 // ------------------------------------------------------------------- whens
 
 /// Whether `name` is one of this feature's projectors.
@@ -746,9 +826,21 @@ async fn from_start(w: &mut Coordinator, said: String) {
     w.kept.caught = Some(w.logged.during(caught).await);
 }
 
+/// The coordinator's next ask of `name`'s position: its letters read for
+/// readiness, which settles a replay a crash left unrecorded from the
+/// position it answers (`Kernel::settle_replays`; decision 14.172), then
+/// the bus driven, which asks it where it is on each stream it hands.
 async fn asks_where(w: &mut Coordinator, name: String) {
     let _ = def(w, &name);
     begin(w);
+    let registry = w.registry();
+    let store = w.store.clone();
+    let sampled = w.next_sample();
+    let kernel = w.kernel(&registry);
+    let settled = w
+        .logged
+        .during(kernel.settle_replays(&store, &name, &sampled));
+    settled.await.expect("its letters are read");
     drive(w).await;
 }
 
@@ -944,6 +1036,29 @@ fn view_dropped(w: &mut Coordinator, name: String, at: u64) {
     let db = def(w, &name).db();
     assert_eq!(db.view(&cover), [0u64; 0], "its view of the stream");
     assert_eq!(db.last(&cover), Some(at), "its position");
+}
+
+/// The keeping projector's letter: its replay recorded APPLIED, once,
+/// and no longer parking the stream.
+async fn replay_settled(w: &mut Coordinator) {
+    let name = (w.kept.projectors.iter().find(|def| def.keeps))
+        .expect("a projector keeping its own position")
+        .name
+        .clone();
+    let kept = one_letter(w, &name).await;
+    let outcomes: Vec<_> = kept.replays.iter().map(|replay| replay.outcome).collect();
+    let applied = angzarr_embedded::angzarr_ports::ReplayOutcome::Applied;
+    assert_eq!(outcomes, [applied], "{kept:?}");
+    assert_eq!(kept.parks, None, "the stream released: {kept:?}");
+}
+
+fn not_handed_again(w: &mut Coordinator, at: u64, name: String) {
+    let db = def(w, &name).db();
+    let handed = db.handed_since();
+    assert!(!handed.contains(&at), "handed again: {:?}", db.calls);
+    let cover = stream(w);
+    let once = db.view(&cover).iter().filter(|seq| **seq == at).count();
+    assert_eq!(once, 1, "applied once: {:?}", db.view(&cover));
 }
 
 fn failure_lettered(w: &mut Coordinator) {

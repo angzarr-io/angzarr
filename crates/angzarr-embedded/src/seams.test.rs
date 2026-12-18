@@ -407,6 +407,7 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
             |table| {
                 table.on_command("toy.account.cmd.v1.Open", |_, _, _| {
                     Err(HandlerError::Coded(CodedError {
+                        errors: Vec::new(),
                         code: "REMOTE_REFUSED".to_string(),
                         extras: [("why".to_string(), "closed".to_string())].into(),
                         grpc: GrpcCode::FailedPrecondition,

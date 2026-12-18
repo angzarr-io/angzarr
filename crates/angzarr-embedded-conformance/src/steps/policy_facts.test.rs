@@ -307,6 +307,7 @@ fn rejects_malformed(w: &mut Coordinator, aggregate: String, fact: String) {
     // answers INVALID_ARGUMENT, a business handler's is remapped to its
     // bug (decision 14.163).
     let refusal = Refusal::Error(CodedError {
+        errors: Vec::new(),
         code: angzarr_embedded::v1::AngzarrReason::NotItsStream
             .as_str_name()
             .to_string(),

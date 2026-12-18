@@ -179,6 +179,7 @@ impl CommandHandler for &'static Orders {
 
     async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
         Err(CodedError {
+            errors: Vec::new(),
             code: "toy-order-takes-no-fact".to_string(),
             extras: Default::default(),
             grpc: GrpcCode::Internal,

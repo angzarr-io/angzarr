@@ -460,11 +460,12 @@ impl KernelError {
     fn forwarded(&self) -> Option<angzarr_router::error::CodedError> {
         use angzarr_proto::v1::reason_args as args;
         use angzarr_proto::v1::AngzarrReason;
-        let (reason, extras) = match self {
+        let (reason, extras): (_, Vec<(String, String)>) = match self {
             KernelError::Store(error) => {
-                let (reason, mut extras) = store_forwarded(error.first())?;
-                extras.extend(cascaded_args(error));
-                (reason, extras)
+                let (reason, extras) = store_forwarded(error.first())?;
+                let coded = super::route::spec_coded(reason, extras);
+                let grpc = coded.grpc;
+                return Some(coded.with_errors(cascaded(error, grpc)));
             }
             KernelError::Upcast {
                 stream,
@@ -578,13 +579,23 @@ fn store_forwarded(
     Some((reason, store_cause_args(error)))
 }
 
-/// A cascade's every error, flattened after its first's cause: `errors`,
-/// its length, and each under `errors.<index>`, so a failure in the
-/// first's wake (its rollback's) is answered too; nothing for an error
-/// alone.
-fn cascaded_args(error: &StoreError) -> Vec<(String, String)> {
+/// A cascade's every error, in order, each coded as it is alone under
+/// `grpc`, so a failure in the first's wake (its rollback's) is answered
+/// too; none for an error alone.
+fn cascaded(
+    error: &StoreError,
+    grpc: angzarr_router::error::GrpcCode,
+) -> Vec<angzarr_router::error::CodedError> {
+    use super::diagnostic::DiagnosticToWire;
     match error {
-        StoreError::Cascade { .. } => super::route::flat_args(&store_report(error)),
+        StoreError::Cascade { errors } => (errors.iter())
+            .map(|error| {
+                angzarr_router::error::CodedError::from_diagnostic(
+                    grpc,
+                    &store_report(error).to_wire(),
+                )
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }

@@ -51,14 +51,15 @@ fn unlucky() -> Registry {
     registry
 }
 
-/// C-1207, under the owner's ruling of 2026-12-16: a halt lives only in
-/// memory, so a restart lifts it once the letters hold the handler within
-/// its bound, and the lift catches it up as the admin lift does. While
-/// halted, account 3's deposit was dropped, its position kept; the
-/// restart's lift hands it, and leaves account 2, still parked at its
-/// letter, where it was. Guards a restart that re-derives the lifted halt
-/// but never reads the events dropped under it, so they wait for the
-/// stream's next event.
+/// C-1207, decision 14.176: a release that lifts a halt catches its
+/// handler up, and a crash between the two leaves the events dropped
+/// under the halt unread; a start catches up a handler its marks hold
+/// within its bound, as the admin lift does. While halted, account 3's
+/// deposit was dropped, its position kept; account 1's letter is then
+/// removed in the store alone, no catch-up after it (the crash); the
+/// start hands the deposit, and leaves account 2, still parked at its
+/// letter, where it was. Guards a start that never reads the events
+/// dropped under a lifted halt, so they wait for the stream's next event.
 #[test]
 fn a_restart_catches_up_a_handler_its_letters_hold_within_its_bound() {
     let registry = unlucky();
@@ -74,7 +75,6 @@ fn a_restart_catches_up_a_handler_its_letters_hold_within_its_bound() {
     let store = MemoryStore::new();
     let running = kernel();
     two_parked(&store, &registry, &running);
-    delete_letters(&store, &registry, &cover("account", 1));
     let dropped_at = position(&store, "unlucky", &cover("account", 3));
     let _dropped = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
     assert_eq!(
@@ -82,6 +82,7 @@ fn a_restart_catches_up_a_handler_its_letters_hold_within_its_bound() {
         dropped_at,
         "halted: the deposit dropped"
     );
+    delete_letters(&store, &registry, &cover("account", 1));
 
     let restarted = kernel();
     let lifted = restarted.lift_at_restart(&store, &at(32)).ready();
@@ -95,8 +96,8 @@ fn a_restart_catches_up_a_handler_its_letters_hold_within_its_bound() {
     assert!(!restarted.halted("unlucky", 1));
 }
 
-/// C-1211 beside C-1207: a handler no letter holds is not caught up at a
-/// restart, even behind on a stream, and one its letters hold past its
+/// Beside C-1207: a handler no letter holds is not caught up at a
+/// restart, even behind on a stream, and one its marks hold past its
 /// bound stays halted, none of its events read. Guards a restart that
 /// catches every handler up (a start's cost growing with the store), or
 /// that hands a still-halted handler its events.
@@ -158,7 +159,7 @@ fn parked_by_a_refusal_letter(store: &MemoryStore, registry: &Registry, stream: 
     crate::EventStore::write(store, write).ready().unwrap();
 }
 
-/// Decision 14.168 (event-receivers.md §2): a restart re-derives the halt
+/// Decisions 14.168 and 14.176 (event-receivers.md §2): the halt is read
 /// from the park marks, under HALT halted if any stream is parked, so a
 /// stream parked by a refusal callback's letter, its position already past
 /// the trigger, halts the handler again; under PARK within its bound it is

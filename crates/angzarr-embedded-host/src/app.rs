@@ -771,11 +771,11 @@ impl<R: Stores> AppBuilder<R> {
     /// application runs with half its components, the host's children
     /// stopped and its stores closed again first ([`App::shutdown`]).
     ///
-    /// Then each handler its letters hold within its park bound (a halt
-    /// re-derived from them as lifted: the restart cannot tell it from
-    /// none) is caught up on every stream it is behind on, as an admin
-    /// lift catches it up ([`App::lifted`]; C-1207). A handler no letter
-    /// holds is read nothing (C-1211). A store lost for good meanwhile
+    /// Then each handler its park marks hold within its park bound (not
+    /// halted: a halt is read from the marks, decision 14.176) is caught up
+    /// on every stream it is behind on, as the release that lifts a halt
+    /// catches it up, for a crash between the two ([`App::lifted`];
+    /// C-1207). A handler no letter holds is read nothing. A store lost for good meanwhile
     /// (decision 14.164; `health.md` §5) ends the bus's serve, which is
     /// never rejoined, so a lift through it is answered
     /// [`CatchUpError::StoreLost`] at once, never waited on: the start
@@ -1139,8 +1139,8 @@ impl<R: Stores> App<R> {
 
     /// What the application holds in memory of the failures of the store
     /// of `key`'s handlers ([`RuntimeMemory`]): one per store, from its
-    /// first call on, gone with the application, so a restart re-derives
-    /// it from the store's letters.
+    /// first call on, gone with the application: a restart starts with
+    /// none.
     fn memory_of(&self, key: &R::Key) -> Arc<RuntimeMemory> {
         let mut memories = (self.memories.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some((_, memory)) = memories.iter().find(|(k, _)| k == key) {
@@ -1528,10 +1528,10 @@ impl<R: Stores> App<R> {
     /// [`AppBuilder::resume_at_start`], by default [`Stores::at_start`]) that its
     /// letters hold within its park bound, caught up on every stream it
     /// is behind on ([`Kernel::lift_at_restart`]), kept for
-    /// [`App::lifted`]: a halt lives only in memory, so a start lifts what
-    /// the letters no longer halt, and reads what was dropped under it. A
-    /// handler no letter holds is read nothing; one its letters still
-    /// halt stays halted. Each lift is bounded: one through a bus whose
+    /// [`App::lifted`]: a release that lifted a halt and crashed before its
+    /// catch-up left what was dropped under the halt unread. A handler no
+    /// letter holds is read nothing; one its marks halt stays halted. Each
+    /// lift is bounded: one through a bus whose
     /// serve ended on a store lost for good is answered at once.
     async fn lift_at_start(&mut self, keys: &[R::Key], sampled: &Sampled) {
         let mut lifted = Vec::new();
@@ -2123,11 +2123,14 @@ where
     /// streams (decision 14.161), as is a stream it holds in the runtime's
     /// memory at a retryable failure it did not retry, which no letter
     /// records ([`Kernel::held_in_memory`]; decision 14.165); either way it
-    /// is HALTED from when the streams its letters hold reach its failure
-    /// setting's halt until none does ([`Kernel::halted`]; decisions 14.163
-    /// and 14.165); an aggregate's is empty. A served handler's held
+    /// is HALTED while the streams its park marks hold call for its failure
+    /// setting's halt ([`Kernel::halted`]; decisions 14.163 and 14.176);
+    /// an aggregate's is empty. A served handler's held
     /// streams and its letters are read as one state: a hold is never
-    /// answered beside park marks read before it. `None` for a name no
+    /// answered beside park marks read before it. A projector keeping its
+    /// own position first has the letters a crash left unsettled settled
+    /// from its position (`Kernel::settle_replays`; decision 14.172), so a
+    /// replay it applied keeps it DEGRADED no longer. `None` for a name no
     /// component of the App has.
     pub async fn readiness_in(
         &self,
@@ -2144,6 +2147,12 @@ where
             .filter(|_| receiver)
             .map(|bus| (&bus.standing, kind));
         let store = self.opened(key).await?;
+        // A replay a self-positioned projector applied before a crash lost
+        // its record is settled from its position before its letters are
+        // read (decision 14.172; `Kernel::settle_replays`). A failure to
+        // settle is the kernel's to log: the letters are read as they are.
+        let (kernel, sampled) = (self.kernel_in(key), self.sample());
+        let _unsettled = kernel.settle_replays(&store, component, &sampled).await;
         let Some((standing, kind)) = on_bus else {
             let (letters, mut held, halted) = self.halts_in(key, &store, component).await?;
             for stream in self.kernel_in(key).held_in_memory(component) {

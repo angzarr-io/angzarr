@@ -155,6 +155,7 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
             rejected.args().len(),
         );
         let bug = CodedError {
+            errors: Vec::new(),
             code: format!("CHILD_BROKE_{n}"),
             extras: [(format!("table_{n}"), n.to_string())].into(),
             grpc: angzarr_router::error::GrpcCode::Internal,
@@ -271,6 +272,7 @@ fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
     use angzarr_proto::v1::AngzarrReason;
     use angzarr_router::error::{CodedError, GrpcCode};
     let keyed = |code: &str, cause: Option<&str>| CodedError {
+        errors: Vec::new(),
         code: code.to_string(),
         extras: cause
             .map(|cause| ("cause".to_string(), cause.to_string()))
@@ -293,4 +295,31 @@ fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
     ] {
         assert_eq!(super::is_unparseable(&error), unparseable, "{error:?}");
     }
+}
+
+/// Why: a policy's failure is kept as a report; the errors the router's
+/// error lists stay its errors there, never dropped on the way.
+#[test]
+fn a_routers_error_as_a_report_keeps_the_errors_it_lists() {
+    use angzarr_router::error::CodedError;
+    use coded_diagnostic::{Arg, Diagnostic};
+    let first = CodedError {
+        code: "first".to_string(),
+        extras: [("at".to_string(), "3".to_string())].into(),
+        errors: Vec::new(),
+        grpc: angzarr_router::error::GrpcCode::Internal,
+    };
+    let listing = CodedError {
+        code: "top".to_string(),
+        extras: Default::default(),
+        errors: vec![first],
+        grpc: angzarr_router::error::GrpcCode::Internal,
+    };
+    let report = super::report(&listing);
+    let args = report.args();
+    let [("errors", Arg::List(errors))] = args.as_slice() else {
+        panic!("one list arg: {args:?}");
+    };
+    assert_eq!(errors.len(), 1);
+    assert_eq!(errors[0].code(), "first");
 }

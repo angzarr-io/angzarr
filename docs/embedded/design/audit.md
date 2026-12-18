@@ -934,16 +934,15 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   `OnHandlerFailure::Park` (the default) the position stays at the trigger
   and the letter there parks the stream: nothing hands the handler that
   stream again while the letter stands, and its other streams run on.
-  Past the park bound (100 by default) of parked streams the handler
-  halts: it is handed no stream. Under `OnHandlerFailure::Halt` its first
-  failure halts it. A park is read from the letters
-  (`EventStore::letter_reads`), never kept beside them; under SKIP none
-  is read. A halt is the runtime's memory (`RuntimeMemory`, one per
-  store, `Kernel::remember_in`; decision 14.165): it holds from when the
-  letters holding the handler reach its halt until none does, so
-  clearing letters down to within the bound leaves it halted, and a
-  restart, with a fresh memory, re-derives it from the letters alone
-  (halted under PARK past the bound, under HALT while any remains). A
+  While more streams are parked than the park bound (100 by default)
+  the handler is halted: it is handed no stream. Under
+  `OnHandlerFailure::Halt` it is halted while any stream is parked. A
+  park is read from the park marks (`EventStore::letter_reads`), never
+  kept beside them; under SKIP none is read. A halt is read from the
+  marks too, never kept (decision 14.176): clearing letters down to the
+  bound lets the handler run again at once, the release catching it up
+  on every stream it is behind on, and a restart finds it as the running
+  runtime had it. A
   failure that is not the handler's moves it past whatever the setting:
   an input it cannot parse (it fails the same on every run), and an
   output its destination fails as its own bug, at its retries or its

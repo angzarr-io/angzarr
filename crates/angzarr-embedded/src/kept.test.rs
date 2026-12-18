@@ -20,13 +20,13 @@ use crate::Payload as _;
 use crate::{Bus, Host, Kernel, KernelError, MemoryDeadLetters, Registry};
 
 /// The self-positioned projector's name.
-const VIEW: &str = "projector-account-view";
+pub(crate) const VIEW: &str = "projector-account-view";
 
 /// What a [`Viewed`] projector holds in its own database: its view (every
 /// sequence it applied, per stream, in order) and its positions (the last
 /// sequence applied, per stream), written together, as one transaction.
 #[derive(Default)]
-struct Db {
+pub(crate) struct Db {
     view: BTreeMap<Vec<u8>, Vec<u64>>,
     positions: BTreeMap<Vec<u8>, (Cover, u64)>,
     /// A book whose events hold this sequence fails before it commits,
@@ -52,7 +52,7 @@ struct Db {
     /// the runtime read.
     advanced: Vec<(u64, Option<u64>)>,
     /// A book holding this sequence fails, a bug, every time.
-    fails_on: Option<u64>,
+    pub(crate) fails_on: Option<u64>,
 }
 
 impl Db {
@@ -76,7 +76,7 @@ impl Db {
 /// commits its view and the book's last sequence at once, and ignores any
 /// page at or below the position it holds.
 #[derive(Clone, Default)]
-struct Viewed {
+pub(crate) struct Viewed {
     db: Arc<Mutex<Db>>,
 }
 
@@ -91,12 +91,12 @@ fn row(stream: &Cover) -> Vec<u8> {
 }
 
 impl Viewed {
-    fn db(&self) -> std::sync::MutexGuard<'_, Db> {
+    pub(crate) fn db(&self) -> std::sync::MutexGuard<'_, Db> {
         self.db.lock().unwrap()
     }
 
     /// The sequences its view applied on `stream`, in order.
-    fn view(&self, stream: &Cover) -> Vec<u64> {
+    pub(crate) fn view(&self, stream: &Cover) -> Vec<u64> {
         self.db()
             .view
             .get(&row(stream))
@@ -105,12 +105,12 @@ impl Viewed {
     }
 
     /// Every sequence it was handed, in order.
-    fn handed(&self) -> Vec<u64> {
+    pub(crate) fn handed(&self) -> Vec<u64> {
         self.db().handed.clone()
     }
 
     /// The last sequence it holds on `stream`.
-    fn holds(&self, stream: &Cover) -> Option<u64> {
+    pub(crate) fn holds(&self, stream: &Cover) -> Option<u64> {
         self.db().positions.get(&row(stream)).map(|(_, at)| *at)
     }
 
@@ -243,6 +243,7 @@ fn sequencing(
     (other, at): (&str, u64),
 ) -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: reason.as_str_name().to_string(),
         extras: [
             ("component".to_string(), VIEW.to_string()),
@@ -331,7 +332,7 @@ impl crate::angzarr_router::router::ProjectorHandler for Plain {
 }
 
 /// The toys' registry with `projector` registered over the account.
-fn viewing(projector: &Viewed) -> Registry {
+pub(crate) fn viewing(projector: &Viewed) -> Registry {
     let mut registry = registry();
     registry
         .handler_projector(&["account"], projector.clone())
@@ -341,7 +342,12 @@ fn viewing(projector: &Viewed) -> Registry {
 
 /// `book` handled through `registry` over `store` at `seconds`, on a
 /// driven bus.
-fn handled(store: &impl crate::toys::Fed, registry: &Registry, book: CommandBook, seconds: i64) {
+pub(crate) fn handled(
+    store: &impl crate::toys::Fed,
+    registry: &Registry,
+    book: CommandBook,
+    seconds: i64,
+) {
     let log = MemoryDeadLetters::new();
     let handled = crate::Driven::new(Kernel::new(registry).log_with(&log))
         .handle::<Account, _>(store, book, &at(seconds))
@@ -350,7 +356,7 @@ fn handled(store: &impl crate::toys::Fed, registry: &Registry, book: CommandBook
 }
 
 /// Account 1's command `n`: its opening for 1, a deposit after.
-fn nth(n: u128) -> CommandBook {
+pub(crate) fn nth(n: u128) -> CommandBook {
     let payload = match n {
         1 => AccountCmd::Open,
         _ => AccountCmd::Deposit(n as i64),

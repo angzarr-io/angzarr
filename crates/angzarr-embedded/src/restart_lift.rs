@@ -1,19 +1,18 @@
-//! A restart's catch-up of the handlers their park marks no longer halt
-//! (decisions 14.165 and 14.168; C-1207; the owner's ruling of
-//! 2026-12-16).
+//! A start's catch-up of the handlers their park marks do not halt
+//! (decisions 14.168 and 14.176; C-1207).
 //!
-//! A halt lives only in the runtime's memory, so a restart re-derives it
-//! from the park marks alone: a handler that has parked more streams than
-//! its park bound is halted again, and one with none parked or within the
-//! bound is not. The restart cannot tell a halt that lifted from a handler
-//! that never halted, so the rule is over what the marks say. Each
-//! handler with at least one stream parked within its bound catches up every
-//! stream it is behind on at that moment ([`Kernel::catch_up`] of
-//! [`Scope::Behind`]), as the admin lift of a halt does
-//! ([`Kernel::delete_dead_letter`]'s release, C-1162): the events dropped
-//! while it was halted are read again. A handler with no letter reads no
-//! event and lists no stream (C-1211); one still past its bound stays
-//! halted and reads nothing. Its park marks alone are read to tell which.
+//! A halt is read from the park marks, running or restarted alike, so a
+//! start re-derives nothing: a handler with more streams parked than its
+//! park bound (under HALT, any) is halted, and one within it is not. A
+//! release that lifts a halt catches its handler up on every stream it is
+//! behind on ([`Kernel::delete_dead_letter`]'s release, C-1162), since the
+//! events of its other streams were dropped while it was halted; a crash
+//! between the release and that catch-up leaves them unread. So each
+//! handler with at least one stream parked and no halt catches up every
+//! stream it is behind on at the start ([`Kernel::catch_up`] of
+//! [`Scope::Behind`]), and its halt is gauged as the marks have it.
+//! A handler with no letter reads no event and lists no stream; one its
+//! marks halt reads nothing. Its park marks alone are read to tell which.
 
 use super::catch_up::CatchUpError;
 use super::*;
@@ -32,10 +31,10 @@ pub struct Lifted {
 
 impl<'k> Kernel<'k> {
     /// At a restart, every event handler (the registry's, and each a bus
-    /// this kernel's memory serves subscribes) whose letters in `store`
-    /// hold it within its park bound, caught up on every stream it is
-    /// behind on, at `sampled`, in turn (see the module). A handler with
-    /// no letter holding it, or halted by its letters, is left as it is,
+    /// this kernel's memory serves subscribes) whose park marks in `store`
+    /// hold a stream of it and do not halt it, caught up on every stream
+    /// it is behind on, at `sampled`, in turn (see the module). A handler
+    /// with no stream parked, or halted by its marks, is left as it is,
     /// none of its events read. A store that keeps no letters lifts none.
     pub async fn lift_at_restart<
         S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors,
@@ -70,8 +69,9 @@ impl<'k> Kernel<'k> {
     }
 
     /// `handler` caught up on every stream it is behind on, when its
-    /// park marks hold it and do not halt it; `None` when it is not caught
-    /// up. A store that cannot say which marks hold it is the answer.
+    /// park marks hold it and do not halt it, its halt gauged as they have
+    /// it; `None` when it is not caught up. A store that cannot say which
+    /// marks hold it is the answer.
     async fn lifted<S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors>(
         &self,
         store: &S,
@@ -91,8 +91,12 @@ impl<'k> Kernel<'k> {
             Ok(held) => held,
             Err(cause) => return Some(Err(CatchUpError::StoreUnavailable { cause })),
         };
-        let setting = self.failure_setting(handler);
-        if held.is_empty() || (self.memory).settle(handler, (setting, held.len()), self.metrics) {
+        if held.is_empty() {
+            return None;
+        }
+        let halted = self.failure_setting(handler).halts_at(held.len());
+        self.metrics.handler_halted(handler, halted);
+        if halted {
             return None;
         }
         let behind = Scope::Behind(CatchUpBehind { aggregate: None });

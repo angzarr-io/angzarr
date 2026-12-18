@@ -488,6 +488,7 @@ fn every_core_key_is_forwarded_under_its_own_key() {
     for reason in core {
         let key = reason.as_str_name();
         let error = KernelError::Router(CodedError {
+            errors: Vec::new(),
             code: key.to_string(),
             extras: [("type_url".to_string(), "/a.B".to_string())].into(),
             grpc: angzarr_embedded::angzarr_router::error::GrpcCode::Internal,
@@ -637,6 +638,7 @@ fn every_router_raise_site_gives_its_keys_declared_args() {
 fn a_router_raise_site_off_its_key_is_caught() {
     use angzarr_embedded::angzarr_router::error::CodedError;
     let coded = |code: &str, args: &[(&str, &str)]| CodedError {
+        errors: Vec::new(),
         code: code.to_string(),
         extras: (args.iter())
             .map(|(name, value)| (name.to_string(), value.to_string()))

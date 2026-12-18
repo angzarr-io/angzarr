@@ -226,31 +226,6 @@ async fn an_interleaving_runs_once_just_before_the_next_write() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
-/// Why: a writer that reads right after its own write (a kernel counting
-/// the streams its park has just held) races another process acting in
-/// between; a test forces that interleaving here. The meanwhile runs once,
-/// after the write lands and before the writer hears back, so the writer's
-/// next read finds the store moved; a refused write runs nothing and
-/// leaves it set.
-#[tokio::test]
-async fn an_after_write_runs_once_between_a_landed_write_and_its_answer() {
-    let store = holding(0).await;
-    let runs = Arc::new(AtomicU32::new(0));
-    store.fail([Fault::Unavailable]);
-    store.after_write(appending(&runs));
-    assert!(append(&store, stream(), 0).await.is_err());
-    assert_eq!(
-        runs.load(Ordering::SeqCst),
-        0,
-        "a refused write runs nothing"
-    );
-    append(&store, stream(), 0).await.unwrap();
-    assert_eq!(runs.load(Ordering::SeqCst), 1, "once the write lands");
-    assert_eq!(length(store.inner(), other()).await, 1);
-    append(&store, stream(), 1).await.unwrap();
-    assert_eq!(runs.load(Ordering::SeqCst), 1, "once");
-}
-
 #[tokio::test]
 async fn an_interleaving_waits_for_the_nth_call() {
     let store = holding(1).await;
@@ -899,4 +874,52 @@ async fn a_park_marks_read_answers_what_it_read_before_its_meantime() {
     assert!(stale.is_empty(), "read before the park landed");
     let fresh = store.park_marks("toy-handler").await.unwrap();
     assert_eq!(fresh.len(), 1, "the meantime ran once, and its park landed");
+}
+
+/// The nth replay record fails, recording nothing, and no other: what a
+/// crash between a replay's delivery and its record leaves (a
+/// self-positioned projector applied the event, the letter is unreplayed).
+/// Guards the window being untestable: a caller's reconciliation of it
+/// needs the record lost while the delivery landed.
+#[tokio::test]
+async fn the_nth_replay_record_fails_and_records_nothing() {
+    use angzarr_ports::{Replay, ReplayOutcome};
+    let store: FaultyStore<MemoryStore> = FaultyStore::default();
+    let letters = [dead_letter(
+        stream(),
+        DeadLetterAt::Sequence(0),
+        "balances",
+        2,
+    )];
+    store
+        .write(Write {
+            dead_letters: &letters,
+            ..Write::by("balances")
+        })
+        .await
+        .unwrap();
+    let id = store.kept_letters(None, 1).await.unwrap()[0].id;
+    let replay = Replay {
+        replayed_at: Default::default(),
+        outcome: ReplayOutcome::Applied,
+        outcome_at: None,
+        why: None,
+        warnings: Vec::new(),
+        preview: None,
+        held_by: None,
+    };
+    store.fail_replay_record(2);
+    assert_eq!(
+        store.record_replay(id, &replay).await,
+        Ok(true),
+        "the first"
+    );
+    assert_eq!(
+        store.record_replay(id, &replay).await,
+        Err(injected()),
+        "the second fails"
+    );
+    let kept = store.kept_letter(id).await.unwrap().expect("kept");
+    assert_eq!(kept.replays.len(), 1, "the failed one recorded nothing");
+    assert_eq!(store.record_replay(id, &replay).await, Ok(true), "the next");
 }

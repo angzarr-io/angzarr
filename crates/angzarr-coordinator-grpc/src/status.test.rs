@@ -54,9 +54,22 @@ fn the_detail_is_the_googleapis_wire_form() {
     any.extend_from_slice(url);
     any.extend_from_slice(&[0x12, info.len() as u8]);
     any.extend_from_slice(&info);
-    // Status: code 5 (1), message "K" (2), details (3).
+    // DiagnosticList: items (1) of one Diagnostic, code "K" (1) and a text
+    // arg (2) of name "a" (1) and text "b" (2).
+    let diagnostic = [0x0A, 1, b'K', 0x12, 6, 0x0A, 1, b'a', 0x12, 1, b'b'];
+    let mut list = vec![0x0A, diagnostic.len() as u8];
+    list.extend_from_slice(&diagnostic);
+    let url = b"type.googleapis.com/io.angzarr.v1.DiagnosticList";
+    let mut listed = vec![0x0A, url.len() as u8];
+    listed.extend_from_slice(url);
+    listed.extend_from_slice(&[0x12, list.len() as u8]);
+    listed.extend_from_slice(&list);
+    // Status: code 5 (1), message "K" (2), details (3): the ErrorInfo, then
+    // the DiagnosticList.
     let mut expected = vec![0x08, 5, 0x12, 1, b'K', 0x1A, any.len() as u8];
     expected.extend_from_slice(&any);
+    expected.extend_from_slice(&[0x1A, listed.len() as u8]);
+    expected.extend_from_slice(&listed);
     assert_eq!(status.details(), expected.as_slice());
 }
 
@@ -120,63 +133,79 @@ fn a_status_without_an_errorinfo_has_none() {
     assert_eq!(error_info(&status), None);
 }
 
-/// A status carries the `ErrorInfo` alone: a typed refusal is an OK
-/// answer's refused arm (decision 14.124), never a status detail.
+/// The detail's list, decoded: each error's code and text args.
+fn listed(status: &tonic::Status) -> Vec<(String, Vec<(String, String)>)> {
+    let details = RpcStatus::decode(status.details()).expect("a google.rpc.Status");
+    let any = (details.details.into_iter())
+        .find(|any| any.type_url == DIAGNOSTIC_LIST_TYPE_URL)
+        .expect("a DiagnosticList detail");
+    let list = angzarr_proto::v1::DiagnosticList::decode(any.value).expect("a DiagnosticList");
+    (list.items.into_iter())
+        .map(|item| {
+            let args = item.flat_args();
+            (item.code, args)
+        })
+        .collect()
+}
+
+/// Why: every failure status carries its errors typed, so a reader of the
+/// detail reads any status the one way: one `ErrorInfo` (a client reading
+/// googleapis' item alone still reads the error answered), then a
+/// `DiagnosticList` of the one error, itself, when it lists none. A typed
+/// refusal is an OK answer's refused arm (decision 14.124), never a
+/// status detail.
 #[test]
-fn a_status_carries_the_error_info_alone() {
+fn a_status_carries_one_error_info_then_its_error_as_a_list_of_one() {
     let coded = Coded::new(
         Code::Aborted,
         "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH",
-        [],
+        [("at".to_string(), "3".to_string())],
     );
-    let details = RpcStatus::decode(status(&coded).details()).unwrap().details;
-    assert_eq!(details.len(), 1);
-    assert_eq!(details[0].type_url, ERROR_INFO_TYPE_URL);
+    let status = status(&coded);
+    let details = RpcStatus::decode(status.details()).unwrap().details;
+    let urls: Vec<&str> = details.iter().map(|any| any.type_url.as_str()).collect();
+    assert_eq!(urls, [ERROR_INFO_TYPE_URL, DIAGNOSTIC_LIST_TYPE_URL]);
+    assert_eq!(
+        listed(&status),
+        [(
+            "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH".to_string(),
+            vec![("at".to_string(), "3".to_string())]
+        )]
+    );
 }
 
-/// A coded error that lists several errors (a failure, then its cleanup's)
-/// travels as one `ErrorInfo` per error, in the order they happened, after
-/// its own: `ErrorInfo`'s metadata is a flat map we do not own, so a list
-/// is several of googleapis' items, never encoded inside one. A client
-/// reading only the first still reads the error answered.
+/// Why: a failure whose cleanup failed too (a store's cascade) is every
+/// error: the status carries its key in the one `ErrorInfo`, and each
+/// error, typed, in the order they happened, in its `DiagnosticList`, so
+/// a remote reader gets the whole cascade, and no `ErrorInfo` holds a
+/// count or indexed text.
 #[test]
-fn a_listed_error_is_one_errorinfo_each_in_order() {
-    let listed = Coded::new(
-        Code::Aborted,
-        "outer",
-        [("errors".to_string(), "[2]".to_string())],
-    )
-    .with_listed(
-        "errors",
-        [
-            Coded::new(
-                Code::Aborted,
-                "first",
-                [("at".to_string(), "3".to_string())],
-            ),
-            Coded::new(Code::Aborted, "then", []),
-        ],
-    );
-    let status = status(&listed);
+fn a_listing_errors_status_carries_each_error_in_its_list_in_order() {
+    let cascade = Coded::new(Code::Aborted, "outer", []).with_errors([
+        Coded::new(
+            Code::Aborted,
+            "first",
+            [("at".to_string(), "3".to_string())],
+        ),
+        Coded::new(Code::Aborted, "then", []),
+    ]);
+    let status = status(&cascade);
     assert_eq!(status.code(), tonic::Code::Aborted);
     assert_eq!(status.message(), "outer");
-    let details = RpcStatus::decode(status.details()).expect("a google.rpc.Status");
-    let infos: Vec<(String, Vec<(String, String)>)> = (details.details.into_iter())
-        .inspect(|any| assert_eq!(any.type_url, ERROR_INFO_TYPE_URL))
-        .map(|any| ErrorInfo::decode(any.value).expect("an ErrorInfo"))
-        .map(|info| (info.reason, info.metadata.into_iter().collect()))
-        .collect();
-    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    let details = RpcStatus::decode(status.details()).unwrap().details;
+    let infos = (details.iter()).filter(|any| any.type_url == ERROR_INFO_TYPE_URL);
+    assert_eq!(infos.count(), 1, "one ErrorInfo");
+    let info = error_info(&status).expect("an ErrorInfo");
+    assert_eq!(info.reason, "outer");
+    assert!(info.metadata.is_empty(), "{:?}", info.metadata);
     assert_eq!(
-        infos,
+        listed(&status),
         [
-            ("outer".to_string(), vec![pair("errors", "[2]")]),
-            ("first".to_string(), vec![pair("at", "3")]),
+            (
+                "first".to_string(),
+                vec![("at".to_string(), "3".to_string())]
+            ),
             ("then".to_string(), vec![]),
         ]
-    );
-    assert_eq!(
-        error_info(&status).map(|info| info.reason).as_deref(),
-        Some("outer")
     );
 }

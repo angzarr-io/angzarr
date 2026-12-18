@@ -462,6 +462,7 @@ fn a_store_error_is_run_again_only_when_it_says_retry() {
 fn a_retryable_bug_is_run_again_for_any_caller_aborted_for_the_kernel() {
     use super::Caller::{Kernel, Waiting};
     let aborted = CodedError {
+        errors: Vec::new(),
         code: "toy-aborted".to_string(),
         extras: Default::default(),
         grpc: crate::angzarr_router::error::GrpcCode::Aborted,
@@ -804,6 +805,7 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
     use crate::v1::angzarr_dead_letter::Why;
     for retry in [two_retries(), crate::toys::no_retries()] {
         let answer = CodedError {
+            errors: Vec::new(),
             code: "toy-moved".to_string(),
             extras: Default::default(),
             grpc: GrpcCode::Aborted,

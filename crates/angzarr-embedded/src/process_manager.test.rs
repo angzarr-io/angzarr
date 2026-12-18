@@ -1587,6 +1587,7 @@ mod failing_destinations {
     /// The ledger's handler faulting (INTERNAL): its bug.
     fn faults() -> HandlerError {
         CodedError {
+            errors: Vec::new(),
             code: "toy-ledger-fault".to_string(),
             extras: Default::default(),
             grpc: GrpcCode::Internal,
