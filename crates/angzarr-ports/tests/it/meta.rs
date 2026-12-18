@@ -368,6 +368,11 @@ enum Bug {
     ParkDropped,
     /// A replay that lands leaves its letter in the park mark.
     LandedReplayKeepsPark,
+    /// A write that parks answers no count of its owner's parked streams.
+    ParkCountUnanswered,
+    /// A write that parks counts its owner's parking letters, not the
+    /// streams they park.
+    ParkCountsLetters,
     /// A write's feed parks are dropped: its letters kept, parking no
     /// feed.
     FeedParkDropped,
@@ -713,6 +718,7 @@ impl Bent<'_> {
         let (_, expected) = self.stream.expect("a write to a stream");
         Written {
             next_sequence: Some(expected + self.pages.len() as u64),
+            parked_streams: None,
         }
     }
 
@@ -723,6 +729,39 @@ impl Bent<'_> {
 }
 
 impl Broken {
+    /// What the bug clears after `bent` lands: its clears again, or every
+    /// owner's entries of their ids.
+    async fn bent_clears_after(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        if self.is(Bug::ClearsAfterAdding) {
+            self.inner.clear(bent.owner, &bent.cleared).await?;
+        }
+        if self.is(Bug::ClearsAnyOwners) {
+            let pending = self.inner.pending(usize::MAX).await?;
+            let any: Vec<OutboxEntry> = (pending.into_iter())
+                .filter(|e| bent.cleared.contains(&e.id))
+                .collect();
+            clear_entries(&self.inner, &any).await?;
+        }
+        Ok(())
+    }
+
+    /// A write's answer, its count of `owner`'s parked streams as the bug
+    /// bends it.
+    async fn bent_count(&self, written: Written, owner: &str) -> Result<Written, StoreError> {
+        let parked_streams = match (self.bug, written.parked_streams) {
+            (Bug::ParkCountUnanswered, _) => None,
+            (Bug::ParkCountsLetters, Some(_)) => {
+                let marks = self.inner.park_marks(owner).await?;
+                Some(marks.iter().map(|mark| mark.letters.len()).sum())
+            }
+            (_, counted) => counted,
+        };
+        Ok(Written {
+            parked_streams,
+            ..written
+        })
+    }
+
     /// A write's clears and claims, as the bug bends them.
     fn bent_clears(
         &self,
@@ -764,6 +803,7 @@ impl Broken {
                 Bug::EmptyAppendUnchecked => {
                     return Ok(ControlFlow::Break(Written {
                         next_sequence: Some(append.expected),
+                        parked_streams: None,
                     }))
                 }
                 Bug::EmptyAppendCreates => {
@@ -1108,20 +1148,11 @@ impl EventStore for Broken {
             },
         };
         self.landed(&bent).await;
-        if self.is(Bug::ClearsAfterAdding) {
-            self.inner.clear(bent.owner, &bent.cleared).await?;
-        }
-        if self.is(Bug::ClearsAnyOwners) {
-            let pending = self.inner.pending(usize::MAX).await?;
-            let any: Vec<OutboxEntry> = (pending.into_iter())
-                .filter(|e| bent.cleared.contains(&e.id))
-                .collect();
-            clear_entries(&self.inner, &any).await?;
-        }
+        self.bent_clears_after(&bent).await?;
         if self.is(Bug::PushPerHandle) || self.is(Bug::PushesRefusals) {
             self.local.signal.notify();
         }
-        Ok(written)
+        self.bent_count(written, bent.owner).await
     }
 
     async fn read(
@@ -3380,6 +3411,7 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
         a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
         a_park_lands_its_letter_in_its_owners_mark_with_its_write,
+        a_park_write_answers_its_owners_parked_streams_at_commit,
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
         a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
@@ -4311,6 +4343,13 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         a_park_lands_its_letter_in_its_owners_mark_with_its_write,
         broken,
         ParkDropped,
+    );
+    catches!(
+        a_park_write_answers_its_owners_parked_streams_at_commit,
+        broken,
+        ParkDropped,
+        ParkCountUnanswered,
+        ParkCountsLetters,
     );
     catches!(
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
