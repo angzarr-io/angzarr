@@ -1,7 +1,8 @@
 //! `Diagnostic`'s typed args (decision 14.37 as amended 2026-11-24): the
-//! constructors that give a flat list of text pairs, and the flattening
-//! to text pairs that a transport's flat string metadata, a dead-letter
-//! line and a wrapped fold failure's `cause` arg all use.
+//! constructors that give a flat list of text pairs, the flattening to
+//! text pairs that a transport's flat string metadata, a dead-letter line
+//! and a wrapped fold failure's `cause` arg all use, and the line a log
+//! shows (its `Display`).
 
 use crate::v1::diagnostic_arg::Value;
 use crate::v1::{Diagnostic, DiagnosticArg, DiagnosticList};
@@ -51,9 +52,9 @@ impl Diagnostic {
 
     /// The args as text pairs, in order: a number as its decimal text, a
     /// nested cause as its code under the arg's name and each of its own
-    /// args under `<name>.<arg>`, recursively, and a list of errors as its
-    /// length under its name (`[2]`) and each error a cause under
-    /// `<name>.<index>` (diagnostics.md §5). An arg with no value is
+    /// args under `<name>.<arg>`, recursively, and a list of errors as one
+    /// value under its name, its errors in order, each as it displays
+    /// (`[first at=3, then]`; diagnostics.md §5). An arg with no value is
     /// dropped.
     pub fn flat_args(&self) -> Vec<(String, String)> {
         let mut flat = Vec::new();
@@ -63,12 +64,7 @@ impl Diagnostic {
                 Some(Value::Int(n)) => flat.push((arg.name.clone(), n.to_string())),
                 Some(Value::Uint(n)) => flat.push((arg.name.clone(), n.to_string())),
                 Some(Value::Nested(cause)) => flatten_cause(&mut flat, &arg.name, cause),
-                Some(Value::List(list)) => {
-                    flat.push((arg.name.clone(), format!("[{}]", list.items.len())));
-                    for (i, error) in list.items.iter().enumerate() {
-                        flatten_cause(&mut flat, &format!("{}.{i}", arg.name), error);
-                    }
-                }
+                Some(Value::List(list)) => flat.push((arg.name.clone(), list.to_string())),
                 None => {}
             }
         }
@@ -88,10 +84,66 @@ fn flatten_cause(flat: &mut Vec<(String, String)>, name: &str, cause: &Diagnosti
     );
 }
 
-/// A diagnostic as a log line shows it.
+/// A diagnostic as a log line shows it: its code, then ` name=value` for
+/// each of its [`flat_args`](Diagnostic::flat_args), a value quoted where
+/// it would not parse back ([`Quoted`]), but a list of errors, which is its
+/// errors in brackets as they display.
 impl std::fmt::Display for Diagnostic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.code)
+        f.write_str(&self.code)?;
+        for arg in &self.typed_args {
+            if let Some(Value::List(list)) = &arg.value {
+                write!(f, " {}={list}", arg.name)?;
+                continue;
+            }
+            let one = Diagnostic {
+                code: String::new(),
+                typed_args: vec![arg.clone()],
+            };
+            for (name, value) in one.flat_args() {
+                write!(f, " {name}={}", Quoted(&value))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A list of errors as a log line shows it: each as it displays, in
+/// order, `, ` between, in brackets (`[first at=3, then]`).
+impl std::fmt::Display for DiagnosticList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[")?;
+        for (i, error) in self.items.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{error}")?;
+        }
+        f.write_str("]")
+    }
+}
+
+/// A value as a log line writes it: bare, unless it would not parse back
+/// (empty, or holding whitespace, `=`, `"` or `\`), then double-quoted
+/// with its `"` and `\` backslash-escaped, as `coded_diagnostic::quote`
+/// writes one.
+struct Quoted<'a>(&'a str);
+
+impl std::fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ambiguous = self.0.is_empty()
+            || (self.0.chars()).any(|c| c.is_whitespace() || matches!(c, '=' | '"' | '\\'));
+        if !ambiguous {
+            return f.write_str(self.0);
+        }
+        f.write_str("\"")?;
+        for c in self.0.chars() {
+            if matches!(c, '"' | '\\') {
+                f.write_str("\\")?;
+            }
+            write!(f, "{c}")?;
+        }
+        f.write_str("\"")
     }
 }
 
