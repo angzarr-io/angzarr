@@ -374,10 +374,11 @@ pub(crate) fn publish_given_up(
 }
 
 /// `component`'s write `refused` for contention (a [`StoreError::Conflict`]
-/// or a [`StoreError::PositionMoved`]; any other refusal logs nothing),
-/// its step come to `lost`: at error when given up, at warn otherwise.
+/// or a [`StoreError::PositionMoved`], or a cascade that is one first; any
+/// other refusal logs nothing), its step come to `lost`: at error when
+/// given up, at warn otherwise.
 pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
-    let (stream, expected, actual) = match refused {
+    let (stream, expected, actual) = match refused.first() {
         StoreError::Conflict {
             stream,
             expected,

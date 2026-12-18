@@ -224,6 +224,14 @@ pub enum StoreError {
     /// An import holding a `kind` row (a `suspension`) into a store that
     /// keeps no such state: it would be lost. Nothing was written.
     ImportUnkeptRow { kind: String },
+    /// A failure, then each that followed in its wake, in the order they
+    /// happened: a transaction's failure, then its `ROLLBACK`'s. Every one
+    /// is kept, none answered in another's place. The first is the cause,
+    /// and the error is what the first is ([`StoreError::first`]): its
+    /// recovery, its stream, its status, its condition. Built with
+    /// [`StoreError::then`], so it holds two or more, none of them a
+    /// cascade.
+    Cascade { errors: Vec<StoreError> },
 }
 
 impl From<crate::stream::StreamRef<'_>> for Cover {
@@ -233,6 +241,33 @@ impl From<crate::stream::StreamRef<'_>> for Cover {
 }
 
 impl StoreError {
+    /// This error, then `next`, which followed in its wake: a
+    /// [`StoreError::Cascade`] of every error in order, this one's first
+    /// (a cascade on either side is spread into it, never nested).
+    pub fn then(self, next: StoreError) -> StoreError {
+        let mut errors = self.into_errors();
+        errors.extend(next.into_errors());
+        StoreError::Cascade { errors }
+    }
+
+    /// Every error this is, in order: a cascade's, or this one alone.
+    fn into_errors(self) -> Vec<StoreError> {
+        match self {
+            StoreError::Cascade { errors } => errors,
+            error => vec![error],
+        }
+    }
+
+    /// The error that started it: a [`StoreError::Cascade`]'s first, or
+    /// this one. What classifies the error, so a conflict whose rollback
+    /// then failed is still a conflict.
+    pub fn first(&self) -> &StoreError {
+        match self {
+            StoreError::Cascade { errors } => errors.first().map_or(self, StoreError::first),
+            error => error,
+        }
+    }
+
     pub fn conflict(stream: impl Into<Cover>, expected: u64, actual: u64) -> StoreError {
         StoreError::Conflict {
             stream: Box::new(stream.into()),
@@ -260,7 +295,7 @@ impl StoreError {
     /// at least `next`): that instance covered the mark, and nothing is
     /// owed. A position it moved short of `next` is not covered.
     pub fn covers_mark(&self, next: u64) -> bool {
-        matches!(self, StoreError::PositionMoved { actual, .. } if *actual >= next)
+        matches!(self.first(), StoreError::PositionMoved { actual, .. } if *actual >= next)
     }
 
     pub fn foreign_row(owner: &str, row: &'static str, of: &str) -> StoreError {
@@ -353,9 +388,9 @@ impl StoreError {
         }
     }
 
-    /// The stream the error is about, if it names one.
+    /// The stream the error is about, if it names one (a cascade's first's).
     pub fn stream(&self) -> Option<&Cover> {
-        match self {
+        match self.first() {
             StoreError::Conflict { stream, .. }
             | StoreError::PositionMoved { stream, .. }
             | StoreError::Discontinuous { stream, .. }
@@ -390,7 +425,8 @@ impl StoreError {
             | StoreError::WireLegacyTransient { .. }
             | StoreError::PurgeNotEnabled
             | StoreError::SuspensionNotFound { .. }
-            | StoreError::ImportUnkeptRow { .. } => None,
+            | StoreError::ImportUnkeptRow { .. }
+            | StoreError::Cascade { .. } => None,
             StoreError::WireUnrecognised { stream, .. } => Some(stream),
         }
     }
@@ -481,6 +517,8 @@ pub enum Arg {
     Str(String),
     /// A wrapped cause, rendered in its own right.
     Cause(Cause),
+    /// Errors, in the order they happened, each rendered in its own right.
+    List(Vec<StoreError>),
 }
 
 /// A stream's text form, as its arg: `aggregate/root`, or
@@ -544,6 +582,7 @@ impl StoreError {
             StoreError::PurgeNotEnabled => code!("store-purge-not-enabled"),
             StoreError::SuspensionNotFound { .. } => code!("store-suspension-not-found"),
             StoreError::ImportUnkeptRow { .. } => code!("store-import-unkept-row"),
+            StoreError::Cascade { .. } => code!("store-cascade"),
         }
     }
 
@@ -627,6 +666,7 @@ impl StoreError {
                 ("outbox", Arg::Uint(*outbox)),
                 ("dead_letters", Arg::Uint(*dead_letters)),
             ],
+            StoreError::Cascade { errors } => vec![("errors", Arg::List(errors.clone()))],
         }
     }
 
@@ -752,9 +792,9 @@ impl StoreError {
         }
     }
 
-    /// What the caller does about it.
+    /// What the caller does about it (a cascade: what about its first).
     pub fn recovery(&self) -> Recovery {
-        match self {
+        match self.first() {
             StoreError::Conflict { .. }
             | StoreError::PositionMoved { .. }
             | StoreError::NotPending { .. }
@@ -793,6 +833,8 @@ impl StoreError {
             StoreError::MigrationFailed { .. }
             | StoreError::MigrationChanged { .. }
             | StoreError::MigrationMissing { .. } => Recovery::Bug,
+            // Only an empty cascade, which `then` never builds.
+            StoreError::Cascade { .. } => Recovery::Bug,
         }
     }
 }
@@ -812,6 +854,11 @@ impl From<Arg> for coded_diagnostic::Arg {
             Arg::Uint(n) => coded_diagnostic::Arg::Uint(n),
             Arg::Str(s) => coded_diagnostic::Arg::Str(s),
             Arg::Cause(cause) => coded_diagnostic::Arg::Nested(Box::new(cause)),
+            Arg::List(errors) => coded_diagnostic::Arg::List(
+                (errors.into_iter())
+                    .map(|error| Box::new(error) as Box<dyn coded_diagnostic::Diagnostic>)
+                    .collect(),
+            ),
         }
     }
 }
@@ -932,5 +979,6 @@ pub(crate) fn samples() -> Vec<StoreError> {
         StoreError::ImportUnkeptRow {
             kind: "suspension".to_string(),
         },
+        StoreError::conflict(stream(), 1, 2).then(StoreError::transient(io())),
     ]
 }

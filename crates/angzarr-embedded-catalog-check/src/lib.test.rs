@@ -850,6 +850,11 @@ fn render(code: &str, args: &[(&str, Arg)], locale: &str) -> (String, Vec<String
             Arg::Uint(n) => FluentValue::from(*n),
             Arg::Str(s) => FluentValue::from(s.clone()),
             Arg::Nested(cause) => FluentValue::from(cause.code().to_string()),
+            Arg::List(errors) => FluentValue::from(
+                (errors.iter().map(|e| e.code()))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
         };
         fluent.set(*name, value);
     }

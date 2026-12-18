@@ -16,7 +16,10 @@ use crate::Code;
 /// a crate's kebab-case code: `angzarr-ports-store-conflict`); it is the
 /// `ErrorInfo` reason and the status message alike. `args` are the
 /// `ErrorInfo` metadata, a wrapped cause flattened into them as `cause` and
-/// `cause.<arg>`. `code` is the status it travels with. This is the
+/// `cause.<arg>`, a list of errors as its length (`errors=[2]`). `listed`
+/// are the errors such a list holds, in order, each coded as it is alone:
+/// each travels as its own `ErrorInfo`, after this one's, never encoded
+/// inside one map. `code` is the status it travels with. This is the
 /// router's `CodedError` without tonic. It is never a business refusal: a
 /// refusal is an OK answer ([`Answer::Refused`](crate::Answer::Refused)).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,6 +27,9 @@ pub struct Coded {
     pub code: Code,
     pub key: String,
     pub args: BTreeMap<String, String>,
+    /// The errors a list arg holds, in order, each coded as it is alone and
+    /// named by its place, `<arg>.<index>` (`errors.0`).
+    pub listed: Vec<(String, Coded)>,
 }
 
 impl Coded {
@@ -37,7 +43,22 @@ impl Coded {
             code,
             key: key.into(),
             args: args.into_iter().collect(),
+            listed: Vec::new(),
         }
+    }
+
+    /// This with `listed` after it, in order, each named by its place.
+    pub fn with_listed(mut self, listed: impl IntoIterator<Item = (String, Coded)>) -> Coded {
+        self.listed.extend(listed);
+        self
+    }
+
+    /// This, then each listed error (its own listed after it), in the
+    /// order the errors happened: one `ErrorInfo` each.
+    pub fn each(&self) -> Vec<&Coded> {
+        std::iter::once(self)
+            .chain(self.listed.iter().flat_map(|(_, listed)| listed.each()))
+            .collect()
     }
 
     /// The spec key `reason` with its args, under the status its option
@@ -71,33 +92,73 @@ impl Coded {
     }
 
     /// `diagnostic` under `code`: its code as the key, its args flattened
-    /// ([`flat_args`]).
+    /// ([`flat_args`]) but a list of errors, which is its length there and
+    /// each of its errors [`listed`](Coded::listed), coded the same way.
     pub fn from_diagnostic(code: Code, diagnostic: &dyn Diagnostic) -> Coded {
-        Coded::new(code, diagnostic.code(), flat_args(diagnostic))
+        let mut listed = Vec::new();
+        let mut flat = Vec::new();
+        for (name, arg) in diagnostic.args() {
+            match arg {
+                Arg::List(errors) => {
+                    flat.push((name.to_string(), list_length(&errors)));
+                    let each = errors
+                        .iter()
+                        .enumerate()
+                        .map(|(i, e)| (format!("{name}.{i}"), Coded::from_diagnostic(code, &**e)));
+                    listed.extend(each);
+                }
+                arg => flatten_into(&mut flat, name, arg),
+            }
+        }
+        Coded::new(code, diagnostic.code(), flat).with_listed(listed)
     }
+}
+
+/// A list's length as its flat value: `[2]`, as `coded_diagnostic::display`
+/// writes it.
+fn list_length(errors: &[Box<dyn Diagnostic>]) -> String {
+    format!("[{}]", errors.len())
 }
 
 /// A diagnostic's args, flattened as angzarr carries them (decision 14.37):
 /// each by its name, a wrapped cause as its code under the arg's name and
-/// each of its args under `<name>.<arg>`.
+/// each of its args under `<name>.<arg>`, a list of errors as its length
+/// under its name (`[2]`) and each error as a wrapped cause under
+/// `<name>.<index>`, as `coded_diagnostic::display` writes them. A
+/// transport with a standard item per error carries a list as several of
+/// them instead ([`Coded::from_diagnostic`]).
 pub fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
     let mut flat = Vec::new();
     for (name, arg) in diagnostic.args() {
-        match arg {
-            Arg::Int(n) => flat.push((name.to_string(), n.to_string())),
-            Arg::Uint(n) => flat.push((name.to_string(), n.to_string())),
-            Arg::Str(s) => flat.push((name.to_string(), s)),
-            Arg::Nested(cause) => {
-                flat.push((name.to_string(), cause.code().to_string()));
-                flat.extend(
-                    flat_args(cause.as_ref())
-                        .into_iter()
-                        .map(|(inner, value)| (format!("{name}.{inner}"), value)),
-                );
+        flatten_into(&mut flat, name, arg);
+    }
+    flat
+}
+
+/// The arg `name`, flattened onto `flat`.
+fn flatten_into(flat: &mut Vec<(String, String)>, name: &str, arg: Arg) {
+    match arg {
+        Arg::Int(n) => flat.push((name.to_string(), n.to_string())),
+        Arg::Uint(n) => flat.push((name.to_string(), n.to_string())),
+        Arg::Str(s) => flat.push((name.to_string(), s)),
+        Arg::Nested(cause) => flatten_cause(flat, name, cause.as_ref()),
+        Arg::List(errors) => {
+            flat.push((name.to_string(), list_length(&errors)));
+            for (i, error) in errors.iter().enumerate() {
+                flatten_cause(flat, &format!("{name}.{i}"), &**error);
             }
         }
     }
-    flat
+}
+
+/// A wrapped cause under `name`: its code, then its args under `<name>.`.
+fn flatten_cause(flat: &mut Vec<(String, String)>, name: &str, cause: &dyn Diagnostic) {
+    flat.push((name.to_string(), cause.code().to_string()));
+    flat.extend(
+        flat_args(cause)
+            .into_iter()
+            .map(|(inner, value)| (format!("{name}.{inner}"), value)),
+    );
 }
 
 /// The key, then its args, ` name=value` each; never English.
@@ -112,10 +173,18 @@ impl fmt::Display for Coded {
 
 impl std::error::Error for Coded {}
 
-/// This error as a key and args on the wire (types.proto's `Diagnostic`).
+/// This error as a key and args on the wire (types.proto's `Diagnostic`):
+/// its args as text, then each listed error a nested arg under its place
+/// (`errors.0`, ...), in order.
 impl From<&Coded> for angzarr_proto::v1::Diagnostic {
     fn from(coded: &Coded) -> Self {
-        angzarr_proto::v1::Diagnostic::with_text_args(coded.key.clone(), coded.args.clone())
+        let mut wire =
+            angzarr_proto::v1::Diagnostic::with_text_args(coded.key.clone(), coded.args.clone());
+        wire.typed_args
+            .extend(coded.listed.iter().map(|(place, listed)| {
+                angzarr_proto::v1::DiagnosticArg::nested(place.clone(), listed.into())
+            }));
+        wire
     }
 }
 

@@ -91,25 +91,13 @@ impl<S> Observed<S> {
         if let Some(watch) = &self.watch {
             match &outcome {
                 Ok(_) => watch.committed(),
-                Err(
-                    error @ StoreError::Unavailable {
-                        class: Unavailability::Transient,
-                        ..
-                    },
-                ) => watch.contended(error),
+                Err(error) if contended(error) => watch.contended(error),
                 Err(_) => watch.answered(),
             }
         }
         match &outcome {
-            Ok(_)
-            | Err(
-                StoreError::Conflict { .. }
-                | StoreError::PositionMoved { .. }
-                | StoreError::NotPending { .. },
-            ) => {
-                self.conditions.clear(RuntimeCondition::Unwritable);
-            }
-            Err(error) => self.failed(error, RuntimeCondition::Unwritable),
+            Err(error) if !sure(error) => self.failed(error, RuntimeCondition::Unwritable),
+            _ => self.conditions.clear(RuntimeCondition::Unwritable),
         }
         outcome
     }
@@ -126,9 +114,10 @@ impl<S> Observed<S> {
 
     /// `error` seen: the medium refusing sets `unwritable` (UNWRITABLE on a
     /// write, STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
-    /// STORE_DAMAGED and an alert; anything else nothing.
+    /// STORE_DAMAGED and an alert; anything else nothing. A cascade is
+    /// seen as its first error, the cause, and reported whole.
     fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) {
-        let condition = match error {
+        let condition = match error.first() {
             StoreError::Unavailable {
                 class: Unavailability::Unwritable,
                 ..
@@ -142,6 +131,28 @@ impl<S> Observed<S> {
         };
         self.conditions.set(condition, Some(error.to_wire()));
     }
+}
+
+/// Whether `error` (a cascade's first) is contention, which passes.
+fn contended(error: &StoreError) -> bool {
+    matches!(
+        error.first(),
+        StoreError::Unavailable {
+            class: Unavailability::Transient,
+            ..
+        }
+    )
+}
+
+/// Whether `error` (a cascade's first) is a refusal the store is sure of:
+/// a race lost, which another writer's commit made.
+fn sure(error: &StoreError) -> bool {
+    matches!(
+        error.first(),
+        StoreError::Conflict { .. }
+            | StoreError::PositionMoved { .. }
+            | StoreError::NotPending { .. }
+    )
 }
 
 impl<S: EventStore> EventStore for Observed<S> {

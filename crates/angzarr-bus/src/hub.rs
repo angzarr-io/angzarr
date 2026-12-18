@@ -251,12 +251,13 @@ pub enum Answer {
 
 impl Answer {
     /// What a handler's step that failed on `error`, a store failure,
-    /// answers: [`Answer::Lost`] for a store lost for good, its cause;
-    /// held for any other, which the bus hands again.
+    /// answers: [`Answer::Lost`] for a store lost for good (a cascade
+    /// whose first is one), its cause; held for any other, which the bus
+    /// hands again.
     pub fn held_or_lost(error: StoreError) -> Answer {
-        match error {
-            StoreError::Lost { cause } => Answer::Lost(cause),
-            error => Answer::Held(Cause::of(&error).into()),
+        match error.first() {
+            StoreError::Lost { cause } => Answer::Lost(cause.clone()),
+            _ => Answer::Held(Cause::of(&error).into()),
         }
     }
 }

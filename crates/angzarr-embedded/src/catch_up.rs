@@ -168,9 +168,11 @@ impl CatchUpError {
                 GrpcCode::FailedPrecondition
             }
             CatchUpError::RequestInvalid { .. } => GrpcCode::InvalidArgument,
-            CatchUpError::StoreUnavailable {
-                cause: StoreError::Damaged { .. },
-            } => GrpcCode::DataLoss,
+            CatchUpError::StoreUnavailable { cause }
+                if matches!(cause.first(), StoreError::Damaged { .. }) =>
+            {
+                GrpcCode::DataLoss
+            }
             CatchUpError::StoreUnavailable { .. }
             | CatchUpError::StoreLost { .. }
             | CatchUpError::PositionUnanswered { .. } => GrpcCode::Unavailable,
@@ -193,13 +195,11 @@ impl Diagnostic for CatchUpError {
             CatchUpError::NotEventHandler { .. } => AngzarrReason::ComponentNotEventHandler,
             CatchUpError::ScopeUnread { .. } => AngzarrReason::CatchUpScopeUnread,
             CatchUpError::RequestInvalid { .. } => AngzarrReason::CatchUpRequestInvalid,
-            CatchUpError::StoreUnavailable {
-                cause: StoreError::Lost { .. },
-            } => AngzarrReason::StoreLost,
-            CatchUpError::StoreUnavailable {
-                cause: StoreError::Damaged { .. },
-            } => AngzarrReason::StoreDamaged,
-            CatchUpError::StoreUnavailable { .. } => AngzarrReason::StoreUnavailable,
+            CatchUpError::StoreUnavailable { cause } => match cause.first() {
+                StoreError::Lost { .. } => AngzarrReason::StoreLost,
+                StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
+                _ => AngzarrReason::StoreUnavailable,
+            },
             CatchUpError::StoreLost { .. } => AngzarrReason::StoreLost,
             CatchUpError::PositionUnanswered { .. } => AngzarrReason::ProjectorPositionUnanswered,
         };

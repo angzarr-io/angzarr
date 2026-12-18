@@ -271,18 +271,12 @@ async fn refuse_if_predates_embedded(
 }
 
 /// angzarr-ports' cause as coded-diagnostic's report: its code, and its
-/// args with each cause nested.
+/// args as angzarr-ports converts them (each cause nested, a list of
+/// errors a list).
 fn ported(cause: &angzarr_ports::Cause) -> Report {
-    cause
-        .args
-        .iter()
-        .fold(Report::new(cause.code), |report, (name, arg)| match arg {
-            angzarr_ports::Arg::Uint(n) => report.arg(*name, *n),
-            angzarr_ports::Arg::Str(s) => report.arg(*name, s.as_str()),
-            angzarr_ports::Arg::Cause(c) => {
-                report.arg(*name, coded_diagnostic::Arg::Nested(Box::new(ported(c))))
-            }
-        })
+    (cause.args.iter()).fold(Report::new(cause.code), |report, (name, arg)| {
+        report.arg(*name, coded_diagnostic::Arg::from(arg.clone()))
+    })
 }
 
 #[cfg(test)]

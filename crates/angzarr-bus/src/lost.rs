@@ -21,10 +21,10 @@ pub trait Lost {
 }
 
 impl Lost for StoreError {
-    /// [`StoreError::Lost`] alone: every other class passes, is a bug, or
-    /// is refused at open.
+    /// [`StoreError::Lost`] alone (or a cascade that is one first): every
+    /// other class passes, is a bug, or is refused at open.
     fn is_lost(&self) -> bool {
-        matches!(self, StoreError::Lost { .. })
+        matches!(self.first(), StoreError::Lost { .. })
     }
 }
 

@@ -22,6 +22,7 @@ fn line(diagnostic: &dyn Diagnostic) -> String {
             Arg::Uint(n) => format!("{name}={n}"),
             Arg::Str(s) => format!("{name}={s}"),
             Arg::Nested(_) => format!("{name}=.."),
+            Arg::List(errors) => format!("{name}=[{}]", errors.len()),
         })
         .collect();
     format!("{} {}", diagnostic.code(), args.join(" "))

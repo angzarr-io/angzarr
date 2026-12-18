@@ -71,31 +71,47 @@ fn with_error_info(
     key: &str,
     args: impl IntoIterator<Item = (String, String)>,
 ) -> Status {
-    let info = ErrorInfo {
-        reason: key.to_string(),
-        domain: ERROR_DOMAIN.to_string(),
-        metadata: args.into_iter().collect(),
-    };
+    with_error_infos(code, key, [error_info_of(key, args.into_iter().collect())])
+}
+
+/// A status of `code`, its message `key`, its details `infos`, in order.
+fn with_error_infos(
+    code: tonic::Code,
+    key: &str,
+    infos: impl IntoIterator<Item = ErrorInfo>,
+) -> Status {
     let details = RpcStatus {
         code: code as i32,
         message: key.to_string(),
-        details: vec![Any {
-            type_url: ERROR_INFO_TYPE_URL.to_string(),
-            value: info.encode_to_vec().into(),
-        }],
+        details: infos
+            .into_iter()
+            .map(|info| Any {
+                type_url: ERROR_INFO_TYPE_URL.to_string(),
+                value: info.encode_to_vec().into(),
+            })
+            .collect(),
     };
     Status::with_details(code, key, Bytes::from(details.encode_to_vec()))
 }
 
+/// An `ErrorInfo` of `key` and `metadata`, in angzarr's domain.
+fn error_info_of(key: &str, metadata: BTreeMap<String, String>) -> ErrorInfo {
+    ErrorInfo {
+        reason: key.to_string(),
+        domain: ERROR_DOMAIN.to_string(),
+        metadata,
+    }
+}
+
 /// `coded` as the status it answers: its code, its key as the message, and
-/// an `ErrorInfo` with its key and args. A business refusal is never one: it
-/// is an OK answer's refused arm (decision 14.124).
+/// an `ErrorInfo` with its key and args, then one for each error it lists
+/// ([`Coded::listed`]), in the order they happened: `ErrorInfo`'s metadata is
+/// a flat map, so a list is several of them, never encoded in one. A
+/// business refusal is never one: it is an OK answer's refused arm
+/// (decision 14.124).
 pub fn status(coded: &Coded) -> Status {
-    with_error_info(
-        tonic_code(coded.code),
-        coded.status_message(),
-        coded.args.clone(),
-    )
+    let infos = (coded.each().into_iter()).map(|each| error_info_of(&each.key, each.args.clone()));
+    with_error_infos(tonic_code(coded.code), coded.status_message(), infos)
 }
 
 /// Whatever answers as a [`Coded`], as the status it answers.
