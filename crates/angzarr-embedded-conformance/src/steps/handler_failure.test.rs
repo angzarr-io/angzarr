@@ -60,7 +60,7 @@ fn sources(w: &Coordinator, name: &str) -> Vec<String> {
 }
 
 /// Whether `name` is halted, as a host reads it: the streams its park
-/// marks hold, against the runtime's memory.
+/// marks hold, against its failure setting (decision 14.175).
 async fn halted(w: &Coordinator, name: &str) -> bool {
     let letters = (w.store.letter_reads()).expect("the store keeps letters");
     let sources = sources(w, name);
@@ -251,8 +251,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { was_halted(w, c.arg(0), c.arg(1), c.arg(2), c.arg(3)).await }),
     ),
     given(
-        r#"^"(\w+)" was halted past its park bound, with only the letter of order "([\w-]+)" still holding it$"#,
-        |w, c| Box::pin(async move { halted_then_one_cleared(w, c.arg(0), c.arg(1)).await }),
+        r#"^"(\w+)" was halted past its park bound, and order "([\w-]+)" recorded (\w+) while it was halted$"#,
+        |w, c| Box::pin(async move { halted_then_recorded(w, c.arg(0), c.arg(1), c.arg(2)).await }),
+    ),
+    given(
+        r#"^its letters were then cleared until only the letter of order "([\w-]+)" was left$"#,
+        |w, c| Box::pin(async move { cleared_but(w, c.arg(0)).await }),
     ),
     given(
         r#"^order "([\w-]+)" recorded (\w+) while it was halted$"#,
@@ -312,8 +316,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| Box::pin(async move { the_letter(w, c.arg(0)).await }),
     ),
     when(
-        r#"^the letter for order "([\w-]+)" is replayed and the replay is recorded applied$"#,
-        |w, c| Box::pin(async move { one_letter_replayed(w, c.arg(0)).await }),
+        r#"^the letter for order "([\w-]+)" is replayed and the replay is recorded (applied|failed)$"#,
+        |w, c| Box::pin(async move { one_letter_replayed(w, c.arg(0), c.arg(1)).await }),
     ),
     when(
         r"^both letters are (replayed and each replay is recorded applied|deleted)$",
@@ -586,18 +590,43 @@ async fn was_halted(w: &mut Coordinator, name: String, one: String, first: Strin
     assert!(halted(w, &name).await, "{name} halted by its letters");
 }
 
-/// Two letters past the bound of 1 halted it; the other's letter was then
-/// cleared, the halt held in the runtime's memory.
-async fn halted_then_one_cleared(w: &mut Coordinator, name: String, order: String) {
-    let other = "order-2";
-    for order in [order.as_str(), other] {
-        fails_on(w, &name, "OrderPlaced", order);
-        records(w, order, "OrderPlaced").await;
+/// Two letters past the bound of 1 (orders 1 and 2) halted it, and
+/// `order` recorded `event` while it was, dropped.
+async fn halted_then_recorded(w: &mut Coordinator, name: String, order: String, event: String) {
+    for parked in ["order-1", "order-2"] {
+        fails_on(w, &name, "OrderPlaced", parked);
+        records(w, parked, "OrderPlaced").await;
     }
     assert!(halted(w, &name).await, "{name} halted past its bound");
-    let cover = w.cover("order", other);
-    cleared(w, &name, &cover).await;
-    assert!(halted(w, &name).await, "still halted, in memory");
+    records(w, &order, &event).await;
+    let cover = w.cover("order", &order);
+    let handed = handed(w, &name);
+    assert!(
+        !handed.contains(&(cover, event.clone())),
+        "halted: {event} dropped, {handed:?}"
+    );
+}
+
+/// The scenario's handler's letters deleted through the DLQ admin, every
+/// one but order `kept`'s.
+async fn cleared_but(w: &mut Coordinator, kept: String) {
+    let name = the_handler(w);
+    let kept = w.cover("order", &kept);
+    let others: Vec<Cover> = (kept_streams(w, &name).await.into_iter())
+        .filter(|stream| *stream != kept)
+        .collect();
+    deleted(w, &name, Some(&others)).await;
+}
+
+/// The streams of the letters `name` keeps, as the DLQ admin lists them.
+async fn kept_streams(w: &Coordinator, name: &str) -> Vec<Cover> {
+    let registry = w.registry();
+    let kernel = w.kernel(&registry);
+    let listed = kernel.list_dead_letters(&w.store, None, usize::MAX);
+    (listed.await.expect("listed").into_iter())
+        .filter(|kept| kept.letter.letter.source_component == name)
+        .map(|kept| kept.letter.stream)
+        .collect()
 }
 
 async fn recorded_while_halted(w: &mut Coordinator, order: String, event: String) {
@@ -731,13 +760,19 @@ async fn the_letter(w: &mut Coordinator, outcome: String) {
     assert_eq!(replayed(w, &name, &cover).await, [expected]);
 }
 
-/// A replay recorded applied: the handler lands it, its business code
-/// fixed for that order.
-async fn one_letter_replayed(w: &mut Coordinator, order: String) {
+/// A replay recorded applied (the handler lands it, its business code
+/// fixed for that order) or failed (its business code failing still).
+async fn one_letter_replayed(w: &mut Coordinator, order: String, outcome: String) {
     let name = the_handler(w);
-    mended(w, &name, Some(&order));
+    let expected = match outcome.as_str() {
+        "applied" => {
+            mended(w, &name, Some(&order));
+            ReplayOutcome::Applied
+        }
+        _ => ReplayOutcome::Failed,
+    };
     let cover = w.cover("order", &order);
-    assert_eq!(replayed(w, &name, &cover).await, [ReplayOutcome::Applied]);
+    assert_eq!(replayed(w, &name, &cover).await, [expected]);
 }
 
 /// Every letter of the handler's, each replayed (landing, its business

@@ -396,7 +396,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=10d0bc3fd44f28aa7cd7e39cd3107b8b0a25fb70#10d0bc3fd44f28aa7cd7e39cd3107b8b0a25fb70"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=6afaac91c6106491c148790e73226e183d53ba5b#6afaac91c6106491c148790e73226e183d53ba5b"
 
 [[package]]
 name = "angzarr-proto"

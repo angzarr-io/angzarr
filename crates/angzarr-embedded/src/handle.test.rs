@@ -1439,22 +1439,82 @@ fn delete_letters(
     caught
 }
 
-/// Decision 14.165: a halt clears itself only when every letter holding
-/// the handler is cleared. Under PARK with a bound of one, two parked
-/// streams halt the policy; one letter deleted leaves it halted (a third
-/// account's deposit is not handed to it), the last deleted lets it run.
-/// A fresh kernel, a restart, re-derives the halt from the letters alone:
-/// halted while two remain (C-1206), lifted with one (C-1207). Guards a
-/// halt that lifts once the count is back within the bound, and a halt
-/// kept anywhere but the runtime's memory.
+/// Decision 14.175 (C-1162): a halt is read from the parked streams and
+/// nothing else, so it lifts the moment a release brings them back within
+/// the bound. Under PARK with a bound of one, two parked streams halt the
+/// policy; one letter deleted lifts it at once, the release catching it
+/// up on every stream it is behind on (a third account's deposit dropped
+/// while it was halted is handed), the other stream still parked by its
+/// letter. Guards the hysteresis that kept a handler halted until no
+/// stream was parked.
 #[test]
-fn a_halt_clears_only_when_no_letter_holds_the_handler() {
+fn a_halt_lifts_once_the_parked_streams_are_back_within_the_bound() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let bound = std::num::NonZeroU32::new(1).unwrap();
     let reports = crate::testing::Reports::new();
+    let running = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Park)
+            .park_bound(bound),
+    )
+    .reporting_to(&reports);
+    let store = MemoryStore::new();
+    for n in 1..=3 {
+        opened(&store, &plain, n, 0);
+        crate::toys::caught_up(&store, &registry, &cover("account", n));
+    }
+    for n in 1..=2 {
+        let failed = (running.handle::<Account, _>(&store, deposit_to(n, 13), &at(30))).ready();
+        assert!(failed.is_ok(), "the call's own decision: {failed:?}");
+    }
+    assert!(
+        running.halted("unlucky", 2),
+        "two parked past a bound of one"
+    );
+    let dropped_at = position(&store, "unlucky", &cover("account", 3));
+    let _dropped = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 3)),
+        dropped_at,
+        "halted: account 3's deposit dropped"
+    );
+
+    let caught = delete_letters(&running, &store, &cover("account", 1));
+    let caught = caught.expect("the halt lifted: caught up");
+    assert!(
+        (caught.iter()).any(|c| c.cover == cover("account", 3)),
+        "every stream it is behind on: {caught:?}"
+    );
+    assert!(
+        !running.halted("unlucky", 1),
+        "one parked, within the bound"
+    );
+    assert!(
+        position(&store, "unlucky", &cover("account", 3)) > dropped_at,
+        "the deposit dropped under the halt handed at its lift"
+    );
+    let second = cover("account", 2);
+    let parked = crate::DeadLetterStore::park_mark(&store, "unlucky", sref(&second));
+    assert_eq!(parked.ready().unwrap().len(), 1, "account 2 still parked");
+}
+
+/// Decision 14.175 (C-1206, C-1207): one halt rule, running and at a
+/// restart. Over the same park marks a running kernel, which saw the
+/// failures and the release, and a fresh one, a restart, stop the same
+/// delivery: both halted with two streams parked past a bound of one,
+/// both running with one. Guards a halt kept in a running runtime's
+/// memory, which a restart cannot keep, so the two disagree.
+#[test]
+fn a_restart_and_a_running_runtime_agree_on_a_halt() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let bound = std::num::NonZeroU32::new(1).unwrap();
     let kernel = || {
         crate::testing::Driven::serving(
             Kernel::new(&registry)
@@ -1462,7 +1522,6 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
                 .on_handler_failure(OnHandlerFailure::Park)
                 .park_bound(bound),
         )
-        .reporting_to(&reports)
     };
     let running = kernel();
     let store = MemoryStore::new();
@@ -1473,46 +1532,30 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
     for n in 1..=2 {
         let failed = (running.handle::<Account, _>(&store, deposit_to(n, 13), &at(30))).ready();
         assert!(failed.is_ok(), "the call's own decision: {failed:?}");
-        let reported = reports.of("unlucky");
-        assert_eq!(
-            reported.last().map(|failed| &failed.stream),
-            Some(&cover("account", n)),
-            "account {n}: the policy's failure"
-        );
     }
-    assert!(
-        running.halted("unlucky", 2),
-        "two parked past a bound of one"
-    );
-    let restarted = kernel();
-    assert!(
-        restarted.halted("unlucky", 2),
-        "re-derived: two letters still call for it"
-    );
-
-    let caught = delete_letters(&running, &store, &cover("account", 1));
-    assert_eq!(caught, None, "still halted: nothing caught up");
-    let lucky_at = position(&store, "unlucky", &cover("account", 3));
-    let _lucky = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
+    let third = cover("account", 3);
+    let at3 = position(&store, "unlucky", &third);
+    let stops = |kernel: &crate::testing::Driven<'_>| {
+        (kernel.stopped(&store, "unlucky", &third, at3))
+            .ready()
+            .unwrap()
+    };
     assert_eq!(
-        position(&store, "unlucky", &cover("account", 3)),
-        lucky_at,
-        "one letter left within the bound: still halted"
+        (stops(&running), stops(&kernel())),
+        (true, true),
+        "two parked"
     );
-    assert!(running.halted("unlucky", 1));
-    assert!(!kernel().halted("unlucky", 1), "a restart lifts it early");
 
-    let caught = delete_letters(&running, &store, &cover("account", 2));
-    let caught = caught.expect("the halt lifted: caught up");
-    assert!(
-        caught
-            .iter()
-            .all(|c| c.outcome == crate::CatchUpOutcome::CaughtUp),
-        "{caught:?}"
-    );
-    assert!(
-        position(&store, "unlucky", &cover("account", 3)) > lucky_at,
-        "no letter holds it: it runs again"
+    let first = cover("account", 1);
+    let kept = crate::DeadLetterStore::dead_letters(&store, sref(&first));
+    let kept = kept.ready().unwrap();
+    let keys: Vec<_> = kept.iter().map(|l| l.key().unwrap()).collect();
+    let removed = crate::DeadLetterStore::remove_dead_letters(&store, &keys).ready();
+    assert_eq!(removed, Ok(1));
+    assert_eq!(
+        (stops(&running), stops(&kernel())),
+        (false, false),
+        "one parked, within the bound: running and restarted alike"
     );
 }
 

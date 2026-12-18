@@ -610,21 +610,17 @@ fn letters(store: &MemoryStore, stream: &Cover) -> Vec<angzarr_embedded::DeadLet
     futures_ready(read).unwrap()
 }
 
-/// Why: the halt a bus-served handler meets is kept in the runtime's
-/// memory of the store the bus serves (decision 14.165), the memory the
-/// App reads that handler's readiness from: under PARK past its bound the
-/// halt holds until no letter does, so clearing one letter of two leaves
-/// it HALTED. Guards a bus kernel remembering into a memory of its own,
-/// its halt lost to the host's readiness once the letters fall within the
-/// bound, and a bus-served handler, which the registry does not hold,
-/// counted as holding no stream, so never halted under PARK and its halt
-/// cleared at its next step. A letter is cleared only once the bus holds
-/// its stream, the halt its park met decided (its letter is kept before
-/// the bus counts its parked streams, so a letter seen is no halt met
-/// yet), and readiness is read only after the clearing, so the halt is
-/// the bus's.
+/// Why: the halt a bus-served handler meets is read from its store's park
+/// marks (decision 14.175), as the App reads that handler's readiness:
+/// under PARK with a bound of one, two parked streams report it HALTED,
+/// and clearing one letter of two lifts it at once, the other stream
+/// still held. Guards a halt kept in a memory of the bus's or the
+/// runtime's (the hysteresis that held it until no letter did), and a
+/// bus-served handler, which the registry does not hold, counted as
+/// holding no stream, so never halted under PARK. A letter is cleared only
+/// once the bus holds its stream, its park landed.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
+async fn a_bus_handlers_halt_lifts_in_its_stores_readiness_once_within_the_bound() {
     use angzarr_embedded::v1::ReadinessCondition;
     let store = MemoryStore::new();
     let projector: Box<dyn angzarr_embedded::angzarr_router::router::DynProjectorHandler> =
@@ -649,6 +645,11 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
         .await
         .expect("handled");
     until(|| standing.held(BROKEN).contains(&cover("player"))).await;
+    let ready = app.readiness(BROKEN).await.unwrap().expect("on the bus");
+    assert!(
+        ready.conditions().any(|c| c == ReadinessCondition::Halted),
+        "two parked past a bound of one: {ready:?}"
+    );
 
     let player = letters(&store, &cover("player"));
     let keys: Vec<_> = player.iter().map(|l| l.key().unwrap()).collect();
@@ -656,8 +657,14 @@ async fn a_bus_handlers_halt_is_remembered_for_its_stores_readiness() {
     assert_eq!(removed.await, Ok(1));
     let ready = app.readiness(BROKEN).await.unwrap().expect("on the bus");
     assert!(
-        ready.conditions().any(|c| c == ReadinessCondition::Halted),
-        "{ready:?}"
+        !ready.conditions().any(|c| c == ReadinessCondition::Halted),
+        "one parked, within the bound: {ready:?}"
+    );
+    assert!(
+        ready
+            .conditions()
+            .any(|c| c == ReadinessCondition::Degraded),
+        "the table still parked: {ready:?}"
     );
     drop(app.shutdown().await);
 }
