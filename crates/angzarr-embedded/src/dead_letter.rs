@@ -552,7 +552,9 @@ impl DeadLetterLog for CallLetters<'_> {
 /// place ([`NO_ORIGIN`]) for an entry kept with no trigger, at the entry's
 /// id, so two entries of one trigger are two letters), or else
 /// `trigger`'s, the event its step ran on (a policy's command the kernel
-/// booked malformed has neither stream nor id). `None` for one about
+/// booked malformed has neither stream nor id), or else, for a fact that
+/// names no stream and was raised on no trigger (an ingester's fact with
+/// no root), the no-origin place at its fact id. `None` for one about
 /// nothing it can name, which only the log keeps.
 fn keyed(
     letter: AngzarrDeadLetter,
@@ -603,8 +605,21 @@ fn keyed(
         .filter(|(cover, _)| StreamRef::try_from(cover).is_ok())
         .or_else(|| {
             trigger.map(|(cover, sequence)| (cover.clone(), DeadLetterAt::Sequence(sequence)))
-        })?;
+        })
+        .or_else(|| unplaced_fact(&letter))?;
     Some(DeadLetter { stream, at, letter })
+}
+
+/// A fact's letter that names no stream, at the no-origin place
+/// ([`NO_ORIGIN`]) by its fact id: none for any other letter, or a fact
+/// with no id.
+fn unplaced_fact(letter: &AngzarrDeadLetter) -> Option<(Cover, DeadLetterAt)> {
+    let Some(Payload::RejectedFact(book)) = &letter.payload else {
+        return None;
+    };
+    let id = book.page.as_ref()?.fact_id.as_ref()?;
+    let id = angzarr_ports::Uuid::try_from(id).ok()?;
+    Some((no_origin(), DeadLetterAt::Command(id)))
 }
 
 /// The no-origin place ([`NO_ORIGIN`]), as a cover: where the letter of an
