@@ -66,6 +66,8 @@ struct Db {
     /// Every call it was asked, in order: `positions`, `read <n>` (the
     /// records it read past) and `advance <past> from <held>`.
     calls: Vec<String>,
+    /// What stops the serve reading it: fired once it has nothing left.
+    stop: Option<StopHandle>,
 }
 
 /// An ingester reading a feed of [`RECORDS`]: every record a
@@ -76,7 +78,6 @@ struct Db {
 #[derive(Clone)]
 struct Payments {
     db: Arc<Mutex<Db>>,
-    stop: StopHandle,
 }
 
 impl Payments {
@@ -110,7 +111,9 @@ impl IngesterComponent for Payments {
             })
             .collect();
         if facts.is_empty() {
-            self.stop.fire();
+            if let Some(stop) = &self.db().stop {
+                stop.fire();
+            }
             return Ok(cpb::ReadResponse::default());
         }
         Ok(cpb::ReadResponse {
@@ -162,13 +165,10 @@ fn ingester_descriptor(name: &str, sends: &[String]) -> ComponentDescriptor {
 }
 
 /// The toys' registry, with [`Payments`] registered as [`INGESTER`], its
-/// stop handle `stop`, its store `db`.
-fn with_payments(db: &Arc<Mutex<Db>>, stop: &StopHandle) -> Registry {
+/// store `db`.
+fn with_payments(db: &Arc<Mutex<Db>>) -> Registry {
     let mut registry = registry();
-    let ingester = Payments {
-        db: db.clone(),
-        stop: stop.clone(),
-    };
+    let ingester = Payments { db: db.clone() };
     let descriptor = ingester_descriptor(INGESTER, &[payment_received()]);
     registry.described_ingester(descriptor, ingester).unwrap();
     registry
@@ -186,12 +186,15 @@ fn recorded(store: &MemoryStore) -> Vec<String> {
 }
 
 /// A serve of [`INGESTER`] over `store` and `registry` until its stop
-/// fires, every report kept, as each one's debug line.
+/// fires (`db`'s, handed to the ingester), every report kept, as each
+/// one's debug line.
 fn served(
     store: &MemoryStore,
     registry: &Registry,
-    stop: angzarr_bus::Stop,
+    db: &Arc<Mutex<Db>>,
 ) -> (Result<Ingested, Misconfigured>, Vec<String>) {
+    let (handle, stop) = angzarr_bus::stop();
+    db.lock().unwrap().stop = Some(handle);
     let kernel = Kernel::new(registry).on_retryable(no_retries());
     let reports = Mutex::new(Vec::new());
     let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
@@ -205,10 +208,9 @@ fn served(
 /// misconfiguration, refused before anything is read.
 #[test]
 fn serving_an_unregistered_ingester_is_refused() {
-    let (_, stop) = angzarr_bus::stop();
     let store = MemoryStore::new();
     let registry = registry();
-    let (ended, _) = served(&store, &registry, stop);
+    let (ended, _) = served(&store, &registry, &Arc::default());
     assert_eq!(
         ended,
         Err(Misconfigured::UnknownComponent {
@@ -223,20 +225,48 @@ fn serving_an_unregistered_ingester_is_refused() {
 /// one after it is recorded, its position then moved past it.
 #[test]
 fn an_ingester_resumes_from_its_own_position() {
-    let (handle, stop) = angzarr_bus::stop();
     let db = Arc::new(Mutex::new(Db {
         held: Some(3),
         ..Db::default()
     }));
     let store = MemoryStore::new();
-    let registry = with_payments(&db, &handle);
+    let registry = with_payments(&db);
 
-    let (ended, _) = served(&store, &registry, stop);
+    let (ended, _) = served(&store, &registry, &db);
 
     assert_eq!(ended, Ok(Ingested::Stopped));
     let calls = db.lock().unwrap().calls.clone();
     assert_eq!(calls.first().map(String::as_str), Some("positions"));
     assert_eq!(calls.get(1).map(String::as_str), Some("read 3"));
+    assert_eq!(recorded(&store), ["pi_4"]);
+    assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
+/// C-1298. WHY: each fact is keyed by the outside record's own id
+/// (decision 14.173), so a record read again after its advance was lost (a
+/// crash between the fact and the advance) is answered DUPLICATE: recorded
+/// once, and the ingester then moved past it.
+#[test]
+fn a_record_read_again_is_recorded_once() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+    let (first, _) = served(&store, &registry, &db);
+    assert_eq!(first, Ok(Ingested::Stopped));
+    assert_eq!(recorded(&store), ["pi_4"]);
+    // Its advance lost: it still holds the feed past pi_3.
+    db.lock().unwrap().held = Some(3);
+
+    let (_, reports) = served(&store, &registry, &db);
+
+    let pi_4: Vec<&String> = (reports.iter())
+        .filter(|report| report.contains("\"pi_4\""))
+        .collect();
+    assert_eq!(pi_4.len(), 1, "{reports:?}");
+    assert!(pi_4[0].contains("Duplicate"), "{reports:?}");
     assert_eq!(recorded(&store), ["pi_4"]);
     assert_eq!(db.lock().unwrap().held, Some(4));
 }
