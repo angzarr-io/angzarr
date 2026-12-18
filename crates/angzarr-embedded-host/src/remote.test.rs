@@ -397,3 +397,68 @@ fn only_unavailability_is_retryable() {
     assert!(!is_retryable(&coded(GrpcCode::InvalidArgument)));
     assert!(!is_retryable(&coded(GrpcCode::Aborted)));
 }
+
+/// Why: a remote store's failure whose rollback failed too (a cascade) is
+/// every error; the coordinator's status carries them typed in its
+/// `DiagnosticList` detail beside its one `ErrorInfo`, and the host reads
+/// them all, in order, each with its own args: not the first `ErrorInfo`
+/// alone, which held only the cascade's key.
+#[test]
+fn a_coordinators_cascade_arrives_with_each_of_its_errors() {
+    use angzarr_coordinator_grpc::angzarr_coordinator_base::{Code as Status, Coded};
+    let cascade = Coded::new(Status::Aborted, "angzarr-ports-store-cascade", []).with_errors([
+        Coded::new(
+            Status::Aborted,
+            "angzarr-ports-store-conflict",
+            [("expected".to_string(), "1".to_string())],
+        ),
+        Coded::new(Status::Unavailable, "ANGZARR_REASON_STORE_UNAVAILABLE", []),
+    ]);
+    let coded = status_to_coded("player", &angzarr_coordinator_grpc::status(&cascade));
+    assert_eq!(coded.code, "angzarr-ports-store-cascade");
+    assert_eq!(coded.grpc, GrpcCode::Aborted);
+    assert!(coded.extras.is_empty(), "{:?}", coded.extras);
+    let listed: Vec<(&str, &BTreeMap<String, String>)> = (coded.errors.iter())
+        .map(|e| (e.code.as_str(), &e.extras))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "angzarr-ports-store-conflict",
+                &BTreeMap::from([("expected".to_string(), "1".to_string())])
+            ),
+            ("ANGZARR_REASON_STORE_UNAVAILABLE", &BTreeMap::new()),
+        ]
+    );
+}
+
+/// Why: a lone error's list holds the error itself; read, it is that
+/// error, listing nothing, its args typed as the child wrote them.
+#[test]
+fn a_lone_errors_list_of_itself_is_that_error_listing_nothing() {
+    use angzarr_proto::v1::{Diagnostic, DiagnosticArg, DiagnosticList};
+    let item = Diagnostic {
+        code: "TABLE_FULL".to_string(),
+        typed_args: vec![DiagnosticArg::text("seats", "6")],
+    };
+    let list = Any {
+        type_url: "type.googleapis.com/io.angzarr.v1.DiagnosticList".to_string(),
+        value: DiagnosticList { items: vec![item] }.encode_to_vec().into(),
+    };
+    let status = status_with_details(
+        Code::FailedPrecondition,
+        "TABLE_FULL",
+        vec![error_info("TABLE_FULL", &[("seats", "6")]), list],
+    );
+    let coded = status_to_coded("player", &status);
+    assert_eq!(
+        coded,
+        CodedError {
+            errors: Vec::new(),
+            code: "TABLE_FULL".to_string(),
+            extras: BTreeMap::from([("seats".to_string(), "6".to_string())]),
+            grpc: GrpcCode::FailedPrecondition,
+        }
+    );
+}
