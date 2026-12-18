@@ -78,6 +78,13 @@ struct Db {
     watched: Option<MemoryStore>,
     /// What the watched store held at each advance, in order.
     at_advance: Vec<Vec<String>>,
+    /// How many of its first reads fail: its feed unreachable.
+    reads_failing: usize,
+    /// Its first advance finds it moved past the read already (another
+    /// instance advanced it), and refuses POSITION_MOVED.
+    moved_once: bool,
+    /// The store identity each position ask and advance carried.
+    stamped: Vec<Option<crate::v1::Uuid>>,
 }
 
 /// An ingester reading a feed of [`RECORDS`]: every record a
@@ -108,7 +115,14 @@ impl IngesterComponent for Payments {
 
     async fn read(&self, req: &cpb::ReadRequest) -> Result<cpb::ReadResponse, CodedError> {
         let from = read_past(req.from.as_ref());
-        self.db().calls.push(format!("read {from}"));
+        {
+            let mut db = self.db();
+            db.calls.push(format!("read {from}"));
+            if db.reads_failing > 0 {
+                db.reads_failing -= 1;
+                return Err(closed());
+            }
+        }
         let rootless = self.db().rootless;
         let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
         let facts: Vec<cpb::IngestedFact> = left
@@ -135,10 +149,11 @@ impl IngesterComponent for Payments {
 
     async fn positions(
         &self,
-        _: &cpb::FeedPositionsRequest,
+        req: &cpb::FeedPositionsRequest,
     ) -> Result<cpb::FeedPositionsResponse, CodedError> {
         let mut db = self.db();
         db.calls.push("positions".to_string());
+        db.stamped.push(req.store.clone());
         if db.closed {
             // Asked again after its failure: the serve never took the
             // first failure for "never read"; stop it there.
@@ -163,6 +178,11 @@ impl IngesterComponent for Payments {
         let (to, from) = (read_past(req.past.as_ref()), read_past(req.held.as_ref()));
         let mut db = self.db();
         db.calls.push(format!("advance {to} from {from}"));
+        db.stamped.push(req.store.clone());
+        if std::mem::take(&mut db.moved_once) {
+            db.held = Some(to);
+            return Err(moved(to, from));
+        }
         if let Some(store) = db.watched.clone() {
             db.at_advance.push(recorded(&store));
         }
@@ -170,6 +190,24 @@ impl IngesterComponent for Payments {
             db.held = Some(to);
         }
         Ok(cpb::FeedAdvanceResponse {})
+    }
+}
+
+/// The ingester's refusal of an advance from `from`, held at `held`:
+/// another instance moved it (decision 14.172's sequencing fault).
+fn moved(held: u64, from: u64) -> CodedError {
+    CodedError {
+        code: crate::v1::AngzarrReason::PositionMoved
+            .as_str_name()
+            .to_string(),
+        extras: [
+            ("component".to_string(), INGESTER.to_string()),
+            ("expected".to_string(), from.to_string()),
+            ("actual".to_string(), held.to_string()),
+        ]
+        .into_iter()
+        .collect(),
+        grpc: crate::angzarr_router::error::GrpcCode::FailedPrecondition,
     }
 }
 
@@ -194,6 +232,29 @@ fn with_payments(db: &Arc<Mutex<Db>>) -> Registry {
     registry
 }
 
+/// The account, every payment failing as its destination's own retryable
+/// failure (its store down, say), and [`Payments`] as [`INGESTER`].
+fn with_account_down(db: &Arc<Mutex<Db>>) -> Registry {
+    let mut registry = Registry::new();
+    let upcaster = crate::Upcaster::new("account-upcaster", "account");
+    let down = |table: crate::angzarr_router::aggregate::AggregateDispatch<_>| {
+        table.on_fact(&payment_received(), |_, _, _| {
+            let status = RetryableStatus::Unavailable;
+            Err(crate::angzarr_router::error::Bug::retryable(
+                status,
+                "toy-account-down",
+                [],
+            ))
+        })
+    };
+    let account = crate::toys::generated::<crate::toys::Account>();
+    (registry.register::<crate::toys::Account>(account, upcaster, down)).unwrap();
+    let descriptor = ingester_descriptor(INGESTER, &[payment_received()]);
+    let ingester = Payments { db: db.clone() };
+    registry.described_ingester(descriptor, ingester).unwrap();
+    registry
+}
+
 /// The external ids of the payments recorded on [`payments`], in order.
 fn recorded(store: &MemoryStore) -> Vec<String> {
     let events = payloads::<AccountEvent>(&[stored(store, &payments())]);
@@ -213,7 +274,12 @@ fn served(
     registry: &Registry,
     db: &Arc<Mutex<Db>>,
 ) -> (Result<Ingested, Misconfigured>, Vec<String>) {
-    let served = served_under(store, registry, db, OnHandlerFailure::default());
+    let served = served_under(
+        store,
+        registry,
+        db,
+        (OnHandlerFailure::default(), no_retries()),
+    );
     (served.ended, served.reports)
 }
 
@@ -226,13 +292,13 @@ struct Served {
 }
 
 /// [`served`], [`INGESTER`] following `mode` once its own failure is
-/// dead-lettered. A feed parked is read no more: the serve is stopped when
+/// dead-lettered, a retryable failure retried as `retry` says. A feed parked is read no more: the serve is stopped when
 /// it reports one parked, as an operator would find it.
 fn served_under(
     store: &MemoryStore,
     registry: &Registry,
     db: &Arc<Mutex<Db>>,
-    mode: OnHandlerFailure,
+    (mode, retry): (OnHandlerFailure, crate::OnRetryable),
 ) -> Served {
     let (handle, stop) = angzarr_bus::stop();
     db.lock().unwrap().stop = Some(handle.clone());
@@ -243,7 +309,7 @@ fn served_under(
     let failures = HandlerFailures::new().component(INGESTER, setting);
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(registry)
-        .on_retryable(no_retries())
+        .on_retryable(retry)
         .handler_failures(&failures)
         .log_with(&log);
     let reports = Mutex::new(Vec::new());
@@ -370,7 +436,7 @@ fn rootless_pi_3(mode: OnHandlerFailure) -> (Served, MemoryStore, Arc<Mutex<Db>>
     }));
     let store = MemoryStore::new();
     let registry = with_payments(&db);
-    let served = served_under(&store, &registry, &db, mode);
+    let served = served_under(&store, &registry, &db, (mode, no_retries()));
     (served, store, db)
 }
 
@@ -500,4 +566,177 @@ fn an_ingester_is_advanced_only_after_its_facts_are_recorded() {
     );
     assert_eq!(db.at_advance, [RECORDS.to_vec()]);
     assert_eq!(db.held, Some(4));
+}
+
+/// WHY: a fact its destination fails to record (unreachable, a lost race)
+/// is the destination's failure, not the ingester's (ingesters.md §4): it
+/// is retried under the retry policy, then dead-lettered at its
+/// destination (rejected_fact, the account its component, its retries
+/// counted) and passed, the feed moving on; the ingester's failure setting
+/// is never consulted.
+#[test]
+fn a_fact_its_destination_cannot_record_is_retried_then_lettered_and_passed() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_account_down(&db);
+    let retry = crate::OnRetryable {
+        max_retries: 2,
+        ..crate::OnRetryable::default()
+    };
+
+    let served = served_under(&store, &registry, &db, (OnHandlerFailure::Halt, retry));
+
+    assert_eq!(served.ended, Ok(Ingested::Stopped));
+    let lettered: Vec<(&str, i32, u32)> = (served.letters.iter())
+        .map(|l| {
+            (
+                l.source_component.as_str(),
+                l.source_component_kind,
+                l.retry_count,
+            )
+        })
+        .collect();
+    let aggregate = crate::v1::ComponentKind::Aggregate as i32;
+    assert_eq!(
+        lettered,
+        [("account", aggregate, 2), ("account", aggregate, 2)]
+    );
+    assert!(recorded(&store).is_empty());
+    assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
+/// WHY: an ingester's sends are the whole set of facts it may record
+/// (decision 14.126's rule, an ingester's by decision 14.173): one its
+/// sends do not list is its bug, ANGZARR_REASON_UNDECLARED_OUTPUT,
+/// dead-lettered and never recorded.
+#[test]
+fn a_fact_its_sends_do_not_list_is_the_ingesters_bug() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let mut registry = registry();
+    let ingester = Payments { db: db.clone() };
+    let sends_nothing = ingester_descriptor(INGESTER, &[]);
+    registry
+        .described_ingester(sends_nothing, ingester)
+        .unwrap();
+
+    let served = served_under(
+        &store,
+        &registry,
+        &db,
+        (OnHandlerFailure::Skip, no_retries()),
+    );
+
+    let [letter] = served.letters.as_slice() else {
+        panic!("one letter, not {:?}", served.letters);
+    };
+    let Some(crate::v1::angzarr_dead_letter::Why::Reason(reason)) = &letter.why else {
+        panic!("a reason, not {letter:?}");
+    };
+    assert_eq!(reason.code, "ANGZARR_REASON_UNDECLARED_OUTPUT");
+    assert!(recorded(&store).is_empty());
+    assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
+/// WHY: a Read that fails (the feed unreachable) holds the feed: it is
+/// reported and read again from where it was after the retry delay, never
+/// dead-lettered, since no record failed (ingesters.md §4).
+#[test]
+fn a_read_that_fails_holds_the_feed_and_reads_it_again() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        reads_failing: 1,
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+
+    let served = served_under(
+        &store,
+        &registry,
+        &db,
+        (OnHandlerFailure::Halt, no_retries()),
+    );
+
+    assert_eq!(served.ended, Ok(Ingested::Stopped));
+    assert!(served.letters.is_empty());
+    assert!(
+        served
+            .reports
+            .iter()
+            .any(|report| report.starts_with("ReadFailed")),
+        "{:?}",
+        served.reports
+    );
+    let db = db.lock().unwrap();
+    assert_eq!(
+        db.calls,
+        [
+            "positions",
+            "read 3",
+            "read 3",
+            "advance 4 from 3",
+            "read 4"
+        ]
+    );
+    assert_eq!(recorded(&store), ["pi_4"]);
+}
+
+/// WHY: an advance refused as moved (decision 14.172's sequencing fault,
+/// an ingester's by decision 14.173) says the ingester is not where the
+/// serve read it: the serve asks it where it is and reads on from its
+/// answer, never advancing from a position it no longer holds.
+#[test]
+fn an_advance_refused_as_moved_asks_where_the_ingester_is() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        moved_once: true,
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+
+    let (ended, _) = served(&store, &registry, &db);
+
+    assert_eq!(ended, Ok(Ingested::Stopped));
+    let db = db.lock().unwrap();
+    let calls = [
+        "positions",
+        "read 3",
+        "advance 4 from 3",
+        "positions",
+        "read 4",
+    ];
+    assert_eq!(db.calls, calls);
+    assert_eq!(db.held, Some(4));
+}
+
+/// WHY: every ask of the ingester's position, and every advance, carries
+/// the store's identity (decision 14.172's contract): an ingester holding
+/// positions of another store's facts clears them before it answers.
+#[test]
+fn every_ask_carries_the_stores_identity() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let (handle, stop) = angzarr_bus::stop();
+    db.lock().unwrap().stop = Some(handle);
+    let identity = angzarr_proto::uuid::Uuid::from_bytes([9; 16]);
+
+    let ingest = Ingest::new(&store, &kernel).identified(Some(identity));
+    let ended = ingest.serve(INGESTER, stop, |_: &Ingesting<'_>| {}).ready();
+
+    assert_eq!(ended, Ok(Ingested::Stopped));
+    let stamp = Some(crate::v1::Uuid::from_bytes([9; 16]));
+    assert_eq!(db.lock().unwrap().stamped, [stamp.clone(), stamp]);
 }
