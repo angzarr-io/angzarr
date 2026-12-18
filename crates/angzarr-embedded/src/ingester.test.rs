@@ -129,6 +129,12 @@ impl IngesterComponent for Payments {
         let mut db = self.db();
         db.calls.push("positions".to_string());
         if db.closed {
+            // Asked again after its failure: the serve never took the
+            // first failure for "never read"; stop it there.
+            let asked = db.calls.iter().filter(|call| *call == "positions").count();
+            if let (2.., Some(stop)) = (asked, &db.stop) {
+                stop.fire();
+            }
             return Err(closed());
         }
         Ok(cpb::FeedPositionsResponse {
@@ -269,4 +275,33 @@ fn a_record_read_again_is_recorded_once() {
     assert!(pi_4[0].contains("Duplicate"), "{reports:?}");
     assert_eq!(recorded(&store), ["pi_4"]);
     assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
+/// C-1299. WHY: as for a projector that keeps its own position (decision
+/// 14.172), an ingester that cannot say where it is has failed: nothing of
+/// its feed is read, its silence is never taken for "never read" (which
+/// would record the feed again from its start), it is reported unanswered
+/// (UNAVAILABLE ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED, DEGRADED),
+/// and it is asked again.
+#[test]
+fn an_ingester_that_cannot_say_where_it_is_reads_nothing() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        closed: true,
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+
+    let (ended, reports) = served(&store, &registry, &db);
+
+    assert_eq!(ended, Ok(Ingested::Stopped));
+    assert_eq!(db.lock().unwrap().calls, ["positions", "positions"]);
+    assert!(recorded(&store).is_empty());
+    assert!(
+        reports
+            .iter()
+            .any(|report| report.contains("PositionUnanswered")),
+        "{reports:?}"
+    );
 }
