@@ -782,6 +782,16 @@ fn a_cascade_keeps_every_error_in_order_the_first_first() {
         "an error alone is its own first"
     );
     assert_eq!(
+        cascade.errors(),
+        [conflict.clone(), rollback.clone(), lost.clone()],
+        "every error, for a judge of each (a runtime's conditions)"
+    );
+    assert_eq!(
+        conflict.errors(),
+        std::slice::from_ref(&conflict),
+        "an error alone is its own one"
+    );
+    assert_eq!(
         cascade.args(),
         vec![("errors", Arg::List(vec![conflict, rollback, lost]))]
     );
