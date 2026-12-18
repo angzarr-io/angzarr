@@ -6,11 +6,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::metrics::Metrics;
 use angzarr_ports::{CommitSignal, CommitWait};
 use angzarr_proto::v1::Cover;
+
+use crate::handle::{OutboxOwner, OwedBy};
 
 /// What an event handler (a policy, a process manager, a projector) does
 /// once its OWN failure is dead-lettered and alerted (decision 14.163,
@@ -157,8 +159,29 @@ pub struct RuntimeMemory {
     turns: angzarr_bus::Turns,
     /// The outbox owners (policies and process managers a bus serves)
     /// whose relay left an output owed in this runtime: each step of one
-    /// sends what it owes first ([`RuntimeMemory::owes`]).
-    owing: Mutex<BTreeSet<String>>,
+    /// sends what it owes first ([`RuntimeMemory::owes`]), and the host's
+    /// resend sends it with no step ([`Kernel::resend_owed`](crate::Kernel::resend_owed)).
+    owing: Mutex<Owing>,
+    /// Told each time an owner is left owing ([`RuntimeMemory::on_owing`]).
+    told: Mutex<Option<OnOwing>>,
+}
+
+/// What a host is told each time an owner is left owing
+/// ([`RuntimeMemory::on_owing`]).
+type OnOwing = Arc<dyn Fn() + Send + Sync>;
+
+/// What a [`RuntimeMemory`] keeps of the outbox owners that owe.
+#[derive(Default)]
+struct Owing {
+    /// Each owner that owes, by name, and the mark it was last known to
+    /// owe at: a relay that found it owing nothing clears it only when no
+    /// relay running beside it has left it owing since
+    /// ([`RuntimeMemory::paid`]).
+    owners: BTreeMap<String, (OwedBy, u64)>,
+    /// The last mark given.
+    marks: u64,
+    /// Whether the host's resend runs ([`RuntimeMemory::start_resend`]).
+    resending: bool,
 }
 
 /// The buses served over a [`RuntimeMemory`].
@@ -193,22 +216,100 @@ impl RuntimeMemory {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn owing(&self) -> MutexGuard<'_, BTreeSet<String>> {
+    fn owing(&self) -> MutexGuard<'_, Owing> {
         self.owing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether `owner`'s relay left an output owed in this runtime, not
     /// known sent since.
     pub(crate) fn owes(&self, owner: &str) -> bool {
-        self.owing().contains(owner)
+        self.owing().owners.contains_key(owner)
     }
 
-    /// `owner` left an output owed (`true`), or owes none it knows of.
-    pub(crate) fn owing_now(&self, owner: &str, owes: bool) {
-        match owes {
-            true => self.owing().insert(owner.to_string()),
-            false => self.owing().remove(owner),
-        };
+    /// `owner` left an output owed, marked anew; the host told
+    /// ([`RuntimeMemory::on_owing`]), with no lock of the memory's held.
+    pub(crate) fn owe(&self, owner: OutboxOwner<'_>) {
+        {
+            let mut owing = self.owing();
+            owing.marks += 1;
+            let mark = owing.marks;
+            (owing.owners).insert(owner.name().to_string(), (owner.owned(), mark));
+        }
+        let told = self
+            .told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(told) = told {
+            told();
+        }
+    }
+
+    /// `told` called each time an outbox owner is left owing an output,
+    /// whatever left it owed (a call's step, a drive, a served step, a
+    /// subscription opened): what a host starts its resend of what is owed
+    /// on, on its own clock ([`RuntimeMemory::start_resend`]). None until
+    /// given; each call replaces the last. Called with no lock of the
+    /// memory's held, so it may read the memory.
+    pub fn on_owing(&self, told: Arc<dyn Fn() + Send + Sync>) {
+        *self.told.lock().unwrap_or_else(PoisonError::into_inner) = Some(told);
+    }
+
+    /// The mark `owner` was last known to owe at, if it owes: what a relay
+    /// of it reads before it sends ([`RuntimeMemory::paid`]).
+    pub(crate) fn owed_mark(&self, owner: &str) -> Option<u64> {
+        self.owing().owners.get(owner).map(|(_, mark)| *mark)
+    }
+
+    /// `owner`'s relay, begun when it owed at `since` (none: it owed
+    /// nothing), found nothing owed: cleared, unless a relay beside it (a
+    /// served step's and the host's resend may run at once) has left it
+    /// owing since.
+    pub(crate) fn paid(&self, owner: &str, since: Option<u64>) {
+        let mut owing = self.owing();
+        let mark = owing.owners.get(owner).map(|(_, mark)| *mark);
+        if mark.is_some() && mark == since {
+            owing.owners.remove(owner);
+        }
+    }
+
+    /// Every outbox owner that owes, in name order.
+    pub(crate) fn owing_owners(&self) -> Vec<OwedBy> {
+        let owing = self.owing();
+        (owing.owners.values())
+            .map(|(owner, _)| owner.clone())
+            .collect()
+    }
+
+    /// Whether the host should start its resend of what is owed
+    /// ([`Kernel::resend_owed`](crate::Kernel::resend_owed), on its own
+    /// clock): something is owed and no resend runs. Answering `true`, it
+    /// counts one as running, so of callers racing, one starts it;
+    /// [`RuntimeMemory::resend_done`] or
+    /// [`RuntimeMemory::resend_abandoned`] ends it.
+    pub fn start_resend(&self) -> bool {
+        let mut owing = self.owing();
+        let starts = !owing.owners.is_empty() && !owing.resending;
+        owing.resending |= starts;
+        starts
+    }
+
+    /// Whether the host's running resend is done: nothing is owed, and it
+    /// is counted ended; else it runs on. One check under one lock, so an
+    /// output left owed as a resend ends is never left with none to send
+    /// it.
+    pub fn resend_done(&self) -> bool {
+        let mut owing = self.owing();
+        let done = owing.owners.is_empty();
+        owing.resending &= !done;
+        done
+    }
+
+    /// The host's resend, started, ends with something still owed (the
+    /// host stopping, the store lost): the next
+    /// [`RuntimeMemory::start_resend`] starts another.
+    pub fn resend_abandoned(&self) {
+        self.owing().resending = false;
     }
 
     /// The store's turns on a handler and a stream (decision 14.171, the

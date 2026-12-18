@@ -1973,9 +1973,14 @@ fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
             error: super::UpcastError::Unavailable { .. },
             ..
         }) => Some(Class::BugRetryable),
-        Failure::Kernel(KernelError::Store(
-            StoreError::Conflict { .. } | StoreError::Lost { .. },
-        )) => None,
+        Failure::Kernel(KernelError::Store(error))
+            if matches!(
+                error.first(),
+                StoreError::Conflict { .. } | StoreError::Lost { .. }
+            ) =>
+        {
+            None
+        }
         Failure::Kernel(KernelError::Store(error))
             if error.recovery() == super::Recovery::Retry =>
         {
@@ -1989,10 +1994,15 @@ fn failure_class(failure: &Failure<Rejected>) -> Option<Class> {
 /// The store's refusal, when `failure` is a write lost to another write to
 /// the same stream (the store's conflict: it landed between the step's
 /// load and its write): run again on the new head, for any caller (optimistic
-/// concurrency, per stream only; docs/design/pipeline.md §4).
+/// concurrency, per stream only; docs/design/pipeline.md §4). A conflict
+/// whose rollback then failed is still one: a cascade is its first.
 fn raced(failure: &Failure<Rejected>) -> Option<&StoreError> {
     match failure {
-        Failure::Kernel(KernelError::Store(refused @ StoreError::Conflict { .. })) => Some(refused),
+        Failure::Kernel(KernelError::Store(refused))
+            if matches!(refused.first(), StoreError::Conflict { .. }) =>
+        {
+            Some(refused)
+        }
         _ => None,
     }
 }
@@ -2035,12 +2045,14 @@ pub(crate) async fn project_once(
 /// `ANGZARR_REASON_STORE_UNAVAILABLE`, call again), a race lost (the
 /// store's conflict, a moved position) its `cause`.
 fn unended(error: StoreError) -> StoreError {
-    match error {
-        StoreError::Unavailable { .. } | StoreError::Lost { .. } | StoreError::Damaged { .. } => {
-            error
-        }
-        lost => StoreError::transient(angzarr_ports::Cause::new(lost.code(), lost.args())),
+    let unanswered = matches!(
+        error.first(),
+        StoreError::Unavailable { .. } | StoreError::Lost { .. } | StoreError::Damaged { .. }
+    );
+    if unanswered {
+        return error;
     }
+    StoreError::transient(angzarr_ports::Cause::new(error.code(), error.args()))
 }
 
 /// Whether `failure` is a step given up at a cap, dead-lettered already:
@@ -2062,7 +2074,7 @@ pub(crate) enum OutboxOwner<'e> {
 
 impl<'e> OutboxOwner<'e> {
     /// Its name, its entries' origin.
-    fn name(self) -> &'e str {
+    pub(crate) fn name(self) -> &'e str {
         match self {
             OutboxOwner::Policy(policy) => policy.name(),
             OutboxOwner::Manager(manager) => &manager.name,
@@ -2074,6 +2086,34 @@ impl<'e> OutboxOwner<'e> {
         match self {
             OutboxOwner::Policy(policy) => policy.component(),
             OutboxOwner::Manager(manager) => manager.component(),
+        }
+    }
+
+    /// Itself, owned: what the runtime's memory keeps of an owner that
+    /// owes ([`RuntimeMemory`](super::RuntimeMemory)).
+    pub(crate) fn owned(self) -> OwedBy {
+        match self {
+            OutboxOwner::Policy(policy) => OwedBy::Policy(policy.clone()),
+            OutboxOwner::Manager(manager) => OwedBy::Manager(manager.clone()),
+        }
+    }
+}
+
+/// An outbox owner that owes, owned ([`OutboxOwner::owned`]): the runtime's
+/// memory keeps it, so the host's resend reaches an owner a bus serves
+/// beside the registry's as well as the registry's own.
+#[derive(Clone)]
+pub(crate) enum OwedBy {
+    Policy(PolicyEntry),
+    Manager(ProcessManagerEntry),
+}
+
+impl OwedBy {
+    /// The owner it is.
+    pub(crate) fn owner(&self) -> OutboxOwner<'_> {
+        match self {
+            OwedBy::Policy(policy) => OutboxOwner::Policy(policy),
+            OwedBy::Manager(manager) => OutboxOwner::Manager(manager),
         }
     }
 }
@@ -3349,7 +3389,9 @@ fn unparsed_output(error: &KernelError) -> bool {
 /// the store's refusal of the write being that condition, under its key.
 fn edition_ended(failure: &Failure<Rejected>) -> bool {
     let reason = match failure {
-        Failure::Kernel(KernelError::Store(StoreError::EditionEnded { .. })) => {
+        Failure::Kernel(KernelError::Store(error))
+            if matches!(error.first(), StoreError::EditionEnded { .. }) =>
+        {
             angzarr_proto::v1::AngzarrReason::EditionEnded.as_str_name()
         }
         Failure::Kernel(KernelError::Router(coded)) => coded.code.as_str(),

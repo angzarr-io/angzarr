@@ -375,7 +375,11 @@ impl<P: ProjectorHandler> CatchUp<P> {
             {
                 // An edition gone since the feed told of its stream: no
                 // stream the sources list, so it owes nothing.
-                Err(KernelError::Store(StoreError::UnknownEdition { .. })) => true,
+                Err(KernelError::Store(e))
+                    if matches!(e.first(), StoreError::UnknownEdition { .. }) =>
+                {
+                    true
+                }
                 settled => settled?,
             };
             match settled {

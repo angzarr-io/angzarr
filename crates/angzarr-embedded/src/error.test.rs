@@ -567,3 +567,23 @@ fn a_failure_names_the_lost_stores_cause_only_when_it_met_one() {
     };
     assert_eq!(projection.lost_cause(), None);
 }
+
+/// A store lost for good whose rollback then failed (a cascade, the loss
+/// first) is still lost: its cause is the loss's, and it is lost to the
+/// bus; a contention whose rollback met a lost store is still contention,
+/// classified by its first error, the cause.
+#[test]
+fn a_cascade_is_lost_only_when_its_first_error_is() {
+    use angzarr_bus::Lost as _;
+    use angzarr_ports::{Cause, StoreError};
+
+    use super::KernelError;
+    let cause = || Cause::new("x-cause", []);
+    let rollback = || StoreError::transient(Cause::new("x-rollback", []));
+    let lost = KernelError::Store(StoreError::Lost { cause: cause() }.then(rollback()));
+    assert_eq!(lost.lost_cause(), Some(&cause()));
+    assert!(lost.is_lost());
+    let contended = KernelError::Store(rollback().then(StoreError::Lost { cause: cause() }));
+    assert_eq!(contended.lost_cause(), None);
+    assert!(!contended.is_lost());
+}

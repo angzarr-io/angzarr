@@ -3072,6 +3072,47 @@ fn an_outside_callers_lost_race_without_an_expected_sequence_is_run_again() {
     assert!(log.lines().is_empty(), "{:?}", log.lines());
 }
 
+/// A lost race whose rollback then failed (audit finding F10: the store
+/// answers a cascade, the conflict first, the rollback's failure after) is
+/// still a lost race: the kernel classifies a store error by its first, so
+/// it is run again on the new head and lands, nothing dead-lettered, never
+/// taken for the rollback's own class.
+#[test]
+fn a_lost_race_whose_rollback_failed_is_still_run_again() {
+    let registry = registry();
+    let log = MemoryDeadLetters::new();
+    let waits = Waits::default();
+    let kernel =
+        crate::testing::Driven::new(Kernel::new(&registry).log_with(&log).time_with(&waits));
+    let store = Recording::default();
+    opened(&store, &registry, 1, 0);
+    let rollback = crate::StoreError::Lost {
+        cause: angzarr_ports::Cause::new("angzarr-store-sqlite-driver-failed", []),
+    };
+    store.fail(failing(
+        0,
+        Fault::Error(crate::StoreError::conflict(cover("account", 1), 2, 3).then(rollback)),
+    ));
+    let handled = kernel
+        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .ready();
+    assert!(
+        matches!(
+            handled,
+            Ok(crate::Answer::Accepted(crate::Handled::Applied(_)))
+        ),
+        "{:?}",
+        handled.err()
+    );
+    assert_eq!(
+        *waits.0.lock().unwrap(),
+        [crate::OnRetryable::default().backoff.initial],
+        "run again once, after the first backoff"
+    );
+    assert_eq!(pages(&store, &cover("account", 1)).len(), 3);
+    assert!(log.lines().is_empty(), "{:?}", log.lines());
+}
+
 /// A command whose sender set its expected sequence, and whose write lost a
 /// race (here the store's conflict, its head unmoved), is run again under
 /// the race re-run cap (decision 14.84): its re-run meets the staleness

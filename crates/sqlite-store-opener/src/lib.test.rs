@@ -127,6 +127,7 @@ fn text(arg: &Arg) -> String {
         Arg::Uint(n) => n.to_string(),
         Arg::Str(s) => s.clone(),
         Arg::Nested(cause) => cause.code().to_string(),
+        Arg::List(errors) => format!("[{}]", errors.len()),
     }
 }
 

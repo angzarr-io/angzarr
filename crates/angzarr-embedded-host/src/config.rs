@@ -54,15 +54,30 @@ pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
         path: path.to_string(),
         cause,
     };
-    let config = HostConfig::from_yaml(text, path).map_err(|error| invalid(Report::of(&error)))?;
+    let config = HostConfig::from_yaml(text, path).map_err(|error| match race_runs_zero(text) {
+        // The schema's `NonZeroU32` refuses a 0 as a value of the wrong
+        // type; the operator is told the cap's own rule instead.
+        true => invalid(Report::of(&RaceRunsZero)),
+        false => invalid(Report::of(&error)),
+    })?;
     let factor = config.store.wedged_write_factor;
     if factor < angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR {
         return Err(invalid(Report::of(&WedgedWriteFactorTooSmall { factor })));
     }
-    if config.retry.max_race_runs == 0 {
-        return Err(invalid(Report::of(&RaceRunsZero)));
-    }
     Ok(config)
+}
+
+/// Whether `text`, a config the schema refused, gives `retry.max_race_runs`
+/// as 0: read through the [`loader`] alone, never decoded.
+fn race_runs_zero(text: &str) -> bool {
+    let Ok(doc) = loader().load(None, text) else {
+        return false;
+    };
+    let runs = doc
+        .get("retry")
+        .and_then(|retry| retry.get("max_race_runs"));
+    runs.and_then(|runs| runs.as_str())
+        .is_some_and(|runs| runs.parse::<u64>() == Ok(0))
 }
 
 /// A config's `retry.max_race_runs` of 0: the race re-run cap counts runs,
@@ -149,11 +164,7 @@ pub fn read(path: &std::path::Path) -> Result<HostConfig, HostError> {
 pub fn on_retryable(retry: &RetryConfig) -> OnRetryable {
     OnRetryable {
         max_retries: retry.max_retries,
-        // At least one run (decision 14.84): a config read from its file
-        // with 0 is refused ([`parse`], [`RaceRunsZero`]); one built in code
-        // with 0 is taken as one.
-        max_race_runs: std::num::NonZeroU32::new(retry.max_race_runs)
-            .unwrap_or(std::num::NonZeroU32::MIN),
+        max_race_runs: retry.max_race_runs,
         backoff: angzarr_embedded::Backoff {
             initial: std::time::Duration::from_millis(retry.initial_backoff_ms),
             multiplier: retry.multiplier,

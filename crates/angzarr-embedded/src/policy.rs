@@ -512,8 +512,9 @@ pub fn no_refusal_handler(refused: &Refused) -> Bug {
 /// dead-lettered, and holds only its own target: later outputs to that
 /// target wait behind it, unsent, so a target records them in order,
 /// while outputs to other targets, and the source stream's later events,
-/// go on. It is resent at the next step, first, and when the
-/// subscription is next opened. Code that needs one output committed
+/// go on. It is resent at the next step, first, when the
+/// subscription is next opened, and at each resend the host drives on
+/// its own clock ([`Kernel::resend_owed`](crate::Kernel::resend_owed)). Code that needs one output committed
 /// before another chains them: it sends the first, and reacts to the
 /// event that output records by sending the second.
 ///

@@ -160,7 +160,7 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
         in_memory: false,
         retry: RetrySeed {
             max_retries: Some(1),
-            max_race_runs: Some(1),
+            max_race_runs: Some(std::num::NonZeroU32::MIN),
         },
         ..seed()
     };

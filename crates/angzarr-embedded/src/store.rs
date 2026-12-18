@@ -135,7 +135,7 @@ pub(crate) async fn step_write<S: EventStore + PositionStore>(
         Ok(_written) => return Ok(Stepped::Landed),
         Err(refused) => refused,
     };
-    let covered = match (&refused, last) {
+    let covered = match (refused.first(), last) {
         (StoreError::Conflict { .. }, Some(mark)) => mark_covered(store, write.owner, mark).await?,
         (refused, Some(mark)) => refused.covers_mark(mark.next),
         (_, None) => false,
@@ -726,8 +726,8 @@ impl<S: Store> StorePort<'_, S> {
             ..Write::by(owner)
         };
         match self.store.write(write).await {
-            Ok(_) | Err(StoreError::NotPending { .. }) => Ok(()),
-            Err(e) => Err(e),
+            Err(e) if !matches!(e.first(), StoreError::NotPending { .. }) => Err(e),
+            _ => Ok(()),
         }
     }
 

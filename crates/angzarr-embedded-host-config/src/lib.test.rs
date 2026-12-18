@@ -192,7 +192,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
         RetryConfig::default(),
         RetryConfig {
             max_retries: 3,
-            max_race_runs: 10,
+            max_race_runs: NonZeroU32::new(10).unwrap(),
             initial_backoff_ms: 100,
             multiplier: 2.0,
             max_backoff_ms: 5_000,
@@ -640,7 +640,7 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
         ),
         Ok(RetryConfig {
             max_retries: 5,
-            max_race_runs: 4,
+            max_race_runs: NonZeroU32::new(4).unwrap(),
             initial_backoff_ms: 50,
             multiplier: 3.0,
             max_backoff_ms: 1_000,

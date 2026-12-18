@@ -133,3 +133,53 @@ fn a_status_carries_the_error_info_alone() {
     assert_eq!(details.len(), 1);
     assert_eq!(details[0].type_url, ERROR_INFO_TYPE_URL);
 }
+
+/// A coded error that lists several errors (a failure, then its cleanup's)
+/// travels as one `ErrorInfo` per error, in the order they happened, after
+/// its own: `ErrorInfo`'s metadata is a flat map we do not own, so a list
+/// is several of googleapis' items, never encoded inside one. A client
+/// reading only the first still reads the error answered.
+#[test]
+fn a_listed_error_is_one_errorinfo_each_in_order() {
+    let listed = Coded::new(
+        Code::Aborted,
+        "outer",
+        [("errors".to_string(), "[2]".to_string())],
+    )
+    .with_listed([
+        (
+            "errors.0".to_string(),
+            Coded::new(
+                Code::Aborted,
+                "first",
+                [("at".to_string(), "3".to_string())],
+            ),
+        ),
+        (
+            "errors.1".to_string(),
+            Coded::new(Code::Aborted, "then", []),
+        ),
+    ]);
+    let status = status(&listed);
+    assert_eq!(status.code(), tonic::Code::Aborted);
+    assert_eq!(status.message(), "outer");
+    let details = RpcStatus::decode(status.details()).expect("a google.rpc.Status");
+    let infos: Vec<(String, Vec<(String, String)>)> = (details.details.into_iter())
+        .inspect(|any| assert_eq!(any.type_url, ERROR_INFO_TYPE_URL))
+        .map(|any| ErrorInfo::decode(any.value).expect("an ErrorInfo"))
+        .map(|info| (info.reason, info.metadata.into_iter().collect()))
+        .collect();
+    let pair = |a: &str, b: &str| (a.to_string(), b.to_string());
+    assert_eq!(
+        infos,
+        [
+            ("outer".to_string(), vec![pair("errors", "[2]")]),
+            ("first".to_string(), vec![pair("at", "3")]),
+            ("then".to_string(), vec![]),
+        ]
+    );
+    assert_eq!(
+        error_info(&status).map(|info| info.reason).as_deref(),
+        Some("outer")
+    );
+}

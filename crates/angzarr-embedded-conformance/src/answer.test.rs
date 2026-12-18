@@ -46,6 +46,15 @@ fn flat(diagnostic: &dyn Diagnostic) -> BTreeMap<String, String> {
                 }
                 flat.insert(name.to_string(), cause.code().to_string())
             }
+            Arg::List(errors) => {
+                for (i, error) in errors.iter().enumerate() {
+                    flat.insert(format!("{name}.{i}"), error.code().to_string());
+                    for (inner, value) in self::flat(error.as_ref()) {
+                        flat.insert(format!("{name}.{i}.{inner}"), value);
+                    }
+                }
+                flat.insert(name.to_string(), format!("[{}]", errors.len()))
+            }
         };
     }
     flat
