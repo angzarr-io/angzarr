@@ -282,19 +282,18 @@ mod strict {
     /// The race re-run cap counts runs, the first included, and is at
     /// least one (decision 14.84): there is no mode that hands a lost race
     /// back unrun. So `retry.max_race_runs: 0` is refused when the config
-    /// is loaded, under the config's invalid key with a coded cause naming
-    /// the key, never taken as 1 behind the operator's back (the owner's
-    /// ruling); 1 loads, and the default is 10. Guards a 0 meant as "never
-    /// run again" silently run once and given up.
+    /// is loaded, as the reader refuses any value its type cannot hold: its
+    /// problem names the key path, never taken as 1 behind the operator's
+    /// back (the owner's ruling); 1 loads, and the default is 10. Guards a
+    /// 0 meant as "never run again" silently run once and given up.
     #[test]
-    fn a_max_race_runs_of_zero_is_refused_at_load() {
+    fn a_max_race_runs_of_zero_is_refused_at_its_key() {
         let cause = refused(&stamped("retry:\n  max_race_runs: 0\n"));
-        assert_eq!(cause.code(), "angzarr-embedded-host-race-runs-zero");
-        let args = cause.args();
-        assert!(
-            args.iter().any(|(name, arg)| *name == "key_path"
-                && matches!(arg, Arg::Str(path) if path == "retry.max_race_runs")),
-            "{args:?}"
+        assert_eq!(cause.code(), "angzarr-yaml-load-failed-at");
+        assert_eq!(
+            problem(&cause).1.as_deref(),
+            Some("retry.max_race_runs"),
+            "{cause}"
         );
         let one = parse(&stamped("retry:\n  max_race_runs: 1\n"), "angzarr.yaml");
         assert_eq!(one.unwrap().retry.max_race_runs.get(), 1);
