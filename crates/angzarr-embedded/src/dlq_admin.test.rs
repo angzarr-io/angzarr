@@ -301,6 +301,7 @@ fn texts(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
                 Some(Value::Uint(n)) => n.to_string(),
                 Some(Value::Int(n)) => n.to_string(),
                 Some(Value::Nested(nested)) => nested.code,
+                Some(Value::List(list)) => format!("{:?}", list.items),
                 None => String::new(),
             };
             (arg.name, value)

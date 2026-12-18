@@ -37,12 +37,17 @@ impl Diagnostic for Many {
                 "bare",
                 Arg::Nested(Box::new(Report::new("angzarr-embedded-test-bare"))),
             ),
+            (
+                "errors",
+                Arg::list(&[Report::new("angzarr-embedded-test-first").arg("at", 3_u64)]),
+            ),
         ]
     }
 }
 
 /// Each arg keeps its type on the wire, in the diagnostic's own order: a
-/// number is not text, and a cause with no args is still nested.
+/// number is not text, a cause with no args is still nested, and a list
+/// of errors is a list.
 #[test]
 fn a_diagnostics_args_are_typed_one_to_one_in_order() {
     let wire = Many.to_wire();
@@ -56,6 +61,7 @@ fn a_diagnostics_args_are_typed_one_to_one_in_order() {
                 Value::Int(_) => "int",
                 Value::Uint(_) => "uint",
                 Value::Nested(_) => "nested",
+                Value::List(_) => "list",
             };
             (a.name.as_str(), kind)
         })
@@ -68,6 +74,7 @@ fn a_diagnostics_args_are_typed_one_to_one_in_order() {
             ("count", "uint"),
             ("cause", "nested"),
             ("bare", "nested"),
+            ("errors", "list"),
         ]
     );
 }
@@ -103,37 +110,31 @@ fn an_arg_with_no_value_is_dropped() {
         .iter()
         .map(|(n, _)| n.to_string())
         .collect();
-    assert_eq!(names, ["name", "count", "cause", "bare"]);
+    assert_eq!(names, ["name", "count", "cause", "bare", "errors"]);
 }
 
-/// A list of errors keeps every error, in order, on a wire whose arg has
-/// no list kind: its length as text under its name, then each error nested
-/// under `<name>.<index>`, so its flat pairs and its `Display` read back as
-/// `coded_diagnostic::display` wrote the original.
+/// The owner's ruling (2026-12-17): a list of errors is the wire's list
+/// arm, a `DiagnosticList` of every error in order, always, even of one
+/// error; never its length as text and each error nested by index. Read
+/// back, it is the same list: the same errors, the same `Display`.
 #[test]
-fn a_list_of_errors_is_its_length_then_each_error_nested_by_index() {
-    let listed = Report::new("angzarr-embedded-test-many").arg(
-        "errors",
-        Arg::list(&[
-            Report::new("angzarr-embedded-test-first").arg("at", 3_u64),
-            Report::new("angzarr-embedded-test-then"),
-        ]),
-    );
-    let wire = listed.to_wire();
-    let shape: Vec<(&str, String)> = (wire.typed_args.iter())
-        .map(|a| match a.value.as_ref().expect("a value") {
-            Value::Text(text) => (a.name.as_str(), text.clone()),
-            Value::Nested(cause) => (a.name.as_str(), cause.code.clone()),
-            other => panic!("{other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        shape,
-        [
-            ("errors", "[2]".to_string()),
-            ("errors.0", "angzarr-embedded-test-first".to_string()),
-            ("errors.1", "angzarr-embedded-test-then".to_string()),
-        ]
-    );
-    assert_eq!(wire.to_report().to_string(), listed.to_string());
+fn a_list_of_errors_is_the_list_arm_even_of_one_error() {
+    let first = || Report::new("angzarr-embedded-test-first").arg("at", 3_u64);
+    let then = || Report::new("angzarr-embedded-test-then");
+    for errors in [vec![first(), then()], vec![first()]] {
+        let listed = Report::new("angzarr-embedded-test-many").arg("errors", Arg::list(&errors));
+        let wire = listed.to_wire();
+        let [arg] = wire.typed_args.as_slice() else {
+            panic!("one arg: {:?}", wire.typed_args);
+        };
+        assert_eq!(arg.name, "errors");
+        let Some(Value::List(list)) = &arg.value else {
+            panic!("the list arm: {arg:?}");
+        };
+        let each: Vec<_> = errors.iter().map(DiagnosticToWire::to_wire).collect();
+        assert_eq!(list.items, each, "every error, typed, in order");
+        let back = angzarr_proto::v1::Diagnostic::decode(&*wire.encode_to_vec()).unwrap();
+        assert_eq!(back.to_report().to_wire(), wire);
+        assert_eq!(back.to_report().to_string(), listed.to_string());
+    }
 }

@@ -59,7 +59,7 @@ impl Diagnostic {
                             .map(|(inner, value)| (format!("{}.{inner}", arg.name), value)),
                     );
                 }
-                None => {}
+                Some(Value::List(_)) | None => {}
             }
         }
         flat

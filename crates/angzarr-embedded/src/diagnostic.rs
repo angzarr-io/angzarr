@@ -79,7 +79,7 @@ impl WireDiagnosticExt for Wire {
                     Some(Value::Nested(cause)) => {
                         report.arg(arg.name.clone(), Arg::Nested(Box::new(cause.to_report())))
                     }
-                    None => report,
+                    Some(Value::List(_)) | None => report,
                 }
             })
     }

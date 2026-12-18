@@ -251,23 +251,26 @@ fn flat_args_write_a_list_as_its_length_then_each_error_by_index() {
     );
 }
 
-/// On the wire a listed error is a nested arg under its place, after the
-/// text args, so the wire diagnostic keeps every error in order.
+/// The owner's ruling (2026-12-17): on the wire a list of errors is the
+/// list arm under its name, a `DiagnosticList` of each error as it is coded
+/// alone, even of one error; never its length as text and each error
+/// nested under its place.
 #[test]
-fn a_coded_with_listed_errors_is_the_wire_diagnostic_with_each_nested() {
-    let coded = Coded::new(Code::Internal, "K", args([("errors", "[1]")])).with_listed([(
-        "errors.0".to_string(),
-        Coded::new(Code::Internal, "first", []),
-    )]);
-    let wire = angzarr_proto::v1::Diagnostic::from(&coded);
+fn a_coded_with_listed_errors_is_the_wire_diagnostic_with_its_list_arm() {
+    use angzarr_proto::v1::{diagnostic_arg::Value, Diagnostic, DiagnosticArg, DiagnosticList};
+    let report = Report::new("K")
+        .arg("at", 7u64)
+        .arg("errors", Arg::list(&[Report::new("first").arg("n", 1u64)]));
+    let wire = Diagnostic::from(&Coded::from_diagnostic(Code::Internal, &report));
+    let first = Diagnostic::with_text_args("first", args([("n", "1")]));
     assert_eq!(
         wire.typed_args,
         [
-            angzarr_proto::v1::DiagnosticArg::text("errors", "[1]"),
-            angzarr_proto::v1::DiagnosticArg::nested(
-                "errors.0",
-                angzarr_proto::v1::Diagnostic::with_text_args("first", [])
-            ),
+            DiagnosticArg::text("at", "7"),
+            DiagnosticArg {
+                name: "errors".to_string(),
+                value: Some(Value::List(DiagnosticList { items: vec![first] })),
+            },
         ]
     );
 }
