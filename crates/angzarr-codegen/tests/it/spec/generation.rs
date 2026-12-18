@@ -259,6 +259,8 @@ fn arm(kind: &Option<Kind>) -> &'static str {
         Some(Kind::Policy(_)) => "policy",
         Some(Kind::Projector(_)) => "projector",
         Some(Kind::Upcaster(_)) => "upcaster",
+        Some(Kind::Reactor(_)) => "reactor",
+        Some(Kind::Ingester(_)) => "ingester",
         None => "none",
     }
 }

@@ -263,6 +263,8 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
         Some(Kind::Policy(_)) => ComponentKind::Policy,
         Some(Kind::Projector(_)) => ComponentKind::Projector,
         Some(Kind::Upcaster(_)) => ComponentKind::Upcaster,
+        Some(Kind::Reactor(_)) => ComponentKind::Reactor,
+        Some(Kind::Ingester(_)) => ComponentKind::Ingester,
         None => ComponentKind::Unspecified,
     }
 }
@@ -316,6 +318,8 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             }
             return Ok(());
         }
+        // Decision 14.173's kinds, which no registration here takes yet.
+        Some(Kind::Reactor(_) | Kind::Ingester(_)) => return Ok(()),
     };
     if aggregate.is_empty() {
         return Err(Misconfigured::DescriptorNoAggregate {
