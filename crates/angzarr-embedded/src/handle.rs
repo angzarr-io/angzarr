@@ -660,8 +660,8 @@ impl<'k> Kernel<'k> {
     }
 
     /// Holds what the runtime keeps of its handlers' failures in `memory`
-    /// (decision 14.165): which are halted, which streams an inline one
-    /// holds at a retryable failure it did not retry. One per store, shared
+    /// (decision 14.165): which streams an inline one holds at a retryable
+    /// failure it did not retry. One per store, shared
     /// by every kernel built over it; by default the kernel's own, gone
     /// with it.
     pub fn remember_in(mut self, memory: Arc<RuntimeMemory>) -> Kernel<'k> {
@@ -688,19 +688,51 @@ impl<'k> Kernel<'k> {
     ) -> Result<bool, StoreError> {
         let letters = CallLetters::new(self.dead_letters, None);
         let mut port = self.port(store, &letters);
-        let at = (handler, stream, position);
-        stopped_by(self.halts_of(handler), self.registry, &mut port, at).await
+        self.stopped_in(&mut port, (handler, stream, position))
+            .await
     }
 
-    /// What halts event handler `handler`: its setting and the runtime's
-    /// memory.
-    fn halts_of(&self, handler: &str) -> Halts<'_> {
-        Halts {
-            setting: self.failure_setting(handler),
-            memory: &self.memory,
-            metrics: self.metrics,
-            replaying: self.replaying.as_ref(),
+    /// Whether `handler`, at `position` on `stream`, is handed nothing
+    /// there, as `port`'s store says ([`Kernel::stopped`]): never at the
+    /// letter a replay re-delivers; its stream parked (its park mark names
+    /// a letter, whatever the setting now: decision 14.168); or the
+    /// handler halted ([`Kernel::halted_in`]).
+    async fn stopped_in<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        (handler, stream, position): (&str, &Cover, u64),
+    ) -> Result<bool, StoreError> {
+        let replays = (self.replaying.as_ref())
+            .is_some_and(|r| r.handler == handler && &r.stream == stream && r.position == position);
+        if replays {
+            return Ok(false);
         }
+        if port.parked(handler, stream).await? {
+            return Ok(true);
+        }
+        self.halted_in(port, handler).await
+    }
+
+    /// Whether event handler `handler` is halted now (decisions 14.163 and
+    /// 14.175): its streams parked, as the park marks in `port`'s store
+    /// stand, call for a halt under its failure setting. Read, never
+    /// remembered: running and restarted alike.
+    pub(crate) async fn halted_in<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        handler: &str,
+    ) -> Result<bool, StoreError> {
+        let sources = halt_sources(self.registry, &self.memory, handler);
+        let setting = self.failure_setting(handler);
+        halted_by_marks(port, handler, (setting, &sources)).await
+    }
+
+    /// The halt alerted and gauged when the write that has just parked a
+    /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
+    async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
+        let sources = halt_sources(self.registry, &self.memory, handler);
+        let setting = self.failure_setting(handler);
+        alert_if_halted(port, handler, (setting, &sources), self.metrics).await;
     }
 
     /// Whether projector `name`'s failure `failure`, dead-lettered, moves
@@ -728,19 +760,18 @@ impl<'k> Kernel<'k> {
             handler: name,
             stream,
         };
-        let parked = port.park_letters(None, Some(park)).await?;
-        alert_halt(self.halts_of(name), (name, parked));
+        port.park_letters(None, Some(park)).await?;
+        self.alert_halted(port, name).await;
         Ok(())
     }
 
     /// Whether event handler `component`, `held` of its streams parked (its
-    /// park marks), is halted (decisions 14.163, 14.165 and 14.168): from
-    /// when they reach its failure setting's halt until none is parked.
-    /// What a host reports as HALTED. A read: it changes no halt, whenever
-    /// it is asked.
+    /// park marks), is halted (decisions 14.163, 14.168 and 14.175): under
+    /// HALT if any is, under PARK if more are than its park bound. What a
+    /// host reports as HALTED: a function of the marks alone, running or
+    /// restarted.
     pub fn halted(&self, component: &str, held: usize) -> bool {
-        let setting = self.failure_setting(component);
-        (self.memory).halted(component, (setting, held))
+        self.failure_setting(component).halts_at(held)
     }
 
     /// The streams event handler `component`, run inline, holds in memory
@@ -1221,8 +1252,8 @@ impl<'k> Kernel<'k> {
     /// Send each output a process manager's write left in the outbox
     /// unsent (a crash between the write and the send, or a send that
     /// failed), its entry cleared (decision 14.118): what a start does
-    /// besides lifting the halts its letters no longer call for
-    /// ([`Kernel::lift_at_restart`]; decision 14.166). It reads those entries and each one's
+    /// besides catching up the handlers its park marks hold and do not
+    /// halt ([`Kernel::lift_at_restart`]; decision 14.166). It reads those entries and each one's
     /// trigger, never a stream's history, lists no stream and compares no
     /// head: what a crash left owed elsewhere (a step, a projection, a
     /// lost publish) is run by the bus when an event of its stream next
@@ -1549,7 +1580,7 @@ impl<'k> Kernel<'k> {
 
     /// Whether projector `entry`, at `held` on `cover`'s stream, is
     /// handed nothing there (decision 14.163): the stream parked by its
-    /// letter, or the projector halted ([`stopped_by`]); the stream's
+    /// letter, or the projector halted ([`Kernel::stopped_in`]); the stream's
     /// events stay owed, handed once its letters are cleared. A store that
     /// cannot say hands it.
     async fn projector_stopped<S: Store>(
@@ -1559,8 +1590,7 @@ impl<'k> Kernel<'k> {
         (cover, held): (&Cover, u64),
     ) -> bool {
         let at = (entry.name.as_str(), cover, held);
-        let stopped = stopped_by(self.halts_of(&entry.name), self.registry, port, at);
-        stopped.await.unwrap_or(false)
+        self.stopped_in(port, at).await.unwrap_or(false)
     }
 
     /// `pages`, read from `cover`'s stream at `entry`'s position `held`,
@@ -1961,8 +1991,6 @@ struct Run<'k> {
     window_cap: u64,
     /// What each decision measures.
     metrics: &'k dyn Metrics,
-    /// The letter the run re-delivers past, in a replay's run.
-    replaying: Option<Replaying>,
     /// Who handed the step: a failure follows its setting only when
     /// served ([`Driver`](super::driver::Driver)).
     driver: super::driver::Driver,
@@ -2222,7 +2250,6 @@ impl<'k> Run<'k> {
             snapshots: kernel.snapshots,
             window_cap: kernel.window_cap,
             metrics: kernel.metrics,
-            replaying: kernel.replaying.clone(),
             driver: super::driver::Driver::Served,
             owed_to: Vec::new(),
         }
@@ -2242,16 +2269,6 @@ impl<'k> Run<'k> {
     /// the application's.
     fn failure_of(&self, handler: &str) -> FailureSetting {
         self.failures.of(handler).unwrap_or(self.failure)
-    }
-
-    /// What halts `handler`: its setting, and the runtime's memory of it.
-    fn halts(&self, handler: &str) -> Halts<'_> {
-        Halts {
-            setting: self.failure_of(handler),
-            memory: &self.memory,
-            metrics: self.metrics,
-            replaying: self.replaying.as_ref(),
-        }
     }
 
     /// [`decide`], measured: the input's causation depth for the aggregate
@@ -2847,11 +2864,10 @@ impl<'k> Run<'k> {
                 handler: advance.handler,
                 stream: advance.stream,
             };
-            let parked = port
-                .park_letters(Some((advance.stream, trigger)), Some(park))
+            port.park_letters(Some((advance.stream, trigger)), Some(park))
                 .await
                 .map_err(store)?;
-            self.alert_halt((advance.handler, parked));
+            self.alert_halted(port, advance.handler).await;
             if trigger > advance.held {
                 let up = Advance {
                     next: trigger,
@@ -2863,14 +2879,12 @@ impl<'k> Run<'k> {
         Ok(())
     }
 
-    /// Alert that `handler` halts at the failure whose letter has just
-    /// parked a stream (decision 14.163): under HALT, always; under PARK,
-    /// when its parked streams pass its park bound. The halt is kept in the
-    /// runtime's memory from then on (decision 14.165). Decided on
-    /// `parked`, the handler's parked streams as the write that parked
-    /// this one committed, which the store answered with it.
-    fn alert_halt(&self, (handler, parked): (&str, Option<usize>)) {
-        alert_halt(self.halts(handler), (handler, parked));
+    /// The halt alerted and gauged when the write that has just parked a
+    /// stream of `handler`'s leaves it halted ([`alert_if_halted`]).
+    pub(super) async fn alert_halted<S: Store>(&self, port: &mut StorePort<'_, S>, handler: &str) {
+        let sources = halt_sources(self.registry, &self.memory, handler);
+        let setting = self.failure_of(handler);
+        alert_if_halted(port, handler, (setting, &sources), self.metrics).await;
     }
 
     /// The stream `handler`'s failure found after its outbox write parks,
@@ -2878,7 +2892,7 @@ impl<'k> Run<'k> {
     /// §5): the trigger's, placed at `at`, under PARK and HALT; none under
     /// SKIP. Its position is already past the trigger, and stays there.
     /// The write that parks it alerts its halt after
-    /// ([`Run::alert_halt`]), as at any failure that holds.
+    /// ([`Run::alert_halted`]), as at any failure that holds.
     pub(super) fn parked_after<'c>(
         &self,
         handler: &str,
@@ -3304,71 +3318,56 @@ fn is_senders_failure(failure: &Failure<Rejected>) -> bool {
     matches!(failure, Failure::Kernel(error) if senders_own(error) || unparsed_output(error))
 }
 
-/// What halts an event handler: its failure setting, and the runtime's
-/// memory of its halt (decision 14.165).
-#[derive(Clone, Copy)]
-struct Halts<'h> {
-    setting: FailureSetting,
-    memory: &'h RuntimeMemory,
-    /// Where a halt's change is gauged.
-    metrics: &'h dyn Metrics,
-    /// The letter a replay re-delivers past: its handler at its position
-    /// on its stream is handed its event.
-    replaying: Option<&'h Replaying>,
-}
-
-impl Halts<'_> {
-    /// Whether `at` is the replayed letter's place: handed, whatever else
-    /// stops its handler.
-    fn replays(&self, (handler, stream, position): (&str, &Cover, u64)) -> bool {
-        self.replaying
-            .is_some_and(|r| r.handler == handler && &r.stream == stream && r.position == position)
+/// The aggregates event handler `handler` reads, over which its park
+/// marks are counted: the registry's, else those of the bus `memory`
+/// holds that serves it; none when neither knows it.
+fn halt_sources(registry: &Registry, memory: &RuntimeMemory, handler: &str) -> Vec<String> {
+    match registry.sources_of(handler) {
+        sources if !sources.is_empty() => sources,
+        _ => (memory.served_by(handler))
+            .and_then(|standing| standing.sources(handler))
+            .unwrap_or_default(),
     }
 }
 
-/// Whether `handler`, at `position` on `stream`, is handed nothing there
-/// as `halts` says ([`Run::stopped`]): never at the letter a replay
-/// re-delivers; its stream parked (its park mark names a letter, whatever
-/// the setting now: decision 14.168); or, under PARK and HALT, the handler
-/// halted, the streams it has parked having reached its halt and not yet
-/// all released.
-async fn stopped_by<S: Store>(
-    halts: Halts<'_>,
-    registry: &Registry,
+/// Whether `handler`, under `setting`, is halted now (decision 14.175):
+/// its streams of `sources` that the park marks `port` reads hold call
+/// for a halt. Under SKIP nothing is read: SKIP never halts.
+async fn halted_by_marks<S: Store>(
     port: &mut StorePort<'_, S>,
-    (handler, stream, position): (&str, &Cover, u64),
+    handler: &str,
+    (setting, sources): (FailureSetting, &[String]),
 ) -> Result<bool, StoreError> {
-    if halts.replays((handler, stream, position)) {
+    if setting.mode == OnHandlerFailure::Skip {
         return Ok(false);
     }
-    if port.parked(handler, stream).await? {
-        return Ok(true);
-    }
-    if halts.setting.mode == OnHandlerFailure::Skip {
-        return Ok(false);
-    }
-    let held = port
-        .held_streams(handler, &registry.sources_of(handler))
-        .await?;
-    Ok((halts.memory).halted(handler, (halts.setting, held.len())))
+    let held = port.held_streams(handler, sources).await?;
+    Ok(setting.halts_at(held.len()))
 }
 
-/// Alert that `handler` halts at the failure whose letter has just parked
-/// a stream, as `halts` says (decision 14.163): under HALT, always; under
-/// PARK, when its parked streams pass its park bound. The halt is kept in
-/// the runtime's memory from then on (decision 14.165). Decided after the
-/// failure's letter is kept, so the halt is never in memory before the
-/// mark that makes it, on `parked`: how many streams `handler` had parked
-/// as that write committed, which the store answered with it, atomically
-/// (`angzarr_ports::Written::parked_streams`; the Captain's ruling,
-/// 2026-12-18). The halt starts when its mark lands, so no release
-/// landing after the write, of its letter or another, unmakes it (only
-/// the release of the last letter lifts a halt). A store that keeps no
-/// park mark answers none: the stream the write parks is counted alone.
-fn alert_halt(halts: Halts<'_>, (handler, parked): (&str, Option<usize>)) {
-    let parked = parked.unwrap_or(1);
-    if (halts.memory).raise(handler, (halts.setting, parked), halts.metrics) {
-        log::halted(handler, halts.setting.park_bound.get(), parked);
+/// `handler`'s halt alerted (decision 14.163) and gauged on `metrics`
+/// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt)
+/// when the write that has just parked one of its streams leaves it
+/// halted under `setting`: its parked streams of `sources`, read after
+/// the write, call for it (decision 14.175). A release landing before the
+/// read may leave it within its bound: then it is not halted, and nothing
+/// is alerted. A store that cannot be read alerts nothing; its failure is
+/// the next read's.
+async fn alert_if_halted<S: Store>(
+    port: &mut StorePort<'_, S>,
+    handler: &str,
+    (setting, sources): (FailureSetting, &[String]),
+    metrics: &dyn Metrics,
+) {
+    if setting.mode == OnHandlerFailure::Skip {
+        return;
+    }
+    let Ok(held) = port.held_streams(handler, sources).await else {
+        return;
+    };
+    if setting.halts_at(held.len()) {
+        log::halted(handler, setting.park_bound.get(), held.len());
+        metrics.handler_halted(handler, true);
     }
 }
 

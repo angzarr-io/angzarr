@@ -183,22 +183,18 @@ pub(crate) async fn write_owned_letters<S: EventStore>(
     store: &S,
     letters: &[DeadLetter],
 ) -> Result<(), StoreError> {
-    write_parking_letters(store, letters, None).await.map(drop)
+    write_parking_letters(store, letters, None).await
 }
 
 /// [`write_owned_letters`], each letter of `park`'s handler parking its
 /// stream in the same write (decision 14.168: PARK is state the
-/// coordinator writes with the failure's letter). Answers how many
-/// streams the handler has parked as its parking write commits
-/// ([`angzarr_ports::Written::parked_streams`]): `None` when none of its
-/// letters parked one, or the store keeps no park mark.
+/// coordinator writes with the failure's letter).
 pub(crate) async fn write_parking_letters<S: EventStore>(
     store: &S,
     letters: &[DeadLetter],
     park: Option<Parking<'_>>,
-) -> Result<Option<usize>, StoreError> {
+) -> Result<(), StoreError> {
     let component = |l: &DeadLetter| l.letter.source_component.clone();
-    let mut parked = None;
     for run in letters.chunk_by(|a, b| component(a) == component(b)) {
         let owner = run[0].letter.source_component.as_str();
         let parks = parks_of(run.len(), owner, park)?;
@@ -207,10 +203,9 @@ pub(crate) async fn write_parking_letters<S: EventStore>(
             parks: &parks,
             ..Write::by(owner)
         };
-        let written = store.write(write).await?;
-        parked = parked.or(written.parked_streams);
+        store.write(write).await?;
     }
-    Ok(parked)
+    Ok(())
 }
 
 /// A handler's stream to park, by the letters its failure raised.
@@ -577,7 +572,7 @@ impl<S: Store> StorePort<'_, S> {
         &mut self,
         trigger: Option<(&Cover, u64)>,
     ) -> Result<(), StoreError> {
-        self.park_letters(trigger, None).await.map(drop)
+        self.park_letters(trigger, None).await
     }
 
     /// The dead letters raised since the last write that kept any, placed
@@ -631,14 +626,12 @@ impl<S: Store> StorePort<'_, S> {
     }
 
     /// [`StorePort::write_letters`], the letters of `park`'s handler
-    /// parking its stream in the same write (decision 14.168). Answers
-    /// how many streams the handler has parked as that write commits
-    /// ([`write_parking_letters`]).
+    /// parking its stream in the same write (decision 14.168).
     pub(crate) async fn park_letters(
         &mut self,
         trigger: Option<(&Cover, u64)>,
         park: Option<Parking<'_>>,
-    ) -> Result<Option<usize>, StoreError> {
+    ) -> Result<(), StoreError> {
         let letters = self.letters.place(trigger);
         write_parking_letters(self.store, &letters, park).await
     }
@@ -735,14 +728,14 @@ impl<S: Store> StorePort<'_, S> {
         id: &angzarr_ports::Uuid,
         (trigger, park): (Option<(&Cover, u64)>, Option<&Cover>),
         claim: bool,
-    ) -> Result<Option<usize>, StoreError> {
+    ) -> Result<(), StoreError> {
         let letters = self.letters.place_entry(trigger, Some(*id));
         let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
             (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
         write_owned_letters(self.store, &others).await?;
         let ids = std::slice::from_ref(id);
         if let (true, false, Some(outbox)) = (own.is_empty(), claim, self.store.outbox()) {
-            return outbox.clear(owner, ids).await.map(|_| None);
+            return outbox.clear(owner, ids).await.map(drop);
         }
         let (cleared, claimed): (&[_], &[_]) = match claim {
             true => (&[], ids),
@@ -761,9 +754,8 @@ impl<S: Store> StorePort<'_, S> {
             ..Write::by(owner)
         };
         match self.store.write(write).await {
-            Ok(written) => Ok(written.parked_streams),
             Err(e) if !matches!(e.first(), StoreError::NotPending { .. }) => Err(e),
-            Err(_) => Ok(None),
+            _ => Ok(()),
         }
     }
 

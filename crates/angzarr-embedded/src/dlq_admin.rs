@@ -19,10 +19,10 @@
 //! letter parks is held PENDING, and runs once the stream is released and
 //! caught up, the held replays in the order they were asked for. A
 //! refusal callback's letter runs that callback
-//! again, handed the refused command as it was. A halt is the runtime's
-//! memory ([`RuntimeMemory`]): re-derived once a letter is released, it
-//! lifts when no park mark holds the handler any more, and the handler is
-//! then caught up on the released letter's stream ([`Released`]). A letter
+//! again, handed the refused command as it was. A halt is read from the
+//! park marks (decision 14.175): once a letter is released the handler is
+//! caught up on the released letter's stream, or, when the release lifted
+//! its halt, on every stream it is behind on ([`Released`]). A letter
 //! leaves its park mark when a replay of it lands or when it is deleted
 //! (decision 14.168). An ingester's letter that parks its feed (decision
 //! 14.173) moves the ingester past its record first, by its delete or by a
@@ -822,13 +822,14 @@ impl<'k> Kernel<'k> {
         Ok(())
     }
 
-    /// What a letter of `handler`'s on `stream` released: its halt
-    /// re-derived from the park marks left (decisions 14.165 and 14.168;
-    /// lifted at none, the memory's waiters woken), then, unless it is
-    /// halted still, `handler` caught up at once: on `stream`, the events
-    /// dropped while it was parked handed in order (none while another
-    /// letter still parks it), or, when its halt lifted, on every stream it
-    /// is behind on; then the resequenced replays the park held run
+    /// What a letter of `handler`'s on `stream` released: its halt read
+    /// from the park marks left (decisions 14.168 and 14.175) and gauged,
+    /// then, unless it is halted still, `handler` caught up at once: on
+    /// `stream`, the events dropped while it was parked handed in order
+    /// (none while another letter still parks it), or, when the release
+    /// lifted its halt (one more parked stream would halt it), on every
+    /// stream it is behind on, the events of each dropped while it was
+    /// halted; then the resequenced replays the park held run
     /// ([`Kernel::run_held`]). A handler the registry does not run (a bus
     /// serves it) is left to its bus.
     async fn released<S>(
@@ -855,12 +856,15 @@ impl<'k> Kernel<'k> {
             Err(cause) => return Some(Err(CatchUpError::StoreUnavailable { cause })),
         };
         let setting = self.failure_setting(handler);
-        let was_halted = self.memory.is_halted(handler);
-        if (self.memory).settle(handler, (setting, held.len()), self.metrics) {
+        let halted = setting.halts_at(held.len());
+        if setting.mode != crate::OnHandlerFailure::Skip {
+            self.metrics.handler_halted(handler, halted);
+        }
+        if halted {
             return None;
         }
         self.handler_named(handler).ok()?;
-        let scope = match was_halted {
+        let scope = match setting.halts_at(held.len() + 1) {
             true => CatchUpScope::Behind(None),
             false => CatchUpScope::Stream(stream.clone()),
         };

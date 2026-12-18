@@ -4,10 +4,10 @@
 //! projectors here run inline, in their trigger's chain, so an event a
 //! Given records is handed to them as it is recorded; a When that hands
 //! them the events of a stream is a resume, which hands them what is owed.
-//! A halt is read as a host reads it: the streams its letters hold,
-//! counted from the store, against the runtime's memory
-//! (`Kernel::halted`; decision 14.165). A restart is a fresh memory and a
-//! resume, as a host's start runs one. A letter is cleared and replayed
+//! A halt is read as a host reads it: the streams its park marks hold,
+//! counted from the store, against its failure setting (`Kernel::halted`;
+//! decision 14.175). A restart is a fresh memory and a resume, as a host's
+//! start runs one. A letter is cleared and replayed
 //! through the kernel's DLQ admin (`Kernel::delete_dead_letter`,
 //! `Kernel::replay_dead_letter`), as an operator's call reaches it.
 
