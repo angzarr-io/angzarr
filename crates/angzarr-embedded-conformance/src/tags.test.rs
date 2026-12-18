@@ -345,11 +345,17 @@ const PENDING_REACTOR: Tag = Tag {
     why: "the reactor kind (decision 14.173, draft) is being built on the reactor-kind branch, not yet merged",
 };
 
-/// An ingester (decision 14.173, draft): its build is under way on the
-/// `ingester-kind` branch.
-const PENDING_INGESTER: Tag = Tag {
-    name: "pending_ingester",
-    why: "the ingester kind (decision 14.173, draft) is being built on the ingester-kind branch, not yet merged",
+/// An ingester (decision 14.173, draft): built in angzarr-embedded
+/// (`ingester.rs`, its tests `ingester.test.rs`: its position asked before
+/// anything is read and read from, a record read again answered
+/// DUPLICATE, an ingester that cannot answer reading nothing, its bug
+/// under SKIP, PARK and HALT, its advance after its facts, and
+/// `Registry::described_ingester` refusing a command in its sends), but no
+/// step binding drives an ingester yet.
+const UNBOUND_INGESTER: Tag = Tag {
+    name: "unbound_ingester",
+    why:
+        "an ingester (decision 14.173) is built and unit-tested, but no step binding drives one yet",
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
@@ -593,12 +599,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1295", PENDING_REACTOR),
     ("C-1296", PENDING_REACTOR),
     // ingester_delivery.feature
-    ("C-1297", PENDING_INGESTER),
-    ("C-1298", PENDING_INGESTER),
-    ("C-1299", PENDING_INGESTER),
-    ("C-1300#1", PENDING_INGESTER),
-    ("C-1300#2", PENDING_INGESTER),
-    ("C-1301", PENDING_INGESTER),
+    ("C-1297", UNBOUND_INGESTER),
+    ("C-1298", UNBOUND_INGESTER),
+    ("C-1299", UNBOUND_INGESTER),
+    ("C-1300#1", UNBOUND_INGESTER),
+    ("C-1300#2", UNBOUND_INGESTER),
+    ("C-1301", UNBOUND_INGESTER),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
