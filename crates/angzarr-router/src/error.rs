@@ -158,12 +158,19 @@ pub enum FoldAt<'a> {
 /// is the cross-language SCREAMING_SNAKE key: the `ErrorInfo.reason` and
 /// the status message alike ([`Self::status_message`]); `extras` are the
 /// args, the `ErrorInfo` metadata, a wrapped cause flattened into them as
-/// `cause` and `cause.<arg>`; `grpc` is resolved at construction, and
-/// is the status it travels with. No constructor takes text.
+/// `cause` and `cause.<arg>`; `errors` are the errors it lists, typed
+/// ([`Self::with_errors`]); `grpc` is resolved at construction, and is the
+/// status it travels with. No constructor takes text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodedError {
     pub code: String,
     pub extras: BTreeMap<String, String>,
+    /// The errors this one lists, in the order they happened, each coded
+    /// as it is alone: a store's cascade, its failed write then its
+    /// rollback's failure. Empty for an error alone. On the wire they are
+    /// the `errors` list arm of its `Diagnostic` ([`Self::diagnostic`]),
+    /// never text in `extras`.
+    pub errors: Vec<CodedError>,
     pub grpc: GrpcCode,
 }
 
@@ -435,8 +442,23 @@ impl CodedError {
         CodedError {
             code: code.to_string(),
             extras: extras.into_iter().collect(),
+            errors: Vec::new(),
             grpc,
         }
+    }
+
+    /// This error listing `errors`, in the order they happened.
+    pub fn with_errors(mut self, errors: impl IntoIterator<Item = CodedError>) -> Self {
+        self.errors.extend(errors);
+        self
+    }
+
+    /// `diagnostic` under `grpc`: its code, its args as text (a number as
+    /// its decimal text, a wrapped cause flattened as `cause` and
+    /// `cause.<arg>`), and the errors its list arm holds as
+    /// [`errors`](Self::errors), each under `grpc` too.
+    pub fn from_diagnostic(grpc: GrpcCode, diagnostic: &angzarr_proto::v1::Diagnostic) -> Self {
+        Self::coded(&diagnostic.code, diagnostic.flat_args(), grpc)
     }
 
     /// The gRPC status message: the reason key itself (decision 14.37).

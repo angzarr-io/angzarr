@@ -155,6 +155,7 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
             rejected.args().len(),
         );
         let bug = CodedError {
+            errors: Vec::new(),
             code: format!("CHILD_BROKE_{n}"),
             extras: [(format!("table_{n}"), n.to_string())].into(),
             grpc: angzarr_router::error::GrpcCode::Internal,
@@ -271,6 +272,7 @@ fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
     use angzarr_proto::v1::AngzarrReason;
     use angzarr_router::error::{CodedError, GrpcCode};
     let keyed = |code: &str, cause: Option<&str>| CodedError {
+        errors: Vec::new(),
         code: code.to_string(),
         extras: cause
             .map(|cause| ("cause".to_string(), cause.to_string()))

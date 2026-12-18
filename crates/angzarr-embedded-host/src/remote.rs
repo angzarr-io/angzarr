@@ -679,7 +679,12 @@ pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedE
             unclassified(status),
         ),
     };
-    CodedError { code, extras, grpc }
+    CodedError {
+        errors: Vec::new(),
+        code,
+        extras,
+        grpc,
+    }
 }
 
 /// The `cause` of a child's status that carries no `ErrorInfo`, a failure

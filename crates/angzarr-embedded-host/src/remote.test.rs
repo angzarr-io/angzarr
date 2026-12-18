@@ -62,6 +62,7 @@ fn a_failed_precondition_keeps_its_reason_and_carries_no_object() {
     assert_eq!(
         coded,
         CodedError {
+            errors: Vec::new(),
             code: "TABLE_FULL".to_string(),
             extras: BTreeMap::from([("seats".to_string(), "6".to_string())]),
             grpc: GrpcCode::FailedPrecondition,
@@ -114,6 +115,7 @@ fn a_child_not_running_is_retryable() {
     assert_eq!(
         coded,
         CodedError {
+            errors: Vec::new(),
             code: angzarr_proto::v1::AngzarrReason::HandlerUnavailable
                 .as_str_name()
                 .to_string(),
@@ -387,6 +389,7 @@ fn a_childs_own_unknown_is_unhandled() {
 #[test]
 fn only_unavailability_is_retryable() {
     let coded = |grpc| CodedError {
+        errors: Vec::new(),
         code: "SEAT_MOVED".to_string(),
         extras: BTreeMap::new(),
         grpc,

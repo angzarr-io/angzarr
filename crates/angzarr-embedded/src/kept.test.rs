@@ -243,6 +243,7 @@ fn sequencing(
     (other, at): (&str, u64),
 ) -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: reason.as_str_name().to_string(),
         extras: [
             ("component".to_string(), VIEW.to_string()),

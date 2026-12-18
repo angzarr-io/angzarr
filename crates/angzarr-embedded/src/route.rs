@@ -422,6 +422,7 @@ pub fn spec_coded(
     CodedError {
         code: key.key().to_string(),
         extras: extras.into_iter().collect(),
+        errors: Vec::new(),
         grpc: key.grpc().unwrap_or(GrpcCode::Internal),
     }
 }

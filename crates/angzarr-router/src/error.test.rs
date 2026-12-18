@@ -829,6 +829,7 @@ fn a_handlers_own_invalid_argument_or_aborted_is_its_bug() {
         let own = CodedError {
             code: "ITEM_REJECTED".to_string(),
             extras: BTreeMap::from([arg("item", "apple")]),
+            errors: Vec::new(),
             grpc,
         };
         let mapped = map_handler_error(HandlerError::Coded(own));
@@ -857,6 +858,7 @@ fn the_routers_own_invalid_argument_and_other_statuses_pass_as_answered() {
     let routers = CodedError {
         code: AngzarrReason::NotItsStream.as_str_name().to_string(),
         extras: BTreeMap::new(),
+        errors: Vec::new(),
         grpc: GrpcCode::InvalidArgument,
     };
     assert_eq!(
@@ -868,4 +870,87 @@ fn the_routers_own_invalid_argument_and_other_statuses_pass_as_answered() {
         map_handler_error(HandlerError::Coded(retryable.clone())),
         retryable
     );
+}
+
+/// A cascade: a write that failed, then its rollback that failed too.
+fn cascade() -> CodedError {
+    CodedError::keyed(
+        AngzarrReason::StoreUnavailable,
+        [arg("cause", "store-conflict")],
+    )
+    .with_errors([
+        CodedError::coded("store-conflict", [arg("expected", "1")], GrpcCode::Aborted),
+        CodedError::coded(
+            "store-unavailable",
+            [arg("class", "transient")],
+            GrpcCode::Unavailable,
+        ),
+    ])
+}
+
+/// Why: a failure whose rollback failed too is every error, and a reader
+/// (a dead letter, a remote caller) needs each one's key and args as
+/// typed as the first's, never an `errors=[N]` count and indexed text it
+/// would have to put back together.
+#[test]
+fn an_errors_list_travels_as_its_diagnostics_list_arm_never_as_text() {
+    let wire = cascade().diagnostic();
+    let names: Vec<&str> = wire.typed_args.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, ["cause", "errors"], "no count or indexed arg");
+    let Some(pb::diagnostic_arg::Value::List(list)) = &wire.typed_args[1].value else {
+        panic!("the errors are the list arm: {wire:?}");
+    };
+    let codes: Vec<&str> = list.items.iter().map(|d| d.code.as_str()).collect();
+    assert_eq!(codes, ["store-conflict", "store-unavailable"]);
+    assert_eq!(
+        list.items[0].flat_args(),
+        [arg("expected", "1")],
+        "each error keeps its own args"
+    );
+}
+
+/// Why: an error read back from the wire (a child's status, a stored
+/// reason) keeps the errors it lists as errors, not as text, and loses
+/// nothing written: its args and every listed error's.
+#[test]
+fn an_error_read_from_its_diagnostic_keeps_its_listed_errors_typed() {
+    let sent = cascade();
+    let back = CodedError::from_diagnostic(GrpcCode::Unavailable, &sent.diagnostic());
+    assert_eq!(back.code, sent.code);
+    assert_eq!(back.extras, sent.extras);
+    let listed: Vec<(&str, &BTreeMap<String, String>)> = back
+        .errors
+        .iter()
+        .map(|e| (e.code.as_str(), &e.extras))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("store-conflict", &[arg("expected", "1")].into()),
+            ("store-unavailable", &[arg("class", "transient")].into()),
+        ]
+    );
+    assert!(back.extras.keys().all(|name| !name.starts_with("errors")));
+}
+
+/// Why: a log line shows every error of a cascade as itself, in order,
+/// in brackets: never a count and indexes.
+#[test]
+fn an_errors_list_displays_as_its_errors_in_brackets() {
+    assert_eq!(
+        cascade().to_string(),
+        "ANGZARR_REASON_STORE_UNAVAILABLE cause=store-conflict \
+         errors=[store-conflict expected=1, store-unavailable class=transient]"
+    );
+}
+
+/// Why: a handler's own ABORTED becomes its bug; the errors it listed are
+/// still the bug's, not dropped on the way.
+#[test]
+fn a_handlers_own_status_taken_as_its_bug_keeps_its_listed_errors() {
+    let own = CodedError::coded("toy-moved", [], GrpcCode::Aborted)
+        .with_errors([CodedError::coded("first", [], GrpcCode::Aborted)]);
+    let bug = own_status(own);
+    assert_eq!(bug.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(bug.errors.len(), 1, "{bug:?}");
 }

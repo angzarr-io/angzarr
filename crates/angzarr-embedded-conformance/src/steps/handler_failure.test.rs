@@ -640,6 +640,7 @@ fn handler_answers_status(
         _ => GrpcCode::Aborted,
     };
     let error = CodedError {
+        errors: Vec::new(),
         code: key,
         extras: [(arg, value)].into_iter().collect(),
         grpc,
@@ -1073,6 +1074,7 @@ fn projector_answers_status(
         _ => GrpcCode::Aborted,
     };
     let every = CodedError {
+        errors: Vec::new(),
         code: key,
         extras: Default::default(),
         grpc,
@@ -1161,6 +1163,7 @@ fn coordinator_rejects(
     w.row
         .insert("destination_reason".to_string(), reason.clone());
     let error = CodedError {
+        errors: Vec::new(),
         code: reason,
         extras: Default::default(),
         grpc,

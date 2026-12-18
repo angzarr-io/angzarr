@@ -375,6 +375,7 @@ fn sequencing(
     let text = |at: u64| at.to_string();
     let root = stream.root.clone().unwrap_or_default();
     CodedError {
+        errors: Vec::new(),
         code: reason.as_str_name().to_string(),
         extras: [
             ("stream".to_string(), format!("{}/{root}", stream.aggregate)),
