@@ -338,6 +338,22 @@ const UNBOUND_OWN_POSITION: Tag = Tag {
     why: "a self-positioned projector (decision 14.172) is built and unit-tested, but no step binding drives one yet",
 };
 
+/// A reactor (decision 14.173): the event handler that may do I/O, a
+/// verdict taken before each effect. Its build is under way on this
+/// branch.
+const PENDING_REACTOR: Tag = Tag {
+    name: "pending_reactor",
+    why: "the reactor (decision 14.173) is being built on its own branch",
+};
+
+/// An ingester (decision 14.173): an outside feed's records recorded as
+/// facts, its own position asked. Its build is under way on its own
+/// branch.
+const PENDING_INGESTER: Tag = Tag {
+    name: "pending_ingester",
+    why: "the ingester (decision 14.173) is being built on its own branch",
+};
+
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. Readiness itself is read through
 /// the host, `App::readiness` (readiness.feature).
@@ -567,6 +583,24 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1286", UNBOUND_OWN_POSITION),
     ("C-1287", UNBOUND_OWN_POSITION),
     ("C-1288", UNBOUND_OWN_POSITION),
+    // decision 14.173: reactor_delivery.feature
+    ("C-1289", PENDING_REACTOR),
+    ("C-1290", PENDING_REACTOR),
+    ("C-1291#1", PENDING_REACTOR),
+    ("C-1291#2", PENDING_REACTOR),
+    ("C-1291#3", PENDING_REACTOR),
+    ("C-1292", PENDING_REACTOR),
+    ("C-1293", PENDING_REACTOR),
+    ("C-1294", PENDING_REACTOR),
+    ("C-1295", PENDING_REACTOR),
+    ("C-1296", PENDING_REACTOR),
+    // ingester_delivery.feature
+    ("C-1297", PENDING_INGESTER),
+    ("C-1298", PENDING_INGESTER),
+    ("C-1299", PENDING_INGESTER),
+    ("C-1300#1", PENDING_INGESTER),
+    ("C-1300#2", PENDING_INGESTER),
+    ("C-1301", PENDING_INGESTER),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),

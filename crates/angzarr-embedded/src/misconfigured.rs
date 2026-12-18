@@ -263,6 +263,8 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
         Some(Kind::Policy(_)) => ComponentKind::Policy,
         Some(Kind::Projector(_)) => ComponentKind::Projector,
         Some(Kind::Upcaster(_)) => ComponentKind::Upcaster,
+        Some(Kind::Reactor(_)) => ComponentKind::Reactor,
+        Some(Kind::Ingester(_)) => ComponentKind::Ingester,
         None => ComponentKind::Unspecified,
     }
 }
@@ -271,8 +273,8 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
 /// (docs/design/component-descriptors.md §4), in order: a rules version; a
 /// kind of component dispatched to, so neither none nor the upcaster arm,
 /// a sidecar's (decision 14.155); an aggregate's or a process manager's
-/// aggregate; a policy's input and output aggregates; a projector's input
-/// aggregates. A state is never required: one declaring none is never
+/// aggregate; a policy's input and output aggregates; a projector's and a
+/// reactor's input aggregates (decision 14.173). A state is never required: one declaring none is never
 /// snapshotted (decision 14.170). The one
 /// check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
@@ -316,6 +318,17 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             }
             return Ok(());
         }
+        Some(Kind::Reactor(reactor)) => {
+            if reactor.input_aggregates.is_empty() {
+                return Err(Misconfigured::NoInputAggregate {
+                    component: component(),
+                    kind: kind_name(),
+                });
+            }
+            return Ok(());
+        }
+        // An outside feed wakes it: it names no source and no aggregate.
+        Some(Kind::Ingester(_)) => return Ok(()),
     };
     if aggregate.is_empty() {
         return Err(Misconfigured::DescriptorNoAggregate {

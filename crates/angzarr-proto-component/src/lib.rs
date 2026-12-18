@@ -16,6 +16,9 @@
 //!   coordinator wraps, `RecordTrigger` (an event it receives) or
 //!   `RecordRefusal` (a refusal of a command it sent), answered `Accepted`
 //!   with its own events, state and outputs (decision 14.168).
+//! - **Reactor** (decision 14.173): `Verdict` on one trigger or refusal
+//!   answers DELIVER or SKIP (with SKIP, the applied effect's outputs);
+//!   `React` and `ReactToRefusal` run the effect, answering as a policy's.
 //! - **Projector**: `Project`. **Upcaster**: `Upcast`. **Component**:
 //!   `Describe`, answering core's `ComponentDescriptor`.
 //!
