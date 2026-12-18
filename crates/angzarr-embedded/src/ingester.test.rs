@@ -6,7 +6,10 @@
 //! end in one poll, and an interleaving is one the fake injects, never a
 //! sleep.
 
+use std::future::Future as _;
 use std::sync::{Arc, Mutex};
+
+use angzarr_ports::{DeadLetterStore as _, LetterId};
 
 use angzarr_bus::StopHandle;
 
@@ -85,7 +88,14 @@ struct Db {
     moved_once: bool,
     /// The store identity each position ask and advance carried.
     stamped: Vec<Option<crate::v1::Uuid>>,
+    /// Its second feed, [`SECOND`], and its position there, when it reads
+    /// one: the same records, each keyed `payments-1/pi_n`, its calls
+    /// logged `payments-1: read <n>` and `payments-1: advance <past>`.
+    second: Option<Option<u64>>,
 }
+
+/// The second feed an ingester may read ([`Db::second`]).
+const SECOND: &str = "payments-1";
 
 /// An ingester reading a feed of [`RECORDS`]: every record a
 /// PaymentReceived on [`payments`], keyed by its id. Its Read answers the
@@ -103,6 +113,36 @@ impl Payments {
     }
 }
 
+impl Payments {
+    /// [`SECOND`]'s records after `from`, as [`FEED`]'s are read, each
+    /// keyed by the feed; once none is left, the serve's stop fired.
+    fn read_second(&self, from: u64) -> cpb::ReadResponse {
+        let mut db = self.db();
+        db.calls.push(format!("{SECOND}: read {from}"));
+        let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
+        let facts: Vec<cpb::IngestedFact> = left
+            .map(|(id, n)| cpb::IngestedFact {
+                root: payments().root,
+                fact: Some(crate::pack(&account::fact::PaymentReceived {
+                    cents: n as i64 * 100,
+                })),
+                external_id: format!("{SECOND}/{id}"),
+                after: Some(past(n)),
+            })
+            .collect();
+        if facts.is_empty() {
+            if let Some(stop) = &db.stop {
+                stop.fire();
+            }
+            return cpb::ReadResponse::default();
+        }
+        cpb::ReadResponse {
+            facts,
+            through: Some(past(RECORDS.len() as u64)),
+        }
+    }
+}
+
 /// Its store's failure: what a closed store answers, retryable.
 fn closed() -> CodedError {
     CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-payments-db-closed", [])
@@ -114,6 +154,9 @@ impl IngesterComponent for Payments {
     }
 
     async fn read(&self, req: &cpb::ReadRequest) -> Result<cpb::ReadResponse, CodedError> {
+        if req.feed == SECOND {
+            return Ok(self.read_second(read_past(req.from.as_ref())));
+        }
         let from = read_past(req.from.as_ref());
         {
             let mut db = self.db();
@@ -163,12 +206,17 @@ impl IngesterComponent for Payments {
             }
             return Err(closed());
         }
-        Ok(cpb::FeedPositionsResponse {
-            positions: vec![cpb::FeedPosition {
-                feed: FEED.to_string(),
-                cursor: db.held.map(past),
-            }],
-        })
+        let mut positions = vec![cpb::FeedPosition {
+            feed: FEED.to_string(),
+            cursor: db.held.map(past),
+        }];
+        if let Some(held) = db.second {
+            positions.push(cpb::FeedPosition {
+                feed: SECOND.to_string(),
+                cursor: held.map(past),
+            });
+        }
+        Ok(cpb::FeedPositionsResponse { positions })
     }
 
     async fn advance(
@@ -177,6 +225,11 @@ impl IngesterComponent for Payments {
     ) -> Result<cpb::FeedAdvanceResponse, CodedError> {
         let (to, from) = (read_past(req.past.as_ref()), read_past(req.held.as_ref()));
         let mut db = self.db();
+        if req.feed == SECOND {
+            db.calls.push(format!("{SECOND}: advance {to}"));
+            db.second = Some(Some(to));
+            return Ok(cpb::FeedAdvanceResponse {});
+        }
         db.calls.push(format!("advance {to} from {from}"));
         db.stamped.push(req.store.clone());
         if std::mem::take(&mut db.moved_once) {
@@ -308,15 +361,22 @@ async fn serve_on<S: crate::Store>(
     store: &S,
     registry: &Registry,
     db: &Arc<Mutex<Db>>,
-    (mode, retry): (OnHandlerFailure, crate::OnRetryable),
+    under: (OnHandlerFailure, crate::OnRetryable),
+) -> Served {
+    serve_until(store, registry, db, (under, true)).await
+}
+
+/// [`serve_on`], the serve stopped when it reports a feed parked only if
+/// `stop_at_park`: else when a feed it reads has nothing left.
+async fn serve_until<S: crate::Store>(
+    store: &S,
+    registry: &Registry,
+    db: &Arc<Mutex<Db>>,
+    ((mode, retry), stop_at_park): ((OnHandlerFailure, crate::OnRetryable), bool),
 ) -> Served {
     let (handle, stop) = angzarr_bus::stop();
     db.lock().unwrap().stop = Some(handle.clone());
-    let setting = FailureSetting {
-        mode,
-        ..FailureSetting::default()
-    };
-    let failures = HandlerFailures::new().component(INGESTER, setting);
+    let failures = failures(mode);
     let log = MemoryDeadLetters::new();
     let kernel = Kernel::new(registry)
         .on_retryable(retry)
@@ -325,7 +385,7 @@ async fn serve_on<S: crate::Store>(
     let reports = Mutex::new(Vec::new());
     let report = |seen: &Ingesting<'_>| {
         let line = format!("{seen:?}");
-        if line.starts_with("Parked") {
+        if stop_at_park && line.starts_with("Parked") {
             handle.fire();
         }
         reports.lock().unwrap().push(line);
@@ -338,6 +398,15 @@ async fn serve_on<S: crate::Store>(
         reports: reports.into_inner().unwrap(),
         letters: log.letters(),
     }
+}
+
+/// [`INGESTER`] following `mode` once its own failure is dead-lettered.
+fn failures(mode: OnHandlerFailure) -> HandlerFailures {
+    let setting = FailureSetting {
+        mode,
+        ..FailureSetting::default()
+    };
+    HandlerFailures::new().component(INGESTER, setting)
 }
 
 /// WHY: a serve names its ingester; one never registered is the host's
@@ -792,4 +861,189 @@ async fn sqlite_keeps_the_letter_of_a_fact_with_no_root() {
 
     lettered_pi_3(&served);
     assert_eq!(kept_letters(&store).await, served.letters);
+}
+
+/// `future` polled until it is ready, at most a few times, with no
+/// runtime: a serve whose feeds wait on one another (one parked, woken by
+/// another's stop) settles in a poll more, since nothing here wakes it.
+/// Panics if it does not settle.
+fn settled<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut future = std::pin::pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    for _ in 0..4 {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+    }
+    panic!("not settled: a feed waits on nothing that fires")
+}
+
+/// The calls `db`'s ingester was asked since `from` of them.
+fn calls_since(db: &Arc<Mutex<Db>>, from: usize) -> Vec<String> {
+    db.lock().unwrap().calls[from..].to_vec()
+}
+
+/// The ingester's letters `store` keeps, by id.
+fn ingester_letters(store: &MemoryStore) -> Vec<LetterId> {
+    let kept = store.kept_letters(None, usize::MAX).ready().unwrap();
+    (kept.into_iter())
+        .filter(|kept| kept.letter.letter.source_component == INGESTER)
+        .map(|kept| kept.id)
+        .collect()
+}
+
+/// C-1300, PARK made durable. WHY: a park is state written with its
+/// letter (decision 14.173, the Captain's ruling: per-feed park marks), so
+/// a serve started again over the same store, after a restart, reads none
+/// of the parked feed: it reports it parked, and the record that failed is
+/// not read again, even where the ingester would now answer it well.
+#[test]
+fn a_parked_feed_stays_parked_across_a_restart() {
+    let (first, store, db) = rootless_pi_3(OnHandlerFailure::Park);
+    lettered_pi_3(&first);
+    db.lock().unwrap().rootless = None;
+    let asked = db.lock().unwrap().calls.len();
+
+    let again = served_under(
+        &store,
+        &with_payments(&db),
+        &db,
+        (OnHandlerFailure::Park, no_retries()),
+    );
+
+    assert_eq!(again.ended, Ok(Ingested::Stopped));
+    assert!(again.letters.is_empty(), "{:?}", again.letters);
+    let parked = format!("{:?}", Ingesting::Parked { feed: FEED });
+    assert!(again.reports.contains(&parked), "{:?}", again.reports);
+    assert_eq!(calls_since(&db, asked), ["positions"]);
+    assert!(recorded(&store).is_empty());
+    assert_eq!(db.lock().unwrap().held, Some(2));
+}
+
+/// WHY: a halt is re-derived from the park marks at a restart (decision
+/// 14.165's rule, an ingester's by decision 14.173): under HALT, a serve
+/// started over a store holding the ingester's parked feed halts at once,
+/// asking the ingester nothing.
+#[test]
+fn a_halted_ingester_halts_again_at_a_restart() {
+    let (first, store, db) = rootless_pi_3(OnHandlerFailure::Halt);
+    assert_eq!(first.ended, Ok(Ingested::Halted));
+    let asked = db.lock().unwrap().calls.len();
+
+    let again = served_under(
+        &store,
+        &with_payments(&db),
+        &db,
+        (OnHandlerFailure::Halt, no_retries()),
+    );
+
+    assert_eq!(again.ended, Ok(Ingested::Halted));
+    assert!(
+        calls_since(&db, asked).is_empty(),
+        "{:?}",
+        db.lock().unwrap().calls
+    );
+}
+
+/// WHY: deleting the letter is the operator's "move past it"
+/// (dlq-admin.md, an ingester's by decision 14.173): the DLQ admin moves
+/// the ingester past the record the letter is about, then removes the
+/// letter, and the feed's mark with it. The next serve reads the feed
+/// from past that record: it is never read, recorded or lettered again,
+/// and the records after it are recorded.
+#[test]
+fn deleting_the_letter_moves_the_ingester_past_its_record_and_releases_the_feed() {
+    let (_, store, db) = rootless_pi_3(OnHandlerFailure::Park);
+    let registry = with_payments(&db);
+    let [letter] = ingester_letters(&store)[..] else {
+        panic!("one letter kept: {:?}", ingester_letters(&store));
+    };
+    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let sampled = crate::Sampled::at(kernel.time());
+
+    let deleted = kernel.delete_dead_letter(&store, letter, &sampled).ready();
+
+    assert_eq!(
+        deleted.map(|released| released.answer),
+        Ok(crate::Deleted::Removed)
+    );
+    assert_eq!(db.lock().unwrap().held, Some(3), "past pi_3");
+    assert_eq!(store.feed_park_marks(INGESTER).ready(), Ok(vec![]));
+    let asked = db.lock().unwrap().calls.len();
+    let again = served_under(
+        &store,
+        &registry,
+        &db,
+        (OnHandlerFailure::Park, no_retries()),
+    );
+    assert_eq!(again.ended, Ok(Ingested::Stopped));
+    assert!(again.letters.is_empty(), "{:?}", again.letters);
+    assert_eq!(recorded(&store), ["pi_4"]);
+    let read = ["positions", "read 3", "advance 4 from 3", "read 4"];
+    assert_eq!(calls_since(&db, asked), read);
+}
+
+/// WHY: a serve holding a parked feed is not to be restarted for the feed
+/// to move on: deleting its letter wakes it (the runtime's memory), and it
+/// reads the feed again from where the ingester then is, past the record.
+#[test]
+fn a_serve_holding_a_parked_feed_reads_it_again_once_its_letter_is_deleted() {
+    use std::task::{Context, Poll, Waker};
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        rootless: Some(3),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+    let (handle, stop) = angzarr_bus::stop();
+    db.lock().unwrap().stop = Some(handle);
+    let failures = failures(OnHandlerFailure::Park);
+    let kernel = Kernel::new(&registry)
+        .on_retryable(no_retries())
+        .handler_failures(&failures);
+    let ingest = Ingest::new(&store, &kernel);
+    let mut serve = std::pin::pin!(ingest.serve(INGESTER, stop, |_: &Ingesting<'_>| {}));
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(serve.as_mut().poll(&mut cx).is_pending(), "parked");
+    let [letter] = ingester_letters(&store)[..] else {
+        panic!("one letter kept: {:?}", ingester_letters(&store));
+    };
+
+    let sampled = crate::Sampled::at(kernel.time());
+    let deleted = kernel.delete_dead_letter(&store, letter, &sampled).ready();
+    assert!(deleted.is_ok(), "{deleted:?}");
+
+    assert_eq!(
+        serve.as_mut().poll(&mut cx),
+        Poll::Ready(Ok(Ingested::Stopped))
+    );
+    assert_eq!(recorded(&store), ["pi_4"]);
+    assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
+/// WHY: the Captain's ruling for relays, an ingester's feeds alike: a park
+/// holds only its own target. One feed parked by the ingester's bug, the
+/// ingester's other feed is read and recorded to its end.
+#[test]
+fn a_parked_feed_holds_only_itself() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        rootless: Some(3),
+        second: Some(None),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+    let under = ((OnHandlerFailure::Park, no_retries()), false);
+
+    let served = settled(serve_until(&store, &registry, &db, under));
+
+    assert_eq!(served.ended, Ok(Ingested::Stopped));
+    lettered_pi_3(&served);
+    let second: Vec<String> = RECORDS.iter().map(|id| format!("{SECOND}/{id}")).collect();
+    assert_eq!(recorded(&store), second);
+    let db = db.lock().unwrap();
+    assert_eq!((db.held, db.second), (Some(2), Some(Some(4))));
 }
