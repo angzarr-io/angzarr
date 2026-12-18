@@ -650,7 +650,7 @@ impl Catalog {
         listed: &[ComponentDescriptor],
     ) -> Result<(), Misconfigured> {
         if listed.iter().any(|reader| reader.name == name) {
-            return Err(Misconfigured::ComponentRegistered {
+            return Err(Misconfigured::DuplicateComponent {
                 component: name.to_string(),
             });
         }
@@ -693,8 +693,8 @@ impl Catalog {
     /// Refused when `aggregate` is handled somewhere already: here or remote.
     fn free(&self, aggregate: &str) -> Result<(), Misconfigured> {
         match self.is_here(aggregate) || self.is_remote(aggregate) {
-            true => Err(Misconfigured::AlreadyRegistered {
-                aggregate: aggregate.to_string(),
+            true => Err(Misconfigured::DuplicateComponent {
+                component: aggregate.to_string(),
             }),
             false => Ok(()),
         }

@@ -52,7 +52,7 @@ fn a_policy_or_projector_registered_twice_is_refused() {
         .unwrap()
         .handler_projector(&["x"], Named("view"))
         .unwrap();
-    let twice = || Misconfigured::ComponentRegistered {
+    let twice = || Misconfigured::DuplicateComponent {
         component: "audit".to_string(),
     };
     assert_eq!(
@@ -67,7 +67,7 @@ fn a_policy_or_projector_registered_twice_is_refused() {
     );
     assert_eq!(
         registry.handler_projector(&["z"], Named("view")).err(),
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: "view".to_string()
         })
     );
@@ -178,14 +178,14 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     assert!(registry.projectors().is_empty());
     assert_eq!(
         registry.remote("account", Elsewhere).err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "account".to_string()
+        Some(Misconfigured::DuplicateComponent {
+            component: "account".to_string()
         })
     );
     assert_eq!(
         registry.remote("bank", Elsewhere).err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "bank".to_string()
+        Some(Misconfigured::DuplicateComponent {
+            component: "bank".to_string()
         })
     );
 }

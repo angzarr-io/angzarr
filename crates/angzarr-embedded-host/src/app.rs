@@ -213,13 +213,9 @@ pub async fn run_with(
     let builder = configured.stores(Arc::clone(&store)).spawn_on(spawn);
     match builder.start().await {
         Ok(app) => Ok(RunApp { app, store }),
-        // It hosts no bus, so nothing of it is refused at start; a refusal
-        // would be a registration's, as the kernel's own are.
         Err(e) => {
             let _ = store.close().await;
-            Err(HostError::Register {
-                cause: Report::of(&e),
-            })
+            Err(e)
         }
     }
 }
@@ -738,15 +734,15 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// The application, started. Refused ([`Misconfigured::NoSpawner`])
-    /// when it was given no spawner ([`AppBuilder::spawn_on`]), before
+    /// The application, started. Refused ([`HostError::Register`], its
+    /// cause [`Misconfigured::NoSpawner`]) when it was given no spawner ([`AppBuilder::spawn_on`]), before
     /// anything of it runs: its host's children stopped and its stores
     /// closed again first ([`App::shutdown`]). Then each store it resumes
     /// at start ([`AppBuilder::resume_at_start`], by default those
     /// [`Stores::at_start`] names) is opened: one that refuses its open
     /// (migrations pending, a backup it cannot create, damage, a file it
     /// may not open: any [`StoreError`]) fails the start with
-    /// [`Misconfigured::StoreRefused`], carrying the refusal, never
+    /// [`HostError::Store`], carrying the refusal, never
     /// retried, the host's children stopped and its stores closed again
     /// first (decision 14.164, C-1194). Then the outbox entries a crash
     /// left unsent in each of those stores are sent
@@ -765,7 +761,7 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`crate::bus`]); given no bus, the App runs them sync inline and
     /// the start drives the restart read ([`crate::driven`]). A receiver
     /// the bus refuses (a policy whose positions are kept in memory) fails
-    /// the start with the bus's [`Misconfigured`]: no
+    /// the start with the bus's [`Misconfigured`] ([`HostError::Register`]): no
     /// application runs with half its components, the host's children
     /// stopped and its stores closed again first ([`App::shutdown`]).
     ///
@@ -784,7 +780,7 @@ impl<R: Stores> AppBuilder<R> {
     /// Its runtime conditions ([`AppBuilder::runtime_conditions`]) hold
     /// STARTING until all of that is done, and are cleared of it only
     /// then: an application refused at start never reports ready.
-    pub async fn start(self) -> Result<App<R>, Misconfigured> {
+    pub async fn start(self) -> Result<App<R>, HostError> {
         let at_start = match self.at_start {
             Some(keys) => keys,
             None => self.stores.at_start(),
@@ -818,11 +814,15 @@ impl<R: Stores> AppBuilder<R> {
         };
         let Some(spawn) = self.spawn else {
             app.shutdown().await;
-            return Err(Misconfigured::NoSpawner);
+            return Err(HostError::Register {
+                cause: Report::of(&Misconfigured::NoSpawner),
+            });
         };
         if let Err(cause) = app.opened_at_start(&at_start).await {
             app.shutdown().await;
-            return Err(Misconfigured::StoreRefused { cause });
+            return Err(HostError::Store {
+                cause: Report::of(&cause),
+            });
         }
         let sampled = Sampled::at(app.core.time());
         let mut failed = Vec::new();
@@ -834,7 +834,9 @@ impl<R: Stores> AppBuilder<R> {
         app.resumed = failed;
         if let Err(refused) = app.drive_at_start(&at_start).await {
             app.shutdown().await;
-            return Err(refused);
+            return Err(HostError::Register {
+                cause: Report::of(&refused),
+            });
         }
         if let Some((key, planned)) = self.bus {
             let held = app.held_of(&key);
@@ -842,7 +844,9 @@ impl<R: Stores> AppBuilder<R> {
                 Ok((_, watch)) => watch,
                 Err(cause) => {
                     app.shutdown().await;
-                    return Err(Misconfigured::StoreRefused { cause });
+                    return Err(HostError::Store {
+                        cause: Report::of(&cause),
+                    });
                 }
             };
             match crate::bus::start(planned, app.core.clone(), held, watch, &*spawn).await {

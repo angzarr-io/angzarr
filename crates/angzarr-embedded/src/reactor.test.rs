@@ -355,7 +355,7 @@ fn a_reactor_is_registered_by_its_descriptor_and_refused_as_a_reader_is() {
     let named = |component: &str| component.to_string();
     assert_eq!(
         taken,
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: named(BOOKER)
         })
     );
@@ -394,7 +394,7 @@ fn a_reactor_is_registered_by_its_descriptor_and_refused_as_a_reader_is() {
     let policy = crate::toys::policy_descriptor(BOOKER, &["account"], "ledger", &[] as &[&str]);
     assert!(matches!(
         other.reactor(policy, booker).err(),
-        Some(Misconfigured::DescriptorOfAnotherKind { .. })
+        Some(Misconfigured::DescriptorNoKind { .. })
     ));
 }
 

@@ -564,7 +564,7 @@ where
     /// Refused for a name another subscription on the bus has, the
     /// registry's readers' included once [`Bus::registered`] subscribed
     /// them (never two readers of one name)
-    /// ([`Misconfigured::ComponentRegistered`]: the name keys its
+    /// ([`Misconfigured::DuplicateComponent`]: the name keys its
     /// positions), and for a remote source ([`Misconfigured::RemoteSource`]:
     /// its events are its coordinator's). A policy whose positions
     /// are kept in memory is refused too
@@ -609,7 +609,7 @@ where
     /// once, a receiver is the same whether this bus is served or driven,
     /// over any transport.
     /// A receiver subscribed again by name is refused
-    /// ([`Misconfigured::ComponentRegistered`]): a receiver is run in one
+    /// ([`Misconfigured::DuplicateComponent`]): a receiver is run in one
     /// place.
     pub fn registered(&mut self) -> Result<Vec<String>, Misconfigured> {
         use angzarr_bus::Bus as _;
@@ -692,8 +692,8 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
                     let owned = &entry.aggregate;
                     let registered = registry.reads_as(&name);
                     if !registered && (catalog.is_here(owned) || catalog.is_remote(owned)) {
-                        return Err(Misconfigured::AlreadyRegistered {
-                            aggregate: owned.clone(),
+                        return Err(Misconfigured::DuplicateComponent {
+                            component: owned.clone(),
                         });
                     }
                 }
@@ -721,7 +721,7 @@ impl<S: Store + Outbox> angzarr_bus::Dispatch for KernelDispatch<'_, S> {
     }
 
     fn taken(&self, name: &str) -> Misconfigured {
-        Misconfigured::ComponentRegistered {
+        Misconfigured::DuplicateComponent {
             component: name.to_string(),
         }
     }

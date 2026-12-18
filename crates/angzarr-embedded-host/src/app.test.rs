@@ -278,8 +278,8 @@ async fn run_calls_register_for_the_in_process_aggregates() {
             registry
                 .command_handler("player", NoHandler, fixtures::descriptor("player"))
                 .err(),
-            Some(Misconfigured::AlreadyRegistered {
-                aggregate: "player".to_string(),
+            Some(Misconfigured::DuplicateComponent {
+                component: "player".to_string(),
             }),
             "the remote aggregate is registered before register runs"
         );
@@ -536,7 +536,12 @@ async fn an_app_without_a_spawner_is_refused_when_built() {
         .start()
         .await
         .err();
-    assert_eq!(refused, Some(Misconfigured::NoSpawner));
+    assert_eq!(
+        refused,
+        Some(HostError::Register {
+            cause: coded_diagnostic::Report::of(&Misconfigured::NoSpawner)
+        })
+    );
     assert_eq!(stores.closes(), 1, "its stores closed again");
 }
 

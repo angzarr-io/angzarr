@@ -196,8 +196,8 @@ fn a_boxed_command_handler_registers_as_an_aggregate() {
         registry
             .command_handler("ledger", Remote, remote_descriptor())
             .err(),
-        Some(crate::Misconfigured::AlreadyRegistered {
-            aggregate: "ledger".to_string()
+        Some(crate::Misconfigured::DuplicateComponent {
+            component: "ledger".to_string()
         })
     );
 }

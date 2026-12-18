@@ -223,8 +223,8 @@ fn an_aggregate_is_either_local_or_remote_never_both() {
     let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
     let mut registry = registry_with(&coordinator);
     let taken = |aggregate: &str| {
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: aggregate.to_string(),
+        Some(Misconfigured::DuplicateComponent {
+            component: aggregate.to_string(),
         })
     };
     assert_eq!(

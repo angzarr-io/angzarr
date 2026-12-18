@@ -372,7 +372,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(bus::Stopped::of("bookkeeping", &sample_stream())));
     // The escape hatch's refusals, under their spec keys (decision
     // 14.157): a hand-written component's descriptor not found,
-    // undecodable, or of another kind.
+    // or undecodable.
     samples.push(Box::new(Misconfigured::UnknownComponent {
         component: "bookkeeping".to_string(),
     }));
@@ -380,22 +380,12 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         component: "bookkeeping".to_string(),
         ext_err_txt: "failed to decode Protobuf message: invalid wire type".to_string(),
     }));
-    samples.push(Box::new(Misconfigured::DescriptorOfAnotherKind {
-        component: "bookkeeping".to_string(),
-        kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-        expected: "COMPONENT_KIND_POLICY".to_string(),
-    }));
     // The host's wiring refused, under its spec key: an application
     // started without the host's spawner, neither a registration nor a
     // descriptor.
     samples.push(Box::new(Misconfigured::NoSpawner));
-    // A store refusing its open at start, which the spec keys no reason
-    // for (decision 14.164): angzarr-embedded's own code.
     samples.push(Box::new(WriterWedged {
         store: "tenants".to_string(),
-    }));
-    samples.push(Box::new(Misconfigured::StoreRefused {
-        cause: angzarr_ports::StoreError::MigrationsPending { pending: 2 },
     }));
     samples.push(Box::new(DeadlinePassed {
         deadline: std::time::Duration::from_millis(250),
@@ -663,11 +653,8 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
     let component = || sample_aggregate();
     let kind = |k: v1::ComponentKind| k.as_str_name().to_string();
     vec![
-        Misconfigured::AlreadyRegistered {
-            aggregate: component(),
-        },
-        Misconfigured::ComponentRegistered {
-            component: "bookkeeping".to_string(),
+        Misconfigured::DuplicateComponent {
+            component: component(),
         },
         Misconfigured::UpcasterUnknownAggregate {
             aggregate: component(),

@@ -827,7 +827,7 @@ fn a_subscriptions_name_is_its_own() {
     work(&mut bus, &worker, 1).unwrap();
     assert_eq!(
         work(&mut bus, &worker, 1),
-        Err(Misconfigured::ComponentRegistered {
+        Err(Misconfigured::DuplicateComponent {
             component: "worker".to_string()
         })
     );
@@ -872,7 +872,7 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     bus.registered().unwrap();
     assert_eq!(
         bus.subscribe(bookkeeping()).err(),
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: "bookkeeping".to_string()
         })
     );
@@ -901,7 +901,7 @@ fn a_bus_refuses_a_policy_registered_twice_or_of_a_remote_source() {
     bus.subscribe(bookkeeping()).unwrap();
     assert_eq!(
         bus.subscribe(bookkeeping()).err(),
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: "bookkeeping".to_string()
         })
     );
@@ -4779,7 +4779,7 @@ fn a_bus_refuses_a_process_manager_registered_twice_or_of_a_taken_aggregate() {
     bus.registered().unwrap();
     assert_eq!(
         bus.subscribe(onboarding(&Onboarding::default())).err(),
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: ONBOARDING.to_string()
         })
     );
@@ -4791,8 +4791,8 @@ fn a_bus_refuses_a_process_manager_registered_twice_or_of_a_taken_aggregate() {
     let taken = angzarr_bus::Subscription::policy(n(1), taken.unwrap());
     assert_eq!(
         bus.subscribe(taken).err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "ledger".to_string()
+        Some(Misconfigured::DuplicateComponent {
+            component: "ledger".to_string()
         })
     );
 }
@@ -4814,7 +4814,7 @@ fn entry_of(served: &BusPolicy) -> &crate::registry::PolicyEntry {
 fn a_bus_refuses_a_subscription_named_as_a_registry_reader_of_another_kind() {
     let store = MemoryStore::new();
     let refused = |name: &str| {
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: name.to_string(),
         })
     };

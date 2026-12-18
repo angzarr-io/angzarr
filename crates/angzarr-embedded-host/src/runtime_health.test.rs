@@ -234,7 +234,12 @@ async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
 async fn an_app_refused_at_start_never_reports_ready() {
     let builder = App::builder(Arc::new(MemoryStore::new()), registry());
     let conditions = builder.runtime_conditions();
-    assert_eq!(builder.start().await.err(), Some(Misconfigured::NoSpawner));
+    assert_eq!(
+        builder.start().await.err(),
+        Some(crate::HostError::Register {
+            cause: coded_diagnostic::Report::of(&Misconfigured::NoSpawner)
+        })
+    );
     assert!(conditions.holds(RuntimeCondition::Starting));
     assert!(!conditions.statuses().readiness);
 }

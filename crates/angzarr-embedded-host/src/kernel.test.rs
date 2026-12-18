@@ -340,8 +340,8 @@ fn register_is_refused_for_an_aggregate_registered_already() {
         .unwrap();
     assert_eq!(
         host.register(&mut registry),
-        Err(Misconfigured::AlreadyRegistered {
-            aggregate: "player".to_string(),
+        Err(Misconfigured::DuplicateComponent {
+            component: "player".to_string(),
         })
     );
     host.shutdown_blocking();

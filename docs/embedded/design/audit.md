@@ -500,7 +500,7 @@ through its handler (in this process or a child's); or `Remote`, a
 `CoordinatorPort`, a coordinator elsewhere that owns the aggregate's streams:
 a command goes to its `handle` and a fact to its `record`, a client's or
 a reaction's alike, each with its provenance. An aggregate is one or the other, never both
-(`Misconfigured::AlreadyRegistered`). An input for a remote aggregate, the
+(`Misconfigured::DuplicateComponent`). An input for a remote aggregate, the
 application's or a policy's step, is checked and identified here, its
 command id fixed before it leaves so a retry is deduplicated there, then
 handed to the port; nothing of its stream is loaded or written here.

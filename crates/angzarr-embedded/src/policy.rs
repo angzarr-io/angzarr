@@ -870,7 +870,7 @@ fn sourced_events<P: Policy>() -> Vec<(&'static str, String)> {
 /// `policy` as `descriptor`, its generated descriptor, declares it: a
 /// policy's, whose output aggregate is `P`'s target and whose input
 /// aggregates are among `P`'s sources. Refused for a descriptor that is not
-/// a policy's ([`Misconfigured::DescriptorOfAnotherKind`]) and for one
+/// a policy's ([`Misconfigured::DescriptorNoKind`]) and for one
 /// naming another target or a source `P` does not read
 /// ([`Misconfigured::DescriptorNotItsComponent`]): the descriptor of another
 /// policy.

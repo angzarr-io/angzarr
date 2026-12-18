@@ -224,12 +224,8 @@ impl ProcessManagerEntry {
     ) -> Result<ProcessManagerEntry, Misconfigured> {
         super::misconfigured::validate_descriptor(descriptor)?;
         let Some(component_descriptor::Kind::ProcessManager(declared)) = &descriptor.kind else {
-            return Err(Misconfigured::DescriptorOfAnotherKind {
+            return Err(Misconfigured::DescriptorNoKind {
                 component: descriptor.name.clone(),
-                kind: super::misconfigured::kind_of(descriptor)
-                    .as_str_name()
-                    .to_string(),
-                expected: ComponentKind::ProcessManager.as_str_name().to_string(),
             });
         };
         Ok(ProcessManagerEntry {
@@ -388,7 +384,7 @@ impl Registry {
     /// for a descriptor of another aggregate than `D::NAME`
     /// ([`Misconfigured::DescriptorNotItsComponent`]), and for a process
     /// manager's, which takes no command and no fact (decision 14.118;
-    /// [`Misconfigured::DescriptorOfAnotherKind`]): it registers by
+    /// [`Misconfigured::DescriptorNoKind`]): it registers by
     /// [`Registry::process_manager`]; for a command it takes that an
     /// ingester registered here sends
     /// ([`Misconfigured::IngesterSendsCommand`]); and refused, nothing of
@@ -464,7 +460,7 @@ impl Registry {
     /// with. Refused as [`validate_descriptor`](super::validate_descriptor)
     /// refuses it, for a descriptor of another aggregate than `aggregate`,
     /// and for a process manager's, which takes no command and no fact
-    /// (decision 14.118; [`Misconfigured::DescriptorOfAnotherKind`]): one
+    /// (decision 14.118; [`Misconfigured::DescriptorNoKind`]): one
     /// registers by [`Registry::described_process_manager`]; and for a
     /// command it takes that an ingester registered here sends
     /// ([`Misconfigured::IngesterSendsCommand`]). Its streams
@@ -594,9 +590,9 @@ impl Registry {
     /// In the ONE list, in registration order, which is the order the kernel
     /// runs every policy of a source in, for each of its events. Refused for
     /// a descriptor that is not a policy's
-    /// ([`Misconfigured::DescriptorOfAnotherKind`]) or names another target
+    /// ([`Misconfigured::DescriptorNoKind`]) or names another target
     /// than `P`'s ([`Misconfigured::DescriptorNotItsComponent`]), a name
-    /// registered already ([`Misconfigured::ComponentRegistered`]) and a
+    /// registered already ([`Misconfigured::DuplicateComponent`]) and a
     /// remote aggregate's events ([`Misconfigured::RemoteSource`]).
     pub fn policy<P: super::Policy>(
         &mut self,
@@ -617,7 +613,7 @@ impl Registry {
     /// (`ANGZARR_REASON_UNDECLARED_OUTPUT`). In the ONE list, as
     /// [`Registry::policy`] registers one, and refused as it is, and for a
     /// descriptor that is not a policy's
-    /// ([`Misconfigured::DescriptorOfAnotherKind`]).
+    /// ([`Misconfigured::DescriptorNoKind`]).
     pub fn described_policy(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -658,7 +654,7 @@ impl Registry {
     /// Its outputs go to any aggregate, each to the one whose declaration
     /// takes its type. In the ONE list, after the policies registered
     /// before it. Refused for a descriptor that is not a reactor's
-    /// ([`Misconfigured::DescriptorOfAnotherKind`]) or declares it
+    /// ([`Misconfigured::DescriptorNoKind`]) or declares it
     /// idempotent ([`Misconfigured::DescriptorNotItsComponent`]: one
     /// registers by [`Registry::idempotent_reactor`]), no source, a name
     /// registered already and a remote source.
@@ -784,7 +780,7 @@ impl Registry {
     /// it may record. It is run by a serve the host hands its task
     /// ([`Ingest::serve`](super::Ingest::serve)), never inside a call.
     /// Refused for a descriptor that is not an ingester's
-    /// ([`Misconfigured::DescriptorOfAnotherKind`]), a name registered
+    /// ([`Misconfigured::DescriptorNoKind`]), a name registered
     /// already, and sends naming a command an aggregate registered here
     /// takes ([`Misconfigured::IngesterSendsCommand`]): an ingester records
     /// facts only. The check holds whichever registers first: an aggregate
@@ -814,12 +810,12 @@ impl Registry {
     }
 
     /// Refused when a reader of any kind is registered as `name` already
-    /// ([`Misconfigured::ComponentRegistered`]): a reader's position is
+    /// ([`Misconfigured::DuplicateComponent`]): a reader's position is
     /// keyed by its name, so two readers of one name would share one
     /// position, each skipping the events the other handled.
     fn reader_free(&self, name: &str) -> Result<(), Misconfigured> {
         match self.reads_as(name) {
-            true => Err(Misconfigured::ComponentRegistered {
+            true => Err(Misconfigured::DuplicateComponent {
                 component: name.to_string(),
             }),
             false => Ok(()),
@@ -871,7 +867,7 @@ impl Registry {
     /// dead-lettered at once.
     /// To run one caught up from the store instead, see
     /// [`CatchUp`](super::CatchUp). Refused for a descriptor that is not a
-    /// projector's ([`Misconfigured::DescriptorOfAnotherKind`]), no source
+    /// projector's ([`Misconfigured::DescriptorNoKind`]), no source
     /// ([`Misconfigured::NoInputAggregate`]), a name registered already and
     /// a remote source.
     pub fn described_projector(
@@ -1045,10 +1041,8 @@ fn an_aggregates(descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> 
     if kind != ComponentKind::ProcessManager {
         return Ok(());
     }
-    Err(Misconfigured::DescriptorOfAnotherKind {
+    Err(Misconfigured::DescriptorNoKind {
         component: descriptor.name.clone(),
-        kind: kind.as_str_name().to_string(),
-        expected: ComponentKind::Aggregate.as_str_name().to_string(),
     })
 }
 

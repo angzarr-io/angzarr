@@ -492,14 +492,14 @@ async fn dropping_the_app_stops_its_bus() {
 /// cause the host crate's code, the transport's code and its text as data.
 #[test]
 fn a_transport_failure_is_the_stores_unavailable_with_the_transports_code() {
-    let error = super::reported(Misconfigured::ComponentRegistered {
+    let error = super::reported(Misconfigured::DuplicateComponent {
         component: "x".to_string(),
     });
     let angzarr_embedded::StoreError::Unavailable { cause, .. } = error else {
         panic!("unavailable: {error:?}");
     };
     assert_eq!(cause.code, super::TRANSPORT);
-    let code = coded_diagnostic::Diagnostic::code(&Misconfigured::ComponentRegistered {
+    let code = coded_diagnostic::Diagnostic::code(&Misconfigured::DuplicateComponent {
         component: "x".to_string(),
     })
     .to_string();
@@ -1426,13 +1426,11 @@ async fn a_failed_read_of_the_stores_identity_refuses_the_buss_start() {
         .start()
         .await;
 
-    let Err(Misconfigured::StoreRefused { cause }) = started else {
+    let Err(crate::HostError::Store { cause }) = started else {
         panic!("the start is refused on the store's failure");
     };
-    assert!(
-        matches!(cause, angzarr_embedded::StoreError::Unavailable { .. }),
-        "{cause:?}"
-    );
+    let code = coded_diagnostic::Diagnostic::code(&cause);
+    assert_eq!(code, "angzarr-ports-store-unavailable", "{cause:?}");
 }
 
 /// Why (silent-error audit F2): an App given no bus drives its receivers

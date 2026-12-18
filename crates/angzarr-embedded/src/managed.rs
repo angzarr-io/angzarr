@@ -104,7 +104,7 @@ pub trait ProcessManager: State + Sync {
 /// instance built by `fresh`: angzarr-router's table over its state,
 /// folding through [`ProcessManager::apply`] and answering the
 /// descriptor's rules version. Refused for a descriptor that is not a
-/// process manager's ([`Misconfigured::DescriptorOfAnotherKind`]) and for
+/// process manager's ([`Misconfigured::DescriptorNoKind`]) and for
 /// one naming another aggregate than `P::AGGREGATE` or a source `P` does
 /// not read ([`Misconfigured::DescriptorNotItsComponent`]): the descriptor
 /// of another process manager.
@@ -113,12 +113,8 @@ pub(crate) fn described<P: ProcessManager>(
     fresh: impl Fn() -> P + Send + Sync + 'static,
 ) -> Result<ProcessManagerDispatch<P>, Misconfigured> {
     let Some(component_descriptor::Kind::ProcessManager(declared)) = &descriptor.kind else {
-        return Err(Misconfigured::DescriptorOfAnotherKind {
+        return Err(Misconfigured::DescriptorNoKind {
             component: descriptor.name.clone(),
-            kind: super::misconfigured::kind_of(descriptor)
-                .as_str_name()
-                .to_string(),
-            expected: ComponentKind::ProcessManager.as_str_name().to_string(),
         });
     };
     let sources = <P::Sources as EventSources>::sources();

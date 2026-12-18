@@ -466,10 +466,8 @@ fn a_descriptor_of_another_kind_is_refused() {
         registry
             .described_policy(account_descriptor(), hand_built_bookkeeping())
             .err(),
-        Some(Misconfigured::DescriptorOfAnotherKind {
+        Some(Misconfigured::DescriptorNoKind {
             component: "account".to_string(),
-            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            expected: "COMPONENT_KIND_POLICY".to_string(),
         })
     );
     let counting: &'static Counting = Box::leak(Box::default());
@@ -477,10 +475,8 @@ fn a_descriptor_of_another_kind_is_refused() {
         registry
             .described_projector(policy_descriptor("bookkeeping", &[]), counting)
             .err(),
-        Some(Misconfigured::DescriptorOfAnotherKind {
+        Some(Misconfigured::DescriptorNoKind {
             component: "bookkeeping".to_string(),
-            kind: "COMPONENT_KIND_POLICY".to_string(),
-            expected: "COMPONENT_KIND_PROJECTOR".to_string(),
         })
     );
     assert!(registry.catalog().policy_names().next().is_none());

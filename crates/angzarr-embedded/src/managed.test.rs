@@ -436,10 +436,8 @@ fn a_typed_process_manager_registers_by_its_descriptor() {
     let aggregate = crate::toys::generated::<crate::toys::Ledger>();
     assert_eq!(
         refused(aggregate),
-        Some(Misconfigured::DescriptorOfAnotherKind {
+        Some(Misconfigured::DescriptorNoKind {
             component: "ledger".to_string(),
-            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            expected: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
         })
     );
 }
