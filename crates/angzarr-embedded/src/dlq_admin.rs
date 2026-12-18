@@ -27,7 +27,10 @@
 //! (decision 14.168). An ingester's letter that parks its feed (decision
 //! 14.173) moves the ingester past its record first, by its delete or by a
 //! replay that lands, so the record is never read again; then the feed's
-//! mark goes with it, and a serve holding the feed reads it again.
+//! mark goes with it, and a serve holding the feed reads it again. A
+//! letter a self-positioned projector applied before a crash lost its
+//! replay's record is settled from the projector's position
+//! (`Kernel::settle_replays`).
 
 use std::fmt;
 
@@ -316,12 +319,18 @@ impl<'k> Kernel<'k> {
         }
         let handler = letter.source_component.as_str();
         let handled = kept.replayed();
+        // A self-positioned projector holding the letter's events already
+        // applied a replay of it whose record a crash lost (decision
+        // 14.172; `reconcile.rs`): it is settled APPLIED, nothing handed.
+        let applied = self.applied_before(store, &kept).await;
+        let applied = applied.map_err(unavailable)?;
         let replay = match self.registry.kind_of(handler) {
             None => receiver_unknown(letter, sampled),
             // A letter a replay of which landed is handled: the new replay
             // is recorded DUPLICATE and nothing is delivered (decision
             // 14.168; event-receivers.md §4).
             Some(_) if handled => landed(ReplayOutcome::Duplicate, sampled),
+            Some(_) if applied => landed(ReplayOutcome::Applied, sampled),
             Some(_) => self.redeliver(store, &kept, sampled).await?,
         };
         // A landed replay of an ingester's parked feed's letter: the
@@ -1197,6 +1206,9 @@ fn correlation_of(letter: &AngzarrDeadLetter) -> Option<angzarr_proto::v1::Uuid>
         Payload::Undecodable(_) => None,
     }
 }
+
+#[path = "reconcile.rs"]
+mod reconcile;
 
 #[cfg(test)]
 #[path = "dlq_admin.test.rs"]

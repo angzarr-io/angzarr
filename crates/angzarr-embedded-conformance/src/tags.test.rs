@@ -356,16 +356,6 @@ const NO_IN_MEMORY_STORE_IDENTITY: Tag = Tag {
     why: "the in-memory store has no identity, so a store replaced under a projector cannot be told apart; the identity check is proved over SQLite by angzarr-embedded's kept.test.rs",
 };
 
-/// A replay's outcome is recorded by the replay call that hands it
-/// (`Kernel::replay_dead_letter`): no later read of a projector's position
-/// finishes a replay a crash interrupted. The letter stays unreplayed, no
-/// longer holding the stream the projector moved past, and a new replay of
-/// it is resequenced.
-const NO_REPLAY_RECONCILIATION: Tag = Tag {
-    name: "unsupported_replay_reconciliation",
-    why: "a replay's outcome is recorded only by the replay call that hands it; no later position read finishes a replay a crash interrupted, so its letter stays unreplayed",
-};
-
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. Readiness itself is read through
 /// the host, `App::readiness` (readiness.feature).
@@ -581,7 +571,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1277", DIVERGENCE_OWN_POSITION_START),
     ("C-1278", DIVERGENCE_OWN_POSITION_START),
     ("C-1279", NO_IN_MEMORY_STORE_IDENTITY),
-    ("C-1281", NO_REPLAY_RECONCILIATION),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
