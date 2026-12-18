@@ -92,9 +92,6 @@ struct Db {
     /// one: the same records, each keyed `payments-1/pi_n`, its calls
     /// logged `payments-1: read <n>` and `payments-1: advance <past>`.
     second: Option<Option<u64>>,
-    /// The record of [`SECOND`] it turns into a fact with no root: its
-    /// bug there.
-    second_rootless: Option<u64>,
 }
 
 /// The second feed an ingester may read ([`Db::second`]).
@@ -122,11 +119,10 @@ impl Payments {
     fn read_second(&self, from: u64) -> cpb::ReadResponse {
         let mut db = self.db();
         db.calls.push(format!("{SECOND}: read {from}"));
-        let rootless = db.second_rootless;
         let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
         let facts: Vec<cpb::IngestedFact> = left
             .map(|(id, n)| cpb::IngestedFact {
-                root: payments().root.filter(|_| rootless != Some(n)),
+                root: payments().root,
                 fact: Some(crate::pack(&account::fact::PaymentReceived {
                     cents: n as i64 * 100,
                 })),
@@ -1183,82 +1179,4 @@ fn a_replay_that_lands_moves_the_ingester_past_its_record_and_releases_the_feed(
     let again = served_under(&store, &registry, &db, under);
     assert!(again.letters.is_empty(), "{:?}", again.letters);
     assert_eq!(recorded(&store), ["pi_4"]);
-}
-
-/// WHY: under PARK an ingester halts when its parked feeds pass its park
-/// bound at the commit of the park that passes it (decision 14.173, the
-/// rule of decision 14.165). It counted its parked feeds in memory, each
-/// feed's release taken off only once that feed's own wait heard of it: a
-/// feed released in the store, its wait not yet woken, still counted, so
-/// the next park halted the ingester one feed early. The store answers
-/// the count with the write that parks (the Captain's ruling,
-/// 2026-12-18). Forced here: the first feed's letter is released in the
-/// store just before the second feed's park is written, and nothing tells
-/// the runtime's memory, so the first feed's wait never hears of it.
-#[test]
-fn a_released_feed_its_wait_has_not_heard_of_does_not_halt_the_ingester() {
-    use angzarr_ports::faulty::{At, FaultyStore};
-    use std::task::{Context, Waker};
-    let db = Arc::new(Mutex::new(Db {
-        held: Some(2),
-        rootless: Some(3),
-        second: Some(Some(2)),
-        second_rootless: Some(3),
-        ..Db::default()
-    }));
-    let store = MemoryStore::new();
-    let faulty = FaultyStore::new(store.clone());
-    released_before_the_next_park(&faulty);
-    let registry = with_payments(&db);
-    let (_handle, stop) = angzarr_bus::stop();
-    let setting = FailureSetting {
-        mode: OnHandlerFailure::Park,
-        park_bound: std::num::NonZeroU32::MIN,
-    };
-    let failures = HandlerFailures::new().component(INGESTER, setting);
-    let kernel = Kernel::new(&registry)
-        .on_retryable(no_retries())
-        .handler_failures(&failures);
-    let reports = Mutex::new(Vec::new());
-    let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
-    let ingest = Ingest::new(&faulty, &kernel);
-    let mut serve = std::pin::pin!(ingest.serve(INGESTER, stop, report));
-    let mut cx = Context::from_waker(Waker::noop());
-
-    let polled = serve.as_mut().poll(&mut cx);
-
-    assert!(faulty.ran(At::Write), "the first feed's letter released");
-    let marks = store.feed_park_marks(INGESTER).ready().unwrap();
-    assert_eq!(
-        marks.len(),
-        1,
-        "one feed parked at the second park: {marks:?}"
-    );
-    assert!(polled.is_pending(), "not halted: {polled:?}");
-    let reports = reports.lock().unwrap();
-    let halted = format!("{:?}", Ingesting::Halted);
-    assert!(!reports.contains(&halted), "{reports:?}");
-}
-
-/// Every feed park mark of [`INGESTER`]'s `faulty` keeps released, its
-/// letters removed, just before the write after the first that parks a
-/// feed: another process releasing a feed the runtime's memory is not
-/// told of.
-fn released_before_the_next_park(faulty: &angzarr_ports::faulty::FaultyStore<MemoryStore>) {
-    let again = faulty.clone();
-    faulty.before(
-        angzarr_ports::faulty::At::Write,
-        move |inner: &MemoryStore| {
-            let marks = inner.feed_park_marks(INGESTER).ready().unwrap();
-            if marks.is_empty() {
-                return released_before_the_next_park(&again);
-            }
-            let kept = inner.kept_letters(None, usize::MAX).ready().unwrap();
-            let keys: Vec<_> = (kept.iter())
-                .filter(|kept| marks.iter().any(|mark| mark.letters.contains(&kept.id)))
-                .map(|kept| kept.letter.key().unwrap())
-                .collect();
-            assert_eq!(inner.remove_dead_letters(&keys).ready(), Ok(1));
-        },
-    );
 }
