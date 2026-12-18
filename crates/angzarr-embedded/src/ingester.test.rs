@@ -441,3 +441,29 @@ fn a_fact_the_ingester_got_wrong_halts_it_under_halt() {
     assert!(recorded(&store).is_empty());
     assert_eq!(db.lock().unwrap().held, Some(2));
 }
+
+/// C-1301. WHY: an ingester records facts only (decision 14.173): what an
+/// outside system reports has already happened, and a command, which its
+/// destination may refuse, would leave the ingester holding a record
+/// nobody recorded. A declaration whose sends name a command is refused
+/// when it is registered, UNDECLARED_OUTPUT naming the command, and the
+/// ingester is not registered.
+#[test]
+fn an_ingester_whose_sends_name_a_command_is_refused() {
+    use coded_diagnostic::Diagnostic as _;
+    let command = <account::cmd::Withdraw as prost::Name>::full_name();
+    let mut registry = registry();
+    let ingester = Payments { db: Arc::default() };
+    let descriptor = ingester_descriptor(INGESTER, &[payment_received(), command.clone()]);
+
+    let refused = registry
+        .described_ingester(descriptor, ingester)
+        .err()
+        .expect("refused");
+
+    assert_eq!(refused.code(), "ANGZARR_REASON_UNDECLARED_OUTPUT");
+    let named = (refused.args().into_iter())
+        .any(|(name, value)| name == "output_type" && format!("{value:?}").contains(&command));
+    assert!(named, "{refused:?}");
+    assert_eq!(registry.kind_of(INGESTER), None);
+}
