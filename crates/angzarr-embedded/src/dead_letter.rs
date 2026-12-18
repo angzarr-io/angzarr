@@ -80,7 +80,6 @@ use std::sync::Mutex;
 
 use angzarr_proto::v1::angzarr_dead_letter::{Payload, Why};
 use angzarr_proto::v1::{AngzarrDeadLetter, ComponentKind, Cover};
-use angzarr_router::error::CodedError;
 use prost_types::Timestamp;
 
 use super::catalog::Catalog;
@@ -337,10 +336,10 @@ pub(crate) fn why(cause: &Cause, payload: &Payload) -> Why {
             malformed_reason(malformed, named(payload))
         }
         Cause::MalformedReaction { malformed, named } => malformed_reason(malformed, *named),
-        Cause::Kernel(KernelError::Router(error)) => coded(error),
+        Cause::Kernel(KernelError::Router(error)) => error.diagnostic(),
         Cause::Kernel(error) => error
             .as_coded()
-            .map_or_else(|| error.to_wire(), |error| coded(&error)),
+            .map_or_else(|| error.to_wire(), |error| error.diagnostic()),
     })
 }
 
@@ -372,24 +371,20 @@ fn named(payload: &Payload) -> (&str, &str) {
 fn malformed_reason(malformed: &Malformed, named: (&str, &str)) -> angzarr_proto::v1::Diagnostic {
     let (aggregate, command_type) = named;
     let naming = |reason: AngzarrReason| {
-        coded(&route::spec_coded(
+        route::spec_coded(
             reason,
             [
                 (args::AGGREGATE.to_string(), aggregate.to_string()),
                 (args::COMMAND_TYPE.to_string(), command_type.to_string()),
             ],
-        ))
+        )
+        .diagnostic()
     };
     match malformed {
         Malformed::NoRoot | Malformed::BadRoot { .. } => naming(AngzarrReason::PolicyCommandNoRoot),
         Malformed::UnknownAggregate { .. } => naming(AngzarrReason::PolicyCommandUnknownAggregate),
         other => other.to_wire(),
     }
-}
-
-/// `error` as angzarr's wire `Diagnostic`: its key and its extras as text args.
-fn coded(error: &CodedError) -> angzarr_proto::v1::Diagnostic {
-    angzarr_proto::v1::Diagnostic::with_text_args(error.code.clone(), error.extras.clone())
 }
 
 /// Dead letters kept in memory, whole and as their lines: for tests.

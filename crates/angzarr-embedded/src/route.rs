@@ -440,14 +440,20 @@ pub(crate) fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
     diagnostic.to_wire().flat_args()
 }
 
-/// The router's `error` as a report: its key, its args.
+/// The router's `error` as a report: its key, its args, then the errors
+/// it lists, if any, as its `errors` list, each a report the same way.
 pub(crate) fn report(error: &CodedError) -> Report {
-    error
-        .extras
-        .iter()
-        .fold(Report::new(error.code.clone()), |report, (name, value)| {
-            report.arg(name.clone(), value.as_str())
-        })
+    let keyed = (error.extras.iter())
+        .fold(Report::new(error.code.clone()), |keyed, (name, value)| {
+            keyed.arg(name.clone(), value.as_str())
+        });
+    match error.errors.as_slice() {
+        [] => keyed,
+        errors => {
+            let listed: Vec<Report> = errors.iter().map(report).collect();
+            keyed.arg("errors", coded_diagnostic::Arg::list(&listed))
+        }
+    }
 }
 
 // ------------------------------------------------------------- the table
