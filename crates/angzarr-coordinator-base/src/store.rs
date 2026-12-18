@@ -22,8 +22,8 @@
 //!
 //! A cascade (a failure, then each in its wake) is coded under its own
 //! `angzarr-ports-store-cascade`, with the status its first error is coded
-//! under, and each of its errors listed ([`Coded::listed`]), coded as it is
-//! alone: on gRPC, one `ErrorInfo` each, in order.
+//! under, and each of its errors listed ([`Coded::errors`]), coded as it is
+//! alone: on gRPC, the status's `DiagnosticList`, in order.
 
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
