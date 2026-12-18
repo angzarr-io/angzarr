@@ -324,6 +324,9 @@ fn nothing_delivered(w: &mut Coordinator) {
     if w.subscribed.is_some() {
         return crate::tests::subscriptions::refused_delivered_nothing(w);
     }
+    if w.reactors.declared() {
+        return crate::tests::reactors::sent_nothing(w);
+    }
     let def = w.policies.last().expect("a policy");
     let source = def.inputs[0].clone();
     let outputs: Vec<String> = crate::tests::policy::locked(&def.script)

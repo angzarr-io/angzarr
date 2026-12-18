@@ -201,6 +201,9 @@ pub(crate) struct Coordinator {
     /// delivery_configurations.feature's: the configuration a scenario
     /// runs in, switched mid-scenario.
     pub(crate) configured: crate::tests::delivery_configurations::Configured,
+    /// reactor_delivery.feature's reactors, its trigger and the cursor
+    /// its delivery reads from (decision 14.173).
+    pub(crate) reactors: crate::tests::reactors::Reactors,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -380,6 +383,7 @@ impl Coordinator {
             lost: Default::default(),
             caught: Default::default(),
             configured: Default::default(),
+            reactors: Default::default(),
         }
     }
 
@@ -740,6 +744,7 @@ impl Coordinator {
         if self.caught.inline || self.configured.registered {
             self.register_projectors(&mut registry);
         }
+        self.reactors.register(&mut registry);
         for def in &self.policies {
             if self.readied.on_bus(&def.name) {
                 continue;

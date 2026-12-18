@@ -338,23 +338,6 @@ const UNBOUND_OWN_POSITION: Tag = Tag {
     why: "a self-positioned projector (decision 14.172) is built and unit-tested, but no step binding drives one yet",
 };
 
-/// A reactor (decision 14.173), the event handler that may do I/O: built
-/// in angzarr-embedded (`reactor.rs`, on a policy's step, its tests
-/// `reactor.test.rs`: a DELIVER verdict asked with the trigger's key
-/// before the effect (C-1289), SKIP running none and sending what it
-/// carries (C-1290), a failed verdict under SKIP, PARK and HALT (C-1291),
-/// an unset verdict or a DELIVER carrying outputs refused (C-1292), a
-/// trigger handed again verdicted again and an output resent recorded
-/// once (C-1293), an idempotent reactor never asked and run at every
-/// delivery (C-1294), a restart handed nothing it handled (C-1295), an
-/// undeclared output of React or of SKIP refused (C-1296)), but no step
-/// binding drives a reactor yet.
-const UNBOUND_REACTOR: Tag = Tag {
-    name: "unbound_reactor",
-    why:
-        "the reactor (decision 14.173) is built and unit-tested, but no step binding drives one yet",
-};
-
 /// An ingester (decision 14.173, draft): built in angzarr-embedded
 /// (`ingester.rs`, its tests `ingester.test.rs`: its position asked before
 /// anything is read and read from, a record read again answered
@@ -597,18 +580,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1286", UNBOUND_OWN_POSITION),
     ("C-1287", UNBOUND_OWN_POSITION),
     ("C-1288", UNBOUND_OWN_POSITION),
-    // decision 14.173: reactor_delivery.feature
-    ("C-1289", UNBOUND_REACTOR),
-    ("C-1290", UNBOUND_REACTOR),
-    ("C-1291#1", UNBOUND_REACTOR),
-    ("C-1291#2", UNBOUND_REACTOR),
-    ("C-1291#3", UNBOUND_REACTOR),
-    ("C-1292", UNBOUND_REACTOR),
-    ("C-1293", UNBOUND_REACTOR),
-    ("C-1294", UNBOUND_REACTOR),
-    ("C-1295", UNBOUND_REACTOR),
-    ("C-1296", UNBOUND_REACTOR),
-    // ingester_delivery.feature
+    // decision 14.173: ingester_delivery.feature
     ("C-1297", UNBOUND_INGESTER),
     ("C-1298", UNBOUND_INGESTER),
     ("C-1299", UNBOUND_INGESTER),
