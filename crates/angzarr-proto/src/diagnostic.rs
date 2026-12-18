@@ -4,7 +4,7 @@
 //! line and a wrapped fold failure's `cause` arg all use.
 
 use crate::v1::diagnostic_arg::Value;
-use crate::v1::{Diagnostic, DiagnosticArg};
+use crate::v1::{Diagnostic, DiagnosticArg, DiagnosticList};
 
 impl DiagnosticArg {
     /// A text arg.
@@ -20,6 +20,16 @@ impl DiagnosticArg {
         Self {
             name: name.into(),
             value: Some(Value::Nested(cause)),
+        }
+    }
+
+    /// An arg that is an ordered list of errors, even of one.
+    pub fn list(name: impl Into<String>, items: impl IntoIterator<Item = Diagnostic>) -> Self {
+        Self {
+            name: name.into(),
+            value: Some(Value::List(DiagnosticList {
+                items: items.into_iter().collect(),
+            })),
         }
     }
 }
@@ -41,7 +51,9 @@ impl Diagnostic {
 
     /// The args as text pairs, in order: a number as its decimal text, a
     /// nested cause as its code under the arg's name and each of its own
-    /// args under `<name>.<arg>`, recursively. An arg with no value is
+    /// args under `<name>.<arg>`, recursively, and a list of errors as its
+    /// length under its name (`[2]`) and each error a cause under
+    /// `<name>.<index>` (diagnostics.md §5). An arg with no value is
     /// dropped.
     pub fn flat_args(&self) -> Vec<(String, String)> {
         let mut flat = Vec::new();
@@ -50,20 +62,30 @@ impl Diagnostic {
                 Some(Value::Text(text)) => flat.push((arg.name.clone(), text.clone())),
                 Some(Value::Int(n)) => flat.push((arg.name.clone(), n.to_string())),
                 Some(Value::Uint(n)) => flat.push((arg.name.clone(), n.to_string())),
-                Some(Value::Nested(cause)) => {
-                    flat.push((arg.name.clone(), cause.code.clone()));
-                    flat.extend(
-                        cause
-                            .flat_args()
-                            .into_iter()
-                            .map(|(inner, value)| (format!("{}.{inner}", arg.name), value)),
-                    );
+                Some(Value::Nested(cause)) => flatten_cause(&mut flat, &arg.name, cause),
+                Some(Value::List(list)) => {
+                    flat.push((arg.name.clone(), format!("[{}]", list.items.len())));
+                    for (i, error) in list.items.iter().enumerate() {
+                        flatten_cause(&mut flat, &format!("{}.{i}", arg.name), error);
+                    }
                 }
-                Some(Value::List(_)) | None => {}
+                None => {}
             }
         }
         flat
     }
+}
+
+/// `cause` under `name` onto `flat`: its code, then its args under
+/// `<name>.`.
+fn flatten_cause(flat: &mut Vec<(String, String)>, name: &str, cause: &Diagnostic) {
+    flat.push((name.to_string(), cause.code.clone()));
+    flat.extend(
+        cause
+            .flat_args()
+            .into_iter()
+            .map(|(inner, value)| (format!("{name}.{inner}"), value)),
+    );
 }
 
 #[cfg(test)]

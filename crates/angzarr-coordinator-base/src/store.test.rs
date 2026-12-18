@@ -454,10 +454,10 @@ fn a_cascade_has_its_firsts_status_and_lists_each_error_coded_alone() {
     assert_eq!(coded.code, Code::Aborted);
     assert_eq!(
         coded.listed,
-        [
-            ("errors.0".to_string(), Coded::from(&conflict)),
-            ("errors.1".to_string(), Coded::from(&rollback)),
-        ]
+        [(
+            "errors".to_string(),
+            vec![Coded::from(&conflict), Coded::from(&rollback)]
+        )]
     );
     let keys: Vec<&str> = coded.each().into_iter().map(|c| c.key.as_str()).collect();
     assert_eq!(

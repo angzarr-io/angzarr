@@ -146,20 +146,17 @@ fn a_listed_error_is_one_errorinfo_each_in_order() {
         "outer",
         [("errors".to_string(), "[2]".to_string())],
     )
-    .with_listed([
-        (
-            "errors.0".to_string(),
+    .with_listed(
+        "errors",
+        [
             Coded::new(
                 Code::Aborted,
                 "first",
                 [("at".to_string(), "3".to_string())],
             ),
-        ),
-        (
-            "errors.1".to_string(),
             Coded::new(Code::Aborted, "then", []),
-        ),
-    ]);
+        ],
+    );
     let status = status(&listed);
     assert_eq!(status.code(), tonic::Code::Aborted);
     assert_eq!(status.message(), "outer");

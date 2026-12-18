@@ -187,8 +187,8 @@ fn a_coded_is_the_wire_diagnostic() {
 }
 
 /// A diagnostic with a list of errors is coded with the list's length in
-/// its args and each error listed, coded as it is alone and named by its
-/// place: a transport whose item is one flat map (gRPC's `ErrorInfo`) then
+/// its args and each error listed under the list's name, coded as it is
+/// alone: a transport whose item is one flat map (gRPC's `ErrorInfo`) then
 /// carries one item per error, in order, rather than an encoding inside
 /// one.
 #[test]
@@ -206,26 +206,24 @@ fn a_list_of_errors_is_its_length_and_each_error_listed_in_order() {
         coded.args,
         args([("at", "7"), ("errors", "[2]")]).into_iter().collect()
     );
-    type Listed<'c> = (&'c str, &'c str, Vec<(String, String)>);
+    type Listed<'c> = (&'c str, Vec<(&'c str, Vec<(String, String)>)>);
     let listed: Vec<Listed> = (coded.listed.iter())
-        .map(|(place, c)| {
-            (
-                place.as_str(),
-                c.key.as_str(),
-                c.args.clone().into_iter().collect(),
-            )
+        .map(|(name, errors)| {
+            let each = errors
+                .iter()
+                .map(|c| (c.key.as_str(), c.args.clone().into_iter().collect()));
+            (name.as_str(), each.collect())
         })
         .collect();
     assert_eq!(
         listed,
-        [
-            (
-                "errors.0",
-                "first",
-                args([("cause", "io"), ("cause.errno", "5")])
-            ),
-            ("errors.1", "then", vec![]),
-        ]
+        [(
+            "errors",
+            vec![
+                ("first", args([("cause", "io"), ("cause.errno", "5")])),
+                ("then", vec![]),
+            ]
+        )]
     );
     let keys: Vec<&str> = coded.each().into_iter().map(|c| c.key.as_str()).collect();
     assert_eq!(keys, ["outer", "first", "then"]);
