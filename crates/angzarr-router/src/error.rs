@@ -174,6 +174,10 @@ pub struct CodedError {
     pub grpc: GrpcCode,
 }
 
+/// The name a failure's list of errors travels under, as its
+/// `Diagnostic`'s list arm.
+const ERRORS: &str = "errors";
+
 /// The fully-qualified type name a type URL names: what follows its last
 /// `/`, whatever the prefix, or the whole URL when it has none. The one
 /// reader of an incoming type's name: a refusal's key, and the crate's
@@ -458,7 +462,19 @@ impl CodedError {
     /// `cause.<arg>`), and the errors its list arm holds as
     /// [`errors`](Self::errors), each under `grpc` too.
     pub fn from_diagnostic(grpc: GrpcCode, diagnostic: &angzarr_proto::v1::Diagnostic) -> Self {
-        Self::coded(&diagnostic.code, diagnostic.flat_args(), grpc)
+        use angzarr_proto::v1::diagnostic_arg::Value;
+        let (lists, args): (Vec<_>, Vec<_>) = (diagnostic.typed_args.iter().cloned())
+            .partition(|arg| matches!(arg.value, Some(Value::List(_))));
+        let scalar = angzarr_proto::v1::Diagnostic {
+            code: diagnostic.code.clone(),
+            typed_args: args,
+        };
+        let errors = (lists.iter()).flat_map(|arg| match &arg.value {
+            Some(Value::List(list)) => list.items.as_slice(),
+            _ => &[],
+        });
+        Self::coded(&diagnostic.code, scalar.flat_args(), grpc)
+            .with_errors(errors.map(|error| Self::from_diagnostic(grpc, error)))
     }
 
     /// The gRPC status message: the reason key itself (decision 14.37).
@@ -466,16 +482,19 @@ impl CodedError {
         &self.code
     }
 
-    /// This error as a key and args (types.proto, the diagnostic region).
+    /// This error as a key and args (types.proto, the diagnostic region):
+    /// its extras as text, then the errors it lists, if any, as its
+    /// `errors` list arm, each in order and typed the same way.
     pub fn diagnostic(&self) -> angzarr_proto::v1::Diagnostic {
-        angzarr_proto::v1::Diagnostic {
-            code: self.code.clone(),
-            typed_args: self
-                .extras
-                .iter()
-                .map(|(name, value)| angzarr_proto::v1::DiagnosticArg::text(name, value))
-                .collect(),
+        let mut wire =
+            angzarr_proto::v1::Diagnostic::with_text_args(self.code.clone(), self.extras.clone());
+        if !self.errors.is_empty() {
+            wire.typed_args.push(angzarr_proto::v1::DiagnosticArg::list(
+                ERRORS,
+                self.errors.iter().map(CodedError::diagnostic),
+            ));
         }
+        wire
     }
 
     /// A command or fact whose type URL reaches no registered handler
@@ -614,8 +633,9 @@ impl CodedError {
 
 /// In process too, an error shows as its code then its args, ` name=value`
 /// each, a wrapped cause flattened as on the wire, a value quoted where it
-/// would not parse back ([`write_value`]); never English (decision 14.37,
-/// owner's clarification of 2026-10-29).
+/// would not parse back ([`write_value`]), then the errors it lists, each
+/// as it shows, in order, in brackets (` errors=[a x=1, b]`); never English
+/// (decision 14.37, owner's clarification of 2026-10-29).
 impl std::fmt::Display for CodedError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.code)?;
@@ -623,7 +643,17 @@ impl std::fmt::Display for CodedError {
             write!(f, " {name}=")?;
             write_value(f, value)?;
         }
-        Ok(())
+        if self.errors.is_empty() {
+            return Ok(());
+        }
+        write!(f, " {ERRORS}=[")?;
+        for (i, error) in self.errors.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            write!(f, "{error}")?;
+        }
+        f.write_str("]")
     }
 }
 
@@ -681,7 +711,8 @@ pub fn map_handler_error(err: HandlerError) -> CodedError {
 /// handler's own decision, so a handler answering either under a key of
 /// its own has a bug: INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its
 /// key the `cause` (the status's name when it has none), its args
-/// `cause.<arg>`, and `cause.status` the status's name. An
+/// `cause.<arg>`, `cause.status` the status's name, and the errors it
+/// listed its own. An
 /// INVALID_ARGUMENT under one of the router's own keys
 /// ([`AngzarrReason`]) is the router's answer, and it and every other
 /// status pass as answered.
@@ -699,7 +730,7 @@ pub fn own_status(error: CodedError) -> CodedError {
     };
     let mut args = error.extras;
     args.insert("status".to_string(), status.to_string());
-    CodedError::bug(cause, args)
+    CodedError::bug(cause, args).with_errors(error.errors)
 }
 
 /// Runs a business handler, answering its panic as a bug
