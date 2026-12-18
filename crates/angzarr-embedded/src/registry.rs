@@ -389,8 +389,10 @@ impl Registry {
     /// ([`Misconfigured::DescriptorNotItsComponent`]), and for a process
     /// manager's, which takes no command and no fact (decision 14.118;
     /// [`Misconfigured::DescriptorOfAnotherKind`]): it registers by
-    /// [`Registry::process_manager`]; and refused, nothing of it kept, for
-    /// an upcaster [`Registry::upcast_with`] refuses.
+    /// [`Registry::process_manager`]; for a command it takes that an
+    /// ingester registered here sends
+    /// ([`Misconfigured::IngesterSendsCommand`]); and refused, nothing of
+    /// it kept, for an upcaster [`Registry::upcast_with`] refuses.
     pub fn register<D: Aggregate>(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -430,6 +432,7 @@ impl Registry {
             .chain(D::Fact::type_urls())
             .map(|url| super::payload::type_name(&url).to_string())
             .collect();
+        self.no_ingester_sends(&descriptor)?;
         self.catalog.list_aggregate(descriptor, current, upcaster)?;
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
@@ -462,7 +465,9 @@ impl Registry {
     /// refuses it, for a descriptor of another aggregate than `aggregate`,
     /// and for a process manager's, which takes no command and no fact
     /// (decision 14.118; [`Misconfigured::DescriptorOfAnotherKind`]): one
-    /// registers by [`Registry::described_process_manager`]. Its streams
+    /// registers by [`Registry::described_process_manager`]; and for a
+    /// command it takes that an ingester registered here sends
+    /// ([`Misconfigured::IngesterSendsCommand`]). Its streams
     /// are dispatched like any
     /// aggregate's; with no typed [`Aggregate`] behind it, what a chain recorded
     /// of it is its pages alone ([`Recorded::events`](super::Recorded::events)
@@ -496,6 +501,7 @@ impl Registry {
                     .to_string(),
             });
         }
+        self.no_ingester_sends(&descriptor)?;
         let description = self.catalog.list_aggregate(descriptor, Vec::new(), None)?;
         let handler = Handler {
             dispatch: Box::new(handler),
@@ -781,7 +787,8 @@ impl Registry {
     /// ([`Misconfigured::DescriptorOfAnotherKind`]), a name registered
     /// already, and sends naming a command an aggregate registered here
     /// takes ([`Misconfigured::IngesterSendsCommand`]): an ingester records
-    /// facts only. Any other type its sends name it may not record is
+    /// facts only. The check holds whichever registers first: an aggregate
+    /// registered after the ingester is refused the same way. Any other type its sends name it may not record is
     /// refused as it answers it, its bug.
     pub fn described_ingester(
         &mut self,
@@ -806,6 +813,27 @@ impl Registry {
             handler: Arc::new(ingester),
         });
         Ok(self)
+    }
+
+    /// Refused when an ingester registered here sends a command the
+    /// aggregate `descriptor` declares takes
+    /// ([`Misconfigured::IngesterSendsCommand`], naming the ingester and
+    /// the command): [`Registry::described_ingester`]'s check, made when
+    /// the aggregate registers after the ingester.
+    fn no_ingester_sends(&self, descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
+        let Some(component_descriptor::Kind::Aggregate(aggregate)) = &descriptor.kind else {
+            return Ok(());
+        };
+        let takes = |sent: &&String| (aggregate.commands.iter()).any(|c| &c.type_name == *sent);
+        for ingester in &self.ingesters {
+            if let Some(command) = ingester.sends.iter().find(takes) {
+                return Err(Misconfigured::IngesterSendsCommand {
+                    component: ingester.name.clone(),
+                    output_type: command.clone(),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The ingester registered as `name`.

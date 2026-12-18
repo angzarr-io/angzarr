@@ -47,56 +47,38 @@ angzarr code starts its own runtime.
   - Nothing it holds is `'static`, so none of it can move into a spawned task.
 - `Kernel::handle` calls `handle_refusable`, then `handle_checked`, then
   `chain`. `chain`:
-  1. builds one `Run<'k>`, the whole chain's mutable state: the `queue` of
-     streams to settle, `recorded: Recorded` (every step's books and
-     histories) and `letters: &CallLetters` (one dead-letter sink for the
-     call);
-  2. runs `Run::origin` (dedupe, load, decide, write) on the caller's future;
-  3. runs `Run::settle`: for every queued stream, `settle_stream` (policies)
-     then `settle_managers` (process managers), until the queue is empty;
-  4. runs `finish`, then `run_projectors` (`project_all`) for every
-     registry projector.
-- The caller awaits all of it. `Handled::Applied(Recorded)` carries every
-  book of the chain; `Failure::Downstream` and `Failure::Projection` carry
-  failures of components other than the one called.
-- **A policy step.** `Run::run_policy` calls `react`, then `orders`, which is
-  `PolicyComponent::react` in-process through angzarr-router's
-  `DynPolicyComponent`. Then `deliver`, `output`, `step` and `attempt`:
-  - a local target is decided in the same future (`coordinator::decide` over
-    the target's `DynCommandHandler`) and written through the `StorePort`;
-  - a remote target is reached through `forward` (`CoordinatorPort`).
-  - `StorePort::write` appends the target's events, then writes each
-    handler's positions in a write of its own (`write_positions`, through
-    the crate's one `step_write`): owner-scoped, each mark conditional on
-    the position its run holds. Two writes, but one future, one store handle
-    and one `Run`.
-  - There is no outbox on the inline policy path. A crash between the
-    target's write and the position's is recovered by derived-id dedupe.
-- **A process-manager step**, `Run::settle_managers`, runs inline in the same
-  `Run`, with an outbox: its outputs are written with the instance's append
-  and sent after. A registry holding a process manager over a store with no
-  outbox is refused (`KernelError::ProcessManagerWithoutOutbox`).
-- **Inline projectors**, `Kernel::project_all` over `Registry::projectors()`:
-  - each keeps a position per (projector, stream), written through the same
-    `step_write` as every other reader's (`StorePort::write_mark`), and is handed
-    a committed book from its position, the events between read from the
-    store first: at least once, in stream order;
-  - a failure is the caller's `Failure::Projection`; a dead-lettered failure
-    moves the mark with its letter under SKIP, or for an event that does
-    not decode; under PARK and HALT the letter, kept where the mark stays,
-    holds the stream, and a halted projector is handed nothing (decision
-    14.163); a retryable failure not retried, with no letter, holds the
-    stream in the runtime's memory until a later run lands (decision
-    14.165).
+  1. builds one `Run<'k>`, the step's mutable state: `recorded: Recorded`
+     (the books and histories it wrote) and `letters: &CallLetters` (one
+     dead-letter sink for the call);
+  2. runs `Run::origin` (dedupe, load, decide, write) on the caller's
+     future;
+  3. runs `finish`, which hands a SIMPLE call's named projectors what the
+     call committed (`project_waited`). Every other reader, policy,
+     process manager or projector, the registry's included, is the bus's
+     (decision 14.171; §2.2).
+- The caller awaits its own step and its named projectors.
+  `Handled::Applied(Recorded)` carries the call's books; a named
+  projector's failure is the call's
+  (`KernelError::SyncProjectionFailed`), its decision committed.
 - **A sync call's named projectors** (`Kernel::handle_sync`) are handed the
-  call's books through `sync::Waited::project`, guarded by
-  `sync::guarded_dispatch` (`catch_unwind`), and their position moves past
-  what they answered, so the stream's next commit does not hand those events
-  again.
-- `Kernel::resume` sends what a process manager's outbox still owes, re-runs
-  what each policy and process manager owes from its position, then catches
-  every registered projector up from its own. It is the inline path's only
-  recovery.
+  call's books through `sync::Waited::project` (`project_named`,
+  `project_committed`), guarded by `sync::guarded_dispatch`
+  (`catch_unwind`): each from its position, the events between read from
+  the store first, its mark moved past what it answered
+  (`StorePort::write_mark`, through the crate's one `step_write`), so the
+  stream's next commit does not hand those events again.
+- **No bus given, the bus is driven on the caller's call.** An App with no
+  bus (angzarr-embedded-host `driven.rs`) reads the store's change feed
+  for a cursor before the call and, once the kernel has answered, drives
+  the bus from it (`Bus::drive`, `angzarr_bus::Hub::drive`) until it is
+  quiet: the registry's policies, process managers and projectors run in
+  the caller's future, by the same handlers a served bus runs
+  (`angzarr-embedded`'s `Driver`: driven, a failure leaves the work owed,
+  never retried or held). A reaction's failure is not the caller's.
+- `Kernel::resume` sends what a process manager's outbox still owes
+  (`Run::relay_owed`); what else a crash left owed is run by the bus when
+  an event of its stream next arrives, or at a catch-up an operator
+  triggers (`Kernel::catch_up`).
 
 ### 2.2 The other paths
 
@@ -109,10 +91,33 @@ angzarr code starts its own runtime.
   - The hub keeps per-(subscription, stream) marks in lanes:
     `Positions::marks` is read once per serve, and `CreditGate` admits by
     `OrderingKey` up to `Credit`, all inside ONE `serve` future (no spawn).
-  - `Kernel::react_served` and `relay_served` (`served.rs`) follow the
-    outbox design for a bus policy, through the one outbox path a process
-    manager's outputs take (`Run::relay_entries`, `StorePort::clear_entry`); `Kernel::project_served` handles a
-    projector's item, its mark written by the hub.
+  - Every receiver is the bus's (decision 14.171): the registry's,
+    subscribed by `Bus::registered`, and any `BusPolicy` or projector
+    subscribed beside them. Served or driven (§2.1), the handlers are the
+    same.
+  - **A policy step**, `Kernel::react_served` (`served.rs`), follows the
+    outbox design: `Run::orders` (`PolicyComponent::react` in-process
+    through angzarr-router's `DynPolicyComponent`, its outputs checked and
+    stamped), written to the outbox with the policy's position past the
+    trigger in one write (`StorePort::write_managed`), then relayed
+    through the one outbox path a process manager's outputs take
+    (`Run::relay_entries`, `Run::send_owed`, `Run::sent`,
+    `StorePort::clear_entry`):
+    - a local target is decided in the same future (`coordinator::decide`
+      over the target's `DynCommandHandler`) and written through the
+      `StorePort`;
+    - a remote target is reached through `forward` (`CoordinatorPort`).
+    - An output left owed holds only its target; it is sent again at the
+      owner's next step (`Run::relay_owed_first`), when its subscription is
+      next opened (`Kernel::relay_served`), and on the host's clock
+      (`Kernel::resend_owed`).
+  - **A process-manager step**, `Kernel::manage_served`, is served as a
+    policy's is: its events, its position and its outputs' outbox entries
+    in one write, then each output sent. A registry holding a process
+    manager over a store with no outbox is refused
+    (`KernelError::ProcessManagerWithoutOutbox`).
+  - `Kernel::project_served` handles a projector's item, its mark written
+    by the hub.
   - A subscription reports where it stands, served by a running serve or
     not and the streams a failure holds (`angzarr_bus::Standing`,
     `Bus::standing`): its part of the component's readiness (decision
@@ -128,22 +133,21 @@ angzarr code starts its own runtime.
     public call builds a borrowed `Kernel<'_>` over the core.
   - `off_worker` wraps a call in `tokio::task::block_in_place` when
     `business_may_block`.
-  - **The App hosts the bus.** `AppBuilder::bus_over(transport, subscriptions)`
+  - **The App hosts the bus.** `AppBuilder::bus_over(transport)`
     (a transport that also publishes, such as angzarr-bus-nats'
     `NatsTransport` over the host's client) or
-    `AppBuilder::bus_from_store(every, subscriptions)`; its serve is a task
+    `AppBuilder::bus_from_store(every)`; its serve is a task
     handed to the host's spawner (`AppBuilder::spawn_on`). It is offered over
     one store (an `Arc` of the host's adapter). `App::readiness` is each
     component's readiness (BEHIND from the bus, DEGRADED and UNDELIVERED
     from the store's letter counts), never its health, which stays SERVING;
     `App::shutdown` drains it first (`Shutdown::bus`).
-  - **`AppBuilder::start` returns `Result<App, Misconfigured>`**: it resumes
-    the owed inline work, then builds the bus and subscribes every
-    subscription; a subscription the bus refuses (one the registry runs
-    inline, a reader-name clash, a policy whose positions are in memory)
+  - **`AppBuilder::start` returns `Result<App, Misconfigured>`**: it
+    resumes each store (`Kernel::resume`), then builds the bus and
+    subscribes the registry's receivers; a subscription the bus refuses
     fails the start, the App stopped again first.
-  - Registry projectors run inline; only bus subscriptions run on the App's
-    bus.
+  - Given no bus, the App drives one on each call (§2.1); given one, the
+    same receivers are served on its task.
   - `App::serve_in` narrows `Handled` to the
     `CommandHandlerCoordinatorService.Handle` answer.
 - **The host's children** (`host.rs`, `remote.rs`):
@@ -188,11 +192,11 @@ angzarr code starts its own runtime.
 
 | # | What is shared | Between | Symbol |
 |---|---|---|---|
-| X1 | One future and one `Run` (queue, `Recorded`, `CallLetters`) | the called aggregate, every policy and process manager it sets off, every target, every projector | `Kernel::chain`, `Run` |
+| X1 | One future: an App given no bus drives every receiver on the caller's call | the called aggregate, every policy, process manager and projector its events reach, every target | `Bus::drive` (angzarr-embedded-host `driven.rs`) |
 | X2 | One `&Registry` read by all components, the targets' `DynCommandHandler` called directly | policy to target | `Run::attempt` through `coordinator::decide` |
-| X3 | One store handle (`StorePort`) writing several components' rows in one call sequence | the target's events, then the policy's position | `StorePort::write` |
+| X3 | One store handle (`StorePort`) writing several components' rows in one step | the policy's outbox entries and position, then the target's events, then the entry cleared | `StorePort::write_managed`, `StorePort::write`, `StorePort::clear_entry` |
 | X4 | The caller's answer carries other components' outcomes | caller and downstream components | `Handled::books`, `Failure::Downstream`, `Failure::Projection` |
-| X5 | An inline projector runs in the caller's future: its position is its own, but its run and its failure are the caller's | projector and command | `project_all` |
+| X5 | A SIMPLE call's named projector runs in the caller's future: its position is its own, but its run and its failure are the caller's | projector and command | `Kernel::project_waited`, `sync::Waited::project` |
 | X6 | Rust-only metadata beside Describe | registry and component | `PolicyEntry::declared`, `DescribedProjector`, `name()`/`sources()` on the router traits |
 | X7 | A source's upcaster called inside the policy's run | the source aggregate's upcaster and the policy | `Run::parts` through `Catalog::upcast_pages` |
 | X8 | `Arc<Mutex<..>>` lanes inside the hub, shared by every instance of a subscription | within one component | `Hub` internals |
@@ -561,9 +565,11 @@ they are brought to those keys when S2 takes them to main.
 In place:
 
 - the App hosts a bus (`AppBuilder::bus_over`, `bus_from_store`;
-  `App::caught_up`), and `AppBuilder::start` fails on a refused bus (§2.2);
-- every inline projector keeps a position per stream through the shared
-  `step_write`, and is caught up from it (§2.1);
+  `App::catch_up`), and `AppBuilder::start` fails on a refused bus (§2.2);
+- every receiver, the registry's projectors included, is the bus's
+  (decision 14.171), driven on the call when the App hosts no bus (§2.1),
+  and every projector keeps a position per stream through the shared
+  `step_write`;
 - a sync call's named projectors are handed the call's books from their
   positions, and their marks move past what they answered (§2.1).
 
@@ -586,10 +592,11 @@ Remains:
   - `CatchUp` is reimplemented over a hub subscription, its API unchanged
     (Q8).
 - **The kernel and the App:**
-  - `Kernel::project_all` and `project_book` go;
+  - the kernel's in-call projector path (`Kernel::project_waited`,
+    `project_named`, `project_book`) goes;
   - a sync call's named projectors are called through
     `LocalProjectorCoordinatorService`;
-  - unnamed projectors are fed by the bus only; `Failure::Projection` goes;
+  - `Failure::Projection` goes;
   - an App that registers projectors and hosts no bus is refused when built
     (D5);
   - the App's bus is offered per store key, its builder API unchanged
@@ -634,8 +641,10 @@ Remains:
     `App::serve_in` becomes the tonic server of the same trait
     (angzarr-embedded-serve).
 - **Removed:**
-  - `Run::settle`, `settle_stream`, `settle_managers`, `run_policy`, `react`,
-    `deliver`, `output`, `step` and `attempt` on the caller's future;
+  - the driven bus's run of policies and process managers on the
+    caller's future (`Bus::drive`, angzarr-embedded-host `driven.rs`), and
+    the relay deciding a target in the owner's future (`Run::sent`,
+    `step` and `attempt` through `coordinator::decide`);
   - `Registry::policy` beside `BusPolicy` ("never both" becomes one
     registration);
   - `Kernel::resume`, which becomes start-up catch-up per task (Q8);
@@ -708,7 +717,7 @@ crates, plus the conformance crates.
 | crested-wrongness, the rest: projectors moved onto the bus, an outbox for inline policies, Handle answering its own stream, `Kernel::resume` removed | **In S4 and S5** (D5). |
 | unsent-transfer (1) `Any.value` as `Bytes`; (2) no clone of pages no upcast rule names | In place. Fan-out of one `EventBook` to N task inboxes shares each payload's one allocation. |
 | unsent-transfer (3): NATS publish forwards the stored bytes | Independent of this work (angzarr-bus-nats); it needs `Publish` to take bytes, which is the owner's call. |
-| unsent-transfer (4): filter delivery by `type_url` before upcast | **After S5**, in the task's dispatcher, where it belongs once (the handler's declared inputs come from Describe, D4). Before then it would edit the delivery paths S4 and S5 rewrite (`settle_stream`, `project_all`, `Kernel::project_served`, the hub's dispatch). |
+| unsent-transfer (4): filter delivery by `type_url` before upcast | **After S5**, in the task's dispatcher, where it belongs once (the handler's declared inputs come from Describe, D4). Before then it would edit the delivery paths S4 and S5 rewrite (`Kernel::react_served`, `Kernel::manage_served`, `Kernel::project_served`, `Kernel::project_waited`, the hub's dispatch). |
 
 **Order:**
 

@@ -335,7 +335,7 @@ fn futures_ready<F: std::future::Future>(future: F) -> F::Output {
 /// the App's): a subscription's first serve catches nothing up (its
 /// restart cursor starts at the feed's position), so a test commits what
 /// its handlers are to be handed once they are served.
-async fn served(standing: Option<Standing>, names: &[&str]) {
+pub(crate) async fn served(standing: Option<Standing>, names: &[&str]) {
     let standing = standing.expect("it serves a bus");
     let all = async {
         for name in names {
@@ -844,14 +844,14 @@ type Polled = angzarr_embedded::angzarr_bus::StoreTransport<
 /// A transport down for its first opens (each refused, as a broker that
 /// cannot be reached refuses), then delivering from the store it is over.
 #[derive(Clone)]
-struct Flaky {
+pub(crate) struct Flaky {
     down: Arc<Mutex<u32>>,
     up: &'static Polled,
 }
 
 impl Flaky {
     /// Over `store`, down for its first `down` opens.
-    fn over(store: &MemoryStore, down: u32) -> Flaky {
+    pub(crate) fn over(store: &MemoryStore, down: u32) -> Flaky {
         // Leaked, for the test's life: the store transport borrows its
         // store and its timer.
         let store: &'static MemoryStore = Box::leak(Box::new(store.clone()));

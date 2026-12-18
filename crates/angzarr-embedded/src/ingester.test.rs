@@ -621,6 +621,35 @@ fn an_ingester_whose_sends_name_a_command_is_refused() {
     assert_eq!(registry.kind_of(INGESTER), None);
 }
 
+/// C-1301. WHY: the refusal of an ingester whose sends name a command
+/// must not depend on the order of registration: an ingester registered
+/// before the aggregate taking that command would otherwise pass, and
+/// send it as a fact nobody records. The aggregate registered after it is
+/// refused, UNDECLARED_OUTPUT naming the ingester and the command, and is
+/// not registered.
+#[test]
+fn an_aggregate_taking_a_command_an_ingester_sends_is_refused() {
+    use coded_diagnostic::Diagnostic as _;
+    let command = <account::cmd::Withdraw as prost::Name>::full_name();
+    let mut registry = Registry::new();
+    let ingester = Payments { db: Arc::default() };
+    let descriptor = ingester_descriptor(INGESTER, &[payment_received(), command.clone()]);
+    (registry.described_ingester(descriptor, ingester)).expect("no aggregate takes it yet");
+
+    let upcaster = crate::Upcaster::new("account-upcaster", "account");
+    let refused = crate::toys::register::<crate::toys::Account>(&mut registry, upcaster)
+        .expect_err("refused");
+
+    assert_eq!(refused.code(), "ANGZARR_REASON_UNDECLARED_OUTPUT");
+    let named = |arg: &str, wanted: &str| {
+        (refused.args().into_iter())
+            .any(|(name, value)| name == arg && format!("{value:?}").contains(wanted))
+    };
+    assert!(named("output_type", &command), "{refused:?}");
+    assert!(named("component", INGESTER), "{refused:?}");
+    assert_eq!(registry.kind_of("account"), None);
+}
+
 /// WHY: the ingester records a position only when Advance asks, after
 /// every fact before it is recorded (decision 14.173, the projector's
 /// rule): a crash between the facts and the advance reads them again,
