@@ -549,6 +549,7 @@ fn a_malformed_book_is_refused_as_handle_refuses_it() {
 /// What the projector answers when its view store is down.
 fn view_store_down() -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR".to_string(),
         extras: [("cause".to_string(), "VIEW_STORE_UNAVAILABLE".to_string())]
             .into_iter()

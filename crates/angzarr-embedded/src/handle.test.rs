@@ -3758,6 +3758,7 @@ impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
     }
     async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
         Err(CodedError {
+            errors: Vec::new(),
             code: self.0.to_string(),
             extras: Default::default(),
             grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
@@ -3884,6 +3885,7 @@ impl crate::angzarr_router::router::CommandHandler for PickyLedger {
     }
     async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
         Err(CodedError {
+            errors: Vec::new(),
             code: "TOY_PICKY".to_string(),
             extras: Default::default(),
             grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
@@ -3979,6 +3981,7 @@ impl crate::angzarr_router::router::CommandHandler for RefusesAll {
 /// A business status with no typed refusal, `TOY_REFUSED`.
 fn toy_refused() -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: "TOY_REFUSED".to_string(),
         extras: Default::default(),
         grpc: crate::angzarr_router::error::GrpcCode::FailedPrecondition,
@@ -4591,6 +4594,7 @@ impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
             .and_then(|cover| cover.root.clone());
         if root == Some(two_ledgers_root(0)) {
             return Err(CodedError {
+                errors: Vec::new(),
                 code: "toy-ledger-fault".to_string(),
                 extras: Default::default(),
                 grpc: crate::angzarr_router::error::GrpcCode::Internal,
@@ -4883,6 +4887,7 @@ fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
     /// The ledger's handler faulting (INTERNAL): its bug.
     fn faults() -> crate::angzarr_router::error::HandlerError {
         CodedError {
+            errors: Vec::new(),
             code: "toy-ledger-fault".to_string(),
             extras: Default::default(),
             grpc: crate::angzarr_router::error::GrpcCode::Internal,

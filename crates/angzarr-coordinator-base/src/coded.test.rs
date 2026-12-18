@@ -186,13 +186,11 @@ fn a_coded_is_the_wire_diagnostic() {
     );
 }
 
-/// A diagnostic with a list of errors is coded with the list's length in
-/// its args and each error listed under the list's name, coded as it is
-/// alone: a transport whose item is one flat map (gRPC's `ErrorInfo`) then
-/// carries one item per error, in order, rather than an encoding inside
-/// one.
+/// Why: a cascade's errors are each an error, read as one; a diagnostic
+/// with a list of errors is coded with each error listed, coded as it is
+/// alone, and its args hold no count or indexed text of them.
 #[test]
-fn a_list_of_errors_is_its_length_and_each_error_listed_in_order() {
+fn a_list_of_errors_is_each_error_listed_in_order_never_in_the_args() {
     let report = Report::new("outer").arg("at", 7u64).arg(
         "errors",
         Arg::list(&[
@@ -202,51 +200,39 @@ fn a_list_of_errors_is_its_length_and_each_error_listed_in_order() {
     );
     let coded = Coded::from_diagnostic(Code::Aborted, &report);
     assert_eq!(coded.key, "outer");
-    assert_eq!(
-        coded.args,
-        args([("at", "7"), ("errors", "[2]")]).into_iter().collect()
-    );
-    type Listed<'c> = (&'c str, Vec<(&'c str, Vec<(String, String)>)>);
-    let listed: Vec<Listed> = (coded.listed.iter())
-        .map(|(name, errors)| {
-            let each = errors
-                .iter()
-                .map(|c| (c.key.as_str(), c.args.clone().into_iter().collect()));
-            (name.as_str(), each.collect())
-        })
+    assert_eq!(coded.args, args([("at", "7")]).into_iter().collect());
+    let listed: Vec<(&str, Vec<(String, String)>)> = (coded.errors.iter())
+        .map(|c| (c.key.as_str(), c.args.clone().into_iter().collect()))
         .collect();
     assert_eq!(
         listed,
-        [(
-            "errors",
-            vec![
-                ("first", args([("cause", "io"), ("cause.errno", "5")])),
-                ("then", vec![]),
-            ]
-        )]
+        [
+            ("first", args([("cause", "io"), ("cause.errno", "5")])),
+            ("then", vec![]),
+        ]
     );
-    let keys: Vec<&str> = coded.each().into_iter().map(|c| c.key.as_str()).collect();
-    assert_eq!(keys, ["outer", "first", "then"]);
 }
 
-/// A flat transport (a dead-letter line, a log) carries a list as
-/// `coded_diagnostic::display` writes it: its length under its name, then
-/// each error as a wrapped cause under `<name>.<index>`, every error kept.
+/// Why: where text is all there is (a wrapped cause's args), a list is
+/// one value, its errors in order as they would be read: never a count
+/// and indexed args a reader must put back together.
 #[test]
-fn flat_args_write_a_list_as_its_length_then_each_error_by_index() {
+fn flat_args_write_a_list_as_its_errors_in_brackets() {
     let report = Report::new("outer").arg(
         "errors",
         Arg::list(&[Report::new("first").arg("at", 3u64), Report::new("then")]),
     );
-    assert_eq!(
-        flat_args(&report),
-        args([
-            ("errors", "[2]"),
-            ("errors.0", "first"),
-            ("errors.0.at", "3"),
-            ("errors.1", "then"),
-        ])
-    );
+    assert_eq!(flat_args(&report), args([("errors", "[first at=3, then]")]));
+}
+
+/// Why: a log line shows every error a coded error lists, in order.
+#[test]
+fn a_coded_displays_the_errors_it_lists_in_brackets() {
+    let coded = Coded::new(Code::Aborted, "outer", args([("at", "7")])).with_errors([
+        Coded::new(Code::Aborted, "first", args([("n", "1")])),
+        Coded::new(Code::Aborted, "then", []),
+    ]);
+    assert_eq!(coded.to_string(), "outer at=7 errors=[first n=1, then]");
 }
 
 /// The owner's ruling (2026-12-17): on the wire a list of errors is the

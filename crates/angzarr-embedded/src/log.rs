@@ -121,6 +121,13 @@
 //!   and, for a failed one, its code ([`REASON`]) and its code and args
 //!   ([`ERROR`]).
 //!
+//! - a self-positioned projector's letters a crash left unsettled (a
+//!   replay it applied, its record lost; decision 14.172) that a
+//!   readiness read could not settle: the store failed, or the projector
+//!   could not say where it is. The letters stay, settled at the next
+//!   ask. At warn under [`LETTER`], naming the projector ([`COMPONENT`])
+//!   and the failure's code ([`REASON`]).
+//!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
 //!   14.164): at error under [`CHILD`], naming the component
@@ -310,6 +317,18 @@ pub(crate) fn halted(handler: &str, bound: u32, parked: usize) {
         park_bound = bound,
         parked = parked,
         "an event handler halted by its failure setting",
+    );
+}
+
+/// `handler`'s letters a crash left unsettled (a replay it applied, its
+/// record lost) not settled now, failing with `failure`: they stay as
+/// they are, settled at the next ask.
+pub(crate) fn replays_unsettled(handler: &str, failure: &dyn Diagnostic) {
+    tracing::warn!(
+        target: LETTER,
+        component = %handler,
+        reason = %failure.code(),
+        "a replay a crash interrupted not settled",
     );
 }
 

@@ -875,3 +875,51 @@ async fn a_park_marks_read_answers_what_it_read_before_its_meantime() {
     let fresh = store.park_marks("toy-handler").await.unwrap();
     assert_eq!(fresh.len(), 1, "the meantime ran once, and its park landed");
 }
+
+/// The nth replay record fails, recording nothing, and no other: what a
+/// crash between a replay's delivery and its record leaves (a
+/// self-positioned projector applied the event, the letter is unreplayed).
+/// Guards the window being untestable: a caller's reconciliation of it
+/// needs the record lost while the delivery landed.
+#[tokio::test]
+async fn the_nth_replay_record_fails_and_records_nothing() {
+    use angzarr_ports::{Replay, ReplayOutcome};
+    let store: FaultyStore<MemoryStore> = FaultyStore::default();
+    let letters = [dead_letter(
+        stream(),
+        DeadLetterAt::Sequence(0),
+        "balances",
+        2,
+    )];
+    store
+        .write(Write {
+            dead_letters: &letters,
+            ..Write::by("balances")
+        })
+        .await
+        .unwrap();
+    let id = store.kept_letters(None, 1).await.unwrap()[0].id;
+    let replay = Replay {
+        replayed_at: Default::default(),
+        outcome: ReplayOutcome::Applied,
+        outcome_at: None,
+        why: None,
+        warnings: Vec::new(),
+        preview: None,
+        held_by: None,
+    };
+    store.fail_replay_record(2);
+    assert_eq!(
+        store.record_replay(id, &replay).await,
+        Ok(true),
+        "the first"
+    );
+    assert_eq!(
+        store.record_replay(id, &replay).await,
+        Err(injected()),
+        "the second fails"
+    );
+    let kept = store.kept_letter(id).await.unwrap().expect("kept");
+    assert_eq!(kept.replays.len(), 1, "the failed one recorded nothing");
+    assert_eq!(store.record_replay(id, &replay).await, Ok(true), "the next");
+}

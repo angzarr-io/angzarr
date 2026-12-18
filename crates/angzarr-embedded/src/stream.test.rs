@@ -1033,6 +1033,7 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
 /// router does not know), with status `grpc`.
 fn own(grpc: GrpcCode) -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: "PLAYER_BROKE".to_string(),
         extras: Default::default(),
         grpc,
@@ -1043,6 +1044,7 @@ fn own(grpc: GrpcCode) -> CodedError {
 /// INTERNAL.
 fn router_own(code: &str) -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: code.to_string(),
         extras: Default::default(),
         grpc: GrpcCode::Internal,
