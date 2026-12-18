@@ -628,7 +628,7 @@ impl Registry {
     /// own `ReactorVerdict`, as `descriptor`, its generated descriptor,
     /// declares it: its name, its sources and its `sends`. Run on a
     /// policy's step ([`Reacting`](super::reactor::Reacting)): before each
-    /// effect on a trigger, its verdict is asked; DELIVER
+    /// effect, its trigger's or a refusal's, its verdict is asked; DELIVER
     /// runs the effect, SKIP sends the outputs the verdict carries instead.
     /// Its outputs go to any aggregate, each to the one whose declaration
     /// takes its type. In the ONE list, after the policies registered

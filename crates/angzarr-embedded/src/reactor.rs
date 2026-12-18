@@ -14,9 +14,9 @@
 //! trigger's. What differs is [`Reacting`], what the step calls in place of
 //! a policy's React and ReactToRefusal:
 //!
-//! - **The verdict step.** Before every effect on a trigger, ONE step
-//!   takes a verdict, handed the trigger and its key
-//!   exactly as the effect would be. DELIVER runs the effect; SKIP runs
+//! - **The verdict step.** Before every effect, the trigger's or the
+//!   refusal's, ONE step takes a verdict, handed the trigger or the
+//!   refusal and its key exactly as the effect would be. DELIVER runs the effect; SKIP runs
 //!   none, and the outputs the verdict carries are the step's answer, sent
 //!   under their usual reaction ids. A verdict that fails is the step's
 //!   failure, retried and then handled under the failure setting, as an
@@ -171,7 +171,9 @@ impl PolicyComponent for Reacting {
         }
     }
 
-    /// The effect (`ReactorService.ReactToRefusal`) on the refusal `req`.
+    /// The verdict on the refusal `req`, then its effect
+    /// (`ReactorService.ReactToRefusal`) on DELIVER, or the verdict's
+    /// outputs on SKIP.
     async fn react_to_refusal(
         &self,
         req: &angzarr_router::pb::RefusedCommand,
@@ -180,7 +182,11 @@ impl PolicyComponent for Reacting {
             key: refusal_key(req, &self.name),
             refusal: Some(req.clone()),
         };
-        self.effects.react_to_refusal(&refusal).await
+        let cause = cpb::verdict_request::Cause::Refusal(refusal.clone());
+        match self.judged(cause).await? {
+            Judged::Deliver => self.effects.react_to_refusal(&refusal).await,
+            Judged::Skip(outputs) => Ok(cpb::ReactResponse { outputs }),
+        }
     }
 }
 
