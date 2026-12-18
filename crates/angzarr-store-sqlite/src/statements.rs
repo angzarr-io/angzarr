@@ -897,6 +897,22 @@ pub(crate) fn feed_park_marks(owner: &str) -> SelectStatement {
         .to_owned()
 }
 
+/// Row `(count(*))`: how many streams `owner` has parked, one per
+/// stream its park marks name.
+pub(crate) fn parked_streams(owner: &str) -> SelectStatement {
+    let [domain, edition, root] = ParkMarks::KEY;
+    let streams = Query::select()
+        .columns([domain, edition, root])
+        .distinct()
+        .from(ParkMarks::Table)
+        .cond_where(Expr::col(ParkMarks::Component).eq(owner))
+        .to_owned();
+    Query::select()
+        .expr(Func::count(Expr::col(Asterisk)))
+        .from_subquery(streams, Alias::new("parked"))
+        .to_owned()
+}
+
 /// Row `(id)`: the letter kept under `key`.
 pub(crate) fn letter_id(key: DeadLetterKey<'_>) -> SelectStatement {
     Query::select()

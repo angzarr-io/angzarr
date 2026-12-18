@@ -466,7 +466,8 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
     assert_eq!(
         store.write(with_position).await,
         Ok(Written {
-            next_sequence: Some(0)
+            next_sequence: Some(0),
+            parked_streams: None,
         }),
         "an empty append beside a position"
     );
@@ -1027,7 +1028,8 @@ pub async fn a_write_lands_its_events_and_positions_together<S: Store>(store: S)
             })
             .await,
         Ok(Written {
-            next_sequence: Some(2)
+            next_sequence: Some(2),
+            parked_streams: None,
         })
     );
     assert_eq!(
@@ -1081,7 +1083,8 @@ pub async fn a_position_only_write_is_a_step_with_no_stream<S: Store>(store: S) 
     assert_eq!(
         store.write(Write::marks("order-wallet", &positions)).await,
         Ok(Written {
-            next_sequence: None
+            next_sequence: None,
+            parked_streams: None,
         })
     );
     assert_eq!(store.position(k1).await, Ok(3));
@@ -2157,7 +2160,8 @@ pub async fn only_a_fork_makes_an_edition<S: Store>(store: S) {
             })
             .await,
         Ok(Written {
-            next_sequence: Some(1)
+            next_sequence: Some(1),
+            parked_streams: None,
         }),
         "a fork makes the edition, with a position on its stream"
     );
@@ -3901,6 +3905,70 @@ where
         "every stream parked, with its mark"
     );
     assert_eq!(store.park_marks("auditor").await, Ok(vec![]));
+}
+
+/// A write of `owner`'s keeping `letters` and parking `stream` by each:
+/// what it answers.
+async fn parked_by<S: EventStore>(
+    store: &S,
+    owner: &str,
+    stream: StreamRef<'_>,
+    letters: &[DeadLetter],
+) -> Written {
+    let parks: Vec<Park<'_>> = (0..letters.len())
+        .map(|letter| Park { stream, letter })
+        .collect();
+    let write = Write {
+        dead_letters: letters,
+        parks: &parks,
+        ..Write::by(owner)
+    };
+    store.write(write).await.unwrap()
+}
+
+/// Why: a handler's park bound is judged on how many streams it has
+/// parked at the commit of the write that parks one (decision 14.165),
+/// and a count read after the write misses what lands between: another of
+/// its letters released there leaves it one short, and the halt is lost.
+/// So the write that parks answers the count, taken atomically with it
+/// (the Captain's ruling, 2026-12-18): exactly the owner's parked
+/// streams at commit, the one it parks among them; one stream however
+/// many letters park it; never another component's; a stream released
+/// before it not counted. A write that parks nothing answers none.
+pub async fn a_park_write_answers_its_owners_parked_streams_at_commit<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let (s, t, u) = (
+        main_stream("order", 1),
+        main_stream("order", 2),
+        main_stream("order", 3),
+    );
+    let letter =
+        |stream, n: u8, owner| dead_letter(stream, DeadLetterAt::Sequence(n.into()), owner, n);
+    let parked = |written: Written| written.parked_streams;
+    let first = parked_by(&store, "summary", s, &[letter(s, 1, "summary")]).await;
+    assert_eq!(parked(first), Some(1), "the stream it parks");
+    let other = parked_by(&store, "auditor", s, &[letter(s, 1, "auditor")]).await;
+    assert_eq!(parked(other), Some(1), "its owner's alone");
+    let again = parked_by(&store, "summary", s, &[letter(s, 2, "summary")]).await;
+    assert_eq!(parked(again), Some(1), "a stream, not its letters");
+    let second = parked_by(&store, "summary", t, &[letter(t, 1, "summary")]).await;
+    assert_eq!(parked(second), Some(2), "every stream it has parked");
+    let released = [letter(s, 1, "summary"), letter(s, 2, "summary")];
+    let keys: Vec<DeadLetterKey<'_>> = released.iter().map(|l| l.key().unwrap()).collect();
+    assert_eq!(store.remove_dead_letters(&keys).await, Ok(2));
+    let third = parked_by(&store, "summary", u, &[letter(u, 1, "summary")]).await;
+    assert_eq!(parked(third), Some(2), "a stream released before it is not");
+    let unparked = Write {
+        dead_letters: &[letter(u, 2, "summary")],
+        ..Write::by("summary")
+    };
+    assert_eq!(
+        store.write(unparked).await.map(parked),
+        Ok(None),
+        "parks none"
+    );
 }
 
 /// An ingester's letter about a record of its feed: at the no-origin place
@@ -6196,6 +6264,7 @@ macro_rules! store_contract {
             a_write_removes_its_owners_letters_by_id_with_its_marks_or_not_at_all,
             a_landed_replay_is_recorded_beside_its_letter_and_stops_it_counting,
             a_park_lands_its_letter_in_its_owners_mark_with_its_write,
+            a_park_write_answers_its_owners_parked_streams_at_commit,
             a_landed_replay_or_a_removal_takes_its_letter_out_of_its_mark,
             a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
             a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
