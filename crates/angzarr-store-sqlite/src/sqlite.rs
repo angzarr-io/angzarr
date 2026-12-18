@@ -1151,21 +1151,40 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(parks)
     }
 
-    /// Put `write`'s parks, each by its letter as kept (keep-first).
+    /// Put `write`'s parks, on streams and on feeds, each by its letter as
+    /// kept (keep-first).
     async fn put_parks(&mut self, write: &Write<'_>) -> Result<(), StoreError> {
         for park in write.parks {
-            let Some(letter) = write.dead_letters.get(park.letter) else {
+            let Some(id) = self.kept_id(write.dead_letters.get(park.letter)).await? else {
                 continue;
             };
-            let found = self.rows(statements::letter_id(letter.key()?)).await?;
-            let Some(row) = found.first() else {
-                continue;
-            };
-            let id: i64 = row.try_get(0).map_err(unavailable)?;
-            let put = statements::put_park(LetterId(id.unsigned_abs()), write.owner, park.stream);
+            let put = statements::put_park(id, write.owner, park.stream);
             self.execute(put).await?;
         }
+        for park in write.feed_parks {
+            let Some(id) = self.kept_id(write.dead_letters.get(park.letter)).await? else {
+                continue;
+            };
+            self.execute(statements::put_feed_park(id, write.owner, park))
+                .await?;
+        }
         Ok(())
+    }
+
+    /// The id `letter` is kept under, if it is.
+    async fn kept_id(
+        &mut self,
+        letter: Option<&DeadLetter>,
+    ) -> Result<Option<LetterId>, StoreError> {
+        let Some(letter) = letter else {
+            return Ok(None);
+        };
+        let found = self.rows(statements::letter_id(letter.key()?)).await?;
+        let Some(row) = found.first() else {
+            return Ok(None);
+        };
+        let id: i64 = row.try_get(0).map_err(unavailable)?;
+        Ok(Some(LetterId(id.unsigned_abs())))
     }
 
     /// Replay rows, `(letter, n, replayed_at, outcome, outcome_at,
@@ -1622,7 +1641,8 @@ impl DeadLetterStore for SqliteStore {
 
     /// One `BEGIN IMMEDIATE` transaction: the letter found, its latest
     /// replay read, the replay kept in its place if it is pending, else
-    /// after it, and a landed one's letter taken out of its park mark.
+    /// after it, and a landed one's letter taken out of its park mark, a
+    /// stream's or a feed's.
     async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
         self.conn
             .written(async |ex| {
@@ -1633,6 +1653,7 @@ impl DeadLetterStore for SqliteStore {
                 ex.execute(statements::put_replay(id, n, replay)?).await?;
                 if replay.outcome.landed() {
                     ex.execute(statements::remove_park(id)).await?;
+                    ex.execute(statements::remove_feed_park(id)).await?;
                 }
                 Ok(true)
             })
@@ -1677,8 +1698,28 @@ impl DeadLetterStore for SqliteStore {
         Ok(marks)
     }
 
-    async fn feed_park_marks(&self, _owner: &str) -> Result<Vec<FeedParkMark>, StoreError> {
-        Ok(Vec::new())
+    async fn feed_park_marks(&self, owner: &str) -> Result<Vec<FeedParkMark>, StoreError> {
+        let found = self
+            .conn
+            .moment(async |moment| moment.rows(statements::feed_park_marks(owner)).await)
+            .await?;
+        let mut marks: Vec<FeedParkMark> = Vec::new();
+        for row in &found {
+            let feed: String = row.try_get(0).map_err(unavailable)?;
+            let id: i64 = row.try_get(3).map_err(unavailable)?;
+            let id = LetterId(id.unsigned_abs());
+            match marks.last_mut() {
+                Some(mark) if mark.feed == feed => mark.letters.push(id),
+                // By id, ascending: a mark's positions are its first letter's.
+                _ => marks.push(FeedParkMark {
+                    feed,
+                    held: row.try_get(1).map_err(unavailable)?,
+                    past: row.try_get(2).map_err(unavailable)?,
+                    letters: vec![id],
+                }),
+            }
+        }
+        Ok(marks)
     }
 }
 

@@ -51,6 +51,7 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0015 | Each follower's place in the change feed (`feed_cursors`): the bus's restart cursor. |
 | 0016 | The park marks (`park_marks`): the letters that park a receiver's stream, beside its position. |
 | 0017 | The store's identity (`store_identity`), made again by an import. |
+| 0018 | The feed park marks (`feed_park_marks`): the letters that park an ingester's feed, with where it holds the feed and the position past the failing record. |
 
 A letter written again under a key already kept leaves the kept letter
 unchanged (keep-first, decision 14.162; `put_dead_letter` in
