@@ -79,7 +79,7 @@ pub(crate) struct ProjectorEntry {
 /// dispatches it, held in the registry's one list in registration order;
 /// its dispatch shared, so the bus that feeds it holds the registry's own.
 /// A reactor's dispatch is its [`Reacting`](super::reactor::Reacting): its
-/// effect, in a policy's React's place.
+/// verdict, then its effect, in a policy's React's place.
 #[derive(Clone)]
 pub(crate) struct PolicyEntry {
     pub(crate) dispatch: Arc<dyn DynPolicyComponent>,
@@ -627,8 +627,10 @@ impl Registry {
     /// I/O, written as angzarr-router's `ReactorComponent` and serving its
     /// own `ReactorVerdict`, as `descriptor`, its generated descriptor,
     /// declares it: its name, its sources and its `sends`. Run on a
-    /// policy's step ([`Reacting`](super::reactor::Reacting)), its effect
-    /// in React's place. Its outputs go to any aggregate, each to the one whose declaration
+    /// policy's step ([`Reacting`](super::reactor::Reacting)): before each
+    /// effect on a trigger, its verdict is asked; DELIVER
+    /// runs the effect, SKIP sends the outputs the verdict carries instead.
+    /// Its outputs go to any aggregate, each to the one whose declaration
     /// takes its type. In the ONE list, after the policies registered
     /// before it. Refused for a descriptor that is not a reactor's
     /// ([`Misconfigured::DescriptorOfAnotherKind`]) or declares it
@@ -650,12 +652,14 @@ impl Registry {
 
     /// Register `reactor` (decision 14.173), declared idempotent by
     /// `descriptor`, its generated descriptor: every effect it runs
-    /// tolerates running again, so it implements no verdict, and every
-    /// delivery, a redelivery included, runs its effect. Otherwise as
+    /// tolerates running again, so it implements no verdict, and its
+    /// runtime answers DELIVER in the verdict's place, with no call
+    /// ([`Delivers`](super::reactor::Delivers)); every delivery, a
+    /// redelivery included, runs its effect. Otherwise as
     /// [`Registry::reactor`] registers one, and refused as it is, but for a
     /// descriptor NOT declaring it idempotent
-    /// ([`Misconfigured::DescriptorNotItsComponent`]): it must implement a
-    /// verdict.
+    /// ([`Misconfigured::DescriptorNotItsComponent`]): its verdict could
+    /// not be asked.
     pub fn idempotent_reactor(
         &mut self,
         descriptor: ComponentDescriptor,
