@@ -24,19 +24,46 @@
 //!    read again is answered DUPLICATE;
 //! 4. **advance**: `IngesterService.Advance` past what was read, from the
 //!    position read, once every fact is recorded.
+//!
+//! Its failures (docs/design/ingesters.md §4):
+//!
+//! - **a Read or a Positions that fails** holds the feed, read again
+//!   after the retry delay, reported; never dead-lettered, since no record
+//!   failed. An advance refused with a sequencing fault
+//!   (`ANGZARR_REASON_POSITION_MOVED`, `_DISCONTINUOUS`, `_CONFLICT`, as a
+//!   self-positioned projector's) asks the ingester where it is, and the
+//!   feed is read again from its answer;
+//! - **a fact its destination fails to record** (retryable) is retried
+//!   under the kernel's retry policy, then dead-lettered (rejected_fact,
+//!   the destination its component) and passed: the destination's
+//!   failure, not the ingester's. One the destination fails for its own
+//!   bug is dead-lettered so at once;
+//! - **the ingester's bug** (a fact its sends do not list,
+//!   `ANGZARR_REASON_UNDECLARED_OUTPUT`; one the kernel refuses as
+//!   malformed: no root, no record id; one its destination cannot decode)
+//!   is dead-lettered (rejected_fact, the ingester its component) and
+//!   follows its failure setting ([`OnHandlerFailure`](super::OnHandlerFailure)):
+//!   SKIP advances the feed past it and goes on; PARK advances the feed to
+//!   the record before it and reads it no more; HALT parks it and ends
+//!   the serve. A feed parked is held in the serve's memory only.
 
 use std::future::Future;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::Poll;
 
-use angzarr_bus::Stop;
-use angzarr_ports::{BoxFuture, MaybeSync, Store};
+use angzarr_bus::{Stop, StopHandle};
+use angzarr_coordinator_base::rules;
+use angzarr_ports::{BoxFuture, MaybeSync, Store, StoreError};
 use angzarr_proto::v1::{Cover, FactOrigin, ReferenceBook};
 use angzarr_router::cpb;
+use angzarr_router::error::CodedError;
 
 use super::book::ReferenceBookExt;
 use super::check::Sampled;
-use super::error::KernelError;
+use super::dead_letter::Component;
+use super::error::{Failure, KernelError, Recovery};
+use super::failures::OnHandlerFailure;
 use super::handle::{Handled, Kernel};
 use super::misconfigured::Misconfigured;
 use super::registry::IngesterEntry;
@@ -44,7 +71,8 @@ use super::registry::IngesterEntry;
 /// One registered ingester's serve: its feeds read, their facts recorded
 /// in `store` through `kernel`, then each feed advanced, on the kernel's
 /// time (the host's: every wait on its timer, every fact stamped at its
-/// instant).
+/// instant), under the kernel's retry policy and the ingester's failure
+/// setting ([`Kernel::failure_setting`]).
 pub struct Ingest<'h, S> {
     store: &'h S,
     kernel: &'h Kernel<'h>,
@@ -56,20 +84,117 @@ pub struct Ingest<'h, S> {
 pub enum Ingested {
     /// Its stop fired.
     Stopped,
+    /// Its failure setting halted it: a feed parked under HALT, or one past
+    /// its park bound under PARK.
+    Halted,
 }
 
-/// What a serve reports as it goes: what a host reads its readiness from.
+/// What a serve reports as it goes: what a host reads its readiness from
+/// (a parked feed DEGRADED, a halted ingester HALTED).
 #[derive(Debug)]
 pub enum Ingesting<'a> {
-    /// A feed's fact recorded: `external_id` the record's.
-    Recorded { feed: &'a str, external_id: &'a str },
     /// The ingester could not say where it is
     /// ([`KernelError::PositionUnanswered`], DEGRADED): nothing is read
     /// until it answers, and it is asked again after the retry delay.
     Unanswered { error: &'a KernelError },
+    /// A feed's Read failed (DEGRADED): the feed is read again after the
+    /// retry delay.
+    ReadFailed {
+        feed: &'a str,
+        error: &'a CodedError,
+    },
+    /// A feed's fact recorded: `external_id` the record's.
+    Recorded { feed: &'a str, external_id: &'a str },
     /// A feed's fact answered DUPLICATE: its record was recorded before,
     /// and read again (an advance lost).
     Duplicate { feed: &'a str, external_id: &'a str },
+    /// A feed's fact dead-lettered and alerted, for `error`.
+    Lettered {
+        feed: &'a str,
+        external_id: &'a str,
+        error: &'a KernelError,
+    },
+    /// A letter could not be kept: the feed is read again after the retry
+    /// delay, so the letter is raised again.
+    NotKept {
+        feed: &'a str,
+        error: &'a StoreError,
+    },
+    /// A feed's advance refused, `error` its own: the feed is read again
+    /// after the retry delay.
+    AdvanceFailed {
+        feed: &'a str,
+        error: &'a CodedError,
+    },
+    /// A feed parked by the ingester's bug: read no more by this serve.
+    Parked { feed: &'a str },
+    /// The ingester halted: no feed of it is read.
+    Halted,
+}
+
+/// What one serve holds while its feeds are read: the ingester, what stops
+/// its feeds, its halt, how many of its feeds are parked, and its report.
+struct Serving<'a, R> {
+    entry: &'a IngesterEntry,
+    stops: Stops<'a>,
+    halt: StopHandle,
+    parked: AtomicUsize,
+    report: &'a R,
+}
+
+/// What stops a feed: the host's stop, or the ingester halted.
+struct Stops<'a> {
+    host: &'a Stop,
+    halted: Stop,
+}
+
+impl Stops<'_> {
+    /// Whether either has fired.
+    fn fired(&self) -> bool {
+        self.host.is_fired() || self.halted.is_fired()
+    }
+
+    /// `work`'s output, or `None` once either has fired first.
+    async fn until<T>(&self, work: impl Future<Output = T>) -> Option<T> {
+        let mut work = pin!(work);
+        let (mut host, mut halted) = (self.host.fired(), self.halted.fired());
+        std::future::poll_fn(move |cx| {
+            if let Poll::Ready(out) = work.as_mut().poll(cx) {
+                return Poll::Ready(Some(out));
+            }
+            let stopped = std::pin::Pin::new(&mut host).poll(cx).is_ready()
+                || std::pin::Pin::new(&mut halted).poll(cx).is_ready();
+            match stopped {
+                true => Poll::Ready(None),
+                false => Poll::Pending,
+            }
+        })
+        .await
+    }
+}
+
+/// What became of a read's facts.
+enum Batch {
+    /// Recorded, or passed, and the feed advanced past them.
+    Read,
+    /// Held where it was: read again after the retry delay.
+    Held,
+    /// Parked by the ingester's bug.
+    Parked,
+    /// Stopped: the serve's stop, or its halt.
+    Stopped,
+}
+
+/// What became of one fact.
+enum Recorded {
+    Applied,
+    Duplicate,
+    /// The ingester's bug: under its failure setting.
+    Wrong(KernelError),
+    /// Its destination's failure: given up after `retries` retries.
+    GivenUp(KernelError, u32),
+    /// Stopped while waiting to retry it.
+    Stopped,
 }
 
 impl<'h, S: Store> Ingest<'h, S> {
@@ -92,11 +217,11 @@ impl<'h, S: Store> Ingest<'h, S> {
         Ingest { identity, ..self }
     }
 
-    /// Serve the ingester registered as `name` until `stop` fires,
-    /// reporting to `report`: its positions asked, then every feed it
-    /// answers read, recorded and advanced, each in turn, all at once.
-    /// Refused for a name no ingester is registered by
-    /// ([`Misconfigured::UnknownComponent`]).
+    /// Serve the ingester registered as `name` until `stop` fires, or its
+    /// failure setting halts it, reporting to `report`: its positions
+    /// asked, then every feed it answers read, recorded and advanced, each
+    /// in turn, all at once. Refused for a name no ingester is registered
+    /// by ([`Misconfigured::UnknownComponent`]).
     pub async fn serve(
         &self,
         name: &str,
@@ -108,17 +233,27 @@ impl<'h, S: Store> Ingest<'h, S> {
                 component: name.to_string(),
             });
         };
-        let Some(positions) = self.positions(entry, &stop, &report).await else {
-            return Ok(Ingested::Stopped);
+        let (halt, halted) = angzarr_bus::stop();
+        let on = Serving {
+            entry,
+            stops: Stops {
+                host: &stop,
+                halted,
+            },
+            halt,
+            parked: AtomicUsize::new(0),
+            report: &report,
         };
-        let feeds: Vec<BoxFuture<'_, ()>> = (positions.into_iter())
-            .map(|held| {
-                let fed = self.feed(entry, (held.feed, held.cursor), &stop, &report);
-                Box::pin(fed) as BoxFuture<'_, ()>
-            })
-            .collect();
-        every(feeds).await;
-        Ok(Ingested::Stopped)
+        if let Some(positions) = self.positions(&on).await {
+            let feeds: Vec<BoxFuture<'_, ()>> = (positions.into_iter())
+                .map(|held| Box::pin(self.feed(&on, held.feed, held.cursor)) as BoxFuture<'_, ()>)
+                .collect();
+            every(feeds).await;
+        }
+        match on.stops.halted.is_fired() {
+            true => Ok(Ingested::Halted),
+            false => Ok(Ingested::Stopped),
+        }
     }
 
     /// The store's identity as an ask carries it.
@@ -126,100 +261,299 @@ impl<'h, S: Store> Ingest<'h, S> {
         self.identity.as_ref().map(super::kept::stamp)
     }
 
-    /// Every feed `entry` reads, with its position, as it answers asked
-    /// (`IngesterService.Positions`): asked again after the retry delay
-    /// while it cannot answer, each failure reported unanswered, and never
-    /// taken for "never read". `None` once `stop` fires first.
-    async fn positions(
+    /// Every feed the ingester reads, with its position, as it answers
+    /// asked (`IngesterService.Positions`): asked again after the retry
+    /// delay while it cannot answer, each failure reported unanswered, and
+    /// never taken for "never read". `None` once stopped first.
+    async fn positions<R: Fn(&Ingesting<'_>)>(
         &self,
-        entry: &IngesterEntry,
-        stop: &Stop,
-        report: &(impl Fn(&Ingesting<'_>) + MaybeSync),
+        on: &Serving<'_, R>,
     ) -> Option<Vec<cpb::FeedPosition>> {
         let asked = cpb::FeedPositionsRequest {
             store: self.stamp(),
         };
         let mut attempt = 0_u32;
-        while !stop.is_fired() {
-            match until(stop, entry.handler.positions(&asked)).await? {
+        while !on.stops.fired() {
+            match on.stops.until(on.entry.handler.positions(&asked)).await? {
                 Ok(answered) => return Some(answered.positions),
                 Err(error) => {
-                    let error = super::kept::unanswered(&entry.name, &error);
-                    report(&Ingesting::Unanswered { error: &error });
+                    let error = super::kept::unanswered(&on.entry.name, &error);
+                    (on.report)(&Ingesting::Unanswered { error: &error });
                 }
             }
-            self.wait(stop, attempt).await?;
+            self.wait(&on.stops, attempt).await?;
             attempt = attempt.saturating_add(1);
         }
         None
     }
 
     /// The retry delay after `attempt` failures, on the kernel's time, the
-    /// kernel's backoff: `None` once `stop` fires first.
-    async fn wait(&self, stop: &Stop, attempt: u32) -> Option<()> {
+    /// kernel's backoff: `None` once stopped first.
+    async fn wait(&self, stops: &Stops<'_>, attempt: u32) -> Option<()> {
         let backoff = self.kernel.retryable().backoff;
-        until(stop, self.kernel.time().backoff(&backoff, attempt)).await
+        stops
+            .until(self.kernel.time().backoff(&backoff, attempt))
+            .await
     }
 
-    /// One feed of `entry`, `feed`, read from `held` until `stop` fires:
-    /// each read's facts recorded, then the feed advanced past them.
-    async fn feed(
+    /// One feed, `feed`, read from `held` until stopped: each read's facts
+    /// recorded, then the feed advanced past them; a feed held read again
+    /// after the retry delay; a feed parked read no more.
+    async fn feed<R: Fn(&Ingesting<'_>)>(
         &self,
-        entry: &IngesterEntry,
-        (feed, mut held): (String, Option<cpb::FeedCursor>),
-        stop: &Stop,
-        report: &(impl Fn(&Ingesting<'_>) + MaybeSync),
+        on: &Serving<'_, R>,
+        feed: String,
+        mut held: Option<cpb::FeedCursor>,
     ) {
-        while !stop.is_fired() {
+        let mut attempt = 0_u32;
+        while !on.stops.fired() {
             let request = cpb::ReadRequest {
                 feed: feed.clone(),
                 from: held.clone(),
             };
-            let Some(read) = until(stop, entry.handler.read(&request)).await else {
-                return;
-            };
-            let Ok(answer) = read else {
-                continue;
-            };
-            for fact in &answer.facts {
-                let (feed, external_id) = (feed.as_str(), fact.external_id.as_str());
-                match self.record(entry, fact).await {
-                    Some(Handled::Applied(_)) => {
-                        report(&Ingesting::Recorded { feed, external_id });
-                    }
-                    Some(Handled::Duplicate(..)) => {
-                        report(&Ingesting::Duplicate { feed, external_id });
-                    }
-                    None => {}
+            let batch = match on.stops.until(on.entry.handler.read(&request)).await {
+                None => Batch::Stopped,
+                Some(Ok(answer)) => self.batch(on, (&feed, &mut held), answer).await,
+                Some(Err(error)) => {
+                    (on.report)(&Ingesting::ReadFailed {
+                        feed: &feed,
+                        error: &error,
+                    });
+                    Batch::Held
                 }
-            }
-            let Some(through) = answer.through else {
-                continue;
             };
-            let advance = cpb::FeedAdvanceRequest {
-                feed: feed.clone(),
-                past: Some(through.clone()),
-                held: held.clone(),
-                store: self.stamp(),
-            };
-            if entry.handler.advance(&advance).await.is_ok() {
-                held = Some(through);
+            match batch {
+                Batch::Read => attempt = 0,
+                Batch::Held => {
+                    if self.wait(&on.stops, attempt).await.is_none() {
+                        return;
+                    }
+                    attempt = attempt.saturating_add(1);
+                }
+                Batch::Parked => {
+                    on.stops.until(std::future::pending::<()>()).await;
+                    return;
+                }
+                Batch::Stopped => return,
             }
         }
     }
 
-    /// `fact`, of `entry`'s, recorded as an external fact: to the
-    /// aggregate its type's declaration names, its provenance the record's
-    /// id and the ingester's name: what the kernel answers, applied or a
-    /// duplicate. One its sends do not list is not recorded.
-    async fn record(&self, entry: &IngesterEntry, fact: &cpb::IngestedFact) -> Option<Handled> {
-        let payload = fact.fact.clone().unwrap_or_default();
-        let fact_type = super::payload::type_name(&payload.type_url);
-        if !entry.sends.iter().any(|sent| sent == fact_type) {
+    /// `answer`'s facts, of `feed` read from `held`, each recorded in
+    /// order, then the feed advanced past them: `held` moved with each
+    /// advance.
+    async fn batch<R: Fn(&Ingesting<'_>)>(
+        &self,
+        on: &Serving<'_, R>,
+        (feed, held): (&str, &mut Option<cpb::FeedCursor>),
+        answer: cpb::ReadResponse,
+    ) -> Batch {
+        let through = answer.through;
+        // The position past the last fact handled: where a park leaves it.
+        let mut handled = held.clone();
+        for fact in &answer.facts {
+            let (book, recorded) = self.record(on, fact).await;
+            let external_id = fact.external_id.as_str();
+            let after = fact.after.clone().or_else(|| through.clone());
+            match recorded {
+                Recorded::Applied => (on.report)(&Ingesting::Recorded { feed, external_id }),
+                Recorded::Duplicate => (on.report)(&Ingesting::Duplicate { feed, external_id }),
+                Recorded::Stopped => return Batch::Stopped,
+                Recorded::GivenUp(error, retries) => {
+                    let destination = (book.cover.as_ref())
+                        .map_or_else(String::new, |cover| cover.aggregate.clone());
+                    let catalog = self.kernel.registry().catalog();
+                    let component = Component::aggregate(catalog, &destination);
+                    let lettered = (book, component, (&error, retries));
+                    if !self.lettered(on, feed, external_id, lettered).await {
+                        return Batch::Held;
+                    }
+                }
+                Recorded::Wrong(error) => {
+                    let lettered = (book, Component::ingester(&on.entry.name), (&error, 0));
+                    if !self.lettered(on, feed, external_id, lettered).await {
+                        return Batch::Held;
+                    }
+                    let wrong = (feed, &mut *held, (handled.clone(), after.clone()));
+                    if let Some(batch) = self.follow_setting(on, wrong).await {
+                        return batch;
+                    }
+                }
+            }
+            handled = after;
+        }
+        let Some(past) = through else {
+            return Batch::Read;
+        };
+        match self.advance(on, (feed, held), past).await {
+            true => Batch::Read,
+            false => Batch::Held,
+        }
+    }
+
+    /// The letter `lettered` holds (a fact, its component, its error and
+    /// its retries) of `feed`'s record `external_id`, kept and reported:
+    /// whether it was kept.
+    async fn lettered<R: Fn(&Ingesting<'_>)>(
+        &self,
+        on: &Serving<'_, R>,
+        feed: &str,
+        external_id: &str,
+        (book, component, (error, retries)): (ReferenceBook, Component<'_>, (&KernelError, u32)),
+    ) -> bool {
+        let now = Sampled::at(self.kernel.time()).now;
+        let kept = (self.kernel)
+            .keep_fact_letter(self.store, (book, component), (error, retries), now)
+            .await;
+        match kept {
+            Ok(()) => {
+                let lettered = Ingesting::Lettered {
+                    feed,
+                    external_id,
+                    error,
+                };
+                (on.report)(&lettered);
+                true
+            }
+            Err(error) => {
+                (on.report)(&Ingesting::NotKept {
+                    feed,
+                    error: &error,
+                });
+                false
+            }
+        }
+    }
+
+    /// What the ingester's failure setting makes of its bug on `feed`, read
+    /// from `held`, `handled` past the facts before it, `after` past the
+    /// fact itself: SKIP advances past it (`None`: the batch goes on); PARK
+    /// advances to `handled` and parks the feed, halting the ingester past
+    /// its park bound; HALT parks the feed and halts it.
+    async fn follow_setting<R: Fn(&Ingesting<'_>)>(
+        &self,
+        on: &Serving<'_, R>,
+        (feed, held, (handled, after)): (
+            &str,
+            &mut Option<cpb::FeedCursor>,
+            (Option<cpb::FeedCursor>, Option<cpb::FeedCursor>),
+        ),
+    ) -> Option<Batch> {
+        let setting = self.kernel.failure_setting(&on.entry.name);
+        let past = match setting.mode {
+            OnHandlerFailure::Skip => after,
+            OnHandlerFailure::Park | OnHandlerFailure::Halt => handled,
+        };
+        if let Some(past) = past.filter(|past| Some(past) != held.as_ref()) {
+            if !self.advance(on, (feed, held), past).await {
+                return Some(Batch::Held);
+            }
+        }
+        if setting.mode == OnHandlerFailure::Skip {
             return None;
         }
+        let parked = on.parked.fetch_add(1, Ordering::SeqCst) + 1;
+        (on.report)(&Ingesting::Parked { feed });
+        if setting.halts_at(parked) {
+            on.halt.fire();
+            (on.report)(&Ingesting::Halted);
+            return Some(Batch::Stopped);
+        }
+        Some(Batch::Parked)
+    }
+
+    /// `feed` advanced past `past` from `held`
+    /// (`IngesterService.Advance`), `held` moved there: whether it was. A
+    /// sequencing fault asks the ingester where it is, `held` its answer;
+    /// any other failure is reported, `held` unmoved.
+    async fn advance<R: Fn(&Ingesting<'_>)>(
+        &self,
+        on: &Serving<'_, R>,
+        (feed, held): (&str, &mut Option<cpb::FeedCursor>),
+        past: cpb::FeedCursor,
+    ) -> bool {
+        let request = cpb::FeedAdvanceRequest {
+            feed: feed.to_string(),
+            past: Some(past.clone()),
+            held: held.clone(),
+            store: self.stamp(),
+        };
+        match on.stops.until(on.entry.handler.advance(&request)).await {
+            None => false,
+            Some(Ok(_)) => {
+                *held = Some(past);
+                true
+            }
+            Some(Err(error)) if super::kept::is_sequencing(&error) => {
+                let answered = self.positions(on).await.unwrap_or_default();
+                if let Some(at) = answered.into_iter().find(|at| at.feed == feed) {
+                    *held = at.cursor;
+                }
+                false
+            }
+            Some(Err(error)) => {
+                (on.report)(&Ingesting::AdvanceFailed {
+                    feed,
+                    error: &error,
+                });
+                false
+            }
+        }
+    }
+
+    /// `fact` recorded as an external fact: to the aggregate its type's
+    /// declaration names, its provenance the record's id and the
+    /// ingester's name, its fact id derived from the record's id; the book
+    /// as recorded, and what became of it. A retryable failure is retried
+    /// under the kernel's retry policy.
+    async fn record<R: Fn(&Ingesting<'_>)>(
+        &self,
+        on: &Serving<'_, R>,
+        fact: &cpb::IngestedFact,
+    ) -> (ReferenceBook, Recorded) {
+        let book = self.book_of(on.entry, fact);
+        let payload = fact.fact.as_ref().map_or("", |any| any.type_url.as_str());
+        let fact_type = super::payload::type_name(payload);
+        if let Err(verdict) = rules::output(&on.entry.name, &on.entry.sends, fact_type) {
+            let error = KernelError::Router(super::route::verdict(verdict));
+            return (book, Recorded::Wrong(error));
+        }
+        let retries = self.kernel.retryable().max_retries;
+        let mut attempt = 0_u32;
+        loop {
+            let sampled = Sampled::at(self.kernel.time());
+            let recorded = self.kernel.record_any(self.store, book.clone(), &sampled);
+            let error = match recorded.await {
+                Ok(Handled::Applied(_)) => return (book, Recorded::Applied),
+                Ok(Handled::Duplicate(..)) => return (book, Recorded::Duplicate),
+                // The fact is recorded; what failed after it is its
+                // readers' own.
+                Err(Failure::Downstream(_) | Failure::Projection { .. }) => {
+                    return (book, Recorded::Applied)
+                }
+                Err(Failure::Kernel(error)) => error,
+            };
+            let recorded = match error.recovery() {
+                Recovery::Invalid => Recorded::Wrong(error),
+                Recovery::Retry if attempt < retries => {
+                    if self.wait(&on.stops, attempt).await.is_none() {
+                        return (book, Recorded::Stopped);
+                    }
+                    attempt += 1;
+                    continue;
+                }
+                _ => Recorded::GivenUp(error, attempt),
+            };
+            return (book, recorded);
+        }
+    }
+
+    /// `fact`, of `entry`'s, as the external fact it is recorded as.
+    fn book_of(&self, entry: &IngesterEntry, fact: &cpb::IngestedFact) -> ReferenceBook {
+        let payload = fact.fact.clone().unwrap_or_default();
         let catalog = self.kernel.registry().catalog();
-        let aggregate = catalog.taker(fact_type).unwrap_or_default();
+        let aggregate =
+            (catalog.taker(super::payload::type_name(&payload.type_url))).unwrap_or_default();
         let cover = Cover {
             aggregate,
             root: fact.root.clone(),
@@ -229,26 +563,12 @@ impl<'h, S: Store> Ingest<'h, S> {
             external_id: fact.external_id.clone(),
             description: entry.name.clone(),
         };
-        let book = ReferenceBook::fact(cover, payload, origin);
-        let sampled = Sampled::at(self.kernel.time());
-        self.kernel
-            .record_any(self.store, book, &sampled)
-            .await
-            .ok()
-    }
-}
-
-/// `work`'s output, or `None` once `stop` has fired first.
-async fn until<T>(stop: &Stop, work: impl Future<Output = T>) -> Option<T> {
-    let mut work = pin!(work);
-    let mut fired = stop.fired();
-    std::future::poll_fn(move |cx| {
-        if let Poll::Ready(out) = work.as_mut().poll(cx) {
-            return Poll::Ready(Some(out));
+        let mut book = ReferenceBook::fact(cover, payload, origin);
+        if let Some(page) = book.page.as_mut() {
+            page.fact_id = Some(angzarr_proto::ids::external_fact_id(&fact.external_id));
         }
-        std::pin::Pin::new(&mut fired).poll(cx).map(|()| None)
-    })
-    .await
+        book
+    }
 }
 
 /// Every one of `all` run to its end, at once.

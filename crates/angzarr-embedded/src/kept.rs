@@ -244,6 +244,20 @@ fn sequencing(name: &str, stream: Option<&Cover>, error: &CodedError) -> Option<
     })
 }
 
+/// Whether `error` is one of the sequencing faults a self-positioned
+/// handler answers (decision 14.172 as amended, and an ingester's,
+/// decision 14.173): its position is not where the runtime read it.
+pub(crate) fn is_sequencing(error: &CodedError) -> bool {
+    matches!(
+        AngzarrReason::from_str_name(&error.code),
+        Some(
+            AngzarrReason::PositionMoved
+                | AngzarrReason::PositionDiscontinuous
+                | AngzarrReason::PositionConflict
+        )
+    )
+}
+
 /// The stream `text` names as an error writes it (`aggregate/root`, then
 /// `@edition` outside the main timeline); `None` if it names none.
 fn named(text: &str) -> Option<Cover> {

@@ -219,6 +219,14 @@ impl<'a> Component<'a> {
         }
     }
 
+    /// The ingester `name` (decision 14.173).
+    pub(crate) fn ingester(name: &'a str) -> Self {
+        Component {
+            name,
+            kind: ComponentKind::Ingester,
+        }
+    }
+
     /// The aggregate `name`, of the kind `registry` holds it as
     /// ([`Catalog::kind`]).
     pub(crate) fn aggregate(catalog: &Catalog, name: &'a str) -> Self {

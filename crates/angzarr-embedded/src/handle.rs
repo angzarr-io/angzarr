@@ -556,6 +556,24 @@ impl<'k> Kernel<'k> {
             .decoding(self.registry.decoder())
     }
 
+    /// Keep the dead letter of `fact`, which `component` could not take for
+    /// `error` after `retries` retries ([`write_at_cap`]), in `store`,
+    /// stamped `now`: written to the kernel's log at once (alerted), then
+    /// kept, keyed by the fact's stream and id. An ingester's letter
+    /// (decision 14.173), which no step's write carries.
+    pub(crate) async fn keep_fact_letter<S: Store>(
+        &self,
+        store: &S,
+        (fact, component): (ReferenceBook, Component<'_>),
+        (error, retries): (&KernelError, u32),
+        now: prost_types::Timestamp,
+    ) -> Result<(), StoreError> {
+        let letters = CallLetters::new(self.dead_letters, Some(now));
+        let payload = Payload::RejectedFact(fact);
+        write_at_cap(&letters, payload, component, Cause::Kernel(error), retries);
+        self.port(store, &letters).write_letters(None).await
+    }
+
     /// Which of the snapshots each aggregate's state offers this kernel stores.
     pub fn snapshots(&self) -> &SnapshotPolicy {
         self.snapshots
