@@ -8,12 +8,37 @@
 //! [`Ingest::serve`] is the loop that reads it, a future the host runs on
 //! a task of its own, as it runs a bus's serve. An ingester is never run
 //! inside a caller's call: no call reads a feed.
+//!
+//! Each feed is read one call at a time, in order, every feed of the
+//! ingester at once:
+//!
+//! 1. **position**: where the ingester is, asked of it
+//!    (`IngesterService.Positions`) before anything is read; the runtime
+//!    keeps none (decision 14.172's contract, a feed in a stream's place);
+//! 2. **read**: `IngesterService.Read` from that position, answered once
+//!    the feed has records;
+//! 3. **record**: each fact, in order, through the kernel, as an external
+//!    fact: its destination the aggregate its type's declaration names,
+//!    its provenance a `FactOrigin` of the record's id and the ingester's
+//!    name, so its fact id is derived from the record's id and a record
+//!    read again is answered DUPLICATE;
+//! 4. **advance**: `IngesterService.Advance` past what was read, from the
+//!    position read, once every fact is recorded.
+
+use std::future::Future;
+use std::pin::pin;
+use std::task::Poll;
 
 use angzarr_bus::Stop;
-use angzarr_ports::{MaybeSync, Store};
+use angzarr_ports::{BoxFuture, MaybeSync, Store};
+use angzarr_proto::v1::{Cover, FactOrigin, ReferenceBook};
+use angzarr_router::cpb;
 
+use super::book::ReferenceBookExt;
+use super::check::Sampled;
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
+use super::registry::IngesterEntry;
 
 /// One registered ingester's serve: its feeds read, their facts recorded
 /// in `store` through `kernel`, then each feed advanced, on the kernel's
@@ -61,8 +86,10 @@ impl<'h, S: Store> Ingest<'h, S> {
     }
 
     /// Serve the ingester registered as `name` until `stop` fires,
-    /// reporting to `report`. Refused for a name no ingester is registered
-    /// by ([`Misconfigured::UnknownComponent`]).
+    /// reporting to `report`: its positions asked, then every feed it
+    /// answers read, recorded and advanced, each in turn, all at once.
+    /// Refused for a name no ingester is registered by
+    /// ([`Misconfigured::UnknownComponent`]).
     pub async fn serve(
         &self,
         name: &str,
@@ -74,11 +101,118 @@ impl<'h, S: Store> Ingest<'h, S> {
                 component: name.to_string(),
             });
         };
-        // Reads nothing yet.
-        let super::registry::IngesterEntry { sends, handler, .. } = entry;
-        let _ = (self.store, self.identity, sends, handler, stop, report);
+        let asked = cpb::FeedPositionsRequest {
+            store: self.stamp(),
+        };
+        let Ok(answered) = entry.handler.positions(&asked).await else {
+            return Ok(Ingested::Stopped);
+        };
+        let feeds: Vec<BoxFuture<'_, ()>> = (answered.positions.into_iter())
+            .map(|held| {
+                let fed = self.feed(entry, (held.feed, held.cursor), &stop, &report);
+                Box::pin(fed) as BoxFuture<'_, ()>
+            })
+            .collect();
+        every(feeds).await;
         Ok(Ingested::Stopped)
     }
+
+    /// The store's identity as an ask carries it.
+    fn stamp(&self) -> Option<angzarr_proto::v1::Uuid> {
+        self.identity.as_ref().map(super::kept::stamp)
+    }
+
+    /// One feed of `entry`, `feed`, read from `held` until `stop` fires:
+    /// each read's facts recorded, then the feed advanced past them.
+    async fn feed(
+        &self,
+        entry: &IngesterEntry,
+        (feed, mut held): (String, Option<cpb::FeedCursor>),
+        stop: &Stop,
+        report: &(impl Fn(&Ingesting<'_>) + MaybeSync),
+    ) {
+        while !stop.is_fired() {
+            let request = cpb::ReadRequest {
+                feed: feed.clone(),
+                from: held.clone(),
+            };
+            let Some(read) = until(stop, entry.handler.read(&request)).await else {
+                return;
+            };
+            let Ok(answer) = read else {
+                continue;
+            };
+            for fact in &answer.facts {
+                self.record(entry, fact).await;
+                report(&Ingesting::Recorded {
+                    feed: &feed,
+                    external_id: &fact.external_id,
+                });
+            }
+            let Some(through) = answer.through else {
+                continue;
+            };
+            let advance = cpb::FeedAdvanceRequest {
+                feed: feed.clone(),
+                past: Some(through.clone()),
+                held: held.clone(),
+                store: self.stamp(),
+            };
+            if entry.handler.advance(&advance).await.is_ok() {
+                held = Some(through);
+            }
+        }
+    }
+
+    /// `fact`, of `entry`'s, recorded as an external fact: to the
+    /// aggregate its type's declaration names, its provenance the record's
+    /// id and the ingester's name. One its sends do not list is not.
+    async fn record(&self, entry: &IngesterEntry, fact: &cpb::IngestedFact) {
+        let payload = fact.fact.clone().unwrap_or_default();
+        let fact_type = super::payload::type_name(&payload.type_url);
+        if !entry.sends.iter().any(|sent| sent == fact_type) {
+            return;
+        }
+        let catalog = self.kernel.registry().catalog();
+        let aggregate = catalog.taker(fact_type).unwrap_or_default();
+        let cover = Cover {
+            aggregate,
+            root: fact.root.clone(),
+            edition: None,
+        };
+        let origin = FactOrigin {
+            external_id: fact.external_id.clone(),
+            description: entry.name.clone(),
+        };
+        let book = ReferenceBook::fact(cover, payload, origin);
+        let sampled = Sampled::at(self.kernel.time());
+        let _ = self.kernel.record_any(self.store, book, &sampled).await;
+    }
+}
+
+/// `work`'s output, or `None` once `stop` has fired first.
+async fn until<T>(stop: &Stop, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    let mut fired = stop.fired();
+    std::future::poll_fn(move |cx| {
+        if let Poll::Ready(out) = work.as_mut().poll(cx) {
+            return Poll::Ready(Some(out));
+        }
+        std::pin::Pin::new(&mut fired).poll(cx).map(|()| None)
+    })
+    .await
+}
+
+/// Every one of `all` run to its end, at once.
+async fn every(mut all: Vec<BoxFuture<'_, ()>>) {
+    std::future::poll_fn(move |cx| {
+        all.retain_mut(|one| one.as_mut().poll(cx).is_pending());
+        match all.is_empty() {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    })
+    .await
 }
 
 #[cfg(test)]
