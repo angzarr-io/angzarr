@@ -36,7 +36,7 @@ use angzarr_router::cpb;
 
 use super::book::ReferenceBookExt;
 use super::check::Sampled;
-use super::handle::Kernel;
+use super::handle::{Handled, Kernel};
 use super::misconfigured::Misconfigured;
 use super::registry::IngesterEntry;
 
@@ -60,9 +60,11 @@ pub enum Ingested {
 /// What a serve reports as it goes: what a host reads its readiness from.
 #[derive(Debug)]
 pub enum Ingesting<'a> {
-    /// A feed's fact recorded, or answered DUPLICATE: `external_id` the
-    /// record's.
+    /// A feed's fact recorded: `external_id` the record's.
     Recorded { feed: &'a str, external_id: &'a str },
+    /// A feed's fact answered DUPLICATE: its record was recorded before,
+    /// and read again (an advance lost).
+    Duplicate { feed: &'a str, external_id: &'a str },
 }
 
 impl<'h, S: Store> Ingest<'h, S> {
@@ -143,11 +145,16 @@ impl<'h, S: Store> Ingest<'h, S> {
                 continue;
             };
             for fact in &answer.facts {
-                self.record(entry, fact).await;
-                report(&Ingesting::Recorded {
-                    feed: &feed,
-                    external_id: &fact.external_id,
-                });
+                let (feed, external_id) = (feed.as_str(), fact.external_id.as_str());
+                match self.record(entry, fact).await {
+                    Some(Handled::Applied(_)) => {
+                        report(&Ingesting::Recorded { feed, external_id });
+                    }
+                    Some(Handled::Duplicate(..)) => {
+                        report(&Ingesting::Duplicate { feed, external_id });
+                    }
+                    None => {}
+                }
             }
             let Some(through) = answer.through else {
                 continue;
@@ -166,12 +173,13 @@ impl<'h, S: Store> Ingest<'h, S> {
 
     /// `fact`, of `entry`'s, recorded as an external fact: to the
     /// aggregate its type's declaration names, its provenance the record's
-    /// id and the ingester's name. One its sends do not list is not.
-    async fn record(&self, entry: &IngesterEntry, fact: &cpb::IngestedFact) {
+    /// id and the ingester's name: what the kernel answers, applied or a
+    /// duplicate. One its sends do not list is not recorded.
+    async fn record(&self, entry: &IngesterEntry, fact: &cpb::IngestedFact) -> Option<Handled> {
         let payload = fact.fact.clone().unwrap_or_default();
         let fact_type = super::payload::type_name(&payload.type_url);
         if !entry.sends.iter().any(|sent| sent == fact_type) {
-            return;
+            return None;
         }
         let catalog = self.kernel.registry().catalog();
         let aggregate = catalog.taker(fact_type).unwrap_or_default();
@@ -186,7 +194,10 @@ impl<'h, S: Store> Ingest<'h, S> {
         };
         let book = ReferenceBook::fact(cover, payload, origin);
         let sampled = Sampled::at(self.kernel.time());
-        let _ = self.kernel.record_any(self.store, book, &sampled).await;
+        self.kernel
+            .record_any(self.store, book, &sampled)
+            .await
+            .ok()
     }
 }
 
