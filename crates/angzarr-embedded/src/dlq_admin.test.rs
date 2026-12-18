@@ -16,8 +16,8 @@ use crate::toys::{
 use crate::v1::angzarr_dead_letter::Payload as Letter;
 use crate::v1::{CommandBook, EventBook, UndecodablePayload};
 use crate::{
-    DeadLetterStore, Deleted, DlqAdminError, Kernel, MemoryDeadLetters, OnHandlerFailure,
-    Payload as _, Registry, Replayed, RuntimeMemory,
+    DeadLetterStore, DlqAdminError, Kernel, MemoryDeadLetters, OnHandlerFailure, Payload as _,
+    Registry, Replayed, RuntimeMemory,
 };
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::{DeadLetter, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome, NO_ORIGIN};
@@ -217,7 +217,7 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
         .delete_dead_letter(&parked.store, letter.id, &at(30)))
     .ready()
     .unwrap();
-    assert_eq!(deleted.answer, Deleted::Removed);
+    assert_eq!(deleted.answer, crate::toys::removed());
     assert!(matches!(deleted.caught_up, Some(Ok(_))), "{deleted:?}");
     assert!(parked.kept().is_empty(), "the letter is gone");
     let past = letter_past(&letter);
@@ -232,7 +232,7 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
         .delete_dead_letter(&parked.store, letter.id, &at(31)))
     .ready()
     .unwrap();
-    assert_eq!(again.answer, Deleted::NoEntry);
+    assert_eq!(again.answer, crate::toys::no_entry());
     assert!(again.caught_up.is_none(), "nothing released");
 }
 
@@ -274,7 +274,7 @@ fn a_stream_parked_by_two_letters_is_released_when_its_mark_empties() {
     parked.projector.mended();
     let kernel = parked.kernel();
     let deleted = (kernel.delete_dead_letter(&parked.store, first.id, &at(30))).ready();
-    assert_eq!(deleted.unwrap().answer, Deleted::Removed);
+    assert_eq!(deleted.unwrap().answer, crate::toys::removed());
     assert!(
         parked.projector.seen_on(&cover("account", 1)).is_empty(),
         "still parked by the second letter: nothing handed"
@@ -448,7 +448,7 @@ fn clearing_the_last_holding_letter_lifts_the_halt_and_wakes_the_memory() {
         .delete_dead_letter(&parked.store, letter.id, &at(30)))
     .ready()
     .unwrap();
-    assert_eq!(deleted.answer, Deleted::Removed);
+    assert_eq!(deleted.answer, crate::toys::removed());
     let mut cx = Context::from_waker(Waker::noop());
     assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()), "woken");
     assert!(!parked.kernel().halted("summary", 0));
@@ -586,7 +586,7 @@ fn an_undecodable_entrys_letter_is_refused_replay_and_can_be_read_and_deleted() 
     let deleted = kernel
         .delete_dead_letter(&parked.store, id, &at(31))
         .ready();
-    assert_eq!(deleted.unwrap().answer, Deleted::Removed);
+    assert_eq!(deleted.unwrap().answer, crate::toys::removed());
     assert_eq!(
         kernel.dead_letter(&parked.store, id).ready(),
         Err(DlqAdminError::NotFound { id })
@@ -1501,7 +1501,7 @@ fn refusal_letter_edited(keeping: &Keeping, edit: impl FnOnce(&mut DeadLetter)) 
     let _failed = (kernel.handle::<Account, _>(&keeping.store, refused, &at(20))).ready();
     let kept = keeping.letter();
     let deleted = (kernel.delete_dead_letter(&keeping.store, kept.id, &at(21))).ready();
-    assert_eq!(deleted.unwrap().answer, Deleted::Removed);
+    assert_eq!(deleted.unwrap().answer, crate::toys::removed());
     keeping.keeper.translating_fails.store(false, SeqCst);
     let mut letter = kept.letter;
     edit(&mut letter);

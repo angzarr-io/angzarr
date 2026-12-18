@@ -11,6 +11,7 @@
 //! through the kernel's DLQ admin (`Kernel::delete_dead_letter`,
 //! `Kernel::replay_dead_letter`), as an operator's call reaches it.
 
+use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
 use std::num::NonZeroU32;
 
 use angzarr_embedded::angzarr_ports::{EventStore, ReplayOutcome};
@@ -132,7 +133,8 @@ pub(crate) async fn deleted(w: &mut Coordinator, name: &str, streams: Option<&[C
         let kernel = w.kernel(&registry);
         let deleted = kernel.delete_dead_letter(&w.store, letter, &sampled);
         let deleted = w.logged.during(deleted).await.expect("deleted");
-        assert_eq!(deleted.answer, angzarr_embedded::Deleted::Removed);
+        let outcome = deleted.answer.outcome;
+        assert!(matches!(outcome, Some(Outcome::Removed(_))), "{outcome:?}");
         removed += 1;
     }
     removed

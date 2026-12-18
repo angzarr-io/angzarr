@@ -919,7 +919,7 @@ fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
         panic!("one letter parks it: {kept:?}");
     };
     let deleted = (kernel().delete_dead_letter(&store, letter.id, &at(50))).ready();
-    assert_eq!(deleted.expect("deleted").answer, crate::Deleted::Removed);
+    assert_eq!(deleted.expect("deleted").answer, crate::toys::removed());
     let stream = cover("account", 1);
     assert_eq!(
         viewed.db().advanced,

@@ -1903,6 +1903,20 @@ pub fn every_behind() -> Scope {
     Scope::Behind(CatchUpBehind { aggregate: None })
 }
 
+/// DeleteDeadLetter's answer for a letter removed.
+pub fn removed() -> DeleteDeadLetterResponse {
+    DeleteDeadLetterResponse {
+        outcome: Some(Outcome::Removed(DeadLetterRemoved {})),
+    }
+}
+
+/// DeleteDeadLetter's answer for an id with no letter.
+pub fn no_entry() -> DeleteDeadLetterResponse {
+    DeleteDeadLetterResponse {
+        outcome: Some(Outcome::NoEntry(NoDeadLetter {})),
+    }
+}
+
 /// A position or a head on the admin wire: plain sequence `n`.
 pub fn seq(n: u64) -> Option<crate::v1::Sequence> {
     Some(crate::v1::Sequence::at(n))
@@ -2119,7 +2133,11 @@ pub fn assert_letter(
 /// What every kernel test over a store uses: the store, the helpers that
 /// read it, and the ports' traits, so their methods are in scope.
 pub use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
 pub use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
+use angzarr_proto_transport_distributed::v1::{
+    DeadLetterRemoved, DeleteDeadLetterResponse, NoDeadLetter,
+};
 
 pub mod prelude {
     pub use super::Declares as _;

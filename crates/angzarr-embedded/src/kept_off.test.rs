@@ -259,7 +259,7 @@ fn a_dead_letter_delete_keeps_off_the_store_position() {
     let letter = parked.letter(&store);
     let deleted = (parked.bare().delete_dead_letter(&store, letter.id, &at(50))).ready();
     untouched(&store, "dlq delete");
-    assert_eq!(deleted.expect("deleted").answer, crate::Deleted::Removed);
+    assert_eq!(deleted.expect("deleted").answer, crate::toys::removed());
 }
 
 /// Why: a purge's tombstone is handed to the projector as any event, from

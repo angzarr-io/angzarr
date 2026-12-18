@@ -19,11 +19,12 @@ angzarr-proto = { path = "../angzarr-proto" }
 prost = "0.14"
 prost-types = "0.14"
 # The admin services' messages (io.angzarr.transport.distributed.v1):
-# the in-process readiness admin calls (`Kernel::behind_streams`,
-# `Kernel::catch_up`) take and answer the spec's own messages
-# (CatchUpRequest's scope, BehindStream, StreamCatchUp), the local fast
-# path standing in for the RPC, so the day the service is served its
-# answer needs no conversion. Its tonic stubs are codegen only, no
+# the in-process readiness and DLQ admin calls (`Kernel::behind_streams`,
+# `Kernel::catch_up`, `Kernel::delete_dead_letter`) take and answer the
+# spec's own messages (CatchUpRequest's scope, BehindStream,
+# StreamCatchUp, DeleteDeadLetterResponse), the local fast path standing in
+# for the RPC, so the day a service is served its answer needs no
+# conversion. Its tonic stubs are codegen only, no
 # transport, and build for wasm32-unknown-unknown.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # angzarr's shared storage contract (one async trait set, its errors and

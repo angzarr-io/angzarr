@@ -50,18 +50,10 @@ use super::*;
 use crate::diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 use crate::error::cover_text;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
-
-/// What a delete came to: DeleteDeadLetterResponse's outcome. A delete is
-/// idempotent: an id with no letter is [`Deleted::NoEntry`], never a
-/// failure.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Deleted {
-    /// The letter was kept, and is removed.
-    Removed,
-    /// No letter has the id: nothing was removed.
-    NoEntry,
-}
+use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
+use angzarr_proto_transport_distributed::v1::{
+    CatchUpBehind, DeadLetterRemoved, DeleteDeadLetterResponse, NoDeadLetter, StreamCatchUp,
+};
 
 /// What a replay came to: ReplayDeadLetterResponse, the letter's original
 /// correlation id and the replay as recorded beside the letter.
@@ -197,8 +189,9 @@ impl<'k> Kernel<'k> {
     /// never handing them (dlq-admin.md: the parked stream moves past
     /// without the event), or, for a projector keeping its own position,
     /// tells it to move past them (`ProjectorService.Advance`) before the
-    /// write. Then what it held is released ([`Released`]).
-    /// Idempotent: an id with no letter is [`Deleted::NoEntry`].
+    /// write. Then what it held is released ([`Released`]). Its answer is
+    /// DeleteDeadLetterResponse's: `removed`, or, idempotent, `no_entry`
+    /// for an id with no letter, never a failure.
     pub async fn delete_dead_letter<
         S: Store
             + Outbox
@@ -212,10 +205,10 @@ impl<'k> Kernel<'k> {
         store: &S,
         id: LetterId,
         sampled: &Sampled,
-    ) -> Result<Released<Deleted>, DlqAdminError> {
+    ) -> Result<Released<DeleteDeadLetterResponse>, DlqAdminError> {
         let Some(kept) = store.kept_letter(id).await.map_err(unavailable)? else {
             return Ok(Released {
-                answer: Deleted::NoEntry,
+                answer: deleted(Outcome::NoEntry(NoDeadLetter {})),
                 caught_up: None,
             });
         };
@@ -269,7 +262,7 @@ impl<'k> Kernel<'k> {
             false => None,
         };
         Ok(Released {
-            answer: Deleted::Removed,
+            answer: deleted(Outcome::Removed(DeadLetterRemoved {})),
             caught_up,
         })
     }
@@ -1102,6 +1095,13 @@ fn why_again(letters: &CallLetters<'_>, kept: &KeptLetter, failure: Option<Repor
         (Some(placed), _) => placed.letter.why,
         (None, Some(failure)) => Some(Why::Reason(failure.to_wire())),
         (None, None) => None,
+    }
+}
+
+/// DeleteDeadLetter's answer: `outcome`.
+fn deleted(outcome: Outcome) -> DeleteDeadLetterResponse {
+    DeleteDeadLetterResponse {
+        outcome: Some(outcome),
     }
 }
 
