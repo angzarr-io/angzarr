@@ -15,4 +15,3 @@ probe-refused = the probe's command to component "{ $component }" was refused ({
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })
 store = the store could not be opened: { $cause }
 wedged-write-factor-too-small = { $key_path } is { $factor }: the wedge bound is at least { $least } lock waits
-race-runs-zero = { $key_path } is 0: a command that loses its race is run at least once, so the cap is at least 1

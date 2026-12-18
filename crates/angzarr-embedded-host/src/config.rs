@@ -54,55 +54,12 @@ pub fn parse(text: &str, path: &str) -> Result<HostConfig, HostError> {
         path: path.to_string(),
         cause,
     };
-    let config = HostConfig::from_yaml(text, path).map_err(|error| match race_runs_zero(text) {
-        // The schema's `NonZeroU32` refuses a 0 as a value of the wrong
-        // type; the operator is told the cap's own rule instead.
-        true => invalid(Report::of(&RaceRunsZero)),
-        false => invalid(Report::of(&error)),
-    })?;
+    let config = HostConfig::from_yaml(text, path).map_err(|error| invalid(Report::of(&error)))?;
     let factor = config.store.wedged_write_factor;
     if factor < angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR {
         return Err(invalid(Report::of(&WedgedWriteFactorTooSmall { factor })));
     }
     Ok(config)
-}
-
-/// Whether `text`, a config the schema refused, gives `retry.max_race_runs`
-/// as 0: read through the [`loader`] alone, never decoded.
-fn race_runs_zero(text: &str) -> bool {
-    let Ok(doc) = loader().load(None, text) else {
-        return false;
-    };
-    let runs = doc
-        .get("retry")
-        .and_then(|retry| retry.get("max_race_runs"));
-    runs.and_then(|runs| runs.as_str())
-        .is_some_and(|runs| runs.parse::<u64>() == Ok(0))
-}
-
-/// A config's `retry.max_race_runs` of 0: the race re-run cap counts runs,
-/// the first included, and is at least one (decision 14.84), so there is
-/// no mode that hands a lost race back unrun. The cause of the config's
-/// [`HostError::ConfigInvalid`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RaceRunsZero;
-
-impl std::fmt::Display for RaceRunsZero {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl std::error::Error for RaceRunsZero {}
-
-impl coded_diagnostic::Diagnostic for RaceRunsZero {
-    fn code(&self) -> &str {
-        coded_diagnostic::code!("race-runs-zero")
-    }
-
-    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        vec![("key_path", "retry.max_race_runs".into())]
-    }
 }
 
 /// A config's `store.wedged_write_factor` below 2 (decision 14.164;
@@ -143,10 +100,7 @@ impl coded_diagnostic::Diagnostic for WedgedWriteFactorTooSmall {
 /// One value of every error this module defines, for the catalog parity
 /// test.
 pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    vec![
-        Box::new(WedgedWriteFactorTooSmall { factor: 1 }),
-        Box::new(RaceRunsZero),
-    ]
+    vec![Box::new(WedgedWriteFactorTooSmall { factor: 1 })]
 }
 
 /// The config file at `path`, read strictly ([`parse`]): refused as
