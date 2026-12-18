@@ -325,17 +325,45 @@ const UNBOUND_SUSPENSION: Tag = Tag {
     why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
 };
 
-/// A projector that keeps its own position (decision 14.172): built in
-/// angzarr-embedded (`kept.rs`, its tests `kept.test.rs`: no position
-/// written for it, a book that did not commit handed again and applied
-/// once, handed from its answer, handed nothing while it cannot answer, a
-/// bus serving it from its own marks, its sequencing faults the store's
-/// own of that kind, advanced past an event SKIP passes and past a
-/// deleted letter's), but no step binding drives a self-positioned
-/// projector yet.
-const UNBOUND_OWN_POSITION: Tag = Tag {
-    name: "unbound_projector_own_position",
-    why: "a self-positioned projector (decision 14.172) is built and unit-tested, but no step binding drives one yet",
+/// A start catches up only the subscriptions whose positions the store
+/// keeps, from the restart cursor (decision 14.166 as amended; the bus's
+/// `restart.rs`): a projector keeping its own position (decision 14.172)
+/// keeps no cursor beside its positions, so it is asked and caught up when
+/// an event of a stream arrives for it or a catch-up is triggered, never
+/// at a start.
+const DIVERGENCE_OWN_POSITION_START: Tag = Tag {
+    name: "divergence_own_position_start",
+    why: "a start catches up only subscriptions whose positions the store keeps (restart cursor, decision 14.166 as amended); a projector keeping its own position is asked and caught up when an event of a stream arrives or a catch-up is triggered, never at a start",
+};
+
+/// The runtime asks a projector keeping its own position where it is
+/// before it hands a stream (a serve reads its positions at its start, a
+/// drive each stream's), so after the coordinator's crash a run the
+/// projector committed is never handed again: the redelivery the
+/// projector would deduplicate does not happen.
+const DIVERGENCE_OWN_POSITION_REDELIVERY: Tag = Tag {
+    name: "divergence_own_position_redelivery",
+    why: "the runtime asks a projector keeping its own position where it is before handing a stream, so a run it committed before the coordinator crashed is never handed again",
+};
+
+/// The in-memory store has no identity (`EventStore::identity` answers
+/// none), so a store replaced under a projector keeping its own position
+/// cannot be told from the one it was handed from. The identity check is
+/// proved over SQLite, which has one, by angzarr-embedded's
+/// `kept.test.rs`.
+const NO_IN_MEMORY_STORE_IDENTITY: Tag = Tag {
+    name: "unsupported_in_memory_store_identity",
+    why: "the in-memory store has no identity, so a store replaced under a projector cannot be told apart; the identity check is proved over SQLite by angzarr-embedded's kept.test.rs",
+};
+
+/// A replay's outcome is recorded by the replay call that hands it
+/// (`Kernel::replay_dead_letter`): no later read of a projector's position
+/// finishes a replay a crash interrupted. The letter stays unreplayed, no
+/// longer holding the stream the projector moved past, and a new replay of
+/// it is resequenced.
+const NO_REPLAY_RECONCILIATION: Tag = Tag {
+    name: "unsupported_replay_reconciliation",
+    why: "a replay's outcome is recorded only by the replay call that hands it; no later position read finishes a replay a crash interrupted, so its letter stays unreplayed",
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
@@ -549,24 +577,11 @@ const TAGGED: &[(&str, Tag)] = &[
     // processed_state.feature
     // decision 14.171's scenarios and those it amends
     // projector_own_position.feature
-    ("C-1274", UNBOUND_OWN_POSITION),
-    ("C-1275", UNBOUND_OWN_POSITION),
-    ("C-1276", UNBOUND_OWN_POSITION),
-    ("C-1277", UNBOUND_OWN_POSITION),
-    ("C-1278", UNBOUND_OWN_POSITION),
-    ("C-1279", UNBOUND_OWN_POSITION),
-    ("C-1280", UNBOUND_OWN_POSITION),
-    ("C-1281", UNBOUND_OWN_POSITION),
-    ("C-1282", UNBOUND_OWN_POSITION),
-    ("C-1283", UNBOUND_OWN_POSITION),
-    ("C-1284#1", UNBOUND_OWN_POSITION),
-    ("C-1284#2", UNBOUND_OWN_POSITION),
-    ("C-1285#1", UNBOUND_OWN_POSITION),
-    ("C-1285#2", UNBOUND_OWN_POSITION),
-    ("C-1285#3", UNBOUND_OWN_POSITION),
-    ("C-1286", UNBOUND_OWN_POSITION),
-    ("C-1287", UNBOUND_OWN_POSITION),
-    ("C-1288", UNBOUND_OWN_POSITION),
+    ("C-1276", DIVERGENCE_OWN_POSITION_REDELIVERY),
+    ("C-1277", DIVERGENCE_OWN_POSITION_START),
+    ("C-1278", DIVERGENCE_OWN_POSITION_START),
+    ("C-1279", NO_IN_MEMORY_STORE_IDENTITY),
+    ("C-1281", NO_REPLAY_RECONCILIATION),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),

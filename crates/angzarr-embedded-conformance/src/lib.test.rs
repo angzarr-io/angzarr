@@ -74,6 +74,8 @@ mod logs;
 mod metrics;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
+#[path = "steps/own_position.test.rs"]
+pub(crate) mod own_position;
 #[path = "steps/pm_events.test.rs"]
 pub(crate) mod pm_events;
 #[path = "steps/policies.test.rs"]
@@ -164,9 +166,11 @@ const PURGES: bool = cfg!(feature = "purge");
 
 /// The scenarios whose steps purge a stream (processed_state.feature: the
 /// record outliving a purge, a purged stream handed its tombstone, a purge
-/// keeping its stream, a repeat purge, an edition's purge).
+/// keeping its stream, a repeat purge, an edition's purge;
+/// projector_own_position.feature: a purged stream's tombstone handed to a
+/// projector keeping its own position).
 const PURGE_SCENARIOS: &[&str] = &[
-    "C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882", "C-1087",
+    "C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882", "C-1087", "C-1283",
 ];
 
 /// Every coordinator-contract step, bound: each step module's table.
@@ -191,6 +195,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         logs::STEPS,
         metrics::STEPS,
         outcomes::STEPS,
+        own_position::STEPS,
         pm_events::STEPS,
         policies::STEPS,
         policy_facts::STEPS,
@@ -212,6 +217,8 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         versions::STEPS,
         #[cfg(feature = "purge")]
         processed::PURGE_STEPS,
+        #[cfg(feature = "purge")]
+        own_position::PURGE_STEPS,
     ])
 }
 

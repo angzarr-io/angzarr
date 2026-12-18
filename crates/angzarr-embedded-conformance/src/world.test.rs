@@ -210,6 +210,9 @@ pub(crate) struct Coordinator {
     /// ingester_delivery.feature's ingester, and what its serves and its
     /// registration came to (decision 14.173).
     pub(crate) ingesters: Box<crate::tests::ingesters::Ingesters>,
+    /// projector_own_position.feature's projectors, and what its whens
+    /// came to (decision 14.172).
+    pub(crate) kept: Box<crate::tests::own_position::OwnPosition>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -391,6 +394,7 @@ impl Coordinator {
             configured: Default::default(),
             reactors: Default::default(),
             ingesters: Default::default(),
+            kept: Default::default(),
         }
     }
 
@@ -752,6 +756,7 @@ impl Coordinator {
             self.register_projectors(&mut registry);
         }
         self.reactors.register(&mut registry);
+        self.kept.register(&mut registry);
         for def in &self.policies {
             if self.readied.on_bus(&def.name) {
                 continue;
