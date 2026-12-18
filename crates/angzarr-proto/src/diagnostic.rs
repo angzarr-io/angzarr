@@ -88,6 +88,13 @@ fn flatten_cause(flat: &mut Vec<(String, String)>, name: &str, cause: &Diagnosti
     );
 }
 
+/// A diagnostic as a log line shows it.
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.code)
+    }
+}
+
 #[cfg(test)]
 #[path = "diagnostic.test.rs"]
 mod tests;
