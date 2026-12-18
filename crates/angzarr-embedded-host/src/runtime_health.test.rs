@@ -234,7 +234,12 @@ async fn an_app_is_starting_until_started_and_stopping_from_its_shutdown() {
 async fn an_app_refused_at_start_never_reports_ready() {
     let builder = App::builder(Arc::new(MemoryStore::new()), registry());
     let conditions = builder.runtime_conditions();
-    assert_eq!(builder.start().await.err(), Some(Misconfigured::NoSpawner));
+    assert_eq!(
+        builder.start().await.err(),
+        Some(crate::HostError::Register {
+            cause: coded_diagnostic::Report::of(&Misconfigured::NoSpawner)
+        })
+    );
     assert!(conditions.holds(RuntimeCondition::Starting));
     assert!(!conditions.statuses().readiness);
 }
@@ -284,6 +289,8 @@ fn refusals() -> Vec<StoreError> {
 /// store whose open is refused (permission denied among them) is no
 /// running store whose medium refused a write: it is never retried, so
 /// it never sets UNWRITABLE, and the start does not go on without it.
+/// The refusal is the host's store error, as one `run` cannot open is:
+/// a store failure, never a registration's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_that_refuses_its_open_fails_the_start() {
     for refusal in refusals() {
@@ -292,11 +299,12 @@ async fn a_store_that_refuses_its_open_fails_the_start() {
             .time_with(Arc::new(Instant));
         let conditions = builder.runtime_conditions();
         let refused = builder.start().await.err();
+        let store_error = crate::HostError::Store {
+            cause: coded_diagnostic::Report::of(&refusal),
+        };
         assert_eq!(
-            refused,
-            Some(Misconfigured::StoreRefused {
-                cause: refusal.clone()
-            }),
+            refused.as_ref().map(|e| coded_diagnostic::Report::of(e)),
+            Some(coded_diagnostic::Report::of(&store_error)),
             "{refusal:?}"
         );
         assert!(conditions.holds(RuntimeCondition::Starting), "{refusal:?}");

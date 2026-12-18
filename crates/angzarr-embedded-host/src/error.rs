@@ -539,8 +539,8 @@ fn host_samples() -> Vec<HostError> {
             ),
         },
         HostError::Register {
-            cause: Report::of(&angzarr_embedded::Misconfigured::AlreadyRegistered {
-                aggregate: "player".to_string(),
+            cause: Report::of(&angzarr_embedded::Misconfigured::DuplicateComponent {
+                component: "player".to_string(),
             }),
         },
         HostError::Store {

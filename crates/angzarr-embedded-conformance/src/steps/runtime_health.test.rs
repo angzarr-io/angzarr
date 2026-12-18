@@ -4,7 +4,7 @@
 //! `AppBuilder::start` over a resolver whose store answers its open with
 //! the refusal the Given names, as the reference adapter does
 //! (angzarr-store-sqlite's own tests prove its open answers them). The
-//! start fails with `Misconfigured::StoreRefused`, carrying the refusal,
+//! start fails with `HostError::Store`, carrying the refusal,
 //! and the runtime's conditions, which its host serves from before the
 //! start, never leave STARTING.
 
@@ -14,8 +14,8 @@ use angzarr_embedded::angzarr_ports::memory::MemoryStore;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::v1::RuntimeCondition;
-use angzarr_embedded::{Misconfigured, StoreError};
-use angzarr_embedded_host::{App, Stores, TokioSpawn};
+use angzarr_embedded::StoreError;
+use angzarr_embedded_host::{App, HostError, Stores, TokioSpawn};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::world::Coordinator;
@@ -46,7 +46,7 @@ pub(crate) struct Started {
     refusal: Option<StoreError>,
     /// The start's refusal, if it was refused, and the runtime's
     /// conditions after it.
-    came_to: Option<(Option<Misconfigured>, RuntimeConditions)>,
+    came_to: Option<(Option<HostError>, RuntimeConditions)>,
 }
 
 /// One store, resumed at start, that refuses its open.
@@ -108,11 +108,10 @@ fn started_on_it(w: &mut Coordinator) {
 fn start_fails(w: &mut Coordinator) {
     let refusal = (w.started.refusal.clone()).expect("a Given names the store's refusal");
     let (refused, conditions) = (w.started.came_to.as_ref()).expect("the runtime was started");
-    assert_eq!(
-        refused,
-        &Some(Misconfigured::StoreRefused { cause: refusal }),
-        "the start fails with the store's refusal"
-    );
+    let Some(HostError::Store { cause }) = refused else {
+        panic!("the start fails with the store's refusal: {refused:?}");
+    };
+    assert_eq!(cause.to_string(), refusal.to_string(), "the refusal whole");
     assert!(conditions.holds(RuntimeCondition::Starting));
     assert!(!conditions.statuses().readiness, "never ready");
 }

@@ -16,7 +16,8 @@
 //! **Lifecycle.** [`AppBuilder::start`](crate::AppBuilder::start) resumes
 //! the work owed first, then builds the bus over the App's one
 //! store and kernel, subscribes every receiver (a refusal fails the
-//! start with the bus's `Misconfigured`, the App stopped again) and
+//! start with the bus's `Misconfigured` as `HostError::Register`, the App
+//! stopped again) and
 //! hands its serve to the host's spawner
 //! ([`AppBuilder::spawn_on`](crate::AppBuilder::spawn_on)): no thread,
 //! runtime or task of its own, and no connection: the transport, and the
@@ -82,7 +83,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
     self, Backoff, Delivery, Feed, Following, Lost as _, MaybeSend, Opening, PullTransport, Pumped,
-    Served, Settle, Standing, Stop, StopHandle, StoreTransport,
+    Settle, Standing, Stop, StopHandle, StoreTransport,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -90,13 +91,14 @@ use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded::{
-    Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox,
-    Processed, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
+    Bus, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox, Processed,
+    ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
 
 use crate::app::{Core, Held};
+use crate::error::HostError;
 use crate::spawn::{spawned, Joined};
 
 /// What a transport's failure is, as the store's `Unavailable`'s cause.
@@ -309,12 +311,12 @@ pub(crate) fn counted(report: &angzarr_bus::Report<'_>, metrics: &dyn Metrics) {
     }
 }
 
-/// What a bus's serve ends with: what it served, or why it stopped.
-pub(crate) type Ended = Result<Served, KernelError>;
+/// What a bus's serve ends with: drained, or why it stopped.
+pub(crate) type Ended = Result<(), KernelError>;
 
 /// What the bus's subscriptions came to at its start: the standing of a
 /// bus that serves, or the subscription refused.
-type Subscribed = Result<Standing, Misconfigured>;
+type Subscribed = Result<Standing, HostError>;
 
 /// A bus's serve, type-erased: given the App's parts, its store's wedge
 /// watch, its subscriptions,
@@ -348,7 +350,6 @@ async fn serve<B>(
 where
     B: angzarr_bus::Bus<
         Projector = Box<dyn DynProjectorHandler>,
-        Policy = BusPolicy,
         Refused = Misconfigured,
         Error = KernelError,
     >,
@@ -453,12 +454,27 @@ pub(crate) async fn identity<S: Store>(
     store.identity().await
 }
 
-/// A bus's start `told` it is refused for `misconfigured` (a receiver
-/// the bus refuses, or the store's failure to say its identity), and its
-/// serve ended, having served nothing.
-fn refused(told: oneshot::Sender<Subscribed>, misconfigured: Misconfigured) -> Ended {
-    drop(told.send(Err(misconfigured)));
-    Ok(Served::default())
+/// A bus's start `told` it is refused for `refusal` (a receiver the bus
+/// refuses, or the store's failure to say its identity), and its serve
+/// ended, having served nothing.
+fn refused(told: oneshot::Sender<Subscribed>, refusal: HostError) -> Ended {
+    drop(told.send(Err(refusal)));
+    Ok(())
+}
+
+/// A receiver the bus refused: a registration's refusal.
+fn register_refused(misconfigured: &Misconfigured) -> HostError {
+    HostError::Register {
+        cause: coded_diagnostic::Report::of(misconfigured),
+    }
+}
+
+/// The store's failure to say its identity at the bus's start: a store
+/// failure.
+fn store_refused(cause: &StoreError) -> HostError {
+    HostError::Store {
+        cause: coded_diagnostic::Report::of(cause),
+    }
 }
 
 /// The serve of a bus over `transport`, on `store`, each subscription the
@@ -475,7 +491,7 @@ where
             let store = observed(store, &core, watch);
             let identified = match identity(&store).await {
                 Ok(identified) => identified,
-                Err(cause) => return refused(told, Misconfigured::StoreRefused { cause }),
+                Err(cause) => return refused(told, store_refused(&cause)),
             };
             let kernel = core.kernel(held);
             let host = BusHost::new(
@@ -495,7 +511,7 @@ where
             let mut bus = Bus::over(Pumped::new(paused), host);
             let names = match bus.registered() {
                 Ok(names) => names,
-                Err(misconfigured) => return refused(told, misconfigured),
+                Err(misconfigured) => return refused(told, register_refused(&misconfigured)),
             };
             let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);
@@ -526,7 +542,7 @@ where
             let store = observed(store, &core, watch);
             let identified = match identity(&store).await {
                 Ok(identified) => identified,
-                Err(cause) => return refused(told, Misconfigured::StoreRefused { cause }),
+                Err(cause) => return refused(told, store_refused(&cause)),
             };
             let kernel = core.kernel(held);
             let host = BusHost::new(
@@ -548,7 +564,7 @@ where
             let mut bus = Bus::over(Pumped::new(paused), host);
             let names = match bus.registered() {
                 Ok(names) => names,
-                Err(misconfigured) => return refused(told, misconfigured),
+                Err(misconfigured) => return refused(told, register_refused(&misconfigured)),
             };
             let standing = bus.standing();
             let rejoin = core.rejoin(&kernel);
@@ -573,7 +589,7 @@ pub(crate) struct Hosted {
 /// What [`start`] came to: the bus served, or its subscription refused.
 pub(crate) enum Started {
     Serving(Hosted),
-    Refused(Misconfigured),
+    Refused(HostError),
 }
 
 /// What a serve the host's executor dropped before its end leaves: [`Spawn`]
@@ -614,8 +630,8 @@ pub(crate) async fn start(
 }
 
 impl Hosted {
-    /// Stopped: told to drain, and its serve awaited. What it served, or
-    /// why it stopped. A panic in it is the caller's.
+    /// Stopped: told to drain, and its serve awaited: drained, or why it
+    /// stopped. A panic in it is the caller's.
     pub(crate) async fn stopped(mut self) -> Ended {
         self.stop.fire();
         let task = self

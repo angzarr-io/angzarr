@@ -62,8 +62,8 @@ use angzarr_proto::v1::Cover;
 use coded_diagnostic::Report as Cause;
 
 use super::{
-    key, Anomalous, Dispatch, Hub, Lane, Outcome, Recover, Report, Resolve, Restart, Serve, Served,
-    Settle, Shared,
+    key, Anomalous, Dispatch, Hub, Lane, Outcome, Recover, Report, Resolve, Restart, Serve, Settle,
+    Shared,
 };
 use crate::positions::DurablePositions;
 use crate::turns::Turn;
@@ -89,7 +89,7 @@ where
 {
     /// Drive the hub on this call, with no task, from `since` until it is
     /// quiet, each delivery's outcome reported to `report` as it settles,
-    /// as a serve reports it; what was reported, summed. A hub not told
+    /// as a serve reports it. A hub not told
     /// its change feed ([`Hub::restarting`]) drives nothing. Ends with the
     /// error of a store lost for good, or of a change feed that cannot be
     /// read. See the module.
@@ -97,7 +97,7 @@ where
         &'d self,
         since: Since<'d>,
         report: impl FnMut(&Report<'_>) + MaybeSend + 'd,
-    ) -> impl Future<Output = Result<Served, D::Error>> + MaybeSend + 'd {
+    ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend + 'd {
         self.driving(since, report, true)
     }
 
@@ -113,7 +113,7 @@ where
         &'d self,
         since: Since<'d>,
         report: impl FnMut(&Report<'_>) + MaybeSend + 'd,
-    ) -> impl Future<Output = Result<Served, D::Error>> + MaybeSend + 'd {
+    ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend + 'd {
         self.driving(since, report, false)
     }
 
@@ -123,10 +123,10 @@ where
         since: Since<'d>,
         report: impl FnMut(&Report<'_>) + MaybeSend + 'd,
         driven: bool,
-    ) -> impl Future<Output = Result<Served, D::Error>> + MaybeSend + 'd {
+    ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend + 'd {
         async move {
             let Some(restart) = self.restart else {
-                return Ok(Served::default());
+                return Ok(());
             };
             let (_handle, stop) = crate::stop();
             let shared = Shared {
@@ -155,9 +155,7 @@ where
                 }
                 driving.as_mut().poll(cx)
             })
-            .await?;
-            let served = std::mem::take(&mut *serve.total());
-            Ok(served)
+            .await
         }
     }
 }

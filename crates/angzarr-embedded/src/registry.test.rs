@@ -35,8 +35,8 @@ fn misconfiguration_is_refused_at_registration() {
                 crate::toys::handlers::<crate::toys::Account>()
             )
             .err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "account".to_string()
+        Some(Misconfigured::DuplicateComponent {
+            component: "account".to_string()
         })
     );
 
@@ -281,10 +281,8 @@ fn a_command_handler_registers_by_its_descriptor() {
 /// is refused as a descriptor of another kind, and nothing is listed.
 #[test]
 fn a_process_managers_descriptor_registers_no_aggregate() {
-    let another_kind = |component: &str| Misconfigured::DescriptorOfAnotherKind {
+    let another_kind = |component: &str| Misconfigured::DescriptorNoKind {
         component: component.to_string(),
-        kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
-        expected: "COMPONENT_KIND_AGGREGATE".to_string(),
     };
     let manager = || {
         named(
@@ -688,7 +686,7 @@ fn others_after(first: &str) -> Vec<Result<(), Misconfigured>> {
 #[test]
 fn a_reader_of_a_name_another_kind_of_reader_holds_is_refused() {
     let refused = || {
-        Err(Misconfigured::ComponentRegistered {
+        Err(Misconfigured::DuplicateComponent {
             component: "reader".to_string(),
         })
     };

@@ -131,7 +131,7 @@ pub use positions::{DurablePositions, MemoryPositions, Positions};
 pub use pump::Pumped;
 pub use recovery::{Pages, Recover, Recovered, Resolve, StorePages, StoreRead};
 pub use retry::{Delayed, Patience, RetryPolicy};
-pub use served::{Anomalous, Anomaly, Failed, Outcome, Report, Served, Unstarted};
+pub use served::{Anomalous, Anomaly, Failed, Outcome, Report, Unstarted};
 pub use standing::{Filled, Standing};
 pub use stop::{stop, Fired, Stop, StopHandle};
 pub use store::{ChangeSource, Following, StoreFeed, StoreToken, StoreTransport};
@@ -192,8 +192,8 @@ pub trait Bus {
 
     /// Serve every subscription until `stop` fires, then drain: take no new
     /// delivery, settle what is in flight (each position recorded before
-    /// its delivery is settled), close the transports, and return what was
-    /// served. A serve has no other end but an error the bus cannot hold,
+    /// its delivery is settled), close the transports, and return. What
+    /// was served is what `report` was told. A serve has no other end but an error the bus cannot hold,
     /// which ends it at once with nothing drained. Dropping the future is a
     /// crash, not a stop: the next serve hands again what the stored
     /// positions do not cover.
@@ -206,5 +206,5 @@ pub trait Bus {
         &mut self,
         stop: Stop,
         report: impl FnMut(&Report<'_>) + MaybeSend,
-    ) -> impl Future<Output = Result<Served, Self::Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend;
 }

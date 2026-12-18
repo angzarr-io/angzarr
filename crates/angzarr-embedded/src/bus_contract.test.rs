@@ -23,8 +23,8 @@ use crate::toys::prelude::*;
 use crate::toys::{at, command, instant, ledger, no_retries, Account, AccountCmd, Edit, Shelf};
 use crate::v1::{Cover, EventPage, EventRef};
 use crate::{
-    pack, Bus, BusPolicy, Host, Kernel, MemoryDeadLetters, Payload as _, Processed, Registry,
-    StoreFed, Time, Timestamp,
+    pack, Bus, Host, Kernel, MemoryDeadLetters, Payload as _, Processed, Registry, StoreFed, Time,
+    Timestamp,
 };
 
 /// The suite's sink, as the router's projector port.
@@ -212,7 +212,7 @@ impl Embedded {
 
 impl Harness for Embedded {
     type Projector = Box<dyn DynProjectorHandler>;
-    type Policy = BusPolicy;
+    type Policy = crate::handle::Subscribed;
     type Bus<'h> =
         crate::Bus<'h, FaultyStore<MemoryStore>, Brokerish<StoreFed<'h, FaultyStore<MemoryStore>>>>;
     type Scripted<'h> = crate::Bus<'h, FaultyStore<MemoryStore>, Brokerish<Pumped<Scripted>>>;
@@ -275,7 +275,9 @@ impl Harness for Embedded {
             sources: vec![source.to_string()],
             react,
         };
-        crate::toys::bus_component(policy, "ledger")
+        let served = crate::toys::serving_component(policy, "ledger");
+        let entry = served.all_policies().next().expect("the policy");
+        crate::handle::Subscribed::Policy(entry.clone())
     }
 
     async fn append(&self, stream: &Cover) {

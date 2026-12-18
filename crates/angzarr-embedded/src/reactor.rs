@@ -94,7 +94,7 @@ impl Reacting {
     /// declared idempotent. Its verdict is chosen here, once:
     /// for one declared idempotent, [`Delivers`].
     /// Refused for a descriptor that is not a reactor's
-    /// ([`Misconfigured::DescriptorOfAnotherKind`]) or breaks the
+    /// ([`Misconfigured::DescriptorNoKind`]) or breaks the
     /// coordinator's rules, and for a verdict that does not match the
     /// declaration ([`Misconfigured::DescriptorNotItsComponent`]): a reactor
     /// declared idempotent implements no verdict, and one not declared so

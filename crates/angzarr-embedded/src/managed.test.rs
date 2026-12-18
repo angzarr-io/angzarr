@@ -436,32 +436,8 @@ fn a_typed_process_manager_registers_by_its_descriptor() {
     let aggregate = crate::toys::generated::<crate::toys::Ledger>();
     assert_eq!(
         refused(aggregate),
-        Some(Misconfigured::DescriptorOfAnotherKind {
+        Some(Misconfigured::DescriptorNoKind {
             component: "ledger".to_string(),
-            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            expected: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
-        })
-    );
-}
-
-/// A typed process manager is served by a bus as the registry takes one:
-/// by its descriptor, its name and sources the descriptor's, and refused
-/// as [`Registry::process_manager`] refuses a descriptor that is not its
-/// own (ruling R9).
-#[test]
-fn a_typed_process_manager_is_served_by_a_bus_by_its_descriptor() {
-    let served = crate::BusPolicy::managed(descriptor(NAME, &["account"]), Tracking::default)
-        .unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(served.name(), NAME);
-    assert_eq!(served.sources(), ["account"]);
-    let refused = crate::BusPolicy::managed(descriptor("elsewhere", &["account"]), || {
-        Tracking::default()
-    });
-    assert_eq!(
-        refused.err(),
-        Some(Misconfigured::DescriptorNotItsComponent {
-            component: NAME.to_string(),
-            kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
         })
     );
 }

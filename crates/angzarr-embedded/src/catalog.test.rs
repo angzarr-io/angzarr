@@ -52,7 +52,7 @@ fn a_policy_or_projector_registered_twice_is_refused() {
         .unwrap()
         .handler_projector(&["x"], Named("view"))
         .unwrap();
-    let twice = || Misconfigured::ComponentRegistered {
+    let twice = || Misconfigured::DuplicateComponent {
         component: "audit".to_string(),
     };
     assert_eq!(
@@ -67,7 +67,7 @@ fn a_policy_or_projector_registered_twice_is_refused() {
     );
     assert_eq!(
         registry.handler_projector(&["z"], Named("view")).err(),
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: "view".to_string()
         })
     );
@@ -178,14 +178,14 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     assert!(registry.projectors().is_empty());
     assert_eq!(
         registry.remote("account", Elsewhere).err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "account".to_string()
+        Some(Misconfigured::DuplicateComponent {
+            component: "account".to_string()
         })
     );
     assert_eq!(
         registry.remote("bank", Elsewhere).err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "bank".to_string()
+        Some(Misconfigured::DuplicateComponent {
+            component: "bank".to_string()
         })
     );
 }
@@ -230,11 +230,12 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
     }
 }
 
-/// A policy is listed by its descriptor (decision 14.126): its sources, its
-/// one output aggregate and what it sends, so what the catalog says of it is
-/// what the kernel holds its outputs to.
+/// A policy is registered as its descriptor declares it (decision 14.126):
+/// listed by name as a policy, and held to its sources, its one output
+/// aggregate and what it sends, so its outputs are held to what it
+/// declares.
 #[test]
-fn a_policy_is_listed_with_its_output_aggregate_and_sends() {
+fn a_policy_is_registered_with_its_output_aggregate_and_sends() {
     let mut registry = Registry::new();
     registry
         .dispatch_policy(
@@ -244,14 +245,14 @@ fn a_policy_is_listed_with_its_output_aggregate_and_sends() {
                 .sending(["y.v1.Note"]),
         )
         .unwrap();
-    let listed = &registry.catalog().policies;
-    assert_eq!(listed.len(), 1);
-    let Some(crate::v1::component_descriptor::Kind::Policy(policy)) = &listed[0].kind else {
-        panic!("a policy: {listed:?}");
-    };
-    assert_eq!(policy.input_aggregates, ["x", "w"]);
-    assert_eq!(policy.output_aggregate, "y");
-    assert_eq!(policy.sends, ["y.v1.Note"]);
+    let listed: Vec<&str> = registry.catalog().policy_names().collect();
+    assert_eq!(listed, ["audit"]);
+    assert_eq!(registry.kind_of("audit"), Some(ComponentKind::Policy));
+    let entry = registry.all_policies().next().expect("one policy");
+    assert_eq!(entry.sources(), ["x", "w"]);
+    let declared = entry.declared();
+    assert_eq!(declared.output_aggregate, "y");
+    assert_eq!(declared.sends, ["y.v1.Note"]);
 }
 
 /// A policy naming no event reads no aggregate: there is no wildcard

@@ -292,7 +292,7 @@ impl<'k> Driven<'k> {
             true => bus.drive_served(since, report).await,
             false => bus.drive(since, report).await,
         };
-        drove.map(drop).map_err(Undriven::Failed)
+        drove.map_err(Undriven::Failed)
     }
 }
 

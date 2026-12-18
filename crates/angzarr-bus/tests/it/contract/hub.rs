@@ -11,10 +11,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::task::Poll;
 
-use angzarr_bus::contract::{drain_to_heads, Scripted};
+use angzarr_bus::contract::{drain_to_heads, Scripted, Tally};
 use angzarr_bus::{
     stop, Body, Bus, Credit, Feed, Opening, Pages, PullTransport, Recover, Recovered,
-    Report as Reported, Resolve, Served, Settle, StorePages, Subscription,
+    Report as Reported, Resolve, Settle, StorePages, Subscription,
 };
 use angzarr_ports::{BoxFuture, Cause, Changes, FeedCursors};
 
@@ -494,7 +494,7 @@ impl Rig {
 
 /// Serve `bus` until `done` holds (asked after each poll), then stop it and
 /// let it drain: what it served, within `hang`'s bounds.
-async fn serve<B: Bus>(bus: &mut B, done: impl FnMut() -> bool) -> Served {
+async fn serve<B: Bus>(bus: &mut B, done: impl FnMut() -> bool) -> Tally {
     let (handle, stopped) = stop();
     serve_stopped(bus, (handle, stopped), |_: &Reported<'_>| {}, done).await
 }
@@ -506,8 +506,9 @@ async fn serve_stopped<B: Bus>(
     (handle, stopped): (angzarr_bus::StopHandle, angzarr_bus::Stop),
     report: impl FnMut(&Reported<'_>) + Send,
     mut done: impl FnMut() -> bool,
-) -> Served {
-    let mut serving = std::pin::pin!(bus.serve(stopped, report));
+) -> Tally {
+    let tally = Tally::new();
+    let mut serving = std::pin::pin!(bus.serve(stopped, tally.and(report)));
     let mut deadline = hang();
     let mut fired = false;
     let ended = std::future::poll_fn(|cx| {
@@ -522,7 +523,7 @@ async fn serve_stopped<B: Bus>(
     })
     .await;
     match ended {
-        Some(Ok(served)) => served,
+        Some(Ok(())) => tally,
         Some(Err(error)) => panic!("the bus stopped: {}", Report::of(&error)),
         None => panic!("timed out"),
     }
@@ -530,13 +531,13 @@ async fn serve_stopped<B: Bus>(
 
 /// Serve `bus` what the store holds for subscription `name` over `AGGREGATE`
 /// now, caught up through `standing` (the bus's), then stop it.
-async fn serve_to_heads<B: Bus>(bus: &mut B, standing: &Standing, run: &Run, name: &str) -> Served {
+async fn serve_to_heads<B: Bus>(bus: &mut B, standing: &Standing, run: &Run, name: &str) -> Tally {
     let scope = Scope::aggregate(AGGREGATE);
-    let (stopped, mut watching) = drain_to_heads(run.memory(), standing, &[(name, &scope)])
+    let (stopped, watching) = drain_to_heads(run.memory(), standing, &[(name, &scope)])
         .await
         .unwrap();
-    let report = move |report: &Reported<'_>| watching(report);
-    let mut serving = std::pin::pin!(bus.serve(stopped, report));
+    let tally = Tally::new();
+    let mut serving = std::pin::pin!(bus.serve(stopped, tally.and(watching)));
     let mut deadline = hang();
     let ended = std::future::poll_fn(|cx| {
         if let Poll::Ready(ended) = serving.as_mut().poll(cx) {
@@ -546,7 +547,7 @@ async fn serve_to_heads<B: Bus>(bus: &mut B, standing: &Standing, run: &Run, nam
     })
     .await;
     match ended {
-        Some(Ok(served)) => served,
+        Some(Ok(())) => tally,
         Some(Err(error)) => panic!("the bus stopped: {}", Report::of(&error)),
         None => panic!("timed out"),
     }
@@ -562,7 +563,7 @@ async fn serve_live<B: Bus>(
     run: &Run,
     count: u64,
     done: impl FnMut() -> bool,
-) -> Served {
+) -> Tally {
     let live = async {
         standing.wait(name).await;
         for _ in 0..count {
@@ -714,7 +715,7 @@ async fn deliveries_ahead_of_the_mark_all_wait_unsettled_and_none_is_held_for_ro
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_report_is_made_once_per_event_after_its_handler_answered_and_the_totals_are_returned() {
+async fn a_report_is_made_once_per_event_after_its_handler_answered() {
     let rig = Rig::with(1).await;
     let script = Scripted::new([reference(0)]);
     let mut hub = rig.hub(script);
@@ -731,7 +732,7 @@ async fn a_report_is_made_once_per_event_after_its_handler_answered_and_the_tota
     };
     let (handle, stopped) = stop();
     let spy = rig.spy.clone();
-    let served = serve_stopped(&mut hub, (handle, stopped), report, move || {
+    serve_stopped(&mut hub, (handle, stopped), report, move || {
         !spy.handed().is_empty()
     })
     .await;
@@ -740,7 +741,6 @@ async fn a_report_is_made_once_per_event_after_its_handler_answered_and_the_tota
         [(Some(0), 0)],
         "reported once, after the one event, with nothing in flight"
     );
-    assert_eq!(served.handled(), 1, "the totals are what was reported");
 }
 
 #[tokio::test(start_paused = true)]

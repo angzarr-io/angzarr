@@ -231,10 +231,8 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
             vec!["ledger", "invalid wire type"],
         ),
         (
-            M::DescriptorOfAnotherKind {
+            M::DescriptorNoKind {
                 component: s("account"),
-                kind: s("COMPONENT_KIND_AGGREGATE"),
-                expected: s("COMPONENT_KIND_POLICY"),
             },
             R::DescriptorNoKind,
             vec!["account"],
@@ -262,24 +260,4 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
         let given: Vec<&str> = args.iter().map(|(_, value)| value.as_str()).collect();
         assert_eq!(given, values, "{refusal:?}");
     }
-}
-
-/// Decision 14.164 (`health.md` §5): a store refusing its open at start is
-/// no call's answer, so the spec keys no reason for it. It is coded under
-/// angzarr-embedded's own code, the store's refusal nested whole as its
-/// `cause`, so the operator reads which refusal it was.
-#[test]
-fn a_store_refused_at_start_is_coded_as_embeddeds_own_with_its_cause() {
-    use angzarr_ports::StoreError;
-    let refusal = super::Misconfigured::StoreRefused {
-        cause: StoreError::MigrationsPending { pending: 2 },
-    };
-    assert_eq!(refusal.code(), "angzarr-embedded-store-refused");
-    let args = refusal.args();
-    let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, ["cause"]);
-    let coded_diagnostic::Arg::Nested(cause) = &args[0].1 else {
-        panic!("not nested: {:?}", args[0].1);
-    };
-    assert_eq!(cause.code(), "angzarr-ports-store-migrations-pending");
 }

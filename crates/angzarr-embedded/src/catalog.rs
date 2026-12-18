@@ -27,8 +27,7 @@ use angzarr_proto::Any;
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
-    EventDescriptor, FactDescriptor, PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor,
-    RootField, Snapshot, StateDescriptor,
+    EventDescriptor, FactDescriptor, RootField, Snapshot, StateDescriptor,
 };
 
 use super::error::UpcastError;
@@ -376,7 +375,7 @@ fn major_minor(version: &str) -> Option<(u64, u64)> {
 
 /// Every component an application runs, by name, as its descriptor
 /// describes it: its aggregates (handled here, or by a coordinator elsewhere),
-/// its policies and its projectors.
+/// its readers (policies, reactors and projectors).
 #[derive(Default)]
 pub struct Catalog {
     aggregates: BTreeMap<String, Listed>,
@@ -384,14 +383,19 @@ pub struct Catalog {
     /// ([`Registry::remote`](super::Registry::remote)): never one of
     /// `aggregates`.
     remotes: BTreeSet<String>,
-    /// The policies' descriptors, in registration order.
-    policies: Vec<ComponentDescriptor>,
-    /// The reactors' descriptors, in registration order (decision 14.173).
-    reactors: Vec<ComponentDescriptor>,
-    /// The projectors' descriptors, in registration order.
-    projectors: Vec<ComponentDescriptor>,
+    /// The readers listed here (policies, reactors (decision 14.173) and
+    /// projectors), in registration order.
+    readers: Vec<Reader>,
     /// What the registered ingesters send.
     ingesters: IngesterSends,
+}
+
+/// A reader listed here: its name, its kind and the aggregates whose
+/// events it reads.
+struct Reader {
+    name: String,
+    kind: ComponentKind,
+    sources: Vec<String>,
 }
 
 /// What each registered ingester sends (C-1301), by its name, in
@@ -530,8 +534,8 @@ impl Catalog {
     }
 
     /// List `aggregate` as a coordinator elsewhere's. Refused when the name is
-    /// taken, and when a reader here reads its events: a policy or projector
-    /// listed here, or `manager`, a process manager reading them (the
+    /// taken, and when a reader here reads its events: a policy, reactor or
+    /// projector listed here, or `manager`, a process manager reading them (the
     /// registry holds its sources).
     pub(crate) fn list_remote(
         &mut self,
@@ -539,10 +543,8 @@ impl Catalog {
         manager: Option<&str>,
     ) -> Result<(), Misconfigured> {
         self.free(aggregate)?;
-        let listed = (self.policies.iter())
-            .chain(&self.reactors)
-            .chain(&self.projectors)
-            .find(|reader| reads(reader, aggregate))
+        let listed = (self.readers.iter())
+            .find(|reader| reader.sources.iter().any(|s| s == aggregate))
             .map(|reader| reader.name.as_str());
         if let Some(reader) = listed.or(manager) {
             return Err(Misconfigured::RemoteSource {
@@ -554,112 +556,26 @@ impl Catalog {
         Ok(())
     }
 
-    /// List the policy `declared`, of the events of `sources`, at least
-    /// one. Refused for no source, a name listed already and a remote
-    /// source.
-    pub(crate) fn list_policy(
+    /// List reader `name`, a policy, reactor or projector of `kind`, of
+    /// the events of `sources`. Refused for a remote source; its
+    /// registration has refused a name taken and no source.
+    pub(crate) fn list_reader(
         &mut self,
+        name: &str,
+        kind: ComponentKind,
         sources: &[String],
-        declared: crate::policy::Declared<'_>,
     ) -> Result<(), Misconfigured> {
-        let name = declared.name;
-        if sources.is_empty() {
-            return Err(Misconfigured::NoInputAggregate {
-                component: name.to_string(),
-                kind: ComponentKind::Policy.as_str_name().to_string(),
-            });
-        }
-        let read: Vec<&str> = sources.iter().map(String::as_str).collect();
-        self.reader(name, &read, &self.policies)?;
-        self.policies.push(ComponentDescriptor {
-            name: name.to_string(),
-            kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
-                input_aggregates: sources.to_vec(),
-                output_aggregate: declared.output_aggregate.to_string(),
-                sends: declared.sends.to_vec(),
-            })),
-            ..ComponentDescriptor::default()
-        });
-        Ok(())
-    }
-
-    /// List reactor `name` as `declared` (decision 14.173): of the events
-    /// of its sources, at least one, sending its `sends`, each to the
-    /// aggregate whose declaration takes its type, and whether it is
-    /// declared idempotent. Refused for no source, a name listed already
-    /// and a remote source.
-    pub(crate) fn list_reactor(
-        &mut self,
-        name: &str,
-        declared: &ReactorDescriptor,
-    ) -> Result<(), Misconfigured> {
-        let sources = &declared.input_aggregates;
-        if sources.is_empty() {
-            return Err(Misconfigured::NoInputAggregate {
-                component: name.to_string(),
-                kind: ComponentKind::Reactor.as_str_name().to_string(),
-            });
-        }
-        let read: Vec<&str> = sources.iter().map(String::as_str).collect();
-        self.reader(name, &read, &self.reactors)?;
-        self.reactors.push(ComponentDescriptor {
-            name: name.to_string(),
-            kind: Some(component_descriptor::Kind::Reactor(declared.clone())),
-            ..ComponentDescriptor::default()
-        });
-        Ok(())
-    }
-
-    /// List projector `name` as `declared`: of the events of its sources,
-    /// at least one, whether it accepts resequenced events, and whether it
-    /// keeps its own position (`keeps_position`, decision 14.172). Refused
-    /// for no source, a name listed already and a remote source.
-    pub(crate) fn list_projector(
-        &mut self,
-        name: &str,
-        declared: &ProjectorDescriptor,
-        keeps_position: bool,
-    ) -> Result<(), Misconfigured> {
-        let sources: Vec<&str> = (declared.input_aggregates.iter())
-            .map(String::as_str)
-            .collect();
-        if sources.is_empty() {
-            return Err(Misconfigured::NoInputAggregate {
-                component: name.to_string(),
-                kind: ComponentKind::Projector.as_str_name().to_string(),
-            });
-        }
-        self.reader(name, &sources, &self.projectors)?;
-        self.projectors.push(ComponentDescriptor {
-            name: name.to_string(),
-            kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-                keeps_position,
-                ..declared.clone()
-            })),
-            ..ComponentDescriptor::default()
-        });
-        Ok(())
-    }
-
-    /// Refused when `listed` holds a reader (a policy, a projector) named
-    /// `name`, or one of `sources` is remote.
-    fn reader(
-        &self,
-        name: &str,
-        sources: &[&str],
-        listed: &[ComponentDescriptor],
-    ) -> Result<(), Misconfigured> {
-        if listed.iter().any(|reader| reader.name == name) {
-            return Err(Misconfigured::ComponentRegistered {
-                component: name.to_string(),
-            });
-        }
-        if let Some(remote) = sources.iter().find(|s| self.remotes.contains(**s)) {
+        if let Some(remote) = sources.iter().find(|s| self.remotes.contains(*s)) {
             return Err(Misconfigured::RemoteSource {
-                aggregate: remote.to_string(),
+                aggregate: remote.clone(),
                 component: name.to_string(),
             });
         }
+        self.readers.push(Reader {
+            name: name.to_string(),
+            kind,
+            sources: sources.to_vec(),
+        });
         Ok(())
     }
 
@@ -693,8 +609,8 @@ impl Catalog {
     /// Refused when `aggregate` is handled somewhere already: here or remote.
     fn free(&self, aggregate: &str) -> Result<(), Misconfigured> {
         match self.is_here(aggregate) || self.is_remote(aggregate) {
-            true => Err(Misconfigured::AlreadyRegistered {
-                aggregate: aggregate.to_string(),
+            true => Err(Misconfigured::DuplicateComponent {
+                component: aggregate.to_string(),
             }),
             false => Ok(()),
         }
@@ -957,20 +873,28 @@ impl Catalog {
     /// The registered policies' names, in registration order: what a
     /// host holds its config's in-process policies to.
     pub fn policy_names(&self) -> impl Iterator<Item = &str> {
-        self.policies.iter().map(|policy| policy.name.as_str())
-    }
-
-    /// The registered reactors' names, in registration order.
-    pub(crate) fn reactor_names(&self) -> impl Iterator<Item = &str> {
-        self.reactors.iter().map(|reactor| reactor.name.as_str())
+        self.reader_names(ComponentKind::Policy)
     }
 
     /// The registered projectors' names, in registration order: what a
     /// host holds its config's in-process projectors to.
     pub fn projector_names(&self) -> impl Iterator<Item = &str> {
-        self.projectors
-            .iter()
-            .map(|projector| projector.name.as_str())
+        self.reader_names(ComponentKind::Projector)
+    }
+
+    /// The names of the readers of `kind`, in registration order.
+    fn reader_names(&self, kind: ComponentKind) -> impl Iterator<Item = &str> {
+        (self.readers.iter())
+            .filter(move |reader| reader.kind == kind)
+            .map(|reader| reader.name.as_str())
+    }
+
+    /// The kind of the reader listed as `name`: a policy, a reactor or a
+    /// projector; `None` for a name no reader is listed as.
+    pub(crate) fn reader_kind(&self, name: &str) -> Option<ComponentKind> {
+        (self.readers.iter())
+            .find(|reader| reader.name == name)
+            .map(|reader| reader.kind)
     }
 
     /// The aggregates handled here, in name order.
@@ -1033,19 +957,6 @@ impl angzarr_coordinator_base::rules::Declarations for Declares<'_> {
 
     fn commute(&self, aggregate: &str, a: &str, b: &str) -> bool {
         self.0.commute(aggregate, a, b)
-    }
-}
-
-/// Whether reader `descriptor` (a policy's or a projector's) reads
-/// `aggregate`'s events.
-fn reads(descriptor: &ComponentDescriptor, aggregate: &str) -> bool {
-    use component_descriptor::Kind;
-    match &descriptor.kind {
-        Some(Kind::Policy(policy)) => policy.input_aggregates.iter().any(|d| d == aggregate),
-        Some(Kind::Projector(projector)) => {
-            projector.input_aggregates.iter().any(|d| d == aggregate)
-        }
-        _ => false,
     }
 }
 

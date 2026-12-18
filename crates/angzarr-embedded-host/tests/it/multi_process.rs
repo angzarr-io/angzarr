@@ -17,21 +17,20 @@
 //! test's, every run.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Bus as _, Credit, Following, Scope, Served, Subscription};
+use angzarr_embedded::angzarr_bus::{Bus as _, Following, Scope};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
 use angzarr_embedded::angzarr_router::router::{
-    CommandHandler, DynProjectorHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
+    CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
 };
-use angzarr_embedded::testing::drain_to_heads;
+use angzarr_embedded::testing::{drain_to_heads, Tally};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_meta, AggregateDescriptor, ClientProvenance,
     CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, EventRef,
@@ -39,7 +38,7 @@ use angzarr_embedded::v1::{
     Uuid,
 };
 use angzarr_embedded::{
-    ids, Answer, Any, Bus, BusPolicy, Handled, Host, Outbox, PositionKey, PositionStore, Registry,
+    ids, Answer, Any, Bus, Handled, Host, Kernel, Outbox, PositionKey, PositionStore, Registry,
     Sampled, StreamRef, Time, Timestamp,
 };
 use angzarr_embedded_host::App;
@@ -275,8 +274,12 @@ impl Seating {
         }
     }
 
-    fn on_bus(&self) -> BusPolicy {
-        BusPolicy::described(Seating::descriptor(), self.clone()).unwrap()
+    /// The table and `player`, and this policy registered beside them:
+    /// what a bus serving it is on, its relay sending to `player`.
+    fn on_bus(&self, player: &OneEvent) -> Registry {
+        let mut served = registry(OneEvent::table(), player.clone());
+        (served.described_policy(Seating::descriptor(), self.clone())).unwrap();
+        served
     }
 }
 
@@ -337,8 +340,13 @@ impl Usher {
         }
     }
 
-    fn on_bus(&self) -> BusPolicy {
-        BusPolicy::process_manager(Usher::descriptor(), self.clone()).unwrap()
+    /// The table and `player`, and this process manager registered
+    /// beside them: what a bus serving it is on, its relay sending to
+    /// `player`.
+    fn on_bus(&self, player: &OneEvent) -> Registry {
+        let mut served = registry(OneEvent::table(), player.clone());
+        (served.described_process_manager(Usher::descriptor(), self.clone())).unwrap();
+        served
     }
 }
 
@@ -391,8 +399,20 @@ impl Seen {
         self.handed.lock().unwrap().clone()
     }
 
-    fn on_bus(&self) -> Box<dyn DynProjectorHandler> {
-        Box::new(self.clone())
+    /// The table and the player, and this projector registered beside
+    /// them: what a bus serving it is on.
+    fn on_bus(&self) -> Registry {
+        let mut served = registry(OneEvent::table(), OneEvent::player());
+        let descriptor = ComponentDescriptor {
+            name: PROJECTOR.to_string(),
+            rules_version: "1".to_string(),
+            kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+                input_aggregates: vec!["table".to_string()],
+                ..ProjectorDescriptor::default()
+            })),
+        };
+        (served.described_projector(descriptor, self.clone())).unwrap();
+        served
     }
 }
 
@@ -556,12 +576,13 @@ async fn serving(dir: &TestDir, registry: Registry, ticks: Ticks) -> App<Arc<Sql
         .expect("the serving process's app starts")
 }
 
-/// `app`'s bus, a host's own over the App's store and kernel, serving
-/// `subscription` (named `name`), drained: everything the store held for
-/// it when the drain began is served, and then it stops. What it served.
-async fn drain(app: &App<Arc<SqliteStore>>, (name, subscription): Named) -> Served {
+/// A bus over `app`'s store, a host's own on a kernel over `served`,
+/// serving the one receiver it registers (named `name`), drained:
+/// everything the store held for it when the drain began is served, and
+/// then it stops. What it reported.
+async fn drain(app: &App<Arc<SqliteStore>>, (name, served): Named) -> Tally {
     let store = app.store();
-    let kernel = app.kernel();
+    let kernel = Kernel::new(&served);
     let host = Host::new(
         store,
         &kernel,
@@ -570,17 +591,19 @@ async fn drain(app: &App<Arc<SqliteStore>>, (name, subscription): Named) -> Serv
         Following::FullScan,
     );
     let mut bus = Bus::new(host);
-    bus.subscribe(subscription).expect("the bus takes it");
+    bus.registered().expect("the bus takes it");
     let table = Scope::aggregate("table");
     let standing = bus.standing();
     let (stop, watching) = drain_to_heads(store, &standing, &[(name, &table)])
         .await
         .expect("the heads are read");
-    let served = bus.serve(stop, watching);
+    let tally = Tally::new();
+    let served = bus.serve(stop, tally.and(watching));
     tokio::time::timeout(Duration::from_secs(30), served)
         .await
         .expect("the drain ends")
-        .expect("the bus served")
+        .expect("the bus served");
+    tally
 }
 
 /// `future`, within a test's patience: a guard against a hang, never a
@@ -592,31 +615,18 @@ async fn within<F: Future>(future: F) -> F::Output {
         .expect("within the test's patience")
 }
 
-fn one() -> NonZeroUsize {
-    NonZeroUsize::MIN
-}
+/// A receiver a bus serves: its name, and the registry holding it.
+type Named = (&'static str, Registry);
 
-/// A subscription, and its name.
-type Named = (
-    &'static str,
-    Subscription<Box<dyn DynProjectorHandler>, BusPolicy>,
-);
-
-fn policy(policy: BusPolicy) -> Named {
-    let name = if policy.name() == POLICY {
-        POLICY
-    } else {
-        MANAGER
-    };
-    (name, Subscription::policy(one(), policy))
+fn policy(served: Registry) -> Named {
+    match served.kind_of(POLICY) {
+        Some(_) => (POLICY, served),
+        None => (MANAGER, served),
+    }
 }
 
 fn projector(seen: &Seen) -> Named {
-    let scope = Scope::aggregate("table");
-    (
-        PROJECTOR,
-        Subscription::projector(scope, Credit::new(one()), seen.on_bus()),
-    )
+    (PROJECTOR, seen.on_bus())
 }
 
 /// Command `n` to `aggregate`'s stream, as a client sends it, and its
@@ -696,7 +706,7 @@ fn derived(component: &str, sequence: u64) -> Uuid {
 }
 
 /// What a drain served, with no failure.
-fn clean(served: &Served) -> u64 {
+fn clean(served: &Tally) -> u64 {
     assert!(served.failures().is_empty(), "{:?}", served.failures());
     served.handled()
 }
@@ -800,8 +810,8 @@ async fn a_bus_policy_in_two_processes_lands_its_command_once_when_one_loses_the
     let (seating_a, seating_b) = (Seating::new(gate), Seating::new(Gate::default()));
 
     let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(seating_a.on_bus())),
-        held.while_held(drain(&b, policy(seating_b.on_bus()))),
+        drain(&a, policy(seating_a.on_bus(&OneEvent::player()))),
+        held.while_held(drain(&b, policy(seating_b.on_bus(&OneEvent::player())))),
     );
     assert_eq!(clean(&served_b), 1);
     assert_eq!(clean(&served_a), 1, "A's covered step is done, not failed");
@@ -835,8 +845,8 @@ async fn a_pending_outbox_entry_relayed_by_both_processes_lands_once() {
     let (seating_a, seating_b) = (Seating::new(Gate::default()), Seating::new(Gate::default()));
 
     let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(seating_a.on_bus())),
-        held.while_held(drain(&b, policy(seating_b.on_bus()))),
+        drain(&a, policy(seating_a.on_bus(&player_a))),
+        held.while_held(drain(&b, policy(seating_b.on_bus(&player_b)))),
     );
     assert_eq!(clean(&served_b), 0, "B owed no event, only A's entry");
     assert_eq!(clean(&served_a), 1);
@@ -889,8 +899,8 @@ async fn a_process_manager_in_two_processes_steps_once_when_one_loses_the_write(
     let usher_b = Usher::default();
 
     let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(usher_a.on_bus())),
-        held.while_held(drain(&b, policy(usher_b.on_bus()))),
+        drain(&a, policy(usher_a.on_bus(&OneEvent::player()))),
+        held.while_held(drain(&b, policy(usher_b.on_bus(&OneEvent::player())))),
     );
     assert_eq!(clean(&served_b), 1);
     assert_eq!(clean(&served_a), 1, "A's covered step is done, not failed");
@@ -927,8 +937,8 @@ async fn a_process_managers_owed_output_sent_by_both_processes_lands_once() {
     let (usher_a, usher_b) = (Usher::default(), Usher::default());
 
     let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(usher_a.on_bus())),
-        held.while_held(drain(&b, policy(usher_b.on_bus()))),
+        drain(&a, policy(usher_a.on_bus(&player_a))),
+        held.while_held(drain(&b, policy(usher_b.on_bus(&player_b)))),
     );
     assert_eq!(clean(&served_b), 0, "B owed no event, only A's output");
     assert_eq!(clean(&served_a), 1);

@@ -1439,9 +1439,7 @@ fn sent_reserves(w: &mut Coordinator) -> usize {
 /// it serves policies), the registry no longer holding it.
 async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
     use crate::tests::catch_up::{served_until_settled, Again, EVERY};
-    use angzarr_embedded::angzarr_bus::{
-        Body, Bus as _, Delivery, Following, OrderingKey, Pumped, Subscription,
-    };
+    use angzarr_embedded::angzarr_bus::{Body, Delivery, Following, OrderingKey, Pumped};
     let stream = w.cover("order", "order-1");
     let sequence = (w.pages(&stream).iter())
         .map(|page| page.plain_sequence())
@@ -1454,18 +1452,11 @@ async fn bus_delivers_again(w: &mut Coordinator, _event: String) {
         attempt: None,
         body: Body::Reference,
     });
-    let def = w.managers.last().expect("a process manager");
-    let served = angzarr_embedded::BusPolicy::process_manager(def.descriptor(), def.handler())
-        .expect("a process manager the bus serves");
-    let managers = std::mem::take(&mut w.managers);
     let registry = w.registry();
-    w.managers = managers;
     let kernel = w.kernel(&registry);
     let host = angzarr_embedded::Host::new(&w.store, &kernel, &w.waits, EVERY, Following::FullScan);
     let mut bus = angzarr_embedded::Bus::over(Pumped::new(again.clone()), host);
-    let credit = std::num::NonZeroUsize::MIN;
-    bus.subscribe(Subscription::policy(credit, served))
-        .expect("the process manager subscribes");
+    bus.registered().expect("the process manager subscribes");
     served_until_settled(&mut bus, &again).await;
     assert_eq!(again.settled().len(), 1, "the bus settled the delivery");
 }

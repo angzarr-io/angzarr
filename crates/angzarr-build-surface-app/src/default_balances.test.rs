@@ -254,8 +254,11 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
 /// The wallet at [`root`] opened with a bonus of 5 with no projector,
 /// then the balances projector on `port` served on a bus over the store,
 /// retrying as [`two_retries`], until it is at the wallet's head, over
-/// `store`: what the bus served and its backoffs.
-fn served_retrying(port: &BalancePort, store: &Mem) -> (angzarr_bus::Served, Vec<Duration>) {
+/// `store`: what the bus reported and its backoffs.
+fn served_retrying(
+    port: &BalancePort,
+    store: &Mem,
+) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
     let registry = registry();
     accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
     let waits = Waits::default();
@@ -293,7 +296,9 @@ fn served_retrying(port: &BalancePort, store: &Mem) -> (angzarr_bus::Served, Vec
             angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
                 .await
                 .unwrap();
-        bus.serve(stop, watching).await.unwrap()
+        let served = angzarr_embedded::testing::Tally::new();
+        bus.serve(stop, served.and(watching)).await.unwrap();
+        served
     });
     // The backoffs alone: the transport's polls wait `every`.
     let waited = waits.waited().into_iter().filter(|w| *w < every);

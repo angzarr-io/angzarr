@@ -15,12 +15,11 @@ use coded_diagnostic::{Arg, Diagnostic};
 /// registration answers one of these; none panics.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Misconfigured {
-    /// `aggregate` is registered already: `ANGZARR_REASON_DUPLICATE_COMPONENT`,
-    /// naming it as the one registered and the one refused.
-    AlreadyRegistered { aggregate: String },
-    /// A policy or a projector named `component` is registered already:
-    /// `ANGZARR_REASON_DUPLICATE_COMPONENT`, as an aggregate's is.
-    ComponentRegistered { component: String },
+    /// A component named `component` (an aggregate, or a reader: a policy,
+    /// reactor, projector, process manager or ingester) is registered
+    /// already: `ANGZARR_REASON_DUPLICATE_COMPONENT`, naming it as the one
+    /// registered and the one refused.
+    DuplicateComponent { component: String },
     /// An upcaster is given for `aggregate`, which is not registered:
     /// `ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE`.
     UpcasterUnknownAggregate { aggregate: String },
@@ -30,10 +29,13 @@ pub enum Misconfigured {
     /// An empty rules version: every event is stamped with it, so it must
     /// say something. `ANGZARR_REASON_MISSING_RULES_VERSION`.
     MissingRulesVersion { component: String },
-    /// A descriptor that says no kind (its `kind` oneof unset), or the
+    /// A descriptor that says no kind (its `kind` oneof unset), the
     /// upcaster arm, which only an upcaster sidecar answers and never a
-    /// component registered for dispatch (decision 14.155):
-    /// `ANGZARR_REASON_DESCRIPTOR_NO_KIND`.
+    /// component registered for dispatch (decision 14.155), or another
+    /// kind than the registration's (a policy registered by an
+    /// aggregate's): `ANGZARR_REASON_DESCRIPTOR_NO_KIND`, naming
+    /// `component`; the kinds are the registration's and the descriptor's
+    /// to read (decision 14.157).
     DescriptorNoKind { component: String },
     /// An aggregate or process manager naming no aggregate:
     /// `ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE`.
@@ -75,16 +77,6 @@ pub enum Misconfigured {
     DescriptorUndecodable {
         component: String,
         ext_err_txt: String,
-    },
-    /// A hand-written component registered by a descriptor of another kind
-    /// (`kind`) than its own (`expected`): a policy by an aggregate's, say.
-    /// `ANGZARR_REASON_DESCRIPTOR_NO_KIND`, naming `component`: the kinds
-    /// are the registration's and the descriptor's to read (decision
-    /// 14.157).
-    DescriptorOfAnotherKind {
-        component: String,
-        kind: String,
-        expected: String,
     },
     /// An upcaster sidecar of `component` (of `aggregate`) that describes
     /// itself as another component's (`described_component`) or another
@@ -129,13 +121,6 @@ pub enum Misconfigured {
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
     NoSpawner,
-    /// A store the application resumes at start refused its open, `cause`
-    /// the store's refusal, whatever its class: migrations pending, a
-    /// backup it cannot create, damage, or a file it may not open
-    /// (decision 14.164, `health.md` §5: refused at open, the start fails
-    /// and the runtime never reports ready). The spec keys no reason for
-    /// it, being no call's answer: `angzarr-embedded-store-refused`.
-    StoreRefused { cause: angzarr_ports::StoreError },
 }
 
 impl fmt::Display for Misconfigured {
@@ -150,10 +135,7 @@ impl Diagnostic for Misconfigured {
     fn code(&self) -> &str {
         use Misconfigured as M;
         let key = match self {
-            M::StoreRefused { .. } => return coded_diagnostic::code!("store-refused"),
-            M::AlreadyRegistered { .. } | M::ComponentRegistered { .. } => {
-                AngzarrReason::DuplicateComponent
-            }
+            M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
             M::UpcasterForAnotherAggregate { .. } => AngzarrReason::UpcasterOtherAggregate,
             M::MissingRulesVersion { .. } => AngzarrReason::MissingRulesVersion,
@@ -166,7 +148,6 @@ impl Diagnostic for Misconfigured {
             M::EphemeralPolicy { .. } => AngzarrReason::PositionsNotAtomic,
             M::UnknownComponent { .. } => AngzarrReason::ComponentNotDeclared,
             M::DescriptorUndecodable { .. } => AngzarrReason::DescriptorUndecodable,
-            M::DescriptorOfAnotherKind { .. } => AngzarrReason::DescriptorNoKind,
             M::UpcasterNotItsComponent { .. } => AngzarrReason::UpcasterNotItsComponent,
             M::UpcastFromCurrentType { .. } => AngzarrReason::UpcastFromCurrentType,
             M::UpcastRuleDuplicate { .. } => AngzarrReason::UpcastRuleDuplicate,
@@ -181,9 +162,11 @@ impl Diagnostic for Misconfigured {
         use Misconfigured as M;
         let text = |name, value: &str| (name, Arg::from(value));
         match self {
-            M::AlreadyRegistered { aggregate: name }
-            | M::ComponentRegistered { component: name } => {
-                vec![text(args::REGISTERED, name), text(args::REFUSED, name)]
+            M::DuplicateComponent { component } => {
+                vec![
+                    text(args::REGISTERED, component),
+                    text(args::REFUSED, component),
+                ]
             }
             M::UpcasterUnknownAggregate { aggregate } => vec![text(args::AGGREGATE, aggregate)],
             M::UpcasterForAnotherAggregate {
@@ -197,7 +180,6 @@ impl Diagnostic for Misconfigured {
             }
             M::MissingRulesVersion { component }
             | M::DescriptorNoKind { component }
-            | M::DescriptorOfAnotherKind { component, .. }
             | M::PolicyNoOutputAggregate { component } => vec![text(args::COMPONENT, component)],
             M::DescriptorNoAggregate { component, kind }
             | M::DescriptorNotItsComponent { component, kind }
@@ -263,7 +245,6 @@ impl Diagnostic for Misconfigured {
                 text(args::COMPONENT, component),
                 text(args::OUTPUT_TYPE, output_type),
             ],
-            M::StoreRefused { cause } => vec![("cause", Arg::nested(cause))],
         }
     }
 }

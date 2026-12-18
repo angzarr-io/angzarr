@@ -69,10 +69,8 @@ pub(crate) fn of_kind(
     if kind == expected {
         return Ok(());
     }
-    Err(Misconfigured::DescriptorOfAnotherKind {
+    Err(Misconfigured::DescriptorNoKind {
         component: descriptor.name.clone(),
-        kind: kind.as_str_name().to_string(),
-        expected: expected.as_str_name().to_string(),
     })
 }
 

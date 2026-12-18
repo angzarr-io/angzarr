@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_bus::contract::Tally;
 use angzarr_bus_nats::{NatsTransport, Settings};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -190,8 +191,10 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     before.shutdown().await;
 
     let seen = Seen::default();
+    let told = Tally::new();
     let app = App::builder(Arc::new(store), seeing(&seen))
         .spawn_on(Arc::new(TokioSpawn::current()))
+        .on_serve_report(telling(&told))
         .bus_over(nats)
         .start()
         .await
@@ -205,8 +208,8 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
     until(|| seen.sequences() == [0, 1]).await;
 
     let stopped = app.shutdown().await;
-    let served = stopped.bus.expect("its bus").expect("served");
-    assert!(served.failures().is_empty(), "{:?}", served.failures());
+    stopped.bus.expect("its bus").expect("served");
+    assert!(told.failures().is_empty(), "{told:?}");
     assert_eq!(seen.sequences(), [0, 1], "each once");
 }
 
@@ -214,14 +217,28 @@ async fn an_app_delivers_to_its_bus_run_projector_over_jetstream() {
 async fn served_over(
     nats: NatsTransport,
     store: &MemoryStore,
-    seen: &Seen,
+    (seen, told): (&Seen, &Tally),
 ) -> App<Arc<MemoryStore>> {
     App::builder(Arc::new(store.clone()), seeing(seen))
         .spawn_on(Arc::new(TokioSpawn::current()))
+        .on_serve_report(telling(told))
         .bus_over(nats)
         .start()
         .await
         .expect("the app starts")
+}
+
+/// A host's report callback that adds what its bus's serve reports to
+/// `told`: what a test reads of what the bus reported.
+fn telling(
+    told: &Tally,
+) -> impl Fn(&angzarr_embedded_host::bus::Report<'_>) + Send + Sync + 'static {
+    let told = told.clone();
+    move |report| {
+        if let angzarr_embedded_host::bus::Report::Served(report) = report {
+            told.absorb(report);
+        }
+    }
 }
 
 /// Waited for until `store` keeps a restart cursor for `name`, within a
@@ -255,7 +272,7 @@ async fn an_event_never_published_reaches_the_bus_over_jetstream_at_its_next_sta
     nats.ensure_stream().await.expect("the stream");
     let store = MemoryStore::new();
     let seen = Seen::default();
-    let first = served_over(nats.clone(), &store, &seen).await;
+    let first = served_over(nats.clone(), &store, (&seen, &Tally::new())).await;
     cursor_kept(&store, "projector-table-seen").await;
     first.shutdown().await;
 
@@ -269,10 +286,11 @@ async fn an_event_never_published_reaches_the_bus_over_jetstream_at_its_next_sta
     unpublished.shutdown().await;
     assert!(seen.sequences().is_empty(), "nothing handed while down");
 
-    let app = served_over(nats, &store, &seen).await;
+    let told = Tally::new();
+    let app = served_over(nats, &store, (&seen, &told)).await;
     until(|| seen.sequences() == [0]).await;
     let stopped = app.shutdown().await;
-    let served = stopped.bus.expect("its bus").expect("served");
-    assert!(served.failures().is_empty(), "{:?}", served.failures());
+    stopped.bus.expect("its bus").expect("served");
+    assert!(told.failures().is_empty(), "{told:?}");
     assert_eq!(seen.sequences(), [0], "handed once");
 }

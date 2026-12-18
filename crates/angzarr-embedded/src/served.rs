@@ -18,7 +18,7 @@ use crate::registry::ProcessManagerEntry;
 use crate::store::{step_mark, Parking, Stepped};
 
 impl<'k> Kernel<'k> {
-    /// One policy a bus serves (`policy`, never one of the registry's) on
+    /// One registered policy a bus serves (`policy`) on
     /// one event of `source` (`page`, as stored): upcast, reacted to, its
     /// outputs checked and stamped ([`Run::orders`]) and written to the
     /// outbox with the policy's position past the event, in one write; then
@@ -149,8 +149,8 @@ impl<'k> Kernel<'k> {
             .await
     }
 
-    /// What every outbox owner (a policy or a process manager, the
-    /// registry's or a bus's) owes in `store`, resent, once: the host's
+    /// What every outbox owner (a registered policy or process manager)
+    /// owes in `store`, resent, once: the host's
     /// resend, which it drives on its own clock, so an owner with no
     /// further traffic still delivers its owed outputs (the owner's
     /// ruling). An owed output is otherwise sent again only at its owner's
@@ -173,12 +173,16 @@ impl<'k> Kernel<'k> {
     /// [`RuntimeMemory::start_resend`] keeps one such resend running.
     pub async fn resend_owed<S: Store>(&self, store: &S) -> Result<(), KernelError> {
         let mut failed: Option<KernelError> = None;
-        for owed in self.memory.owing_owners() {
-            let sampled = Sampled::at(self.time);
-            let Err(error) = self.relay_served(store, owed.owner(), sampled).await else {
+        for name in self.memory.owing_owners() {
+            // Only the registry's owners run, so each that owes is its.
+            let Some(owner) = self.registry.outbox_owner(&name) else {
                 continue;
             };
-            crate::log::relay_failed(owed.owner().name(), &error);
+            let sampled = Sampled::at(self.time);
+            let Err(error) = self.relay_served(store, owner, sampled).await else {
+                continue;
+            };
+            crate::log::relay_failed(&name, &error);
             let kept = failed.as_ref().map(angzarr_bus::Lost::is_lost);
             if kept.is_none() || (kept == Some(false) && angzarr_bus::Lost::is_lost(&error)) {
                 failed = Some(error);

@@ -6,7 +6,6 @@
 //! once.
 
 use std::convert::Infallible;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -22,8 +21,8 @@ use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
 };
 use angzarr_embedded::{
-    Answer, Any, Bus, BusPolicy, DeadLetterStore as _, Failure, GeneratedDescriptors as _, Host,
-    Kernel, MemoryDeadLetters, Registry, StreamRef,
+    Answer, Any, Bus, DeadLetterStore as _, Failure, Host, Kernel, MemoryDeadLetters, Registry,
+    StreamRef,
 };
 
 use super::*;
@@ -493,9 +492,12 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
 
 /// A wallet opened with 10 and a buy-in of 8 started on it with no
 /// policy, then `policy` served on a bus over `store`, retrying as
-/// [`two_retries`], until it is at the buy-in's head: what the bus served
+/// [`two_retries`], until it is at the buy-in's head: what the bus reported
 /// and its backoffs.
-fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Duration>) {
+fn served_retrying(
+    policy: &Flaky,
+    store: &Mem,
+) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
     let registry = wallet_and_buy_in(None);
     accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     accept::<adapters::BuyIn>(
@@ -510,7 +512,8 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
     // SKIP, so a dead-lettered trigger is passed and the drain reaches the
     // head; under PARK (the default) the parked stream waits for its
     // letter's operator.
-    let kernel = Kernel::new(&registry)
+    let served = wallet_and_buy_in(Some(policy.clone()));
+    let kernel = Kernel::new(&served)
         .on_retryable(two_retries())
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
         .time_with(&waits);
@@ -523,12 +526,7 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
         angzarr_bus::Following::FullScan,
     );
     let mut bus = Bus::new(host);
-    let descriptor = crate::descriptors::DESCRIPTORS
-        .descriptor("policy-buyin-wallet")
-        .unwrap();
-    let served = BusPolicy::new(descriptor, adapters::BuyInWalletPolicy(policy.clone())).unwrap();
-    bus.subscribe(angzarr_bus::Subscription::policy(NonZeroUsize::MIN, served))
-        .unwrap();
+    bus.registered().unwrap();
     let scope = angzarr_bus::Scope::aggregate("buyin");
     let served = block_on(async {
         let subscriptions = [("policy-buyin-wallet", &scope)];
@@ -537,7 +535,9 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
             angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
                 .await
                 .unwrap();
-        bus.serve(stop, watching).await.unwrap()
+        let served = angzarr_embedded::testing::Tally::new();
+        bus.serve(stop, served.and(watching)).await.unwrap();
+        served
     });
     // The backoffs alone: the transport's polls wait `every`.
     let waited = waits.waited().into_iter().filter(|w| *w < every);

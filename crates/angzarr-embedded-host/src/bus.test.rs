@@ -367,8 +367,15 @@ async fn until(mut done: impl FnMut() -> bool) {
 async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_manager() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
+    let told = angzarr_embedded::testing::Tally::new();
+    let tally = told.clone();
     let app = App::builder(Arc::new(store.clone()), on_bus(&seen, &usher))
         .spawn_on(crate::counted::current())
+        .on_serve_report(move |report| {
+            if let crate::bus::Report::Served(report) = report {
+                tally.absorb(report);
+            }
+        })
         .bus_from_store(Duration::from_millis(10))
         .start()
         .await
@@ -394,8 +401,8 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
     }
 
     let stopped = app.shutdown().await;
-    let served = stopped.bus.expect("its bus").expect("served");
-    assert!(served.failures().is_empty(), "{:?}", served.failures());
+    stopped.bus.expect("its bus").expect("served");
+    assert!(told.failures().is_empty(), "{told:?}");
     assert!(stopped.stores.is_ok());
 }
 
@@ -492,14 +499,14 @@ async fn dropping_the_app_stops_its_bus() {
 /// cause the host crate's code, the transport's code and its text as data.
 #[test]
 fn a_transport_failure_is_the_stores_unavailable_with_the_transports_code() {
-    let error = super::reported(Misconfigured::ComponentRegistered {
+    let error = super::reported(Misconfigured::DuplicateComponent {
         component: "x".to_string(),
     });
     let angzarr_embedded::StoreError::Unavailable { cause, .. } = error else {
         panic!("unavailable: {error:?}");
     };
     assert_eq!(cause.code, super::TRANSPORT);
-    let code = coded_diagnostic::Diagnostic::code(&Misconfigured::ComponentRegistered {
+    let code = coded_diagnostic::Diagnostic::code(&Misconfigured::DuplicateComponent {
         component: "x".to_string(),
     })
     .to_string();
@@ -1306,13 +1313,11 @@ async fn a_failed_read_of_the_stores_identity_refuses_the_buss_start() {
         .start()
         .await;
 
-    let Err(Misconfigured::StoreRefused { cause }) = started else {
+    let Err(crate::HostError::Store { cause }) = started else {
         panic!("the start is refused on the store's failure");
     };
-    assert!(
-        matches!(cause, angzarr_embedded::StoreError::Unavailable { .. }),
-        "{cause:?}"
-    );
+    let code = coded_diagnostic::Diagnostic::code(&cause);
+    assert_eq!(code, "angzarr-ports-store-unavailable", "{cause:?}");
 }
 
 /// Why (silent-error audit F2): an App given no bus drives its receivers

@@ -16,7 +16,6 @@
 //! | [`a_drive_runs_a_triggered_catch_up`] | an operator's catch-up taken by the next drive |
 
 use std::future::Future;
-use std::sync::{Arc, Mutex, PoisonError};
 
 use angzarr_ports::ChangeCursor;
 use coded_diagnostic::Report as Cause;
@@ -74,19 +73,12 @@ macro_rules! drive_contract {
 /// Drive `bus` from `since`: what it reported. A drive that fails fails
 /// the check.
 async fn driven<H: DriveHarness>(harness: &H, bus: &H::Bus<'_>, since: Since<'_>) -> Tally {
-    let tally = Arc::new(Mutex::new(Tally::default()));
-    let mut report = {
-        let tally = Arc::clone(&tally);
-        move |report: &Report<'_>| {
-            let mut tally = tally.lock().unwrap_or_else(PoisonError::into_inner);
-            tally.absorb(report);
-        }
-    };
+    let tally = Tally::new();
+    let mut report = tally.reporting();
     if let Err(cause) = harness.drive(bus, since, &mut report).await {
         panic!("the drive failed: {cause}");
     }
-    let mut tally = tally.lock().unwrap_or_else(PoisonError::into_inner);
-    std::mem::take(&mut *tally)
+    tally
 }
 
 /// Of `handed`, those of `stream`, in the order handed.
@@ -120,7 +112,7 @@ pub async fn a_drive_hands_what_its_call_committed_and_returns_quiet<H: DriveHar
     assert_eq!(of(&handed, &a), events(&a, 0..2), "a's, in order");
     assert_eq!(of(&handed, &b), events(&b, 0..1), "b's");
     assert_eq!(handed.len(), 3, "each once");
-    assert_eq!(tally.handled, 3);
+    assert_eq!(tally.handled(), 3);
     assert_eq!(harness.position(super::PROBE, &a).await, 2);
     assert_eq!(harness.position(super::PROBE, &b).await, 1);
 }
@@ -206,7 +198,7 @@ pub async fn a_failure_in_a_drive_is_owed_never_retried<H: DriveHarness>(harness
     assert_eq!(harness.position(super::PROBE, &a).await, 0);
     assert_eq!(harness.position(super::PROBE, &b).await, 0);
     assert_eq!(harness.position(super::PROBE, &c).await, 1);
-    let outcomes: Vec<Outcome> = tally.failures.iter().map(|f| f.outcome).collect();
+    let outcomes: Vec<Outcome> = tally.failures().iter().map(|f| f.outcome).collect();
     assert_eq!(
         outcomes,
         vec![Outcome::Held, Outcome::Held],
@@ -236,7 +228,7 @@ pub async fn a_policys_failure_in_a_drive_is_owed_and_sends_nothing<H: DriveHarn
         0,
         "the position at the trigger"
     );
-    let outcomes: Vec<Outcome> = tally.failures.iter().map(|f| f.outcome).collect();
+    let outcomes: Vec<Outcome> = tally.failures().iter().map(|f| f.outcome).collect();
     assert_eq!(outcomes, vec![Outcome::Held]);
 }
 
