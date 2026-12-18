@@ -18,7 +18,7 @@ use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 
 use crate::app::runtime_health_tests::Gated;
-use crate::bus::tests::{cover, pages, registry, sampled, send, SEATED};
+use crate::bus::tests::{cover, pages, registry, sampled, send, served, Flaky, SEATED};
 use crate::App;
 
 const BOOK: &str = "test.ledger.v1.Book";
@@ -159,8 +159,15 @@ async fn a_quiet_policys_owed_output_is_sent_on_the_hosts_clock() {
     assert_eq!(ledger_pages(inner), 0, "not before the host's clock");
 
     timer.open();
-    // Each of the resend's writes is a commit: the ledger's, then the
-    // entry cleared.
+    resent(inner).await;
+    app.shutdown().await;
+}
+
+/// `inner`'s ledger recorded once and nothing owed, waited for commit by
+/// commit within a test's patience: what the host's resend comes to. Each
+/// of the resend's writes is a commit: the ledger's, then the entry
+/// cleared.
+async fn resent(inner: &MemoryStore) {
     let resent = async {
         loop {
             let committed = inner.next_commit();
@@ -178,5 +185,72 @@ async fn a_quiet_policys_owed_output_is_sent_on_the_hosts_clock() {
         "never resent: {} pages, owed {owed:?}",
         ledger_pages(inner)
     );
+}
+
+/// `inner`'s outbox holding one entry, waited for commit by commit within
+/// a test's patience: the bus-served step's output written, owed.
+async fn owing(inner: &MemoryStore) {
+    let owing = async {
+        loop {
+            let committed = inner.next_commit();
+            if Outbox::pending(inner, 10).await.unwrap().len() == 1 {
+                return;
+            }
+            committed.await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(10), owing).await;
+    waited.expect("the served step left its output owed");
+}
+
+/// The owner's ruling (the host-clock resend), on the served path: a
+/// policy the App's bus serves, not one a call runs inline, whose fact to
+/// the ledger is not recorded (the ledger's write unavailable, no
+/// retries) leaves it owed, and with no further event of its source and
+/// no subscription opened again it is still delivered, when the host's
+/// clock lets the resend run. Guards a served step's owed output never
+/// reaching the host's resend (the runtime's memory not told it owes),
+/// stranded until the next event of a quiet source or the next start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_bus_served_policys_owed_output_is_sent_on_the_hosts_clock() {
+    let timer = Gated::default();
+    let once = OnRetryable {
+        max_retries: 0,
+        ..OnRetryable::default()
+    };
+    let store = MemoryStore::new();
+    let faulty = FaultyStore::new(store.clone());
+    let app = App::builder(Arc::new(faulty.clone()), booked())
+        .spawn_on(crate::counted::current())
+        .time_with(Arc::new(timer.clone()))
+        .on_retryable(once)
+        .bus_over(Flaky::over(&store, 0))
+        .start()
+        .await
+        .unwrap();
+    served(app.standing(), &[POLICY]).await;
+    // The served step's outbox write lands; the ledger's write of the
+    // fact does not.
+    faulty.fail([Fault::Sound, Fault::Unavailable]);
+    // The Seated is committed by another writer: the App's own writes
+    // are the bus-served step's alone.
+    let writer = App::builder(Arc::new(store.clone()), registry())
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .unwrap();
+    let at = sampled(1);
+    let seat = writer.handle(send("table", 1, "test.table.v1.Seat"), &at);
+    seat.await.expect("committed by another writer");
+
+    owing(&store).await;
+    assert_eq!(ledger_pages(&store), 0, "the fact owed, not recorded");
+    // Nothing but the host's clock moves it: no call, no event.
+    tokio::task::yield_now().await;
+    assert_eq!(ledger_pages(&store), 0, "not before the host's clock");
+
+    timer.open();
+    resent(&store).await;
     app.shutdown().await;
+    writer.shutdown().await;
 }

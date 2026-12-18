@@ -1408,6 +1408,64 @@ async fn a_quiet_owners_owed_output_is_sent_when_the_host_resends() {
     assert!(!kernel.memory().owes("routed"), "nothing owed after");
 }
 
+/// `future` run to its end at once: what an in-memory store's work comes
+/// to with no runtime under it.
+fn at_once<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match future.as_mut().poll(&mut cx) {
+        std::task::Poll::Ready(output) => output,
+        std::task::Poll::Pending => panic!("the in-memory store answers at once"),
+    }
+}
+
+/// The owner's ruling (the host-clock resend): two resends of one
+/// runtime may run at once (the host's on its clock, and another the host
+/// drives beside it, over one runtime memory), and an owed output is
+/// still recorded once. Forced: the first resend has read the owed entry
+/// and is about to write it to account 2 when the second runs whole,
+/// reading the same entry still pending, recording it and clearing it;
+/// then the first writes. Guards a resend that records an owed fact twice
+/// when another resend delivered it first.
+#[tokio::test]
+async fn two_resends_at_once_record_an_owed_output_once() {
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    // Leaked, for the test's life: the second resend runs inside the
+    // store's interleaving, which outlives this frame's borrows.
+    let registry: &'static Registry = Box::leak(Box::new(registry()));
+    opened(store.inner(), registry, 1, 5);
+    let memory = Arc::new(crate::RuntimeMemory::new());
+    let kernel = retrying_once(registry).remember_in(Arc::clone(&memory));
+    let routed = crate::toys::bus_component(
+        Routed(|at| match at {
+            0 => vec![2],
+            _ => vec![],
+        }),
+        "account",
+    );
+    routed_owing(&kernel, &store, &routed, (&[0], 2)).await;
+    let inner = store.inner();
+    assert_eq!(received_cents(inner, 2), [0i64; 0], "owed, not recorded");
+
+    let beside = Arc::clone(&memory);
+    store.before(angzarr_ports::faulty::At::Write, move |inner| {
+        let other = retrying_once(registry).remember_in(beside);
+        at_once(other.resend_owed(inner)).expect("the other resend sends it");
+        assert_eq!(
+            received_cents(inner, 2),
+            [0],
+            "the other resend recorded it"
+        );
+    });
+    let resent = kernel.resend_owed(&store).await;
+    assert!(store.ran(angzarr_ports::faulty::At::Write), "interleaved");
+    resent.expect("the first resend answers");
+    assert_eq!(received_cents(inner, 2), [0], "recorded once, not twice");
+    let pending = crate::Outbox::pending(inner, 10).ready().unwrap();
+    assert!(pending.is_empty(), "cleared once sent: {pending:?}");
+    assert!(!kernel.memory().owes("routed"), "nothing owed after");
+}
+
 /// The owner's ruling: per-target order holds across a host-driven
 /// resend. An owed output to account 2 and a later one to account 2 owed
 /// behind it: a resend that fails the first again sends neither (the
