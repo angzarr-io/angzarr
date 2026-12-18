@@ -694,3 +694,35 @@ async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
     assert_eq!(asked, 2, "the verdict asked at each delivery");
     assert_eq!(ledger_records(inner), [(0, reaction(0))], "recorded once");
 }
+
+/// Decision 14.173: a reactor declared idempotent implements no verdict
+/// and is never asked: its runtime answers DELIVER in the verdict's place,
+/// so every delivery runs its effect, a redelivery's included, with the
+/// same key; its outputs' reaction ids make the resend a duplicate.
+#[tokio::test]
+async fn an_idempotent_reactor_is_never_asked_and_runs_on_every_delivery() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let booker = Booker::new(|_| panic!("an idempotent reactor's verdict is never asked"));
+    let mut registry = registry();
+    let mailer = Mailer(booker.clone());
+    registry
+        .idempotent_reactor(descriptor(BOOKER, true), mailer)
+        .unwrap();
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let inner = store.inner();
+    let live = || {
+        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        crate::toys::handle::<crate::toys::Account>(inner, &crate::toys::registry(), book, &at(10))
+            .unwrap();
+        store.fail([Fault::Unavailable]);
+    };
+    let past = || position(inner, BOOKER, &account()) >= 1;
+    served((&store, inner), &kernel, live, past).await;
+    assert_eq!(
+        booker.seen(),
+        [Seen::Booked(0, key(0)), Seen::Booked(0, key(0))],
+        "run at each delivery, with one key, never asked"
+    );
+    assert_eq!(ledger_records(inner), [(0, reaction(0))], "recorded once");
+}
