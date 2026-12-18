@@ -147,6 +147,43 @@ impl ReactorVerdict for Booker {
 }
 
 /// A reactor declared idempotent: its effects alone, no verdict of its own.
+/// A reactor reads its sources' events as a policy or projector does, so
+/// an aggregate it reads, made remote after it registered, is refused
+/// (`ANGZARR_REASON_REMOTE_SOURCE`, naming it): a remote aggregate's
+/// events are its coordinator's, never read here, and the reactor would
+/// never run. Guards a reactor left out of the readers a remote
+/// aggregate is held to.
+#[test]
+fn an_aggregate_a_reactor_reads_is_refused_as_remote() {
+    let mut held = registry();
+    let mut reading = descriptor(BOOKER, false);
+    if let Some(crate::v1::component_descriptor::Kind::Reactor(declared)) = &mut reading.kind {
+        declared.input_aggregates = vec!["bank".to_string()];
+    }
+    held.reactor(reading, Booker::delivering()).unwrap();
+    assert_eq!(
+        held.remote("bank", Elsewhere).err(),
+        Some(Misconfigured::RemoteSource {
+            aggregate: "bank".to_string(),
+            component: BOOKER.to_string(),
+        })
+    );
+    assert!(!held.catalog().is_remote("bank"), "nothing listed");
+}
+
+/// A coordinator elsewhere that is never called.
+struct Elsewhere;
+
+impl crate::CoordinatorPort for Elsewhere {
+    fn handle(&self, _: crate::v1::CommandBook) -> crate::Coordinated<'_> {
+        unreachable!("never called")
+    }
+
+    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
+        unreachable!("never called")
+    }
+}
+
 struct Mailer(Booker);
 
 impl ReactorComponent for Mailer {
