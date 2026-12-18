@@ -17,7 +17,10 @@ use crate::toys::account;
 use crate::toys::prelude::*;
 use crate::toys::{cover, no_retries, payloads, registry, stored, AccountEvent};
 use crate::v1::{component_descriptor, ComponentDescriptor, Cover, IngesterDescriptor};
-use crate::{Ingest, Ingested, Ingesting, Kernel, Misconfigured, Registry};
+use crate::{
+    FailureSetting, HandlerFailures, Ingest, Ingested, Ingesting, Kernel, MemoryDeadLetters,
+    Misconfigured, OnHandlerFailure, Registry,
+};
 
 /// The ingester's name.
 const INGESTER: &str = "ingester-payments";
@@ -68,6 +71,8 @@ struct Db {
     calls: Vec<String>,
     /// What stops the serve reading it: fired once it has nothing left.
     stop: Option<StopHandle>,
+    /// The record it turns into a fact with no root: its bug.
+    rootless: Option<u64>,
 }
 
 /// An ingester reading a feed of [`RECORDS`]: every record a
@@ -99,10 +104,11 @@ impl IngesterComponent for Payments {
     async fn read(&self, req: &cpb::ReadRequest) -> Result<cpb::ReadResponse, CodedError> {
         let from = read_past(req.from.as_ref());
         self.db().calls.push(format!("read {from}"));
+        let rootless = self.db().rootless;
         let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
         let facts: Vec<cpb::IngestedFact> = left
             .map(|(id, n)| cpb::IngestedFact {
-                root: payments().root,
+                root: payments().root.filter(|_| rootless != Some(n)),
                 fact: Some(crate::pack(&account::fact::PaymentReceived {
                     cents: n as i64 * 100,
                 })),
@@ -199,15 +205,55 @@ fn served(
     registry: &Registry,
     db: &Arc<Mutex<Db>>,
 ) -> (Result<Ingested, Misconfigured>, Vec<String>) {
+    let served = served_under(store, registry, db, OnHandlerFailure::default());
+    (served.ended, served.reports)
+}
+
+/// What a serve came to: how it ended, its reports (each one's debug
+/// line), and the dead letters it raised.
+struct Served {
+    ended: Result<Ingested, Misconfigured>,
+    reports: Vec<String>,
+    letters: Vec<crate::v1::AngzarrDeadLetter>,
+}
+
+/// [`served`], [`INGESTER`] following `mode` once its own failure is
+/// dead-lettered. A feed parked is read no more: the serve is stopped when
+/// it reports one parked, as an operator would find it.
+fn served_under(
+    store: &MemoryStore,
+    registry: &Registry,
+    db: &Arc<Mutex<Db>>,
+    mode: OnHandlerFailure,
+) -> Served {
     let (handle, stop) = angzarr_bus::stop();
-    db.lock().unwrap().stop = Some(handle);
-    let kernel = Kernel::new(registry).on_retryable(no_retries());
+    db.lock().unwrap().stop = Some(handle.clone());
+    let setting = FailureSetting {
+        mode,
+        ..FailureSetting::default()
+    };
+    let failures = HandlerFailures::new().component(INGESTER, setting);
+    let log = MemoryDeadLetters::new();
+    let kernel = Kernel::new(registry)
+        .on_retryable(no_retries())
+        .handler_failures(&failures)
+        .log_with(&log);
     let reports = Mutex::new(Vec::new());
-    let report = |seen: &Ingesting<'_>| reports.lock().unwrap().push(format!("{seen:?}"));
+    let report = |seen: &Ingesting<'_>| {
+        let line = format!("{seen:?}");
+        if line.starts_with("Parked") {
+            handle.fire();
+        }
+        reports.lock().unwrap().push(line);
+    };
     let ended = Ingest::new(store, &kernel)
         .serve(INGESTER, stop, report)
         .ready();
-    (ended, reports.into_inner().unwrap())
+    Served {
+        ended,
+        reports: reports.into_inner().unwrap(),
+        letters: log.letters(),
+    }
 }
 
 /// WHY: a serve names its ingester; one never registered is the host's
@@ -304,4 +350,94 @@ fn an_ingester_that_cannot_say_where_it_is_reads_nothing() {
             .any(|report| report.contains("PositionUnanswered")),
         "{reports:?}"
     );
+}
+
+/// A serve of [`Payments`] holding the feed past pi_2, turning pi_3 into a
+/// fact with no root, following `mode`.
+fn rootless_pi_3(mode: OnHandlerFailure) -> (Served, MemoryStore, Arc<Mutex<Db>>) {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        rootless: Some(3),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = with_payments(&db);
+    let served = served_under(&store, &registry, &db, mode);
+    (served, store, db)
+}
+
+/// The one letter `served` raised: the ingester's, about pi_3's fact.
+#[track_caller]
+fn lettered_pi_3(served: &Served) {
+    let [letter] = served.letters.as_slice() else {
+        panic!("one letter, not {:?}", served.letters);
+    };
+    assert_eq!(letter.source_component, INGESTER);
+    assert_eq!(
+        letter.source_component_kind,
+        crate::v1::ComponentKind::Ingester as i32
+    );
+    let Some(crate::v1::angzarr_dead_letter::Payload::RejectedFact(fact)) = &letter.payload else {
+        panic!("a rejected fact, not {letter:?}");
+    };
+    let origin = match fact.page.as_ref().and_then(|page| page.provenance.as_ref()) {
+        Some(crate::v1::fact_page::Provenance::External(origin)) => origin,
+        other => panic!("an external fact, not {other:?}"),
+    };
+    assert_eq!(origin.external_id, "pi_3");
+}
+
+/// C-1300, SKIP. WHY: an ingester's failure setting is every handler's
+/// (decision 14.173): its bug (a fact with no root) is dead-lettered and
+/// alerted, and under SKIP the feed moves past it (an advance to its
+/// record) and goes on: pi_4 is recorded.
+#[test]
+fn a_fact_the_ingester_got_wrong_is_skipped_under_skip() {
+    let (served, store, db) = rootless_pi_3(OnHandlerFailure::Skip);
+
+    assert_eq!(served.ended, Ok(Ingested::Stopped));
+    lettered_pi_3(&served);
+    assert_eq!(recorded(&store), ["pi_4"]);
+    let db = db.lock().unwrap();
+    assert!(
+        db.calls.iter().any(|call| call == "advance 3 from 2"),
+        "{:?}",
+        db.calls
+    );
+    assert_eq!(db.held, Some(4));
+}
+
+/// C-1300, PARK. WHY: under PARK, the default, the feed is advanced to the
+/// record before the failing one and parked there: nothing after it is
+/// read or recorded, the ingester holding the feed past pi_2.
+#[test]
+fn a_fact_the_ingester_got_wrong_parks_its_feed_under_park() {
+    let (served, store, db) = rootless_pi_3(OnHandlerFailure::Park);
+
+    assert_eq!(served.ended, Ok(Ingested::Stopped));
+    lettered_pi_3(&served);
+    assert!(recorded(&store).is_empty());
+    assert!(
+        served
+            .reports
+            .iter()
+            .any(|report| report.starts_with("Parked")),
+        "{:?}",
+        served.reports
+    );
+    let db = db.lock().unwrap();
+    assert_eq!(db.calls, ["positions", "read 2"]);
+    assert_eq!(db.held, Some(2));
+}
+
+/// WHY: under HALT the feed is parked as under PARK and the whole
+/// ingester stops: its serve ends halted, of its own accord.
+#[test]
+fn a_fact_the_ingester_got_wrong_halts_it_under_halt() {
+    let (served, store, db) = rootless_pi_3(OnHandlerFailure::Halt);
+
+    assert_eq!(format!("{:?}", served.ended), "Ok(Halted)");
+    lettered_pi_3(&served);
+    assert!(recorded(&store).is_empty());
+    assert_eq!(db.lock().unwrap().held, Some(2));
 }
