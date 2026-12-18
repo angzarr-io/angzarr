@@ -11,9 +11,13 @@
 //!
 //! - every status keeps its gRPC code, so the status decides the error's
 //!   class (decision 14.37), and its `google.rpc.ErrorInfo` detail's
-//!   reason and metadata are the code and extras. The message of a status
-//!   that carries an `ErrorInfo` is never forwarded: its key and args are
-//!   what crosses;
+//!   reason and metadata are the code and extras. Its
+//!   `io.angzarr.v1.DiagnosticList` detail holds its errors typed: the
+//!   error itself alone, read from its item, or the errors it lists (a
+//!   store's cascade), each in order. A status with an `ErrorInfo` and no
+//!   list (a client that does not send one) is its `ErrorInfo` alone. The
+//!   message of a status that carries an `ErrorInfo` is never forwarded:
+//!   its key and args are what crosses;
 //! - a status with no `ErrorInfo` is a failure the child did not classify
 //!   (a Python server's uncaught exception):
 //!   `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its `cause` the status code's
@@ -643,14 +647,35 @@ pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedE
     let details = RpcStatus::decode(status.details())
         .map(|rpc| rpc.details)
         .unwrap_or_default();
-    let is_info = |detail: &&prost_types::Any| {
-        angzarr_router::type_name_from_url(&detail.type_url) == ERROR_INFO_NAME
+    let detail = |name: &str| {
+        let named = |detail: &&prost_types::Any| {
+            angzarr_router::type_name_from_url(&detail.type_url) == name
+        };
+        details
+            .iter()
+            .find(named)
+            .map(|detail| detail.value.as_slice())
     };
-    let info = details
-        .iter()
-        .find(is_info)
-        .and_then(|detail| ErrorInfo::decode(detail.value.as_slice()).ok());
-    let grpc = match status.code() {
+    let info = detail(ERROR_INFO_NAME).and_then(|value| ErrorInfo::decode(value).ok());
+    let listed = detail(&<pb::DiagnosticList as prost::Name>::full_name())
+        .and_then(|value| pb::DiagnosticList::decode(value).ok());
+    let grpc = grpc_of(status.code());
+    match info {
+        Some(info) => answered(info, listed, grpc),
+        None => CodedError {
+            code: AngzarrReason::UnhandledHandlerError
+                .as_str_name()
+                .to_string(),
+            extras: unclassified(status),
+            errors: Vec::new(),
+            grpc,
+        },
+    }
+}
+
+/// The router's code for a child's status `code`.
+fn grpc_of(code: Code) -> GrpcCode {
+    match code {
         Code::InvalidArgument => GrpcCode::InvalidArgument,
         Code::NotFound => GrpcCode::NotFound,
         Code::FailedPrecondition => GrpcCode::FailedPrecondition,
@@ -669,22 +694,32 @@ pub(crate) fn status_to_coded(aggregate: &str, status: &tonic::Status) -> CodedE
         // The status angzarr-router's GrpcCode has no variant for
         // (CANCELLED): a retryable bug, as UNAVAILABLE is.
         _ => GrpcCode::Unavailable,
-    };
-    let (code, extras) = match info {
-        Some(info) => (info.reason, info.metadata.into_iter().collect()),
-        None => (
-            AngzarrReason::UnhandledHandlerError
-                .as_str_name()
-                .to_string(),
-            unclassified(status),
-        ),
-    };
-    CodedError {
-        errors: Vec::new(),
-        code,
-        extras,
-        grpc,
     }
+}
+
+/// A classified status's error: its `ErrorInfo`'s reason and metadata,
+/// and its `DiagnosticList`'s errors, typed. A list of one error under the
+/// reason is the error itself, read from its item; any other list is the
+/// errors the reason lists, in order. A status with no list (a client
+/// that sends the `ErrorInfo` alone) is its `ErrorInfo`.
+fn answered(info: ErrorInfo, listed: Option<pb::DiagnosticList>, grpc: GrpcCode) -> CodedError {
+    let items = listed.map(|list| list.items).unwrap_or_default();
+    if let [item] = items.as_slice() {
+        if item.code == info.reason {
+            return CodedError::from_diagnostic(grpc, item);
+        }
+    }
+    let coded = CodedError {
+        code: info.reason,
+        extras: info.metadata.into_iter().collect(),
+        errors: Vec::new(),
+        grpc,
+    };
+    coded.with_errors(
+        items
+            .iter()
+            .map(|item| CodedError::from_diagnostic(grpc, item)),
+    )
 }
 
 /// The `cause` of a child's status that carries no `ErrorInfo`, a failure

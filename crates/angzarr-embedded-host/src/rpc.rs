@@ -54,7 +54,8 @@ pub(crate) async fn connect_unix(
 /// (google/rpc/error_details.proto): how a gRPC status's details travel.
 /// A non-OK status from a child carries a `Status` in its details, whose
 /// own details hold an `ErrorInfo` (the coded error's reason and
-/// metadata); a refusal is an OK answer, never a status (decision 14.124).
+/// metadata) and angzarr's `DiagnosticList` (its errors, typed); a refusal
+/// is an OK answer, never a status (decision 14.124).
 /// The messages are tonic-types' maintained prost types, re-exported here.
 pub mod google_rpc {
     pub use tonic_types::pb::{ErrorInfo, Status};
