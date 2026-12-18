@@ -5,7 +5,7 @@
 //! keeps its own rows (`angzarr_ports::KeptLetter`, `Replay`); these are
 //! how the admin hands them out.
 
-use angzarr_ports::{KeptLetter, LetterId, Replay, ReplayOutcome, ReplayWarning};
+use angzarr_ports::{DeadLetterAt, KeptLetter, LetterId, Replay, ReplayOutcome, ReplayWarning};
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto_transport_distributed::v1::{
     dead_letter_replay, stored_dead_letter, DeadLetterEnvelope, DeadLetterReplay,
@@ -36,8 +36,11 @@ impl StoredDeadLetterExt for StoredDeadLetter {
         StoredDeadLetter {
             id: wire_id(kept.id),
             aggregate: stream.aggregate.clone(),
-            root: None,
-            sequence: None,
+            root: stream_root(kept),
+            sequence: match kept.letter.at {
+                DeadLetterAt::Sequence(sequence) => Some(sequence),
+                DeadLetterAt::Command(_) => None,
+            },
             correlation_id: super::correlation_of(letter),
             payload: envelope.encode_to_vec().into(),
             why: letter.why.clone().map(|why| match why {
@@ -54,8 +57,18 @@ impl StoredDeadLetterExt for StoredDeadLetter {
                 .iter()
                 .map(DeadLetterReplay::of_replay)
                 .collect(),
-            parks: None,
+            parks: kept.parks.clone(),
         }
+    }
+}
+
+/// The root of `kept`'s stream: none for a letter about no stream (kept at
+/// `angzarr_ports::NO_ORIGIN`, whose aggregate is empty).
+fn stream_root(kept: &KeptLetter) -> Option<angzarr_proto::v1::Uuid> {
+    let stream = &kept.letter.stream;
+    match stream.aggregate.is_empty() {
+        true => None,
+        false => stream.root.clone(),
     }
 }
 
@@ -73,10 +86,10 @@ impl DeadLetterReplayExt for DeadLetterReplay {
             replayed_at: Some(replay.replayed_at),
             outcome: wire_outcome(replay.outcome) as i32,
             outcome_at: replay.outcome_at,
-            why: replay.why.clone().and_then(|why| match why {
-                Why::Refusal(refusal) => Some(dead_letter_replay::Why::Refusal(refusal)),
-                Why::Reason(reason) => Some(dead_letter_replay::Why::Reason(reason)),
-                Why::Transport(_) => None,
+            why: replay.why.clone().map(|why| match why {
+                Why::Refusal(refusal) => dead_letter_replay::Why::Refusal(refusal),
+                Why::Reason(reason) => dead_letter_replay::Why::Reason(reason),
+                Why::Transport(transport) => dead_letter_replay::Why::Transport(transport),
             }),
             warnings: (replay.warnings.iter())
                 .map(|warning| match warning {
