@@ -202,8 +202,14 @@ pub(crate) struct Coordinator {
     /// runs in, switched mid-scenario.
     pub(crate) configured: crate::tests::delivery_configurations::Configured,
     /// reactor_delivery.feature's reactors, its trigger and the cursor
-    /// its delivery reads from (decision 14.173).
-    pub(crate) reactors: crate::tests::reactors::Reactors,
+    /// its delivery reads from (decision 14.173). Boxed, as each feature's
+    /// part of the world added from here on is: the runner moves the
+    /// world through frames of the test thread's stack, which a larger
+    /// world overflows.
+    pub(crate) reactors: Box<crate::tests::reactors::Reactors>,
+    /// ingester_delivery.feature's ingester, and what its serves and its
+    /// registration came to (decision 14.173).
+    pub(crate) ingesters: Box<crate::tests::ingesters::Ingesters>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -384,6 +390,7 @@ impl Coordinator {
             caught: Default::default(),
             configured: Default::default(),
             reactors: Default::default(),
+            ingesters: Default::default(),
         }
     }
 

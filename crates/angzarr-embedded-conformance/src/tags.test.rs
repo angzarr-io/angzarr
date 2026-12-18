@@ -338,19 +338,6 @@ const UNBOUND_OWN_POSITION: Tag = Tag {
     why: "a self-positioned projector (decision 14.172) is built and unit-tested, but no step binding drives one yet",
 };
 
-/// An ingester (decision 14.173, draft): built in angzarr-embedded
-/// (`ingester.rs`, its tests `ingester.test.rs`: its position asked before
-/// anything is read and read from, a record read again answered
-/// DUPLICATE, an ingester that cannot answer reading nothing, its bug
-/// under SKIP, PARK and HALT, its advance after its facts, and
-/// `Registry::described_ingester` refusing a command in its sends), but no
-/// step binding drives an ingester yet.
-const UNBOUND_INGESTER: Tag = Tag {
-    name: "unbound_ingester",
-    why:
-        "an ingester (decision 14.173) is built and unit-tested, but no step binding drives one yet",
-};
-
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
 /// A1): built in its own unit of work. Readiness itself is read through
 /// the host, `App::readiness` (readiness.feature).
@@ -580,13 +567,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1286", UNBOUND_OWN_POSITION),
     ("C-1287", UNBOUND_OWN_POSITION),
     ("C-1288", UNBOUND_OWN_POSITION),
-    // decision 14.173: ingester_delivery.feature
-    ("C-1297", UNBOUND_INGESTER),
-    ("C-1298", UNBOUND_INGESTER),
-    ("C-1299", UNBOUND_INGESTER),
-    ("C-1300#1", UNBOUND_INGESTER),
-    ("C-1300#2", UNBOUND_INGESTER),
-    ("C-1301", UNBOUND_INGESTER),
     // projector_delivery.feature
     ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),

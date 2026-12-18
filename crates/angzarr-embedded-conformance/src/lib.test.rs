@@ -64,6 +64,8 @@ mod facts;
 pub(crate) mod handler_failure;
 #[path = "steps/history.test.rs"]
 mod history;
+#[path = "steps/ingesters.test.rs"]
+mod ingesters;
 #[path = "steps/inputs.test.rs"]
 mod inputs;
 #[path = "steps/logs.test.rs"]
@@ -184,6 +186,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         facts::STEPS,
         handler_failure::STEPS,
         history::STEPS,
+        ingesters::STEPS,
         inputs::STEPS,
         logs::STEPS,
         metrics::STEPS,
