@@ -16,21 +16,21 @@ use crate::Code;
 /// a crate's kebab-case code: `angzarr-ports-store-conflict`); it is the
 /// `ErrorInfo` reason and the status message alike. `args` are the
 /// `ErrorInfo` metadata, a wrapped cause flattened into them as `cause` and
-/// `cause.<arg>`, a list of errors as its length (`errors=[2]`). `listed`
-/// are the errors each such list holds, by its name, in order, each coded
-/// as it is alone: on gRPC each travels as its own `ErrorInfo`, after this
-/// one's, never encoded inside one map; in a wire `Diagnostic` a list is
-/// its list arm. `code` is the status it travels with. This is the
-/// router's `CodedError` without tonic. It is never a business refusal: a
-/// refusal is an OK answer ([`Answer::Refused`](crate::Answer::Refused)).
+/// `cause.<arg>`. `errors` are the errors it lists, in order, each coded
+/// as it is alone, never text in `args`: on gRPC they are the status's
+/// `DiagnosticList` detail, in a wire `Diagnostic` its `errors` list arm.
+/// `code` is the status it travels with. This is the router's `CodedError`
+/// without tonic. It is never a business refusal: a refusal is an OK
+/// answer ([`Answer::Refused`](crate::Answer::Refused)).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Coded {
     pub code: Code,
     pub key: String,
     pub args: BTreeMap<String, String>,
-    /// The errors each list arg holds, by the arg's name (`errors`), in
-    /// order, each coded as it is alone.
-    pub listed: Vec<(String, Vec<Coded>)>,
+    /// The errors it lists, in the order they happened, each coded as it
+    /// is alone: a store's cascade, its failed write then its rollback's
+    /// failure. Empty for an error alone.
+    pub errors: Vec<Coded>,
 }
 
 impl Coded {
@@ -44,27 +44,14 @@ impl Coded {
             code,
             key: key.into(),
             args: args.into_iter().collect(),
-            listed: Vec::new(),
+            errors: Vec::new(),
         }
     }
 
-    /// This with the list arg `name` holding `errors`, in order.
-    pub fn with_listed(
-        mut self,
-        name: impl Into<String>,
-        errors: impl IntoIterator<Item = Coded>,
-    ) -> Coded {
-        self.listed
-            .push((name.into(), errors.into_iter().collect()));
+    /// This listing `errors`, in the order they happened.
+    pub fn with_errors(mut self, errors: impl IntoIterator<Item = Coded>) -> Coded {
+        self.errors.extend(errors);
         self
-    }
-
-    /// This, then each listed error (its own listed after it), in the
-    /// order the errors happened: one `ErrorInfo` each.
-    pub fn each(&self) -> Vec<&Coded> {
-        std::iter::once(self)
-            .chain((self.listed.iter()).flat_map(|(_, errors)| errors.iter().flat_map(Coded::each)))
-            .collect()
     }
 
     /// The spec key `reason` with its args, under the status its option
@@ -98,41 +85,43 @@ impl Coded {
     }
 
     /// `diagnostic` under `code`: its code as the key, its args flattened
-    /// ([`flat_args`]) but a list of errors, which is its length there and
-    /// each of its errors [`listed`](Coded::listed), coded the same way.
+    /// ([`flat_args`]) but a list of errors, whose errors are its
+    /// [`errors`](Coded::errors), each coded the same way.
     pub fn from_diagnostic(code: Code, diagnostic: &dyn Diagnostic) -> Coded {
         let mut listed = Vec::new();
         let mut flat = Vec::new();
         for (name, arg) in diagnostic.args() {
             match arg {
                 Arg::List(errors) => {
-                    flat.push((name.to_string(), list_length(&errors)));
-                    let each = errors.iter().map(|e| Coded::from_diagnostic(code, &**e));
-                    listed.push((name.to_string(), each.collect()));
+                    listed.extend(errors.iter().map(|e| Coded::from_diagnostic(code, &**e)));
                 }
                 arg => flatten_into(&mut flat, name, arg),
             }
         }
-        let mut coded = Coded::new(code, diagnostic.code(), flat);
-        coded.listed = listed;
-        coded
+        Coded::new(code, diagnostic.code(), flat).with_errors(listed)
     }
 }
 
-/// A list's length as its flat value: `[2]`, as `coded_diagnostic::display`
-/// writes it.
-fn list_length(errors: &[Box<dyn Diagnostic>]) -> String {
-    format!("[{}]", errors.len())
+/// A list of errors as one flat value: each error's code and its flat
+/// args, ` name=value` each, a value quoted where it would not parse back,
+/// `, ` between, in brackets (`[first at=3, then]`).
+fn listed_text(errors: &[Box<dyn Diagnostic>]) -> String {
+    let each = errors.iter().map(|error| {
+        let args = flat_args(&**error).into_iter();
+        let args = args.map(|(name, value)| format!(" {name}={}", coded_diagnostic::quote(&value)));
+        std::iter::once(error.code().to_string())
+            .chain(args)
+            .collect::<String>()
+    });
+    format!("[{}]", each.collect::<Vec<_>>().join(", "))
 }
 
 /// A diagnostic's args, flattened as angzarr carries them (decision 14.37):
 /// each by its name, a wrapped cause as its code under the arg's name and
-/// each of its args under `<name>.<arg>`, a list of errors as its length
-/// under its name (`[2]`) and each error as a wrapped cause under
-/// `<name>.<index>`, so a flat map keeps every error apart (a log line,
-/// `coded_diagnostic::display`, brackets the list instead). A
-/// transport with a standard item per error carries a list as several of
-/// them instead ([`Coded::from_diagnostic`]).
+/// each of its args under `<name>.<arg>`, a list of errors as one value
+/// under its name, its errors in order in brackets (`[first at=3, then]`).
+/// A coded error holds its own list typed instead
+/// ([`Coded::from_diagnostic`]).
 pub fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
     let mut flat = Vec::new();
     for (name, arg) in diagnostic.args() {
@@ -148,12 +137,7 @@ fn flatten_into(flat: &mut Vec<(String, String)>, name: &str, arg: Arg) {
         Arg::Uint(n) => flat.push((name.to_string(), n.to_string())),
         Arg::Str(s) => flat.push((name.to_string(), s)),
         Arg::Nested(cause) => flatten_cause(flat, name, cause.as_ref()),
-        Arg::List(errors) => {
-            flat.push((name.to_string(), list_length(&errors)));
-            for (i, error) in errors.iter().enumerate() {
-                flatten_cause(flat, &format!("{name}.{i}"), &**error);
-            }
-        }
+        Arg::List(errors) => flat.push((name.to_string(), listed_text(&errors))),
     }
 }
 
@@ -167,33 +151,38 @@ fn flatten_cause(flat: &mut Vec<(String, String)>, name: &str, cause: &dyn Diagn
     );
 }
 
-/// The key, then its args, ` name=value` each; never English.
+/// The key, then its args, ` name=value` each, then the errors it lists,
+/// each as it shows, in order, in brackets (` errors=[a x=1, b]`); never
+/// English.
 impl fmt::Display for Coded {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.key)?;
-        self.args
-            .iter()
-            .try_for_each(|(name, value)| write!(f, " {name}={}", coded_diagnostic::quote(value)))
+        self.args.iter().try_for_each(|(name, value)| {
+            write!(f, " {name}={}", coded_diagnostic::quote(value))
+        })?;
+        if self.errors.is_empty() {
+            return Ok(());
+        }
+        let each: Vec<String> = self.errors.iter().map(Coded::to_string).collect();
+        write!(f, " errors=[{}]", each.join(", "))
     }
 }
 
 impl std::error::Error for Coded {}
 
 /// This error as a key and args on the wire (types.proto's `Diagnostic`):
-/// its args as text, but a list's length, then each list its list arm under
-/// its name, every error in order (diagnostics.md §1).
+/// its args as text, then the errors it lists, if any, as its `errors`
+/// list arm, every error in order (diagnostics.md §1).
 impl From<&Coded> for angzarr_proto::v1::Diagnostic {
     fn from(coded: &Coded) -> Self {
-        let is_list = |name: &String| coded.listed.iter().any(|(list, _)| list == name);
-        let text = (coded.args.iter()).filter(|(name, _)| !is_list(name));
-        let mut wire = angzarr_proto::v1::Diagnostic::with_text_args(
-            coded.key.clone(),
-            text.map(|(name, value)| (name.clone(), value.clone())),
-        );
-        wire.typed_args
-            .extend(coded.listed.iter().map(|(name, errors)| {
-                angzarr_proto::v1::DiagnosticArg::list(name.clone(), errors.iter().map(Into::into))
-            }));
+        let mut wire =
+            angzarr_proto::v1::Diagnostic::with_text_args(coded.key.clone(), coded.args.clone());
+        if !coded.errors.is_empty() {
+            wire.typed_args.push(angzarr_proto::v1::DiagnosticArg::list(
+                "errors",
+                coded.errors.iter().map(Into::into),
+            ));
+        }
         wire
     }
 }

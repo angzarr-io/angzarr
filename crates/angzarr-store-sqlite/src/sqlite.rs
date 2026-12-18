@@ -1171,29 +1171,6 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
         Ok(())
     }
 
-    /// How many streams `write`'s owner has parked, in the write's own
-    /// transaction (atomic with it), when the write parks one
-    /// ([`Written::parked_streams`]).
-    async fn parked_streams(&mut self, write: &Write<'_>) -> Result<Option<usize>, StoreError> {
-        if write.parks.is_empty() {
-            return Ok(None);
-        }
-        let counted = self
-            .counted(statements::parked_streams(write.owner))
-            .await?;
-        Ok(Some(counted))
-    }
-
-    /// The count `statement` answers, in its one row.
-    async fn counted(&mut self, statement: impl SqlxBinder) -> Result<usize, StoreError> {
-        let mut counted = 0;
-        for row in self.rows(statement).await? {
-            let count: i64 = row.try_get(0).map_err(unavailable)?;
-            counted += count.unsigned_abs() as usize;
-        }
-        Ok(counted)
-    }
-
     /// The id `letter` is kept under, if it is.
     async fn kept_id(
         &mut self,
@@ -1359,12 +1336,8 @@ impl SqliteStore {
                     ex.put_dead_letter(letter).await?;
                 }
                 ex.put_parks(&write).await?;
-                let parked_streams = ex.parked_streams(&write).await?;
                 self.midway(Point::Write).await;
-                Ok(Written {
-                    next_sequence,
-                    parked_streams,
-                })
+                Ok(Written { next_sequence })
             })
             .await
     }

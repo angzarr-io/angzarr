@@ -158,6 +158,7 @@ pub(crate) struct Answer {
 /// `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`, INTERNAL, naming `type_url`.
 pub(crate) fn unknown_command_type(type_url: &str) -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE".to_string(),
         extras: BTreeMap::from([("type_url".to_string(), type_url.to_string())]),
         grpc: GrpcCode::Internal,
@@ -585,6 +586,7 @@ impl Business {
         let handled = !input.type_url.is_empty() && (*locked(&self.every_fact) || declared);
         if is_fact && !handled {
             return Err(Refusal::Error(CodedError {
+                errors: Vec::new(),
                 code: "ANGZARR_REASON_NO_FACT_HANDLER".to_string(),
                 extras: BTreeMap::from([("type_url".to_string(), input.type_url.clone())]),
                 grpc: GrpcCode::Internal,

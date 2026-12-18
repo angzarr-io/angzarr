@@ -375,10 +375,10 @@ impl<'k> Kernel<'k> {
         };
         let parks = park.is_some();
         match port.park_letters(at, park).await {
-            Ok(_) if passes => Err(BusAnswer::Passed(failure)),
-            Ok(parked) => {
+            Ok(()) if passes => Err(BusAnswer::Passed(failure)),
+            Ok(()) => {
                 if parks {
-                    alert_halt(self.halts_of(name), (name, parked));
+                    self.alert_halted(&mut port, name).await;
                 }
                 Err(BusAnswer::Held(failure))
             }
@@ -486,12 +486,11 @@ impl Run<'_> {
                 let at = process_manager::placed_at(&trigger);
                 let park = self.parked_after(policy.name(), at);
                 let cleared = port.clear_entry(policy.name(), &entry.id, (at, park), true);
-                let parked = match cleared.await {
-                    Ok(parked) => parked,
-                    Err(e) => return store(e),
-                };
+                if let Err(e) = cleared.await {
+                    return store(e);
+                }
                 if park.is_some() {
-                    self.alert_halt((policy.name(), parked));
+                    self.alert_halted(port, policy.name()).await;
                 }
                 return Some(failed);
             }

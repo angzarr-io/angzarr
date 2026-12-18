@@ -601,8 +601,9 @@ impl<'k> Kernel<'k> {
         }?;
         let _unkept = port.write_letters(None).await;
         let position = self.handler_at(&mut port, (name, &handler), &cover).await?;
+        let halted = self.halted_in(&mut port, name).await.map_err(unavailable)?;
         let outcome = match () {
-            () if self.memory.is_halted(name) => CatchUpOutcome::Halted,
+            () if halted => CatchUpOutcome::Halted,
             () if ran.from >= ran.head => CatchUpOutcome::Level,
             () if position >= ran.head => CatchUpOutcome::CaughtUp,
             () => CatchUpOutcome::Held,

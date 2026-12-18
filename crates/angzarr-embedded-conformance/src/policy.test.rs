@@ -338,6 +338,7 @@ pub(crate) fn depth(page: &angzarr_embedded::v1::EventPage) -> u32 {
 /// A policy bug of `code`, INTERNAL.
 pub(crate) fn internal(code: &str) -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: code.to_string(),
         extras: BTreeMap::new(),
         grpc: GrpcCode::Internal,

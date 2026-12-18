@@ -250,6 +250,7 @@ impl IngesterComponent for Payments {
 /// another instance moved it (decision 14.172's sequencing fault).
 fn moved(held: u64, from: u64) -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: crate::v1::AngzarrReason::PositionMoved
             .as_str_name()
             .to_string(),

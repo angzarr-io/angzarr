@@ -1420,8 +1420,9 @@ fn under_skip_a_call_reacts_to_its_own_event_after_a_passed_catch_up() {
 
 /// Every letter `store` keeps about `stream` deleted through `kernel`'s
 /// DLQ admin, as an operator deletes it (decision 14.168: the position
-/// moved past its event, its park mark gone, its handler's halt re-derived
-/// and, lifted, the handler caught up). What the last delete caught up.
+/// moved past its event, its park mark gone, its handler's halt read from
+/// the marks left and, lifted, the handler caught up). What the last
+/// delete caught up.
 fn delete_letters(
     kernel: &Kernel<'_>,
     store: &MemoryStore,
@@ -1439,22 +1440,82 @@ fn delete_letters(
     caught
 }
 
-/// Decision 14.165: a halt clears itself only when every letter holding
-/// the handler is cleared. Under PARK with a bound of one, two parked
-/// streams halt the policy; one letter deleted leaves it halted (a third
-/// account's deposit is not handed to it), the last deleted lets it run.
-/// A fresh kernel, a restart, re-derives the halt from the letters alone:
-/// halted while two remain (C-1206), lifted with one (C-1207). Guards a
-/// halt that lifts once the count is back within the bound, and a halt
-/// kept anywhere but the runtime's memory.
+/// Decision 14.176 (C-1162): a halt is read from the parked streams and
+/// nothing else, so it lifts the moment a release brings them back within
+/// the bound. Under PARK with a bound of one, two parked streams halt the
+/// policy; one letter deleted lifts it at once, the release catching it
+/// up on every stream it is behind on (a third account's deposit dropped
+/// while it was halted is handed), the other stream still parked by its
+/// letter. Guards the hysteresis that kept a handler halted until no
+/// stream was parked.
 #[test]
-fn a_halt_clears_only_when_no_letter_holds_the_handler() {
+fn a_halt_lifts_once_the_parked_streams_are_back_within_the_bound() {
     let plain = registry();
     let mut registry = registry();
     registry.declared_policy(Unlucky).unwrap();
     let log = MemoryDeadLetters::new();
     let bound = std::num::NonZeroU32::new(1).unwrap();
     let reports = crate::testing::Reports::new();
+    let running = crate::testing::Driven::serving(
+        Kernel::new(&registry)
+            .log_with(&log)
+            .on_handler_failure(OnHandlerFailure::Park)
+            .park_bound(bound),
+    )
+    .reporting_to(&reports);
+    let store = MemoryStore::new();
+    for n in 1..=3 {
+        opened(&store, &plain, n, 0);
+        crate::toys::caught_up(&store, &registry, &cover("account", n));
+    }
+    for n in 1..=2 {
+        let failed = (running.handle::<Account, _>(&store, deposit_to(n, 13), &at(30))).ready();
+        assert!(failed.is_ok(), "the call's own decision: {failed:?}");
+    }
+    assert!(
+        running.halted("unlucky", 2),
+        "two parked past a bound of one"
+    );
+    let dropped_at = position(&store, "unlucky", &cover("account", 3));
+    let _dropped = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
+    assert_eq!(
+        position(&store, "unlucky", &cover("account", 3)),
+        dropped_at,
+        "halted: account 3's deposit dropped"
+    );
+
+    let caught = delete_letters(&running, &store, &cover("account", 1));
+    let caught = caught.expect("the halt lifted: caught up");
+    assert!(
+        (caught.iter()).any(|c| c.cover == cover("account", 3)),
+        "every stream it is behind on: {caught:?}"
+    );
+    assert!(
+        !running.halted("unlucky", 1),
+        "one parked, within the bound"
+    );
+    assert!(
+        position(&store, "unlucky", &cover("account", 3)) > dropped_at,
+        "the deposit dropped under the halt handed at its lift"
+    );
+    let second = cover("account", 2);
+    let parked = crate::DeadLetterStore::park_mark(&store, "unlucky", sref(&second));
+    assert_eq!(parked.ready().unwrap().len(), 1, "account 2 still parked");
+}
+
+/// Decision 14.176 (C-1206, C-1207): one halt rule, running and at a
+/// restart. Over the same park marks a running kernel, which saw the
+/// failures and the release, and a fresh one, a restart, stop the same
+/// delivery: both halted with two streams parked past a bound of one,
+/// both running with one. Guards a halt kept in a running runtime's
+/// memory, which a restart cannot keep, so the two disagree.
+#[test]
+fn a_restart_and_a_running_runtime_agree_on_a_halt() {
+    let plain = registry();
+    let mut registry = registry();
+    registry.declared_policy(Unlucky).unwrap();
+    let log = MemoryDeadLetters::new();
+    let bound = std::num::NonZeroU32::new(1).unwrap();
     let kernel = || {
         crate::testing::Driven::serving(
             Kernel::new(&registry)
@@ -1462,7 +1523,6 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
                 .on_handler_failure(OnHandlerFailure::Park)
                 .park_bound(bound),
         )
-        .reporting_to(&reports)
     };
     let running = kernel();
     let store = MemoryStore::new();
@@ -1473,46 +1533,30 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
     for n in 1..=2 {
         let failed = (running.handle::<Account, _>(&store, deposit_to(n, 13), &at(30))).ready();
         assert!(failed.is_ok(), "the call's own decision: {failed:?}");
-        let reported = reports.of("unlucky");
-        assert_eq!(
-            reported.last().map(|failed| &failed.stream),
-            Some(&cover("account", n)),
-            "account {n}: the policy's failure"
-        );
     }
-    assert!(
-        running.halted("unlucky", 2),
-        "two parked past a bound of one"
-    );
-    let restarted = kernel();
-    assert!(
-        restarted.halted("unlucky", 2),
-        "re-derived: two letters still call for it"
-    );
-
-    let caught = delete_letters(&running, &store, &cover("account", 1));
-    assert_eq!(caught, None, "still halted: nothing caught up");
-    let lucky_at = position(&store, "unlucky", &cover("account", 3));
-    let _lucky = (running.handle::<Account, _>(&store, deposit_to(3, 5), &at(31))).ready();
+    let third = cover("account", 3);
+    let at3 = position(&store, "unlucky", &third);
+    let stops = |kernel: &crate::testing::Driven<'_>| {
+        (kernel.stopped(&store, "unlucky", &third, at3))
+            .ready()
+            .unwrap()
+    };
     assert_eq!(
-        position(&store, "unlucky", &cover("account", 3)),
-        lucky_at,
-        "one letter left within the bound: still halted"
+        (stops(&running), stops(&kernel())),
+        (true, true),
+        "two parked"
     );
-    assert!(running.halted("unlucky", 1));
-    assert!(!kernel().halted("unlucky", 1), "a restart lifts it early");
 
-    let caught = delete_letters(&running, &store, &cover("account", 2));
-    let caught = caught.expect("the halt lifted: caught up");
-    assert!(
-        caught
-            .iter()
-            .all(|c| c.outcome == crate::CatchUpOutcome::CaughtUp),
-        "{caught:?}"
-    );
-    assert!(
-        position(&store, "unlucky", &cover("account", 3)) > lucky_at,
-        "no letter holds it: it runs again"
+    let first = cover("account", 1);
+    let kept = crate::DeadLetterStore::dead_letters(&store, sref(&first));
+    let kept = kept.ready().unwrap();
+    let keys: Vec<_> = kept.iter().map(|l| l.key().unwrap()).collect();
+    let removed = crate::DeadLetterStore::remove_dead_letters(&store, &keys).ready();
+    assert_eq!(removed, Ok(1));
+    assert_eq!(
+        (stops(&running), stops(&kernel())),
+        (false, false),
+        "one parked, within the bound: running and restarted alike"
     );
 }
 
@@ -1601,86 +1645,6 @@ fn a_handlers_own_setting_overrides_the_applications() {
     assert!(kernel.halted("unlucky", 1));
 }
 
-/// Decisions 14.164 and 14.165: asking whether a handler is halted (what a
-/// host's readiness reads) changes nothing. A readiness read lands before
-/// each of the call's writes, the one that parks the failing stream among
-/// them, each counting the park marks then in the store: none, until that
-/// write. Guards a read that, seeing no mark while the halt is already
-/// decided, clears it and gauges `angzarr.handler_halted` 0 for a handler
-/// its own failure is halting.
-#[test]
-fn a_readiness_read_before_the_park_mark_lands_neither_clears_nor_gauges_the_halt() {
-    use angzarr_ports::metrics::{Measure, Recorder};
-    use std::sync::{Arc, Mutex};
-    let plain = registry();
-    let mut registry = registry();
-    registry.declared_policy(Unlucky).unwrap();
-    let registry: &'static crate::Registry = Box::leak(Box::new(registry));
-    let halt = crate::FailureSetting {
-        mode: OnHandlerFailure::Halt,
-        park_bound: crate::DEFAULT_PARK_BOUND,
-    };
-    let own: &'static crate::HandlerFailures = Box::leak(Box::new(
-        crate::HandlerFailures::new().component("unlucky", halt),
-    ));
-    let recorder: &'static Recorder = Box::leak(Box::new(Recorder::new()));
-    let memory = Arc::new(crate::RuntimeMemory::new());
-    let log = MemoryDeadLetters::new();
-    let reports = crate::testing::Reports::new();
-    let kernel = crate::testing::Driven::serving(
-        Kernel::new(registry)
-            .log_with(&log)
-            .handler_failures(own)
-            .metrics(recorder)
-            .remember_in(memory.clone()),
-    )
-    .reporting_to(&reports);
-    let store = Recording::default();
-    opened(store.inner(), &plain, 1, 0);
-    crate::toys::caught_up(store.inner(), registry, &cover("account", 1));
-    // Marks seen by each read, in order.
-    let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
-    let hooks = 8;
-    for nth in 1..=hooks {
-        let (memory, seen) = (memory.clone(), seen.clone());
-        store.before_nth(angzarr_ports::faulty::At::Write, nth, move |inner| {
-            let account = cover("account", 1);
-            let marks = crate::DeadLetterStore::park_mark(inner, "unlucky", sref(&account));
-            let held = marks.ready().unwrap().len();
-            let readiness = Kernel::new(registry)
-                .handler_failures(own)
-                .metrics(recorder)
-                .remember_in(memory);
-            let _halted = readiness.halted("unlucky", held);
-            seen.lock().unwrap().push(held);
-        });
-    }
-    let failed = kernel
-        .handle::<Account, _>(&store, deposit(3, 13), &at(30))
-        .ready();
-    let failed = reported(failed, &reports, "unlucky");
-    assert_eq!(failed.outcome, angzarr_bus::Outcome::Held);
-    let writes = store.writes().len();
-    assert!(
-        writes < hooks as usize,
-        "a read before every write: {writes}"
-    );
-    let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), writes);
-    assert_eq!(seen.last(), Some(&0), "the last read before the park mark");
-    let account = cover("account", 1);
-    let marks = crate::DeadLetterStore::park_mark(store.inner(), "unlucky", sref(&account));
-    assert_eq!(marks.ready().unwrap().len(), 1, "parked by its write");
-    assert!(memory.is_halted("unlucky"), "halted, no read clearing it");
-    let gauged: Vec<bool> = (recorder.measures().into_iter())
-        .filter_map(|m| match m {
-            Measure::HandlerHalted { halted, .. } => Some(halted),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(gauged, [true], "halted once, never cleared");
-}
-
 /// A stream parked under PARK stays parked under a kernel whose setting
 /// is now SKIP: PARK is state the failure wrote, its park mark, and an
 /// event of a parked stream is dropped whatever the setting (decision
@@ -1733,8 +1697,8 @@ fn a_stream_parked_under_park_stays_parked_under_skip() {
 
 /// Whether a kernel halts a handler with a given number of parked streams
 /// (what a host reports as HALTED): under SKIP never, under PARK past its
-/// bound, under HALT at the first, each asked of a fresh kernel, as a
-/// restart re-derives it (decision 14.165). Guards the halt and the
+/// bound, under HALT at the first, each asked of a fresh kernel, the halt
+/// a function of the count alone (decision 14.176). Guards the halt and the
 /// readiness a host reports disagreeing at the bound.
 #[test]
 fn a_kernels_halt_follows_its_setting_and_bound() {
@@ -3794,6 +3758,7 @@ impl crate::angzarr_router::router::CommandHandler for RejectsMalformed {
     }
     async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
         Err(CodedError {
+            errors: Vec::new(),
             code: self.0.to_string(),
             extras: Default::default(),
             grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
@@ -3920,6 +3885,7 @@ impl crate::angzarr_router::router::CommandHandler for PickyLedger {
     }
     async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
         Err(CodedError {
+            errors: Vec::new(),
             code: "TOY_PICKY".to_string(),
             extras: Default::default(),
             grpc: crate::angzarr_router::error::GrpcCode::InvalidArgument,
@@ -4015,6 +3981,7 @@ impl crate::angzarr_router::router::CommandHandler for RefusesAll {
 /// A business status with no typed refusal, `TOY_REFUSED`.
 fn toy_refused() -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: "TOY_REFUSED".to_string(),
         extras: Default::default(),
         grpc: crate::angzarr_router::error::GrpcCode::FailedPrecondition,
@@ -4627,6 +4594,7 @@ impl crate::angzarr_router::router::CommandHandler for FaultsFirstLedger {
             .and_then(|cover| cover.root.clone());
         if root == Some(two_ledgers_root(0)) {
             return Err(CodedError {
+                errors: Vec::new(),
                 code: "toy-ledger-fault".to_string(),
                 extras: Default::default(),
                 grpc: crate::angzarr_router::error::GrpcCode::Internal,
@@ -4919,6 +4887,7 @@ fn every_output_failing_past_its_bug_moves_the_position_past_the_trigger() {
     /// The ledger's handler faulting (INTERNAL): its bug.
     fn faults() -> crate::angzarr_router::error::HandlerError {
         CodedError {
+            errors: Vec::new(),
             code: "toy-ledger-fault".to_string(),
             extras: Default::default(),
             grpc: crate::angzarr_router::error::GrpcCode::Internal,

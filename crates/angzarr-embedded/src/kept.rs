@@ -396,4 +396,4 @@ impl ProjectorHandler for Shared {
 
 #[cfg(test)]
 #[path = "kept.test.rs"]
-mod tests;
+pub(crate) mod tests;

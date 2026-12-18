@@ -190,7 +190,6 @@ impl Run<'_> {
         let at = placed_at(&entry.trigger);
         port.clear_entry(owner.name(), &entry.id, (at, None), false)
             .await
-            .map(drop)
     }
 
     /// `manager`'s step on one stored event of `source` (`parts`, upcast),
@@ -538,8 +537,8 @@ impl Run<'_> {
                 let claim = clearing.claims;
                 let cleared = port.clear_entry(owner.name(), &entry.id, (at, park), claim);
                 match (cleared.await, park) {
-                    (Ok(parked), Some(_)) => self.alert_halt((owner.name(), parked)),
-                    (Ok(_), None) => {}
+                    (Ok(()), Some(_)) => self.alert_halted(port, owner.name()).await,
+                    (Ok(()), None) => {}
                     (Err(e), _) => {
                         let store = StepError::Kernel(KernelError::Store(e));
                         failed = Some(keep_failure(failed, (path.clone(), store)));

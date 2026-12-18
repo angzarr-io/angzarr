@@ -3070,6 +3070,7 @@ async fn a_relayed_refusal_its_callback_fails_on_retryably_is_answered_once_it_r
 /// refusal (a refusal carries no status, decision 14.124).
 fn aborted() -> angzarr_router::error::HandlerError {
     CodedError {
+        errors: Vec::new(),
         code: "toy-ledger-aborted".to_string(),
         extras: Default::default(),
         grpc: angzarr_router::error::GrpcCode::Aborted,
@@ -3083,6 +3084,7 @@ fn unavailable() -> angzarr_router::error::HandlerError {
 
 fn faulty() -> angzarr_router::error::HandlerError {
     CodedError {
+        errors: Vec::new(),
         code: "toy-ledger-fault".to_string(),
         extras: Default::default(),
         grpc: angzarr_router::error::GrpcCode::Internal,
@@ -3146,6 +3148,7 @@ impl ProjectorHandler for Faulting {
             panic!("the view is corrupt");
         }
         Err(CodedError {
+            errors: Vec::new(),
             code: "toy-view-aborted".to_string(),
             extras: Default::default(),
             grpc: angzarr_router::error::GrpcCode::Aborted,

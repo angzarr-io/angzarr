@@ -1,14 +1,14 @@
 //! An event handler's failure setting (decision 14.163), each handler's
 //! own with the application's as its default, and what the runtime holds
 //! about its handlers' failures in memory, never in the store (decision
-//! 14.165): which handlers are halted, and which streams an inline handler
-//! holds at a retryable failure it did not retry.
+//! 14.165): which streams an inline handler holds at a retryable failure
+//! it did not retry. A halt is not held: it is read from the park marks,
+//! against the handler's [`FailureSetting`] (decision 14.176).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use angzarr_ports::metrics::Metrics;
 use angzarr_ports::{CommitSignal, CommitWait};
 use angzarr_proto::v1::Cover;
 
@@ -38,19 +38,19 @@ pub enum OnHandlerFailure {
     /// letter the record to replay.
     Skip,
     /// Hold that stream at the failed event: its later events wait behind
-    /// it, in order, while every other stream of the handler flows. Past
-    /// the park bound ([`FailureSetting::park_bound`]) the handler halts
-    /// instead.
+    /// it, in order, while every other stream of the handler flows. While
+    /// more streams are parked than the park bound
+    /// ([`FailureSetting::park_bound`]), the handler is halted.
     #[default]
     Park,
     /// Hold the stream at the failed event and stop the whole handler: no
-    /// stream of it is handed anything until every letter holding it is
-    /// cleared.
+    /// stream of it is handed anything while any of its streams is parked,
+    /// until every letter holding it is cleared.
     Halt,
 }
 
 /// How many streams of one handler may be parked at once by default
-/// (decision 14.163): a failure that would park one more halts it.
+/// (decision 14.163): while more are parked, it is halted.
 pub const DEFAULT_PARK_BOUND: NonZeroU32 = match NonZeroU32::new(100) {
     Some(bound) => bound,
     None => unreachable!(),
@@ -63,8 +63,8 @@ pub const DEFAULT_PARK_BOUND: NonZeroU32 = match NonZeroU32::new(100) {
 pub struct FailureSetting {
     /// What the handler does once its own failure is dead-lettered.
     pub mode: OnHandlerFailure,
-    /// How many of its streams may be parked at once: a failure that would
-    /// park one more halts it. At least one: a bound of 0 would halt on
+    /// How many of its streams may be parked at once: while more are
+    /// parked, it is halted. At least one: a bound of 0 would halt on
     /// every failure, which is [`OnHandlerFailure::Halt`]'s to say.
     pub park_bound: NonZeroU32,
 }
@@ -79,10 +79,11 @@ impl Default for FailureSetting {
 }
 
 impl FailureSetting {
-    /// Whether `held` streams held by a handler's letters halt it: under
-    /// HALT at its first; under PARK past its bound; under SKIP never (a
-    /// stream parked under another setting stays parked). What a halt
-    /// starts at, and what a restart re-derives it from (decision 14.165).
+    /// Whether `held` streams held by a handler's park marks halt it:
+    /// under HALT any; under PARK more than its bound; under SKIP never (a
+    /// stream parked under another setting stays parked). The halt itself,
+    /// read from the marks whenever it is asked, running or restarted:
+    /// nothing else halts a handler or keeps it halted (decision 14.176).
     pub(crate) fn halts_at(self, held: usize) -> bool {
         match self.mode {
             OnHandlerFailure::Skip => false,
@@ -122,17 +123,9 @@ impl HandlerFailures {
     }
 }
 
-/// What a runtime holds about its event handlers' failures in memory,
-/// never in its store (decision 14.165), so a restart, which starts with
-/// an empty one, re-derives it from the park marks (decision 14.168):
+/// What a runtime holds about its event handlers in memory, never in its
+/// store (decision 14.165), so a restart starts with an empty one:
 ///
-/// - **Halted handlers.** A handler is halted from the moment the streams
-///   it has parked reach its failure setting's halt (under HALT the first,
-///   under PARK one past its park bound) until NO stream is parked: a halt
-///   clears itself, and nothing else lifts it, so releasing streams down to
-///   within the park bound leaves it halted. A restart re-derives it from
-///   the marks alone: under PARK halted if more streams are parked than
-///   the bound, under HALT if any is.
 /// - **Inline transient holds.** A stream an inline handler holds at a
 ///   retryable failure it did not retry (retrying off): a transient is
 ///   never dead-lettered, so no letter records the hold. Readiness names it
@@ -141,10 +134,12 @@ impl HandlerFailures {
 ///   when the stream's next event arrives or by a catch-up an operator
 ///   triggers ([`Kernel::catch_up`](crate::Kernel::catch_up)).
 ///
-/// One per store: a handler's letters, and so its halt, are its store's.
-/// Shared by every kernel the application builds over that store
-/// ([`Kernel::remember_in`](crate::Kernel::remember_in)). Neither a hold
-/// nor a halt is a commit, so a host watching readiness waits on
+/// A halt is not among them: it is read from the park marks in the store,
+/// against the handler's [`FailureSetting`] (decision 14.176).
+///
+/// One per store, shared by every kernel the application builds over that
+/// store ([`Kernel::remember_in`](crate::Kernel::remember_in)). A hold is
+/// not a commit, so a host watching readiness waits on
 /// [`RuntimeMemory::changed`] beside the store's commits.
 #[derive(Default)]
 pub struct RuntimeMemory {
@@ -202,7 +197,6 @@ impl std::fmt::Debug for RuntimeMemory {
 /// What a [`RuntimeMemory`] holds.
 #[derive(Debug, Default)]
 struct Held {
-    halted: BTreeSet<String>,
     transient: BTreeMap<String, Vec<Cover>>,
 }
 
@@ -321,8 +315,8 @@ impl RuntimeMemory {
     }
 
     /// A wait armed now, resolved at the next change of what the memory
-    /// holds (a stream held or released, a handler halted or its halt
-    /// cleared): a host reads readiness again then. Arm it before reading,
+    /// holds (a stream held or released): a host reads readiness again
+    /// then. Arm it before reading,
     /// so a change between the read and the wait is not missed.
     pub fn changed(&self) -> CommitWait {
         self.changed.wait()
@@ -339,69 +333,6 @@ impl RuntimeMemory {
         if moved {
             self.changed.notify();
         }
-    }
-
-    /// Whether `handler`, `held` of its streams parked (its park marks), is
-    /// halted under `setting`: halted once they reach its halt, and kept
-    /// halted until none is parked (decisions 14.165 and 14.168). A read:
-    /// it changes nothing, so a read made while a halt is being raised or
-    /// lifted (its marks counted on one side of a write, the memory on the
-    /// other) never undoes it. A halt is raised by
-    /// [`RuntimeMemory::raise`] and lifted by [`RuntimeMemory::settle`].
-    pub(crate) fn halted(&self, handler: &str, (setting, held): (FailureSetting, usize)) -> bool {
-        let halts = setting.mode != OnHandlerFailure::Skip && held > 0;
-        halts && (setting.halts_at(held) || self.lock().halted.contains(handler))
-    }
-
-    /// `handler`, `held` of its streams parked now that a failure's mark
-    /// has landed (or at a restart, as its marks stand), halted when they
-    /// reach its halt under `setting`; never lifted here. Kept in memory,
-    /// the change gauged on `metrics` (`angzarr.handler_halted`, decision
-    /// 14.164: no probe shows a halt). Whether it is halted.
-    pub(crate) fn raise(
-        &self,
-        handler: &str,
-        (setting, held): (FailureSetting, usize),
-        metrics: &dyn Metrics,
-    ) -> bool {
-        let raises = setting.mode != OnHandlerFailure::Skip && setting.halts_at(held);
-        let moved = raises && self.lock().halted.insert(handler.to_string());
-        self.gauged(handler, (true, moved), metrics);
-        self.halted(handler, (setting, held))
-    }
-
-    /// `handler`'s halt re-derived after a letter of its released a stream
-    /// (a delete, or a replay that landed), `held` of its streams parked
-    /// now: lifted at none, or under SKIP; raised if they reach its halt;
-    /// else as it was (decisions 14.165 and 14.168). The change gauged on
-    /// `metrics`. Whether it is halted.
-    pub(crate) fn settle(
-        &self,
-        handler: &str,
-        (setting, held): (FailureSetting, usize),
-        metrics: &dyn Metrics,
-    ) -> bool {
-        if held > 0 && setting.mode != OnHandlerFailure::Skip {
-            return self.raise(handler, (setting, held), metrics);
-        }
-        let moved = self.lock().halted.remove(handler);
-        self.gauged(handler, (false, moved), metrics);
-        false
-    }
-
-    /// `handler`'s halt gauged `halted` on `metrics`, and the memory's
-    /// waiters woken, when it `moved`.
-    fn gauged(&self, handler: &str, (halted, moved): (bool, bool), metrics: &dyn Metrics) {
-        if moved {
-            metrics.handler_halted(handler, halted);
-        }
-        self.moved(moved);
-    }
-
-    /// Whether `handler` is halted now, as the memory last had it: no
-    /// letter is read.
-    pub(crate) fn is_halted(&self, handler: &str) -> bool {
-        self.lock().halted.contains(handler)
     }
 
     /// `handler`, run inline, holds `stream` at a retryable failure it did

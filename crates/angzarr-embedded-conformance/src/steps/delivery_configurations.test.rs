@@ -9,7 +9,8 @@
 //!
 //! A handler's readiness is read as an App with no bus served reads it
 //! (the store's letters and park marks, the runtime's memory of its held
-//! streams, its halt), from the world's own store and memory.
+//! streams, its halt read from the marks), from the world's own store and
+//! memory.
 
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
@@ -540,7 +541,8 @@ async fn degraded_holding(w: &mut Coordinator, name: &str, letters: u64) {
 
 /// `name`'s readiness as an App with no bus served reads it: its letters
 /// and the streams their park marks hold, in the store; the streams the
-/// runtime's memory holds; its halt, as its failure setting says.
+/// runtime's memory holds; its halt, as its failure setting says of the
+/// streams parked.
 async fn readiness(w: &mut Coordinator, name: &str) -> ComponentReadiness {
     let registry = w.registry();
     let kind = registry.kind_of(name).expect("a component");

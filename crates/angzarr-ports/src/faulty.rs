@@ -12,14 +12,14 @@
 //!   ([`FaultyStore::fail_read_with`], with the error given), and
 //!   [`FaultyStore::fail_clear`] one outbox clear ([`Outbox::clear`],
 //!   through [`EventStore::outbox`] or the store itself).
+//!   [`FaultyStore::fail_replay_record`] fails one replay record
+//!   ([`DeadLetterStore::record_replay`]).
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, or whichever of the
 //!   first three comes first). [`FaultyStore::after_park_marks`]: what
 //!   happens between a park-marks read and its answer reaching the reader,
-//!   which then holds a stale answer. [`FaultyStore::after_write`]: what
-//!   another process does just after a write lands, before its writer
-//!   hears back, so the writer's next read finds the store moved.
+//!   which then holds a stale answer.
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
@@ -192,6 +192,9 @@ struct Script<S> {
     /// Reads of the store's identity made, and which fail.
     identities: u32,
     failing_identities: BTreeSet<u32>,
+    /// Replay records made, and which fail.
+    replay_records: u32,
+    failing_replay_records: BTreeSet<u32>,
     /// Snapshot writes made, and which fail and with what.
     snapshot_writes: u32,
     failing_snapshot_writes: BTreeMap<u32, StoreError>,
@@ -204,9 +207,6 @@ struct Script<S> {
     /// Awaited by the next park-marks read once it has read, before it
     /// answers ([`FaultyStore::after_park_marks`]).
     after_park_marks: Option<Meantime>,
-    /// Run just after the next write lands, before it answers
-    /// ([`FaultyStore::after_write`]).
-    after_write: Option<Meanwhile<S>>,
 }
 
 /// What happens while a read's answer is on its way: awaited once.
@@ -228,6 +228,8 @@ impl<S> Default for Script<S> {
             overflowing_changes: BTreeSet::new(),
             identities: 0,
             failing_identities: BTreeSet::new(),
+            replay_records: 0,
+            failing_replay_records: BTreeSet::new(),
             snapshot_writes: 0,
             failing_snapshot_writes: BTreeMap::new(),
             hollow: false,
@@ -236,7 +238,6 @@ impl<S> Default for Script<S> {
             forbidden: BTreeSet::new(),
             touches: Vec::new(),
             after_park_marks: None,
-            after_write: None,
         }
     }
 }
@@ -350,6 +351,16 @@ impl<S> FaultyStore<S> {
         script.failing_identities.insert(at);
     }
 
+    /// The `nth` replay record from now (1: the next;
+    /// [`DeadLetterStore::record_replay`]) fails, recording nothing: the
+    /// store could not say. What a crash between a replay's delivery and
+    /// its record leaves.
+    pub fn fail_replay_record(&self, nth: u32) {
+        let mut script = self.script();
+        let at = script.replay_records + nth.max(1) - 1;
+        script.failing_replay_records.insert(at);
+    }
+
     /// The `nth` snapshot write from now (1: the next) fails with `error`,
     /// writing nothing.
     pub fn fail_snapshot_write_with(&self, nth: u32, error: StoreError) {
@@ -379,15 +390,6 @@ impl<S> FaultyStore<S> {
     /// the reader holds an answer the store no longer has.
     pub fn after_park_marks(&self, meantime: impl Future<Output = ()> + Send + 'static) {
         self.script().after_park_marks = Some(Box::pin(meantime));
-    }
-
-    /// Run `meanwhile` just after the next write that lands, before its
-    /// writer hears back: whatever it does is in the store before the
-    /// writer's next call, as another process acting between a writer's
-    /// write and its next read. A write refused or failed underneath runs
-    /// nothing, and leaves it set.
-    pub fn after_write(&self, meanwhile: impl FnOnce(&S) + Send + 'static) {
-        self.script().after_write = Some(Box::new(meanwhile));
     }
 
     /// Whether every interleaving set to run `at` has run.
@@ -574,14 +576,7 @@ impl<S: EventStore> FaultyStore<S> {
             Some(hook) => self.inner.write_hooked(write, hook).await?,
             None => self.inner.write(write).await?,
         };
-        let after = {
-            let mut script = self.script();
-            script.writes[index].landed = true;
-            script.after_write.take()
-        };
-        if let Some(meanwhile) = after {
-            meanwhile(&self.inner);
-        }
+        self.script().writes[index].landed = true;
         match lost {
             true => Err(unavailable()),
             false => Ok(written),
@@ -895,6 +890,15 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         id: crate::LetterId,
         replay: &crate::Replay,
     ) -> Result<bool, StoreError> {
+        let failed = {
+            let mut script = self.script();
+            let made = script.replay_records;
+            script.replay_records += 1;
+            script.failing_replay_records.remove(&made)
+        };
+        if failed {
+            return Err(unavailable());
+        }
         self.inner.record_replay(id, replay).await
     }
 

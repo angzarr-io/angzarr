@@ -157,6 +157,7 @@ impl ProjectorPanicked {
             ]
             .into_iter()
             .collect(),
+            errors: Vec::new(),
             grpc: GrpcCode::Internal,
         }
     }

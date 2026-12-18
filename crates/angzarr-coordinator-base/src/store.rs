@@ -22,8 +22,8 @@
 //!
 //! A cascade (a failure, then each in its wake) is coded under its own
 //! `angzarr-ports-store-cascade`, with the status its first error is coded
-//! under, and each of its errors listed ([`Coded::listed`]), coded as it is
-//! alone: on gRPC, one `ErrorInfo` each, in order.
+//! under, and each of its errors listed ([`Coded::errors`]), coded as it is
+//! alone: on gRPC, the status's `DiagnosticList`, in order.
 
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
@@ -80,12 +80,7 @@ impl From<&StoreError> for Coded {
         match error {
             StoreError::Cascade { errors } => {
                 let code = Coded::from(error.first()).code;
-                Coded::new(
-                    code,
-                    error.code(),
-                    [("errors".to_string(), format!("[{}]", errors.len()))],
-                )
-                .with_listed("errors", errors.iter().map(Coded::from))
+                Coded::new(code, error.code(), []).with_errors(errors.iter().map(Coded::from))
             }
             StoreError::Unavailable { .. } => {
                 Coded::spec(AngzarrReason::StoreUnavailable, cause_args(error))

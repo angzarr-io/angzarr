@@ -445,28 +445,6 @@ impl Data {
         }
     }
 
-    /// How many streams `write`'s owner has parked, when it parks one
-    /// ([`Written::parked_streams`]): counted under the lock the write
-    /// holds, so atomic with it.
-    fn parked_by(&self, write: &Write<'_>) -> Option<usize> {
-        (!write.parks.is_empty()).then(|| self.parked_streams(write.owner))
-    }
-
-    /// How many streams `owner` has parked: those its kept letters park
-    /// ([`crate::DeadLetterStore::park_marks`]' length).
-    fn parked_streams(&self, owner: &str) -> usize {
-        let mut parked: Vec<&Cover> = Vec::new();
-        let parking = (self.dead_letters.values())
-            .filter(|kept| kept.letter.letter.source_component == owner)
-            .filter_map(|kept| kept.parks.as_ref());
-        for stream in parking {
-            if !parked.contains(&stream) {
-                parked.push(stream);
-            }
-        }
-        parked.len()
-    }
-
     /// Whether `owner`'s letters of `ids` include one kept: what a write
     /// removing them removes.
     fn removes_any(&self, owner: &str, ids: &[LetterId]) -> bool {
@@ -1007,10 +985,7 @@ impl EventStore for MemoryStore {
             && letters.is_empty()
             && !state.data.removes_any(write.owner, write.removed_letters)
         {
-            return Ok(Written {
-                next_sequence,
-                ..Written::default()
-            });
+            return Ok(Written { next_sequence });
         }
         if let Some(Landing { key: k, pages }) = landing {
             if !pages.is_empty() {
@@ -1049,10 +1024,7 @@ impl EventStore for MemoryStore {
         }
         data.commits += 1;
         self.signal.notify();
-        Ok(Written {
-            next_sequence,
-            parked_streams: data.parked_by(&write),
-        })
+        Ok(Written { next_sequence })
     }
 
     async fn read(

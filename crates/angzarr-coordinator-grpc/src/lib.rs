@@ -174,8 +174,8 @@ pub use query::{Queries, ServedReads};
 pub use runtime::RuntimeReadiness;
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
 pub use status::{
-    error_info, status, status_of, tonic_code, unauthenticated, ErrorInfo, ERROR_DOMAIN,
-    ERROR_INFO_TYPE_URL,
+    error_info, status, status_of, tonic_code, unauthenticated, ErrorInfo,
+    DIAGNOSTIC_LIST_TYPE_URL, ERROR_DOMAIN, ERROR_INFO_TYPE_URL,
 };
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};

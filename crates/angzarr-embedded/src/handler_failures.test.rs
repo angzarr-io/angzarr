@@ -261,6 +261,7 @@ fn the_kernel_stamps_the_inputs_acceptance_time_on_the_contextual_command() {
 /// (UNAVAILABLE, its cause in its metadata).
 fn unreachable_answer() -> CodedError {
     CodedError {
+        errors: Vec::new(),
         code: "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string(),
         extras: [
             ("aggregate".to_string(), "ledger".to_string()),
@@ -698,6 +699,7 @@ fn failing_with(error: CodedError) -> (Registry, Arc<AtomicUsize>) {
 /// know, under status `grpc`, with no args.
 fn counted(code: &str, grpc: GrpcCode) -> (Registry, Arc<AtomicUsize>) {
     failing_with(CodedError {
+        errors: Vec::new(),
         code: code.to_string(),
         extras: Default::default(),
         grpc,
@@ -750,6 +752,7 @@ fn a_handlers_own_aborted_is_its_bug_to_an_outside_caller() {
 #[test]
 fn a_handlers_own_invalid_argument_is_its_bug() {
     let registry = failing_with(CodedError {
+        errors: Vec::new(),
         code: "TOY_LEDGER_PICKY".to_string(),
         extras: [("seat".to_string(), "3".to_string())].into(),
         grpc: GrpcCode::InvalidArgument,
@@ -791,6 +794,7 @@ fn a_handlers_keyless_status_is_its_cause() {
         (GrpcCode::Aborted, "ABORTED"),
     ] {
         let remapped = crate::route::from_handler(CodedError {
+            errors: Vec::new(),
             code: String::new(),
             extras: Default::default(),
             grpc,
@@ -810,6 +814,7 @@ fn a_handlers_keyless_status_is_its_cause() {
 #[test]
 fn the_routers_own_invalid_argument_is_not_remapped() {
     let routers = CodedError {
+        errors: Vec::new(),
         code: angzarr_proto::v1::AngzarrReason::NotItsStream
             .as_str_name()
             .to_string(),
@@ -855,6 +860,7 @@ fn a_fatal_bug_is_never_retried_and_a_retryable_one_is() {
 /// under status `grpc`, with a `seat` arg.
 fn faulty(grpc: GrpcCode) -> Registry {
     failing_with(CodedError {
+        errors: Vec::new(),
         code: "TOY_LEDGER_BROKE".to_string(),
         extras: [("seat".to_string(), "3".to_string())].into(),
         grpc,
@@ -1053,6 +1059,7 @@ fn decode_error() -> prost::DecodeError {
 #[test]
 fn under_park_a_policys_unparseable_input_moves_past_and_its_own_bug_parks() {
     let own = CodedError {
+        errors: Vec::new(),
         code: "TOY_POLICY_BROKE".to_string(),
         extras: Default::default(),
         grpc: GrpcCode::Internal,
@@ -1256,6 +1263,7 @@ fn a_refusal_fact_its_source_fails_on_with_its_bug_is_parked_there() {
 #[test]
 fn a_refusal_fact_its_source_cannot_take_yet_is_retried_then_held() {
     let (registry, store) = refused_into(CodedError {
+        errors: Vec::new(),
         code: "TOY_ACCOUNT_BUSY".to_string(),
         extras: Default::default(),
         grpc: GrpcCode::Unavailable,
