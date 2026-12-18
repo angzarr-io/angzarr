@@ -6,7 +6,6 @@
 //! once.
 
 use std::convert::Infallible;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -21,8 +20,8 @@ use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
 };
 use angzarr_embedded::{
-    Answer, Any, Bus, BusPolicy, DeadLetterStore as _, Failure, GeneratedDescriptors as _, Host,
-    Kernel, MemoryDeadLetters, Registry, StreamRef,
+    Answer, Any, Bus, DeadLetterStore as _, Failure, Host, Kernel, MemoryDeadLetters, Registry,
+    StreamRef,
 };
 
 use super::*;
@@ -509,7 +508,8 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
     // SKIP, so a dead-lettered trigger is passed and the drain reaches the
     // head; under PARK (the default) the parked stream waits for its
     // letter's operator.
-    let kernel = Kernel::new(&registry)
+    let served = wallet_and_buy_in(Some(policy.clone()));
+    let kernel = Kernel::new(&served)
         .on_retryable(two_retries())
         .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
         .time_with(&waits);
@@ -522,12 +522,7 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
         angzarr_bus::Following::FullScan,
     );
     let mut bus = Bus::new(host);
-    let descriptor = crate::descriptors::DESCRIPTORS
-        .descriptor("policy-buyin-wallet")
-        .unwrap();
-    let served = BusPolicy::new(descriptor, adapters::BuyInWalletPolicy(policy.clone())).unwrap();
-    bus.subscribe(angzarr_bus::Subscription::policy(NonZeroUsize::MIN, served))
-        .unwrap();
+    bus.registered().unwrap();
     let scope = angzarr_bus::Scope::aggregate("buyin");
     let served = block_on(async {
         let subscriptions = [("policy-buyin-wallet", &scope)];

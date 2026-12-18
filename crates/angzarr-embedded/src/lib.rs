@@ -96,9 +96,8 @@
 //! owed is run by position when its stream's next event arrives, or by a
 //! catch-up an operator triggers ([`Kernel::catch_up`], decision 14.166).
 //! Projectors run on written events only: the registry's
-//! ([`Registry::described_projector`]) and any subscribed beside them
-//! ([`BusPolicy`] for a policy or process manager), handed an event at a
-//! time by the bus, or caught up from the store ([`CatchUp`]). A reaction's trigger edge, which no event records, is the
+//! ([`Registry::described_projector`]) and any subscribed beside them,
+//! handed an event at a time by the bus, or caught up from the store ([`CatchUp`]). A reaction's trigger edge, which no event records, is the
 //! reaction's own causation, for tracing.
 //!
 //! An ingester ([`Registry::described_ingester`], decision 14.173) is
@@ -234,7 +233,7 @@ pub use angzarr_router::PageContext;
 #[cfg(feature = "sqlite")]
 pub use angzarr_store_sqlite;
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
-pub use bus::{Bus, BusPolicy, Host, KernelDispatch, StoreFed, Undelivered};
+pub use bus::{Bus, Host, KernelDispatch, StoreFed, Undelivered};
 pub use catalog::{Catalog, Description};
 pub use check::{
     check, Arm, Body, Checked, CommandFrom, FactFrom, Identified, Input, Malformed, Sampled,

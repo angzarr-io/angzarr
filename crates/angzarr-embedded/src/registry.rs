@@ -93,9 +93,10 @@ pub(crate) struct IngesterEntry {
 /// dispatches it, held in the registry's one list in registration order;
 /// its dispatch shared, so the bus that feeds it holds the registry's own.
 /// A reactor's dispatch is its [`Reacting`](super::reactor::Reacting): its
-/// verdict, then its effect, in a policy's React's place.
+/// verdict, then its effect, in a policy's React's place. Public only
+/// inside the bus's policy type ([`Subscribed`](super::handle::Subscribed)).
 #[derive(Clone)]
-pub(crate) struct PolicyEntry {
+pub struct PolicyEntry {
     pub(crate) dispatch: Arc<dyn DynPolicyComponent>,
     /// The one aggregate a policy's commands may go to
     /// (`PolicyDescriptor.output_aggregate`): what the kernel addresses
@@ -182,9 +183,10 @@ fn taker(catalog: &Catalog, output: &angzarr_router::cpb::Output) -> String {
 
 /// A registered process manager (decision 14.136), as its descriptor
 /// declares it, with the handler angzarr-router dispatches it through,
-/// shared, so the bus that feeds it holds the registry's own.
+/// shared, so the bus that feeds it holds the registry's own. Public only
+/// inside the bus's policy type ([`Subscribed`](super::handle::Subscribed)).
 #[derive(Clone)]
-pub(crate) struct ProcessManagerEntry {
+pub struct ProcessManagerEntry {
     /// Its name: its outputs' component, its position's handler.
     pub(crate) name: String,
     /// The aggregate its instances' streams are of.
@@ -812,6 +814,15 @@ impl Registry {
     /// Every registered process manager, in registration order.
     pub(crate) fn all_managers(&self) -> impl Iterator<Item = &ProcessManagerEntry> {
         self.managers.iter()
+    }
+
+    /// The policy (or reactor) or process manager registered as `name`:
+    /// whose outbox entries a relay sends.
+    pub(crate) fn outbox_owner(&self, name: &str) -> Option<super::handle::OutboxOwner<'_>> {
+        use super::handle::OutboxOwner;
+        let policy = self.policies.iter().find(|entry| entry.name() == name);
+        let manager = || self.managers.iter().find(|entry| entry.name == name);
+        (policy.map(OutboxOwner::Policy)).or_else(|| manager().map(OutboxOwner::Manager))
     }
 
     /// Every registered policy, in registration order.

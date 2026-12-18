@@ -76,8 +76,8 @@ impl Run<'_> {
         failed.map_or(Ok(()), Err)
     }
 
-    /// [`Run::relay_owed`] for `owner` alone: a process manager, the
-    /// registry's or a bus's, or a policy a bus serves.
+    /// [`Run::relay_owed`] for `owner` alone: a registered process manager,
+    /// or a registered policy a bus serves.
     ///
     /// Each target's entries are sent in their order, and one left owed
     /// holds the target's later ones unsent ([`Run::relay_entries`]); the

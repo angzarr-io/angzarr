@@ -85,15 +85,15 @@ angzarr code starts its own runtime.
 - **The bus** (angzarr-embedded `bus.rs`):
   - `Bus<'h, S, T>` wraps `angzarr_bus::Hub<'h, T, P, KernelDispatch>`, which
     borrows its positions (`&'h P`).
-  - A `BusPolicy` holds a policy or process manager the registry does not
-    hold ("never both"); a bus projector is a boxed `DynProjectorHandler`
+  - A bus serves the registry's policies and process managers
+    (`Bus::registered`); a bus projector is a boxed `DynProjectorHandler`
     subscription.
   - The hub keeps per-(subscription, stream) marks in lanes:
     `Positions::marks` is read once per serve, and `CreditGate` admits by
     `OrderingKey` up to `Credit`, all inside ONE `serve` future (no spawn).
   - Every receiver is the bus's (decision 14.171): the registry's,
-    subscribed by `Bus::registered`, and any `BusPolicy` or projector
-    subscribed beside them. Served or driven (§2.1), the handlers are the
+    subscribed by `Bus::registered`, and any projector subscribed beside
+    them. Served or driven (§2.1), the handlers are the
     same.
   - **A policy step**, `Kernel::react_served` (`served.rs`), follows the
     outbox design: `Run::orders` (`PolicyComponent::react` in-process
@@ -344,7 +344,6 @@ Each is shown to the owner before it lands.
 3. `Registry`:
    - the four handler registrations take generated service implementations;
    - `name` and `sources` come from the descriptor (Describe);
-   - `Registry::policy` and `BusPolicy` are one registration;
    - `Bus` and `Host` in angzarr-embedded change (an owned hub).
 4. angzarr-bus: `Hub<'h, ..>` and `&'h P` become owned or `Arc`. `Dispatch`
    may gain a sync drive (`HandleSync` through a lane).
@@ -645,8 +644,6 @@ Remains:
     caller's future (`Bus::drive`, angzarr-embedded-host `driven.rs`), and
     the relay deciding a target in the owner's future (`Run::sent`,
     `step` and `attempt` through `coordinator::decide`);
-  - `Registry::policy` beside `BusPolicy` ("never both" becomes one
-    registration);
   - `Kernel::resume`, which becomes start-up catch-up per task (Q8);
   - `OnHandlerFailure` moves to the policy task's config.
 - **Tags:** `divergence_in_process_chain` and `divergence_no_outbox` are

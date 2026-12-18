@@ -12,7 +12,7 @@ use angzarr_ports::metrics::Metrics;
 use angzarr_ports::{CommitSignal, CommitWait};
 use angzarr_proto::v1::Cover;
 
-use crate::handle::{OutboxOwner, OwedBy};
+use crate::handle::OutboxOwner;
 
 /// What an event handler (a policy, a process manager, a projector) does
 /// once its OWN failure is dead-lettered and alerted (decision 14.163,
@@ -157,7 +157,7 @@ pub struct RuntimeMemory {
     /// The turns every bus driven over the store takes, and a SIMPLE
     /// call's hand to the projectors it names ([`RuntimeMemory::turns`]).
     turns: angzarr_bus::Turns,
-    /// The outbox owners (policies and process managers a bus serves)
+    /// The outbox owners (the registry's policies and process managers)
     /// whose relay left an output owed in this runtime: each step of one
     /// sends what it owes first ([`RuntimeMemory::owes`]), and the host's
     /// resend sends it with no step ([`Kernel::resend_owed`](crate::Kernel::resend_owed)).
@@ -177,7 +177,7 @@ struct Owing {
     /// owe at: a relay that found it owing nothing clears it only when no
     /// relay running beside it has left it owing since
     /// ([`RuntimeMemory::paid`]).
-    owners: BTreeMap<String, (OwedBy, u64)>,
+    owners: BTreeMap<String, u64>,
     /// The last mark given.
     marks: u64,
     /// Whether the host's resend runs ([`RuntimeMemory::start_resend`]).
@@ -233,7 +233,7 @@ impl RuntimeMemory {
             let mut owing = self.owing();
             owing.marks += 1;
             let mark = owing.marks;
-            (owing.owners).insert(owner.name().to_string(), (owner.owned(), mark));
+            (owing.owners).insert(owner.name().to_string(), mark);
         }
         let told = self
             .told
@@ -258,7 +258,7 @@ impl RuntimeMemory {
     /// The mark `owner` was last known to owe at, if it owes: what a relay
     /// of it reads before it sends ([`RuntimeMemory::paid`]).
     pub(crate) fn owed_mark(&self, owner: &str) -> Option<u64> {
-        self.owing().owners.get(owner).map(|(_, mark)| *mark)
+        self.owing().owners.get(owner).copied()
     }
 
     /// `owner`'s relay, begun when it owed at `since` (none: it owed
@@ -267,18 +267,15 @@ impl RuntimeMemory {
     /// owing since.
     pub(crate) fn paid(&self, owner: &str, since: Option<u64>) {
         let mut owing = self.owing();
-        let mark = owing.owners.get(owner).map(|(_, mark)| *mark);
+        let mark = owing.owners.get(owner).copied();
         if mark.is_some() && mark == since {
             owing.owners.remove(owner);
         }
     }
 
-    /// Every outbox owner that owes, in name order.
-    pub(crate) fn owing_owners(&self) -> Vec<OwedBy> {
-        let owing = self.owing();
-        (owing.owners.values())
-            .map(|(owner, _)| owner.clone())
-            .collect()
+    /// The name of every outbox owner that owes, in name order.
+    pub(crate) fn owing_owners(&self) -> Vec<String> {
+        self.owing().owners.keys().cloned().collect()
     }
 
     /// Whether the host should start its resend of what is owed

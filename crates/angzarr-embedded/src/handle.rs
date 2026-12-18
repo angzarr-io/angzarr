@@ -2089,8 +2089,8 @@ fn given_up(failure: &Failure<Rejected>) -> bool {
     )
 }
 
-/// Whose outbox entries a relay sends ([`Run::relay_owed_of`]): a policy
-/// a bus serves, or a process manager, the registry's or a bus's.
+/// Whose outbox entries a relay sends ([`Run::relay_owed_of`]): a
+/// registered policy (or reactor), or a registered process manager.
 #[derive(Clone, Copy)]
 pub(crate) enum OutboxOwner<'e> {
     Policy(&'e PolicyEntry),
@@ -2106,39 +2106,39 @@ impl<'e> OutboxOwner<'e> {
         }
     }
 
+    /// The aggregates whose events it handles.
+    pub(crate) fn sources(self) -> &'e [String] {
+        match self {
+            OutboxOwner::Policy(policy) => policy.sources(),
+            OutboxOwner::Manager(manager) => &manager.sources,
+        }
+    }
+
     /// Its kind, as its dead letters name it.
-    fn component(self) -> Component<'e> {
+    pub(crate) fn component(self) -> Component<'e> {
         match self {
             OutboxOwner::Policy(policy) => policy.component(),
             OutboxOwner::Manager(manager) => manager.component(),
         }
     }
-
-    /// Itself, owned: what the runtime's memory keeps of an owner that
-    /// owes ([`RuntimeMemory`](super::RuntimeMemory)).
-    pub(crate) fn owned(self) -> OwedBy {
-        match self {
-            OutboxOwner::Policy(policy) => OwedBy::Policy(policy.clone()),
-            OutboxOwner::Manager(manager) => OwedBy::Manager(manager.clone()),
-        }
-    }
 }
 
-/// An outbox owner that owes, owned ([`OutboxOwner::owned`]): the runtime's
-/// memory keeps it, so the host's resend reaches an owner a bus serves
-/// beside the registry's as well as the registry's own.
+/// A registered policy (or reactor) or process manager as a bus
+/// subscribes it ([`Bus::registered`](super::Bus::registered)): its
+/// registry entry, its dispatch shared. Public only as the bus's policy
+/// type; no one outside builds one.
 #[derive(Clone)]
-pub(crate) enum OwedBy {
+pub enum Subscribed {
     Policy(PolicyEntry),
     Manager(ProcessManagerEntry),
 }
 
-impl OwedBy {
-    /// The owner it is.
+impl Subscribed {
+    /// The outbox owner it is.
     pub(crate) fn owner(&self) -> OutboxOwner<'_> {
         match self {
-            OwedBy::Policy(policy) => OutboxOwner::Policy(policy),
-            OwedBy::Manager(manager) => OutboxOwner::Manager(manager),
+            Subscribed::Policy(policy) => OutboxOwner::Policy(policy),
+            Subscribed::Manager(manager) => OutboxOwner::Manager(manager),
         }
     }
 }

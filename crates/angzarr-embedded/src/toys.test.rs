@@ -363,18 +363,34 @@ pub fn component_descriptor(
     )
 }
 
-/// A test policy on a bus, as its descriptor declares it.
-pub fn bus_policy<P: DeclaredPolicy>(policy: P) -> crate::BusPolicy {
-    crate::BusPolicy::new(declared_policy::<P>(), policy).unwrap()
+/// The toys' registry with test policy `P` registered as its descriptor
+/// declares it: what a bus serves it from.
+pub fn serving<P: DeclaredPolicy>(policy: P) -> Registry {
+    let mut served = registry();
+    served.policy(declared_policy::<P>(), policy).unwrap();
+    served
 }
 
-/// A policy built as angzarr-router's `PolicyComponent` on a bus, its
-/// outputs going to `output`.
-pub fn bus_component(
+/// The toys' registry with `policy`, built as angzarr-router's
+/// `PolicyComponent`, registered, its outputs going to `output`.
+pub fn serving_component(
     policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
     output: &str,
-) -> crate::BusPolicy {
-    crate::BusPolicy::described(component_descriptor(&policy, output), policy).unwrap()
+) -> Registry {
+    let mut served = registry();
+    (served.described_policy(component_descriptor(&policy, output), policy)).unwrap();
+    served
+}
+
+/// The toys' registry with process manager `handler` registered as
+/// `descriptor` declares it; refused as the registry refuses it.
+pub fn serving_manager(
+    descriptor: crate::v1::ComponentDescriptor,
+    handler: impl crate::angzarr_router::router::ProcessManagerHandler + 'static,
+) -> Result<Registry, Misconfigured> {
+    let mut served = registry();
+    served.described_process_manager(descriptor, handler)?;
+    Ok(served)
 }
 
 /// Registering a test component with the descriptor its fixture traits

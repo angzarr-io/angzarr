@@ -22,7 +22,7 @@ use angzarr_ports::{Changes, FeedCursors, ListStreams, Processed};
 /// One handler a restart caught up: its name, and the catch-up's answer.
 #[derive(Debug)]
 pub struct Lifted {
-    /// The event handler's registered name (or its bus subscription's).
+    /// The event handler's registered name.
     pub handler: String,
     /// What its catch-up of every stream it is behind on came to.
     pub caught: Result<Vec<StreamCaughtUp>, CatchUpError>,

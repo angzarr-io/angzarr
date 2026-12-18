@@ -91,8 +91,8 @@ use angzarr_embedded::angzarr_ports::{Arg, Cause, Changes, FeedCursors};
 use angzarr_embedded::angzarr_router::router::DynProjectorHandler;
 use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded::{
-    Bus, BusPolicy, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox,
-    Processed, ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
+    Bus, CommitNotify, Host as BusHost, KernelError, Misconfigured, Observed, Outbox, Processed,
+    ReadStore, Spawn, Store, StoreError, Time, Watch, WriteWatch,
 };
 use coded_diagnostic::Diagnostic;
 use tokio::sync::oneshot;
@@ -350,7 +350,6 @@ async fn serve<B>(
 where
     B: angzarr_bus::Bus<
         Projector = Box<dyn DynProjectorHandler>,
-        Policy = BusPolicy,
         Refused = Misconfigured,
         Error = KernelError,
     >,

@@ -1069,8 +1069,8 @@ reads the predecessors from the store and hands them first.
 
 - **Subscribe** a projector (angzarr-router's `ProjectorHandler`, boxed,
   over a `Scope` of aggregates, at a `Credit` of instances)
-  or a policy (`BusPolicy`, over its input aggregate, its instances, one
-  event of a stream at a time); several subscriptions share one `Bus`,
+  or the registry's policies and process managers (`Bus::registered`, each
+  over its input aggregates, one event of a stream at a time); several subscriptions share one `Bus`,
   each its own pool, its name the component's (it keys its positions).
   A subscription named as any reader the registry runs inline (a policy,
   a projector, a process manager) is refused (never both, and never two
@@ -1632,7 +1632,7 @@ impl<'h, S> Bus<'h, S> {
 }
 impl<S: ReadStore + Store + Processed + Watch> angzarr_bus::Bus for Bus<'_, S> {
     type Projector = Box<dyn DynProjectorHandler>;
-    type Policy = BusPolicy;   // BusPolicy::new(descriptor, policy), ::described(descriptor, component)
+    type Policy = Subscribed;   // a registered policy or process manager: Bus::registered
     type Refused = Misconfigured;
     type Error = KernelError;
 }
