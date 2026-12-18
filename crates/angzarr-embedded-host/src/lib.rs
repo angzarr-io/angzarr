@@ -60,17 +60,17 @@
 //!
 //! **Delivery on a bus.** An [`App`] hosts the bus its bus-run
 //! projectors, policies and process managers are served on: the host hands
-//! a transport and the subscriptions in one builder call, and the App
-//! builds the bus, serves it on a task handed to the host's spawner and
-//! stops it at shutdown ([`bus`]). Over NATS JetStream, the client the
-//! host's:
+//! a transport in one builder call, every receiver of the registry is
+//! subscribed on it, and the App builds the bus, serves it on a task
+//! handed to the host's spawner and stops it at shutdown ([`bus`]). Over
+//! NATS JetStream, the client the host's:
 //!
 //! ```ignore
 //! let nats = angzarr_bus_nats::NatsTransport::new(client, Settings::default());
 //! nats.ensure_stream().await?;
 //! let app = App::builder(Arc::new(store), registry)
 //!     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
-//!     .bus_over(nats, subscriptions) // publishes each commit, pulls each feed
+//!     .bus_over(nats) // publishes each commit, pulls each receiver's feed
 //!     .start()
 //!     .await?; // a subscription the bus refuses fails the start
 //! ```
