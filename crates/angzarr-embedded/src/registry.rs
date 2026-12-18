@@ -432,7 +432,7 @@ impl Registry {
             .chain(D::Fact::type_urls())
             .map(|url| super::payload::type_name(&url).to_string())
             .collect();
-        self.no_ingester_sends(&descriptor)?;
+        self.catalog.no_ingester_sends(&descriptor)?;
         self.catalog.list_aggregate(descriptor, current, upcaster)?;
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
@@ -501,7 +501,7 @@ impl Registry {
                     .to_string(),
             });
         }
-        self.no_ingester_sends(&descriptor)?;
+        self.catalog.no_ingester_sends(&descriptor)?;
         let description = self.catalog.list_aggregate(descriptor, Vec::new(), None)?;
         let handler = Handler {
             dispatch: Box::new(handler),
@@ -788,8 +788,10 @@ impl Registry {
     /// already, and sends naming a command an aggregate registered here
     /// takes ([`Misconfigured::IngesterSendsCommand`]): an ingester records
     /// facts only. The check holds whichever registers first: an aggregate
-    /// registered after the ingester is refused the same way. Any other type its sends name it may not record is
-    /// refused as it answers it, its bug.
+    /// registered after the ingester is refused the same way, and so is an
+    /// aggregate's new descriptor ([`Description::replace`]). Any other
+    /// type its sends name it may not record is refused as it answers it,
+    /// its bug.
     pub fn described_ingester(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -797,43 +799,13 @@ impl Registry {
     ) -> Result<&mut Self, Misconfigured> {
         let declared = super::hatch::ingester_of(&descriptor)?;
         self.reader_free(&descriptor.name)?;
-        let commands = declared.sends.iter();
-        if let Some(command) = commands
-            .into_iter()
-            .find(|sent| self.catalog.takes_command(sent))
-        {
-            return Err(Misconfigured::IngesterSendsCommand {
-                component: descriptor.name,
-                output_type: command.clone(),
-            });
-        }
+        (self.catalog).list_ingester(&descriptor.name, &declared.sends)?;
         self.ingesters.push(IngesterEntry {
             name: descriptor.name,
             sends: declared.sends,
             handler: Arc::new(ingester),
         });
         Ok(self)
-    }
-
-    /// Refused when an ingester registered here sends a command the
-    /// aggregate `descriptor` declares takes
-    /// ([`Misconfigured::IngesterSendsCommand`], naming the ingester and
-    /// the command): [`Registry::described_ingester`]'s check, made when
-    /// the aggregate registers after the ingester.
-    fn no_ingester_sends(&self, descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
-        let Some(component_descriptor::Kind::Aggregate(aggregate)) = &descriptor.kind else {
-            return Ok(());
-        };
-        let takes = |sent: &&String| (aggregate.commands.iter()).any(|c| &c.type_name == *sent);
-        for ingester in &self.ingesters {
-            if let Some(command) = ingester.sends.iter().find(takes) {
-                return Err(Misconfigured::IngesterSendsCommand {
-                    component: ingester.name.clone(),
-                    output_type: command.clone(),
-                });
-            }
-        }
-        Ok(())
     }
 
     /// The ingester registered as `name`.

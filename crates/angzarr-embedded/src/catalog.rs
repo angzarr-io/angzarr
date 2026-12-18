@@ -20,7 +20,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::Any;
@@ -173,6 +173,9 @@ pub struct Description {
     aggregate: String,
     kind: ComponentKind,
     shared: ListedShared,
+    /// What the registered ingesters send: a new descriptor taking one of
+    /// it is refused.
+    ingesters: IngesterSends,
 }
 
 impl fmt::Debug for Description {
@@ -194,9 +197,16 @@ impl Description {
     /// sidecar's description is checked again against it (decision 14.155,
     /// C-1118): a sidecar whose chain no longer ends in its current types
     /// counts as unreachable, its refusal logged and its readiness
-    /// ([`Catalog::upcaster_readiness`]) the refusal.
+    /// ([`Catalog::upcaster_readiness`]) the refusal. Refused too for a
+    /// command it takes that an ingester registered beside it sends
+    /// ([`Misconfigured::IngesterSendsCommand`], C-1301), as registering
+    /// the aggregate would be.
     pub fn replace(&self, descriptor: ComponentDescriptor) -> Result<(), Misconfigured> {
         let described = described(&self.aggregate, self.kind, descriptor)?;
+        // Held until the new one is listed: an ingester registered
+        // meanwhile is checked against it.
+        let sending = self.ingesters.read();
+        sent_and_taken(&sending, |sent| described.commands.contains_key(sent))?;
         let mut listed = self
             .shared
             .described
@@ -380,6 +390,51 @@ pub struct Catalog {
     reactors: Vec<ComponentDescriptor>,
     /// The projectors' descriptors, in registration order.
     projectors: Vec<ComponentDescriptor>,
+    /// What the registered ingesters send.
+    ingesters: IngesterSends,
+}
+
+/// What each registered ingester sends (C-1301), by its name, in
+/// registration order: shared by the [`Catalog`] and every
+/// [`Description`] it answers, so an aggregate taking a command one sends
+/// is refused whichever comes first: the ingester, the aggregate, or the
+/// aggregate described again. Its lock is taken before any aggregate's.
+#[derive(Clone, Default)]
+struct IngesterSends(Arc<RwLock<Vec<Sending>>>);
+
+/// One ingester's name and the full names it sends.
+type Sending = (String, Vec<String>);
+
+impl IngesterSends {
+    fn read(&self) -> RwLockReadGuard<'_, Vec<Sending>> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Vec<Sending>> {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Refused when one of `ingesters` sends a command `takes` says an
+/// aggregate takes ([`Misconfigured::IngesterSendsCommand`], naming the
+/// first such ingester and its command).
+fn sent_and_taken(
+    ingesters: &[Sending],
+    takes: impl Fn(&str) -> bool,
+) -> Result<(), Misconfigured> {
+    for (ingester, sends) in ingesters {
+        if let Some(command) = sends.iter().find(|sent| takes(sent)) {
+            return Err(Misconfigured::IngesterSendsCommand {
+                component: ingester.clone(),
+                output_type: command.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// An aggregate's upcaster, and the rules its payloads are routed by.
@@ -425,6 +480,7 @@ impl Catalog {
             aggregate,
             kind,
             shared,
+            ingesters: self.ingesters.clone(),
         })
     }
 
@@ -604,6 +660,33 @@ impl Catalog {
                 component: name.to_string(),
             });
         }
+        Ok(())
+    }
+
+    /// Refused when an ingester listed here sends a command the aggregate
+    /// `descriptor` declares it takes ([`Misconfigured::IngesterSendsCommand`],
+    /// naming the ingester and the command): what an aggregate registered
+    /// after the ingester is refused for.
+    pub(crate) fn no_ingester_sends(
+        &self,
+        descriptor: &ComponentDescriptor,
+    ) -> Result<(), Misconfigured> {
+        let Some(component_descriptor::Kind::Aggregate(aggregate)) = &descriptor.kind else {
+            return Ok(());
+        };
+        let takes = |sent: &str| (aggregate.commands.iter()).any(|c| c.type_name == sent);
+        sent_and_taken(&self.ingesters.read(), takes)
+    }
+
+    /// List ingester `name` as sending `sends`; refused, nothing listed,
+    /// when an aggregate listed here takes one of them as a command
+    /// ([`Misconfigured::IngesterSendsCommand`], naming the ingester and
+    /// the command): an ingester records facts only.
+    pub(crate) fn list_ingester(&self, name: &str, sends: &[String]) -> Result<(), Misconfigured> {
+        let mut sending = self.ingesters.write();
+        let ingester = [(name.to_string(), sends.to_vec())];
+        sent_and_taken(&ingester, |sent| self.takes_command(sent))?;
+        sending.extend(ingester);
         Ok(())
     }
 
