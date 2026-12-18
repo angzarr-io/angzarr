@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use angzarr_bus::{Bus as _, Following};
 use angzarr_router::cpb;
-use angzarr_router::error::CodedError;
+use angzarr_router::error::{CodedError, RetryableStatus};
 use angzarr_router::reactor::{ReactorComponent, ReactorVerdict};
 
 use crate::toys::prelude::*;
@@ -18,7 +18,7 @@ use crate::toys::Edit as _;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
 use crate::v1::{ComponentKind, Cover, EventBook, EventRef, Sequence};
 use crate::DeadLetterStore as _;
-use crate::{Bus, Host, Kernel, Misconfigured, Payload as _, Registry, Time};
+use crate::{Bus, Host, Kernel, Misconfigured, OnHandlerFailure, Payload as _, Registry, Time};
 
 /// The reactor every test registers.
 const BOOKER: &str = "booker";
@@ -495,4 +495,202 @@ async fn a_reactors_undeclared_output_is_refused_and_nothing_is_sent() {
             ComponentKind::Reactor
         )]
     );
+}
+
+// ------------------------------------------------------------ the verdict
+
+/// Decision 14.173: before every effect the verdict is asked, handed the
+/// trigger and its stable key exactly as the effect is; DELIVER runs it.
+#[tokio::test]
+async fn a_deliver_verdict_is_asked_with_the_triggers_key_before_its_effect() {
+    let store = MemoryStore::new();
+    let booker = Booker::delivering();
+    let registry = with(&booker);
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let past = || position(&store, BOOKER, &account()) >= 2;
+    served((&store, &store), &kernel, || opened_plainly(&store), past).await;
+    assert_eq!(
+        booker.seen(),
+        [
+            Seen::Asked(Some(0), key(0)),
+            Seen::Booked(0, key(0)),
+            Seen::Asked(Some(1), key(1)),
+            Seen::Booked(1, key(1)),
+        ]
+    );
+}
+
+/// Decision 14.173: SKIP says the effect is applied already. It is not
+/// run; the trigger is handled, its position past it, and the outputs the
+/// verdict carries are sent under their usual reaction ids.
+#[tokio::test]
+async fn a_skip_verdict_runs_no_effect_and_its_outputs_are_sent() {
+    let store = MemoryStore::new();
+    let booker = Booker::new(|outputs| Ok(verdict(cpb::ReactorVerdict::Skip, outputs)));
+    let registry = with(&booker);
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let past = || position(&store, BOOKER, &account()) >= 2;
+    served((&store, &store), &kernel, || opened_plainly(&store), past).await;
+    assert_eq!(booker.booked(), [0u64; 0], "no effect run");
+    assert_eq!(ledger_records(&store), [(0, reaction(0)), (1, reaction(1))]);
+}
+
+/// Decision 14.173: a SKIP's outputs are checked as React's are. One its
+/// sends do not list is the reactor's bug, ANGZARR_REASON_UNDECLARED_OUTPUT,
+/// and nothing is sent (C-1296).
+#[tokio::test]
+async fn an_undeclared_output_a_skip_carries_is_refused() {
+    let store = MemoryStore::new();
+    let booker = Booker::new(|_| {
+        let stray = crate::toys::AccountFact::PaymentReceived(1).to_any();
+        let output = angzarr_router::policy::fact(account().root, stray);
+        let caused = angzarr_router::caused_by(vec![output], Sequence::at(0));
+        Ok(verdict(cpb::ReactorVerdict::Skip, caused))
+    });
+    let registry = with(&booker);
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let lettered = || !letters(&store).is_empty();
+    served(
+        (&store, &store),
+        &kernel,
+        || opened_plainly(&store),
+        lettered,
+    )
+    .await;
+    assert_eq!(booker.booked(), [0u64; 0], "no effect run");
+    assert_eq!(ledger_records(&store), [], "nothing sent");
+    assert_eq!(
+        letters(&store),
+        [(
+            "ANGZARR_REASON_UNDECLARED_OUTPUT".to_string(),
+            ComponentKind::Reactor
+        )]
+    );
+}
+
+/// Decision 14.173: a verdict that fails (the outside system unreachable)
+/// is the step's failure, under the reactor's failure setting, the effect
+/// not run: dead-lettered at the retry cap, then SKIP moves the position
+/// past the trigger and PARK holds it.
+#[tokio::test]
+async fn a_failed_verdict_follows_the_failure_setting() {
+    for (mode, held) in [(OnHandlerFailure::Skip, 2), (OnHandlerFailure::Park, 0)] {
+        let store = MemoryStore::new();
+        let booker = Booker::new(|_| {
+            let unreachable = RetryableStatus::Unavailable;
+            Err(CodedError::retryable_bug(
+                unreachable,
+                "toy-carrier-unreachable",
+                [],
+            ))
+        });
+        let registry = with(&booker);
+        let kernel = (Kernel::new(&registry).on_retryable(crate::toys::no_retries()))
+            .on_handler_failure(mode);
+        let settled = || match mode {
+            OnHandlerFailure::Skip => position(&store, BOOKER, &account()) >= 2,
+            _ => !letters(&store).is_empty(),
+        };
+        served(
+            (&store, &store),
+            &kernel,
+            || opened_plainly(&store),
+            settled,
+        )
+        .await;
+        assert_eq!(booker.booked(), [0u64; 0], "{mode:?}: no effect run");
+        assert_eq!(ledger_records(&store), [], "{mode:?}: nothing sent");
+        assert_eq!(
+            position(&store, BOOKER, &account()),
+            held,
+            "{mode:?}: the position as the setting says"
+        );
+        let lettered = letters(&store);
+        assert!(!lettered.is_empty(), "{mode:?}: dead-lettered");
+        assert!(
+            (lettered.iter()).all(|(_, kind)| *kind == ComponentKind::Reactor),
+            "{mode:?}: from the reactor: {lettered:?}"
+        );
+    }
+}
+
+/// Decision 14.173: a verdict left unset, or a DELIVER carrying outputs, is
+/// the reactor's bug, INTERNAL ANGZARR_REASON_REACTOR_VERDICT_INVALID: the
+/// effect not run, the trigger dead-lettered and, under the default PARK,
+/// its stream held at it. Neither is ever read as DELIVER or SKIP.
+#[tokio::test]
+async fn an_invalid_verdict_is_the_reactors_bug() {
+    let unset: fn(Vec<cpb::Output>) -> Result<cpb::VerdictResponse, CodedError> =
+        |_| Ok(verdict(cpb::ReactorVerdict::Unspecified, Vec::new()));
+    let delivering_outputs: fn(Vec<cpb::Output>) -> Result<cpb::VerdictResponse, CodedError> =
+        |outputs| Ok(verdict(cpb::ReactorVerdict::Deliver, outputs));
+    for (answer, named) in [
+        (unset, "unset"),
+        (delivering_outputs, "DELIVER with outputs"),
+    ] {
+        let store = MemoryStore::new();
+        let booker = Booker::new(answer);
+        let registry = with(&booker);
+        let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+        let lettered = || !letters(&store).is_empty();
+        served(
+            (&store, &store),
+            &kernel,
+            || opened_plainly(&store),
+            lettered,
+        )
+        .await;
+        assert_eq!(booker.booked(), [0u64; 0], "{named}: no effect run");
+        assert_eq!(ledger_records(&store), [], "{named}: nothing sent");
+        assert_eq!(
+            letters(&store),
+            [(
+                "ANGZARR_REASON_REACTOR_VERDICT_INVALID".to_string(),
+                ComponentKind::Reactor
+            )],
+            "{named}"
+        );
+        assert_eq!(position(&store, BOOKER, &account()), 0, "{named}: parked");
+    }
+}
+
+/// Decision 14.173: nothing is written before the effect, so a trigger
+/// whose step failed after its effect (its write lost) is handed again,
+/// and the verdict is asked again. The reactor that knows its effect is
+/// applied answers SKIP with its outputs: the effect runs once, and the
+/// outputs land once, under the reaction ids the first delivery's would
+/// have had.
+#[tokio::test]
+async fn a_trigger_handed_again_after_its_effect_is_verdicted_again() {
+    use angzarr_ports::faulty::{Fault, FaultyStore};
+    let store = FaultyStore::new(MemoryStore::new());
+    let booker = Booker::new({
+        let asked = Arc::new(Mutex::new(0u32));
+        move |outputs| {
+            let mut asked = asked.lock().unwrap();
+            *asked += 1;
+            match *asked {
+                1 => Ok(verdict(cpb::ReactorVerdict::Deliver, Vec::new())),
+                _ => Ok(verdict(cpb::ReactorVerdict::Skip, outputs)),
+            }
+        }
+    });
+    let registry = with(&booker);
+    let kernel = Kernel::new(&registry).on_retryable(crate::toys::no_retries());
+    let inner = store.inner();
+    let live = || {
+        let book = crate::toys::command(account(), AccountCmd::Open.to_any()).id(1);
+        crate::toys::handle::<crate::toys::Account>(inner, &crate::toys::registry(), book, &at(10))
+            .unwrap();
+        // The step's one write, after the effect, is lost.
+        store.fail([Fault::Unavailable]);
+    };
+    let past = || position(inner, BOOKER, &account()) >= 1;
+    served((&store, inner), &kernel, live, past).await;
+    assert_eq!(booker.booked(), [0], "the effect ran once");
+    let asked = (booker.seen().into_iter())
+        .filter(|seen| matches!(seen, Seen::Asked(..)))
+        .count();
+    assert_eq!(asked, 2, "the verdict asked at each delivery");
+    assert_eq!(ledger_records(inner), [(0, reaction(0))], "recorded once");
 }
