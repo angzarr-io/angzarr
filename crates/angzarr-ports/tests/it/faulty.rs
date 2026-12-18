@@ -226,6 +226,31 @@ async fn an_interleaving_runs_once_just_before_the_next_write() {
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 }
 
+/// Why: a writer that reads right after its own write (a kernel counting
+/// the streams its park has just held) races another process acting in
+/// between; a test forces that interleaving here. The meanwhile runs once,
+/// after the write lands and before the writer hears back, so the writer's
+/// next read finds the store moved; a refused write runs nothing and
+/// leaves it set.
+#[tokio::test]
+async fn an_after_write_runs_once_between_a_landed_write_and_its_answer() {
+    let store = holding(0).await;
+    let runs = Arc::new(AtomicU32::new(0));
+    store.fail([Fault::Unavailable]);
+    store.after_write(appending(&runs));
+    assert!(append(&store, stream(), 0).await.is_err());
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        0,
+        "a refused write runs nothing"
+    );
+    append(&store, stream(), 0).await.unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "once the write lands");
+    assert_eq!(length(store.inner(), other()).await, 1);
+    append(&store, stream(), 1).await.unwrap();
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "once");
+}
+
 #[tokio::test]
 async fn an_interleaving_waits_for_the_nth_call() {
     let store = holding(1).await;

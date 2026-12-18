@@ -17,7 +17,9 @@
 //!   next write, purge, stream read, read unit's read, or whichever of the
 //!   first three comes first). [`FaultyStore::after_park_marks`]: what
 //!   happens between a park-marks read and its answer reaching the reader,
-//!   which then holds a stale answer.
+//!   which then holds a stale answer. [`FaultyStore::after_write`]: what
+//!   another process does just after a write lands, before its writer
+//!   hears back, so the writer's next read finds the store moved.
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
 //! - [`FaultyStore::hollow`] makes every stream read back empty: a stream
@@ -202,6 +204,9 @@ struct Script<S> {
     /// Awaited by the next park-marks read once it has read, before it
     /// answers ([`FaultyStore::after_park_marks`]).
     after_park_marks: Option<Meantime>,
+    /// Run just after the next write lands, before it answers
+    /// ([`FaultyStore::after_write`]).
+    after_write: Option<Meanwhile<S>>,
 }
 
 /// What happens while a read's answer is on its way: awaited once.
@@ -231,6 +236,7 @@ impl<S> Default for Script<S> {
             forbidden: BTreeSet::new(),
             touches: Vec::new(),
             after_park_marks: None,
+            after_write: None,
         }
     }
 }
@@ -373,6 +379,15 @@ impl<S> FaultyStore<S> {
     /// the reader holds an answer the store no longer has.
     pub fn after_park_marks(&self, meantime: impl Future<Output = ()> + Send + 'static) {
         self.script().after_park_marks = Some(Box::pin(meantime));
+    }
+
+    /// Run `meanwhile` just after the next write that lands, before its
+    /// writer hears back: whatever it does is in the store before the
+    /// writer's next call, as another process acting between a writer's
+    /// write and its next read. A write refused or failed underneath runs
+    /// nothing, and leaves it set.
+    pub fn after_write(&self, meanwhile: impl FnOnce(&S) + Send + 'static) {
+        self.script().after_write = Some(Box::new(meanwhile));
     }
 
     /// Whether every interleaving set to run `at` has run.
@@ -559,7 +574,14 @@ impl<S: EventStore> FaultyStore<S> {
             Some(hook) => self.inner.write_hooked(write, hook).await?,
             None => self.inner.write(write).await?,
         };
-        self.script().writes[index].landed = true;
+        let after = {
+            let mut script = self.script();
+            script.writes[index].landed = true;
+            script.after_write.take()
+        };
+        if let Some(meanwhile) = after {
+            meanwhile(&self.inner);
+        }
         match lost {
             true => Err(unavailable()),
             false => Ok(written),
