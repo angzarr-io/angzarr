@@ -220,6 +220,11 @@ pub use angzarr_ports::{Codec, CodecError, Message};
 /// are also [`v1`], and [`ids`]), re-exported so an application names the
 /// copy the kernel is built on without pinning it itself.
 pub use angzarr_proto;
+/// angzarr's distributed transport's messages (`io.angzarr.transport.distributed.v1`),
+/// re-exported: the in-process admin calls ([`Kernel::behind_streams`],
+/// [`Kernel::catch_up`]) take and answer its services' messages, so an
+/// application names the copy the kernel is built on.
+pub use angzarr_proto_transport_distributed;
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
 /// The projector port, angzarr-router's: what [`Registry::described_projector`]
@@ -255,9 +260,7 @@ pub use failures::{
     FailureSetting, HandlerFailures, OnHandlerFailure, RuntimeMemory, DEFAULT_PARK_BOUND,
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
-pub use handle::catch_up::{
-    BehindStream, CatchUpError, CatchUpOutcome, CatchUpScope, StreamCaughtUp,
-};
+pub use handle::catch_up::CatchUpError;
 pub use handle::dlq_admin::{Deleted, DlqAdminError, Released, Replayed};
 pub use handle::restart_lift::Lifted;
 pub use handle::{

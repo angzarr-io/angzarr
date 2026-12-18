@@ -1041,7 +1041,9 @@ impl Coordinator {
     /// a scenario hands an event it wrote past the kernel (stored as is,
     /// by another writer), for no start hands it. Each stream's answer,
     /// handler by handler.
-    pub(crate) async fn catch_up_all(&mut self) -> Vec<angzarr_embedded::StreamCaughtUp> {
+    pub(crate) async fn catch_up_all(
+        &mut self,
+    ) -> Vec<angzarr_proto_transport_distributed::v1::StreamCatchUp> {
         let registry = self.registry();
         let names: Vec<String> = (self.policies.iter())
             .map(|def| def.name.clone())
@@ -1054,7 +1056,9 @@ impl Coordinator {
         let kernel = self.kernel(&registry);
         let mut caught = Vec::new();
         for name in names {
-            let behind = angzarr_embedded::CatchUpScope::Behind(None);
+            let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+                angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+            );
             let answered = self
                 .logged
                 .during(kernel.catch_up(&store, &name, behind, &sampled));

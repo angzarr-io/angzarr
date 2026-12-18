@@ -9,15 +9,17 @@
 //! that never halted, so the rule is over what the marks say. Each
 //! handler with at least one stream parked within its bound catches up every
 //! stream it is behind on at that moment ([`Kernel::catch_up`] of
-//! [`CatchUpScope::Behind`]), as the admin lift of a halt does
+//! [`Scope::Behind`]), as the admin lift of a halt does
 //! ([`Kernel::delete_dead_letter`]'s release, C-1162): the events dropped
 //! while it was halted are read again. A handler with no letter reads no
 //! event and lists no stream (C-1211); one still past its bound stays
 //! halted and reads nothing. Its park marks alone are read to tell which.
 
-use super::catch_up::{CatchUpError, CatchUpScope, StreamCaughtUp};
+use super::catch_up::CatchUpError;
 use super::*;
 use angzarr_ports::{Changes, FeedCursors, ListStreams, Processed};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
 
 /// One handler a restart caught up: its name, and the catch-up's answer.
 #[derive(Debug)]
@@ -25,7 +27,7 @@ pub struct Lifted {
     /// The event handler's registered name (or its bus subscription's).
     pub handler: String,
     /// What its catch-up of every stream it is behind on came to.
-    pub caught: Result<Vec<StreamCaughtUp>, CatchUpError>,
+    pub caught: Result<Vec<StreamCatchUp>, CatchUpError>,
 }
 
 impl<'k> Kernel<'k> {
@@ -75,7 +77,7 @@ impl<'k> Kernel<'k> {
         store: &S,
         handler: &str,
         sampled: &Sampled,
-    ) -> Option<Result<Vec<StreamCaughtUp>, CatchUpError>> {
+    ) -> Option<Result<Vec<StreamCatchUp>, CatchUpError>> {
         let sources = match self.registry.sources_of(handler) {
             sources if !sources.is_empty() => sources,
             _ => self.memory.served_by(handler)?.sources(handler)?,
@@ -93,7 +95,7 @@ impl<'k> Kernel<'k> {
         if held.is_empty() || (self.memory).settle(handler, (setting, held.len()), self.metrics) {
             return None;
         }
-        let behind = CatchUpScope::Behind(None);
+        let behind = Scope::Behind(CatchUpBehind { aggregate: None });
         Some(self.catch_up(store, handler, behind, sampled).await)
     }
 }

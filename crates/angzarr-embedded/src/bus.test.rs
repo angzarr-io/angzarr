@@ -443,22 +443,20 @@ async fn a_bus_served_handler_is_caught_up_through_the_kernel() {
     let standing = bus.standing();
     assert!(!standing.is("worker"), "not served yet");
     let behind = kernel.behind_streams(&store, "worker", None).await.unwrap();
-    let behind: Vec<_> = behind
-        .iter()
-        .map(|b| (b.cover.clone(), b.behind()))
-        .collect();
-    assert_eq!(behind, [(cover("account", 1), 2)], "named while not served");
+    let behind: Vec<_> = behind.iter().map(|b| (b.cover.clone(), b.behind)).collect();
+    let account = Some(cover("account", 1));
+    assert_eq!(behind, [(account, 2)], "named while not served");
     let (handle, stop) = angzarr_bus::stop();
     let serving = bus.serve(stop, |_: &angzarr_bus::Report<'_>| {});
     let host = async {
         standing.wait("worker").await;
         let at_start = worker.done_of(&cover("account", 1));
-        let every = crate::CatchUpScope::Behind(None);
+        let every = crate::toys::every_behind();
         let (first, second, third) = (at(30), at(31), at(32));
         let caught = kernel.catch_up(&store, "worker", every.clone(), &first);
         let caught = caught.await.unwrap();
         let again = kernel.catch_up(&store, "worker", every, &second).await;
-        let named = crate::CatchUpScope::Stream(cover("account", 1));
+        let named = crate::toys::Scope::Stream(cover("account", 1));
         let level = kernel.catch_up(&store, "worker", named, &third).await;
         handle.fire();
         (at_start, caught, again.unwrap(), level.unwrap())
@@ -471,14 +469,15 @@ async fn a_bus_served_handler_is_caught_up_through_the_kernel() {
         "its start handed nothing: {at_start:?}"
     );
     let answered: Vec<_> = (caught.iter())
-        .map(|c| (c.cover.clone(), c.from_position, c.position, c.outcome))
+        .map(|c| (c.cover.clone(), c.from_position, c.position, c.outcome()))
         .collect();
-    let caught_up = crate::CatchUpOutcome::CaughtUp;
-    assert_eq!(answered, [(cover("account", 1), None, 2, caught_up)]);
+    let caught_up = crate::toys::CatchUpOutcome::CaughtUp;
+    let account = Some(cover("account", 1));
+    assert_eq!(answered, [(account, None, crate::toys::seq(2), caught_up)]);
     assert_eq!(worker.done_of(&cover("account", 1)), [vec![0], vec![1]]);
     assert!(again.is_empty(), "nothing behind once caught up: {again:?}");
-    let level: Vec<_> = level.iter().map(|c| c.outcome).collect();
-    assert_eq!(level, [crate::CatchUpOutcome::Level]);
+    let level: Vec<_> = level.iter().map(|c| c.outcome()).collect();
+    assert_eq!(level, [crate::toys::CatchUpOutcome::Level]);
     assert!(!standing.is("worker"), "its serve has ended");
 }
 
@@ -516,7 +515,7 @@ async fn a_catch_up_waiting_on_a_bus_dropped_is_answered_not_found() {
     let kernel = kernel(&registry);
     let mut bus = bus_on(&store, &kernel, &Never);
     work(&mut bus, &worker, 1).unwrap();
-    let named = crate::CatchUpScope::Stream(cover("account", 1));
+    let named = crate::toys::Scope::Stream(cover("account", 1));
     let sampled = at(30);
     let mut caught = std::pin::pin!(kernel.catch_up(&store, "worker", named, &sampled));
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());

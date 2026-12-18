@@ -1167,13 +1167,18 @@ pub(crate) fn read(w: &mut Coordinator, name: &str) {
     let read = runtime.block_on(async {
         let app = builder.start().await.expect("the app starts");
         for name in &failing {
-            let behind = angzarr_embedded::CatchUpScope::Behind(None);
+            let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+                angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+            );
             let caught = app.catch_up(&(), name, behind, &sampled).await;
             caught.expect("the catch-up is answered");
         }
         let mut catching: Vec<_> = (served.iter())
             .map(|name| {
-                let behind = angzarr_embedded::CatchUpScope::Behind(None);
+                let behind =
+                    angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+                        angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+                    );
                 Box::pin(app.catch_up(&(), name, behind, &sampled))
             })
             .collect();

@@ -1195,8 +1195,12 @@ fn a_catch_up_runs_every_step_owed_on_a_stream() {
     );
     let caught = crate::toys::triggered(&kernel, &store, NAME, &at(3));
     assert_eq!(
-        (caught.len(), caught[0].outcome, caught[0].position),
-        (1, crate::CatchUpOutcome::CaughtUp, 2)
+        (caught.len(), caught[0].outcome(), caught[0].position),
+        (
+            1,
+            crate::toys::CatchUpOutcome::CaughtUp,
+            crate::toys::seq(2)
+        )
     );
     assert_eq!(handed.lock().unwrap().len(), 2, "both owed steps ran");
     assert_eq!(pages(&store, &instance(None)).len(), 2);

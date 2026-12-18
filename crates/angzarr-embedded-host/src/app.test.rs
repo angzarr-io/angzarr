@@ -1750,10 +1750,15 @@ mod resume {
                 .collect()
         };
         assert_eq!(right().await, [], "a start runs no owed step");
-        let behind = angzarr_embedded::CatchUpScope::Behind(None);
+        let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+            angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+        );
         let caught = app.catch_up(&(), "left-right", behind, &sampled(2)).await;
-        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome).collect();
-        assert_eq!(outcomes, [angzarr_embedded::CatchUpOutcome::CaughtUp]);
+        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
+        assert_eq!(
+            outcomes,
+            [angzarr_proto_transport_distributed::v1::CatchUpOutcome::CaughtUp]
+        );
         assert_eq!(right().await, [Some(any(MET))], "run once caught up");
         drop(app);
     }
@@ -2202,12 +2207,14 @@ mod parts {
             std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
         });
         assert!(waiting.await, "unchanged: it waits");
-        let behind = angzarr_embedded::CatchUpScope::Behind(None);
+        let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+            angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+        );
         let caught = app.catch_up(&(), "left-view", behind, &sampled(2)).await;
-        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome).collect();
+        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
         assert_eq!(
             outcomes,
-            [angzarr_embedded::CatchUpOutcome::Held],
+            [angzarr_proto_transport_distributed::v1::CatchUpOutcome::Held],
             "transient"
         );
         let woken = tokio::time::timeout(std::time::Duration::from_secs(5), changed).await;
@@ -2541,13 +2548,15 @@ mod parts {
         assert!(app.resumed().is_empty(), "{:?}", app.resumed());
         let mut answered = Vec::new();
         for key in ["ok", "broken"] {
-            let behind = angzarr_embedded::CatchUpScope::Behind(None);
+            let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+                angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+            );
             let (key_of, at) = (key.to_string(), sampled(2));
             let caught = app.catch_up(&key_of, "left-right", behind, &at).await;
             let caught = caught.expect("answered");
-            answered.extend(caught.iter().map(|c| (key, c.outcome, c.dead_lettered)));
+            answered.extend(caught.iter().map(|c| (key, c.outcome(), c.dead_lettered)));
         }
-        use angzarr_embedded::CatchUpOutcome::{CaughtUp, Held};
+        use angzarr_proto_transport_distributed::v1::CatchUpOutcome::{CaughtUp, Held};
         // The bug parks the stream (PARK, the default): its letter is
         // written but the catch-up did not move past it, so it is not
         // counted in `dead_lettered` (StreamCatchUp's), it is the

@@ -14,7 +14,7 @@ use angzarr_router::router::{DynProjectorHandler, PositionKeeper};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::toys::prelude::*;
-use crate::toys::{at, command, cover, no_retries, registry, Account, AccountCmd, Edit as _};
+use crate::toys::{at, command, cover, no_retries, registry, seq, Account, AccountCmd, Edit as _};
 use crate::v1::{CommandBook, Cover, EventPage};
 use crate::Payload as _;
 use crate::{Bus, Host, Kernel, KernelError, MemoryDeadLetters, Registry};
@@ -518,7 +518,7 @@ fn a_catch_up_from_the_start_clears_a_self_positioned_projector_first() {
     }
     viewed.db().view.insert(row(&stream), vec![99]);
     let kernel = Kernel::new(&ours);
-    let scope = crate::CatchUpScope::Stream(stream.clone());
+    let scope = crate::toys::Scope::Stream(stream.clone());
     let caught = kernel
         .catch_up_from_start(&store, VIEW, scope, &at(30))
         .ready();
@@ -527,7 +527,7 @@ fn a_catch_up_from_the_start_clears_a_self_positioned_projector_first() {
         .iter()
         .map(|c| (c.from_position, c.position))
         .collect();
-    assert_eq!(answered, [(None, 3)], "from 0 to the head");
+    assert_eq!(answered, [(None, seq(3))], "from 0 to the head");
     assert_eq!(
         viewed.db().cleared,
         [Some(vec![row(&stream)])],
@@ -547,7 +547,7 @@ fn a_catch_up_from_the_start_of_a_tracked_handler_is_refused() {
     ours.handler_projector(&["account"], Plain).unwrap();
     handled(&store, &ours, nth(1), 1);
     let kernel = Kernel::new(&ours);
-    let scope = crate::CatchUpScope::Behind(None);
+    let scope = crate::toys::every_behind();
     let plain = "projector-account-plain";
     let refused = kernel
         .catch_up_from_start(&store, plain, scope, &at(30))
@@ -588,8 +588,8 @@ fn a_catch_up_hands_a_self_positioned_projector_from_its_answer() {
         .iter()
         .map(|b| (b.position, b.next_sequence))
         .collect();
-    assert_eq!(found, [(Some(2), 3)], "behind by what it answers");
-    let scope = crate::CatchUpScope::Behind(None);
+    assert_eq!(found, [(seq(2), seq(3))], "behind by what it answers");
+    let scope = crate::toys::every_behind();
     let caught = kernel
         .catch_up(&store, VIEW, scope, &at(30))
         .ready()
@@ -598,7 +598,7 @@ fn a_catch_up_hands_a_self_positioned_projector_from_its_answer() {
         .iter()
         .map(|c| (c.from_position, c.position))
         .collect();
-    assert_eq!(answered, [(Some(2), 3)]);
+    assert_eq!(answered, [(seq(2), seq(3))]);
     assert_eq!(viewed.handed(), [2], "handed from its answer");
     assert_eq!(position(&store, VIEW, &stream), 0, "none in the store");
 }
@@ -615,7 +615,7 @@ fn a_catch_up_of_a_projector_that_cannot_answer_is_refused() {
     viewed.db().closed = true;
     let ours = viewing(&viewed);
     let kernel = Kernel::new(&ours);
-    let scope = crate::CatchUpScope::Stream(cover("account", 1));
+    let scope = crate::toys::Scope::Stream(cover("account", 1));
     let refused = kernel
         .catch_up(&store, VIEW, scope, &at(30))
         .ready()

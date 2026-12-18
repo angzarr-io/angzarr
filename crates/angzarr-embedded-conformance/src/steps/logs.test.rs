@@ -334,8 +334,8 @@ async fn sent_until_recorded(w: &mut Coordinator, fact: String) {
     assert!(facts_logged(w, &fact).len() > failed, "sent again");
     w.business(&output).every(|a| a.refuse = None);
     let caught = w.catch_up_all().await;
-    let outcome = angzarr_embedded::CatchUpOutcome::CaughtUp;
-    assert!(caught.iter().all(|c| c.outcome == outcome), "{caught:?}");
+    let outcome = angzarr_proto_transport_distributed::v1::CatchUpOutcome::CaughtUp;
+    assert!(caught.iter().all(|c| c.outcome() == outcome), "{caught:?}");
 }
 
 fn unlettered_and_logged(w: &mut Coordinator) {

@@ -40,10 +40,12 @@ use angzarr_embedded::angzarr_ports::{
     Written,
 };
 use angzarr_embedded::testing::MemoryStore;
+use angzarr_embedded::v1::Sequence;
 use angzarr_embedded::v1::{Cover, EventBook, EventPage, Snapshot};
-use angzarr_embedded::{
-    BehindStream, CatchUpError, CatchUpOutcome, CatchUpScope, Host, StoreError, StreamCaughtUp,
-    StreamRef,
+use angzarr_embedded::{CatchUpError, Host, StoreError, StreamRef};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope as CatchUp;
+use angzarr_proto_transport_distributed::v1::{
+    BehindStream, CatchUpBehind, CatchUpOutcome, StreamCatchUp,
 };
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
@@ -566,7 +568,7 @@ pub(crate) struct Caught {
     /// The last diagnostic's answer, and what it asked of the store.
     behind: Option<(Result<Vec<BehindStream>, CatchUpError>, Counts)>,
     /// The last catch-up's answer.
-    caught: Option<Result<Vec<StreamCaughtUp>, CatchUpError>>,
+    caught: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
     /// Whether the scenario's receivers were served on the bus before the
     /// coordinator crashed, so a start reads the change feed from each
     /// one's restart cursor ([`restart_read`]).
@@ -1049,7 +1051,7 @@ async fn asks_behind(w: &mut Coordinator, name: String, aggregate: String) {
 }
 
 /// The catch-up, as the operator asks it.
-async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUpScope) {
+async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUp) {
     w.caught.inline = true;
     w.begin();
     let registry = w.registry();
@@ -1063,11 +1065,11 @@ async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchUpScope) {
 
 async fn asks_stream(w: &mut Coordinator, name: String, order: String) {
     let cover = stream(w, "order", &order);
-    asks_catch_up(w, &name, CatchUpScope::Stream(cover)).await;
+    asks_catch_up(w, &name, CatchUp::Stream(cover)).await;
 }
 
 async fn asks_behind_all(w: &mut Coordinator, name: String) {
-    asks_catch_up(w, &name, CatchUpScope::Behind(None)).await;
+    asks_catch_up(w, &name, CatchUp::Behind(CatchUpBehind { aggregate: None })).await;
 }
 
 async fn asks_short_root(w: &mut Coordinator, name: String) {
@@ -1077,7 +1079,7 @@ async fn asks_short_root(w: &mut Coordinator, name: String) {
         }),
         ..stream(w, "order", "0192a6b0-0000-7000-8000-000000000090")
     };
-    asks_catch_up(w, &name, CatchUpScope::Stream(cover)).await;
+    asks_catch_up(w, &name, CatchUp::Stream(cover)).await;
 }
 
 /// The catch-up of `order` and, at once, the events at `first` and
@@ -1102,7 +1104,7 @@ async fn asks_while_arriving(
     let samples = [w.next_sample(), w.next_sample(), w.next_sample()];
     let store = Counted::yielding(w.store.clone());
     let kernel = w.kernel(&registry);
-    let scope = CatchUpScope::Stream(cover);
+    let scope = CatchUp::Stream(cover);
     let arriving = async {
         let mut answers = Vec::new();
         for (book, sampled) in books.into_iter().zip(&samples[1..]) {
@@ -1169,13 +1171,13 @@ fn the_behind(w: &Coordinator) -> &[BehindStream] {
 fn behind_at(w: &mut Coordinator, order: String, position: String, head: u64, behind: u64) {
     let cover = stream(w, "order", &order);
     let held = (the_behind(w).iter())
-        .find(|b| b.cover == cover)
+        .find(|b| b.cover.as_ref() == Some(&cover))
         .unwrap_or_else(|| panic!("{order} is behind: {:?}", the_behind(w)));
-    let position = position.parse::<u64>().ok();
+    let position = position.parse::<u64>().ok().map(Sequence::at);
     assert_eq!(held.position, position, "{held:?}");
     assert_eq!(
-        (held.next_sequence, held.behind()),
-        (head, behind),
+        (held.next_sequence, held.behind),
+        (Some(Sequence::at(head)), behind),
         "{held:?}"
     );
 }
@@ -1183,7 +1185,9 @@ fn behind_at(w: &mut Coordinator, order: String, position: String, head: u64, be
 fn behind_nothing_of(w: &mut Coordinator, order: String) {
     let cover = stream(w, "order", &order);
     assert!(
-        the_behind(w).iter().all(|b| b.cover != cover),
+        the_behind(w)
+            .iter()
+            .all(|b| b.cover.as_ref() != Some(&cover)),
         "{:?}",
         the_behind(w)
     );
@@ -1194,24 +1198,24 @@ pub(crate) fn read_no_event(w: &mut Coordinator) {
     assert_eq!(counts.read, 0, "{counts:?}");
 }
 
-fn the_caught(w: &Coordinator) -> &[StreamCaughtUp] {
+fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
     let caught = w.caught.caught.as_ref().expect("a catch-up");
     caught.as_ref().expect("the catch-up is answered")
 }
 
-fn caught_of<'w>(w: &'w Coordinator, order: &str) -> &'w StreamCaughtUp {
+fn caught_of<'w>(w: &'w Coordinator, order: &str) -> &'w StreamCatchUp {
     let cover = stream(w, "order", order);
     (the_caught(w).iter())
-        .find(|c| c.cover == cover)
+        .find(|c| c.cover.as_ref() == Some(&cover))
         .unwrap_or_else(|| panic!("{order} reported: {:?}", the_caught(w)))
 }
 
 fn reports_from_to(w: &mut Coordinator, order: String, from: u64, to: u64, done: u64, total: u64) {
     let caught = caught_of(w, &order);
-    assert_eq!(caught.outcome, CatchUpOutcome::CaughtUp, "{caught:?}");
+    assert_eq!(caught.outcome(), CatchUpOutcome::CaughtUp, "{caught:?}");
     assert_eq!(
         (caught.from_position, caught.position),
-        (Some(from), to),
+        (Some(Sequence::at(from)), Some(Sequence::at(to))),
         "{caught:?}"
     );
     assert_eq!((caught.done, caught.total), (done, total), "{caught:?}");
@@ -1220,7 +1224,7 @@ fn reports_from_to(w: &mut Coordinator, order: String, from: u64, to: u64, done:
 
 fn each_caught_numbered(w: &mut Coordinator) {
     let numbered: Vec<_> = (the_caught(w).iter())
-        .map(|c| (c.outcome, c.done, c.total))
+        .map(|c| (c.outcome(), c.done, c.total))
         .collect();
     let caught_up = CatchUpOutcome::CaughtUp;
     assert_eq!(numbered, [(caught_up, 1, 2), (caught_up, 2, 2)]);
@@ -1254,8 +1258,8 @@ fn reports_outcome(w: &mut Coordinator, order: String, said: String, at: u64, le
         other => panic!("no outcome {other}"),
     };
     assert_eq!(
-        (caught.outcome, caught.position),
-        (outcome, at),
+        (caught.outcome(), caught.position),
+        (outcome, Some(Sequence::at(at))),
         "{caught:?}"
     );
     if let Ok(letters) = letters.parse::<u32>() {

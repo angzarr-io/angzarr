@@ -94,9 +94,11 @@ use angzarr_embedded::{
     Publishes, Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache,
     StoreError, StreamRef, Time, WriteWatch, WriteWatches,
 };
-use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, Lifted, StreamCaughtUp};
+use angzarr_embedded::{CatchUpError, Lifted};
 use angzarr_embedded::{Observed, Retained, Retention};
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
 
@@ -1590,9 +1592,9 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         component: &str,
-        scope: CatchUpScope,
+        scope: Scope,
         sampled: &Sampled,
-    ) -> Result<Vec<StreamCaughtUp>, CatchUpError> {
+    ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
         let store = self.observed_store(key).await;
         let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
         let kernel = self.kernel_in(key);
@@ -1610,9 +1612,9 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         component: &str,
-        scope: CatchUpScope,
+        scope: Scope,
         sampled: &Sampled,
-    ) -> Result<Vec<StreamCaughtUp>, CatchUpError> {
+    ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
         let store = self.observed_store(key).await;
         let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
         let kernel = self.kernel_in(key);

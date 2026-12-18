@@ -14,7 +14,8 @@ use angzarr_ports::ReplayOutcome;
 use angzarr_router::router::DynProjectorHandler;
 
 use super::*;
-use crate::{CatchUpScope, OnHandlerFailure, RuntimeMemory};
+use crate::toys::{every_behind, Scope};
+use crate::{OnHandlerFailure, RuntimeMemory};
 
 /// A store whose positions for [`VIEW`] are forbidden.
 fn guarded() -> FaultyStore<MemoryStore> {
@@ -147,10 +148,10 @@ fn a_triggered_catch_up_keeps_off_the_store_position() {
     let kernel = Kernel::new(&ours);
     let behind = kernel.behind_streams(&store, VIEW, None).ready();
     assert_eq!(behind.unwrap().len(), 1, "behind on account 1");
-    let scope = CatchUpScope::Behind(None);
+    let scope = every_behind();
     (kernel.catch_up(&store, VIEW, scope, &at(30)).ready()).unwrap();
     assert_eq!(viewed.view(&stream), [0, 1, 2]);
-    let scope = CatchUpScope::Stream(stream.clone());
+    let scope = Scope::Stream(stream.clone());
     (kernel
         .catch_up_from_start(&store, VIEW, scope, &at(31))
         .ready())

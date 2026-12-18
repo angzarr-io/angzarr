@@ -455,7 +455,7 @@ fn clearing_the_last_holding_letter_lifts_the_halt_and_wakes_the_memory() {
     assert_eq!(parked.projector.seen_on(&cover("account", 2)), [0, 1, 2]);
     let caught = deleted.caught_up.expect("released").expect("caught up");
     assert!(
-        (caught.iter()).any(|c| c.cover == cover("account", 2)),
+        (caught.iter()).any(|c| c.cover == Some(cover("account", 2))),
         "every stream it is behind on, the halt lifted: {caught:?}"
     );
 }
@@ -1794,7 +1794,7 @@ fn a_catch_ups_own_letter_write_has_no_letter_to_lose() {
     let parked = Parked::registered(OnHandlerFailure::Skip, self_positioned);
     let faulty = FaultyStore::new(parked.store.clone());
     faulty.fail([Fault::Discontinuous]);
-    let scope = crate::CatchUpScope::Stream(cover("account", 1));
+    let scope = crate::toys::Scope::Stream(cover("account", 1));
     let caught = (parked.kernel().catch_up(&faulty, "summary", scope, &at(30))).ready();
 
     let writes = faulty.writes();

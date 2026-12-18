@@ -3,7 +3,9 @@
 //! 14.166): ReadinessAdminService's ListBehindStreams and CatchUp as this
 //! runtime answers them for the event handlers its registry runs and those
 //! a bus serves, an internal API its host calls in process (decision
-//! 14.167).
+//! 14.167). Each answers the service's own messages (`BehindStream`,
+//! `StreamCatchUp`) and takes its request's scope (`CatchUpRequest.scope`),
+//! the local fast path standing in for the RPC.
 //!
 //! Neither runs on its own. An event handler catches a stream up when an
 //! event of it arrives: the bus that feeds it (decision 14.171) reads the
@@ -27,7 +29,8 @@
 //!   [`CatchUpOutcome::Held`] at a failure that holds its position (the
 //!   next stream goes on), or [`CatchUpOutcome::Halted`] when the handler
 //!   is halted, which ends the call. This runtime keeps no operator
-//!   suspension, so it never answers SUSPENDED.
+//!   suspension (decision 14.163 is unbound here, the conformance tag
+//!   `unbound_suspension`), so it never answers SUSPENDED.
 //! - **From the start** ([`Kernel::catch_up_from_start`]; decision 14.172,
 //!   for owner review): a projector that keeps its own position is told
 //!   to clear the scope (`ProjectorService.Clear`), then caught up from
@@ -50,73 +53,15 @@ use std::fmt;
 use std::time::Duration;
 
 use angzarr_ports::{Changes, FeedCursors, ListStreams, Processed};
-use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind};
+use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::{
+    BehindStream, CatchUpBehind, CatchUpOutcome, StreamCatchUp,
+};
 use angzarr_router::error::GrpcCode;
 use coded_diagnostic::{Arg, Diagnostic};
 
 use super::*;
-
-/// One stream of a handler's sources whose head is past the handler's
-/// position in it: ListBehindStreams' `BehindStream`.
-#[derive(Clone, PartialEq, Debug)]
-pub struct BehindStream {
-    pub cover: Cover,
-    /// The handler's position, the next sequence it is to be handed;
-    /// `None` where it holds none, owed the stream from sequence 0.
-    pub position: Option<u64>,
-    /// The stream's head, as the store's listing answered it.
-    pub next_sequence: u64,
-}
-
-impl BehindStream {
-    /// How many events the handler is behind on the stream.
-    pub fn behind(&self) -> u64 {
-        self.next_sequence
-            .saturating_sub(self.position.unwrap_or_default())
-    }
-}
-
-/// What a catch-up hands: CatchUpRequest's `scope`.
-#[derive(Clone, PartialEq, Debug)]
-pub enum CatchUpScope {
-    /// One stream of an aggregate the handler reads.
-    Stream(Cover),
-    /// Every stream the diagnostic answers as the call starts, of one
-    /// source aggregate (`Some`) or of every one.
-    Behind(Option<String>),
-}
-
-/// How one stream's catch-up ended: CatchUpOutcome.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CatchUpOutcome {
-    /// Every event to the head read at the stream's start was handed; the
-    /// position is at that head or past it.
-    CaughtUp,
-    /// Nothing was owed: the handler was level with the stream's head.
-    Level,
-    /// Stopped at a failure, the stream held there.
-    Held,
-    /// The handler is halted: nothing more is handed, and the call ends.
-    Halted,
-}
-
-/// One stream's catch-up, as it ended: CatchUp's `StreamCatchUp`.
-#[derive(Clone, PartialEq, Debug)]
-pub struct StreamCaughtUp {
-    pub cover: Cover,
-    /// The handler's position as the stream's catch-up started; `None`:
-    /// it held none.
-    pub from_position: Option<u64>,
-    /// Its position as it ended.
-    pub position: u64,
-    pub outcome: CatchUpOutcome,
-    /// Letters written for events the catch-up moved past.
-    pub dead_lettered: u32,
-    /// This answer is the `done`-th of `total`, the streams found behind
-    /// as the call started (1 of 1 for a named stream).
-    pub done: u64,
-    pub total: u64,
-}
 
 /// Why a diagnostic or a catch-up was refused, under the spec's keys
 /// (readiness-admin.md §1).
@@ -406,11 +351,13 @@ impl<'k> Kernel<'k> {
             };
             for (cover, head) in listed {
                 let position = positions.get(&key(&cover)).copied();
-                if head > position.unwrap_or_default() {
+                let at = position.unwrap_or_default();
+                if head > at {
                     behind.push(BehindStream {
-                        cover,
-                        position,
-                        next_sequence: head,
+                        cover: Some(cover),
+                        position: position.map(Sequence::at),
+                        next_sequence: Some(Sequence::at(head)),
+                        behind: head - at,
                     });
                 }
             }
@@ -426,22 +373,24 @@ impl<'k> Kernel<'k> {
         &self,
         store: &S,
         component: &str,
-        scope: CatchUpScope,
+        scope: Scope,
         sampled: &Sampled,
-    ) -> Result<Vec<StreamCaughtUp>, CatchUpError>
+    ) -> Result<Vec<StreamCatchUp>, CatchUpError>
     where
         S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors,
     {
         let handler = self.handler_named(component)?;
         let streams: Vec<Cover> = match scope {
-            CatchUpScope::Stream(cover) => {
+            Scope::Stream(cover) => {
                 valid_stream(&cover)?;
                 self.sources_read(component, Some(&cover.aggregate))?;
                 vec![cover]
             }
-            CatchUpScope::Behind(aggregate) => {
+            Scope::Behind(CatchUpBehind { aggregate }) => {
                 let behind = self.behind_streams(store, component, aggregate.as_deref());
-                (behind.await?.into_iter()).map(|b| b.cover).collect()
+                (behind.await?.into_iter())
+                    .filter_map(|b| b.cover)
+                    .collect()
             }
         };
         let total = streams.len() as u64;
@@ -450,7 +399,7 @@ impl<'k> Kernel<'k> {
             let answer = self.caught_up_on(store, (component, handler.clone()), cover, sampled);
             let mut answer = answer.await?;
             (answer.done, answer.total) = (done as u64 + 1, total);
-            let halted = answer.outcome == CatchUpOutcome::Halted;
+            let halted = answer.outcome() == CatchUpOutcome::Halted;
             answers.push(answer);
             if halted {
                 break;
@@ -462,7 +411,8 @@ impl<'k> Kernel<'k> {
     /// CatchUp from the start (`CatchUpRequest.from_start`; decision
     /// 14.172, for owner review): a projector that keeps its own position
     /// told to clear `scope` (`ProjectorService.Clear`: the named stream;
-    /// every stream of `aggregate`'s; or, `Behind(None)`, all it holds),
+    /// every stream of `aggregate`'s; or, behind with no aggregate, all it
+    /// holds),
     /// under the store's identity, and only once it answered, caught up as
     /// [`Kernel::catch_up`] does, each stream from sequence 0. Its rebuild:
     /// angzarr never moves a position back, so a projector that ignores
@@ -475,9 +425,9 @@ impl<'k> Kernel<'k> {
         &self,
         store: &S,
         component: &str,
-        scope: CatchUpScope,
+        scope: Scope,
         sampled: &Sampled,
-    ) -> Result<Vec<StreamCaughtUp>, CatchUpError>
+    ) -> Result<Vec<StreamCatchUp>, CatchUpError>
     where
         S: Store + crate::Outbox + ListStreams + Processed + Changes + FeedCursors,
     {
@@ -488,13 +438,15 @@ impl<'k> Kernel<'k> {
             });
         };
         let (streams, all) = match &scope {
-            CatchUpScope::Stream(cover) => {
+            Scope::Stream(cover) => {
                 valid_stream(cover)?;
                 self.sources_read(component, Some(&cover.aggregate))?;
                 (vec![cover.clone()], false)
             }
-            CatchUpScope::Behind(None) => (Vec::new(), true),
-            CatchUpScope::Behind(Some(aggregate)) => {
+            Scope::Behind(CatchUpBehind { aggregate: None }) => (Vec::new(), true),
+            Scope::Behind(CatchUpBehind {
+                aggregate: Some(aggregate),
+            }) => {
                 self.sources_read(component, Some(aggregate))?;
                 let listed = store.list_streams(Some(aggregate)).await;
                 let listed = listed.map_err(unavailable)?;
@@ -580,7 +532,7 @@ impl<'k> Kernel<'k> {
         (name, handler): (&str, Handler<'_>),
         cover: Cover,
         sampled: &Sampled,
-    ) -> Result<StreamCaughtUp, CatchUpError>
+    ) -> Result<StreamCatchUp, CatchUpError>
     where
         S: Store + crate::Outbox + Processed + Changes + FeedCursors,
     {
@@ -607,11 +559,11 @@ impl<'k> Kernel<'k> {
             () if position >= ran.head => CatchUpOutcome::CaughtUp,
             () => CatchUpOutcome::Held,
         };
-        Ok(StreamCaughtUp {
-            cover,
-            from_position: (ran.from > 0).then_some(ran.from),
-            position,
-            outcome,
+        Ok(StreamCatchUp {
+            cover: Some(cover),
+            from_position: (ran.from > 0).then(|| Sequence::at(ran.from)),
+            position: Some(Sequence::at(position)),
+            outcome: outcome.into(),
             dead_lettered: ran.lettered,
             done: 0,
             total: 0,

@@ -274,6 +274,7 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-ports",
  "angzarr-proto",
+ "angzarr-proto-transport-distributed",
  "angzarr-router",
  "angzarr-store-sqlite",
  "angzarr-store-transfer",

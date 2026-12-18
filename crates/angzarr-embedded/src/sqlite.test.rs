@@ -507,10 +507,12 @@ async fn a_catch_up_after_reopening_runs_what_a_crash_left_owed() {
     assert!(resumed.books().is_empty(), "a start runs nothing owed");
     for (round, expected) in [(0, Some(2)), (1, None)] {
         let store = open(&path).await.unwrap();
-        let behind = crate::CatchUpScope::Behind(None);
+        let behind = crate::toys::every_behind();
         let at = sampled(21 + round);
         let caught = kernel.catch_up(&store, "bookkeeping", behind, &at).await;
-        let positions: Vec<_> = (caught.unwrap().iter()).map(|c| c.position).collect();
+        let positions: Vec<_> = (caught.unwrap().iter())
+            .map(|c| c.position.unwrap_or_default().sequence)
+            .collect();
         assert_eq!(positions, Vec::from_iter(expected), "round {round}");
     }
     let store = open(&path).await.unwrap();

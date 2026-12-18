@@ -39,8 +39,8 @@ use angzarr_embedded::v1::{
     Uuid,
 };
 use angzarr_embedded::{
-    ids, Answer, Any, Bus, BusPolicy, CatchUpScope, Handled, Host, Outbox, PositionKey,
-    PositionStore, Registry, Sampled, StreamRef, Time, Timestamp,
+    ids, Answer, Any, Bus, BusPolicy, Handled, Host, Outbox, PositionKey, PositionStore, Registry,
+    Sampled, StreamRef, Time, Timestamp,
 };
 use angzarr_embedded_host::App;
 use angzarr_store_sqlite::{connect, SqliteStore};
@@ -1054,7 +1054,7 @@ async fn an_inline_policy_in_two_processes_lands_its_command_once() {
     let (_, resume_at) = send("table", SEAT, 9);
     let (answer_a, resumed_b) = tokio::join!(
         a.handle(book, &sampled),
-        held.while_held(b.catch_up(&(), POLICY, CatchUpScope::Behind(None), &resume_at)),
+        held.while_held(b.catch_up(&(), POLICY, every_behind(), &resume_at)),
     );
     let answer_a = answer_a.expect("A's call is answered, not failed");
     assert!(
@@ -1102,9 +1102,15 @@ async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark(
 
     seat(&b, 3).await;
     let (_, resume_at) = send("table", SEAT, 9);
-    let behind = CatchUpScope::Behind(None);
+    let behind = every_behind();
     let caught = a.catch_up(&(), PROJECTOR, behind, &resume_at).await;
     caught.expect("A caught up");
     assert_eq!(seen.handed(), [0, 1, 2], "B's next by A's catch-up, once");
     assert_eq!(position(&a, PROJECTOR).await, 3);
+}
+
+/// CatchUp's scope of every stream behind, of every source aggregate.
+fn every_behind() -> angzarr_proto_transport_distributed::v1::catch_up_request::Scope {
+    use angzarr_proto_transport_distributed::v1::{catch_up_request::Scope, CatchUpBehind};
+    Scope::Behind(CatchUpBehind { aggregate: None })
 }

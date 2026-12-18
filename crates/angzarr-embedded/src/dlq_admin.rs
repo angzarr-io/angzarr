@@ -45,10 +45,12 @@ use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, C
 use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
-use super::catch_up::{CatchUpError, CatchUpScope, StreamCaughtUp};
+use super::catch_up::CatchUpError;
 use super::*;
 use crate::diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 use crate::error::cover_text;
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
 
 /// What a delete came to: DeleteDeadLetterResponse's outcome. A delete is
 /// idempotent: an id with no letter is [`Deleted::NoEntry`], never a
@@ -80,7 +82,7 @@ pub struct Replayed {
 #[derive(Debug)]
 pub struct Released<T> {
     pub answer: T,
-    pub caught_up: Option<Result<Vec<StreamCaughtUp>, CatchUpError>>,
+    pub caught_up: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
 }
 
 /// Why an admin call failed, under the spec's keys (dlq-admin.md).
@@ -837,7 +839,7 @@ impl<'k> Kernel<'k> {
         handler: &str,
         stream: &Cover,
         sampled: &Sampled,
-    ) -> Option<Result<Vec<StreamCaughtUp>, CatchUpError>>
+    ) -> Option<Result<Vec<StreamCatchUp>, CatchUpError>>
     where
         S: Store
             + Outbox
@@ -861,8 +863,8 @@ impl<'k> Kernel<'k> {
         }
         self.handler_named(handler).ok()?;
         let scope = match was_halted {
-            true => CatchUpScope::Behind(None),
-            false => CatchUpScope::Stream(stream.clone()),
+            true => Scope::Behind(CatchUpBehind { aggregate: None }),
+            false => Scope::Stream(stream.clone()),
         };
         let caught = self.catch_up(store, handler, scope, sampled).await;
         if caught.is_ok() {

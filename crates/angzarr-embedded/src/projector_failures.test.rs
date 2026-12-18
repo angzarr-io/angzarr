@@ -344,9 +344,9 @@ fn under_skip_one_call_projects_what_follows_a_failure() {
     let caught = crate::toys::triggered(&kernel, &store, "summary", &at(30));
     let outcomes: Vec<_> = caught
         .iter()
-        .map(|c| (c.outcome, c.dead_lettered))
+        .map(|c| (c.outcome(), c.dead_lettered))
         .collect();
-    let caught_up = crate::CatchUpOutcome::CaughtUp;
+    let caught_up = crate::toys::CatchUpOutcome::CaughtUp;
     assert_eq!(
         outcomes,
         [(caught_up, 2), (caught_up, 0)],

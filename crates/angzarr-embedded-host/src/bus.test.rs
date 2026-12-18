@@ -1123,12 +1123,16 @@ async fn a_dead_serve_rejoins_on_the_hosts_timer_its_failures_counted() {
         stream: angzarr_ports::StreamRef::try_from(&table).expect("a stream"),
     };
     until(|| futures_ready(store.position(at)).unwrap() == 1).await;
-    let stream = angzarr_embedded::CatchUpScope::Stream(cover("table"));
+    let stream =
+        angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Stream(cover("table"));
     let at = sampled(2);
     let caught = app.catch_up(&(), name, stream, &at);
     let caught = caught.await.expect("answered");
-    let outcomes: Vec<_> = caught.iter().map(|c| c.outcome).collect();
-    assert_eq!(outcomes, [angzarr_embedded::CatchUpOutcome::Level]);
+    let outcomes: Vec<_> = caught.iter().map(|c| c.outcome()).collect();
+    assert_eq!(
+        outcomes,
+        [angzarr_proto_transport_distributed::v1::CatchUpOutcome::Level]
+    );
     assert_eq!(
         seen.pages().len(),
         1,
@@ -1591,7 +1595,8 @@ async fn a_serve_ended_on_a_lost_store_is_not_rejoined_and_hands_its_event_again
     // The operator's catch-up goes through the stream's lane after the
     // restart's, so its answer is a point after which nothing more of the
     // stream is handed.
-    let stream = angzarr_embedded::CatchUpScope::Stream(cover("table"));
+    let stream =
+        angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Stream(cover("table"));
     let at = sampled(2);
     let caught = restarted.catch_up(&(), "projector-table-seen", stream, &at);
     assert!(caught.await.is_ok(), "answered");

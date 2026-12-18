@@ -1426,7 +1426,7 @@ fn delete_letters(
     kernel: &Kernel<'_>,
     store: &MemoryStore,
     stream: &crate::v1::Cover,
-) -> Option<Vec<crate::StreamCaughtUp>> {
+) -> Option<Vec<crate::toys::StreamCatchUp>> {
     let kept = kernel.list_dead_letters(store, None, usize::MAX).ready();
     let mut caught = None;
     for letter in kept.unwrap() {
@@ -1507,7 +1507,7 @@ fn a_halt_clears_only_when_no_letter_holds_the_handler() {
     assert!(
         caught
             .iter()
-            .all(|c| c.outcome == crate::CatchUpOutcome::CaughtUp),
+            .all(|c| c.outcome() == crate::toys::CatchUpOutcome::CaughtUp),
         "{caught:?}"
     );
     assert!(
@@ -1539,8 +1539,8 @@ fn under_skip_one_call_hands_the_events_after_a_failure() {
     );
     let caught = triggered(&kernel, &store, "unlucky", &at(30));
     assert_eq!(
-        (caught.len(), caught[0].outcome, caught[0].dead_lettered),
-        (1, crate::CatchUpOutcome::CaughtUp, 1),
+        (caught.len(), caught[0].outcome(), caught[0].dead_lettered),
+        (1, crate::toys::CatchUpOutcome::CaughtUp, 1),
         "{caught:?}"
     );
     assert_eq!(log.letters().len(), 1, "the unlucky deposit, lettered");
@@ -2859,12 +2859,12 @@ fn a_catch_up_runs_a_new_policy_over_its_sources_history() {
     assert!(resumed.books().is_empty(), "a start runs nothing owed");
     let caught = triggered(&kernel, &store, "bookkeeping", &at(40));
     let answered: Vec<_> = (caught.iter())
-        .map(|c| (c.from_position, c.position, c.outcome, c.done, c.total))
+        .map(|c| (c.from_position, c.position, c.outcome(), c.done, c.total))
         .collect();
-    let caught_up = crate::CatchUpOutcome::CaughtUp;
+    let (caught_up, two) = (crate::toys::CatchUpOutcome::CaughtUp, crate::toys::seq(2));
     assert_eq!(
         answered,
-        [(None, 2, caught_up, 1, 2), (None, 2, caught_up, 2, 2)]
+        [(None, two, caught_up, 1, 2), (None, two, caught_up, 2, 2)]
     );
     assert_eq!(
         payloads::<ledger::Recorded>(&[stored(&store, &ledger_cover())])

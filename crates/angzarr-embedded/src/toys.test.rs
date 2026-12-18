@@ -1892,10 +1892,20 @@ pub fn triggered<S: Fed + angzarr_ports::ListStreams>(
     store: &S,
     handler: &str,
     sampled: &Sampled,
-) -> Vec<crate::StreamCaughtUp> {
-    let scope = crate::CatchUpScope::Behind(None);
+) -> Vec<StreamCatchUp> {
+    let scope = every_behind();
     let caught = kernel.catch_up(store, handler, scope, sampled).ready();
     caught.expect("the catch-up is answered")
+}
+
+/// CatchUp's scope of every stream behind, of every source aggregate.
+pub fn every_behind() -> Scope {
+    Scope::Behind(CatchUpBehind { aggregate: None })
+}
+
+/// A position or a head on the admin wire: plain sequence `n`.
+pub fn seq(n: u64) -> Option<crate::v1::Sequence> {
+    Some(crate::v1::Sequence::at(n))
 }
 
 /// `stream` as stored, a book of its pages.
@@ -2108,6 +2118,9 @@ pub fn assert_letter(
 
 /// What every kernel test over a store uses: the store, the helpers that
 /// read it, and the ports' traits, so their methods are in scope.
+pub use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+pub use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
+
 pub mod prelude {
     pub use super::Declares as _;
     pub use super::{pages, position, slice, sref, streams, MemoryStore, Ready};

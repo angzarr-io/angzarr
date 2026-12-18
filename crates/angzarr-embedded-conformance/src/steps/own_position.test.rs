@@ -21,10 +21,9 @@ use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, Cover, EventPage, ProjectorDescriptor,
 };
-use angzarr_embedded::{
-    BehindStream, CatchUpError, CatchUpScope, KeptPositions, OnHandlerFailure, Registry,
-    StreamCaughtUp,
-};
+use angzarr_embedded::{CatchUpError, KeptPositions, OnHandlerFailure, Registry};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::{BehindStream, StreamCatchUp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::handler_failure::own;
@@ -249,7 +248,7 @@ pub(crate) struct OwnPosition {
     /// What the operator's listing of streams behind answered.
     behind: Vec<BehindStream>,
     /// What the operator's catch-up from the start came to.
-    caught: Option<Result<Vec<StreamCaughtUp>, CatchUpError>>,
+    caught: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
     /// What the coordinator's advance came to.
     advanced: Option<Result<(), StoreError>>,
 }
@@ -738,7 +737,7 @@ async fn from_start(w: &mut Coordinator, said: String) {
     let registry = w.registry();
     let store = w.store.clone();
     let sampled = w.next_sample();
-    let scope = CatchUpScope::Stream(stream(w));
+    let scope = Scope::Stream(stream(w));
     let kernel = w.kernel(&registry);
     let caught = kernel.catch_up_from_start(&store, &name, scope, &sampled);
     w.kept.caught = Some(w.logged.during(caught).await);
@@ -809,9 +808,9 @@ fn reflects_once(w: &mut Coordinator, name: String, first: u64, last: u64) {
 
 fn behind_by(w: &mut Coordinator, order_name: String, by: u64) {
     let cover = w.cover("order", &order_name);
-    let found = w.kept.behind.iter().find(|behind| behind.cover == cover);
+    let found = (w.kept.behind.iter()).find(|behind| behind.cover.as_ref() == Some(&cover));
     let found = found.unwrap_or_else(|| panic!("{order_name} behind: {:?}", w.kept.behind));
-    assert_eq!(found.behind(), by, "{found:?}");
+    assert_eq!(found.behind, by, "{found:?}");
 }
 
 fn never_asked(w: &mut Coordinator, name: String) {

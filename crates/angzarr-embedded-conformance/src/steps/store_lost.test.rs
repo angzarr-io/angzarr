@@ -228,7 +228,9 @@ fn handed_again(w: &mut Coordinator) {
     runtime.block_on(async {
         let app = started(w, w.store.clone(), &runtime, (&projector, &source)).await;
         served(app.standing(), &name).await;
-        let scope = angzarr_embedded::CatchUpScope::Stream(stream.clone());
+        let scope = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Stream(
+            stream.clone(),
+        );
         let caught = app.catch_up(&(), &name, scope, &sampled).await;
         caught.expect("the catch-up is answered");
         until("handed again", || !projector.all().is_empty()).await;
