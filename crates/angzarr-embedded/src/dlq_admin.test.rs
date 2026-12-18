@@ -426,7 +426,7 @@ fn a_replay_that_fails_again_is_recorded_failed_and_the_letter_stays_as_kept() {
     assert!(parked.projector.seen_on(&cover("account", 1)).is_empty());
 }
 
-/// Decisions 14.165 and 14.175, C-1162: under HALT a halt is lifted when
+/// Decisions 14.165 and 14.176, C-1162: under HALT a halt is lifted when
 /// the last letter holding its handler is cleared, the halt gauge set to
 /// 0 (decision 14.164: no probe shows a halt), and what the handler was
 /// owed then runs, on every stream it is behind on. Guards a halt that

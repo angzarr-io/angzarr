@@ -1,5 +1,5 @@
 //! A start's catch-up of the handlers their park marks do not halt
-//! (decisions 14.168 and 14.175; C-1207).
+//! (decisions 14.168 and 14.176; C-1207).
 //!
 //! A halt is read from the park marks, running or restarted alike, so a
 //! start re-derives nothing: a handler with more streams parked than its

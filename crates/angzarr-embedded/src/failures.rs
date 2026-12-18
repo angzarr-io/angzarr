@@ -3,7 +3,7 @@
 //! about its handlers' failures in memory, never in the store (decision
 //! 14.165): which streams an inline handler holds at a retryable failure
 //! it did not retry. A halt is not held: it is read from the park marks,
-//! against the handler's [`FailureSetting`] (decision 14.175).
+//! against the handler's [`FailureSetting`] (decision 14.176).
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -83,7 +83,7 @@ impl FailureSetting {
     /// under HALT any; under PARK more than its bound; under SKIP never (a
     /// stream parked under another setting stays parked). The halt itself,
     /// read from the marks whenever it is asked, running or restarted:
-    /// nothing else halts a handler or keeps it halted (decision 14.175).
+    /// nothing else halts a handler or keeps it halted (decision 14.176).
     pub(crate) fn halts_at(self, held: usize) -> bool {
         match self.mode {
             OnHandlerFailure::Skip => false,
@@ -135,7 +135,7 @@ impl HandlerFailures {
 ///   triggers ([`Kernel::catch_up`](crate::Kernel::catch_up)).
 ///
 /// A halt is not among them: it is read from the park marks in the store,
-/// against the handler's [`FailureSetting`] (decision 14.175).
+/// against the handler's [`FailureSetting`] (decision 14.176).
 ///
 /// One per store, shared by every kernel the application builds over that
 /// store ([`Kernel::remember_in`](crate::Kernel::remember_in)). A hold is

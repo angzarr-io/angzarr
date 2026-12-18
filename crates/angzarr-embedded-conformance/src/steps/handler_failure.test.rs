@@ -6,7 +6,7 @@
 //! them the events of a stream is a resume, which hands them what is owed.
 //! A halt is read as a host reads it: the streams its park marks hold,
 //! counted from the store, against its failure setting (`Kernel::halted`;
-//! decision 14.175). A restart is a fresh memory and a resume, as a host's
+//! decision 14.176). A restart is a fresh memory and a resume, as a host's
 //! start runs one. A letter is cleared and replayed
 //! through the kernel's DLQ admin (`Kernel::delete_dead_letter`,
 //! `Kernel::replay_dead_letter`), as an operator's call reaches it.
@@ -60,7 +60,7 @@ fn sources(w: &Coordinator, name: &str) -> Vec<String> {
 }
 
 /// Whether `name` is halted, as a host reads it: the streams its park
-/// marks hold, against its failure setting (decision 14.175).
+/// marks hold, against its failure setting (decision 14.176).
 async fn halted(w: &Coordinator, name: &str) -> bool {
     let letters = (w.store.letter_reads()).expect("the store keeps letters");
     let sources = sources(w, name);

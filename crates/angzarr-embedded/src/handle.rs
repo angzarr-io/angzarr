@@ -714,7 +714,7 @@ impl<'k> Kernel<'k> {
     }
 
     /// Whether event handler `handler` is halted now (decisions 14.163 and
-    /// 14.175): its streams parked, as the park marks in `port`'s store
+    /// 14.176): its streams parked, as the park marks in `port`'s store
     /// stand, call for a halt under its failure setting. Read, never
     /// remembered: running and restarted alike.
     pub(crate) async fn halted_in<S: Store>(
@@ -766,7 +766,7 @@ impl<'k> Kernel<'k> {
     }
 
     /// Whether event handler `component`, `held` of its streams parked (its
-    /// park marks), is halted (decisions 14.163, 14.168 and 14.175): under
+    /// park marks), is halted (decisions 14.163, 14.168 and 14.176): under
     /// HALT if any is, under PARK if more are than its park bound. What a
     /// host reports as HALTED: a function of the marks alone, running or
     /// restarted.
@@ -3330,7 +3330,7 @@ fn halt_sources(registry: &Registry, memory: &RuntimeMemory, handler: &str) -> V
     }
 }
 
-/// Whether `handler`, under `setting`, is halted now (decision 14.175):
+/// Whether `handler`, under `setting`, is halted now (decision 14.176):
 /// its streams of `sources` that the park marks `port` reads hold call
 /// for a halt. Under SKIP nothing is read: SKIP never halts.
 async fn halted_by_marks<S: Store>(
@@ -3349,7 +3349,7 @@ async fn halted_by_marks<S: Store>(
 /// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt)
 /// when the write that has just parked one of its streams leaves it
 /// halted under `setting`: its parked streams of `sources`, read after
-/// the write, call for it (decision 14.175). A release landing before the
+/// the write, call for it (decision 14.176). A release landing before the
 /// read may leave it within its bound: then it is not halted, and nothing
 /// is alerted. A store that cannot be read alerts nothing; its failure is
 /// the next read's.

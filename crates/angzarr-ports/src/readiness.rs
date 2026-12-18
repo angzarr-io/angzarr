@@ -37,7 +37,7 @@
 //! A stream held at a failure is one its park mark names a letter on
 //! ([`held_at_failure`]; decision 14.168, PARK is state), or one a runtime
 //! holds in memory at a retryable failure; HALTED is the runtime's (its
-//! failure setting, read from the marks: decision 14.175).
+//! failure setting, read from the marks: decision 14.176).
 //! [`LetterCount::readiness`] puts the parts together.
 //!
 //! [`DeadLetterStore`]: crate::DeadLetterStore

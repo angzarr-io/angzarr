@@ -834,7 +834,7 @@ async fn a_letters_id_and_replays_cross_with_the_store() {
 
 /// WHY: a parked stream stays parked across a store's move (decision
 /// 14.168: the park mark is the position store's state, which the halt is
-/// read from, decision 14.175), and a replay keeps what it warned the
+/// read from, decision 14.176), and a replay keeps what it warned the
 /// operator of, a projector's preview and the letter holding it: the file
 /// says the stream each letter parks and each replay's warnings by name,
 /// preview through the descriptors and hold by id, and the import keeps

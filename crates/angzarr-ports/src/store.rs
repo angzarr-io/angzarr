@@ -1155,7 +1155,7 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
 
     /// Every stream `owner` has parked, each with its mark, in
     /// [`StreamRef`]'s order: what its park bound counts, and so its halt,
-    /// read from them running or restarted (decisions 14.168 and 14.175).
+    /// read from them running or restarted (decisions 14.168 and 14.176).
     fn park_marks(
         &self,
         owner: &str,

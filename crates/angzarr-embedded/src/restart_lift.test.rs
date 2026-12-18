@@ -51,7 +51,7 @@ fn unlucky() -> Registry {
     registry
 }
 
-/// C-1207, decision 14.175: a release that lifts a halt catches its
+/// C-1207, decision 14.176: a release that lifts a halt catches its
 /// handler up, and a crash between the two leaves the events dropped
 /// under the halt unread; a start catches up a handler its marks hold
 /// within its bound, as the admin lift does. While halted, account 3's
@@ -159,7 +159,7 @@ fn parked_by_a_refusal_letter(store: &MemoryStore, registry: &Registry, stream: 
     crate::EventStore::write(store, write).ready().unwrap();
 }
 
-/// Decisions 14.168 and 14.175 (event-receivers.md §2): the halt is read
+/// Decisions 14.168 and 14.176 (event-receivers.md §2): the halt is read
 /// from the park marks, under HALT halted if any stream is parked, so a
 /// stream parked by a refusal callback's letter, its position already past
 /// the trigger, halts the handler again; under PARK within its bound it is

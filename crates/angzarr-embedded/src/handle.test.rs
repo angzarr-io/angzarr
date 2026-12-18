@@ -1440,7 +1440,7 @@ fn delete_letters(
     caught
 }
 
-/// Decision 14.175 (C-1162): a halt is read from the parked streams and
+/// Decision 14.176 (C-1162): a halt is read from the parked streams and
 /// nothing else, so it lifts the moment a release brings them back within
 /// the bound. Under PARK with a bound of one, two parked streams halt the
 /// policy; one letter deleted lifts it at once, the release catching it
@@ -1503,7 +1503,7 @@ fn a_halt_lifts_once_the_parked_streams_are_back_within_the_bound() {
     assert_eq!(parked.ready().unwrap().len(), 1, "account 2 still parked");
 }
 
-/// Decision 14.175 (C-1206, C-1207): one halt rule, running and at a
+/// Decision 14.176 (C-1206, C-1207): one halt rule, running and at a
 /// restart. Over the same park marks a running kernel, which saw the
 /// failures and the release, and a fresh one, a restart, stop the same
 /// delivery: both halted with two streams parked past a bound of one,
@@ -1698,7 +1698,7 @@ fn a_stream_parked_under_park_stays_parked_under_skip() {
 /// Whether a kernel halts a handler with a given number of parked streams
 /// (what a host reports as HALTED): under SKIP never, under PARK past its
 /// bound, under HALT at the first, each asked of a fresh kernel, the halt
-/// a function of the count alone (decision 14.175). Guards the halt and the
+/// a function of the count alone (decision 14.176). Guards the halt and the
 /// readiness a host reports disagreeing at the bound.
 #[test]
 fn a_kernels_halt_follows_its_setting_and_bound() {

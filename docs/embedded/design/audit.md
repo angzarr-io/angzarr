@@ -939,7 +939,7 @@ kernel.resume(&store, &sampled).await?;                      // -> Recorded
   `OnHandlerFailure::Halt` it is halted while any stream is parked. A
   park is read from the park marks (`EventStore::letter_reads`), never
   kept beside them; under SKIP none is read. A halt is read from the
-  marks too, never kept (decision 14.175): clearing letters down to the
+  marks too, never kept (decision 14.176): clearing letters down to the
   bound lets the handler run again at once, the release catching it up
   on every stream it is behind on, and a restart finds it as the running
   runtime had it. A

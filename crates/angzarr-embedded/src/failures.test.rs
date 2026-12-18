@@ -1,4 +1,4 @@
-//! The failure setting's halt (decisions 14.163 and 14.175) and what the
+//! The failure setting's halt (decisions 14.163 and 14.176) and what the
 //! runtime keeps in memory (decision 14.165).
 
 use std::num::NonZeroU32;
@@ -27,7 +27,7 @@ fn a_handler_parks_at_most_a_hundred_streams_by_default() {
     assert_eq!(DEFAULT_PARK_BOUND.get(), 100);
 }
 
-/// Decision 14.175: the halt is a function of the parked streams alone,
+/// Decision 14.176: the halt is a function of the parked streams alone,
 /// read the same counting up or down: HALT at any, PARK past its bound,
 /// SKIP never. Guards the halt and the bound disagreeing by one.
 #[test]

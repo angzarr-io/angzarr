@@ -770,7 +770,7 @@ impl<R: Stores> AppBuilder<R> {
     /// stopped and its stores closed again first ([`App::shutdown`]).
     ///
     /// Then each handler its park marks hold within its park bound (not
-    /// halted: a halt is read from the marks, decision 14.175) is caught up
+    /// halted: a halt is read from the marks, decision 14.176) is caught up
     /// on every stream it is behind on, as the release that lifts a halt
     /// catches it up, for a crash between the two ([`App::lifted`];
     /// C-1207). A handler no letter holds is read nothing. A store lost for good meanwhile
@@ -2122,7 +2122,7 @@ where
     /// memory at a retryable failure it did not retry, which no letter
     /// records ([`Kernel::held_in_memory`]; decision 14.165); either way it
     /// is HALTED while the streams its park marks hold call for its failure
-    /// setting's halt ([`Kernel::halted`]; decisions 14.163 and 14.175);
+    /// setting's halt ([`Kernel::halted`]; decisions 14.163 and 14.176);
     /// an aggregate's is empty. A served handler's held
     /// streams and its letters are read as one state: a hold is never
     /// answered beside park marks read before it. `None` for a name no

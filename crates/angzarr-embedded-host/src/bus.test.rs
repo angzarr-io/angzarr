@@ -611,7 +611,7 @@ fn letters(store: &MemoryStore, stream: &Cover) -> Vec<angzarr_embedded::DeadLet
 }
 
 /// Why: the halt a bus-served handler meets is read from its store's park
-/// marks (decision 14.175), as the App reads that handler's readiness:
+/// marks (decision 14.176), as the App reads that handler's readiness:
 /// under PARK with a bound of one, two parked streams report it HALTED,
 /// and clearing one letter of two lifts it at once, the other stream
 /// still held. Guards a halt kept in a memory of the bus's or the

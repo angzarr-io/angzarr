@@ -20,7 +20,7 @@
 //! caught up, the held replays in the order they were asked for. A
 //! refusal callback's letter runs that callback
 //! again, handed the refused command as it was. A halt is read from the
-//! park marks (decision 14.175): once a letter is released the handler is
+//! park marks (decision 14.176): once a letter is released the handler is
 //! caught up on the released letter's stream, or, when the release lifted
 //! its halt, on every stream it is behind on ([`Released`]). A letter
 //! leaves its park mark when a replay of it lands or when it is deleted
@@ -823,7 +823,7 @@ impl<'k> Kernel<'k> {
     }
 
     /// What a letter of `handler`'s on `stream` released: its halt read
-    /// from the park marks left (decisions 14.168 and 14.175) and gauged,
+    /// from the park marks left (decisions 14.168 and 14.176) and gauged,
     /// then, unless it is halted still, `handler` caught up at once: on
     /// `stream`, the events dropped while it was parked handed in order
     /// (none while another letter still parks it), or, when the release
