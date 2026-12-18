@@ -531,9 +531,11 @@ pub fn anomaly(anomaly: &Anomaly) {
     );
 }
 
-/// A relayed step of `owner`'s owed output that failed on its own,
-/// `failure`, at warn under [`RELAY`]: answered `Ok`, dead-lettered or
-/// left owed again.
+/// A relayed step of `owner`'s owed output that failed, `failure`, at
+/// warn under [`RELAY`]: on its own, answered `Ok`, dead-lettered or left
+/// owed again; or, in the host's resend
+/// ([`crate::Kernel::resend_owed`]), whatever failed (the store's too),
+/// what it owes left owed.
 pub(crate) fn relay_failed(owner: &str, failure: &dyn Diagnostic) {
     tracing::warn!(
         target: RELAY,

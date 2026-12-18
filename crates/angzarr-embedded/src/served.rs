@@ -163,9 +163,10 @@ impl<'k> Kernel<'k> {
     /// fails again holding the target's later ones unsent behind it, still
     /// owed and logged as owed ([`crate::log::output_owed`]), a step's own
     /// failure logged ([`crate::log::relay_failed`]) and answered `Ok`. An
-    /// owner found owing nothing is forgotten. Of the owners' failures (a
-    /// store's, or an upcaster not reached), a store lost for good, else
-    /// the first; every owner is relayed whatever failed before it.
+    /// owner found owing nothing is forgotten. Each owner's own failure (a
+    /// store's, or an upcaster not reached) is logged too, naming it; of
+    /// them, a store lost for good is answered, else the first; every
+    /// owner is relayed whatever failed before it.
     ///
     /// It waits on nothing: the host calls it when a resend is due, on
     /// its own backoff, while [`RuntimeMemory::owes_any`];
@@ -177,6 +178,7 @@ impl<'k> Kernel<'k> {
             let Err(error) = self.relay_served(store, owed.owner(), sampled).await else {
                 continue;
             };
+            crate::log::relay_failed(owed.owner().name(), &error);
             let kept = failed.as_ref().map(angzarr_bus::Lost::is_lost);
             if kept.is_none() || (kept == Some(false) && angzarr_bus::Lost::is_lost(&error)) {
                 failed = Some(error);

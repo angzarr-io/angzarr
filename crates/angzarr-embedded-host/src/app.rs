@@ -1240,6 +1240,12 @@ impl Core {
         self.conditions.clone()
     }
 
+    /// The kernel's retry backoff (the config's `retry`): what the host's
+    /// resend of owed outputs waits on ([`crate::owed`]).
+    pub(crate) fn retry_backoff(&self) -> angzarr_embedded::Backoff {
+        self.retry.backoff
+    }
+
     /// The host's time, which the kernel's retries take.
     pub(crate) fn time(&self) -> &dyn Time {
         &*self.seams.time
@@ -1281,12 +1287,38 @@ impl<R: Stores> App<R> {
     /// task of the host's spawner, until [`App::shutdown`]. A store with no
     /// write lock of this process's
     /// ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
-    /// `None`) is watched but never ticks: nothing of it can wedge.
+    /// `None`) is watched but never ticks: nothing of it can wedge. Its
+    /// runtime's resend of owed outputs is wired then too
+    /// ([`App::resend_wired`]).
     async fn watched_store(&self, key: &R::Key) -> Result<(R::Store, Arc<WriteWatch>), StoreError> {
         let store = self.stores.store(key).await?;
+        let (watch, first) = self.watch_of(key, &store);
+        if first {
+            self.resend_wired(key, &watch).await?;
+        }
+        Ok((store, watch))
+    }
+
+    /// The runtime of the store of `key`, watched by `watch`, resending
+    /// what its policies and process managers owe on the host's clock
+    /// ([`crate::owed`]), through its own handle on the store, observed.
+    /// Nothing without a spawner (an App refused at start).
+    async fn resend_wired(&self, key: &R::Key, watch: &Arc<WriteWatch>) -> Result<(), StoreError> {
+        let Some(spawn) = &self.spawn else {
+            return Ok(());
+        };
+        let store = self.stores.store(key).await?;
+        let observed = Observed::new(store, self.conditions.clone()).watched(Arc::clone(watch));
+        crate::owed::resend_on(&self.core, &self.held_of(key), observed, spawn);
+        Ok(())
+    }
+
+    /// The wedge watch of the store of `key` ([`App::watched_store`]), and
+    /// whether it was begun now, on `store`.
+    fn watch_of(&self, key: &R::Key, store: &R::Store) -> (Arc<WriteWatch>, bool) {
         let mut watched = (self.watched.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(found) = watched.iter().find(|w| &w.key == key) {
-            return Ok((store, Arc::clone(&found.watch)));
+            return (Arc::clone(&found.watch), false);
         }
         let watch = self.core.watches.watch_of(self.stores.named(key));
         let ticking = store
@@ -1302,7 +1334,7 @@ impl<R: Stores> App<R> {
             watch: Arc::clone(&watch),
             ticking,
         });
-        Ok((store, watch))
+        (watch, true)
     }
 
     /// Every store of `keys` (those the start resumes), opened, in their

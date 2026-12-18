@@ -159,22 +159,24 @@ async fn a_quiet_policys_owed_output_is_sent_on_the_hosts_clock() {
     assert_eq!(ledger_pages(inner), 0, "not before the host's clock");
 
     timer.open();
-    let recorded = async {
+    // Each of the resend's writes is a commit: the ledger's, then the
+    // entry cleared.
+    let resent = async {
         loop {
             let committed = inner.next_commit();
-            if ledger_pages(inner) == 1 {
+            let owed = Outbox::pending(inner, 10).await.unwrap();
+            if ledger_pages(inner) == 1 && owed.is_empty() {
                 return;
             }
             committed.await;
         }
     };
-    let waited = tokio::time::timeout(Duration::from_secs(10), recorded).await;
+    let waited = tokio::time::timeout(Duration::from_secs(10), resent).await;
+    let owed = Outbox::pending(inner, 10).await.unwrap();
     assert!(
         waited.is_ok(),
-        "never resent: {} pages",
+        "never resent: {} pages, owed {owed:?}",
         ledger_pages(inner)
     );
-    let owed = Outbox::pending(inner, 10).await.unwrap();
-    assert!(owed.is_empty(), "nothing owed after: {owed:?}");
     app.shutdown().await;
 }

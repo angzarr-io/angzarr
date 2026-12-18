@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::metrics::Metrics;
 use angzarr_ports::{CommitSignal, CommitWait};
@@ -162,7 +162,13 @@ pub struct RuntimeMemory {
     /// sends what it owes first ([`RuntimeMemory::owes`]), and the host's
     /// resend sends it with no step ([`Kernel::resend_owed`](crate::Kernel::resend_owed)).
     owing: Mutex<Owing>,
+    /// Told each time an owner is left owing ([`RuntimeMemory::on_owing`]).
+    told: Mutex<Option<OnOwing>>,
 }
+
+/// What a host is told each time an owner is left owing
+/// ([`RuntimeMemory::on_owing`]).
+type OnOwing = Arc<dyn Fn() + Send + Sync>;
 
 /// What a [`RuntimeMemory`] keeps of the outbox owners that owe.
 #[derive(Default)]
@@ -226,12 +232,33 @@ impl RuntimeMemory {
         !self.owing().owners.is_empty()
     }
 
-    /// `owner` left an output owed, marked anew.
+    /// `owner` left an output owed, marked anew; the host told
+    /// ([`RuntimeMemory::on_owing`]), with no lock of the memory's held.
     pub(crate) fn owe(&self, owner: OutboxOwner<'_>) {
-        let mut owing = self.owing();
-        owing.marks += 1;
-        let mark = owing.marks;
-        (owing.owners).insert(owner.name().to_string(), (owner.owned(), mark));
+        {
+            let mut owing = self.owing();
+            owing.marks += 1;
+            let mark = owing.marks;
+            (owing.owners).insert(owner.name().to_string(), (owner.owned(), mark));
+        }
+        let told = self
+            .told
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(told) = told {
+            told();
+        }
+    }
+
+    /// `told` called each time an outbox owner is left owing an output,
+    /// whatever left it owed (a call's step, a drive, a served step, a
+    /// subscription opened): what a host starts its resend of what is owed
+    /// on, on its own clock ([`RuntimeMemory::start_resend`]). None until
+    /// given; each call replaces the last. Called with no lock of the
+    /// memory's held, so it may read the memory.
+    pub fn on_owing(&self, told: Arc<dyn Fn() + Send + Sync>) {
+        *self.told.lock().unwrap_or_else(PoisonError::into_inner) = Some(told);
     }
 
     /// The mark `owner` was last known to owe at, if it owes: what a relay
