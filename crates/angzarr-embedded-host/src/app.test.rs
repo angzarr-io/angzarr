@@ -2558,6 +2558,124 @@ mod parts {
         assert_eq!(parked.unreplayed_letters, 1, "the bug's letter");
         assert_eq!(right("ok").await, 1, "caught up");
     }
+
+    /// A projector keeping its own position (decision 14.172), holding
+    /// every stream it is asked of at sequence 0, its view written
+    /// elsewhere.
+    struct HoldsFirst;
+
+    impl ProjectorHandler for HoldsFirst {
+        fn name(&self) -> &str {
+            "left-view"
+        }
+
+        async fn dispatch(
+            &self,
+            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
+            Ok(angzarr_embedded::angzarr_router::cpb::ProjectResponse::default())
+        }
+
+        fn keeper(&self) -> Option<&dyn angzarr_embedded::angzarr_router::router::PositionKeeper> {
+            Some(self)
+        }
+    }
+
+    impl angzarr_embedded::angzarr_router::router::PositionKeeper for HoldsFirst {
+        fn positions<'a>(
+            &'a self,
+            req: &'a angzarr_embedded::angzarr_router::cpb::PositionsRequest,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::PositionsResponse, CodedError>,
+        > {
+            use angzarr_embedded::angzarr_router::cpb;
+            let positions = (req.streams.iter())
+                .map(|stream| cpb::StreamPosition {
+                    stream: Some(stream.clone()),
+                    sequence: Some(angzarr_embedded::v1::Sequence::at(0)),
+                })
+                .collect();
+            Box::pin(std::future::ready(Ok(cpb::PositionsResponse { positions })))
+        }
+
+        fn list_positions<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::ListPositionsRequest,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::ListPositionsResponse, CodedError>,
+        > {
+            Box::pin(std::future::ready(Ok(Default::default())))
+        }
+
+        fn clear<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::ClearRequest,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::ClearResponse, CodedError>,
+        > {
+            Box::pin(std::future::ready(Ok(Default::default())))
+        }
+
+        fn advance<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::AdvanceRequest,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::AdvanceResponse, CodedError>,
+        > {
+            Box::pin(std::future::ready(Ok(Default::default())))
+        }
+    }
+
+    /// Why (C-1281; decision 14.172): a replay a self-positioned projector
+    /// applied before a crash lost its record left its letter parking the
+    /// stream, unreplayed, and the projector DEGRADED for good, since only
+    /// the replay call recorded a replay. The App's readiness read asks
+    /// the projector where it is first, and settles the letter APPLIED:
+    /// the projector is no longer DEGRADED by it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_readiness_read_settles_a_replay_a_crash_left_unrecorded() {
+        use angzarr_embedded::angzarr_ports::contract::dead_letter;
+        use angzarr_embedded::angzarr_ports::{
+            DeadLetterAt, EventStore as _, Park, ReplayOutcome, Write,
+        };
+        use angzarr_embedded::v1::ComponentKind;
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        registry.handler_projector(&["left"], HoldsFirst).unwrap();
+        let app = App::builder(Arc::new(MemoryStore::new()), registry)
+            .spawn_on(crate::counted::current())
+            .start()
+            .await
+            .expect("the app starts");
+        app.handle(meet("left", 1), &sampled(1)).await.unwrap();
+        let left = cover("left", 1);
+        let stream = StreamRef::try_from(&left).unwrap();
+        let mut letter = dead_letter(stream, DeadLetterAt::Sequence(0), "left-view", 1);
+        letter.letter.source_component_kind = ComponentKind::Projector.into();
+        let parks = [Park { stream, letter: 0 }];
+        let crashed = Write {
+            dead_letters: std::slice::from_ref(&letter),
+            parks: &parks,
+            ..Write::by("left-view")
+        };
+        app.store().write(crashed).await.expect("the letter parks");
+
+        let ready = app
+            .readiness("left-view")
+            .await
+            .unwrap()
+            .expect("a projector");
+        assert_eq!(conditions(&ready), [], "{ready:?}");
+        assert_eq!(ready.unreplayed_letters, 0);
+        let kept = app.store().kept_letters(None, 10).await.unwrap();
+        let outcomes: Vec<_> = kept[0].replays.iter().map(|r| r.outcome).collect();
+        assert_eq!(outcomes, [ReplayOutcome::Applied]);
+        assert_eq!(kept[0].parks, None, "the park released");
+    }
 }
 
 /// The App built as a host that owns its runtime, store, output and

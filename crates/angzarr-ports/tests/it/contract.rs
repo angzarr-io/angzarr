@@ -132,7 +132,8 @@
 //! - **RULED(W1) The write's shape:** `write(Write { events:
 //!   Option<Append { stream, expected, pages }>, positions: &[(PositionKey,
 //!   u64)], outbox: &[OutboxEntry], dead_letters: &[DeadLetter] }) ->
-//!   Result<Written { next_sequence: Option<u64> }>`.
+//!   Result<Written { next_sequence: Option<u64>, parked_streams:
+//!   Option<usize> }>`.
 //! - **RULED(Q5, owner 2026-10-31) Dead letters are durable, opt-in
 //!   (`DeadLetterStore`):** written only in a write, in the same atomic
 //!   write as the position the step moved past

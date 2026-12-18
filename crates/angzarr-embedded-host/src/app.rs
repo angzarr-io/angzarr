@@ -2125,7 +2125,10 @@ where
     /// setting's halt until none does ([`Kernel::halted`]; decisions 14.163
     /// and 14.165); an aggregate's is empty. A served handler's held
     /// streams and its letters are read as one state: a hold is never
-    /// answered beside park marks read before it. `None` for a name no
+    /// answered beside park marks read before it. A projector keeping its
+    /// own position first has the letters a crash left unsettled settled
+    /// from its position (`Kernel::settle_replays`; decision 14.172), so a
+    /// replay it applied keeps it DEGRADED no longer. `None` for a name no
     /// component of the App has.
     pub async fn readiness_in(
         &self,
@@ -2142,6 +2145,12 @@ where
             .filter(|_| receiver)
             .map(|bus| (&bus.standing, kind));
         let store = self.opened(key).await?;
+        // A replay a self-positioned projector applied before a crash lost
+        // its record is settled from its position before its letters are
+        // read (decision 14.172; `Kernel::settle_replays`). A failure to
+        // settle is the kernel's to log: the letters are read as they are.
+        let (kernel, sampled) = (self.kernel_in(key), self.sample());
+        let _unsettled = kernel.settle_replays(&store, component, &sampled).await;
         let Some((standing, kind)) = on_bus else {
             let (letters, mut held, halted) = self.halts_in(key, &store, component).await?;
             for stream in self.kernel_in(key).held_in_memory(component) {

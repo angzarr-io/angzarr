@@ -245,6 +245,16 @@ impl<'a> Write<'a> {
 pub struct Written {
     /// The written stream's new length; `None` when the write named none.
     pub next_sequence: Option<u64>,
+    /// How many streams the write's owner has parked as the write
+    /// commits ([`DeadLetterStore::park_marks`]' length then), taken
+    /// atomically with it: the stream it parks counted, and every other
+    /// of its marks as it stands at that commit, none a release before or
+    /// after it lands. What the owner's park bound is judged on at the
+    /// park (decision 14.165; the Captain's ruling, 2026-12-18: a count
+    /// read after the write misses what lands between). `None` when the
+    /// write parks no stream ([`Write::parks`] empty), and from a store
+    /// that keeps no park mark.
+    pub parked_streams: Option<usize>,
 }
 
 // =================================================================== base

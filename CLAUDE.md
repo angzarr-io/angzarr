@@ -208,13 +208,16 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 
 - Aggregates: commands in, events out, one domain, pure `guard`, `validate`,
   `compute`. Events are lean and past tense; stored as `Any`.
-- Sagas are stateless translators (events from A to facts or commands for B); they
+- Policies are stateless translators (events from A to facts or commands for B); they
   receive sequence numbers, never event books, and make no decisions. Use a
   **fact** (always accepted) between domains and a **command** only when the
   destination must be able to reject. Process managers key on the correlation id.
 - Projectors turn events into outside output and never query. Aggregates may read
   outside systems and never write them.
-- Names: `agg-{domain}`, `saga-{source}-{target}`, `projector-{source}-{feature}`,
+- Reactors are event handlers that do I/O (decision 14.173): a verdict before each
+  effect unless declared idempotent. Ingesters bring an outside feed in as facts,
+  each with an aggregate root, keeping their own feed position.
+- Names: `agg-{domain}`, `policy-{source}-{target}`, `projector-{source}-{feature}`,
   globally unique; one crate per component.
 
 ## Commits and releases
