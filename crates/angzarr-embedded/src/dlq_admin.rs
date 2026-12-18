@@ -22,7 +22,8 @@
 //! again, handed the refused command as it was. A halt is read from the
 //! park marks (decision 14.176): once a letter is released the handler is
 //! caught up on the released letter's stream, or, when the release lifted
-//! its halt, on every stream it is behind on ([`Released`]). A letter
+//! its halt, on every stream it is behind on, before the call answers;
+//! what it hands is the handler's, no part of the answer. A letter
 //! leaves its park mark when a replay of it lands or when it is deleted
 //! (decision 14.168). An ingester's letter that parks its feed (decision
 //! 14.173) moves the ingester past its record first, by its delete or by a
@@ -30,7 +31,8 @@
 //! mark goes with it, and a serve holding the feed reads it again. A
 //! letter a self-positioned projector applied before a crash lost its
 //! replay's record is settled from the projector's position
-//! (`Kernel::settle_replays`).
+//! (`Kernel::settle_replays`). Each call answers DlqAdminService's
+//! message of its name (`dlq_answer.rs`).
 
 use std::fmt;
 
@@ -48,37 +50,16 @@ use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, C
 use angzarr_proto::Any;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
-use super::catch_up::CatchUpError;
 use super::*;
 use crate::diagnostic::{DiagnosticToWire, WireDiagnosticExt};
 use crate::error::cover_text;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpBehind, DeadLetterRemoved, DeleteDeadLetterResponse, NoDeadLetter, StreamCatchUp,
+    CatchUpBehind, DeadLetterRemoved, DeadLetterReplay, DeleteDeadLetterResponse, NoDeadLetter,
+    ReplayDeadLetterResponse, StoredDeadLetter,
 };
-
-/// What a replay came to: ReplayDeadLetterResponse, the letter's original
-/// correlation id and the replay as recorded beside the letter.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Replayed {
-    pub correlation_id: Option<angzarr_proto::v1::Uuid>,
-    pub replay: Replay,
-}
-
-/// An admin call's answer, and what ran because of it: a letter that held
-/// its handler released, the handler is caught up at once
-/// ([`Kernel::catch_up`]), its waiting events handed in order: on the
-/// letter's stream, or, when the release lifted its halt, on every stream
-/// it is behind on (an event of each may have arrived while it was
-/// halted). Each stream's answer in `caught_up`; `None` when the call
-/// released nothing, its handler is halted still, or a bus serves it (the
-/// bus hands a stream when an event of it next arrives).
-#[derive(Debug)]
-pub struct Released<T> {
-    pub answer: T,
-    pub caught_up: Option<Result<Vec<StreamCatchUp>, CatchUpError>>,
-}
+use answer::{DeadLetterReplayExt as _, StoredDeadLetterExt as _};
 
 /// Why an admin call failed, under the spec's keys (dlq-admin.md).
 #[derive(Clone, PartialEq, Debug)]
@@ -167,18 +148,33 @@ fn unavailable(cause: StoreError) -> DlqAdminError {
 impl<'k> Kernel<'k> {
     /// ListDeadLetters: the letters `store` keeps, on every stream and the
     /// no-origin place, in id order, those after `after` (from the first
-    /// with none), at most `limit`.
+    /// with none), at most `limit`; each the StoredDeadLetter
+    /// GetDeadLetter answers.
     pub async fn list_dead_letters<S: DeadLetterStore>(
         &self,
         store: &S,
         after: Option<LetterId>,
         limit: usize,
-    ) -> Result<Vec<KeptLetter>, DlqAdminError> {
-        store.kept_letters(after, limit).await.map_err(unavailable)
+    ) -> Result<Vec<StoredDeadLetter>, DlqAdminError> {
+        let kept = store
+            .kept_letters(after, limit)
+            .await
+            .map_err(unavailable)?;
+        Ok(kept.iter().map(StoredDeadLetter::of_kept).collect())
     }
 
-    /// GetDeadLetter: letter `id`, with its replays.
+    /// GetDeadLetter: letter `id`, with its replays, as a StoredDeadLetter.
     pub async fn dead_letter<S: DeadLetterStore>(
+        &self,
+        store: &S,
+        id: LetterId,
+    ) -> Result<StoredDeadLetter, DlqAdminError> {
+        let kept = self.kept_letter(store, id).await?;
+        Ok(StoredDeadLetter::of_kept(&kept))
+    }
+
+    /// Letter `id` as the store keeps it; NOT_FOUND when none is.
+    async fn kept_letter<S: DeadLetterStore>(
         &self,
         store: &S,
         id: LetterId,
@@ -192,9 +188,9 @@ impl<'k> Kernel<'k> {
     /// never handing them (dlq-admin.md: the parked stream moves past
     /// without the event), or, for a projector keeping its own position,
     /// tells it to move past them (`ProjectorService.Advance`) before the
-    /// write. Then what it held is released ([`Released`]). Its answer is
-    /// DeleteDeadLetterResponse's: `removed`, or, idempotent, `no_entry`
-    /// for an id with no letter, never a failure.
+    /// write. Then what it held is released (`Kernel::released`). Its
+    /// answer is DeleteDeadLetterResponse: `removed`, or, idempotent,
+    /// `no_entry` for an id with no letter, never a failure.
     pub async fn delete_dead_letter<
         S: Store
             + Outbox
@@ -208,12 +204,9 @@ impl<'k> Kernel<'k> {
         store: &S,
         id: LetterId,
         sampled: &Sampled,
-    ) -> Result<Released<DeleteDeadLetterResponse>, DlqAdminError> {
+    ) -> Result<DeleteDeadLetterResponse, DlqAdminError> {
         let Some(kept) = store.kept_letter(id).await.map_err(unavailable)? else {
-            return Ok(Released {
-                answer: deleted(Outcome::NoEntry(NoDeadLetter {})),
-                caught_up: None,
-            });
+            return Ok(deleted(Outcome::NoEntry(NoDeadLetter {})));
         };
         let handler = kept.letter.letter.source_component.as_str();
         let held = self.held_at(store, &kept).await.map_err(unavailable)?;
@@ -257,17 +250,11 @@ impl<'k> Kernel<'k> {
         }
         // The letter left its park mark with it (decision 14.168): the
         // stream it parked is released, as is one its position stayed at.
-        let caught_up = match held.is_some() || kept.parks.is_some() {
-            true => {
-                let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);
-                self.released(store, handler, stream, sampled).await
-            }
-            false => None,
-        };
-        Ok(Released {
-            answer: deleted(Outcome::Removed(DeadLetterRemoved {})),
-            caught_up,
-        })
+        if held.is_some() || kept.parks.is_some() {
+            let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);
+            self.released(store, handler, stream, sampled).await;
+        }
+        Ok(deleted(Outcome::Removed(DeadLetterRemoved {})))
     }
 
     /// ReplayDeadLetter: letter `id` redelivered to its source component,
@@ -292,7 +279,8 @@ impl<'k> Kernel<'k> {
     /// recorded FAILED,
     /// `ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN`, and the call
     /// succeeds. A replay that lands releases what the letter held
-    /// ([`Released`]).
+    /// (`Kernel::released`). Its answer is ReplayDeadLetterResponse: the
+    /// letter's original correlation id and the replay as recorded.
     pub async fn replay_dead_letter<
         S: Store
             + Outbox
@@ -306,8 +294,8 @@ impl<'k> Kernel<'k> {
         store: &S,
         id: LetterId,
         sampled: &Sampled,
-    ) -> Result<Released<Replayed>, DlqAdminError> {
-        let kept = self.dead_letter(store, id).await?;
+    ) -> Result<ReplayDeadLetterResponse, DlqAdminError> {
+        let kept = self.kept_letter(store, id).await?;
         let letter = &kept.letter.letter;
         if let Some(why) = undecodable(letter) {
             return Err(DlqAdminError::Undecodable { why });
@@ -346,18 +334,14 @@ impl<'k> Kernel<'k> {
         }
         // A second replay released nothing: the first one did. A landed
         // one took its letter out of its park mark (decision 14.168).
-        let caught_up = match replay.outcome.landed() && !handled {
-            true => {
-                let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);
-                self.released(store, handler, stream, sampled).await
-            }
-            false => None,
-        };
-        let answer = Replayed {
+        if replay.outcome.landed() && !handled {
+            let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);
+            self.released(store, handler, stream, sampled).await;
+        }
+        Ok(ReplayDeadLetterResponse {
             correlation_id: correlation_of(letter),
-            replay,
-        };
-        Ok(Released { answer, caught_up })
+            replay: Some(DeadLetterReplay::of_replay(&replay)),
+        })
     }
 
     /// The feed park mark `kept` is in, its component's (an ingester's,
@@ -835,14 +819,11 @@ impl<'k> Kernel<'k> {
     /// stream it is behind on, the events of each dropped while it was
     /// halted; then the resequenced replays the park held run
     /// ([`Kernel::run_held`]). A handler the registry does not run (a bus
-    /// serves it) is left to its bus.
-    async fn released<S>(
-        &self,
-        store: &S,
-        handler: &str,
-        stream: &Cover,
-        sampled: &Sampled,
-    ) -> Option<Result<Vec<StreamCatchUp>, CatchUpError>>
+    /// serves it) is left to its bus. A catch-up that fails leaves what it
+    /// did not hand owed, as any failed catch-up does: handed by the
+    /// stream's next event or the next catch-up, never part of the admin
+    /// call's answer.
+    async fn released<S>(&self, store: &S, handler: &str, stream: &Cover, sampled: &Sampled)
     where
         S: Store
             + Outbox
@@ -855,31 +836,24 @@ impl<'k> Kernel<'k> {
         let letters = CallLetters::new(self.dead_letters, None);
         let mut port = self.port(store, &letters);
         let sources = self.registry.sources_of(handler);
-        let held = match port.held_streams(handler, &sources).await {
-            Ok(held) => held,
-            Err(cause) => return Some(Err(CatchUpError::StoreUnavailable { cause })),
+        let Ok(held) = port.held_streams(handler, &sources).await else {
+            return;
         };
         let setting = self.failure_setting(handler);
         let halted = setting.halts_at(held.len());
         if setting.mode != crate::OnHandlerFailure::Skip {
             self.metrics.handler_halted(handler, halted);
         }
-        if halted {
-            return None;
+        if halted || self.handler_named(handler).is_err() {
+            return;
         }
-        self.handler_named(handler).ok()?;
         let scope = match setting.halts_at(held.len() + 1) {
             true => Scope::Behind(CatchUpBehind { aggregate: None }),
             false => Scope::Stream(stream.clone()),
         };
-        let caught = self.catch_up(store, handler, scope, sampled).await;
-        if caught.is_ok() {
-            let ran = self.run_held(store, handler, stream, sampled).await;
-            if let Err(cause) = ran {
-                return Some(Err(CatchUpError::StoreUnavailable { cause }));
-            }
+        if self.catch_up(store, handler, scope, sampled).await.is_ok() {
+            let _held_ran = self.run_held(store, handler, stream, sampled).await;
         }
-        Some(caught)
     }
 }
 
@@ -1215,6 +1189,9 @@ fn correlation_of(letter: &AngzarrDeadLetter) -> Option<angzarr_proto::v1::Uuid>
 
 #[path = "reconcile.rs"]
 mod reconcile;
+
+#[path = "dlq_answer.rs"]
+mod answer;
 
 #[cfg(test)]
 #[path = "dlq_admin.test.rs"]

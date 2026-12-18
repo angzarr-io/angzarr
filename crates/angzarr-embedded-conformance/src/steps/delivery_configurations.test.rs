@@ -15,10 +15,11 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
-use angzarr_embedded::angzarr_ports::{held_at_failure, DeadLetterStore, Holds, ReplayOutcome};
+use angzarr_embedded::angzarr_ports::{held_at_failure, DeadLetterStore, Holds};
 use angzarr_embedded::angzarr_router::error::GrpcCode;
 use angzarr_embedded::v1::{ComponentReadiness, Cover, EventBook, ReadinessCondition};
 use angzarr_embedded::{FailureSetting, OnHandlerFailure};
+use angzarr_proto_transport_distributed::v1::ReplayOutcome;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policies::also_sends;

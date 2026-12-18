@@ -263,7 +263,7 @@ pub use failures::{
 };
 pub use fixture::{assert_replay_fixtures, check_replay_fixtures, ReplayFixture};
 pub use handle::catch_up::CatchUpError;
-pub use handle::dlq_admin::{DlqAdminError, Released, Replayed};
+pub use handle::dlq_admin::DlqAdminError;
 pub use handle::restart_lift::Lifted;
 pub use handle::{
     hasher_draw, Answer, Handled, Kernel, OnRetryable, Recorded, DEFAULT_METRICS,

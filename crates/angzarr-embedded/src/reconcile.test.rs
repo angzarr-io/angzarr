@@ -78,11 +78,8 @@ impl Crashed {
 
     /// The one letter kept.
     fn letter(&self) -> KeptLetter {
-        let kept = (self
-            .kernel()
-            .list_dead_letters(&self.store, None, usize::MAX))
-        .ready()
-        .unwrap();
+        let kept = (crate::DeadLetterStore::kept_letters(&self.store, None, usize::MAX)).ready();
+        let kept = kept.unwrap();
         let [letter] = kept.as_slice() else {
             panic!("one letter: {kept:?}");
         };
@@ -123,7 +120,11 @@ fn a_replay_asked_after_a_crash_settles_what_the_projector_applied() {
         .replay_dead_letter(&crashed.store, id, &at(50)))
     .ready();
     let replayed = replayed.expect("replayed");
-    assert_eq!(replayed.answer.replay.outcome, ReplayOutcome::Applied);
+    let replay = replayed.replay.expect("the replay recorded");
+    assert_eq!(
+        replay.outcome(),
+        angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied
+    );
     crashed.settled();
 }
 

@@ -14,12 +14,13 @@
 use angzarr_proto_transport_distributed::v1::delete_dead_letter_response::Outcome;
 use std::num::NonZeroU32;
 
-use angzarr_embedded::angzarr_ports::{EventStore, ReplayOutcome};
+use angzarr_embedded::angzarr_ports::EventStore;
 use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
 use angzarr_embedded::v1::angzarr_dead_letter::Payload;
 use angzarr_embedded::v1::{event_page, Cover, EventMeta, EventPage, Sequence};
 use angzarr_embedded::{DeadLetterStore, FailureSetting, OnHandlerFailure, StreamRef};
 use angzarr_embedded_host::angzarr_embedded_host_config::{stamped, HostConfig};
+use angzarr_proto_transport_distributed::v1::ReplayOutcome;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Refusal, Rule};
@@ -133,7 +134,7 @@ pub(crate) async fn deleted(w: &mut Coordinator, name: &str, streams: Option<&[C
         let kernel = w.kernel(&registry);
         let deleted = kernel.delete_dead_letter(&w.store, letter, &sampled);
         let deleted = w.logged.during(deleted).await.expect("deleted");
-        let outcome = deleted.answer.outcome;
+        let outcome = deleted.outcome;
         assert!(matches!(outcome, Some(Outcome::Removed(_))), "{outcome:?}");
         removed += 1;
     }
@@ -152,9 +153,18 @@ async fn kept_ids(
     let listed = kernel.list_dead_letters(&w.store, None, usize::MAX);
     let about = |stream: &Cover| streams.is_none_or(|streams| streams.contains(stream));
     (listed.await.expect("listed").into_iter())
-        .filter(|kept| about(&kept.letter.stream) && kept.letter.letter.source_component == name)
-        .map(|kept| kept.id)
+        .filter(|stored| about(&stream_of(stored)) && stored.source_component == name)
+        .map(|stored| angzarr_embedded::angzarr_ports::LetterId(stored.id as u64))
         .collect()
+}
+
+/// The stream a listed letter concerns, as its answer names it.
+fn stream_of(stored: &angzarr_proto_transport_distributed::v1::StoredDeadLetter) -> Cover {
+    Cover {
+        aggregate: stored.aggregate.clone(),
+        root: stored.root.clone(),
+        edition: None,
+    }
 }
 
 /// `name`'s letters about `cover`'s stream replayed through the DLQ admin,
@@ -167,7 +177,8 @@ pub(crate) async fn replayed(w: &mut Coordinator, name: &str, cover: &Cover) -> 
         let kernel = w.kernel(&registry);
         let replayed = kernel.replay_dead_letter(&w.store, letter, &sampled);
         let replayed = w.logged.during(replayed).await.expect("replayed");
-        outcomes.push(replayed.answer.replay.outcome);
+        let replay = replayed.replay.expect("the replay recorded");
+        outcomes.push(replay.outcome());
     }
     outcomes
 }
@@ -626,8 +637,8 @@ async fn kept_streams(w: &Coordinator, name: &str) -> Vec<Cover> {
     let kernel = w.kernel(&registry);
     let listed = kernel.list_dead_letters(&w.store, None, usize::MAX);
     (listed.await.expect("listed").into_iter())
-        .filter(|kept| kept.letter.letter.source_component == name)
-        .map(|kept| kept.letter.stream)
+        .filter(|stored| stored.source_component == name)
+        .map(|stored| stream_of(&stored))
         .collect()
 }
 

@@ -17,10 +17,15 @@ use crate::v1::angzarr_dead_letter::Payload as Letter;
 use crate::v1::{CommandBook, EventBook, UndecodablePayload};
 use crate::{
     DeadLetterStore, DlqAdminError, Kernel, MemoryDeadLetters, OnHandlerFailure, Payload as _,
-    Registry, Replayed, RuntimeMemory,
+    Registry, RuntimeMemory,
 };
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::{DeadLetter, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome, NO_ORIGIN};
+use angzarr_proto_transport_distributed::v1::dead_letter_replay::Why as ReplayWhy;
+use angzarr_proto_transport_distributed::v1::{
+    DeadLetterReplay, ReplayDeadLetterResponse, ReplayOutcome as WireOutcome,
+    ReplayWarning as WireWarning, StoredDeadLetter,
+};
 
 use super::*;
 
@@ -179,13 +184,9 @@ impl Parked {
         )
     }
 
-    /// Every letter the store keeps.
+    /// Every letter the store keeps, as it keeps them.
     fn kept(&self) -> Vec<KeptLetter> {
-        (self
-            .kernel()
-            .list_dead_letters(&self.store, None, usize::MAX))
-        .ready()
-        .unwrap()
+        kept_in(&self.store)
     }
 
     /// The one letter kept: the projector's on account 1.
@@ -217,8 +218,7 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
         .delete_dead_letter(&parked.store, letter.id, &at(30)))
     .ready()
     .unwrap();
-    assert_eq!(deleted.answer, crate::toys::removed());
-    assert!(matches!(deleted.caught_up, Some(Ok(_))), "{deleted:?}");
+    assert_eq!(deleted, crate::toys::removed());
     assert!(parked.kept().is_empty(), "the letter is gone");
     let past = letter_past(&letter);
     assert_eq!(
@@ -232,8 +232,7 @@ fn a_delete_moves_the_parked_stream_past_its_letter_and_what_waited_runs() {
         .delete_dead_letter(&parked.store, letter.id, &at(31)))
     .ready()
     .unwrap();
-    assert_eq!(again.answer, crate::toys::no_entry());
-    assert!(again.caught_up.is_none(), "nothing released");
+    assert_eq!(again, crate::toys::no_entry());
 }
 
 /// A second letter of the projector's on account 1, keyed by a command id,
@@ -274,14 +273,13 @@ fn a_stream_parked_by_two_letters_is_released_when_its_mark_empties() {
     parked.projector.mended();
     let kernel = parked.kernel();
     let deleted = (kernel.delete_dead_letter(&parked.store, first.id, &at(30))).ready();
-    assert_eq!(deleted.unwrap().answer, crate::toys::removed());
+    assert_eq!(deleted.unwrap(), crate::toys::removed());
     assert!(
         parked.projector.seen_on(&cover("account", 1)).is_empty(),
         "still parked by the second letter: nothing handed"
     );
     let deleted = (kernel.delete_dead_letter(&parked.store, second, &at(31))).ready();
-    let deleted = deleted.unwrap();
-    assert!(matches!(deleted.caught_up, Some(Ok(_))), "{deleted:?}");
+    assert_eq!(deleted.unwrap(), crate::toys::removed());
     let past = letter_past(&first);
     assert_eq!(
         parked.projector.seen_on(&cover("account", 1)),
@@ -309,12 +307,33 @@ fn texts(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The position just past what `letter` holds.
-fn letter_past(letter: &KeptLetter) -> u64 {
+/// Every letter `store` keeps, in id order, as it keeps them: what a
+/// test reads beside the admin's answers.
+fn kept_in(store: &MemoryStore) -> Vec<KeptLetter> {
+    (DeadLetterStore::kept_letters(store, None, usize::MAX))
+        .ready()
+        .unwrap()
+}
+
+/// The replay a ReplayDeadLetter answered, as recorded.
+fn answered(response: Result<ReplayDeadLetterResponse, DlqAdminError>) -> DeadLetterReplay {
+    (response.unwrap().replay).expect("the replay recorded")
+}
+
+/// The warnings of a resequenced replay, as the spec's enum.
+const RESEQUENCED: [i32; 1] = [WireWarning::Resequenced as i32];
+
+/// The events `letter` holds.
+fn letter_events(letter: &KeptLetter) -> &EventBook {
     let Some(Letter::RejectedEvents(book)) = &letter.letter.letter.payload else {
         panic!("events: {letter:?}");
     };
-    book.pages.last().unwrap().plain_sequence() + 1
+    book
+}
+
+/// The position just past what `letter` holds.
+fn letter_past(letter: &KeptLetter) -> u64 {
+    letter_events(letter).pages.last().unwrap().plain_sequence() + 1
 }
 
 /// dlq-admin.md, replay (C-1159): a replay of the parked stream's letter
@@ -332,13 +351,16 @@ fn a_replay_that_lands_hands_the_letter_and_what_waited_in_order() {
         .replay_dead_letter(&parked.store, letter.id, &at(30)))
     .ready()
     .unwrap();
-    assert_eq!(replayed.answer.replay.outcome, ReplayOutcome::Applied);
-    assert_eq!(replayed.answer.replay.replayed_at, at(30).now);
+    let correlation = (letter_events(&letter).pages[0].meta.as_ref())
+        .and_then(|meta| meta.correlation_id.clone());
+    assert_eq!(replayed.correlation_id, correlation, "the letter's own");
+    let replayed = replayed.replay.expect("the replay recorded");
+    assert_eq!(replayed.outcome(), WireOutcome::Applied);
+    assert_eq!(replayed.replayed_at, Some(at(30).now));
     assert!(
-        replayed.answer.replay.warnings.is_empty(),
+        replayed.warnings.is_empty(),
         "at the position: not resequenced"
     );
-    assert!(matches!(replayed.caught_up, Some(Ok(_))), "{replayed:?}");
     assert_eq!(
         parked.projector.seen_on(&cover("account", 1)),
         [0, 1, 2, 3],
@@ -347,7 +369,11 @@ fn a_replay_that_lands_hands_the_letter_and_what_waited_in_order() {
     assert_eq!(parked.position(1), 4);
     let kept = parked.letter();
     assert_eq!(kept.letter, letter.letter, "the letter is kept as it was");
-    assert_eq!(kept.replays, std::slice::from_ref(&replayed.answer.replay));
+    let got = parked
+        .kernel()
+        .dead_letter(&parked.store, letter.id)
+        .ready();
+    assert_eq!(got.unwrap().replays, [replayed], "as recorded");
     let counts = DeadLetterStore::letter_counts(&parked.store)
         .ready()
         .unwrap();
@@ -368,17 +394,20 @@ fn a_second_replay_of_a_landed_letter_is_recorded_duplicate_and_hands_nothing() 
     let letter = parked.letter();
     parked.projector.mended();
     let kernel = parked.kernel();
-    let first = (kernel.replay_dead_letter(&parked.store, letter.id, &at(30)))
-        .ready()
-        .unwrap();
-    assert_eq!(first.answer.replay.outcome, ReplayOutcome::Applied);
+    let first = answered(
+        kernel
+            .replay_dead_letter(&parked.store, letter.id, &at(30))
+            .ready(),
+    );
+    assert_eq!(first.outcome(), WireOutcome::Applied);
     let handed = parked.projector.seen_on(&cover("account", 1));
-    let second = (kernel.replay_dead_letter(&parked.store, letter.id, &at(40)))
-        .ready()
-        .unwrap();
-    assert_eq!(second.answer.replay.outcome, ReplayOutcome::Duplicate);
-    assert_eq!(second.answer.replay.replayed_at, at(40).now);
-    assert!(second.caught_up.is_none(), "nothing released again");
+    let second = answered(
+        kernel
+            .replay_dead_letter(&parked.store, letter.id, &at(40))
+            .ready(),
+    );
+    assert_eq!(second.outcome(), WireOutcome::Duplicate);
+    assert_eq!(second.replayed_at, Some(at(40).now));
     assert_eq!(
         parked.projector.seen_on(&cover("account", 1)),
         handed,
@@ -399,15 +428,15 @@ fn a_replay_that_fails_again_is_recorded_failed_and_the_letter_stays_as_kept() {
     let parked = Parked::new(OnHandlerFailure::Park);
     let letter = parked.letter();
     parked.projector.failing_with("toy-view-gone");
-    let replayed = (parked
-        .kernel()
-        .replay_dead_letter(&parked.store, letter.id, &at(30)))
-    .ready()
-    .unwrap();
-    let replay = &replayed.answer.replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Failed);
-    let cause = |why: &Option<Why>| match why {
-        Some(Why::Reason(reason)) => texts(&reason.to_report()),
+    let kernel = parked.kernel();
+    let replay = &answered(
+        kernel
+            .replay_dead_letter(&parked.store, letter.id, &at(30))
+            .ready(),
+    );
+    assert_eq!(replay.outcome(), WireOutcome::Failed);
+    let cause = |why: &Option<ReplayWhy>| match why {
+        Some(ReplayWhy::Reason(reason)) => texts(&reason.to_report()),
         other => panic!("a reason: {other:?}"),
     };
     let unhandled = |code: &str| vec![("cause".to_string(), code.to_string())];
@@ -416,8 +445,10 @@ fn a_replay_that_fails_again_is_recorded_failed_and_the_letter_stays_as_kept() {
         unhandled("toy-view-gone"),
         "the new failure"
     );
-    assert_eq!(cause(&letter.letter.letter.why), unhandled("toy-view-down"));
-    assert!(replayed.caught_up.is_none(), "nothing released");
+    let Some(Why::Reason(first)) = &letter.letter.letter.why else {
+        panic!("a reason: {letter:?}");
+    };
+    assert_eq!(texts(&first.to_report()), unhandled("toy-view-down"));
     let kept = parked.letter();
     assert_eq!(kept.letter, letter.letter, "keep-first: unchanged");
     assert_eq!(kept.id, letter.id);
@@ -454,14 +485,13 @@ fn clearing_the_last_holding_letter_lifts_the_halt() {
     let deleted = (deleting.delete_dead_letter(&parked.store, letter.id, &at(30)))
         .ready()
         .unwrap();
-    assert_eq!(deleted.answer, crate::toys::removed());
+    assert_eq!(deleted, crate::toys::removed());
     assert!(!parked.kernel().halted("summary", 0));
     assert_eq!(recorder.halted("summary"), Some(false), "the gauge cleared");
-    assert_eq!(parked.projector.seen_on(&cover("account", 2)), [0, 1, 2]);
-    let caught = deleted.caught_up.expect("released").expect("caught up");
-    assert!(
-        (caught.iter()).any(|c| c.cover == Some(cover("account", 2))),
-        "every stream it is behind on, the halt lifted: {caught:?}"
+    assert_eq!(
+        parked.projector.seen_on(&cover("account", 2)),
+        [0, 1, 2],
+        "every stream it is behind on caught up, the halt lifted"
     );
 }
 
@@ -486,6 +516,37 @@ fn a_get_or_replay_of_an_id_with_no_letter_is_not_found() {
     assert!(parked.letter().replays.is_empty(), "nothing replayed");
 }
 
+/// C-0802, decision 14.106 as amended 2026-12-18: GetDeadLetter and
+/// ListDeadLetters answer the spec's StoredDeadLetter, naming the stream
+/// the letter concerns (aggregate and root), the event it is about
+/// (sequence) and the stream it parks, its payload the letter enveloped.
+/// Guards an answer an operator must decode to tell which stream a letter
+/// holds, or one that names a parked letter as parking nothing.
+#[test]
+fn a_parked_letter_is_answered_with_its_stream_its_sequence_and_its_park() {
+    let parked = Parked::new(OnHandlerFailure::Park);
+    let letter = parked.letter();
+    let kernel = parked.kernel();
+    let got = kernel
+        .dead_letter(&parked.store, letter.id)
+        .ready()
+        .unwrap();
+    let account = cover("account", 1);
+    assert_eq!(got.id, letter.id.0 as i64);
+    assert_eq!(got.aggregate, "account");
+    assert_eq!(got.root, account.root, "the stream's root");
+    assert_eq!(got.sequence, Some(0), "the event it is about");
+    assert_eq!(got.parks, Some(account), "the stream it parks");
+    assert_eq!(got.source_component, "summary");
+    let envelope =
+        <angzarr_proto_transport_distributed::v1::DeadLetterEnvelope as prost::Message>::decode(
+            got.payload.clone(),
+        );
+    assert_eq!(envelope.unwrap().dead_letter, Some(letter.letter.letter));
+    let listed = kernel.list_dead_letters(&parked.store, None, usize::MAX);
+    assert_eq!(listed.ready().unwrap(), [got], "listed as got");
+}
+
 /// C-1153: a letter whose component is not running is replayed to
 /// nowhere: the call succeeds, the replay recorded FAILED with
 /// ANGZARR_REASON_DEAD_LETTER_RECEIVER_UNKNOWN naming the component and
@@ -497,12 +558,13 @@ fn a_letter_whose_component_is_not_running_is_replayed_failed_receiver_unknown()
     let letter = parked.letter();
     let bare = registry();
     let kernel = crate::Driven::new(Kernel::new(&bare));
-    let replayed = (kernel.replay_dead_letter(&parked.store, letter.id, &at(30)))
-        .ready()
-        .unwrap();
-    let replay = &replayed.answer.replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Failed);
-    let Some(Why::Reason(reason)) = &replay.why else {
+    let replay = answered(
+        kernel
+            .replay_dead_letter(&parked.store, letter.id, &at(30))
+            .ready(),
+    );
+    assert_eq!(replay.outcome(), WireOutcome::Failed);
+    let Some(ReplayWhy::Reason(reason)) = &replay.why else {
         panic!("a reason: {replay:?}");
     };
     let report = reason.to_report();
@@ -519,7 +581,8 @@ fn a_letter_whose_component_is_not_running_is_replayed_failed_receiver_unknown()
     );
     let kept = parked.letter();
     assert_eq!(kept.letter, letter.letter);
-    assert_eq!(kept.replays, std::slice::from_ref(replay));
+    let got = kernel.dead_letter(&parked.store, letter.id).ready();
+    assert_eq!(got.unwrap().replays, [replay]);
     assert_eq!(parked.position(1), 0, "nothing delivered");
 }
 
@@ -591,7 +654,7 @@ fn an_undecodable_entrys_letter_is_refused_replay_and_can_be_read_and_deleted() 
     let deleted = kernel
         .delete_dead_letter(&parked.store, id, &at(31))
         .ready();
-    assert_eq!(deleted.unwrap().answer, crate::toys::removed());
+    assert_eq!(deleted.unwrap(), crate::toys::removed());
     assert_eq!(
         kernel.dead_letter(&parked.store, id).ready(),
         Err(DlqAdminError::NotFound { id })
@@ -635,7 +698,7 @@ fn the_letters_are_listed_in_id_order_a_page_at_a_time() {
         listed
             .unwrap()
             .iter()
-            .map(|kept| kept.id)
+            .map(|stored| LetterId(stored.id as u64))
             .collect::<Vec<_>>()
     };
     assert_eq!(page(None, 1), [first]);
@@ -688,8 +751,11 @@ fn a_commands_replay_lands_once_and_again_is_a_duplicate() {
     let first = kernel
         .replay_dead_letter(&parked.store, id, &at(30))
         .ready();
-    let first = first.unwrap().answer;
-    assert_eq!(first.replay.outcome, ReplayOutcome::Applied);
+    let first = first.unwrap();
+    assert_eq!(
+        first.replay.as_ref().unwrap().outcome(),
+        WireOutcome::Applied
+    );
     assert_eq!(
         first.correlation_id,
         Some(crate::v1::Uuid::from_bytes([9; 16])),
@@ -699,12 +765,12 @@ fn a_commands_replay_lands_once_and_again_is_a_duplicate() {
         .replay_dead_letter(&parked.store, id, &at(31))
         .ready();
     assert_eq!(
-        again.unwrap().answer.replay.outcome,
-        ReplayOutcome::Duplicate
+        again.unwrap().replay.unwrap().outcome(),
+        WireOutcome::Duplicate
     );
     let kept = kernel.dead_letter(&parked.store, id).ready().unwrap();
-    let outcomes: Vec<_> = kept.replays.iter().map(|r| r.outcome).collect();
-    assert_eq!(outcomes, [ReplayOutcome::Applied, ReplayOutcome::Duplicate]);
+    let outcomes: Vec<_> = kept.replays.iter().map(|r| r.outcome()).collect();
+    assert_eq!(outcomes, [WireOutcome::Applied, WireOutcome::Duplicate]);
     assert_eq!(
         pages(&parked.store, &cover("account", 2)).len(),
         4,
@@ -723,9 +789,12 @@ fn a_commands_replay_its_aggregate_refuses_is_recorded_failed_with_the_refusal()
         .kernel()
         .replay_dead_letter(&parked.store, id, &at(30)))
     .ready();
-    let replay = replayed.unwrap().answer.replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Failed);
-    assert!(matches!(replay.why, Some(Why::Refusal(_))), "{replay:?}");
+    let replay = answered(replayed);
+    assert_eq!(replay.outcome(), WireOutcome::Failed);
+    assert!(
+        matches!(replay.why, Some(ReplayWhy::Refusal(_))),
+        "{replay:?}"
+    );
 }
 
 /// A letter ahead of its handler's position, neither holding it nor
@@ -797,12 +866,13 @@ fn a_passed_letters_replay_hands_its_events_once_and_nothing_twice() {
     let passed = parked.position(1);
     assert!(passed >= letter_past(&letter), "passed");
     parked.projector.mended();
-    let replayed = (parked
-        .kernel()
-        .replay_dead_letter(&parked.store, letter.id, &at(30)))
-    .ready()
-    .unwrap();
-    assert_eq!(replayed.answer.replay.outcome, ReplayOutcome::Applied);
+    let kernel = parked.kernel();
+    let replayed = answered(
+        kernel
+            .replay_dead_letter(&parked.store, letter.id, &at(30))
+            .ready(),
+    );
+    assert_eq!(replayed.outcome(), WireOutcome::Applied);
     let below = |seen: Vec<u64>| seen.into_iter().filter(|n| *n < passed).collect::<Vec<_>>();
     assert_eq!(
         below(parked.projector.seen_on(&cover("account", 1))),
@@ -826,7 +896,7 @@ fn a_passed_letters_replay_hands_its_events_once_and_nothing_twice() {
         .dead_letter(&parked.store, letter.id)
         .ready()
         .unwrap();
-    assert_eq!(kept.replays, std::slice::from_ref(&replayed.answer.replay));
+    assert_eq!(kept.replays, [replayed]);
     let counts = DeadLetterStore::letter_counts(&parked.store)
         .ready()
         .unwrap();
@@ -857,15 +927,15 @@ fn passed_letter(parked: &Parked) -> KeptLetter {
 fn a_projector_not_declaring_accepts_resequenced_is_refused_a_resequenced_replay() {
     let parked = Parked::new(OnHandlerFailure::Skip);
     let letter = passed_letter(&parked);
-    let replayed = (parked
-        .kernel()
-        .replay_dead_letter(&parked.store, letter.id, &at(30)))
-    .ready()
-    .unwrap();
-    let replay = &replayed.answer.replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Failed);
-    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
-    let Some(Why::Reason(why)) = &replay.why else {
+    let kernel = parked.kernel();
+    let replay = &answered(
+        kernel
+            .replay_dead_letter(&parked.store, letter.id, &at(30))
+            .ready(),
+    );
+    assert_eq!(replay.outcome(), WireOutcome::Failed);
+    assert_eq!(replay.warnings, RESEQUENCED);
+    let Some(ReplayWhy::Reason(why)) = &replay.why else {
         panic!("a reason: {replay:?}");
     };
     assert_eq!(why.code, "ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE");
@@ -888,11 +958,9 @@ fn a_projector_not_declaring_accepts_resequenced_is_refused_a_resequenced_replay
         parked.projector.seen_on(&cover("account", 1)).is_empty(),
         "nothing handed"
     );
-    let kept = parked
-        .kernel()
-        .dead_letter(&parked.store, letter.id)
-        .ready();
-    assert_eq!(kept.unwrap().letter, letter.letter, "the letter as it was");
+    let kept = DeadLetterStore::kept_letter(&parked.store, letter.id).ready();
+    let kept = kept.unwrap().expect("kept");
+    assert_eq!(kept.letter, letter.letter, "the letter as it was");
 }
 
 /// Decision 14.168 (event-receivers.md §4.1; C-1247, C-1248): a projector
@@ -912,14 +980,14 @@ fn a_declaring_projectors_resequenced_replay_is_marked_and_its_preview_kept() {
     });
     *parked.projector.preview.lock().unwrap() = Some(preview.clone());
     let passed = parked.position(1);
-    let replayed = (parked
-        .kernel()
-        .replay_dead_letter(&parked.store, letter.id, &at(30)))
-    .ready()
-    .unwrap();
-    let replay = &replayed.answer.replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Applied);
-    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    let kernel = parked.kernel();
+    let replay = &answered(
+        kernel
+            .replay_dead_letter(&parked.store, letter.id, &at(30))
+            .ready(),
+    );
+    assert_eq!(replay.outcome(), WireOutcome::Applied);
+    assert_eq!(replay.warnings, RESEQUENCED);
     assert_eq!(replay.preview, Some(preview));
     let Some(Letter::RejectedEvents(book)) = &letter.letter.letter.payload else {
         panic!("events: {letter:?}");
@@ -935,7 +1003,7 @@ fn a_declaring_projectors_resequenced_replay_is_marked_and_its_preview_kept() {
         .kernel()
         .dead_letter(&parked.store, letter.id)
         .ready();
-    assert_eq!(kept.unwrap().replays, [replayed.answer.replay]);
+    assert_eq!(kept.unwrap().replays, std::slice::from_ref(replay));
 }
 
 /// What the cause of `book`'s first page is: its sequence.
@@ -1067,11 +1135,7 @@ impl Keeping {
 
     /// The one letter kept.
     fn letter(&self) -> KeptLetter {
-        let kept = (self
-            .kernel()
-            .list_dead_letters(&self.store, None, usize::MAX))
-        .ready()
-        .unwrap();
+        let kept = kept_in(&self.store);
         let [letter] = kept.as_slice() else {
             panic!("one letter: {kept:?}");
         };
@@ -1089,11 +1153,17 @@ impl Keeping {
             .collect()
     }
 
-    fn replay(&self, id: LetterId, t: i64) -> Replayed {
-        (self.kernel().replay_dead_letter(&self.store, id, &at(t)))
-            .ready()
-            .unwrap()
-            .answer
+    /// Letter `id` as GetDeadLetter answers it.
+    fn got(&self, id: LetterId) -> StoredDeadLetter {
+        (self.kernel().dead_letter(&self.store, id).ready()).unwrap()
+    }
+
+    fn replay(&self, id: LetterId, t: i64) -> DeadLetterReplay {
+        answered(
+            self.kernel()
+                .replay_dead_letter(&self.store, id, &at(t))
+                .ready(),
+        )
     }
 }
 
@@ -1114,23 +1184,21 @@ fn a_passed_policy_letters_replay_sends_its_command_once() {
     assert!(keeping.recorded().is_empty(), "nothing booked");
     keeping.keeper.failing.store(false, SeqCst);
     let first = keeping.replay(letter.id, 30);
-    assert_eq!(first.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(first.outcome(), WireOutcome::Applied);
     assert_eq!(
-        first.replay.warnings,
-        [angzarr_ports::ReplayWarning::Resequenced],
+        first.warnings, RESEQUENCED,
         "below the position: resequenced (C-1248)"
     );
     assert_eq!(keeping.recorded(), [2], "the deposit booked, once");
     let again = keeping.replay(letter.id, 31);
-    assert_eq!(again.replay.outcome, ReplayOutcome::Duplicate);
+    assert_eq!(again.outcome(), WireOutcome::Duplicate);
     assert_eq!(keeping.recorded(), [2], "never booked twice");
     assert_eq!(
         position(&keeping.store, "keeper", &cover("account", 1)),
         passed,
         "the position where it was"
     );
-    let kept = keeping.letter();
-    assert_eq!(kept.replays, [first.replay, again.replay]);
+    assert_eq!(keeping.got(letter.id).replays, [first, again]);
 }
 
 /// The keeper's SKIP letter of a deposit to `stream`, below its position,
@@ -1160,9 +1228,9 @@ fn a_failed_resequenced_reattempt_parks_nothing() {
         .on_retryable(no_retries())
         .on_handler_failure(OnHandlerFailure::Park);
     let replayed = (parking.replay_dead_letter(&keeping.store, letter.id, &at(30))).ready();
-    let replay = replayed.unwrap().answer.replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Failed);
-    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    let replay = answered(replayed);
+    assert_eq!(replay.outcome(), WireOutcome::Failed);
+    assert_eq!(replay.warnings, RESEQUENCED);
     let marks = DeadLetterStore::park_marks(&keeping.store, "keeper").ready();
     assert!(marks.unwrap().is_empty(), "nothing parked");
     assert!(!parking.halted("keeper", 0), "nothing halted");
@@ -1198,11 +1266,7 @@ fn parking(keeping: &Keeping) -> crate::Driven<'_> {
 
 /// Every letter `keeping`'s store keeps, in id order.
 fn kept_all(keeping: &Keeping) -> Vec<KeptLetter> {
-    (keeping
-        .kernel()
-        .list_dead_letters(&keeping.store, None, usize::MAX))
-    .ready()
-    .unwrap()
+    kept_in(&keeping.store)
 }
 
 /// Decision 14.168 (event-receivers.md §4.2; C-1249): a resequenced
@@ -1226,13 +1290,16 @@ fn a_resequenced_replay_of_a_parked_stream_is_held_and_runs_once_released() {
     let reacts = keeping.keeper.reacts.load(SeqCst);
 
     let held = (parking.replay_dead_letter(&keeping.store, first.id, &at(30))).ready();
-    let held = held.unwrap().answer.replay;
-    assert_eq!(held.outcome, ReplayOutcome::Pending);
-    assert_eq!(held.held_by, Some(second.id), "held by the parking letter");
-    assert_eq!(held.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    let held = answered(held);
+    assert_eq!(held.outcome(), WireOutcome::Pending);
+    assert_eq!(
+        held.held_by, second.id.0 as i64,
+        "held by the parking letter"
+    );
+    assert_eq!(held.warnings, RESEQUENCED);
     assert_eq!(keeping.keeper.reacts.load(SeqCst), reacts, "nothing handed");
     let again = (parking.replay_dead_letter(&keeping.store, first.id, &at(31))).ready();
-    assert_eq!(again.unwrap().answer.replay, held, "that record answered");
+    assert_eq!(answered(again), held, "that record answered");
     let kept = parking
         .dead_letter(&keeping.store, first.id)
         .ready()
@@ -1244,9 +1311,7 @@ fn a_resequenced_replay_of_a_parked_stream_is_held_and_runs_once_released() {
     );
 
     let released = (parking.replay_dead_letter(&keeping.store, second.id, &at(32))).ready();
-    let released = released.unwrap();
-    assert_eq!(released.answer.replay.outcome, ReplayOutcome::Applied);
-    assert!(matches!(released.caught_up, Some(Ok(_))), "{released:?}");
+    assert_eq!(answered(released).outcome(), WireOutcome::Applied);
     assert_eq!(
         keeping.recorded(),
         [3, 4, 2],
@@ -1259,13 +1324,13 @@ fn a_resequenced_replay_of_a_parked_stream_is_held_and_runs_once_released() {
     let [replay] = ran.replays.as_slice() else {
         panic!("decided in place: {ran:?}");
     };
-    assert_eq!(replay.outcome, ReplayOutcome::Applied);
-    assert_eq!(replay.held_by, None, "held by no letter");
+    assert_eq!(replay.outcome(), WireOutcome::Applied);
+    assert_eq!(replay.held_by, 0, "held by no letter");
     assert_eq!(
         replay.replayed_at, held.replayed_at,
         "asked for when it was"
     );
-    assert_eq!(replay.warnings, [angzarr_ports::ReplayWarning::Resequenced]);
+    assert_eq!(replay.warnings, RESEQUENCED);
 }
 
 /// Decision 14.168 (event-receivers.md §4.2; C-1250): the replays one park
@@ -1284,25 +1349,28 @@ fn held_replays_run_in_the_order_they_were_asked_for() {
     let [earlier, later, parked] = kept_all(&keeping).try_into().expect("three letters");
     for (letter, t) in [(&later, 30), (&earlier, 31)] {
         let held = (parking.replay_dead_letter(&keeping.store, letter.id, &at(t))).ready();
-        assert_eq!(held.unwrap().answer.replay.outcome, ReplayOutcome::Pending);
+        assert_eq!(
+            held.unwrap().replay.unwrap().outcome(),
+            WireOutcome::Pending
+        );
     }
     let deleted = (parking.delete_dead_letter(&keeping.store, parked.id, &at(32))).ready();
-    assert!(matches!(deleted.unwrap().caught_up, Some(Ok(_))));
+    assert_eq!(deleted.unwrap(), crate::toys::removed());
     assert_eq!(keeping.recorded(), [3, 2], "asked-for order");
     for letter in [&earlier, &later] {
         let ran = parking
             .dead_letter(&keeping.store, letter.id)
             .ready()
             .unwrap();
-        let outcomes: Vec<_> = ran.replays.iter().map(|r| r.outcome).collect();
-        assert_eq!(outcomes, [ReplayOutcome::Applied], "{ran:?}");
+        let outcomes: Vec<_> = ran.replays.iter().map(|r| r.outcome()).collect();
+        assert_eq!(outcomes, [WireOutcome::Applied], "{ran:?}");
     }
 }
 
 /// The reason code of `replay`'s why.
-fn why_code(replay: &angzarr_ports::Replay) -> &str {
+fn why_code(replay: &DeadLetterReplay) -> &str {
     match &replay.why {
-        Some(Why::Reason(why)) => &why.code,
+        Some(ReplayWhy::Reason(why)) => &why.code,
         other => panic!("a reason: {other:?}"),
     }
 }
@@ -1327,13 +1395,13 @@ fn a_resequenced_replay_of_a_purged_event_is_refused() {
     };
     EventStore::write(&keeping.store, write).ready().unwrap();
     let reacts = keeping.keeper.reacts.load(SeqCst);
-    let replay = keeping.replay(keeping.letter().id, 30).replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Failed);
+    let replay = keeping.replay(keeping.letter().id, 30);
+    assert_eq!(replay.outcome(), WireOutcome::Failed);
     assert_eq!(
         why_code(&replay),
         "ANGZARR_REASON_REPLAY_NOT_RESEQUENCEABLE"
     );
-    let Some(Why::Reason(why)) = &replay.why else {
+    let Some(ReplayWhy::Reason(why)) = &replay.why else {
         unreachable!()
     };
     let check = (why.typed_args.iter()).find(|arg| arg.name == "check");
@@ -1365,8 +1433,8 @@ fn a_resequenced_replay_on_an_ended_edition_is_refused() {
     .ready()
     .expect("ended");
     let reacts = keeping.keeper.reacts.load(SeqCst);
-    let replay = keeping.replay(letter.id, 30).replay;
-    assert_eq!(replay.outcome, ReplayOutcome::Failed);
+    let replay = keeping.replay(letter.id, 30);
+    assert_eq!(replay.outcome(), WireOutcome::Failed);
     assert_eq!(why_code(&replay), "ANGZARR_REASON_EDITION_ENDED");
     assert_eq!(
         keeping.keeper.reacts.load(SeqCst),
@@ -1401,11 +1469,11 @@ fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() 
     assert_eq!(keeping.keeper.translations.load(SeqCst), 1);
     keeping.keeper.translating_fails.store(false, SeqCst);
     let first = keeping.replay(letter.id, 30);
-    assert_eq!(first.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(first.outcome(), WireOutcome::Applied);
     assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "run again");
     assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked");
     let again = keeping.replay(letter.id, 31);
-    assert_eq!(again.replay.outcome, ReplayOutcome::Duplicate);
+    assert_eq!(again.outcome(), WireOutcome::Duplicate);
     assert_eq!(keeping.keeper.translations.load(SeqCst), 2, "not run again");
     assert_eq!(keeping.recorded(), [TRANSLATED], "never booked twice");
     let reacts = keeping.keeper.reacts.load(SeqCst);
@@ -1423,7 +1491,7 @@ fn a_refusal_letters_replay_runs_the_callback_again_and_sends_its_answer_once() 
         2,
         "the callback not run again"
     );
-    assert_eq!(keeping.letter().replays, [first.replay, again.replay]);
+    assert_eq!(keeping.got(letter.id).replays, [first, again]);
 }
 
 /// The ledger's one stream.
@@ -1461,8 +1529,8 @@ fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lan
     assert!(parked(), "held");
     assert_eq!(position(&keeping.store, "keeper", &account), trigger + 1);
     let failed = keeping.replay(letter.id, 30);
-    assert_eq!(failed.replay.outcome, ReplayOutcome::Failed);
-    let Some(Why::Reason(reason)) = &failed.replay.why else {
+    assert_eq!(failed.outcome(), WireOutcome::Failed);
+    let Some(ReplayWhy::Reason(reason)) = &failed.why else {
         panic!("a reason: {failed:?}");
     };
     assert!(
@@ -1476,7 +1544,7 @@ fn a_held_refusal_letters_replay_moves_the_position_past_its_trigger_once_it_lan
     assert!(parked(), "still held");
     keeping.keeper.translating_fails.store(false, SeqCst);
     let landed = keeping.replay(letter.id, 31);
-    assert_eq!(landed.replay.outcome, ReplayOutcome::Applied);
+    assert_eq!(landed.outcome(), WireOutcome::Applied);
     assert_eq!(keeping.recorded(), [TRANSLATED], "its answer booked once");
     assert!(!parked(), "released");
     assert_eq!(
@@ -1506,7 +1574,7 @@ fn refusal_letter_edited(keeping: &Keeping, edit: impl FnOnce(&mut DeadLetter)) 
     let _failed = (kernel.handle::<Account, _>(&keeping.store, refused, &at(20))).ready();
     let kept = keeping.letter();
     let deleted = (kernel.delete_dead_letter(&keeping.store, kept.id, &at(21))).ready();
-    assert_eq!(deleted.unwrap().answer, crate::toys::removed());
+    assert_eq!(deleted.unwrap(), crate::toys::removed());
     keeping.keeper.translating_fails.store(false, SeqCst);
     let mut letter = kept.letter;
     edit(&mut letter);
@@ -1543,19 +1611,15 @@ fn a_refusal_letter_with_no_trigger_runs_its_callback_and_moves_nothing() {
     let passed = position(&keeping.store, "keeper", &account);
     let translations = keeping.keeper.translations.load(SeqCst);
     let cited = keeping.replay(id, 30);
-    assert_eq!(cited.replay.outcome, ReplayOutcome::Failed, "{cited:?}");
-    let Some(Why::Reason(reason)) = &cited.replay.why else {
+    assert_eq!(cited.outcome(), WireOutcome::Failed, "{cited:?}");
+    let Some(ReplayWhy::Reason(reason)) = &cited.why else {
         panic!("a reason: {cited:?}");
     };
     assert_eq!(reason.code, "ANGZARR_REASON_CAUSE_NOT_IN_BOOK");
     assert!(keeping.recorded().is_empty(), "nothing booked");
     keeping.keeper.accepting.store(true, SeqCst);
     let accepted = keeping.replay(id, 31);
-    assert_eq!(
-        accepted.replay.outcome,
-        ReplayOutcome::Applied,
-        "{accepted:?}"
-    );
+    assert_eq!(accepted.outcome(), WireOutcome::Applied, "{accepted:?}");
     assert_eq!(
         keeping.keeper.translations.load(SeqCst),
         translations + 2,
@@ -1629,10 +1693,7 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
     let kernel = crate::Driven::new(Kernel::new(&beside).on_retryable(no_retries()));
     let account = cover("account", 1);
     let keeper_at = position(&keeping.store, "keeper", &account);
-    let kept = kernel
-        .list_dead_letters(&keeping.store, None, usize::MAX)
-        .ready()
-        .unwrap();
+    let kept = kept_in(&keeping.store);
     assert_eq!(kept.len(), 3, "{kept:?}");
     let (reacts, translations) = (
         keeping.keeper.reacts.load(SeqCst),
@@ -1644,11 +1705,11 @@ fn a_letter_whose_component_runs_as_another_kind_is_replayed_failed_receiver_unk
             .replay_dead_letter(&keeping.store, letter.id, &at(30))
             .ready();
         let replay = match replayed {
-            Ok(replayed) => replayed.answer.replay,
+            Ok(replayed) => replayed.replay.expect("the replay recorded"),
             Err(error) => panic!("{}: the call succeeds: {error:?}", named.source_component),
         };
-        assert_eq!(replay.outcome, ReplayOutcome::Failed, "{named:?}");
-        let Some(Why::Reason(reason)) = &replay.why else {
+        assert_eq!(replay.outcome(), WireOutcome::Failed, "{named:?}");
+        let Some(ReplayWhy::Reason(reason)) = &replay.why else {
             panic!("a reason: {replay:?}");
         };
         let report = reason.to_report();

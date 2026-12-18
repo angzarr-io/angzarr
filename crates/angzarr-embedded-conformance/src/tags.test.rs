@@ -101,12 +101,14 @@ const NO_CORRELATION_READS: Tag = Tag {
 
 /// The DLQ admin in process: angzarr-embedded answers its calls as the
 /// kernel's (`Kernel::list_dead_letters`, `dead_letter`,
-/// `delete_dead_letter`, `replay_dead_letter`), not as DlqAdminService, so
-/// it has no caller to deny, keeps no publisher's DeadLetterEnvelope, and
-/// pages by id with no filter or page token to parse.
+/// `delete_dead_letter`, `replay_dead_letter`), each with DlqAdminService's
+/// message, but not as the service, so it has no caller to deny, keeps no
+/// publisher's DeadLetterEnvelope (its payload is the kept letter
+/// enveloped, with no captured stack), and pages by id with no filter or
+/// page token to parse.
 const DLQ_ADMIN_IN_PROCESS: Tag = Tag {
     name: "divergence_dlq_admin_in_process",
-    why: "the DLQ admin is the kernel's, in process, not DlqAdminService: no caller to deny, no DeadLetterEnvelope, no filter or page token (it pages by id)",
+    why: "the DLQ admin is the kernel's, in process, answering DlqAdminService's messages but not as the service: no caller to deny, no publisher's DeadLetterEnvelope (the kept letter enveloped, no stack), no filter or page token (it pages by id)",
 };
 
 /// A replay reaches an event handler the registry runs; a handler a bus

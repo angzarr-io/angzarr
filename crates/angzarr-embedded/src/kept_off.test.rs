@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use angzarr_bus::Bus as _;
 use angzarr_ports::faulty::{FaultyStore, PositionTouch};
-use angzarr_ports::ReplayOutcome;
 use angzarr_router::router::DynProjectorHandler;
 
 use super::*;
@@ -204,7 +203,7 @@ impl ParkedView {
 
     /// The one letter the store keeps.
     fn letter(&self, store: &FaultyStore<MemoryStore>) -> angzarr_ports::KeptLetter {
-        let kept = (self.bare().list_dead_letters(store, None, usize::MAX))
+        let kept = (crate::DeadLetterStore::kept_letters(store, None, usize::MAX))
             .ready()
             .unwrap();
         let [letter] = kept.as_slice() else {
@@ -245,7 +244,11 @@ fn a_dead_letter_replay_keeps_off_the_store_position() {
     let replayed = (parked.bare().replay_dead_letter(&store, letter.id, &at(50))).ready();
     untouched(&store, "dlq replay");
     let replayed = replayed.expect("replayed");
-    assert_eq!(replayed.answer.replay.outcome, ReplayOutcome::Applied);
+    let replay = replayed.replay.expect("the replay recorded");
+    assert_eq!(
+        replay.outcome(),
+        angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied
+    );
     assert_eq!(parked.viewed.view(&cover("account", 1)), [0, 1, 2]);
 }
 
@@ -259,7 +262,7 @@ fn a_dead_letter_delete_keeps_off_the_store_position() {
     let letter = parked.letter(&store);
     let deleted = (parked.bare().delete_dead_letter(&store, letter.id, &at(50))).ready();
     untouched(&store, "dlq delete");
-    assert_eq!(deleted.expect("deleted").answer, crate::toys::removed());
+    assert_eq!(deleted.expect("deleted"), crate::toys::removed());
 }
 
 /// Why: a purge's tombstone is handed to the projector as any event, from

@@ -924,8 +924,9 @@ fn a_dead_letter_delete_advances_a_self_positioned_projector_past_its_letter() {
     let [letter] = kept.as_slice() else {
         panic!("one letter parks it: {kept:?}");
     };
-    let deleted = (kernel().delete_dead_letter(&store, letter.id, &at(50))).ready();
-    assert_eq!(deleted.expect("deleted").answer, crate::toys::removed());
+    let id = angzarr_ports::LetterId(letter.id as u64);
+    let deleted = (kernel().delete_dead_letter(&store, id, &at(50))).ready();
+    assert_eq!(deleted.expect("deleted"), crate::toys::removed());
     let stream = cover("account", 1);
     assert_eq!(
         viewed.db().advanced,

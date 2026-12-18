@@ -1418,23 +1418,16 @@ fn under_skip_a_call_reacts_to_its_own_event_after_a_passed_catch_up() {
 /// Every letter `store` keeps about `stream` deleted through `kernel`'s
 /// DLQ admin, as an operator deletes it (decision 14.168: the position
 /// moved past its event, its park mark gone, its handler's halt read from
-/// the marks left and, lifted, the handler caught up). What the last
-/// delete caught up.
-fn delete_letters(
-    kernel: &Kernel<'_>,
-    store: &MemoryStore,
-    stream: &crate::v1::Cover,
-) -> Option<Vec<crate::toys::StreamCatchUp>> {
-    let kept = kernel.list_dead_letters(store, None, usize::MAX).ready();
-    let mut caught = None;
+/// the marks left and, lifted, the handler caught up).
+fn delete_letters(kernel: &Kernel<'_>, store: &MemoryStore, stream: &crate::v1::Cover) {
+    let kept = crate::DeadLetterStore::kept_letters(store, None, usize::MAX).ready();
     for letter in kept.unwrap() {
         if &letter.letter.stream != stream {
             continue;
         }
         let deleted = kernel.delete_dead_letter(store, letter.id, &at(40)).ready();
-        caught = deleted.unwrap().caught_up.map(Result::unwrap);
+        assert_eq!(deleted.unwrap(), crate::toys::removed());
     }
-    caught
 }
 
 /// Decision 14.176 (C-1162): a halt is read from the parked streams and
@@ -1481,12 +1474,7 @@ fn a_halt_lifts_once_the_parked_streams_are_back_within_the_bound() {
         "halted: account 3's deposit dropped"
     );
 
-    let caught = delete_letters(&running, &store, &cover("account", 1));
-    let caught = caught.expect("the halt lifted: caught up");
-    assert!(
-        (caught.iter()).any(|c| c.cover == Some(cover("account", 3))),
-        "every stream it is behind on: {caught:?}"
-    );
+    delete_letters(&running, &store, &cover("account", 1));
     assert!(
         !running.halted("unlucky", 1),
         "one parked, within the bound"

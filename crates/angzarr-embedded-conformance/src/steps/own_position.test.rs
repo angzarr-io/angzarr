@@ -753,22 +753,22 @@ async fn letter_ids(w: &Coordinator, name: &str) -> Vec<angzarr_embedded::angzar
     let kernel = w.kernel(&registry);
     let listed = kernel.list_dead_letters(&w.store, None, usize::MAX).await;
     (listed.expect("listed").into_iter())
-        .filter(|kept| kept.letter.letter.source_component == name)
-        .map(|kept| kept.id)
+        .filter(|stored| stored.source_component == name)
+        .map(|stored| angzarr_embedded::angzarr_ports::LetterId(stored.id as u64))
         .collect()
 }
 
 /// The sequence `name`'s one letter is at.
 async fn parked_sequence(w: &Coordinator, name: &str) -> u64 {
-    let kept = one_letter(w, name).await;
-    match kept.letter.at {
-        angzarr_embedded::angzarr_ports::DeadLetterAt::Sequence(at) => at,
-        other => panic!("a letter of events: {other:?}"),
-    }
+    let stored = one_letter(w, name).await;
+    stored.sequence.expect("a letter of events")
 }
 
 /// `name`'s one letter, as the DLQ admin reads it.
-async fn one_letter(w: &Coordinator, name: &str) -> angzarr_embedded::angzarr_ports::KeptLetter {
+async fn one_letter(
+    w: &Coordinator,
+    name: &str,
+) -> angzarr_proto_transport_distributed::v1::StoredDeadLetter {
     let [id] = letter_ids(w, name).await[..] else {
         panic!("one letter of {name}");
     };
@@ -1046,8 +1046,8 @@ async fn replay_settled(w: &mut Coordinator) {
         .name
         .clone();
     let kept = one_letter(w, &name).await;
-    let outcomes: Vec<_> = kept.replays.iter().map(|replay| replay.outcome).collect();
-    let applied = angzarr_embedded::angzarr_ports::ReplayOutcome::Applied;
+    let outcomes: Vec<_> = kept.replays.iter().map(|replay| replay.outcome()).collect();
+    let applied = angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied;
     assert_eq!(outcomes, [applied], "{kept:?}");
     assert_eq!(kept.parks, None, "the stream released: {kept:?}");
 }

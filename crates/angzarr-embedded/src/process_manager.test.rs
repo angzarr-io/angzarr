@@ -2304,8 +2304,8 @@ fn under_skip_a_call_manages_its_own_event_after_a_passed_catch_up() {
 }
 
 /// The one letter `store` keeps.
-fn one_kept(kernel: &Kernel<'_>, store: &MemoryStore) -> crate::angzarr_ports::KeptLetter {
-    let kept = (kernel.list_dead_letters(store, None, usize::MAX))
+fn one_kept(store: &MemoryStore) -> crate::angzarr_ports::KeptLetter {
+    let kept = (crate::DeadLetterStore::kept_letters(store, None, usize::MAX))
         .ready()
         .unwrap();
     let [letter] = kept.as_slice() else {
@@ -2332,7 +2332,7 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
     let kernel = skipping(&registry, &log);
     let open = to_account(AccountCmd::Open, 1, None);
     let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
-    let letter = one_kept(&kernel, &store);
+    let letter = one_kept(&store);
     let passed = position(&store, NAME, &cover("account", 1));
     assert!(
         pages(&store, &instance(None)).is_empty(),
@@ -2341,14 +2341,15 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
     let replayed = (kernel.replay_dead_letter(&store, letter.id, &at(30)))
         .ready()
         .unwrap()
-        .answer;
+        .replay
+        .expect("the replay recorded");
     assert_eq!(
-        replayed.replay.outcome,
-        crate::angzarr_ports::ReplayOutcome::Applied
+        replayed.outcome(),
+        angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied
     );
     assert_eq!(
-        replayed.replay.warnings,
-        [crate::angzarr_ports::ReplayWarning::Resequenced],
+        replayed.warnings,
+        [angzarr_proto_transport_distributed::v1::ReplayWarning::Resequenced as i32],
         "below its position: resequenced (C-1248)"
     );
     assert_eq!(handed.lock().unwrap().len(), 2, "handed once more");
@@ -2367,7 +2368,8 @@ fn a_passed_process_manager_letters_replay_runs_its_step_once() {
         .unwrap();
     assert_eq!(handed.lock().unwrap().len(), 3, "the deposit alone");
     assert_eq!(pages(&store, &instance(None)).len(), 2);
-    assert_eq!(one_kept(&kernel, &store).replays, [replayed.replay]);
+    let got = kernel.dead_letter(&store, letter.id).ready().unwrap();
+    assert_eq!(got.replays, [replayed], "as recorded");
 }
 
 /// Decision 14.168 (event-receivers.md §4.1; C-1246): a resequenced
@@ -2388,18 +2390,21 @@ fn a_resequenced_replay_its_start_rule_refuses_is_recorded_pm_no_instance() {
     let kernel = skipping(&registry, &log);
     let open = to_account(AccountCmd::Open, 1, None);
     let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
-    let letter = one_kept(&kernel, &store);
+    let letter = one_kept(&store);
     let (restarted, handed) = registered(DEPOSITED, Answers::default());
     let kernel = skipping(&restarted, &log);
     let replayed = (kernel.replay_dead_letter(&store, letter.id, &at(30)))
         .ready()
         .unwrap()
-        .answer;
+        .replay
+        .expect("the replay recorded");
     assert_eq!(
-        replayed.replay.outcome,
-        crate::angzarr_ports::ReplayOutcome::Failed
+        replayed.outcome(),
+        angzarr_proto_transport_distributed::v1::ReplayOutcome::Failed
     );
-    let Some(crate::v1::angzarr_dead_letter::Why::Reason(why)) = &replayed.replay.why else {
+    let Some(angzarr_proto_transport_distributed::v1::dead_letter_replay::Why::Reason(why)) =
+        &replayed.why
+    else {
         panic!("a reason: {replayed:?}");
     };
     assert_eq!(why.code, "ANGZARR_REASON_PM_NO_INSTANCE");
@@ -2430,7 +2435,7 @@ fn a_process_managers_refusal_letters_replay_runs_the_callback_once() {
     let kernel = skipping(&registry, &log);
     let open = to_account(AccountCmd::Open, 1, None);
     let _failed = kernel.handle::<Account, _>(&store, open, &at(1)).ready();
-    let letter = one_kept(&kernel, &store);
+    let letter = one_kept(&store);
     assert!(
         matches!(
             letter.letter.letter.payload,
@@ -2443,10 +2448,11 @@ fn a_process_managers_refusal_letters_replay_runs_the_callback_once() {
     let replayed = (kernel.replay_dead_letter(&store, letter.id, &at(30)))
         .ready()
         .unwrap()
-        .answer;
+        .replay
+        .expect("the replay recorded");
     assert_eq!(
-        replayed.replay.outcome,
-        crate::angzarr_ports::ReplayOutcome::Applied
+        replayed.outcome(),
+        angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied
     );
     let handed = refusals.lock().unwrap().clone();
     assert_eq!(handed.len(), 2, "run again");
@@ -2465,7 +2471,8 @@ fn a_process_managers_refusal_letters_replay_runs_the_callback_once() {
         .ready()
         .unwrap();
     assert_eq!(refusals.lock().unwrap().len(), 2, "not run again");
-    assert_eq!(one_kept(&kernel, &store).replays, [replayed.replay]);
+    let got = kernel.dead_letter(&store, letter.id).ready().unwrap();
+    assert_eq!(got.replays, [replayed], "as recorded");
 }
 
 // ------------------------------------------- snapshots (decision 14.166)
@@ -2673,14 +2680,15 @@ async fn a_parked_process_managers_letter_replays_on_the_bus() {
     let driven = crate::Driven::serving(kernel);
     let open = to_account(AccountCmd::Open, 1, None);
     let _answered = driven.handle::<Account, _>(&store, open, &at(1)).await;
-    let letter = one_kept(&driven, &store);
+    let letter = one_kept(&store);
     assert_eq!(position(&store, NAME, &cover("account", 1)), 0, "parked");
     let sampled = at(30);
     let replayed = driven.replay_dead_letter(&store, letter.id, &sampled);
-    let replayed = replayed.await.unwrap().answer;
+    let replayed = replayed.await.unwrap().replay;
+    let replayed = replayed.expect("the replay recorded");
     assert_eq!(
-        replayed.replay.outcome,
-        crate::angzarr_ports::ReplayOutcome::Applied
+        replayed.outcome(),
+        angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied
     );
     assert_eq!(handed.lock().unwrap().len(), 2, "handed once more");
     assert_eq!(pages(&store, &instance(None)).len(), 1, "its event, once");

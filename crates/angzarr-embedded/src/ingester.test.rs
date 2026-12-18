@@ -1056,10 +1056,7 @@ fn deleting_the_letter_moves_the_ingester_past_its_record_and_releases_the_feed(
 
     let deleted = kernel.delete_dead_letter(&store, letter, &sampled).ready();
 
-    assert_eq!(
-        deleted.map(|released| released.answer),
-        Ok(crate::toys::removed())
-    );
+    assert_eq!(deleted, Ok(crate::toys::removed()));
     assert_eq!(db.lock().unwrap().held, Some(3), "past pi_3");
     assert_eq!(store.feed_park_marks(INGESTER).ready(), Ok(vec![]));
     let asked = db.lock().unwrap().calls.len();
@@ -1172,8 +1169,13 @@ fn a_replay_that_lands_moves_the_ingester_past_its_record_and_releases_the_feed(
 
     let replayed = kernel.replay_dead_letter(&store, letter, &sampled).ready();
 
-    let outcome = replayed.map(|released| released.answer.replay.outcome);
-    assert_eq!(outcome, Ok(angzarr_ports::ReplayOutcome::Applied));
+    let outcome = replayed.map(|replayed| replayed.replay.map(|replay| replay.outcome()));
+    assert_eq!(
+        outcome,
+        Ok(Some(
+            angzarr_proto_transport_distributed::v1::ReplayOutcome::Applied
+        ))
+    );
     assert_eq!(recorded(&store), ["pi_4"]);
     assert_eq!(db.lock().unwrap().held, Some(4), "past pi_4");
     assert_eq!(store.feed_park_marks(INGESTER).ready(), Ok(vec![]));
