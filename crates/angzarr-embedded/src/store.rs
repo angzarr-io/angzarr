@@ -575,6 +575,34 @@ impl<S: Store> StorePort<'_, S> {
         self.park_letters(trigger, None).await
     }
 
+    /// The dead letters raised since the last write that kept any, placed
+    /// where each names (none is raised on a trigger), `owner`'s parking
+    /// `feed` in the same write (decision 14.173: an ingester's PARK is
+    /// state written with the failure's letter): another component's each
+    /// in its own write first.
+    pub(crate) async fn park_feed(
+        &mut self,
+        owner: &str,
+        feed: angzarr_ports::FeedPark<'_>,
+    ) -> Result<(), StoreError> {
+        let letters = self.letters.place(None);
+        let (own, others): (Vec<DeadLetter>, Vec<DeadLetter>) =
+            (letters.into_iter()).partition(|letter| letter.letter.source_component == owner);
+        write_owned_letters(self.store, &others).await?;
+        if own.is_empty() {
+            return Ok(());
+        }
+        let parks: Vec<angzarr_ports::FeedPark<'_>> = (0..own.len())
+            .map(|letter| angzarr_ports::FeedPark { letter, ..feed })
+            .collect();
+        let write = Write {
+            dead_letters: &own,
+            feed_parks: &parks,
+            ..Write::by(owner)
+        };
+        self.store.write(write).await.map(drop)
+    }
+
     /// [`StorePort::write_letters`] where no caller is left to answer its
     /// failure: each letter of a write the store refused, and of every
     /// write after it, which is not tried, is logged as not kept

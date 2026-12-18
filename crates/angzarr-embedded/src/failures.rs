@@ -331,6 +331,12 @@ impl RuntimeMemory {
         self.changed.wait()
     }
 
+    /// Wakes every [`RuntimeMemory::changed`] wait: a feed park mark let
+    /// go of (decision 14.173), which a serve holding the feed waits on.
+    pub(crate) fn feed_released(&self) {
+        self.changed.notify();
+    }
+
     /// Wakes every [`RuntimeMemory::changed`] wait when `moved`.
     fn moved(&self, moved: bool) {
         if moved {

@@ -24,7 +24,10 @@
 //! lifts when no park mark holds the handler any more, and the handler is
 //! then caught up on the released letter's stream ([`Released`]). A letter
 //! leaves its park mark when a replay of it lands or when it is deleted
-//! (decision 14.168).
+//! (decision 14.168). An ingester's letter that parks its feed (decision
+//! 14.173) moves the ingester past its record first, by its delete or by a
+//! replay that lands, so the record is never read again; then the feed's
+//! mark goes with it, and a serve holding the feed reads it again.
 
 use std::fmt;
 
@@ -34,8 +37,8 @@ use crate::Outbox;
 use angzarr_bus::Positions as _;
 
 use angzarr_ports::{
-    Against, CountsAgainst, DeadLetterAt, DeadLetterStore, KeptLetter, LetterId, ListStreams, Mark,
-    Processed, Replay, ReplayOutcome, ReplayWarning, Write,
+    Against, CountsAgainst, DeadLetterAt, DeadLetterStore, FeedParkMark, KeptLetter, LetterId,
+    ListStreams, Mark, Processed, Replay, ReplayOutcome, ReplayWarning, Write,
 };
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, ComponentKind};
@@ -224,6 +227,13 @@ impl<'k> Kernel<'k> {
         // which its advance answers as done), and the letter is removed
         // alone.
         let tracked = self.kept(handler).is_none();
+        // An ingester's parked feed (decision 14.173): the ingester moved
+        // past the letter's record before the letter, and the feed's mark
+        // with it, goes, so the record is never read again.
+        let feed = self.parked_feed(store, &kept).await?;
+        if let Some(mark) = &feed {
+            self.pass_feed(store, handler, mark).await?;
+        }
         if let (Some(kept_by), Some(held)) = (self.kept(handler), &held) {
             let identity = store.identity().await.map_err(unavailable)?;
             let moved = (held.position, held.past);
@@ -244,6 +254,9 @@ impl<'k> Kernel<'k> {
             ..Write::by(handler)
         };
         store.write(write).await.map_err(unavailable)?;
+        if feed.is_some() {
+            self.memory.feed_released();
+        }
         // The letter left its park mark with it (decision 14.168): the
         // stream it parked is released, as is one its position stayed at.
         let caught_up = match held.is_some() || kept.parks.is_some() {
@@ -311,9 +324,21 @@ impl<'k> Kernel<'k> {
             Some(_) if handled => landed(ReplayOutcome::Duplicate, sampled),
             Some(_) => self.redeliver(store, &kept, sampled).await?,
         };
+        // A landed replay of an ingester's parked feed's letter: the
+        // ingester moved past its record before the mark is let go of.
+        let feed = match replay.outcome.landed() && !handled {
+            true => self.parked_feed(store, &kept).await?,
+            false => None,
+        };
+        if let Some(mark) = &feed {
+            self.pass_feed(store, handler, mark).await?;
+        }
         let recorded = store.record_replay(id, &replay).await;
         if !recorded.map_err(unavailable)? {
             return Err(DlqAdminError::NotFound { id });
+        }
+        if feed.is_some() {
+            self.memory.feed_released();
         }
         // A second replay released nothing: the first one did. A landed
         // one took its letter out of its park mark (decision 14.168).
@@ -329,6 +354,36 @@ impl<'k> Kernel<'k> {
             replay,
         };
         Ok(Released { answer, caught_up })
+    }
+
+    /// The feed park mark `kept` is in, its component's (an ingester's,
+    /// decision 14.173), if it parks a feed.
+    async fn parked_feed<S: DeadLetterStore>(
+        &self,
+        store: &S,
+        kept: &KeptLetter,
+    ) -> Result<Option<FeedParkMark>, DlqAdminError> {
+        let owner = kept.letter.letter.source_component.as_str();
+        let marks = store.feed_park_marks(owner).await.map_err(unavailable)?;
+        Ok((marks.into_iter()).find(|mark| mark.letters.contains(&kept.id)))
+    }
+
+    /// Ingester `name` moved past the record its parked feed's letter is
+    /// about (`mark`; [`crate::ingester::pass_parked`]), asked under the
+    /// store's identity. An ingester this runtime does not run is asked
+    /// nothing: it reads the record again once its feed is released.
+    async fn pass_feed<S: Store>(
+        &self,
+        store: &S,
+        name: &str,
+        mark: &FeedParkMark,
+    ) -> Result<(), DlqAdminError> {
+        let Some(entry) = self.registry.ingester(name) else {
+            return Ok(());
+        };
+        let identity = store.identity().await.map_err(unavailable)?;
+        let passed = crate::ingester::pass_parked(entry, mark, identity).await;
+        passed.map_err(unavailable)
     }
 
     /// `kept` redelivered, by its payload: the replay it came to.

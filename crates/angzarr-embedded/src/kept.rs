@@ -210,7 +210,7 @@ fn as_mark(held: cpb::StreamPosition) -> Option<(Cover, u64)> {
 /// listing, which names its stream in the fault's `stream` arg), as a
 /// tracker reports it: a sequencing fault as the store's own of that kind
 /// ([`sequencing`]); any other as [`unlisted`].
-fn faulted(name: &str, stream: Option<&Cover>, error: &CodedError) -> StoreError {
+pub(crate) fn faulted(name: &str, stream: Option<&Cover>, error: &CodedError) -> StoreError {
     sequencing(name, stream, error).unwrap_or_else(|| unlisted(error))
 }
 

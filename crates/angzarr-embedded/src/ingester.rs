@@ -44,8 +44,18 @@
 //!   is dead-lettered (rejected_fact, the ingester its component) and
 //!   follows its failure setting ([`OnHandlerFailure`](super::OnHandlerFailure)):
 //!   SKIP advances the feed past it and goes on; PARK advances the feed to
-//!   the record before it and reads it no more; HALT parks it and ends
-//!   the serve. A feed parked is held in the serve's memory only.
+//!   the record before it and parks it there, the rest of the ingester's
+//!   feeds read on; HALT parks it and ends the serve.
+//!
+//! A park is durable: the letter and the feed's park mark (the store's
+//! [`FeedParkMark`]: where the ingester holds the feed and the position
+//! past the record) are kept in one write, so a serve started over the
+//! same store reads none of a feed parked, and halts at once when its
+//! parked feeds reach its failure setting's halt. A feed is read again
+//! once its mark is empty: its letter deleted through the DLQ admin, which
+//! moves the ingester past the record first, so it is never read again,
+//! or replayed to a landing. A serve holding a parked feed reads it again
+//! as soon as the mark is let go of, from where the ingester then is.
 
 use std::future::Future;
 use std::pin::pin;
@@ -54,7 +64,7 @@ use std::task::Poll;
 
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_coordinator_base::rules;
-use angzarr_ports::{BoxFuture, MaybeSync, Store, StoreError};
+use angzarr_ports::{BoxFuture, FeedPark, FeedParkMark, MaybeSync, Store, StoreError};
 use angzarr_proto::v1::{Cover, FactOrigin, ReferenceBook};
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
@@ -126,8 +136,15 @@ pub enum Ingesting<'a> {
         feed: &'a str,
         error: &'a CodedError,
     },
-    /// A feed parked by the ingester's bug: read no more by this serve.
+    /// A feed parked by the ingester's bug, now or by a serve before
+    /// (its park mark): read no more until its letter is let go of.
     Parked { feed: &'a str },
+    /// A parked feed's mark let go of: it is read again from where the
+    /// ingester is.
+    Released { feed: &'a str },
+    /// The ingester's feed park marks could not be read: read again after
+    /// the retry delay, no parked feed read meanwhile.
+    MarksUnread { error: &'a StoreError },
     /// The ingester halted: no feed of it is read.
     Halted,
 }
@@ -244,16 +261,100 @@ impl<'h, S: Store> Ingest<'h, S> {
             parked: AtomicUsize::new(0),
             report: &report,
         };
-        if let Some(positions) = self.positions(&on).await {
-            let feeds: Vec<BoxFuture<'_, ()>> = (positions.into_iter())
-                .map(|held| Box::pin(self.feed(&on, held.feed, held.cursor)) as BoxFuture<'_, ()>)
-                .collect();
-            every(feeds).await;
+        if let Some(parked) = self.restarted(&on).await {
+            if let Some(positions) = self.positions(&on).await {
+                let feeds: Vec<BoxFuture<'_, ()>> = (positions.into_iter())
+                    .map(|held| {
+                        let parks = parked.contains(&held.feed);
+                        Box::pin(self.feed(&on, held.feed, (held.cursor, parks)))
+                            as BoxFuture<'_, ()>
+                    })
+                    .collect();
+                every(feeds).await;
+            }
         }
         match on.stops.halted.is_fired() {
             true => Ok(Ingested::Halted),
             false => Ok(Ingested::Stopped),
         }
+    }
+
+    /// The feeds the ingester's park marks hold, as a serve before this one
+    /// left them: each reported parked and counted, and the ingester halted
+    /// when they reach its failure setting's halt (`None`, as when
+    /// stopped first). A failure to read them is reported, and they are
+    /// read again after the retry delay.
+    async fn restarted<R: Fn(&Ingesting<'_>)>(&self, on: &Serving<'_, R>) -> Option<Vec<String>> {
+        let mut attempt = 0_u32;
+        let marks = loop {
+            if on.stops.fired() {
+                return None;
+            }
+            match on.stops.until(self.marks(on.entry)).await? {
+                Ok(marks) => break marks,
+                Err(error) => (on.report)(&Ingesting::MarksUnread { error: &error }),
+            }
+            self.wait(&on.stops, attempt).await?;
+            attempt = attempt.saturating_add(1);
+        };
+        let parked: Vec<String> = marks.into_iter().map(|mark| mark.feed).collect();
+        for feed in &parked {
+            (on.report)(&Ingesting::Parked { feed });
+        }
+        on.parked.store(parked.len(), Ordering::SeqCst);
+        let setting = self.kernel.failure_setting(&on.entry.name);
+        if setting.halts_at(parked.len()) {
+            on.halt.fire();
+            (on.report)(&Ingesting::Halted);
+            return None;
+        }
+        Some(parked)
+    }
+
+    /// The ingester's feed park marks: none from a store that keeps no
+    /// letters ([`EventStore::letter_reads`](angzarr_ports::EventStore::letter_reads)).
+    async fn marks(&self, entry: &IngesterEntry) -> Result<Vec<FeedParkMark>, StoreError> {
+        match self.store.letter_reads() {
+            Some(reads) => reads.feed_park_marks(&entry.name).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Parked `feed` held until its mark is let go of, then where the
+    /// ingester is in it, asked: `None` once stopped first, or for a feed
+    /// it no longer reads. Woken by the runtime's memory, which the DLQ
+    /// admin tells when it lets a mark go; a failure to read the marks is
+    /// reported, and they are read again after the retry delay.
+    async fn unparked<R: Fn(&Ingesting<'_>)>(
+        &self,
+        on: &Serving<'_, R>,
+        feed: &str,
+    ) -> Option<Option<cpb::FeedCursor>> {
+        let mut attempt = 0_u32;
+        loop {
+            if on.stops.fired() {
+                return None;
+            }
+            // Armed before the read, so a release between is not missed.
+            let changed = self.kernel.memory().changed();
+            match self.marks(on.entry).await {
+                Ok(marks) if !marks.iter().any(|mark| mark.feed == feed) => break,
+                Ok(_) => {
+                    on.stops.until(changed).await?;
+                    attempt = 0;
+                }
+                Err(error) => {
+                    (on.report)(&Ingesting::MarksUnread { error: &error });
+                    self.wait(&on.stops, attempt).await?;
+                    attempt = attempt.saturating_add(1);
+                }
+            }
+        }
+        on.parked.fetch_sub(1, Ordering::SeqCst);
+        (on.report)(&Ingesting::Released { feed });
+        let answered = self.positions(on).await?;
+        let at = answered.into_iter().find(|at| at.feed == feed)?;
+        Some(at.cursor)
     }
 
     /// The store's identity as an ask carries it.
@@ -298,15 +399,22 @@ impl<'h, S: Store> Ingest<'h, S> {
 
     /// One feed, `feed`, read from `held` until stopped: each read's facts
     /// recorded, then the feed advanced past them; a feed held read again
-    /// after the retry delay; a feed parked read no more.
+    /// after the retry delay; a feed `parked` (or parked here) read again
+    /// only once its mark is let go of ([`Ingest::unparked`]).
     async fn feed<R: Fn(&Ingesting<'_>)>(
         &self,
         on: &Serving<'_, R>,
         feed: String,
-        mut held: Option<cpb::FeedCursor>,
+        (mut held, mut parked): (Option<cpb::FeedCursor>, bool),
     ) {
         let mut attempt = 0_u32;
         while !on.stops.fired() {
+            if parked {
+                let Some(at) = self.unparked(on, &feed).await else {
+                    return;
+                };
+                (held, parked, attempt) = (at, false, 0);
+            }
             let request = cpb::ReadRequest {
                 feed: feed.clone(),
                 from: held.clone(),
@@ -330,10 +438,7 @@ impl<'h, S: Store> Ingest<'h, S> {
                     }
                     attempt = attempt.saturating_add(1);
                 }
-                Batch::Parked => {
-                    on.stops.until(std::future::pending::<()>()).await;
-                    return;
-                }
+                Batch::Parked => parked = true,
                 Batch::Stopped => return,
             }
         }
@@ -365,17 +470,14 @@ impl<'h, S: Store> Ingest<'h, S> {
                     let catalog = self.kernel.registry().catalog();
                     let component = Component::aggregate(catalog, &destination);
                     let lettered = (book, component, (&error, retries));
-                    if !self.lettered(on, feed, external_id, lettered).await {
+                    if !self.lettered(on, feed, external_id, lettered, None).await {
                         return Batch::Held;
                     }
                 }
                 Recorded::Wrong(error) => {
-                    let lettered = (book, Component::ingester(&on.entry.name), (&error, 0));
-                    if !self.lettered(on, feed, external_id, lettered).await {
-                        return Batch::Held;
-                    }
                     let wrong = (feed, &mut *held, (handled.clone(), after.clone()));
-                    if let Some(batch) = self.follow_setting(on, wrong).await {
+                    let letter = (book, external_id, &error);
+                    if let Some(batch) = self.follow_setting(on, wrong, letter).await {
                         return batch;
                     }
                 }
@@ -392,18 +494,20 @@ impl<'h, S: Store> Ingest<'h, S> {
     }
 
     /// The letter `lettered` holds (a fact, its component, its error and
-    /// its retries) of `feed`'s record `external_id`, kept and reported:
-    /// whether it was kept.
+    /// its retries) of `feed`'s record `external_id`, kept, with `park`'s
+    /// mark on the feed when it parks it, and reported: whether it was
+    /// kept.
     async fn lettered<R: Fn(&Ingesting<'_>)>(
         &self,
         on: &Serving<'_, R>,
         feed: &str,
         external_id: &str,
         (book, component, (error, retries)): (ReferenceBook, Component<'_>, (&KernelError, u32)),
+        park: Option<FeedPark<'_>>,
     ) -> bool {
         let now = Sampled::at(self.kernel.time()).now;
         let kept = (self.kernel)
-            .keep_fact_letter(self.store, (book, component), (error, retries), now)
+            .keep_fact_letter(self.store, (book, component), (error, retries), (now, park))
             .await;
         match kept {
             Ok(()) => {
@@ -425,11 +529,14 @@ impl<'h, S: Store> Ingest<'h, S> {
         }
     }
 
-    /// What the ingester's failure setting makes of its bug on `feed`, read
-    /// from `held`, `handled` past the facts before it, `after` past the
-    /// fact itself: SKIP advances past it (`None`: the batch goes on); PARK
-    /// advances to `handled` and parks the feed, halting the ingester past
-    /// its park bound; HALT parks the feed and halts it.
+    /// What the ingester's failure setting makes of its bug (`letter`: the
+    /// fact, its record's id and the error) on `feed`, read from `held`,
+    /// `handled` past the facts before it, `after` past the fact itself:
+    /// SKIP keeps its letter and advances past it (`None`: the batch goes
+    /// on); PARK advances to `handled`, then keeps its letter and parks the
+    /// feed in one write, halting the ingester past its park bound; HALT
+    /// parks the feed and halts it. Held when the letter is not kept or the
+    /// advance fails: read again, the letter raised again.
     async fn follow_setting<R: Fn(&Ingesting<'_>)>(
         &self,
         on: &Serving<'_, R>,
@@ -438,19 +545,31 @@ impl<'h, S: Store> Ingest<'h, S> {
             &mut Option<cpb::FeedCursor>,
             (Option<cpb::FeedCursor>, Option<cpb::FeedCursor>),
         ),
+        (book, external_id, error): (ReferenceBook, &str, &KernelError),
     ) -> Option<Batch> {
         let setting = self.kernel.failure_setting(&on.entry.name);
-        let past = match setting.mode {
-            OnHandlerFailure::Skip => after,
-            OnHandlerFailure::Park | OnHandlerFailure::Halt => handled,
-        };
-        if let Some(past) = past.filter(|past| Some(past) != held.as_ref()) {
-            if !self.advance(on, (feed, held), past).await {
+        let lettered = (book, Component::ingester(&on.entry.name), (error, 0));
+        if setting.mode == OnHandlerFailure::Skip {
+            if !self.lettered(on, feed, external_id, lettered, None).await {
                 return Some(Batch::Held);
             }
+            return self.advanced_to(on, (feed, held), after).await;
         }
-        if setting.mode == OnHandlerFailure::Skip {
-            return None;
+        // Advanced first: a crash before the park reads the record again.
+        if let Some(batch) = self.advanced_to(on, (feed, &mut *held), handled).await {
+            return Some(batch);
+        }
+        let park = FeedPark {
+            feed,
+            held: held.as_ref().map(|at| &at.cursor[..]),
+            past: after.as_ref().map(|at| &at.cursor[..]),
+            letter: 0,
+        };
+        if !self
+            .lettered(on, feed, external_id, lettered, Some(park))
+            .await
+        {
+            return Some(Batch::Held);
         }
         let parked = on.parked.fetch_add(1, Ordering::SeqCst) + 1;
         (on.report)(&Ingesting::Parked { feed });
@@ -460,6 +579,22 @@ impl<'h, S: Store> Ingest<'h, S> {
             return Some(Batch::Stopped);
         }
         Some(Batch::Parked)
+    }
+
+    /// `feed` advanced to `past` from `held` when it is elsewhere: `None`,
+    /// as when there is nowhere to move it, or [`Batch::Held`] when the
+    /// advance failed.
+    async fn advanced_to<R: Fn(&Ingesting<'_>)>(
+        &self,
+        on: &Serving<'_, R>,
+        (feed, held): (&str, &mut Option<cpb::FeedCursor>),
+        past: Option<cpb::FeedCursor>,
+    ) -> Option<Batch> {
+        let past = past.filter(|past| Some(past) != held.as_ref())?;
+        match self.advance(on, (feed, held), past).await {
+            true => None,
+            false => Some(Batch::Held),
+        }
     }
 
     /// `feed` advanced past `past` from `held`
@@ -568,6 +703,36 @@ impl<'h, S: Store> Ingest<'h, S> {
             page.fact_id = Some(angzarr_proto::ids::external_fact_id(&fact.external_id));
         }
         book
+    }
+}
+
+/// `entry` moved past the record its parked feed's letter is about: from
+/// `mark`'s held position to the one past the record
+/// (`IngesterService.Advance`), asked under the store's identity `store`.
+/// What a delete of the letter does first, so the record is never read
+/// again; an ingester at or past it already changes nothing. Nothing is
+/// asked for a mark with no position past its record. Its failure, as the
+/// store's ([`kept`](super::kept)'s: a sequencing fault, or unlisted).
+pub(crate) async fn pass_parked(
+    entry: &IngesterEntry,
+    mark: &FeedParkMark,
+    store: Option<angzarr_proto::uuid::Uuid>,
+) -> Result<(), StoreError> {
+    let Some(past) = &mark.past else {
+        return Ok(());
+    };
+    let cursor = |bytes: &Vec<u8>| cpb::FeedCursor {
+        cursor: bytes.clone().into(),
+    };
+    let request = cpb::FeedAdvanceRequest {
+        feed: mark.feed.clone(),
+        past: Some(cursor(past)),
+        held: mark.held.as_ref().map(cursor),
+        store: store.as_ref().map(super::kept::stamp),
+    };
+    match entry.handler.advance(&request).await {
+        Ok(_) => Ok(()),
+        Err(error) => Err(super::kept::faulted(&entry.name, None, &error)),
     }
 }
 

@@ -916,7 +916,11 @@ fn a_parked_feed_stays_parked_across_a_restart() {
     assert!(again.letters.is_empty(), "{:?}", again.letters);
     let parked = format!("{:?}", Ingesting::Parked { feed: FEED });
     assert!(again.reports.contains(&parked), "{:?}", again.reports);
-    assert_eq!(calls_since(&db, asked), ["positions"]);
+    let since = calls_since(&db, asked);
+    assert!(
+        !since.iter().any(|call| call.starts_with("read")),
+        "{since:?}"
+    );
     assert!(recorded(&store).is_empty());
     assert_eq!(db.lock().unwrap().held, Some(2));
 }
@@ -1046,4 +1050,46 @@ fn a_parked_feed_holds_only_itself() {
     assert_eq!(recorded(&store), second);
     let db = db.lock().unwrap();
     assert_eq!((db.held, db.second), (Some(2), Some(Some(4))));
+}
+
+/// WHY: a replay that lands lets the letter go as a delete does (decision
+/// 14.168, an ingester's by decision 14.173): the fact is recorded by the
+/// replay, the ingester moved past its record, and the feed released, so
+/// the record is never read again (it would be the ingester's bug again,
+/// lettered and parked anew).
+#[test]
+fn a_replay_that_lands_moves_the_ingester_past_its_record_and_releases_the_feed() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(3),
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let mut registry = registry();
+    let ingester = Payments { db: db.clone() };
+    let sends_nothing = ingester_descriptor(INGESTER, &[]);
+    (registry.described_ingester(sends_nothing, ingester)).unwrap();
+    let under = (OnHandlerFailure::Park, no_retries());
+    let parked = served_under(&store, &registry, &db, under);
+    assert_eq!(
+        parked.letters.len(),
+        1,
+        "pi_4 undeclared: {:?}",
+        parked.letters
+    );
+    let [letter] = ingester_letters(&store)[..] else {
+        panic!("one letter kept: {:?}", ingester_letters(&store));
+    };
+    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let sampled = crate::Sampled::at(kernel.time());
+
+    let replayed = kernel.replay_dead_letter(&store, letter, &sampled).ready();
+
+    let outcome = replayed.map(|released| released.answer.replay.outcome);
+    assert_eq!(outcome, Ok(angzarr_ports::ReplayOutcome::Applied));
+    assert_eq!(recorded(&store), ["pi_4"]);
+    assert_eq!(db.lock().unwrap().held, Some(4), "past pi_4");
+    assert_eq!(store.feed_park_marks(INGESTER).ready(), Ok(vec![]));
+    let again = served_under(&store, &registry, &db, under);
+    assert!(again.letters.is_empty(), "{:?}", again.letters);
+    assert_eq!(recorded(&store), ["pi_4"]);
 }

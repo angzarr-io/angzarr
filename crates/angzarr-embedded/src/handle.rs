@@ -560,18 +560,25 @@ impl<'k> Kernel<'k> {
     /// `error` after `retries` retries ([`write_at_cap`]), in `store`,
     /// stamped `now`: written to the kernel's log at once (alerted), then
     /// kept, keyed by the fact's stream and id. An ingester's letter
-    /// (decision 14.173), which no step's write carries.
+    /// (decision 14.173), which no step's write carries; one that parks
+    /// the ingester's feed (`park`, its letter index ignored) is kept with
+    /// the feed's park mark, in one write.
     pub(crate) async fn keep_fact_letter<S: Store>(
         &self,
         store: &S,
         (fact, component): (ReferenceBook, Component<'_>),
         (error, retries): (&KernelError, u32),
-        now: prost_types::Timestamp,
+        (now, park): (prost_types::Timestamp, Option<angzarr_ports::FeedPark<'_>>),
     ) -> Result<(), StoreError> {
         let letters = CallLetters::new(self.dead_letters, Some(now));
         let payload = Payload::RejectedFact(fact);
+        let owner = component.name;
         write_at_cap(&letters, payload, component, Cause::Kernel(error), retries);
-        self.port(store, &letters).write_letters(None).await
+        let mut port = self.port(store, &letters);
+        match park {
+            Some(park) => port.park_feed(owner, park).await,
+            None => port.write_letters(None).await,
+        }
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
