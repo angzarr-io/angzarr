@@ -100,6 +100,11 @@
 //! ([`BusPolicy`] for a policy or process manager), handed an event at a
 //! time by the bus, or caught up from the store ([`CatchUp`]). A reaction's trigger edge, which no event records, is the
 //! reaction's own causation, for tracing.
+//!
+//! An ingester ([`Registry::described_ingester`], decision 14.173) is
+//! woken by an outside feed, never by these events: [`Ingest::serve`],
+//! a loop the host runs on a task of its own, pulls its records and
+//! records each as an external fact, keyed by the record's own id.
 
 mod aggregate;
 mod book;
@@ -118,6 +123,7 @@ mod failures;
 mod fixture;
 mod handle;
 mod hatch;
+mod ingester;
 mod kept;
 pub mod log;
 mod managed;
@@ -259,6 +265,7 @@ pub use handle::{
     DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
 };
 pub use hatch::GeneratedDescriptors;
+pub use ingester::{Ingest, Ingested, Ingesting};
 pub use kept::KeptPositions;
 pub use managed::ProcessManager;
 pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
@@ -712,6 +719,10 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
             component: component(),
             from_type: "toy.v0.Credited".to_string(),
             to_type: "toy.v9.Bonus".to_string(),
+        },
+        Misconfigured::IngesterSendsCommand {
+            component: "ingester-payments".to_string(),
+            output_type: "toy.account.cmd.v1.Withdraw".to_string(),
         },
     ]
 }

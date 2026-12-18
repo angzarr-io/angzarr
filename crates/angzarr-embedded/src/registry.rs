@@ -22,8 +22,8 @@ use angzarr_proto::v1::{component_descriptor, ComponentKind, ReactorDescriptor};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::reactor::{DynReactorVerdict, ReactorComponent, ReactorVerdict};
 use angzarr_router::router::{
-    self as router, DynCommandHandler, DynPolicyComponent, DynProcessManagerHandler,
-    DynProjectorHandler,
+    self as router, DynCommandHandler, DynIngesterComponent, DynPolicyComponent,
+    DynProcessManagerHandler, DynProjectorHandler,
 };
 
 use super::aggregate::{Aggregate, State};
@@ -73,6 +73,20 @@ pub(crate) struct ProjectorEntry {
     /// an event older than those it has projected, so a replay of its
     /// letter below its position is handed to it, resequenced.
     pub(crate) accepts_resequenced: bool,
+}
+
+/// A registered ingester (decision 14.173), as its descriptor declares
+/// it: its name and the facts it may record, with the component the
+/// runtime pulls from, shared, so the serve that pulls from it holds the
+/// registry's own ([`Ingest`](super::Ingest)).
+#[derive(Clone)]
+pub(crate) struct IngesterEntry {
+    /// Its name: its facts' description and its letters' component.
+    pub(crate) name: String,
+    /// The full names of the facts it may record (its descriptor's
+    /// `sends`).
+    pub(crate) sends: Vec<String>,
+    pub(crate) handler: Arc<dyn DynIngesterComponent>,
 }
 
 /// A registered policy or reactor (decision 14.173), as a policy's step
@@ -302,6 +316,8 @@ pub struct Registry {
     /// The registered process managers, in registration order.
     managers: Vec<ProcessManagerEntry>,
     projectors: Vec<ProjectorEntry>,
+    /// The registered ingesters, in registration order.
+    ingesters: Vec<IngesterEntry>,
     /// The application's codec, when the host handed it one
     /// ([`Registry::codec`]).
     codec: Option<Arc<dyn Codec>>,
@@ -352,6 +368,9 @@ impl Registry {
         }
         if self.managers.iter().any(|entry| entry.name == name) {
             return Some(ComponentKind::ProcessManager);
+        }
+        if self.ingester(name).is_some() {
+            return Some(ComponentKind::Ingester);
         }
         catalog.is_here(name).then_some(ComponentKind::Aggregate)
     }
@@ -740,14 +759,58 @@ impl Registry {
 
     /// Whether a reader is registered as `name`: a policy, a reactor, a
     /// projector or a process manager, whose positions are keyed by its
-    /// name.
+    /// name, or an ingester, whose letters are.
     pub(crate) fn reads_as(&self, name: &str) -> bool {
         let catalog = &self.catalog;
         (catalog.policy_names())
             .chain(catalog.reactor_names())
             .chain(catalog.projector_names())
             .chain(self.managers.iter().map(|entry| entry.name.as_str()))
+            .chain(self.ingesters.iter().map(|entry| entry.name.as_str()))
             .any(|reader| reader == name)
+    }
+
+    /// Register `ingester` (decision 14.173), an outside feed's reader
+    /// that records what it reads as facts, on angzarr-router's
+    /// `IngesterComponent` (one in another process, behind its
+    /// `IngesterService`; one written by hand), as `descriptor`, its
+    /// generated descriptor, declares it: its name and its sends, the facts
+    /// it may record. It is run by a serve the host hands its task
+    /// ([`Ingest::serve`](super::Ingest::serve)), never inside a call.
+    /// Refused for a descriptor that is not an ingester's
+    /// ([`Misconfigured::DescriptorOfAnotherKind`]), a name registered
+    /// already, and sends naming a command an aggregate registered here
+    /// takes ([`Misconfigured::IngesterSendsCommand`]): an ingester records
+    /// facts only. Any other type its sends name it may not record is
+    /// refused as it answers it, its bug.
+    pub fn described_ingester(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        ingester: impl router::IngesterComponent + 'static,
+    ) -> Result<&mut Self, Misconfigured> {
+        let declared = super::hatch::ingester_of(&descriptor)?;
+        self.reader_free(&descriptor.name)?;
+        let commands = declared.sends.iter();
+        if let Some(command) = commands
+            .into_iter()
+            .find(|sent| self.catalog.takes_command(sent))
+        {
+            return Err(Misconfigured::IngesterSendsCommand {
+                component: descriptor.name,
+                output_type: command.clone(),
+            });
+        }
+        self.ingesters.push(IngesterEntry {
+            name: descriptor.name,
+            sends: declared.sends,
+            handler: Arc::new(ingester),
+        });
+        Ok(self)
+    }
+
+    /// The ingester registered as `name`.
+    pub(crate) fn ingester(&self, name: &str) -> Option<&IngesterEntry> {
+        self.ingesters.iter().find(|entry| entry.name == name)
     }
 
     /// Refused when a reader of any kind is registered as `name` already

@@ -16,13 +16,15 @@
 //! - an aggregate or process manager: [`Registry::register`](super::Registry::register),
 //!   or, untyped, [`Registry::command_handler`](super::Registry::command_handler);
 //! - a policy: [`Registry::described_policy`](super::Registry::described_policy);
-//! - a projector: [`Registry::described_projector`](super::Registry::described_projector).
+//! - a projector: [`Registry::described_projector`](super::Registry::described_projector);
+//! - an ingester: [`Registry::described_ingester`](super::Registry::described_ingester).
 
 use std::future::Future;
 
 use angzarr_ports::MaybeSend;
 use angzarr_proto::v1::{
-    component_descriptor, ComponentDescriptor, ComponentKind, ProjectorDescriptor,
+    component_descriptor, ComponentDescriptor, ComponentKind, IngesterDescriptor,
+    ProjectorDescriptor,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::CodedError;
@@ -173,6 +175,18 @@ impl<P: ProjectorHandler> ProjectorHandler for DescribedProjector<P> {
     fn keeper(&self) -> Option<&dyn angzarr_router::router::PositionKeeper> {
         self.projector.keeper()
     }
+}
+
+/// What `descriptor`, an ingester's, declares (decision 14.173): refused
+/// for one of another kind, or one the coordinator's rules refuse.
+pub(crate) fn ingester_of(
+    descriptor: &ComponentDescriptor,
+) -> Result<IngesterDescriptor, Misconfigured> {
+    of_kind(descriptor, ComponentKind::Ingester)?;
+    let Some(component_descriptor::Kind::Ingester(declared)) = &descriptor.kind else {
+        unreachable!("of_kind passed an ingester's descriptor");
+    };
+    Ok(declared.clone())
 }
 
 #[cfg(test)]

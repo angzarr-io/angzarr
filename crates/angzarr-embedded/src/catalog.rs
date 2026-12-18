@@ -736,6 +736,13 @@ impl Catalog {
         })
     }
 
+    /// Whether an aggregate handled here declares `input`, a full name,
+    /// among its commands: what an ingester's sends may never name
+    /// (decision 14.173).
+    pub(crate) fn takes_command(&self, input: &str) -> bool {
+        (self.aggregates.values()).any(|listed| listed.described().commands.contains_key(input))
+    }
+
     /// The `(root)` field `aggregate`'s input type `input` (a full name)
     /// marks, as its descriptor lists it (decision 14.150): `None` when it
     /// marks none, or is no input the descriptor lists.

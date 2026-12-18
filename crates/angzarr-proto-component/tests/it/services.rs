@@ -49,6 +49,12 @@ fn every_component_service_has_a_generated_client_and_server() {
             list_positions => "ListPositions", clear => "Clear",
             advance => "Advance",
         }
+        ReactorService, reactor_service_server::ReactorServiceServer, reactor_service_client::ReactorServiceClient {
+            verdict => "Verdict", react => "React", react_to_refusal => "ReactToRefusal",
+        }
+        IngesterService, ingester_service_server::IngesterServiceServer, ingester_service_client::IngesterServiceClient {
+            read => "Read", positions => "Positions", advance => "Advance",
+        }
         UpcasterService, upcaster_service_server::UpcasterServiceServer, upcaster_service_client::UpcasterServiceClient {
             upcast => "Upcast",
         }

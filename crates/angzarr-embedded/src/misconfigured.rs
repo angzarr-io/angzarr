@@ -118,6 +118,13 @@ pub enum Misconfigured {
         from_type: String,
         to_type: String,
     },
+    /// An ingester, `component`, whose sends name `output_type`, a command
+    /// an aggregate here takes (decision 14.173): an ingester records facts
+    /// only. `ANGZARR_REASON_UNDECLARED_OUTPUT`, naming it and the command.
+    IngesterSendsCommand {
+        component: String,
+        output_type: String,
+    },
     /// An application started with no spawner ([`Spawn`](super::Spawn)):
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
@@ -165,6 +172,7 @@ impl Diagnostic for Misconfigured {
             M::UpcastRuleDuplicate { .. } => AngzarrReason::UpcastRuleDuplicate,
             M::UpcastChainNotCurrent { .. } => AngzarrReason::UpcastChainNotCurrent,
             M::NoSpawner => AngzarrReason::NoExecutor,
+            M::IngesterSendsCommand { .. } => AngzarrReason::UndeclaredOutput,
         };
         key.as_str_name()
     }
@@ -248,6 +256,13 @@ impl Diagnostic for Misconfigured {
                 text(args::TO_TYPE, to_type),
             ],
             M::NoSpawner => Vec::new(),
+            M::IngesterSendsCommand {
+                component,
+                output_type,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::OUTPUT_TYPE, output_type),
+            ],
             M::StoreRefused { cause } => vec![("cause", Arg::nested(cause))],
         }
     }
@@ -327,7 +342,9 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             }
             return Ok(());
         }
-        // An outside feed wakes it: it names no source and no aggregate.
+        // An ingester has no sources (an outside feed wakes it) and no
+        // aggregate; what its sends name is held to the catalog when it is
+        // registered ([`Registry::described_ingester`](super::Registry::described_ingester)).
         Some(Kind::Ingester(_)) => return Ok(()),
     };
     if aggregate.is_empty() {
