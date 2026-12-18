@@ -156,8 +156,7 @@ impl<'k> Kernel<'k> {
     /// ruling). An owed output is otherwise sent again only at its owner's
     /// next step or when its subscription is next opened.
     ///
-    /// The owners are those the runtime's memory knows owe
-    /// ([`RuntimeMemory::owes_any`]), each relayed as opening its
+    /// The owners are those the runtime's memory knows owe, each relayed as opening its
     /// subscription relays it ([`Kernel::relay_served`], one sample of the
     /// kernel's time each): each target's entries in their order, one that
     /// fails again holding the target's later ones unsent behind it, still
@@ -168,8 +167,9 @@ impl<'k> Kernel<'k> {
     /// them, a store lost for good is answered, else the first; every
     /// owner is relayed whatever failed before it.
     ///
-    /// It waits on nothing: the host calls it when a resend is due, on
-    /// its own backoff, while [`RuntimeMemory::owes_any`];
+    /// It waits on nothing: the host calls it when a resend is due, on its
+    /// own clock and backoff, told when an owner is left owing
+    /// ([`RuntimeMemory::on_owing`]), until [`RuntimeMemory::resend_done`];
     /// [`RuntimeMemory::start_resend`] keeps one such resend running.
     pub async fn resend_owed<S: Store>(&self, store: &S) -> Result<(), KernelError> {
         let mut failed: Option<KernelError> = None;

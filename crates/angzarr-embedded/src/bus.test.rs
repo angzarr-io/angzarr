@@ -1525,7 +1525,7 @@ fn a_relay_finding_nothing_owed_never_forgets_one_left_owed_beside_it() {
     assert!(memory.owes("routed"), "owed since the relay began");
     let since = memory.owed_mark("routed");
     memory.paid("routed", since);
-    assert!(!memory.owes_any(), "nothing owed since: cleared");
+    assert!(!memory.owes("routed"), "nothing owed since: cleared");
     // A relay that began owing nothing never clears one owed meanwhile.
     memory.owe(owner);
     memory.paid("routed", None);

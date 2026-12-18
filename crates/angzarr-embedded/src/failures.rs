@@ -226,12 +226,6 @@ impl RuntimeMemory {
         self.owing().owners.contains_key(owner)
     }
 
-    /// Whether any outbox owner owes an output in this runtime: what the
-    /// host's resend sends ([`Kernel::resend_owed`](crate::Kernel::resend_owed)).
-    pub fn owes_any(&self) -> bool {
-        !self.owing().owners.is_empty()
-    }
-
     /// `owner` left an output owed, marked anew; the host told
     /// ([`RuntimeMemory::on_owing`]), with no lock of the memory's held.
     pub(crate) fn owe(&self, owner: OutboxOwner<'_>) {
