@@ -99,8 +99,9 @@ fn next_in(positions: &[cpb::StreamPosition], stream: &Cover) -> u64 {
         .map_or(0, |sequence| sequence.sequence + 1)
 }
 
-/// `name`'s failure to say where it is, `error` its own.
-fn unanswered(name: &str, error: &CodedError) -> KernelError {
+/// `name`'s failure to say where it is, `error` its own: a projector's,
+/// or an ingester's (decision 14.173, the same key).
+pub(crate) fn unanswered(name: &str, error: &CodedError) -> KernelError {
     KernelError::PositionUnanswered {
         projector: name.to_string(),
         cause: Report::of(&KernelError::Router(error.clone())),

@@ -36,6 +36,7 @@ use angzarr_router::cpb;
 
 use super::book::ReferenceBookExt;
 use super::check::Sampled;
+use super::error::KernelError;
 use super::handle::{Handled, Kernel};
 use super::misconfigured::Misconfigured;
 use super::registry::IngesterEntry;
@@ -62,6 +63,10 @@ pub enum Ingested {
 pub enum Ingesting<'a> {
     /// A feed's fact recorded: `external_id` the record's.
     Recorded { feed: &'a str, external_id: &'a str },
+    /// The ingester could not say where it is
+    /// ([`KernelError::PositionUnanswered`], DEGRADED): nothing is read
+    /// until it answers, and it is asked again after the retry delay.
+    Unanswered { error: &'a KernelError },
     /// A feed's fact answered DUPLICATE: its record was recorded before,
     /// and read again (an advance lost).
     Duplicate { feed: &'a str, external_id: &'a str },
@@ -103,13 +108,10 @@ impl<'h, S: Store> Ingest<'h, S> {
                 component: name.to_string(),
             });
         };
-        let asked = cpb::FeedPositionsRequest {
-            store: self.stamp(),
-        };
-        let Ok(answered) = entry.handler.positions(&asked).await else {
+        let Some(positions) = self.positions(entry, &stop, &report).await else {
             return Ok(Ingested::Stopped);
         };
-        let feeds: Vec<BoxFuture<'_, ()>> = (answered.positions.into_iter())
+        let feeds: Vec<BoxFuture<'_, ()>> = (positions.into_iter())
             .map(|held| {
                 let fed = self.feed(entry, (held.feed, held.cursor), &stop, &report);
                 Box::pin(fed) as BoxFuture<'_, ()>
@@ -122,6 +124,41 @@ impl<'h, S: Store> Ingest<'h, S> {
     /// The store's identity as an ask carries it.
     fn stamp(&self) -> Option<angzarr_proto::v1::Uuid> {
         self.identity.as_ref().map(super::kept::stamp)
+    }
+
+    /// Every feed `entry` reads, with its position, as it answers asked
+    /// (`IngesterService.Positions`): asked again after the retry delay
+    /// while it cannot answer, each failure reported unanswered, and never
+    /// taken for "never read". `None` once `stop` fires first.
+    async fn positions(
+        &self,
+        entry: &IngesterEntry,
+        stop: &Stop,
+        report: &(impl Fn(&Ingesting<'_>) + MaybeSync),
+    ) -> Option<Vec<cpb::FeedPosition>> {
+        let asked = cpb::FeedPositionsRequest {
+            store: self.stamp(),
+        };
+        let mut attempt = 0_u32;
+        while !stop.is_fired() {
+            match until(stop, entry.handler.positions(&asked)).await? {
+                Ok(answered) => return Some(answered.positions),
+                Err(error) => {
+                    let error = super::kept::unanswered(&entry.name, &error);
+                    report(&Ingesting::Unanswered { error: &error });
+                }
+            }
+            self.wait(stop, attempt).await?;
+            attempt = attempt.saturating_add(1);
+        }
+        None
+    }
+
+    /// The retry delay after `attempt` failures, on the kernel's time, the
+    /// kernel's backoff: `None` once `stop` fires first.
+    async fn wait(&self, stop: &Stop, attempt: u32) -> Option<()> {
+        let backoff = self.kernel.retryable().backoff;
+        until(stop, self.kernel.time().backoff(&backoff, attempt)).await
     }
 
     /// One feed of `entry`, `feed`, read from `held` until `stop` fires:
