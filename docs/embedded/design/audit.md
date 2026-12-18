@@ -1138,7 +1138,7 @@ reads the predecessors from the store and hands them first.
 - **Runtime-agnostic.** The instances run concurrently inside the serve's
   one future, with no thread or task of its own; it runs until its `Stop`
   fires, then drains (no new delivery, what is in flight settled, its
-  position recorded) and returns the totals of what it reported.
+  position recorded) and returns; what it served is what it reported.
 
 ### Re-runs
 

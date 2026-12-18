@@ -9,6 +9,7 @@
 
 use crate::handle::{OutboxOwner, Subscribed};
 use crate::toys::Declares as _;
+use angzarr_bus::contract::Tally;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -280,20 +281,21 @@ async fn soon<F: Future>(future: F) -> F::Output {
 }
 
 /// Serve what the store holds now for every subscription, then stop: what
-/// it served, as one answer (a bus is never told it is caught up; it is told
+/// it reported, as one answer (a bus is never told it is caught up; it is told
 /// where the store's streams end).
 async fn drain<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(
     bus: &mut Bus<'_, S>,
-) -> Vec<angzarr_bus::Served> {
-    let (stop, mut watching) = {
+) -> Vec<Tally> {
+    let (stop, watching) = {
         let hub = &bus.hub;
         let standing = hub.standing();
         angzarr_bus::contract::drain_to_heads(hub.store(), &standing, &hub.subscriptions())
             .await
             .unwrap()
     };
-    let report = move |report: &angzarr_bus::Report<'_>| watching(report);
-    vec![soon(bus.serve(stop, report)).await.unwrap()]
+    let tally = Tally::new();
+    soon(bus.serve(stop, tally.and(watching))).await.unwrap();
+    vec![tally]
 }
 
 /// Every stream a subscription of `bus` is behind on asked to catch up
@@ -314,8 +316,8 @@ async fn owed<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(b
 async fn serve_live<S: ReadStore + crate::Store + crate::Outbox + Processed + Watch>(
     bus: &mut Bus<'_, S>,
     live: impl FnOnce(),
-    done: impl FnMut(&angzarr_bus::Served) -> bool,
-) -> angzarr_bus::Served {
+    done: impl FnMut(&Tally) -> bool,
+) -> Tally {
     let standing = bus.standing();
     let names: Vec<String> = (bus.hub.subscriptions().into_iter())
         .map(|(name, _)| name.to_string())
@@ -331,40 +333,39 @@ async fn serve_live<S: ReadStore + crate::Store + crate::Outbox + Processed + Wa
 }
 
 /// Serve until `done` holds of what was reported so far (asked after each
-/// poll), then stop: what it served.
+/// poll), then stop: what it reported.
 async fn serve_until<B: angzarr_bus::Bus>(
     bus: &mut B,
-    mut done: impl FnMut(&angzarr_bus::Served) -> bool,
-) -> angzarr_bus::Served {
+    mut done: impl FnMut(&Tally) -> bool,
+) -> Tally {
     let (handle, stop) = angzarr_bus::stop();
-    let reported = Arc::new(std::sync::Mutex::new(angzarr_bus::Served::new()));
-    let sum = reported.clone();
-    let report = move |report: &angzarr_bus::Report<'_>| sum.lock().unwrap().record(report);
-    let mut serving = std::pin::pin!(bus.serve(stop, report));
+    let reported = Tally::new();
+    let mut serving = std::pin::pin!(bus.serve(stop, reported.reporting()));
     let mut fired = false;
     let ended = soon(std::future::poll_fn(|cx| {
         if let std::task::Poll::Ready(ended) = serving.as_mut().poll(cx) {
             return std::task::Poll::Ready(ended);
         }
-        if !fired && done(&reported.lock().unwrap()) {
+        if !fired && done(&reported) {
             fired = true;
             handle.fire();
         }
         std::task::Poll::Pending
     }))
     .await;
-    ended.unwrap()
+    ended.unwrap();
+    reported
 }
 
 /// How many items were handled over every ask.
-fn handled(asked: &[angzarr_bus::Served]) -> u64 {
-    asked.iter().map(angzarr_bus::Served::handled).sum()
+fn handled(asked: &[Tally]) -> u64 {
+    asked.iter().map(Tally::handled).sum()
 }
 
 /// Every failure over every ask: its subscription, stream and sequence.
-fn failures(asked: &[angzarr_bus::Served]) -> Vec<(String, Cover, Option<u64>)> {
-    let failures = asked.iter().flat_map(angzarr_bus::Served::failures);
-    let at = |f: &angzarr_bus::Failed| (f.subscription.clone(), f.stream.clone(), f.sequence);
+fn failures(asked: &[Tally]) -> Vec<(String, Cover, Option<u64>)> {
+    let failures = asked.iter().flat_map(Tally::failures);
+    let at = |f: angzarr_bus::Failed| (f.subscription, f.stream, f.sequence);
     failures.map(at).collect()
 }
 
@@ -1226,7 +1227,7 @@ async fn a_served_policys_source_stream_goes_on_while_an_output_is_owed() {
     owed(&bus).await;
     let inner = store.inner();
     let source = cover("account", 1);
-    let past_both = |_: &angzarr_bus::Served| position(inner, "routed", &source) >= 2;
+    let past_both = |_: &Tally| position(inner, "routed", &source) >= 2;
     let served = serve_until(&mut bus, past_both).await;
     let outcomes: Vec<_> = (served.failures().iter())
         .map(|f| (f.sequence, f.outcome))
@@ -1757,7 +1758,7 @@ async fn a_served_policys_trigger_that_does_not_decode_moves_past_under_stay() {
 /// A serve's stop, once a failure was reported and the bus has run on for
 /// a while after it: long enough, on [`Soon`]'s waits, for a held stream
 /// to be asked again many times over.
-fn quiet_after_a_failure() -> impl FnMut(&angzarr_bus::Served) -> bool {
+fn quiet_after_a_failure() -> impl FnMut(&Tally) -> bool {
     let mut first: Option<std::time::Instant> = None;
     move |served| match (served.failures().is_empty(), first) {
         (true, _) => false,
@@ -2625,7 +2626,7 @@ async fn a_missing_predecessor_is_dead_lettered_naming_what_is_missing() {
             true => bus.subscribe(owned(&booked)).unwrap(),
         }
         let all = script.clone();
-        let dead = move |_: &angzarr_bus::Served| {
+        let dead = move |_: &Tally| {
             let settles = all.settled().into_iter();
             (settles.map(|(_, _, _, settle)| settle))
                 .any(|settle| settle == angzarr_bus::Settle::DeadLettered)

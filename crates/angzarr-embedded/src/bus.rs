@@ -307,9 +307,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         &'d self,
         since: angzarr_bus::Since<'d>,
         report: F,
-    ) -> impl Future<Output = Result<angzarr_bus::Served, KernelError>>
-           + angzarr_bus::MaybeSend
-           + use<'d, 'h, S, T, F>
+    ) -> impl Future<Output = Result<(), KernelError>> + angzarr_bus::MaybeSend + use<'d, 'h, S, T, F>
     where
         S: Processed + angzarr_bus::MaybeSync,
         T: angzarr_bus::MaybeSync,
@@ -328,9 +326,7 @@ impl<'h, S: Store + Outbox, T> Bus<'h, S, T> {
         &'d self,
         since: angzarr_bus::Since<'d>,
         report: F,
-    ) -> impl Future<Output = Result<angzarr_bus::Served, KernelError>>
-           + angzarr_bus::MaybeSend
-           + use<'d, 'h, S, T, F>
+    ) -> impl Future<Output = Result<(), KernelError>> + angzarr_bus::MaybeSend + use<'d, 'h, S, T, F>
     where
         S: Processed + angzarr_bus::MaybeSync,
         T: angzarr_bus::MaybeSync,
@@ -470,8 +466,7 @@ where
         &mut self,
         stop: angzarr_bus::Stop,
         report: impl FnMut(&angzarr_bus::Report<'_>) + angzarr_bus::MaybeSend,
-    ) -> impl Future<Output = Result<angzarr_bus::Served, KernelError>> + angzarr_bus::MaybeSend
-    {
+    ) -> impl Future<Output = Result<(), KernelError>> + angzarr_bus::MaybeSend {
         self.hub.serve(stop, report)
     }
 }

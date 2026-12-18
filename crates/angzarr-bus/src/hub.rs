@@ -96,11 +96,11 @@
 //! - **Stop**: a serve ends when its [`Stop`] fires, and drains: every
 //!   transport takes no new delivery, the calls in progress finish (their
 //!   positions are recorded before they answer) and settle, each transport
-//!   closes, and the serve returns what it served. The hub waits for no
+//!   closes, and the serve returns. The hub waits for no
 //!   transport to be idle: none can say it is.
 //! - **Reports**: each delivery's outcome is reported as it settles
 //!   ([`Report`]): handled with its position recorded, or failed with what
-//!   became of it. The totals are returned at the end.
+//!   became of it.
 //! - **Where each subscription stands** ([`Standing`], [`Hub::standing`]):
 //!   served, from its transport's attach, and each stream a failure holds,
 //!   from the failure that keeps its position until the position moves;
@@ -139,7 +139,7 @@ use super::standing::{Asked, Filled, Standing};
 use super::store::ChangeSource;
 use super::transport::{Body, Delivery, Opening, OrderingKey, Settle, Sink, Start, Transport};
 use super::turns::Turns;
-use super::{Bus, Credit, Failed, Handler, Report, Scope, Served, Stop, Subscription};
+use super::{Bus, Credit, Failed, Handler, Report, Scope, Stop, Subscription};
 
 #[path = "restart.rs"]
 mod restart;
@@ -540,7 +540,7 @@ where
         &mut self,
         stop: Stop,
         report: impl FnMut(&Report<'_>) + MaybeSend,
-    ) -> impl Future<Output = Result<Served, D::Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), D::Error>> + MaybeSend {
         let shared = Shared {
             durable: DurablePositions::new(self.positions),
             dispatch: &self.dispatch,
@@ -773,8 +773,6 @@ struct Serve<'s, P, D: Dispatch, R, F> {
     bell: CommitSignal,
     /// The caller's callback, called one report at a time.
     reporter: Mutex<F>,
-    /// What was reported, summed.
-    served: Mutex<Served>,
     /// The store lost for good, once a call of the hub met it: the serve
     /// ends with it.
     lost: Mutex<Option<D::Error>>,
@@ -794,7 +792,7 @@ async fn serve<'s, T, P, D, R, F>(
     pools: &'s [Pool<D::Projector, D::Policy>],
     stop: Stop,
     report: F,
-) -> Result<Served, D::Error>
+) -> Result<(), D::Error>
 where
     F: FnMut(&Report<'_>) + MaybeSend,
     T: Transport,
@@ -850,9 +848,7 @@ where
             false => Poll::Pending,
         }
     })
-    .await?;
-    let served = std::mem::take(&mut *serve.total());
-    Ok(served)
+    .await
 }
 
 /// The subscriptions of one serve: none is served once it ends, whether
@@ -1039,7 +1035,6 @@ impl<'s, P, D: Dispatch, R, F> Serve<'s, P, D, R, F> {
             runs,
             bell: CommitSignal::new(),
             reporter: Mutex::new(report),
-            served: Mutex::default(),
             lost: Mutex::new(None),
             lost_bell: CommitSignal::new(),
         }
@@ -1089,15 +1084,8 @@ where
         self.lost_bell.notify();
     }
 
-    /// What was served so far.
-    fn total(&self) -> MutexGuard<'_, Served> {
-        // Nothing panics under the lock with the state half-changed.
-        self.served.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Report `report`, as it happens, and add it to the totals.
+    /// Report `report`, as it happens.
     fn report(&self, report: &Report<'_>) {
-        self.total().record(report);
         let mut reporter = self.reporter.lock().unwrap_or_else(PoisonError::into_inner);
         (*reporter)(report);
     }

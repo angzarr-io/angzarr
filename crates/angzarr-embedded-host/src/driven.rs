@@ -91,7 +91,7 @@ where
         crate::bus::counted(report, metrics);
         told(&Report::Served(report));
     });
-    driven.await.map(drop).map_err(Undriven::Failed)
+    driven.await.map_err(Undriven::Failed)
 }
 
 #[cfg(test)]

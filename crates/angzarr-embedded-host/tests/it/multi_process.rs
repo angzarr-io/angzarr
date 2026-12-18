@@ -22,7 +22,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Bus as _, Following, Scope, Served};
+use angzarr_embedded::angzarr_bus::{Bus as _, Following, Scope};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
@@ -30,7 +30,7 @@ use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
 use angzarr_embedded::angzarr_router::router::{
     CommandHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
 };
-use angzarr_embedded::testing::drain_to_heads;
+use angzarr_embedded::testing::{drain_to_heads, Tally};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_meta, AggregateDescriptor, ClientProvenance,
     CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, EventRef,
@@ -579,8 +579,8 @@ async fn serving(dir: &TestDir, registry: Registry, ticks: Ticks) -> App<Arc<Sql
 /// A bus over `app`'s store, a host's own on a kernel over `served`,
 /// serving the one receiver it registers (named `name`), drained:
 /// everything the store held for it when the drain began is served, and
-/// then it stops. What it served.
-async fn drain(app: &App<Arc<SqliteStore>>, (name, served): Named) -> Served {
+/// then it stops. What it reported.
+async fn drain(app: &App<Arc<SqliteStore>>, (name, served): Named) -> Tally {
     let store = app.store();
     let kernel = Kernel::new(&served);
     let host = Host::new(
@@ -597,11 +597,13 @@ async fn drain(app: &App<Arc<SqliteStore>>, (name, served): Named) -> Served {
     let (stop, watching) = drain_to_heads(store, &standing, &[(name, &table)])
         .await
         .expect("the heads are read");
-    let served = bus.serve(stop, watching);
+    let tally = Tally::new();
+    let served = bus.serve(stop, tally.and(watching));
     tokio::time::timeout(Duration::from_secs(30), served)
         .await
         .expect("the drain ends")
-        .expect("the bus served")
+        .expect("the bus served");
+    tally
 }
 
 /// `future`, within a test's patience: a guard against a hang, never a
@@ -704,7 +706,7 @@ fn derived(component: &str, sequence: u64) -> Uuid {
 }
 
 /// What a drain served, with no failure.
-fn clean(served: &Served) -> u64 {
+fn clean(served: &Tally) -> u64 {
     assert!(served.failures().is_empty(), "{:?}", served.failures());
     served.handled()
 }

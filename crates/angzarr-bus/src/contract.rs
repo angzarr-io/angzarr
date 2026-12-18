@@ -120,8 +120,8 @@ use super::transport::{
     Body, Delivery as Carried, Feed, Opening, OrderingKey, PullTransport, Settle,
 };
 use super::{
-    Bus, Credit, Failed, Lost, MemoryPositions, Outcome, Report, Scope, Served, Standing,
-    Subscription,
+    Bus, Credit, Failed, Lost, MemoryPositions, Outcome, Report, Scope, Standing, Subscription,
+    Unstarted,
 };
 use support::{bump, credit, nonzero, stream, yields, Driven};
 
@@ -518,8 +518,8 @@ pub async fn credit_bounds_what_is_in_flight<H: Harness>(harness: H, carry: Carr
             append(&harness, s, 2).await;
         }
     };
-    let tally = Shared::default();
-    let all = |t: &Tally| t.handled >= 16;
+    let tally = Tally::default();
+    let all = |t: &Totals| t.handled >= 16;
     serve_beside(&harness, &mut bus, "two instances", &tally, all, live).await;
     let state = probe.lock();
     assert_eq!(state.most, 2, "two instances, two at once");
@@ -635,7 +635,7 @@ pub async fn a_policys_bug_is_dead_lettered_or_held<H: Harness>(harness: H, carr
     // Passed (its position moved past it), or held and run again: either
     // ends on what was reported or run, never on a quiet moment.
     let watched = relay.clone();
-    let enough = move |t: &Tally| {
+    let enough = move |t: &Totals| {
         let passed = t.failures.iter().any(|f| f.outcome == Outcome::Passed);
         passed || (!t.failures.is_empty() && watched.triggers().len() >= 2)
     };
@@ -683,7 +683,8 @@ pub async fn a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped<H: Harne
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
-    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let tally = Tally::default();
+    let mut serving = pin!(bus.serve(stop, tally.reporting()));
     let mut run = Driven::new(serving.as_mut(), harness.deadline());
     let mut polls = 0;
     let waited = run.until("waiting", || bump(&mut polls, WAITS * 4)).await;
@@ -691,7 +692,7 @@ pub async fn a_serve_with_nothing_to_serve_ends_only_when_it_is_stopped<H: Harne
     handle.fire();
     let ended = run.until("stopped", || false).await;
     match ended {
-        Some(Ok(served)) => assert!(served.is_empty(), "nothing was served"),
+        Some(Ok(())) => assert!(tally.is_empty(), "nothing was served"),
         Some(Err(error)) => panic!("stopped: the bus stopped: {}", Cause::of(&error)),
         None => panic!("stopped: it did not end"),
     }
@@ -713,7 +714,8 @@ pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let standing = harness.standing(&bus);
     let (handle, stop) = stop();
-    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let tally = Tally::default();
+    let mut serving = pin!(bus.serve(stop, tally.reporting()));
     let mut run = Driven::new(serving.as_mut(), harness.deadline());
     // Served first, then three committed: the first of them is in the
     // handler when the stop fires.
@@ -731,15 +733,14 @@ pub async fn a_stop_settles_what_is_in_flight_and_takes_nothing_new<H: Harness>(
     let waited = run.until("draining", || bump(&mut polls, WAITS * 4)).await;
     assert!(waited.is_none(), "it ended with a delivery in its handler");
     probe.release();
-    let ended = run.until("drained", || false).await;
-    let served = match ended {
-        Some(Ok(served)) => served,
+    match run.until("drained", || false).await {
+        Some(Ok(())) => {}
         Some(Err(error)) => panic!("drained: the bus stopped: {}", Cause::of(&error)),
         None => panic!("drained: it did not end"),
-    };
+    }
     assert_eq!(probe.handed(), [event(&a, 0)], "nothing new was taken");
     assert_eq!(probe.done(), [event(&a, 0)], "what was in flight finished");
-    assert_eq!(served.handled(), 1, "and was served");
+    assert_eq!(tally.handled(), 1, "and was served");
     assert_eq!(
         harness.position(PROBE, &a).await,
         1,
@@ -759,14 +760,15 @@ pub async fn a_stop_fired_before_the_serve_delivers_nothing<H: Harness>(harness:
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (handle, stop) = stop();
     handle.fire();
-    let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));
+    let tally = Tally::default();
+    let mut serving = pin!(bus.serve(stop, tally.reporting()));
     let mut run = Driven::new(serving.as_mut(), harness.deadline());
-    let served = match run.until("stopped", || false).await {
-        Some(Ok(served)) => served,
+    match run.until("stopped", || false).await {
+        Some(Ok(())) => {}
         Some(Err(error)) => panic!("stopped: the bus stopped: {}", Cause::of(&error)),
         None => panic!("stopped: it did not end"),
-    };
-    assert!(served.is_empty(), "nothing served");
+    }
+    assert!(tally.is_empty(), "nothing served");
     assert!(probe.handed().is_empty(), "nothing handed");
     assert_eq!(harness.position(PROBE, &a).await, 0, "no position moved");
 }
@@ -785,8 +787,7 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H, car
     let standing = harness.standing(&bus);
     let (handle, stop) = stop();
     let log: Arc<Mutex<Vec<(String, usize)>>> = Arc::default();
-    let tally = Shared::default();
-    let (watched, kept, mut absorbing) = (probe.clone(), log.clone(), tally.reporting());
+    let (watched, kept) = (probe.clone(), log.clone());
     let report = move |report: &Report<'_>| {
         let answered = watched.done().len();
         let what = match report {
@@ -798,7 +799,6 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H, car
         kept.lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((what, answered));
-        absorbing(report);
     };
     let mut serving = pin!(bus.serve(stop, report));
     let mut run = Driven::new(serving.as_mut(), harness.deadline());
@@ -808,12 +808,11 @@ pub async fn each_delivery_is_reported_as_it_settles<H: Harness>(harness: H, car
     let early = run.until("two handled", || probe.done().len() >= 2).await;
     assert!(early.is_none(), "it ended before it was stopped");
     handle.fire();
-    let served = match run.until("stopped", || false).await {
-        Some(Ok(served)) => served,
+    match run.until("stopped", || false).await {
+        Some(Ok(())) => {}
         Some(Err(error)) => panic!("stopped: the bus stopped: {}", Cause::of(&error)),
         None => panic!("stopped: it did not end"),
-    };
-    agrees("the totals", &served, &tally);
+    }
     let log = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let expected = [
         ("handled 0", 1),
@@ -1322,9 +1321,9 @@ pub async fn a_triggered_catch_up_hands_a_served_stream_to_its_head<H: Harness>(
             .unwrap_or_else(PoisonError::into_inner)
             .push(level);
     };
-    let tally = Shared::default();
+    let tally = Tally::default();
     let asked = answers.clone();
-    let done = move |_: &Tally| asked.lock().unwrap_or_else(PoisonError::into_inner).len() >= 2;
+    let done = move |_: &Totals| asked.lock().unwrap_or_else(PoisonError::into_inner).len() >= 2;
     serve_beside(&harness, &mut bus, "caught up", &tally, done, asking).await;
     assert_eq!(probe.handed(), events(&a, 0..3), "to its head, once each");
     assert_eq!(harness.position(PROBE, &a).await, 3);
@@ -1429,8 +1428,8 @@ pub async fn a_purged_stream_hands_a_projector_its_tombstone_then_what_follows<H
         served(&standing, &[PROBE]).await;
         harness.purge(&a).await;
     };
-    let tally = Shared::default();
-    let one = |t: &Tally| t.handled >= 1;
+    let tally = Tally::default();
+    let one = |t: &Totals| t.handled >= 1;
     serve_beside(&harness, &mut bus, "the purge", &tally, one, purged).await;
     assert_eq!(probe.done(), [event(&a, 0), event(&a, 1), event(&a, 2)]);
     assert_eq!(harness.position(PROBE, &a).await, 3);
@@ -1453,7 +1452,7 @@ pub async fn a_commit_wakes_the_bus_with_no_poll<H: Harness>(harness: H, carry: 
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let standing = harness.standing(&bus);
-    let tally = Shared::default();
+    let tally = Tally::default();
     let commit = async {
         // Served, the bus is run to the point of waiting once everything
         // else has yielded many times, and no poll will fire to find the
@@ -1618,7 +1617,7 @@ pub async fn a_missing_predecessor_holds_and_is_never_skipped<H: Harness>(
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    let dead = move |_: &Tally| {
+    let dead = move |_: &Totals| {
         let settles = all.settled().into_iter().map(|(_, _, _, settle)| settle);
         settles
             .into_iter()
@@ -1657,7 +1656,7 @@ pub async fn a_poison_event_recovered_from_the_store_is_dead_lettered_at_the_cap
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let (watched, second) = (probe.clone(), event(&a, 1));
-    let done = move |_: &Tally| watched.done().contains(&second);
+    let done = move |_: &Totals| watched.done().contains(&second);
     serve(&harness, &mut bus, "a poison event", done).await;
     let tried = probe
         .handed()
@@ -1962,7 +1961,7 @@ pub async fn a_missing_predecessor_is_reported_held_then_dead_lettered<H: Harnes
     let scope = Scope::aggregate(&aggregates.first);
     project(&harness, &mut bus, PROBE, scope, credit(1), &probe);
     let all = script.clone();
-    let dead = move |_: &Tally| {
+    let dead = move |_: &Totals| {
         let settles = all.settled().into_iter().map(|(_, _, _, settle)| settle);
         settles
             .into_iter()
@@ -1989,7 +1988,7 @@ pub async fn a_policys_failure_is_reported_by_what_became_of_its_position<H: Har
     relay.lock().failing = true;
     let mut bus = harness.bus(Wake::Poll, carry);
     react(&harness, &mut bus, RELAY, &aggregates.first, &relay);
-    let enough = |t: &Tally| !t.failures.is_empty();
+    let enough = |t: &Totals| !t.failures.is_empty();
     let live = [(&a, 1)];
     let tally = serve_live(
         &harness,
@@ -2428,41 +2427,94 @@ impl React for Relay {
 
 // ---------------------------------------------------------------- driving
 
-/// What a serve reported, summed: how many items were handled, and what
-/// failed.
-#[derive(Default)]
-struct Tally {
+/// What a serve reported, summed: how many items were handled, what
+/// failed, and what kept a subscription from starting.
+#[derive(Debug, Default)]
+struct Totals {
     handled: u64,
     failures: Vec<Failed>,
+    unstarted: Vec<Unstarted>,
 }
 
-impl Tally {
+impl Totals {
     fn absorb(&mut self, report: &Report<'_>) {
         match report {
             Report::Handled { .. } => self.handled += 1,
             Report::Failed(failed) => self.failures.push((*failed).clone()),
-            Report::Unstarted(_) | Report::Anomaly(_) => {}
+            Report::Unstarted(unstarted) => self.unstarted.push((*unstarted).clone()),
+            Report::Anomaly(_) => {}
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.handled == 0 && self.failures.is_empty() && self.unstarted.is_empty()
     }
 }
 
-/// A tally a serve and something beside it both see.
-#[derive(Clone, Default)]
-struct Shared(Arc<Mutex<Tally>>);
+/// A test's tally of what a serve reported ([`Tally::reporting`] is the
+/// serve's report callback), which a serve and something beside it both
+/// see: a serve returns nothing of what it served; its reports say it.
+#[derive(Clone, Debug, Default)]
+pub struct Tally(Arc<Mutex<Totals>>);
 
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Tally> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn take(&self) -> Tally {
-        std::mem::take(&mut *self.lock())
+impl Tally {
+    /// Nothing reported yet.
+    pub fn new() -> Tally {
+        Tally::default()
     }
 
     /// A report callback that adds to this tally.
-    fn reporting(&self) -> impl FnMut(&Report<'_>) + MaybeSend {
-        let shared = self.clone();
-        move |report: &Report<'_>| shared.lock().absorb(report)
+    pub fn reporting(&self) -> impl FnMut(&Report<'_>) + MaybeSend + 'static {
+        let tally = self.clone();
+        move |report: &Report<'_>| tally.lock().absorb(report)
+    }
+
+    /// `report` added to this tally, for a callback of the caller's own
+    /// (a host's report callback).
+    pub fn absorb(&self, report: &Report<'_>) {
+        self.lock().absorb(report);
+    }
+
+    /// A report callback that adds to this tally, then hands the report
+    /// on to `then` (a drain's watch, a test's own record).
+    pub fn and<F>(&self, mut then: F) -> impl FnMut(&Report<'_>) + MaybeSend
+    where
+        F: FnMut(&Report<'_>) + MaybeSend,
+    {
+        let tally = self.clone();
+        move |report: &Report<'_>| {
+            tally.lock().absorb(report);
+            then(report);
+        }
+    }
+
+    /// How many items were reported handled.
+    pub fn handled(&self) -> u64 {
+        self.lock().handled
+    }
+
+    /// What was reported failed, in order.
+    pub fn failures(&self) -> Vec<Failed> {
+        self.lock().failures.clone()
+    }
+
+    /// What was reported keeping a subscription from starting, in order.
+    pub fn unstarted(&self) -> Vec<Unstarted> {
+        self.lock().unstarted.clone()
+    }
+
+    /// Whether nothing was handled, nothing failed and nothing was kept
+    /// from starting.
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Totals> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take(&self) -> Totals {
+        std::mem::take(&mut *self.lock())
     }
 }
 
@@ -2514,7 +2566,7 @@ fn react<H: Harness, B: Bus<Projector = H::Projector, Policy = H::Policy>>(
 }
 
 /// Serve `bus` until `done` says what it reported since this call began is
-/// enough, then stop it and let it drain: what it served. `done` is asked
+/// enough, then stop it and let it drain: what it reported. `done` is asked
 /// after each poll of the serve, so what it reads (the tally, a probe, a
 /// transport's own record) is as the poll left it: a check ends on what was
 /// handled, never on a quiet moment.
@@ -2522,9 +2574,9 @@ async fn serve<H: Harness, B: Bus>(
     harness: &H,
     bus: &mut B,
     what: &str,
-    done: impl FnMut(&Tally) -> bool + MaybeSend,
-) -> Tally {
-    let tally = Shared::default();
+    done: impl FnMut(&Totals) -> bool + MaybeSend,
+) -> Totals {
+    let tally = Tally::default();
     serve_beside(harness, bus, what, &tally, done, async {}).await;
     tally.take()
 }
@@ -2547,8 +2599,8 @@ async fn serve_live<H: Harness>(
     what: &str,
     names: &[&str],
     live: &[(&Cover, u64)],
-    done: impl FnMut(&Tally) -> bool + MaybeSend,
-) -> Tally {
+    done: impl FnMut(&Totals) -> bool + MaybeSend,
+) -> Totals {
     let standing = harness.standing(bus);
     let commits = async {
         served(&standing, names).await;
@@ -2556,7 +2608,7 @@ async fn serve_live<H: Harness>(
             append(harness, stream, *count).await;
         }
     };
-    let tally = Shared::default();
+    let tally = Tally::default();
     serve_beside(harness, bus, what, &tally, done, commits).await;
     tally.take()
 }
@@ -2564,13 +2616,12 @@ async fn serve_live<H: Harness>(
 /// Serve `bus` as [`serve`] does, into `tally`, with `beside` run alongside
 /// it until it ends; the serve is stopped only once `beside` has ended (a
 /// commit cut short would leave the stream shorter than the check counts).
-/// The totals the serve returns are what it reported.
 async fn serve_beside<H: Harness, B: Bus>(
     harness: &H,
     bus: &mut B,
     what: &str,
-    tally: &Shared,
-    mut done: impl FnMut(&Tally) -> bool + MaybeSend,
+    tally: &Tally,
+    mut done: impl FnMut(&Totals) -> bool + MaybeSend,
     beside: impl Future<Output = ()>,
 ) {
     let (handle, stop) = stop();
@@ -2594,34 +2645,14 @@ async fn serve_beside<H: Harness, B: Bus>(
     })
     .await;
     match served {
-        Some(Ok(served)) => agrees(what, &served, tally),
+        Some(Ok(())) => {}
         Some(Err(error)) => panic!("{what}: the bus stopped: {}", Cause::of(&error)),
         None => panic!("{what}: timed out"),
     }
 }
 
-/// What the serve returned is what it reported, in the order it did, an
-/// item's holds past its first [`Served::HELD_KEPT`] counted, not kept.
-fn agrees(what: &str, served: &Served, tally: &Shared) {
-    let tally = tally.lock();
-    assert_eq!(
-        served.handled(),
-        tally.handled,
-        "{what}: the totals are the handled reports"
-    );
-    let mut reported = Served::new();
-    for failed in &tally.failures {
-        reported.push(failed.clone());
-    }
-    assert_eq!(
-        (served.failures(), served.repeated()),
-        (reported.failures(), reported.repeated()),
-        "{what}: the totals are the failed reports, in order"
-    );
-}
-
 /// Serve `bus`, never stopped, until it ends on its own: the error it ends
-/// with. Ending with what it served, or not by the deadline, fails.
+/// with. Ending with no error, or not by the deadline, fails.
 async fn ended<H: Harness, B: Bus>(harness: &H, bus: &mut B, what: &str) -> B::Error {
     let (_handle, stop) = stop();
     let mut serving = pin!(bus.serve(stop, |_: &Report<'_>| {}));

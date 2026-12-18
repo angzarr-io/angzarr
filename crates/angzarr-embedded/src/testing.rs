@@ -19,6 +19,8 @@
 //!   events by target and their fields as text.
 //! - [`drain_to_heads`]: angzarr-bus's drain to the heads (its test kit),
 //!   the stop a test serves a bus with to serve what is there now.
+//! - [`Tally`]: angzarr-bus's tally of a serve's reports (its test kit),
+//!   what a test reads of what a serve reported.
 
 use std::future::Future;
 use std::marker::PhantomData;
@@ -28,7 +30,7 @@ use std::task::{Context, Poll, Waker};
 pub use angzarr_ports::faulty::{At, Fault, FaultyStore, Meanwhile, WriteRecord, INJECTED};
 pub use angzarr_ports::memory::MemoryStore;
 
-pub use angzarr_bus::contract::drain_to_heads;
+pub use angzarr_bus::contract::{drain_to_heads, Tally};
 
 #[path = "logged.rs"]
 mod logged;

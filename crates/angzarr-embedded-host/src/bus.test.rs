@@ -367,8 +367,15 @@ async fn until(mut done: impl FnMut() -> bool) {
 async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_manager() {
     let store = MemoryStore::new();
     let (seen, usher) = (Seen::default(), Usher::default());
+    let told = angzarr_embedded::testing::Tally::new();
+    let tally = told.clone();
     let app = App::builder(Arc::new(store.clone()), on_bus(&seen, &usher))
         .spawn_on(crate::counted::current())
+        .on_serve_report(move |report| {
+            if let crate::bus::Report::Served(report) = report {
+                tally.absorb(report);
+            }
+        })
         .bus_from_store(Duration::from_millis(10))
         .start()
         .await
@@ -394,8 +401,8 @@ async fn a_committed_event_reaches_the_bus_run_projector_policy_and_process_mana
     }
 
     let stopped = app.shutdown().await;
-    let served = stopped.bus.expect("its bus").expect("served");
-    assert!(served.failures().is_empty(), "{:?}", served.failures());
+    stopped.bus.expect("its bus").expect("served");
+    assert!(told.failures().is_empty(), "{told:?}");
     assert!(stopped.stores.is_ok());
 }
 

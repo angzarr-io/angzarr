@@ -491,9 +491,12 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
 
 /// A wallet opened with 10 and a buy-in of 8 started on it with no
 /// policy, then `policy` served on a bus over `store`, retrying as
-/// [`two_retries`], until it is at the buy-in's head: what the bus served
+/// [`two_retries`], until it is at the buy-in's head: what the bus reported
 /// and its backoffs.
-fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Duration>) {
+fn served_retrying(
+    policy: &Flaky,
+    store: &Mem,
+) -> (angzarr_embedded::testing::Tally, Vec<Duration>) {
     let registry = wallet_and_buy_in(None);
     accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     accept::<adapters::BuyIn>(
@@ -531,7 +534,9 @@ fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Dur
             angzarr_embedded::testing::drain_to_heads(store, &standing, &subscriptions)
                 .await
                 .unwrap();
-        bus.serve(stop, watching).await.unwrap()
+        let served = angzarr_embedded::testing::Tally::new();
+        bus.serve(stop, served.and(watching)).await.unwrap();
+        served
     });
     // The backoffs alone: the transport's polls wait `every`.
     let waited = waits.waited().into_iter().filter(|w| *w < every);

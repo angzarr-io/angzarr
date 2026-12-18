@@ -83,7 +83,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{
     self, Backoff, Delivery, Feed, Following, Lost as _, MaybeSend, Opening, PullTransport, Pumped,
-    Served, Settle, Standing, Stop, StopHandle, StoreTransport,
+    Settle, Standing, Stop, StopHandle, StoreTransport,
 };
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -311,8 +311,8 @@ pub(crate) fn counted(report: &angzarr_bus::Report<'_>, metrics: &dyn Metrics) {
     }
 }
 
-/// What a bus's serve ends with: what it served, or why it stopped.
-pub(crate) type Ended = Result<Served, KernelError>;
+/// What a bus's serve ends with: drained, or why it stopped.
+pub(crate) type Ended = Result<(), KernelError>;
 
 /// What the bus's subscriptions came to at its start: the standing of a
 /// bus that serves, or the subscription refused.
@@ -459,7 +459,7 @@ pub(crate) async fn identity<S: Store>(
 /// ended, having served nothing.
 fn refused(told: oneshot::Sender<Subscribed>, refusal: HostError) -> Ended {
     drop(told.send(Err(refusal)));
-    Ok(Served::default())
+    Ok(())
 }
 
 /// A receiver the bus refused: a registration's refusal.
@@ -630,8 +630,8 @@ pub(crate) async fn start(
 }
 
 impl Hosted {
-    /// Stopped: told to drain, and its serve awaited. What it served, or
-    /// why it stopped. A panic in it is the caller's.
+    /// Stopped: told to drain, and its serve awaited: drained, or why it
+    /// stopped. A panic in it is the caller's.
     pub(crate) async fn stopped(mut self) -> Ended {
         self.stop.fire();
         let task = self

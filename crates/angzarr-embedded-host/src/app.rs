@@ -80,7 +80,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Served, Standing};
+use angzarr_embedded::angzarr_bus::{Publish, PullTransport, Standing};
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::{held_at_failure, Holds, LetterCount};
@@ -1958,8 +1958,8 @@ impl<R: Stores> App<R> {
     /// ([`Stores::close_opened`]), so a caller that goes on (to close its own
     /// store, stop its broker) finds all done. A store the host handed it
     /// (an `Arc` of one store) is never closed here: the host closes it
-    /// after this returns. What the bus served, how each child ended, and
-    /// whether the stores closed.
+    /// after this returns. How the bus's serve ended, how each child
+    /// ended, and whether the stores closed.
     pub async fn shutdown(self) -> Shutdown {
         self.conditions.set(RuntimeCondition::Stopping, None);
         let App {
@@ -1987,12 +1987,12 @@ impl<R: Stores> App<R> {
     }
 }
 
-/// How an application stopped ([`App::shutdown`]): what its bus served
-/// (`None` when it served none), how each child ended, by `component`
+/// How an application stopped ([`App::shutdown`]): how its bus's serve
+/// ended (`None` when it served none), how each child ended, by `component`
 /// name in the config's order, and whether its stores closed.
 #[derive(Debug)]
 pub struct Shutdown {
-    pub bus: Option<Result<Served, KernelError>>,
+    pub bus: Option<Result<(), KernelError>>,
     pub children: Vec<(String, ChildExit)>,
     pub stores: Result<(), StoreError>,
 }

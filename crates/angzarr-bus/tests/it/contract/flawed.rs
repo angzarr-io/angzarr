@@ -258,7 +258,7 @@ impl<B: angzarr_bus::Bus> angzarr_bus::Bus for Wrapped<B> {
         &mut self,
         stop: Stop,
         report: impl FnMut(&angzarr_bus::Report<'_>) + MaybeSend,
-    ) -> impl Future<Output = Result<angzarr_bus::Served, B::Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), B::Error>> + MaybeSend {
         let flaw = self.flaw;
         let kept: Arc<Mutex<Vec<Owned>>> = Arc::default();
         let report = Arc::new(Mutex::new(report));
@@ -277,15 +277,12 @@ impl<B: angzarr_bus::Bus> angzarr_bus::Bus for Wrapped<B> {
                 })
         };
         async move {
-            let served = serving.await?;
+            serving.await?;
             let mut report = report.lock().unwrap();
             for owned in std::mem::take(&mut *kept.lock().unwrap()) {
                 owned.report(&mut *report);
             }
-            Ok(match flaw {
-                Some(Flaw::Mislabels) => mislabeled(&served),
-                _ => served,
-            })
+            Ok(())
         }
     }
 }
@@ -339,16 +336,6 @@ fn relabel(failed: &angzarr_bus::Failed) -> angzarr_bus::Failed {
         outcome,
         ..failed.clone()
     }
-}
-
-/// The totals `served`, its failures as what they did not become.
-fn mislabeled(served: &angzarr_bus::Served) -> angzarr_bus::Served {
-    let mut relabeled = angzarr_bus::Served::new();
-    relabeled.add_handled(served.handled());
-    for failed in served.failures() {
-        relabeled.push(relabel(failed));
-    }
-    relabeled
 }
 
 // ---------------------------------------------------------------- dispatch
