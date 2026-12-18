@@ -73,6 +73,11 @@ struct Db {
     stop: Option<StopHandle>,
     /// The record it turns into a fact with no root: its bug.
     rootless: Option<u64>,
+    /// The store the facts are recorded in, read at each advance it is
+    /// asked: what had been recorded by then.
+    watched: Option<MemoryStore>,
+    /// What the watched store held at each advance, in order.
+    at_advance: Vec<Vec<String>>,
 }
 
 /// An ingester reading a feed of [`RECORDS`]: every record a
@@ -158,6 +163,9 @@ impl IngesterComponent for Payments {
         let (to, from) = (read_past(req.past.as_ref()), read_past(req.held.as_ref()));
         let mut db = self.db();
         db.calls.push(format!("advance {to} from {from}"));
+        if let Some(store) = db.watched.clone() {
+            db.at_advance.push(recorded(&store));
+        }
         if db.held.unwrap_or(0) < to {
             db.held = Some(to);
         }
@@ -466,4 +474,30 @@ fn an_ingester_whose_sends_name_a_command_is_refused() {
         .any(|(name, value)| name == "output_type" && format!("{value:?}").contains(&command));
     assert!(named, "{refused:?}");
     assert_eq!(registry.kind_of(INGESTER), None);
+}
+
+/// WHY: the ingester records a position only when Advance asks, after
+/// every fact before it is recorded (decision 14.173, the projector's
+/// rule): a crash between the facts and the advance reads them again,
+/// each answered DUPLICATE, but an advance before them would lose them.
+/// The ingester reads the store at the moment it is asked to advance.
+#[test]
+fn an_ingester_is_advanced_only_after_its_facts_are_recorded() {
+    let store = MemoryStore::new();
+    let db = Arc::new(Mutex::new(Db {
+        watched: Some(store.clone()),
+        ..Db::default()
+    }));
+    let registry = with_payments(&db);
+
+    let (ended, _) = served(&store, &registry, &db);
+
+    assert_eq!(ended, Ok(Ingested::Stopped));
+    let db = db.lock().unwrap();
+    assert_eq!(
+        db.calls,
+        ["positions", "read 0", "advance 4 from 0", "read 4"]
+    );
+    assert_eq!(db.at_advance, [RECORDS.to_vec()]);
+    assert_eq!(db.held, Some(4));
 }
