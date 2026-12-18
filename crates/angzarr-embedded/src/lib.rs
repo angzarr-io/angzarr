@@ -100,6 +100,11 @@
 //! ([`BusPolicy`] for a policy or process manager), handed an event at a
 //! time by the bus, or caught up from the store ([`CatchUp`]). A reaction's trigger edge, which no event records, is the
 //! reaction's own causation, for tracing.
+//!
+//! An ingester ([`Registry::described_ingester`], decision 14.173) is
+//! woken by an outside feed, never by these events: [`Ingest::serve`],
+//! a loop the host runs on a task of its own, pulls its records and
+//! records each as an external fact, keyed by the record's own id.
 
 mod aggregate;
 mod book;
