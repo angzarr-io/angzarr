@@ -40,31 +40,53 @@ fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig
     component
 }
 
-/// `component` probed with `input`, under the fake's short time limits:
-/// a start limit of [`START_LIMIT_MS`], which a child that never serves
-/// waits out (the probe runs on tokio's clock, as an application does).
+/// `component` probed with `input` on tokio's clock, as an application
+/// probes, under [`generous`] limits. Why: a probe ends as soon as its
+/// child serves, answers and exits, so a generous limit costs a test of a
+/// conforming child nothing, and a tight one on the wall clock fails it
+/// whenever a loaded machine starts the child late. A test that needs a
+/// limit to run out runs it out on the host's time ([`probed_on`] with
+/// `fake_child::Virtual`), or waits for a child that never ends by itself.
 fn probed(component: ComponentConfig, input: Input) -> Probed {
-    let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = START_LIMIT_MS;
-    supervision.shutdown_grace_ms = 500;
-    supervision.terminate_grace_ms = 500;
+    let time = std::sync::Arc::new(crate::TokioTime::new());
+    probed_on(component, input, &generous(), time)
+}
+
+/// `component` probed with `input` under `supervision`, waiting on `time`.
+fn probed_on(
+    component: ComponentConfig,
+    input: Input,
+    supervision: &Supervision,
+    time: std::sync::Arc<dyn Time>,
+) -> Probed {
     let runtime = crate::fake_child::runtime();
     runtime.block_on(probe(
         &component,
         &Languages::builtin(),
-        &supervision,
+        supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
         (
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
-            std::sync::Arc::new(crate::TokioTime::new()),
+            time,
         ),
         input,
     ))
 }
 
-/// The probe's start limit, in milliseconds.
-const START_LIMIT_MS: u64 = 300;
+/// The fake's supervision, its start limit and stop graces each
+/// [`GENEROUS_MS`].
+fn generous() -> Supervision {
+    let mut supervision = config(vec![]).supervision;
+    supervision.handshake_timeout_ms = GENEROUS_MS;
+    supervision.shutdown_grace_ms = GENEROUS_MS;
+    supervision.terminate_grace_ms = GENEROUS_MS;
+    supervision
+}
+
+/// A limit, in milliseconds, no child the fake starts on a loaded machine
+/// runs into.
+const GENEROUS_MS: u64 = 60_000;
 
 /// Each step's outcome, a failure by its code alone.
 fn outcomes(probed: &Probed) -> Vec<(Step, Option<String>)> {
@@ -118,7 +140,7 @@ fn a_conforming_child_passes_every_step() {
 #[tokio::test]
 async fn the_probe_runs_on_the_callers_runtime() {
     let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = START_LIMIT_MS * 50;
+    supervision.handshake_timeout_ms = GENEROUS_MS;
     let probed = probe(
         &aggregate("player", "player", mode::SERVE),
         &Languages::builtin(),
@@ -233,7 +255,10 @@ fn an_in_process_component_fails_the_launch() {
 
 /// A child not SERVING on the host's path within the start limit, one
 /// serving no health or never listening included, fails the serving step
-/// under the spec's key; so does one exiting first.
+/// under the spec's key; so does one exiting first. The limit runs out on
+/// the host's time (`Virtual`), at once and whatever the machine's load;
+/// the exiting child fails by its exit, on tokio's clock, long before its
+/// limit could: bounded, a probe waiting the limit out fails the test.
 #[test]
 fn a_child_not_serving_fails_the_serving_step() {
     for child in [
@@ -246,14 +271,44 @@ fn a_child_not_serving_fails_the_serving_step() {
             &[(HEALTH_ENV, health::NONE)],
         ),
         aggregate("player", "player", mode::SILENT),
-        aggregate("player", "player", mode::EXITS),
     ] {
-        let probed = probed(child, command("player", any("/examples.blackjack.SitDown")));
+        let time = std::sync::Arc::new(crate::fake_child::Virtual::new());
+        let input = command("player", any("/examples.blackjack.SitDown"));
+        let probed = probed_on(child, input, &generous(), time);
         assert_eq!(
             outcomes(&probed),
-            expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING"))
+            expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING")),
+            "{probed:?}"
         );
     }
+    let mut supervision = generous();
+    supervision.handshake_timeout_ms = 600_000;
+    let (exits, languages) = (
+        aggregate("player", "player", mode::EXITS),
+        Languages::builtin(),
+    );
+    let runtime = crate::fake_child::runtime();
+    let probing = probe(
+        &exits,
+        &languages,
+        &supervision,
+        Path::new(SOCKETS),
+        std::sync::Arc::new(crate::ToStderr),
+        (
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            std::sync::Arc::new(crate::TokioTime::new()),
+        ),
+        command("player", any("/examples.blackjack.SitDown")),
+    );
+    let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(60), probing).await };
+    let probed = runtime
+        .block_on(bounded)
+        .expect("the probe waited out the exited child's start limit");
+    assert_eq!(
+        outcomes(&probed),
+        expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING")),
+        "{probed:?}"
+    );
 }
 
 /// A child describing itself as another kind than its entry says fails
@@ -355,12 +410,18 @@ fn a_conforming_process_manager_passes_every_step_given_events() {
 }
 
 /// A child that ignores its stdin's end fails the shutdown step: stopped
-/// by SIGTERM once its grace passed, not by itself.
+/// by SIGTERM once its grace passed, not by itself. Its grace is short:
+/// the child never ends by itself, so the grace runs out however loaded
+/// the machine, and the rest of its limits stay generous.
 #[test]
 fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
-    let probed = probed(
+    let mut supervision = generous();
+    supervision.shutdown_grace_ms = 500;
+    let probed = probed_on(
         aggregate("player", "player", mode::STUBBORN),
         command("player", any("/examples.blackjack.SitDown")),
+        &supervision,
+        std::sync::Arc::new(crate::TokioTime::new()),
     );
     assert_eq!(
         outcomes(&probed),
