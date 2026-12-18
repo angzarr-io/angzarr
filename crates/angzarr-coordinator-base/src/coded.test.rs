@@ -229,9 +229,9 @@ fn a_list_of_errors_is_its_length_and_each_error_listed_in_order() {
     assert_eq!(keys, ["outer", "first", "then"]);
 }
 
-/// A flat transport (a dead-letter line, a log) carries a list as
-/// `coded_diagnostic::display` writes it: its length under its name, then
-/// each error as a wrapped cause under `<name>.<index>`, every error kept.
+/// A flat transport (a dead-letter line) carries a list as its length
+/// under its name, then each error as a wrapped cause under
+/// `<name>.<index>`, every error kept: a flat map has no brackets.
 #[test]
 fn flat_args_write_a_list_as_its_length_then_each_error_by_index() {
     let report = Report::new("outer").arg(

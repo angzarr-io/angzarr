@@ -129,7 +129,8 @@ fn list_length(errors: &[Box<dyn Diagnostic>]) -> String {
 /// each by its name, a wrapped cause as its code under the arg's name and
 /// each of its args under `<name>.<arg>`, a list of errors as its length
 /// under its name (`[2]`) and each error as a wrapped cause under
-/// `<name>.<index>`, as `coded_diagnostic::display` writes them. A
+/// `<name>.<index>`, so a flat map keeps every error apart (a log line,
+/// `coded_diagnostic::display`, brackets the list instead). A
 /// transport with a standard item per error carries a list as several of
 /// them instead ([`Coded::from_diagnostic`]).
 pub fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {

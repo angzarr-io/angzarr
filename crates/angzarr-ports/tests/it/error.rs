@@ -37,7 +37,9 @@ fn io() -> Cause {
 
 /// What a log shows for `code` and `args`, by the rule (decision 14.37):
 /// the code, then ` name=value` per arg in order; a nested cause as
-/// ` name=<its code>`, then its args as ` name.<arg>=value`. A text value
+/// ` name=<its code>`, then its args as ` name.<arg>=value`; a list as
+/// ` name=[...]`, its errors in order with `, ` between, each its code then
+/// its args. A text value
 /// that would not parse back (empty, or holding whitespace, `=`, `"` or
 /// `\`) is double-quoted, its `"` and `\` escaped with a backslash.
 fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
@@ -68,11 +70,15 @@ fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
                     push(out, &format!("{name}."), &cause.args);
                 }
                 Arg::List(errors) => {
-                    out.push_str(&format!(" {name}=[{}]", errors.len()));
+                    out.push_str(&format!(" {name}=["));
                     for (i, error) in errors.iter().enumerate() {
-                        out.push_str(&format!(" {name}.{i}={}", error.code()));
-                        push(out, &format!("{name}.{i}."), &error.args());
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        out.push_str(error.code());
+                        push(out, "", &error.args());
                     }
+                    out.push(']');
                 }
             }
         }
@@ -814,18 +820,18 @@ fn a_cascade_is_classified_as_its_first_error() {
     assert_eq!(damaged.stream(), None);
 }
 
-/// A cascade displays as every diagnostic does: its list's length, then
-/// each error under its index, every error's code and args in the log
-/// line.
+/// Why: a cascade's log line must carry every error that happened, in
+/// order, each with its own code and args, so an operator reads the
+/// conflict and the failed rollback after it from one line. It displays
+/// as every diagnostic does: its list in brackets, `, ` between errors.
 #[test]
-fn a_cascade_displays_each_error_under_its_index() {
+fn a_cascade_displays_each_error_in_brackets_in_order() {
     let cascade = StoreError::conflict(stream(), 1, 2).then(StoreError::transient(io()));
     assert_eq!(
         cascade.to_string(),
         format!(
-            "{} errors=[2] errors.0={} errors.0.stream=account/{} errors.0.expected=1 \
-             errors.0.actual=2 errors.1={} errors.1.class=transient errors.1.cause=annals-store-sql-io \
-             errors.1.cause.errno=10",
+            "{} errors=[{} stream=account/{} expected=1 actual=2, \
+             {} class=transient cause=annals-store-sql-io cause.errno=10]",
             code!("store-cascade"),
             code!("store-conflict"),
             v1::Uuid::from_bytes([7; 16]),
