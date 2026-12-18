@@ -353,14 +353,8 @@ impl Registry {
     /// What its readiness reports it as (decision 14.159).
     pub fn kind_of(&self, name: &str) -> Option<ComponentKind> {
         let catalog = &self.catalog;
-        if catalog.projector_names().any(|n| n == name) {
-            return Some(ComponentKind::Projector);
-        }
-        if catalog.policy_names().any(|n| n == name) {
-            return Some(ComponentKind::Policy);
-        }
-        if catalog.reactor_names().any(|n| n == name) {
-            return Some(ComponentKind::Reactor);
+        if let Some(kind) = catalog.reader_kind(name) {
+            return Some(kind);
         }
         if self.managers.iter().any(|entry| entry.name == name) {
             return Some(ComponentKind::ProcessManager);
@@ -628,14 +622,10 @@ impl Registry {
         dispatch: Box<dyn DynPolicyComponent>,
         output_aggregate: String,
     ) -> Result<&mut Self, Misconfigured> {
-        self.reader_free(dispatch.name())?;
-        let declared = super::policy::Declared {
-            name: dispatch.name(),
-            output_aggregate: &output_aggregate,
-            sends: dispatch.sends(),
-        };
-        self.catalog
-            .list_policy(dispatch.input_aggregates(), declared)?;
+        let name = dispatch.name();
+        self.reader_free(name)?;
+        let sources = dispatch.input_aggregates();
+        (self.catalog).list_reader(name, ComponentKind::Policy, sources)?;
         self.policies.push(PolicyEntry {
             dispatch: Arc::from(dispatch),
             output_aggregate,
@@ -695,7 +685,8 @@ impl Registry {
     ) -> Result<&mut Self, Misconfigured> {
         let name = router::PolicyComponent::name(&reacting).to_string();
         self.reader_free(&name)?;
-        self.catalog.list_reactor(&name, &declared)?;
+        let sources = &declared.input_aggregates;
+        (self.catalog).list_reader(&name, ComponentKind::Reactor, sources)?;
         self.policies.push(PolicyEntry {
             dispatch: Arc::new(reacting),
             output_aggregate: String::new(),
@@ -763,13 +754,9 @@ impl Registry {
     /// projector or a process manager, whose positions are keyed by its
     /// name, or an ingester, whose letters are.
     pub(crate) fn reads_as(&self, name: &str) -> bool {
-        let catalog = &self.catalog;
-        (catalog.policy_names())
-            .chain(catalog.reactor_names())
-            .chain(catalog.projector_names())
-            .chain(self.managers.iter().map(|entry| entry.name.as_str()))
-            .chain(self.ingesters.iter().map(|entry| entry.name.as_str()))
-            .any(|reader| reader == name)
+        self.catalog.reader_kind(name).is_some()
+            || self.managers.iter().any(|entry| entry.name == name)
+            || self.ingesters.iter().any(|entry| entry.name == name)
     }
 
     /// Register `ingester` (decision 14.173), an outside feed's reader
@@ -878,8 +865,8 @@ impl Registry {
         let (described, declared) = DescribedProjector::new(descriptor, projector)?;
         let name = router::ProjectorHandler::name(&described).to_string();
         self.reader_free(&name)?;
-        let keeps = router::ProjectorHandler::keeper(&described).is_some();
-        self.catalog.list_projector(&name, &declared, keeps)?;
+        let sources = &declared.input_aggregates;
+        (self.catalog).list_reader(&name, ComponentKind::Projector, sources)?;
         self.projectors.push(ProjectorEntry {
             name,
             sources: declared.input_aggregates,
