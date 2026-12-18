@@ -64,6 +64,8 @@ mod facts;
 pub(crate) mod handler_failure;
 #[path = "steps/history.test.rs"]
 mod history;
+#[path = "steps/ingesters.test.rs"]
+mod ingesters;
 #[path = "steps/inputs.test.rs"]
 mod inputs;
 #[path = "steps/logs.test.rs"]
@@ -72,6 +74,8 @@ mod logs;
 mod metrics;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
+#[path = "steps/own_position.test.rs"]
+pub(crate) mod own_position;
 #[path = "steps/pm_events.test.rs"]
 pub(crate) mod pm_events;
 #[path = "steps/policies.test.rs"]
@@ -84,6 +88,8 @@ mod process_managers;
 pub(crate) mod processed;
 #[path = "steps/queries.test.rs"]
 pub(crate) mod queries;
+#[path = "steps/reactors.test.rs"]
+pub(crate) mod reactors;
 #[path = "steps/readiness.test.rs"]
 pub(crate) mod readiness;
 #[path = "steps/refusals.test.rs"]
@@ -160,9 +166,11 @@ const PURGES: bool = cfg!(feature = "purge");
 
 /// The scenarios whose steps purge a stream (processed_state.feature: the
 /// record outliving a purge, a purged stream handed its tombstone, a purge
-/// keeping its stream, a repeat purge, an edition's purge).
+/// keeping its stream, a repeat purge, an edition's purge;
+/// projector_own_position.feature: a purged stream's tombstone handed to a
+/// projector keeping its own position).
 const PURGE_SCENARIOS: &[&str] = &[
-    "C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882", "C-1087",
+    "C-0771", "C-0772", "C-0773", "C-0880", "C-0881", "C-0882", "C-1087", "C-1283",
 ];
 
 /// Every coordinator-contract step, bound: each step module's table.
@@ -182,16 +190,19 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         facts::STEPS,
         handler_failure::STEPS,
         history::STEPS,
+        ingesters::STEPS,
         inputs::STEPS,
         logs::STEPS,
         metrics::STEPS,
         outcomes::STEPS,
+        own_position::STEPS,
         pm_events::STEPS,
         policies::STEPS,
         policy_facts::STEPS,
         process_managers::STEPS,
         processed::STEPS,
         queries::STEPS,
+        reactors::STEPS,
         readiness::STEPS,
         refusals::STEPS,
         root_fields::STEPS,
@@ -206,13 +217,17 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         versions::STEPS,
         #[cfg(feature = "purge")]
         processed::PURGE_STEPS,
+        #[cfg(feature = "purge")]
+        own_position::PURGE_STEPS,
     ])
 }
 
 /// The features of the async configuration's failure handling: retries
 /// under the retry policy, alerts, and each handler's failure setting
-/// (SKIP, PARK, HALT). Decision 14.171 runs none of these sync inline (a
-/// failure there is owed, its setting ignored), and embedded's served
+/// (SKIP, PARK, HALT), a reactor's among them (reactor_delivery.feature:
+/// its verdict's failure follows its failure setting). Decision 14.171
+/// runs none of these sync inline (a failure there is owed, its setting
+/// ignored), and embedded's served
 /// in-process bus runs all of them, so their scenarios run on a served
 /// bus, made deterministic (`Driven::serving`), not tagged: a divergence
 /// tag says embedded cannot, and here it can. Every other feature runs
@@ -224,6 +239,7 @@ const SERVED: &[&str] = &[
     "policy_refusal.feature",
     "process_manager_delivery.feature",
     "policy_addressing.feature",
+    "reactor_delivery.feature",
 ];
 
 /// Whether `feature` runs on a served bus ([`SERVED`]).

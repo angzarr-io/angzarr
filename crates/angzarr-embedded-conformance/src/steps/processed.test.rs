@@ -344,7 +344,7 @@ fn policy_processed(
 }
 
 #[cfg(feature = "purge")]
-fn purged(w: &mut Coordinator, order: String) {
+pub(crate) fn purged(w: &mut Coordinator, order: String) {
     let cover = w.cover("order", &order);
     let stream = StreamRef::try_from(&cover).unwrap();
     let head = futures_ready(w.store.head(stream)).next_sequence;
@@ -657,6 +657,11 @@ fn fails_next_run(w: &mut Coordinator, name: String, failure: String) {
 }
 
 async fn delivers_run(w: &mut Coordinator, first: String, last: String, name: String) {
+    if crate::tests::own_position::declares(w, &name) {
+        let run = |at: String| at.parse::<u64>().expect("a run's bound");
+        let (first, last) = (run(first), run(last));
+        return crate::tests::own_position::delivers(w, first, last, name).await;
+    }
     catches_up(w, name.clone()).await;
     if let (Ok(first), Ok(last)) = (first.parse::<u64>(), last.parse::<u64>()) {
         assert_eq!(last_run(w, &name), (first..=last).collect::<Vec<_>>());

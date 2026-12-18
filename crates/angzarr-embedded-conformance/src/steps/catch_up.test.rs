@@ -967,6 +967,9 @@ async fn arrives_for(
     (aggregate, root): (String, String),
     name: String,
 ) {
+    if crate::tests::own_position::declares(w, &name) {
+        return crate::tests::own_position::arrives(w, sequence, root, name).await;
+    }
     if crate::tests::readiness::projector_named(w, &name).is_some() {
         crate::tests::readiness::arrives_served(w, &name, sequence, &root).await;
         return;
