@@ -1017,6 +1017,17 @@ impl Replay {
     }
 }
 
+/// What [`DeadLetterStore::record_unlanded_replay`] did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Unlanded {
+    /// The replay recorded: no replay of its letter had landed.
+    Recorded,
+    /// A replay of its letter had landed: nothing recorded.
+    Landed,
+    /// No letter of its id is kept: nothing recorded.
+    NoLetter,
+}
+
 /// What a replay warns its operator of (the distributed transport's
 /// `ReplayWarning`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1143,6 +1154,20 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         id: LetterId,
         replay: &Replay,
     ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
+
+    /// Record `replay` as [`DeadLetterStore::record_replay`] does, unless
+    /// a replay of the letter of id `id` has landed
+    /// ([`KeptLetter::replayed`]): then nothing is recorded, and the
+    /// answer says so. The check and the record are one commit, so of two
+    /// writers that each read the letter unreplayed and decided on its
+    /// replay (a replay asked and a readiness read settling it, decision
+    /// 14.172), the first records it and the second is told it landed: a
+    /// letter lands once (decision 14.168).
+    fn record_unlanded_replay(
+        &self,
+        id: LetterId,
+        replay: &Replay,
+    ) -> impl Future<Output = Result<Unlanded, StoreError>> + MaybeSend;
 
     /// `owner`'s park mark on `stream`: the letters parking it, by id,
     /// ascending; empty when it is not parked. A letter leaves the mark
@@ -1559,6 +1584,14 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         replay: &Replay,
     ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
         (**self).record_replay(id, replay)
+    }
+
+    fn record_unlanded_replay(
+        &self,
+        id: LetterId,
+        replay: &Replay,
+    ) -> impl Future<Output = Result<Unlanded, StoreError>> + MaybeSend {
+        (**self).record_unlanded_replay(id, replay)
     }
 
     fn park_mark(

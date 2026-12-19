@@ -684,6 +684,21 @@ pub(crate) fn unreplayed_letters() -> SelectStatement {
         .to_owned()
 }
 
+/// Row `(1)` when a replay of the letter of id `id` has landed (decision
+/// 14.165), none when none has.
+pub(crate) fn landed_replay(id: LetterId) -> SelectStatement {
+    Query::select()
+        .expr(literal(1))
+        .from(DeadLetterReplays::Table)
+        .cond_where(
+            Cond::all()
+                .add(Expr::col(DeadLetterReplays::Letter).eq(stored_id(id)))
+                .add(Expr::col(DeadLetterReplays::Outcome).is_in(landed_outcomes())),
+        )
+        .limit(1)
+        .to_owned()
+}
+
 /// Rows `(domain, edition, root, at_kind, at, component, letter, id)`:
 /// the letters after `after` (from the first with none), at most `count`,
 /// in id order: the store-wide listing.

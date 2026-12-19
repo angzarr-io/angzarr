@@ -136,8 +136,8 @@ use crate::store::{
     Append, DeadLetter, DeadLetterAt, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export,
     ExportRow, FeedPark, FeedParkMark, Import, ImportRow, Imported, KeptLetter, LetterId,
     ListStreams, Mark, Outbox, OutboxEntry, Park, ParkMark, Processed, ReadByCorrelation,
-    ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning, Store, Watch, Write,
-    Written, NO_ORIGIN,
+    ReadStore, ReadUnit, ReadUntilTime, Replay, ReplayOutcome, ReplayWarning, Store, Unlanded,
+    Watch, Write, Written, NO_ORIGIN,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -3829,6 +3829,50 @@ where
     );
 }
 
+/// Why (decisions 14.168 and 14.172): a replay asked and a readiness read
+/// settling the letter each read it unreplayed, then record their
+/// replay. Recorded unless a replay of it landed, one commit, the second
+/// writer is told it landed and records nothing, so a letter lands once.
+/// A replay that did not land (FAILED) leaves the letter open to the
+/// next; a letter not kept is answered as such.
+pub async fn an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let letter = dead_letter(s, DeadLetterAt::Sequence(1), "summary", 1);
+    put_dead_letters(&store, std::slice::from_ref(&letter)).await;
+    let id = every_kept(&store).await[0].id;
+    let at = |seconds| Timestamp { seconds, nanos: 0 };
+    let failed = Replay::decided(at(10), ReplayOutcome::Failed);
+    let applied = Replay::decided(at(20), ReplayOutcome::Applied);
+    let again = Replay::decided(at(30), ReplayOutcome::Applied);
+    let unlanded = |replay| store.record_unlanded_replay(id, replay);
+    assert_eq!(
+        unlanded(&failed).await,
+        Ok(Unlanded::Recorded),
+        "none landed"
+    );
+    assert_eq!(
+        unlanded(&applied).await,
+        Ok(Unlanded::Recorded),
+        "a FAILED one did not land"
+    );
+    assert_eq!(unlanded(&again).await, Ok(Unlanded::Landed), "one landed");
+    assert_eq!(
+        kept_of(&store, id).await.replays,
+        vec![failed, applied],
+        "the second landing recorded nothing"
+    );
+    assert_eq!(
+        store
+            .record_unlanded_replay(LetterId(id.0 + 1000), &again)
+            .await,
+        Ok(Unlanded::NoLetter),
+        "no such letter"
+    );
+}
+
 /// `store`'s letter of `id`, which must be kept.
 async fn kept_of<S: DeadLetterStore>(store: &S, id: LetterId) -> KeptLetter {
     store.kept_letter(id).await.unwrap().unwrap()
@@ -6200,6 +6244,7 @@ macro_rules! store_contract {
             a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
             a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
             a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
+            an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {

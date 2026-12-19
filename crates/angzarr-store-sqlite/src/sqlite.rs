@@ -41,7 +41,7 @@ use angzarr_ports::{
     KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox, OutboxEntry, ParkMark,
     PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime,
     Replay, ReplayOutcome, RuntimeStore, Slice, SnapshotStore, StoreError, StreamChange, StreamRef,
-    Suspension, Uuid, Watch, WireStamp, Write, Written,
+    Suspension, Unlanded, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use prost::Message;
@@ -1067,6 +1067,31 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             .map(drop)
     }
 
+    /// `replay` recorded as the letter of id `id`'s latest replay (its
+    /// place [`Self::replay_place`]), a landed one's letter taken out of
+    /// its park mark, a stream's or a feed's: unless `unlanded` and a
+    /// replay of it has landed.
+    async fn replay_recorded(
+        &mut self,
+        id: LetterId,
+        replay: &Replay,
+        unlanded: bool,
+    ) -> Result<Unlanded, StoreError> {
+        if self.rows(statements::kept_letter(id)).await?.is_empty() {
+            return Ok(Unlanded::NoLetter);
+        }
+        if unlanded && !self.rows(statements::landed_replay(id)).await?.is_empty() {
+            return Ok(Unlanded::Landed);
+        }
+        let n = self.replay_place(id).await?;
+        self.execute(statements::put_replay(id, n, replay)?).await?;
+        if replay.outcome.landed() {
+            self.execute(statements::remove_park(id)).await?;
+            self.execute(statements::remove_feed_park(id)).await?;
+        }
+        Ok(Unlanded::Recorded)
+    }
+
     /// The place the letter of id `id`'s next replay takes: its latest's,
     /// removed, while that is pending (a held replay decided), else after
     /// it.
@@ -1644,19 +1669,24 @@ impl DeadLetterStore for SqliteStore {
     /// after it, and a landed one's letter taken out of its park mark, a
     /// stream's or a feed's.
     async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
+        let recorded = self
+            .conn
+            .written(async |ex| ex.replay_recorded(id, replay, false).await)
+            .await?;
+        Ok(recorded != Unlanded::NoLetter)
+    }
+
+    /// [`DeadLetterStore::record_replay`]'s transaction, a landed replay
+    /// of the letter read in it first: the write lock taken at its
+    /// `BEGIN IMMEDIATE` holds every other writer off between the read
+    /// and the record.
+    async fn record_unlanded_replay(
+        &self,
+        id: LetterId,
+        replay: &Replay,
+    ) -> Result<Unlanded, StoreError> {
         self.conn
-            .written(async |ex| {
-                if ex.rows(statements::kept_letter(id)).await?.is_empty() {
-                    return Ok(false);
-                }
-                let n = ex.replay_place(id).await?;
-                ex.execute(statements::put_replay(id, n, replay)?).await?;
-                if replay.outcome.landed() {
-                    ex.execute(statements::remove_park(id)).await?;
-                    ex.execute(statements::remove_feed_park(id)).await?;
-                }
-                Ok(true)
-            })
+            .written(async |ex| ex.replay_recorded(id, replay, true).await)
             .await
     }
 

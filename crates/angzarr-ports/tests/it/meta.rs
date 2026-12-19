@@ -36,8 +36,8 @@ use angzarr_ports::{
     DeadLetter, DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Head,
     Import, ImportRow, Imported, KeptLetter, LetterCounts, LetterId, ListStreams, Mark, Outbox,
     OutboxEntry, PositionKey, PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Replay, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Uuid, Watch,
-    Write, Written,
+    ReadUntilTime, Replay, Slice, SnapshotStore, StoreError, StreamChange, StreamRef, Unlanded,
+    Uuid, Watch, Write, Written,
 };
 use prost_types::Timestamp;
 
@@ -364,6 +364,9 @@ enum Bug {
     CountsReplayed,
     /// A replay recorded is answered, and dropped.
     ReplayDropped,
+    /// A replay recorded unless one landed is recorded whether or not one
+    /// did: a letter lands twice.
+    LandsTwice,
     /// A write's parks are dropped: its letters kept, parking nothing.
     ParkDropped,
     /// A replay that lands leaves its letter in the park mark.
@@ -2040,6 +2043,20 @@ impl DeadLetterStore for Broken {
         Ok(self.listed().await?.into_iter().find(|kept| kept.id == id))
     }
 
+    async fn record_unlanded_replay(
+        &self,
+        id: LetterId,
+        replay: &Replay,
+    ) -> Result<Unlanded, StoreError> {
+        if !self.is(Bug::LandsTwice) {
+            return self.inner.record_unlanded_replay(id, replay).await;
+        }
+        match self.record_replay(id, replay).await? {
+            true => Ok(Unlanded::Recorded),
+            false => Ok(Unlanded::NoLetter),
+        }
+    }
+
     async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
         if self.is(Bug::ReplayDropped) {
             return Ok(self.inner.kept_letter(id).await?.is_some());
@@ -3384,6 +3401,7 @@ fn an_honest_broken_store_passes_every_dead_letter_check() {
         a_feed_park_lands_its_letter_in_its_owners_feed_mark_with_its_write,
         a_landed_replay_or_a_removal_takes_its_letter_out_of_its_feed_mark,
         a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
+        an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
         an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
     );
 }
@@ -4338,6 +4356,11 @@ fn the_letter_id_and_replay_checks_catch_their_bugs() {
         a_held_replay_is_decided_in_place_with_its_warnings_and_preview,
         broken,
         ReplayDropped,
+    );
+    catches!(
+        an_unlanded_replay_is_recorded_only_while_no_replay_of_its_letter_landed,
+        broken,
+        LandsTwice,
     );
 }
 

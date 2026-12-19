@@ -21,15 +21,23 @@
 //! recorded APPLIED rather than removed. A SKIP letter parks nothing: the
 //! projector was moved past its event without applying it, and is never
 //! settled.
+//!
+//! A settle and a replay of the same letter, or two settles, can each
+//! read it unreplayed: each records its replay unless one has landed, in
+//! the one commit (`DeadLetterStore::record_unlanded_replay`), so the
+//! letter lands once. A replay that finds the letter landed is recorded
+//! DUPLICATE, as a second replay is, and releases nothing.
 
-use angzarr_ports::{Against, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome};
+use angzarr_ports::{Against, DeadLetterAt, KeptLetter, LetterId, ReplayOutcome, Unlanded};
 
 use super::*;
 
 impl Kernel<'_> {
     /// Projector `handler`'s letters a crash left unsettled
     /// (`Kernel::applied_before`) recorded APPLIED, each released as a
-    /// landed replay releases its letter; the ids settled. Nothing is
+    /// landed replay releases its letter; the ids settled. One a replay
+    /// of which landed since it was read is not settled again
+    /// (`DeadLetterStore::record_unlanded_replay`). Nothing is
     /// read for a handler that keeps no position of its own (its position
     /// moves in the write that records the replay). Its failure (the
     /// store's, or the projector's to answer where it is) is logged, the
@@ -78,8 +86,11 @@ impl Kernel<'_> {
             if !self.applied_before(store, &kept).await? {
                 continue;
             }
+            // A replay of it landing since it was read (one asked, or
+            // another settle) settled it: recorded unless one landed.
             let replay = landed(ReplayOutcome::Applied, sampled);
-            if !store.record_replay(kept.id, &replay).await? {
+            let recorded = store.record_unlanded_replay(kept.id, &replay).await?;
+            if recorded != Unlanded::Recorded {
                 continue;
             }
             let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);

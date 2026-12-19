@@ -98,7 +98,8 @@ pub enum At {
     /// policy's run reads before it reads its stream, so another writer
     /// can run between a commit and the run it sets off.
     Position,
-    /// A dead letter's replay recorded ([`DeadLetterStore::record_replay`]):
+    /// A dead letter's replay recorded ([`DeadLetterStore::record_replay`],
+    /// [`DeadLetterStore::record_unlanded_replay`]):
     /// what a replay or a settle writes once it has read the letter and
     /// decided, so another writer's replay can land between the two.
     ReplayRecord,
@@ -357,7 +358,8 @@ impl<S> FaultyStore<S> {
     }
 
     /// The `nth` replay record from now (1: the next;
-    /// [`DeadLetterStore::record_replay`]) fails, recording nothing: the
+    /// [`DeadLetterStore::record_replay`] or
+    /// [`DeadLetterStore::record_unlanded_replay`]) fails, recording nothing: the
     /// store could not say. What a crash between a replay's delivery and
     /// its record leaves.
     pub fn fail_replay_record(&self, nth: u32) {
@@ -460,6 +462,22 @@ impl<S> FaultyStore<S> {
 
     fn script(&self) -> MutexGuard<'_, Script<S>> {
         locked(&self.script)
+    }
+
+    /// A replay record made (either kind): failed, if the script says it
+    /// fails, else the interleavings due at it run first.
+    fn replay_recorded(&self) -> Result<(), StoreError> {
+        let failed = {
+            let mut script = self.script();
+            let made = script.replay_records;
+            script.replay_records += 1;
+            script.failing_replay_records.remove(&made)
+        };
+        if failed {
+            return Err(unavailable());
+        }
+        self.interleave(At::ReplayRecord);
+        Ok(())
     }
 
     /// Run every interleaving due at a call `at`, outside the lock.
@@ -895,17 +913,17 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         id: crate::LetterId,
         replay: &crate::Replay,
     ) -> Result<bool, StoreError> {
-        let failed = {
-            let mut script = self.script();
-            let made = script.replay_records;
-            script.replay_records += 1;
-            script.failing_replay_records.remove(&made)
-        };
-        if failed {
-            return Err(unavailable());
-        }
-        self.interleave(At::ReplayRecord);
+        self.replay_recorded()?;
         self.inner.record_replay(id, replay).await
+    }
+
+    async fn record_unlanded_replay(
+        &self,
+        id: crate::LetterId,
+        replay: &crate::Replay,
+    ) -> Result<crate::Unlanded, StoreError> {
+        self.replay_recorded()?;
+        self.inner.record_unlanded_replay(id, replay).await
     }
 
     async fn park_mark(

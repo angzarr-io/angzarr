@@ -891,6 +891,42 @@ impl MemoryStore {
         MemoryStore::default()
     }
 
+    /// `replay` recorded as the latest replay of the letter of id `id`
+    /// (`DeadLetterStore::record_replay`), under one lock: unless
+    /// `unlanded` and a replay of it has landed
+    /// (`DeadLetterStore::record_unlanded_replay`).
+    fn recorded(&self, id: LetterId, replay: &Replay, unlanded: bool) -> crate::Unlanded {
+        let mut state = self.lock();
+        let Some((place, kept)) = state.data.letter_of_id(id) else {
+            return crate::Unlanded::NoLetter;
+        };
+        if unlanded && kept.replayed() {
+            return crate::Unlanded::Landed;
+        }
+        let place = place.clone();
+        let data = Arc::make_mut(&mut state.data);
+        let letters = Arc::make_mut(&mut data.dead_letters);
+        if let Some(kept) = letters.get_mut(&place) {
+            let held = kept
+                .replays
+                .last()
+                .is_some_and(|last| last.outcome == ReplayOutcome::Pending);
+            if held {
+                kept.replays.pop();
+            }
+            kept.replays.push(replay.clone());
+            if replay.outcome.landed() {
+                kept.parks = None;
+            }
+        }
+        if replay.outcome.landed() && data.feed_parks.contains_key(&id) {
+            Arc::make_mut(&mut data.feed_parks).remove(&id);
+        }
+        data.commits += 1;
+        self.signal.notify();
+        crate::Unlanded::Recorded
+    }
+
     /// The store's state, for one operation: every read is made under the
     /// lock, so no read holds the data past it and makes a writer copy it.
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -1540,32 +1576,15 @@ impl DeadLetterStore for MemoryStore {
     }
 
     async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
-        let mut state = self.lock();
-        let Some((place, _)) = state.data.letter_of_id(id) else {
-            return Ok(false);
-        };
-        let place = place.clone();
-        let data = Arc::make_mut(&mut state.data);
-        let letters = Arc::make_mut(&mut data.dead_letters);
-        if let Some(kept) = letters.get_mut(&place) {
-            let held = kept
-                .replays
-                .last()
-                .is_some_and(|last| last.outcome == ReplayOutcome::Pending);
-            if held {
-                kept.replays.pop();
-            }
-            kept.replays.push(replay.clone());
-            if replay.outcome.landed() {
-                kept.parks = None;
-            }
-        }
-        if replay.outcome.landed() && data.feed_parks.contains_key(&id) {
-            Arc::make_mut(&mut data.feed_parks).remove(&id);
-        }
-        data.commits += 1;
-        self.signal.notify();
-        Ok(true)
+        Ok(self.recorded(id, replay, false) != crate::Unlanded::NoLetter)
+    }
+
+    async fn record_unlanded_replay(
+        &self,
+        id: LetterId,
+        replay: &Replay,
+    ) -> Result<crate::Unlanded, StoreError> {
+        Ok(self.recorded(id, replay, true))
     }
 
     async fn park_mark(

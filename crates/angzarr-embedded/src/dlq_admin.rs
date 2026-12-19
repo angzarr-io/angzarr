@@ -43,7 +43,7 @@ use angzarr_bus::Positions as _;
 
 use angzarr_ports::{
     Against, CountsAgainst, DeadLetterAt, DeadLetterStore, FeedParkMark, KeptLetter, LetterId,
-    ListStreams, Mark, Processed, Replay, ReplayOutcome, ReplayWarning, Write,
+    ListStreams, Mark, Processed, Replay, ReplayOutcome, ReplayWarning, Unlanded, Write,
 };
 use angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_proto::v1::{reason_args as args, AngzarrDeadLetter, AngzarrReason, ComponentKind};
@@ -325,16 +325,13 @@ impl<'k> Kernel<'k> {
         if let Some(mark) = &feed {
             self.pass_feed(store, handler, mark).await?;
         }
-        let recorded = store.record_replay(id, &replay).await;
-        if !recorded.map_err(unavailable)? {
-            return Err(DlqAdminError::NotFound { id });
-        }
+        let (replay, first) = recorded_once(store, id, (replay, handled), sampled).await?;
         if feed.is_some() {
             self.memory.feed_released();
         }
         // A second replay released nothing: the first one did. A landed
         // one took its letter out of its park mark (decision 14.168).
-        if replay.outcome.landed() && !handled {
+        if replay.outcome.landed() && first {
             let stream = kept.parks.as_ref().unwrap_or(&kept.letter.stream);
             self.released(store, handler, stream, sampled).await;
         }
@@ -677,7 +674,13 @@ impl<'k> Kernel<'k> {
                 // Its letter's events not reached yet: never held.
                 Err(_) => continue,
             };
-            store.record_replay(kept.id, &replay).await?;
+            // Recorded once: a replay of it landing meanwhile (another
+            // release's run of it) leaves this one DUPLICATE, and a letter
+            // removed meanwhile has nothing to record.
+            let recorded = recorded_once(store, kept.id, (replay, false), sampled).await;
+            if let Err(DlqAdminError::StoreUnavailable { cause }) = recorded {
+                return Err(cause);
+            }
         }
         Ok(())
     }
@@ -1154,6 +1157,42 @@ fn resent_as(resent: Result<Handled, Failure<Rejected>>, sampled: &Sampled) -> R
     Replay {
         why,
         ..landed(outcome, sampled)
+    }
+}
+
+/// `replay` recorded as letter `id`'s, unless a replay of it landed since
+/// it was read (another writer's, a replay asked or a readiness read
+/// settling it, decision 14.172): then it is recorded DUPLICATE, as a
+/// second replay is (decision 14.168), and releases nothing. One of a
+/// letter read as `handled` (a replay of it landed) is recorded as it is.
+/// The replay as recorded, and whether it is the letter's first to land
+/// (or one that failed) rather than a second.
+async fn recorded_once<S: DeadLetterStore>(
+    store: &S,
+    id: LetterId,
+    (replay, handled): (Replay, bool),
+    sampled: &Sampled,
+) -> Result<(Replay, bool), DlqAdminError> {
+    let unlanded = match handled {
+        true => Unlanded::Landed,
+        false => {
+            let recorded = store.record_unlanded_replay(id, &replay).await;
+            recorded.map_err(unavailable)?
+        }
+    };
+    let second = match unlanded {
+        Unlanded::Recorded => return Ok((replay, true)),
+        Unlanded::NoLetter => return Err(DlqAdminError::NotFound { id }),
+        Unlanded::Landed if handled => replay,
+        Unlanded::Landed => landed(ReplayOutcome::Duplicate, sampled),
+    };
+    match store
+        .record_replay(id, &second)
+        .await
+        .map_err(unavailable)?
+    {
+        true => Ok((second, false)),
+        false => Err(DlqAdminError::NotFound { id }),
     }
 }
 

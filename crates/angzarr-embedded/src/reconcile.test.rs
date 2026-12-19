@@ -181,6 +181,47 @@ fn a_replay_landing_while_a_readiness_read_settles_the_letter_lands_once() {
     assert_eq!(settled, Ok(vec![]), "the replay settled it, not the read");
 }
 
+/// Why (decisions 14.168 and 14.172): the same race the other way round.
+/// A readiness read settles the letter between a replay's read of it and
+/// the replay's record, forced by the store's interleaving at the replay
+/// record. The replay finds it landed: it is recorded DUPLICATE, as a
+/// second replay is, and the letter lands once.
+#[test]
+fn a_readiness_read_settling_the_letter_while_a_replay_is_asked_leaves_it_duplicate() {
+    let crashed = Crashed::new();
+    let id = crashed.letter().id;
+    let faulty = FaultyStore::new(crashed.store.clone());
+    let viewed = crashed.viewed.clone();
+    faulty.before(At::ReplayRecord, move |store: &MemoryStore| {
+        let registry = viewing(&viewed);
+        let log = MemoryDeadLetters::new();
+        let kernel = crate::Driven::serving(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .on_retryable(no_retries())
+                .on_handler_failure(OnHandlerFailure::Park),
+        );
+        let settled = (kernel.settle_replays(store, VIEW, &at(45))).ready();
+        assert_eq!(settled, Ok(vec![id]), "the other writer settled it");
+    });
+    let replayed = (crashed.kernel().replay_dead_letter(&faulty, id, &at(50))).ready();
+    assert!(faulty.ran(At::ReplayRecord), "the settle landed meanwhile");
+    let replay = replayed.expect("replayed").replay.expect("recorded");
+    assert_eq!(
+        replay.outcome(),
+        angzarr_proto_transport_distributed::v1::ReplayOutcome::Duplicate
+    );
+    let letter = crashed.letter();
+    let outcomes: Vec<ReplayOutcome> = letter.replays.iter().map(|r| r.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [ReplayOutcome::Applied, ReplayOutcome::Duplicate],
+        "landed once: {letter:?}"
+    );
+    assert_eq!(letter.parks, None, "the park released");
+    assert_eq!(crashed.handed_one(), 2, "never handed again");
+}
+
 /// Why: a SKIP letter's projector was moved past its event without
 /// applying it (`ProjectorService.Advance`), so its position says nothing
 /// of a replay; settling it APPLIED would record an event applied that
