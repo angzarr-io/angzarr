@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use angzarr_ports::faulty::FaultyStore;
+use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_ports::{KeptLetter, ReplayOutcome};
 
 use crate::kept::tests::{handled, nth, viewing, Viewed, VIEW};
@@ -147,6 +147,38 @@ fn a_readiness_read_after_a_crash_settles_what_the_projector_applied() {
         .settle_replays(&crashed.store, VIEW, &at(60)))
     .ready();
     assert_eq!(again, Ok(vec![]), "settled once");
+}
+
+/// Why (C-1281; decision 14.168): a readiness read and a replay of one
+/// letter are two writers. Each read the letter unreplayed and found the
+/// projector past it, so each recorded it APPLIED: two landed replays of
+/// one letter, the second a delivery the letter never had. The replay
+/// is made to land between the settle's read and its record (the
+/// store's interleaving at the replay record), so the race is forced,
+/// not waited for. The letter lands once, and the settle, which found it
+/// landed, settles nothing.
+#[test]
+fn a_replay_landing_while_a_readiness_read_settles_the_letter_lands_once() {
+    let crashed = Crashed::new();
+    let id = crashed.letter().id;
+    let faulty = FaultyStore::new(crashed.store.clone());
+    let viewed = crashed.viewed.clone();
+    faulty.before(At::ReplayRecord, move |store: &MemoryStore| {
+        let registry = viewing(&viewed);
+        let log = MemoryDeadLetters::new();
+        let kernel = crate::Driven::serving(
+            Kernel::new(&registry)
+                .log_with(&log)
+                .on_retryable(no_retries())
+                .on_handler_failure(OnHandlerFailure::Park),
+        );
+        let replayed = (kernel.replay_dead_letter(store, id, &at(45))).ready();
+        assert!(replayed.is_ok(), "the other replay: {replayed:?}");
+    });
+    let settled = (crashed.kernel().settle_replays(&faulty, VIEW, &at(50))).ready();
+    assert!(faulty.ran(At::ReplayRecord), "the replay landed meanwhile");
+    crashed.settled();
+    assert_eq!(settled, Ok(vec![]), "the replay settled it, not the read");
 }
 
 /// Why: a SKIP letter's projector was moved past its event without

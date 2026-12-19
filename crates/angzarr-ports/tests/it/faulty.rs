@@ -923,3 +923,45 @@ async fn the_nth_replay_record_fails_and_records_nothing() {
     assert_eq!(kept.replays.len(), 1, "the failed one recorded nothing");
     assert_eq!(store.record_replay(id, &replay).await, Ok(true), "the next");
 }
+
+/// A replay record is a point of its own: what a test runs another
+/// writer's replay at, between a caller's read of a letter and the record
+/// it decided on, so two writers that each read it unreplayed can be made
+/// to meet. The interleaving runs before the record, its replay landing
+/// first; `Any` does not name it.
+#[tokio::test]
+async fn an_interleaving_at_a_replay_record_runs_just_before_it_and_not_at_any() {
+    use angzarr_ports::{Replay, ReplayOutcome};
+    let store = holding(1).await;
+    let letters = [dead_letter(
+        stream(),
+        DeadLetterAt::Sequence(0),
+        "balances",
+        2,
+    )];
+    let write = Write {
+        dead_letters: &letters,
+        ..Write::by("balances")
+    };
+    store.write(write).await.unwrap();
+    let id = store.kept_letters(None, 1).await.unwrap()[0].id;
+    let applied = Replay::decided(Default::default(), ReplayOutcome::Applied);
+    let failed = Replay::decided(Default::default(), ReplayOutcome::Failed);
+    let runs = Arc::new(AtomicU32::new(0));
+    store.before(At::Any, appending(&runs));
+    let other = applied.clone();
+    store.before(At::ReplayRecord, move |inner: &MemoryStore| {
+        let recorded = ready(inner.record_replay(id, &other));
+        assert_eq!(recorded, Ok(true), "the other writer's");
+    });
+    assert_eq!(store.record_replay(id, &failed).await, Ok(true));
+    assert!(store.ran(At::ReplayRecord));
+    assert!(!store.ran(At::Any), "not at a replay record");
+    let kept = store.kept_letter(id).await.unwrap().expect("kept");
+    let outcomes: Vec<ReplayOutcome> = kept.replays.iter().map(|r| r.outcome).collect();
+    assert_eq!(
+        outcomes,
+        [ReplayOutcome::Applied, ReplayOutcome::Failed],
+        "the other writer's first"
+    );
+}

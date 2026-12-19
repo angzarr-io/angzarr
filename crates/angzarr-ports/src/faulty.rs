@@ -16,8 +16,8 @@
 //!   ([`DeadLetterStore::record_replay`]).
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
-//!   next write, purge, stream read, read unit's read, or whichever of the
-//!   first three comes first). [`FaultyStore::after_park_marks`]: what
+//!   next write, purge, stream read, read unit's read, position read,
+//!   replay record, or whichever of the first three comes first). [`FaultyStore::after_park_marks`]: what
 //!   happens between a park-marks read and its answer reaching the reader,
 //!   which then holds a stale answer.
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
@@ -98,16 +98,21 @@ pub enum At {
     /// policy's run reads before it reads its stream, so another writer
     /// can run between a commit and the run it sets off.
     Position,
+    /// A dead letter's replay recorded ([`DeadLetterStore::record_replay`]):
+    /// what a replay or a settle writes once it has read the letter and
+    /// decided, so another writer's replay can land between the two.
+    ReplayRecord,
     /// Whichever comes first of a write, a purge and a stream read.
     Any,
 }
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read and a position read; `at` is a call, so
-    /// never `Any`.
+    /// call but a read unit's read, a position read and a replay record;
+    /// `at` is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        self == at || (self == At::Any && !matches!(at, At::UnitRead | At::Position))
+        let unnamed = matches!(at, At::UnitRead | At::Position | At::ReplayRecord);
+        self == at || (self == At::Any && !unnamed)
     }
 }
 
@@ -899,6 +904,7 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
         if failed {
             return Err(unavailable());
         }
+        self.interleave(At::ReplayRecord);
         self.inner.record_replay(id, replay).await
     }
 
