@@ -8,7 +8,9 @@
 //! ```ignore
 //! // build.rs
 //! let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
-//! let angzarr = angzarr_proto::protos::write_include_dir(&out.join("angzarr-proto"))?;
+//! let cwd = std::env::current_dir()?;
+//! let fs = file_system::Os::new(os::host(), &cwd)?;
+//! let angzarr = angzarr_proto::protos::write_include_dir(&fs, &out.join("angzarr-proto"))?;
 //! prost_build::Config::new().compile_protos(&["proto/my/v1/state.proto"], &["proto".into(), angzarr])?;
 //! ```
 //!
@@ -17,9 +19,22 @@
 //! own include directory, as usual. Generate only your own files: angzarr's
 //! messages are this crate's (map them with prost-build's `extern_path` if
 //! your messages embed any).
+//!
+//! [`write_include_dir`] writes through the `file_system::Fs` its caller
+//! hands in (a build script the real one, a test a re-rooted one), and is
+//! compiled off wasm32 only: rust-support's `file-system` takes the host's
+//! syscalls (`os`), which have no wasm32-unknown-unknown build. [`FILES`]
+//! is on every target.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::io;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
+
+#[cfg(not(target_arch = "wasm32"))]
+use file_system::{Fs, Perms};
+#[cfg(not(target_arch = "wasm32"))]
+use os::Mode;
 
 /// One embedded proto: its import path and its contents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,18 +50,21 @@ pub struct ProtoFile {
 /// lists them.
 pub const FILES: &[ProtoFile] = include!(concat!(env!("OUT_DIR"), "/proto_files.rs"));
 
-/// Write [`FILES`] under `dir` (created if needed), each at its import
-/// path, and return `dir`: an include directory for protoc.
+/// Write [`FILES`] under `dir` on `fs` (created if needed), each at its
+/// import path, replacing what is there and keeping an existing file's
+/// mode, and return `dir`: an include directory for protoc (which opens
+/// it itself, so on a re-rooted `fs` pass protoc `fs.real_path(dir)`).
 ///
 /// # Errors
 /// Any I/O error creating the directories or writing a file.
-pub fn write_include_dir(dir: &Path) -> io::Result<PathBuf> {
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_include_dir(fs: &dyn Fs, dir: &Path) -> io::Result<PathBuf> {
     for file in FILES {
         let target = dir.join(file.path);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
+            fs.create_dir_all(parent, Mode::DIR)?;
         }
-        std::fs::write(&target, file.contents)?;
+        fs.write_atomic(&target, file.contents.as_bytes(), Perms::KeepOr(Mode::FILE))?;
     }
     Ok(dir.to_path_buf())
 }

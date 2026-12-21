@@ -17,8 +17,11 @@ use std::path::PathBuf;
 /// also hands the crate's sources and tests (`ANGZARR_SPEC_FEATURES`).
 fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    let framework_proto = angzarr_proto::protos::write_include_dir(&out_dir.join("angzarr-proto"))
-        .expect("write angzarr-proto's protos");
+    // The real filesystem (OUT_DIR is absolute), which protoc reads too.
+    let fs = file_system::Os::new(os::host(), &out_dir).expect("the real filesystem");
+    let framework_proto =
+        angzarr_proto::protos::write_include_dir(&fs, &out_dir.join("angzarr-proto"))
+            .expect("write angzarr-proto's protos");
     // The handler-contract tier's fixtures (decision 14.42): the router's
     // complete contract, shared by every router.
     let features = angzarr_project::features_dir();
