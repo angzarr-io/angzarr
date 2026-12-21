@@ -37,9 +37,9 @@ fn test_an_empty_or_relative_out_dir_is_refused_and_nothing_is_written() {
                     "OUT_DIR={value:?}"
                 );
                 assert!(
-                    !Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("angzarr-wire.rs")
-                        .exists(),
+                    !crate::disk::exists(
+                        Path::new(env!("CARGO_MANIFEST_DIR")).join("angzarr-wire.rs")
+                    ),
                     "OUT_DIR={value:?} wrote into the crate directory"
                 );
             }

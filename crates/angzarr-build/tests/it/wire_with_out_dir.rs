@@ -24,8 +24,8 @@ fn test_wire_with_writes_into_out_dir_with_the_extern_paths() {
             let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-wire-with-root"));
             let write = |name: &str, source: &str| {
                 let path = root.join(name);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(&path, source).unwrap();
+                crate::disk::create_dir_all(path.parent().unwrap()).unwrap();
+                crate::disk::write(&path, source).unwrap();
             };
             write(
                 "beta/v1/beta.proto",
@@ -44,9 +44,9 @@ fn test_wire_with_writes_into_out_dir_with_the_extern_paths() {
                 &[("beta.v1", "::some_crate::b")],
             )
             .unwrap();
-            let alpha = std::fs::read_to_string(out.join("alpha.v1.rs")).unwrap();
+            let alpha = crate::disk::read_to_string(out.join("alpha.v1.rs")).unwrap();
             assert!(alpha.contains("::some_crate::b::Shared"), "{alpha}");
-            assert!(!out.join("beta.v1.rs").exists());
+            assert!(!crate::disk::exists(out.join("beta.v1.rs")));
         },
     );
 }

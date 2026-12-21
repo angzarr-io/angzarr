@@ -24,7 +24,7 @@ fn test_stand_ins_writes_into_out_dir() {
                 &angzarr_build::Includes::embedded(&[&fixtures]),
             )
             .unwrap();
-            let source = std::fs::read_to_string(out.join("angzarr-stand-ins.rs")).unwrap();
+            let source = crate::disk::read_to_string(out.join("angzarr-stand-ins.rs")).unwrap();
             assert!(source.contains("impl CommandTarget for Wallet"), "{source}");
         },
     );

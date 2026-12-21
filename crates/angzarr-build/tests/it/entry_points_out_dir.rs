@@ -31,7 +31,10 @@ fn test_markup_domain_register_and_adapters_write_into_out_dir() {
             let wire = [("shop.v1", "crate::wire")];
             let written = |name: &str| {
                 let path = out.join(name);
-                assert!(!path.exists(), "{name} is written by its own call only");
+                assert!(
+                    !crate::disk::exists(&path),
+                    "{name} is written by its own call only"
+                );
                 path
             };
 
@@ -40,16 +43,16 @@ fn test_markup_domain_register_and_adapters_write_into_out_dir() {
             let adapters = written("angzarr-adapters.rs");
 
             angzarr_build::markup_domain(protos, &includes, &wire).unwrap();
-            let source = std::fs::read_to_string(&domain).unwrap();
+            let source = crate::disk::read_to_string(&domain).unwrap();
             assert!(!source.trim().is_empty(), "{source}");
-            assert!(!register.exists() && !adapters.exists());
+            assert!(!crate::disk::exists(&register) && !crate::disk::exists(&adapters));
 
             angzarr_build::register(protos, &includes, &[]).unwrap();
-            let source = std::fs::read_to_string(&register).unwrap();
+            let source = crate::disk::read_to_string(&register).unwrap();
             assert!(source.contains("register"), "{source}");
 
             angzarr_build::adapters(protos, &includes, &[]).unwrap();
-            let source = std::fs::read_to_string(&adapters).unwrap();
+            let source = crate::disk::read_to_string(&adapters).unwrap();
             assert!(source.contains("mod adapters"), "{source}");
         },
     );

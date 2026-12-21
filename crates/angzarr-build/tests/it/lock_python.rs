@@ -15,8 +15,7 @@ fn real_fs() -> file_system::Os {
 /// A `uv` in `bin` running `script`.
 fn uv(bin: &std::path::Path, script: &str) {
     let path = bin.join("uv");
-    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::disk::write_executable(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
 }
 
 #[test]
@@ -41,7 +40,7 @@ fn lock_python_runs_uv_lock_in_the_project_and_fails_as_uv_does() {
             uv(&bin, "[ \"$1\" = lock ] && echo locked > uv.lock");
             lock_python(&real_fs(), &root).unwrap();
             assert_eq!(
-                std::fs::read_to_string(root.join("uv.lock")).unwrap(),
+                crate::disk::read_to_string(root.join("uv.lock")).unwrap(),
                 "locked\n"
             );
 
