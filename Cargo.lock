@@ -405,6 +405,8 @@ version = "0.1.0"
 dependencies = [
  "angzarr-project",
  "bytes",
+ "file-system",
+ "os",
  "prost",
  "prost-build",
  "prost-types",
@@ -492,7 +494,9 @@ dependencies = [
  "angzarr-proto",
  "angzarr-router",
  "cucumber",
+ "file-system",
  "futures",
+ "os",
  "prost",
  "prost-build",
  "prost-reflect",
