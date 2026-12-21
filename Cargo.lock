@@ -578,6 +578,8 @@ name = "angzarr-yaml"
 version = "0.1.0"
 dependencies = [
  "coded-diagnostic",
+ "file-system",
+ "os",
  "serde",
 ]
 
