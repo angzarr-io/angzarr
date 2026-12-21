@@ -3,7 +3,9 @@
 //! distributed coordinator answers.
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+use file_system::Fs;
 
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::ReasonSurface;
@@ -68,7 +70,8 @@ fn a_keys_args_are_its_options_and_found_by_its_name() {
 fn the_catalog_is_the_specs_file_with_a_message_per_key() {
     let path = PathBuf::from(env!("ANGZARR_PROTO_ROOT"))
         .join("io/angzarr/transport/distributed/v1/reasons.en-US.ftl");
-    let file = std::fs::read_to_string(&path).expect("read the spec's catalog");
+    let fs = file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let file = fs.read_to_string(&path).expect("read the spec's catalog");
     assert_eq!(
         REASONS_EN_US,
         ("angzarr-reasons-transport-distributed", file.as_str())

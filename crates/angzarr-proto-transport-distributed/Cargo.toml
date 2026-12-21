@@ -24,6 +24,12 @@ prost-types = "0.14"
 tonic = { version = "0.14", default-features = false, features = ["codegen"] }
 tonic-prost = "0.14"
 
+[dev-dependencies]
+# The spec's catalog is read through rust-support's filesystem seam
+# (CLAUDE.md, Layout): the real `Os`, on the host's syscalls (`os`).
+file-system.workspace = true
+os.workspace = true
+
 [build-dependencies]
 angzarr-project.workspace = true
 prost-build = "0.14"
