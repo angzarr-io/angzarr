@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use angzarr_proto::protos::{write_include_dir, FILES};
+use file_system::Fs;
 
 // A test's scratch directory, removed when it drops, on a panic too.
 use test_dir::TestDir;
@@ -18,8 +19,9 @@ fn every_embedded_proto_is_the_repositorys() {
     let paths: Vec<_> = FILES.iter().map(|f| f.path).collect();
     assert!(paths.contains(&"io/angzarr/v1/options.proto"));
     assert!(paths.contains(&"io/angzarr/v1/types.proto"));
+    let fs = crate::real();
     for file in FILES {
-        let on_disk = std::fs::read_to_string(repo_proto().join(file.path)).unwrap();
+        let on_disk = fs.read_to_string(&repo_proto().join(file.path)).unwrap();
         assert_eq!(file.contents, on_disk, "{}", file.path);
     }
 }
@@ -29,9 +31,10 @@ fn written_out_they_are_an_include_directory() {
     let dir = TestDir::new(env!("CARGO_PKG_NAME"));
     let include = write_include_dir(&dir).unwrap();
     assert_eq!(include, *dir);
+    let fs = crate::real();
     for file in FILES {
         assert_eq!(
-            std::fs::read_to_string(include.join(file.path)).unwrap(),
+            fs.read_to_string(&include.join(file.path)).unwrap(),
             file.contents
         );
     }
@@ -46,7 +49,7 @@ fn written_out_they_are_an_include_directory() {
             let import = rest.trim_end_matches("\";");
             if !import.starts_with("google/protobuf/") {
                 assert!(
-                    include.join(import).exists(),
+                    fs.exists(&include.join(import)).unwrap(),
                     "{} imports {import}",
                     file.path
                 );

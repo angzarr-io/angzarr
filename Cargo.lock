@@ -409,6 +409,8 @@ version = "0.1.0"
 dependencies = [
  "angzarr-project",
  "bytes",
+ "file-system",
+ "os",
  "prost",
  "prost-build",
  "prost-types",

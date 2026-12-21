@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use angzarr_proto::v1::ConflictMode;
+use file_system::Fs;
 use prost::Message;
 use prost_types::field_descriptor_proto::Type;
 use prost_types::FileDescriptorSet;
@@ -33,7 +34,7 @@ fn compiled(file: &str, out: &str) -> FileDescriptorSet {
         .status()
         .expect("run protoc");
     assert!(status.success(), "protoc failed on {file}");
-    FileDescriptorSet::decode(&*std::fs::read(out).expect("read descriptor set"))
+    FileDescriptorSet::decode(&*crate::real().read(&out).expect("read descriptor set"))
         .expect("decode descriptor set")
 }
 
