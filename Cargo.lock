@@ -127,6 +127,8 @@ dependencies = [
  "angzarr-project",
  "angzarr-proto",
  "angzarr-router",
+ "file-system",
+ "os",
  "prost",
  "prost-types",
  "test-dir",
