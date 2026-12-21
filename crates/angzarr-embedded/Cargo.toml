@@ -108,6 +108,11 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", 
 # A kernel-on-SQLite test's database file in a directory of its own
 # (`sqlite.test.rs`), removed when its guard drops.
 test-dir.workspace = true
+# The files a test makes and looks for go through rust-support's filesystem
+# seam (CLAUDE.md, Layout): the real `Os` over a `TestDir`, on the host's
+# syscalls (`os`).
+file-system.workspace = true
+os.workspace = true
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

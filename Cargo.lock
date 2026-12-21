@@ -279,6 +279,8 @@ dependencies = [
  "angzarr-store-sqlite",
  "angzarr-store-transfer",
  "coded-diagnostic",
+ "file-system",
+ "os",
  "prost",
  "prost-types",
  "test-dir",
