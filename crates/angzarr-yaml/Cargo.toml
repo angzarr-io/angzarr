@@ -17,6 +17,10 @@ serde = { version = "1.0.228", default-features = false, features = ["std"] }
 [dev-dependencies]
 # The decode's tests derive their types.
 serde = { version = "1.0.228", features = ["derive"] }
+# The YAML test suite's files are read through rust-support's filesystem
+# seam (CLAUDE.md, Layout): the real `Os`, on the host's syscalls (`os`).
+file-system.workspace = true
+os.workspace = true
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

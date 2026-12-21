@@ -103,13 +103,13 @@ fn test_scaffold_python_matches_the_golden_project() {
         let path = format!("{GOLDEN}/{}", f.path);
         if std::env::var_os("ANGZARR_BLESS").is_some() {
             if let Some(dir) = std::path::Path::new(&path).parent() {
-                std::fs::create_dir_all(dir).unwrap();
+                crate::common::create_dir_all(dir).unwrap();
             }
-            std::fs::write(&path, &f.source).unwrap();
+            crate::common::write(&path, &f.source).unwrap();
             continue;
         }
         let golden =
-            std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no golden {}", f.path));
+            crate::common::read_to_string(&path).unwrap_or_else(|_| panic!("no golden {}", f.path));
         assert_eq!(f.source, golden, "{}", f.path);
     }
 }
@@ -292,8 +292,8 @@ fn write_message_types(root: &std::path::Path, modules: &[String]) {
     for module in modules {
         for ext in ["py", "pyi"] {
             let path = root.join(format!("{PLAYER_GEN}/{module}_pb2.{ext}"));
-            let source = std::fs::read_to_string(&path).unwrap();
-            std::fs::write(&path, reroot_python(&source, &rules, &package(module))).unwrap();
+            let source = crate::common::read_to_string(&path).unwrap();
+            crate::common::write(&path, reroot_python(&source, &rules, &package(module))).unwrap();
         }
     }
 }
@@ -308,11 +308,11 @@ fn write_player_project(root: &std::path::Path) {
         .filter(|f| matches!(f.owner, Owner::User | Owner::Generated))
     {
         let path = root.join(&f.path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, &f.source).unwrap();
+        crate::common::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::common::write(path, &f.source).unwrap();
     }
     write_message_types(root, &buf_modules(&files));
-    std::fs::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
+    crate::common::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
 }
 
 /// The codegen contract, proved from angzarr's side (owner ruling
@@ -986,20 +986,20 @@ fn test_an_event_several_commands_emit_gets_a_helper_named_for_each() {
 fn run_player_aggregate(script: &str) -> std::process::Output {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-from-command"));
     let client = dir.join("angzarr_client");
-    std::fs::create_dir_all(&client).unwrap();
-    std::fs::write(client.join("__init__.py"), "").unwrap();
-    std::fs::write(
+    crate::common::create_dir_all(&client).unwrap();
+    crate::common::write(client.join("__init__.py"), "").unwrap();
+    crate::common::write(
         client.join("router.py"),
         "class Bug(Exception): ...\nclass CommandContext: ...\nclass Rejection(Exception): ...\n",
     )
     .unwrap();
-    std::fs::write(
+    crate::common::write(
         dir.join("domain.py"),
         &file(&player(), PLAYER_DOMAIN).source,
     )
     .unwrap();
     let main = dir.join("check.py");
-    std::fs::write(
+    crate::common::write(
         &main,
         format!(
             "import sys\nsys.path.insert(0, {:?})\nfrom domain import *\n{script}",

@@ -30,6 +30,11 @@ prost-types.workspace = true
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 # The scratch directory the undeclared-send test compiles its reaction in.
 test-dir.workspace = true
+# The test's files and cargo's build output are reached through rust-support's
+# filesystem seam (CLAUDE.md, Layout): the real `Os`, on the host's syscalls
+# (`os`).
+file-system.workspace = true
+os.workspace = true
 
 [build-dependencies]
 angzarr-build.workspace = true

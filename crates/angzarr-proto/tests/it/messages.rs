@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 
 use angzarr_proto::protos::FILES;
 use angzarr_proto::v1;
+use file_system::{Fs, Kind};
 use prost::{Message, Name};
 
 /// Every `.proto` under `dir`, as an import path relative to `root`.
 fn protos_under(root: &Path, dir: &Path, found: &mut Vec<String>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
+    let fs = crate::real();
+    for entry in fs.read_dir(dir).unwrap() {
+        let path = dir.join(&entry.name);
+        if fs.metadata(&path).unwrap().kind == Kind::Dir {
             protos_under(root, &path, found);
         } else if path.extension().is_some_and(|e| e == "proto") {
             let relative = path.strip_prefix(root).unwrap();

@@ -32,10 +32,10 @@ fn wiring() -> PolicyLayer {
 fn golden(path: &str, actual: &str) {
     let path = format!("{GOLDEN}/{path}");
     if std::env::var_os("ANGZARR_BLESS").is_some() {
-        std::fs::write(&path, actual).unwrap();
+        crate::common::write(&path, actual).unwrap();
         return;
     }
-    let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no {path}"));
+    let expected = crate::common::read_to_string(&path).unwrap_or_else(|_| panic!("no {path}"));
     assert_eq!(actual, expected, "{path}");
 }
 

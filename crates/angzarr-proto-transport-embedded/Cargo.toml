@@ -20,6 +20,11 @@ prost = "0.14"
 # The tests read the descriptor set.
 prost-types = "0.14"
 
+# The spec's catalog is read through rust-support's filesystem seam
+# (CLAUDE.md, Layout): the real `Os`, on the host's syscalls (`os`).
+file-system.workspace = true
+os.workspace = true
+
 [build-dependencies]
 angzarr-project.workspace = true
 prost-build = "0.14"

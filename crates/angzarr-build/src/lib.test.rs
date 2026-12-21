@@ -4,7 +4,7 @@ use test_dir::TestDir;
 
 use super::{
     AngzarrProtos, BuildError, EN_US, English, Includes, Out, collect_python, error_samples,
-    read_set, rerun_directives, with_angzarr, with_siblings,
+    read_set, rerun_directives, with_angzarr, with_siblings, write_creating,
 };
 
 /// The real filesystem the tests' paths are on, a relative one resolved
@@ -124,8 +124,7 @@ fn an_error_displays_as_its_code_and_args() {
 fn a_vendored_build_reruns_when_the_vendored_options_change() {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-rerun"));
     let options = dir.join("root/io/angzarr/v1/options.proto");
-    std::fs::create_dir_all(options.parent().unwrap()).unwrap();
-    std::fs::write(&options, "syntax = \"proto3\";\n").unwrap();
+    write_creating(&real_fs(), &options, "syntax = \"proto3\";\n").unwrap();
     let root = dir.join("root").display().to_string();
     let out = dir.join("out");
     let vendored = Includes {
@@ -243,9 +242,8 @@ fn a_build_reruns_when_a_sibling_or_an_import_of_its_protos_changes() {
 fn with_siblings_adds_each_other_proto_of_the_directory_once() {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-siblings"));
     let sub = dir.join("shop/v1");
-    std::fs::create_dir_all(&sub).unwrap();
     for name in ["shop.proto", "b.proto", "a.proto", "notes.txt"] {
-        std::fs::write(sub.join(name), "").unwrap();
+        write_creating(&real_fs(), &sub.join(name), "").unwrap();
     }
     let includes = [dir.join("elsewhere"), dir.to_path_buf()];
     let inputs = with_siblings(
@@ -269,10 +267,8 @@ fn with_siblings_adds_each_other_proto_of_the_directory_once() {
 #[test]
 fn collect_python_finds_py_and_pyi_files_at_any_depth_and_nothing_else() {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-collect"));
-    let sub = dir.join("pkg");
-    std::fs::create_dir_all(&sub).unwrap();
     for path in ["a.py", "b.pyi", "c.pyc", "d.txt", "pkg/e.py", "pkg/f.rs"] {
-        std::fs::write(dir.join(path), "").unwrap();
+        write_creating(&real_fs(), &dir.join(path), "").unwrap();
     }
     let mut found = Vec::new();
     collect_python(&real_fs(), dir.path(), &mut found).unwrap();

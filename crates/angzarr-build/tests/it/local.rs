@@ -148,7 +148,7 @@ fn assert_complete_scaffold(
 ) {
     let src = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-test"));
     for file in components {
-        std::fs::copy(app.join("src").join(file), src.join(file)).unwrap();
+        crate::disk::copy(app.join("src").join(file), src.join(file)).unwrap();
     }
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
     let protoc = Protoc {
@@ -249,11 +249,10 @@ fn write_scaffold(
     domain: Paths,
 ) {
     let src = app.join("src");
-    for entry in std::fs::read_dir(&src).unwrap() {
-        let path = entry.unwrap().path();
+    for path in crate::disk::entries(&src).unwrap() {
         let scaffolded = path.file_name().and_then(|name| name.to_str());
         if scaffolded.is_some_and(|name| name.starts_with("default_")) {
-            std::fs::remove_file(path).unwrap();
+            crate::disk::remove_file(path).unwrap();
         }
     }
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
@@ -318,8 +317,8 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
     let spec = spec();
     for proto in protos {
         let vendored = root.join("proto").join(proto);
-        std::fs::create_dir_all(vendored.parent().unwrap()).unwrap();
-        std::fs::copy(Path::new(&spec).join(proto), vendored).unwrap();
+        crate::disk::create_dir_all(vendored.parent().unwrap()).unwrap();
+        crate::disk::copy(Path::new(&spec).join(proto), vendored).unwrap();
     }
     let seed = AppSeed {
         name: "blackjack".to_string(),
@@ -353,7 +352,7 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
     write_generated_app(&root, BLACKJACK);
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let manifest = crate::disk::read_to_string(root.join("Cargo.toml")).unwrap();
     for rev in [ANGZARR_EMBEDDED_REV, ANGZARR_BUILD_REV] {
         assert!(manifest.contains(&format!("rev = \"{rev}\"")), "{manifest}");
     }

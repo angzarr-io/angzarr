@@ -30,6 +30,12 @@ prost-build = "0.14"
 angzarr-project.workspace = true
 # The protos tests' scratch directory (std alone).
 test-dir.workspace = true
+# The tests' files are reached through rust-support's filesystem seam
+# (CLAUDE.md, Layout): the real `Os`, on the host's syscalls (`os`). Test
+# targets only: a dev-dependency is outside the coordinator's closure, where
+# os's tokio may not go.
+file-system.workspace = true
+os.workspace = true
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).
 [lints]

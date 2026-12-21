@@ -344,7 +344,8 @@ fn manifest_edges_are_kept_with_relative_manifest_paths() {
 
 #[test]
 fn relative_normalises_dot_segments() {
-    let s = Scanner::new(PathBuf::from("/ws"));
+    let fs = std::sync::Arc::new(file_system::Rooted::temp().unwrap());
+    let s = Scanner::new(fs, PathBuf::from("/ws"));
     assert_eq!(
         s.relative(Path::new("/ws/crates/a/../b/./c")),
         PathBuf::from("crates/b/c")

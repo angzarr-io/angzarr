@@ -18,8 +18,8 @@ fn test_app_reads_the_crates_config_and_writes_into_out_dir() {
         || {
             let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-out"));
             let out = root.join("out");
-            std::fs::create_dir_all(&out).unwrap();
-            std::fs::write(
+            crate::disk::create_dir_all(&out).unwrap();
+            crate::disk::write(
                 root.join("angzarr.yaml"),
                 "schema_version: 1\
              \ncomponent:\
@@ -45,13 +45,13 @@ fn test_app_reads_the_crates_config_and_writes_into_out_dir() {
                 &angzarr_build::Includes::embedded(&[&fixtures]),
             )
             .unwrap();
-            let register = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
+            let register = crate::disk::read_to_string(out.join("angzarr-register.rs")).unwrap();
             assert!(register.contains("adapters::Cart"), "{register}");
             // Over a domain crate: the same layer, but no wire types or domain
             // layer of its own.
             let over = root.join("over");
-            std::fs::create_dir_all(&over).unwrap();
-            std::fs::write(
+            crate::disk::create_dir_all(&over).unwrap();
+            crate::disk::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"x\"\n\n[package.metadata.angzarr.domain]\ncrate = \"shop_proto\"\n",
         )
@@ -64,9 +64,9 @@ fn test_app_reads_the_crates_config_and_writes_into_out_dir() {
                 &angzarr_build::Includes::embedded(&[&fixtures]),
             )
             .unwrap();
-            assert!(over.join("angzarr-register.rs").exists());
-            assert!(!over.join("shop.v1.domain.rs").exists());
-            let layer = std::fs::read_to_string(over.join("angzarr-app.rs")).unwrap();
+            assert!(crate::disk::exists(over.join("angzarr-register.rs")));
+            assert!(!crate::disk::exists(over.join("shop.v1.domain.rs")));
+            let layer = crate::disk::read_to_string(over.join("angzarr-app.rs")).unwrap();
             assert!(layer.contains("\npub use shop_proto::domain;\n"), "{layer}");
         },
     );

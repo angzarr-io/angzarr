@@ -57,17 +57,17 @@ fn generate(out: &Path) {
 fn test_policies_into_writes_the_layer_the_adapters_and_the_registration() {
     let out = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-policies"));
     generate(&out);
-    let domain = std::fs::read_to_string(out.join("angzarr-policies.domain.rs")).unwrap();
+    let domain = crate::disk::read_to_string(out.join("angzarr-policies.domain.rs")).unwrap();
     assert!(
         domain.contains("pub trait ApprovalsSchedulerPolicy:"),
         "{domain}"
     );
-    let adapters = std::fs::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
+    let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     assert!(
         adapters.contains("pub struct SchedulerApprovalsPolicy<"),
         "{adapters}"
     );
-    let register = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
+    let register = crate::disk::read_to_string(out.join("angzarr-register.rs")).unwrap();
     assert!(
         register.contains("pub fn register_approvals_scheduler_policy<"),
         "{register}"

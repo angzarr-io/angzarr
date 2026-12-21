@@ -114,7 +114,7 @@ fn all(action: &'static str) -> Vec<(String, &'static str)> {
 }
 
 fn read(root: &Path, path: &str) -> String {
-    std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    crate::disk::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn scaffolding_an_app_writes_its_config_build_script_main_and_driver() {
         all("created")
     );
     for path in APP_FILES {
-        assert!(root.join(path).exists(), "{path}");
+        assert!(crate::disk::exists(root.join(path)), "{path}");
     }
 }
 
@@ -149,11 +149,11 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
     );
     let driver = "// mine\npub async fn drive(_: &angzarr_embedded_host::App) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }\n";
     let main = format!("{}\npub mod mine;\n", read(&root, "src/main.rs"));
-    std::fs::write(root.join("angzarr.yaml"), &config).unwrap();
-    std::fs::write(root.join("src/driver.rs"), driver).unwrap();
-    std::fs::write(root.join("src/main.rs"), &main).unwrap();
+    crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
+    crate::disk::write(root.join("src/driver.rs"), driver).unwrap();
+    crate::disk::write(root.join("src/main.rs"), &main).unwrap();
     let build = read(&root, "build.rs");
-    std::fs::write(root.join("build.rs"), format!("{build}// edited\n")).unwrap();
+    crate::disk::write(root.join("build.rs"), format!("{build}// edited\n")).unwrap();
 
     // A different seed changes nothing of a config that exists.
     let other = AppSeed {
@@ -186,7 +186,7 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
 fn a_build_script_without_the_marker_is_refused() {
     let root = empty_dir();
     scaffold(&root, SHOP, &seed());
-    std::fs::write(root.join("build.rs"), "// mine\nfn main() {}\n").unwrap();
+    crate::disk::write(root.join("build.rs"), "// mine\nfn main() {}\n").unwrap();
     let refused = app_scaffold_into(
         &real_fs(),
         &root,
@@ -232,7 +232,7 @@ fn main_is_written_once_with_the_in_process_implementations() {
          entry: [angzarr-buyin]\n",
     );
     assert_ne!(config, read(&root, "angzarr.yaml"));
-    std::fs::write(root.join("angzarr.yaml"), &config).unwrap();
+    crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
     scaffold(&root, BUYIN, &seed());
     assert_eq!(read(&root, "src/main.rs"), main);
 }
@@ -245,7 +245,7 @@ fn a_manifests_drifted_pin_is_reported_and_the_manifest_kept() {
     scaffold(&root, SHOP, &seed());
     let rev = angzarr_build::ANGZARR_EMBEDDED_REV;
     let manifest = read(&root, "Cargo.toml").replace(rev, "0123abcd");
-    std::fs::write(root.join("Cargo.toml"), &manifest).unwrap();
+    crate::disk::write(root.join("Cargo.toml"), &manifest).unwrap();
     let done = scaffold(&root, SHOP, &seed());
     let drift = done
         .iter()
@@ -290,14 +290,14 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
         ),
         "{refused:?}"
     );
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    assert_eq!(crate::disk::entries(&root).unwrap().len(), 0);
 }
 
 #[test]
 fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_event_sets() {
     let out = empty_dir();
     let config = out.join("angzarr.yaml");
-    std::fs::write(
+    crate::disk::write(
         &config,
         "schema_version: 1\
          \ncomponent:\
@@ -326,18 +326,18 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
         "angzarr-register.rs",
         "angzarr-app.rs",
     ] {
-        assert!(out.join(file).exists(), "{file}");
+        assert!(crate::disk::exists(out.join(file)), "{file}");
     }
-    let layer = std::fs::read_to_string(out.join("angzarr-app.rs")).unwrap();
+    let layer = crate::disk::read_to_string(out.join("angzarr-app.rs")).unwrap();
     assert!(
         layer.contains("pub mod domain {\n    include!(concat!(env!(\"OUT_DIR\"), \"/buyin.v1.domain.rs\"));\n}"),
         "{layer}"
     );
-    let register = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
+    let register = crate::disk::read_to_string(out.join("angzarr-register.rs")).unwrap();
     assert!(register.contains("adapters::Wallet"), "{register}");
     // The Python child's process manager, listed by its name, is its
     // aggregate's command and event sets.
-    let adapters = std::fs::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
+    let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     assert!(
         adapters.contains("`buyin.v1.BuyInState`, served by a child process"),
         "{adapters}"
@@ -356,7 +356,7 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
 fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer() {
     let out = empty_dir();
     let config = out.join("angzarr.yaml");
-    std::fs::write(
+    crate::disk::write(
         &config,
         "schema_version: 1\
          \ncomponent:\
@@ -369,7 +369,7 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
          \n",
     )
     .unwrap();
-    std::fs::write(
+    crate::disk::write(
         out.join("Cargo.toml"),
         "[package]\nname = \"x\"\n\n[package.metadata.angzarr.domain]\ncrate = \"buyin_proto\"\nwire = \"buyin_proto::v1\"\n",
     )
@@ -388,13 +388,16 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
         "angzarr-register.rs",
         "angzarr-app.rs",
     ] {
-        assert!(out.join(file).exists(), "{file}");
+        assert!(crate::disk::exists(out.join(file)), "{file}");
     }
     for file in ["buyin.v1.rs", "buyin.v1.domain.rs"] {
-        assert!(!out.join(file).exists(), "{file} is the domain crate's");
+        assert!(
+            !crate::disk::exists(out.join(file)),
+            "{file} is the domain crate's"
+        );
     }
     // The layer main.rs includes names the manifest's domain crate.
-    let layer = std::fs::read_to_string(out.join("angzarr-app.rs")).unwrap();
+    let layer = crate::disk::read_to_string(out.join("angzarr-app.rs")).unwrap();
     for expected in [
         "\npub use buyin_proto::domain;\n",
         "\npub use buyin_proto::v1 as wire;\n",
@@ -412,7 +415,7 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
         "\n[dependencies]\n",
         "\n[package.metadata.angzarr.domain]\ncrate = \"shop_proto\"\n\n[dependencies]\n",
     );
-    std::fs::write(root.join("Cargo.toml"), &manifest).unwrap();
+    crate::disk::write(root.join("Cargo.toml"), &manifest).unwrap();
     let done = scaffold(&root, SHOP, &seed());
     assert_eq!(
         actions(&root, &done),
@@ -441,7 +444,7 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
 #[test]
 fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
     let root = empty_dir();
-    std::fs::create_dir_all(root.join("angzarr.yaml")).unwrap();
+    crate::disk::create_dir_all(root.join("angzarr.yaml")).unwrap();
     let refused = app_scaffold_into(
         &real_fs(),
         &root,
@@ -462,7 +465,7 @@ fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
 fn lint_app_reads_the_config_file_and_reports_its_lints() {
     let root = empty_dir();
     let config = root.join("angzarr.yaml");
-    std::fs::write(
+    crate::disk::write(
         &config,
         "schema_version: 1\ncomponent:\n  - name: ghost\n    kind: aggregate\n    language: rust\n",
     )

@@ -29,7 +29,7 @@ fn test_descriptors_writes_into_out_dir_with_the_crates_version() {
                 &[],
             )
             .unwrap();
-            let source = std::fs::read_to_string(out.join("angzarr-descriptors.rs")).unwrap();
+            let source = crate::disk::read_to_string(out.join("angzarr-descriptors.rs")).unwrap();
             // The doc names the version, and so do the bytes.
             assert!(
                 source.contains(&format!("{:?}", env!("CARGO_PKG_VERSION"))),

@@ -103,14 +103,17 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>>
     vec![Box::new(WedgedWriteFactorTooSmall { factor: 1 })]
 }
 
-/// The config file at `path`, read strictly ([`parse`]): refused as
+/// The config file at `path`, read strictly ([`parse`]) on the operating
+/// system's filesystem, a relative path the working directory's: refused as
 /// [`HostError::ConfigUnreadable`] when it cannot be read.
 pub fn read(path: &std::path::Path) -> Result<HostConfig, HostError> {
-    let text = std::fs::read_to_string(path).map_err(|e| HostError::ConfigUnreadable {
-        path: path.display().to_string(),
-        kind: format!("{:?}", e.kind()),
-        ext_err_txt: e.to_string(),
-    })?;
+    let fs = crate::app::host_fs();
+    let text =
+        file_system::Fs::read_to_string(&fs, path).map_err(|e| HostError::ConfigUnreadable {
+            path: path.display().to_string(),
+            kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
+        })?;
     parse(&text, &path.display().to_string())
 }
 

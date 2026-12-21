@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::{Arg, Diagnostic, Report};
+use file_system::{Fs, Perms};
 use test_dir::TestFile;
 
 use crate::toys::{self, cover, cover_in, ledger, ledger_root, AccountCmd, Bookkeeping, Edit};
@@ -330,14 +331,25 @@ fn a_database_and_its_wal_files_are_gone_once_dropped() {
     let path = database();
     let dir = path.parent().unwrap().to_path_buf();
     let files = with_wal(&path);
+    // The real filesystem: the files are a TestFile's, on the disk.
+    let fs = file_system::Os::new(os::host(), &dir).unwrap();
     for file in &files {
-        std::fs::write(file, "").unwrap();
+        fs.write_atomic(file, b"", Perms::Exact(os::Mode::PRIVATE_FILE))
+            .unwrap();
     }
     drop(path);
     for file in &files {
-        assert!(!file.exists(), "{} was left behind", file.display());
+        assert!(
+            !fs.exists(file).unwrap(),
+            "{} was left behind",
+            file.display()
+        );
     }
-    assert!(!dir.exists(), "{} was left behind", dir.display());
+    assert!(
+        !fs.exists(&dir).unwrap(),
+        "{} was left behind",
+        dir.display()
+    );
 }
 
 fn ledger_cover() -> Cover {

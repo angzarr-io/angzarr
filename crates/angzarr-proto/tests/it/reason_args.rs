@@ -11,8 +11,11 @@ use std::path::PathBuf;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_proto::{reason_key_args, ReasonSurface, FILE_DESCRIPTOR_SET, REASONS_EN_US};
+use file_system::{Fs, Perms};
+use os::Mode;
 use prost::Message;
 use prost_types::{EnumDescriptorProto, EnumValueDescriptorProto, FileDescriptorProto};
+use test_dir::TestDir;
 
 #[path = "../../build_reasons.rs"]
 mod build_reasons;
@@ -268,7 +271,9 @@ fn every_declared_name_has_its_constant() {
 #[test]
 fn the_catalog_is_the_specs_file() {
     let path = PathBuf::from(env!("ANGZARR_PROTO_ROOT")).join("io/angzarr/v1/reasons.en-US.ftl");
-    let file = std::fs::read_to_string(&path).expect("read the spec's catalog");
+    let file = crate::real()
+        .read_to_string(&path)
+        .expect("read the spec's catalog");
     assert_eq!(REASONS_EN_US, ("angzarr-reasons", file.as_str()));
 }
 
@@ -541,19 +546,22 @@ fn a_set_without_reasons_proto_fails_the_build() {
 fn a_packages_reason_keys_are_its_args_and_its_catalog_copied() {
     // What build.rs runs for a package with keys: its reasons.proto's args
     // to reason_args.rs, and the catalog beside it copied out unchanged.
-    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reason_keys");
+    let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-reason-keys"));
+    let fs = crate::real();
     let package = "io/angzarr/v1";
     let (root, out) = (scratch.join("proto"), scratch.join("out"));
-    std::fs::create_dir_all(root.join(package)).unwrap();
-    std::fs::create_dir_all(&out).unwrap();
-    std::fs::write(root.join(package).join("reasons.en-US.ftl"), "KEY = text\n").unwrap();
+    fs.create_dir_all(&root.join(package), Mode::DIR).unwrap();
+    fs.create_dir_all(&out, Mode::DIR).unwrap();
+    let catalog = root.join(package).join("reasons.en-US.ftl");
+    fs.write_atomic(&catalog, b"KEY = text\n", Perms::Exact(Mode::FILE))
+        .unwrap();
     build_reasons::reason_keys(&root, &out, FILE_DESCRIPTOR_SET, package, ENUMS);
     assert_eq!(
-        std::fs::read_to_string(out.join("reason_args.rs")).unwrap(),
+        fs.read_to_string(&out.join("reason_args.rs")).unwrap(),
         build_reasons::generate(FILE_DESCRIPTOR_SET, CORE, ENUMS)
     );
     assert_eq!(
-        std::fs::read_to_string(out.join("reasons.en-US.ftl")).unwrap(),
+        fs.read_to_string(&out.join("reasons.en-US.ftl")).unwrap(),
         "KEY = text\n"
     );
 }
@@ -561,8 +569,7 @@ fn a_packages_reason_keys_are_its_args_and_its_catalog_copied() {
 #[test]
 #[should_panic(expected = "before decision 14.64?")]
 fn a_package_without_its_catalog_fails_the_build() {
-    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reason_keys_missing");
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-reason-keys-missing"));
     build_reasons::reason_keys(
         &scratch,
         &scratch,

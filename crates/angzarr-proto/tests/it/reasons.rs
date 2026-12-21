@@ -11,6 +11,7 @@ use std::path::Path;
 use std::process::Command;
 
 use angzarr_proto::v1::AngzarrReason;
+use file_system::Fs;
 use prost::Message;
 use prost_types::FileDescriptorSet;
 
@@ -196,7 +197,7 @@ fn descriptor() -> FileDescriptorSet {
         .status()
         .expect("run protoc");
     assert!(status.success(), "protoc failed on reasons.proto");
-    FileDescriptorSet::decode(&*std::fs::read(out).expect("read descriptor set"))
+    FileDescriptorSet::decode(&*crate::real().read(&out).expect("read descriptor set"))
         .expect("a descriptor set")
 }
 

@@ -96,7 +96,8 @@ fn parse_reads_scope_allow_and_deny() {
 
 #[test]
 fn load_reports_the_file_on_error() {
-    let err = load(std::path::Path::new("/nonexistent/archlint.toml")).unwrap_err();
+    let fs = file_system::Rooted::temp().unwrap();
+    let err = load(&fs, std::path::Path::new("/nonexistent/archlint.toml")).unwrap_err();
     assert!(err.starts_with("/nonexistent/archlint.toml:"), "{err}");
 }
 

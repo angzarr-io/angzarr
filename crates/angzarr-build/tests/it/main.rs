@@ -5,6 +5,7 @@ mod alone;
 mod app;
 mod app_out_dir;
 mod build;
+mod disk;
 mod entry_points_out_dir;
 mod into_seam;
 mod layers_out_dir;

@@ -296,19 +296,28 @@ impl Configured {
 /// [`TokioTime`]) and the operating system's filesystem, whose relative
 /// paths (a config's store path) are the process's, as SQLite's are.
 fn backed_up() -> angzarr_store_sqlite::connect::Settings {
-    let fs = match std::env::current_dir() {
-        Ok(cwd) => file_system::Os::new(os::host(), &cwd),
-        Err(why) => Ok(file_system::Os::without_cwd(os::host(), why)),
-    };
-    let fs = fs.unwrap_or_else(|why| file_system::Os::without_cwd(os::host(), why));
     let backer = angzarr_store_sqlite::connect::Backer {
         time: Arc::new(TokioTime::new()),
-        fs: Arc::new(fs),
+        fs: Arc::new(host_fs()),
     };
     angzarr_store_sqlite::connect::Settings {
         backer: Some(backer),
         ..Default::default()
     }
+}
+
+/// The operating system's filesystem, its relative paths the process's
+/// working directory's, as `std::fs`'s and SQLite's are: what `run` reads
+/// its config file and takes its store's backups on, and the host removes
+/// its children's socket files on. A working directory that cannot be
+/// read leaves it none: a relative path then fails, an absolute one is
+/// unaffected.
+pub(crate) fn host_fs() -> file_system::Os {
+    let fs = match std::env::current_dir() {
+        Ok(cwd) => file_system::Os::new(os::host(), &cwd),
+        Err(why) => Ok(file_system::Os::without_cwd(os::host(), why)),
+    };
+    fs.unwrap_or_else(|why| file_system::Os::without_cwd(os::host(), why))
 }
 
 /// The `kind` a process manager is refused exposure under: not a

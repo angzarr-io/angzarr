@@ -127,6 +127,8 @@ dependencies = [
  "angzarr-project",
  "angzarr-proto",
  "angzarr-router",
+ "file-system",
+ "os",
  "prost",
  "prost-types",
  "test-dir",
@@ -279,6 +281,8 @@ dependencies = [
  "angzarr-store-sqlite",
  "angzarr-store-transfer",
  "coded-diagnostic",
+ "file-system",
+ "os",
  "prost",
  "prost-types",
  "test-dir",
@@ -296,7 +300,9 @@ dependencies = [
  "angzarr-proto-transport-embedded",
  "angzarr-store-sqlite",
  "coded-diagnostic",
+ "file-system",
  "fluent-bundle 0.16.0",
+ "os",
  "test-dir",
 ]
 
@@ -405,6 +411,8 @@ version = "0.1.0"
 dependencies = [
  "angzarr-project",
  "bytes",
+ "file-system",
+ "os",
  "prost",
  "prost-build",
  "prost-types",
@@ -439,6 +447,8 @@ dependencies = [
  "angzarr-proto-component",
  "bytes",
  "coded-diagnostic",
+ "file-system",
+ "os",
  "prost",
  "prost-build",
  "prost-types",
@@ -454,6 +464,8 @@ dependencies = [
  "angzarr-project",
  "angzarr-proto",
  "angzarr-proto-component",
+ "file-system",
+ "os",
  "prost",
  "prost-build",
  "prost-types",
@@ -578,6 +590,8 @@ name = "angzarr-yaml"
 version = "0.1.0"
 dependencies = [
  "coded-diagnostic",
+ "file-system",
+ "os",
  "serde",
 ]
 
@@ -641,6 +655,8 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 name = "archlint"
 version = "0.1.0"
 dependencies = [
+ "file-system",
+ "os",
  "proc-macro2",
  "serde",
  "serde_json",

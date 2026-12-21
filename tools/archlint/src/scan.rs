@@ -11,6 +11,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
+
+use file_system::{Fs, Kind};
 
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
@@ -49,9 +52,18 @@ struct Ctx {
     scope: Scope,
 }
 
+/// Where a scanner reads sources from.
+enum Sources {
+    /// The filesystem it is given.
+    Disk(Arc<dyn Fs>),
+    /// These files, by path.
+    #[cfg(test)]
+    Memory(BTreeMap<PathBuf, String>),
+}
+
 pub struct Scanner {
     workspace_root: PathBuf,
-    memory: Option<BTreeMap<PathBuf, String>>,
+    sources: Sources,
     modules: BTreeMap<String, ModuleInfo>,
     known: BTreeMap<String, BTreeSet<String>>,
     workspace_crates: BTreeSet<String>,
@@ -63,10 +75,21 @@ pub struct Scanner {
 }
 
 impl Scanner {
-    pub fn new(workspace_root: PathBuf) -> Self {
+    /// A scanner that reads sources from `fs`.
+    pub fn new(fs: Arc<dyn Fs>, workspace_root: PathBuf) -> Self {
+        Scanner::reading(Sources::Disk(fs), workspace_root)
+    }
+
+    /// A scanner that reads sources from `files` instead of the disk.
+    #[cfg(test)]
+    pub fn in_memory(workspace_root: PathBuf, files: BTreeMap<PathBuf, String>) -> Self {
+        Scanner::reading(Sources::Memory(files), workspace_root)
+    }
+
+    fn reading(sources: Sources, workspace_root: PathBuf) -> Self {
         Scanner {
             workspace_root,
-            memory: None,
+            sources,
             modules: BTreeMap::new(),
             known: BTreeMap::new(),
             workspace_crates: BTreeSet::new(),
@@ -75,15 +98,6 @@ impl Scanner {
             pub_traits: Vec::new(),
             cfg_test_fields: Vec::new(),
             warnings: Vec::new(),
-        }
-    }
-
-    /// A scanner that reads sources from `files` instead of the disk.
-    #[cfg(test)]
-    pub fn in_memory(workspace_root: PathBuf, files: BTreeMap<PathBuf, String>) -> Self {
-        Scanner {
-            memory: Some(files),
-            ..Scanner::new(workspace_root)
         }
     }
 
@@ -187,16 +201,18 @@ impl Scanner {
     }
 
     fn read(&self, path: &Path) -> Option<String> {
-        match &self.memory {
-            Some(files) => files.get(path).cloned(),
-            None => std::fs::read_to_string(path).ok(),
+        match &self.sources {
+            Sources::Disk(fs) => fs.read_to_string(path).ok(),
+            #[cfg(test)]
+            Sources::Memory(files) => files.get(path).cloned(),
         }
     }
 
     fn exists(&self, path: &Path) -> bool {
-        match &self.memory {
-            Some(files) => files.contains_key(path),
-            None => path.is_file(),
+        match &self.sources {
+            Sources::Disk(fs) => fs.metadata(path).is_ok_and(|meta| meta.kind == Kind::File),
+            #[cfg(test)]
+            Sources::Memory(files) => files.contains_key(path),
         }
     }
 

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use angzarr_embedded::{Answer, Failure, Kernel, Registry, SnapshotPolicy};
 use angzarr_embedded_host::App;
 use angzarr_store_sqlite::SqliteStore;
+use file_system::Fs;
 use test_dir::{OnPanic, TestDir};
 
 use crate::aggregate::{self, Tally};
@@ -58,7 +59,9 @@ impl Backing {
             Backing::Disk => disk_base(),
             Backing::Tmpfs => ram_base(),
         };
-        std::fs::create_dir_all(&base).expect("the bench base directory is made");
+        real()
+            .create_dir_all(&base, os::Mode::DIR)
+            .expect("the bench base directory is made");
         TestDir::under(&base, "angzarr-bench", OnPanic::Remove)
     }
 }
@@ -204,4 +207,12 @@ pub fn report_statements(cell: &str, statements: u64, commands: u64) {
     }
     let per = statements as f64 / commands.max(1) as f64;
     println!("STATEMENTS {cell}: {per:.2} per command ({statements} over {commands})");
+}
+
+/// The real filesystem the benchmarks' files are reached through
+/// (rust-support's seam, CLAUDE.md, Layout): their databases are on the
+/// disk or tmpfs being measured. A relative path is the crate's.
+pub fn real() -> file_system::Os {
+    file_system::Os::new(os::host(), std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("the manifest directory is absolute")
 }

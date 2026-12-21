@@ -39,9 +39,13 @@ use sqlx_core::transaction::TransactionManager;
 
 use super::{into_wal, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
 use crate::test_database::pause;
-use crate::test_database::{database, open, open_existing, open_in_memory, Database};
+use crate::test_database::{
+    copy, database, exists, make_dir, open, open_existing, open_in_memory, read, real, write,
+    Database,
+};
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
+use file_system::Fs;
 
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {
@@ -495,7 +499,9 @@ async fn every_kind_of_commit_is_pushed() {
 fn beside(path: &Path, suffix: &str) -> u64 {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
-    std::fs::metadata(PathBuf::from(name)).map_or(0, |meta| meta.len())
+    real()
+        .metadata(&PathBuf::from(name))
+        .map_or(0, |meta| meta.len)
 }
 
 /// Why: the change feed's cursor names the feed it was taken from (its
@@ -643,8 +649,8 @@ async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
     store.close().await.unwrap();
     assert_eq!(beside(&path, "-wal"), 0, "checkpointed and removed");
     let copy = database();
-    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    std::fs::copy(&path, &*copy).unwrap();
+    make_dir(copy.parent().unwrap());
+    self::copy(&path, &copy);
     let reopened = open(&copy).await.unwrap();
     assert_eq!(
         pages(&reopened, stream(1)).await.len(),
@@ -1347,16 +1353,16 @@ async fn an_export_never_writes_the_source() {
         .await
         .unwrap();
     conn.close().await.unwrap();
-    let before = std::fs::read(&copy).unwrap();
-    let modified = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    let before = read(&copy);
+    let modified = real().metadata(&copy).unwrap().modified;
     {
         let source = open_existing(&copy).await.unwrap().unwrap();
         let rows = source.export().await.unwrap();
         assert_eq!(rows.len(), 3, "two pages and a snapshot: {rows:?}");
     }
-    assert_eq!(std::fs::read(&copy).unwrap(), before, "the file's bytes");
+    assert_eq!(read(&copy), before, "the file's bytes");
     assert_eq!(
-        std::fs::metadata(&copy).unwrap().modified().unwrap(),
+        real().metadata(&copy).unwrap().modified,
         modified,
         "the file's modification time"
     );
@@ -1420,7 +1426,7 @@ async fn reading_a_store_never_written_finds_nothing_and_creates_nothing() {
     let path = database();
     assert!(matches!(open_existing(&path).await, Ok(None)));
     assert_eq!(tasks_in(&path).await, Ok(vec![]));
-    assert!(!path.exists());
+    assert!(!exists(&path));
     let nested = database().join("no-such-directory").join("state.db");
     assert!(matches!(open_existing(&nested).await, Ok(None)));
 }
@@ -1428,7 +1434,7 @@ async fn reading_a_store_never_written_finds_nothing_and_creates_nothing() {
 #[tokio::test]
 async fn reading_what_is_there_but_no_database_fails() {
     let dir = database();
-    std::fs::create_dir(&dir).unwrap();
+    make_dir(&dir);
     let opened = open_existing(&dir).await.map(drop);
     assert_eq!(
         opened.map_err(|e| code(&e)),
@@ -1452,9 +1458,8 @@ async fn reading_finds_what_was_written() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_read_only_file_in_a_read_only_directory_opens_for_reading() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = database();
-    std::fs::create_dir(&dir).unwrap();
+    make_dir(&dir);
     let path = dir.join("state.db");
     let s = stream(1);
     // The writer stays open, so its WAL files stay: without them SQLite
@@ -1464,7 +1469,9 @@ async fn a_read_only_file_in_a_read_only_directory_opens_for_reading() {
     let writer = open(&path).await.unwrap();
     append(&writer, s, 0, &[page(0, 1)]).await.unwrap();
     let mode = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        real()
+            .set_permissions(path, os::Mode::from_bits(mode))
+            .unwrap()
     };
     mode(&path, 0o444);
     mode(&dir, 0o555);
@@ -1528,7 +1535,7 @@ async fn created(path: &Path) -> SqliteConnection {
         .connect()
         .await
         .unwrap();
-    assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+    assert_eq!(real().metadata(path).unwrap().len, 0);
     conn
 }
 
@@ -2044,11 +2051,11 @@ async fn damage_index(path: &Path, index: &str, tamper: impl FnOnce(&mut [u8])) 
         .await
         .unwrap();
     conn.close().await.unwrap();
-    let mut bytes = std::fs::read(path).unwrap();
+    let mut bytes = read(path);
     let start = usize::try_from((root - 1) * page_size).unwrap();
     let end = start + usize::try_from(page_size).unwrap();
     tamper(&mut bytes[start..end]);
-    std::fs::write(path, bytes).unwrap();
+    write(path, bytes);
 }
 
 /// A file holding one stream of two events, its index then changed by
@@ -2155,11 +2162,11 @@ async fn damaged_copy(tamper: impl FnOnce(&mut Vec<u8>)) -> Database {
         .unwrap();
     conn.close().await.unwrap();
     let copy = database();
-    std::fs::copy(&original, &copy).unwrap();
+    self::copy(&original, &copy);
     drop(original);
-    let mut bytes = std::fs::read(&copy).unwrap();
+    let mut bytes = read(&copy);
     tamper(&mut bytes);
-    std::fs::write(&copy, bytes).unwrap();
+    write(&copy, bytes);
     copy
 }
 
@@ -2177,7 +2184,7 @@ async fn open_damaged(
     tamper: impl FnOnce(&mut Vec<u8>),
 ) -> Vec<(Option<&'static str>, Vec<(&'static str, Arg)>)> {
     let path = damaged_copy(tamper).await;
-    let before = std::fs::read(&path).unwrap();
+    let before = read(&path);
     let mut found = Vec::new();
     for opened in [
         open_existing(&path).await.map(drop),
@@ -2190,7 +2197,7 @@ async fn open_damaged(
         };
         found.push((code(&error), args));
     }
-    assert_eq!(std::fs::read(&path).unwrap(), before, "an open changed it");
+    assert_eq!(read(&path), before, "an open changed it");
     found
 }
 
@@ -2245,9 +2252,9 @@ async fn a_database_whose_schema_is_beyond_reading_is_damaged_however_it_is_open
 
 /// What `integrity_at` says of `path`, and that it left the file as it was.
 async fn checked_at(path: &Path) -> Result<Option<Integrity>, StoreError> {
-    let before = std::fs::read(path).unwrap();
+    let before = read(path);
     let checked = crate::connect::integrity_at(path, &Default::default()).await;
-    assert_eq!(std::fs::read(path).unwrap(), before, "a check changed it");
+    assert_eq!(read(path), before, "a check changed it");
     checked
 }
 
@@ -3351,15 +3358,18 @@ async fn raw_ledger(path: &Path) -> Vec<angzarr_ports::AppliedMigration> {
 /// share one).
 fn backups_of(path: &Path) -> Vec<PathBuf> {
     let prefix = format!("{}.pre-", path.file_name().unwrap().to_string_lossy());
-    let mut found: Vec<PathBuf> = std::fs::read_dir(path.parent().unwrap())
+    let (fs, dir) = (real(), path.parent().unwrap());
+    let mut found: Vec<PathBuf> = fs
+        .read_dir(dir)
         .unwrap()
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .into_iter()
+        .map(|entry| dir.join(entry.name))
         .filter(|p| {
             p.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
         })
         .collect();
-    found.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    found.sort_by_key(|p| fs.metadata(p).map(|m| m.modified).ok());
     found
 }
 
@@ -3576,12 +3586,12 @@ impl angzarr_ports::contract::BackupFixture for Backups {
 
     async fn occupied(&self) -> PathBuf {
         let path = self.places.next().with_file_name("backup.db");
-        std::fs::write(&path, b"keep").unwrap();
+        write(&path, b"keep");
         path
     }
 
     async fn occupied_intact(&self, target: &PathBuf) -> bool {
-        std::fs::read(target).is_ok_and(|kept| kept == b"keep")
+        real().read(target).is_ok_and(|kept| kept == b"keep")
     }
 
     async fn open_backup(&self, target: &PathBuf) -> Result<SqliteStore, StoreError> {
@@ -3731,7 +3741,7 @@ async fn a_backup_before_a_migration_goes_where_the_host_says() {
     use angzarr_ports::contract::OpenFixture;
     let opens = Opens::new(&MIGRATOR, false);
     let elsewhere = database();
-    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    make_dir(elsewhere.parent().unwrap());
     let dir = elsewhere.parent().unwrap().to_path_buf();
     let (into, skipped) = (opens.older().await, opens.older().await);
     let into_dir = Settings {
@@ -3775,9 +3785,11 @@ async fn a_store_opened_with_no_backer_is_migrated_and_nothing_is_written_beside
     assert_eq!(applied, build_versions(), "every migration applied");
     assert_eq!(backups_of(&older), Vec::<PathBuf>::new(), "none taken");
     let own = older.file_name().unwrap().to_string_lossy().into_owned();
-    let beside: Vec<String> = std::fs::read_dir(older.parent().unwrap())
+    let beside: Vec<String> = real()
+        .read_dir(older.parent().unwrap())
         .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .into_iter()
+        .map(|entry| entry.name.to_string_lossy().into_owned())
         .filter(|name| ![own.clone(), format!("{own}-wal"), format!("{own}-shm")].contains(name))
         .collect();
     assert_eq!(beside, Vec::<String>::new(), "nothing written beside it");
@@ -3872,7 +3884,7 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
         cause.args.first(),
         Some(&("path", Arg::Str(dest.display().to_string())))
     );
-    assert!(!dest.exists());
+    assert!(!exists(&dest));
 }
 
 /// A store's ledger is read at its path without opening it, so nothing is
@@ -3884,7 +3896,7 @@ async fn a_ledger_is_read_at_a_path_migrating_nothing() {
         crate::connect::ledger_at(&path, &Default::default()).await,
         Ok(None)
     );
-    assert!(!path.exists());
+    assert!(!exists(&path));
     released_database(&path).await;
     let ledger = crate::connect::ledger_at(&path, &Default::default())
         .await
