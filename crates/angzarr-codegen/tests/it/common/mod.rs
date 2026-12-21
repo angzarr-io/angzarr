@@ -29,10 +29,7 @@ pub fn spec() -> PathBuf {
 /// then angzarr-proto's for what the spec does not hold.
 pub fn descriptors(files: &[&str]) -> Vec<u8> {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-test"));
-    // The real filesystem over the test's directory: protoc reads it.
-    let fs = file_system::Os::new(os::host(), &dir).expect("the real filesystem");
-    let angzarr = angzarr_proto::protos::write_include_dir(&fs, &dir.join("angzarr"))
-        .expect("angzarr's protos");
+    let angzarr = angzarr_proto::protos::write_include_dir(&dir.join("angzarr")).unwrap();
     let (codegen, source) = angzarr_codegen::CODEGEN_PROTO;
     std::fs::create_dir_all(angzarr.join(codegen).parent().unwrap()).unwrap();
     std::fs::write(angzarr.join(codegen), source).unwrap();
