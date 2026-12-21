@@ -300,7 +300,9 @@ dependencies = [
  "angzarr-proto-transport-embedded",
  "angzarr-store-sqlite",
  "coded-diagnostic",
+ "file-system",
  "fluent-bundle 0.16.0",
+ "os",
  "test-dir",
 ]
 

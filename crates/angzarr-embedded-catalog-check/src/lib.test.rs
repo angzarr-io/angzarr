@@ -40,13 +40,14 @@
 //! sampled site.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::angzarr_proto;
 use coded_diagnostic::build::SOURCE;
 use coded_diagnostic::catalog::{self, Catalog};
 use coded_diagnostic::{Arg, Diagnostic};
+use file_system::{Fs, Kind, Perms};
+use os::Mode;
 use test_dir::TestDir;
 
 /// A checked crate's exported en-US catalog: its package name and its text.
@@ -94,6 +95,14 @@ fn is_forwarded(code: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('-'))
 }
 
+/// The real filesystem the workspace's files and a TestDir's are read and
+/// written through (rust-support's seam, CLAUDE.md, Layout), working in
+/// this crate's directory.
+fn real() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("the manifest directory is absolute")
+}
+
 fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -123,9 +132,10 @@ fn package_name(manifest: &str) -> Option<String> {
 /// each one's package name, read from its manifest, and its directory.
 fn members() -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
-    for entry in fs::read_dir(crates_dir()).unwrap() {
-        let dir = entry.unwrap().path();
-        let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
+    let (fs, crates) = (real(), crates_dir());
+    for entry in fs.read_dir(&crates).unwrap() {
+        let dir = crates.join(entry.name);
+        let Ok(manifest) = fs.read_to_string(&dir.join("Cargo.toml")) else {
             continue;
         };
         let name = package_name(&manifest)
@@ -142,22 +152,23 @@ fn members() -> BTreeMap<String, PathBuf> {
 /// writes it. Any other file there is a problem.
 fn catalogs(problems: &mut Vec<String>) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
+    let fs = real();
     for (name, dir) in members() {
-        let Ok(locales) = fs::read_dir(dir.join("locales")) else {
+        let Ok(locales) = fs.read_dir(&dir.join("locales")) else {
             continue;
         };
         let mut by_locale = BTreeMap::new();
         for locale in locales {
-            let locale = locale.unwrap().path();
+            let locale = dir.join("locales").join(locale.name);
             let tag = locale.file_name().unwrap().to_string_lossy().into_owned();
             let file = locale.join(SOURCE);
-            for other in fs::read_dir(&locale).unwrap() {
-                let other = other.unwrap().path();
+            for other in fs.read_dir(&locale).unwrap() {
+                let other = locale.join(other.name);
                 if other != file {
                     problems.push(format!("{}: not {SOURCE}", other.display()));
                 }
             }
-            match fs::read_to_string(&file) {
+            match fs.read_to_string(&file) {
                 Ok(text) => {
                     by_locale.insert(tag, catalog::prefixed(&name, &text));
                 }
@@ -249,11 +260,11 @@ fn spec_keyed(d: &dyn Diagnostic, problems: &mut Vec<String>) {
 /// outside comments: each `code!("suffix")` there, under the crate's name
 /// `krate`, as the macro expands it.
 fn source_codes(krate: &str, dir: &Path) -> BTreeSet<String> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        for e in fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                walk(&p, out);
+    fn walk(fs: &dyn Fs, dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs.read_dir(dir).unwrap() {
+            let p = dir.join(e.name);
+            if fs.metadata(&p).unwrap().kind == Kind::Dir {
+                walk(fs, &p, out);
             } else if p.extension().is_some_and(|x| x == "rs")
                 && !p.to_string_lossy().ends_with(".test.rs")
             {
@@ -262,10 +273,11 @@ fn source_codes(krate: &str, dir: &Path) -> BTreeSet<String> {
         }
     }
     let mut files = Vec::new();
-    walk(&dir.join("src"), &mut files);
+    let fs = real();
+    walk(&fs, &dir.join("src"), &mut files);
     let mut codes = BTreeSet::new();
     for file in files {
-        let text = fs::read_to_string(&file).unwrap();
+        let text = fs.read_to_string(&file).unwrap();
         let code: Vec<&str> = text
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
@@ -392,8 +404,9 @@ fn every_checked_crate_exports_its_en_us_catalog() {
             .get(name)
             .unwrap_or_else(|| panic!("{name}: no crate of this workspace"));
         let path = dir.join("locales/en-US").join(SOURCE);
-        let file =
-            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let file = real()
+            .read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         assert_eq!(
             text,
             catalog::prefixed(name, &file),
@@ -417,11 +430,18 @@ fn a_crates_codes_are_its_code_calls_under_its_name() {
     assert_eq!(found, ["one", "two-2", "three", "commented"]);
 
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-codes"));
-    fs::create_dir_all(dir.join("src/inner")).unwrap();
-    fs::write(dir.join("src/lib.rs"), source).unwrap();
-    fs::write(dir.join("src/inner/deep.rs"), "code!(\"deep\")").unwrap();
-    fs::write(dir.join("src/lib.test.rs"), "code!(\"tested\")").unwrap();
-    fs::write(dir.join("src/notes.txt"), "code!(\"text\")").unwrap();
+    let fs = real();
+    fs.create_dir_all(&dir.join("src/inner"), Mode::DIR)
+        .unwrap();
+    for (file, text) in [
+        ("src/lib.rs", source),
+        ("src/inner/deep.rs", "code!(\"deep\")"),
+        ("src/lib.test.rs", "code!(\"tested\")"),
+        ("src/notes.txt", "code!(\"text\")"),
+    ] {
+        fs.write_atomic(&dir.join(file), text.as_bytes(), Perms::Exact(Mode::FILE))
+            .unwrap();
+    }
     let codes: Vec<String> = source_codes("my-crate", &dir).into_iter().collect();
     assert_eq!(
         codes,
