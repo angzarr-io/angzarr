@@ -167,7 +167,9 @@ wasm:
 # workspace member's place in the mutation pass (a group, a threshold, its
 # sources), and the pre-push gate's shared mutation lock, and the gates'
 # joining of the machine jobserver (gates/jobserver.sh), and the test gates'
-# fetch of the nats-server before they test angzarr-bus-nats (`test_setup`).
+# fetch of the nats-server before they test angzarr-bus-nats (`test_setup`),
+# and the lint's refusal of std::fs and the temporary directory in every
+# target (clippy.toml's disallowed-methods).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -183,6 +185,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-gate.selftest.sh
     @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/fs-lint.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
 # .git/hooks, so this is once per clone, and again whenever lefthook.yml or
