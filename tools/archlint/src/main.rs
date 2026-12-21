@@ -25,6 +25,9 @@ mod workspace;
 
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
+
+use file_system::Fs;
 
 use model::{Model, Scope};
 
@@ -81,15 +84,25 @@ fn main() -> ExitCode {
     }
 }
 
+/// The operating system's filesystem, its relative paths (the rules file)
+/// the process's working directory's: this binary is its own host.
+fn host_fs() -> Result<Arc<dyn Fs>, String> {
+    let cwd = std::env::current_dir().map_err(|e| format!("the working directory: {e}"))?;
+    let fs =
+        file_system::Os::new(os::host(), &cwd).map_err(|e| format!("{}: {e}", cwd.display()))?;
+    Ok(Arc::new(fs))
+}
+
 fn run() -> Result<bool, String> {
     let args = parse_args()?;
+    let fs = host_fs()?;
     let meta = workspace::metadata(Path::new(MANIFEST))?;
-    let (model, warnings) = workspace::build_model(&meta, &args.packages)?;
+    let (model, warnings) = workspace::build_model(fs.clone(), &meta, &args.packages)?;
     for w in &warnings {
         eprintln!("archlint: warning: {w}");
     }
     match args.mode {
-        Mode::Rules => check_rules(&model),
+        Mode::Rules => check_rules(&*fs, &model),
         Mode::Edges => {
             print_edges(&model);
             Ok(true)
@@ -136,8 +149,8 @@ fn report_cfg_test_fields(model: &Model) -> bool {
 }
 
 /// Checks `archlint.toml`'s rules against `model`.
-fn check_rules(model: &Model) -> Result<bool, String> {
-    let file = rules::load(Path::new(RULES))?;
+fn check_rules(fs: &dyn Fs, model: &Model) -> Result<bool, String> {
+    let file = rules::load(fs, Path::new(RULES))?;
     let stale = rules::unmatched_from(&file, model);
     if !stale.is_empty() {
         let list: Vec<String> = stale

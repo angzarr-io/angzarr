@@ -4,6 +4,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+
+use file_system::Fs;
 
 use serde::Deserialize;
 
@@ -119,10 +122,14 @@ pub fn metadata(manifest: &Path) -> Result<Metadata, String> {
 
 /// Builds the model of the workspace packages named in `scope` (all of them
 /// when it is empty): each target's module tree and the edges its manifest
-/// dependencies declare. A workspace package outside `scope` is external, like
+/// dependencies declare, its sources read from `fs`. A workspace package outside `scope` is external, like
 /// a crate from a registry: the rules constrain it by `deny` alone.
-pub fn build_model(meta: &Metadata, scope: &[String]) -> Result<(Model, Vec<String>), String> {
-    let mut scanner = Scanner::new(meta.workspace_root.clone());
+pub fn build_model(
+    fs: Arc<dyn Fs>,
+    meta: &Metadata,
+    scope: &[String],
+) -> Result<(Model, Vec<String>), String> {
+    let mut scanner = Scanner::new(fs, meta.workspace_root.clone());
     let analysed: Vec<&Package> = meta
         .packages
         .iter()

@@ -88,8 +88,11 @@ pub fn parse(text: &str) -> Result<RulesFile, String> {
     Ok(file)
 }
 
-pub fn load(path: &Path) -> Result<RulesFile, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// The rules file at `path`, read from `fs`.
+pub fn load(fs: &dyn file_system::Fs, path: &Path) -> Result<RulesFile, String> {
+    let text = fs
+        .read_to_string(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 

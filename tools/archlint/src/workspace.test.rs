@@ -1,4 +1,17 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use file_system::{Fs, Perms, Rooted};
+
 use super::*;
+
+/// `text` at `path` on `fs`, its directories made first.
+fn write(fs: &Rooted, path: &Path, text: &str) {
+    let dir = path.parent().expect("a file in a directory");
+    fs.create_dir_all(dir, os::Mode::DIR).unwrap();
+    fs.write_atomic(path, text.as_bytes(), Perms::Exact(os::Mode::FILE))
+        .unwrap();
+}
 
 fn target(name: &str, kind: &str, src: &str) -> Target {
     Target {
@@ -80,15 +93,20 @@ fn dependency_code_name_and_scope() {
 
 #[test]
 fn build_model_scans_targets_and_manifest_edges() {
-    let dir = std::env::temp_dir().join(format!("archlint-ws-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("core/src")).unwrap();
-    std::fs::create_dir_all(dir.join("ffi/src")).unwrap();
-    std::fs::create_dir_all(dir.join("ffi/tests")).unwrap();
-    std::fs::write(dir.join("core/src/lib.rs"), "pub mod error;").unwrap();
-    std::fs::write(dir.join("core/src/error.rs"), "").unwrap();
-    std::fs::write(dir.join("ffi/src/lib.rs"), "use core_crate::error::E;").unwrap();
-    std::fs::write(dir.join("ffi/tests/abi.rs"), "use ffi::X; use helper::Y;").unwrap();
+    let fs = Rooted::temp().unwrap();
+    let dir = PathBuf::from("/ws");
+    write(&fs, &dir.join("core/src/lib.rs"), "pub mod error;");
+    write(&fs, &dir.join("core/src/error.rs"), "");
+    write(
+        &fs,
+        &dir.join("ffi/src/lib.rs"),
+        "use core_crate::error::E;",
+    );
+    write(
+        &fs,
+        &dir.join("ffi/tests/abi.rs"),
+        "use ffi::X; use helper::Y;",
+    );
     let meta = Metadata {
         workspace_root: dir.clone(),
         packages: vec![
@@ -128,8 +146,7 @@ fn build_model_scans_targets_and_manifest_edges() {
             },
         ],
     };
-    let (m, warnings) = build_model(&meta, &[]).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let (m, warnings) = build_model(Arc::new(fs), &meta, &[]).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     let e: Vec<(String, String, Scope)> = m
         .edges
@@ -185,12 +202,10 @@ fn metadata_reads_the_workspace() {
 
 #[test]
 fn a_package_outside_the_scope_is_external() {
-    let dir = std::env::temp_dir().join(format!("archlint-scope-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("mine/src")).unwrap();
-    std::fs::create_dir_all(dir.join("other/src")).unwrap();
-    std::fs::write(dir.join("mine/src/lib.rs"), "use other::Thing;").unwrap();
-    std::fs::write(dir.join("other/src/lib.rs"), "pub struct Thing;").unwrap();
+    let fs = Rooted::temp().unwrap();
+    let dir = PathBuf::from("/ws");
+    write(&fs, &dir.join("mine/src/lib.rs"), "use other::Thing;");
+    write(&fs, &dir.join("other/src/lib.rs"), "pub struct Thing;");
     let package = |name: &str, deps: Vec<Dependency>| Package {
         name: name.into(),
         manifest_path: dir.join(name).join("Cargo.toml"),
@@ -208,8 +223,7 @@ fn a_package_outside_the_scope_is_external() {
             package("other", vec![]),
         ],
     };
-    let (m, _) = build_model(&meta, &["mine".to_string()]).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let (m, _) = build_model(Arc::new(fs), &meta, &["mine".to_string()]).unwrap();
     assert_eq!(
         m.workspace_crates.iter().collect::<Vec<_>>(),
         ["mine"],
