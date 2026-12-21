@@ -727,7 +727,7 @@ fn test_a_refusals_key_is_the_same_in_python_as_in_rust() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout), "ok\n");
-    let rust = std::fs::read_to_string(concat!(
+    let rust = crate::common::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/tests/golden/kinds.domain.rs"
     ))
@@ -942,16 +942,16 @@ fn test_the_users_files_of_every_kind_name_nothing_of_the_harness() {
 fn run_domain(domain: &str, script: &str) -> std::process::Output {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-python-components"));
     let client = dir.join("angzarr_client");
-    std::fs::create_dir_all(&client).unwrap();
-    std::fs::write(client.join("__init__.py"), "").unwrap();
-    std::fs::write(
+    crate::common::create_dir_all(&client).unwrap();
+    crate::common::write(client.join("__init__.py"), "").unwrap();
+    crate::common::write(
         client.join("router.py"),
         "class Bug(Exception): ...\nclass CommandContext: ...\nclass PageContext: ...\n",
     )
     .unwrap();
-    std::fs::write(dir.join("domain.py"), domain).unwrap();
+    crate::common::write(dir.join("domain.py"), domain).unwrap();
     let main = dir.join("check.py");
-    std::fs::write(
+    crate::common::write(
         &main,
         format!(
             "import sys\nsys.path.insert(0, {:?})\nfrom domain import *\n{script}",

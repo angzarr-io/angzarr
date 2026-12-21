@@ -226,9 +226,9 @@ impl Protos {
 pub fn compile(files: &BTreeMap<String, String>) -> Vec<u8> {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-spec"));
     let protos = dir.join("protos");
-    std::fs::create_dir_all(&protos).expect("a scratch directory");
+    crate::common::create_dir_all(&protos).expect("a scratch directory");
     for (path, text) in files {
-        std::fs::write(protos.join(path), text).expect("a proto written");
+        crate::common::write(protos.join(path), text).expect("a proto written");
     }
     let angzarr =
         angzarr_proto::protos::write_include_dir(&dir.join("angzarr")).expect("angzarr's protos");
@@ -245,5 +245,5 @@ pub fn compile(files: &BTreeMap<String, String>) -> Vec<u8> {
         .status()
         .expect("protoc on PATH");
     assert!(status.success(), "protoc failed on {files:#?}");
-    std::fs::read(&out).expect("the descriptor set")
+    crate::common::read(&out).expect("the descriptor set")
 }

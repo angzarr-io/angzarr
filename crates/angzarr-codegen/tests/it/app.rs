@@ -69,7 +69,7 @@ fn paths(files: &[ScaffoldFile]) -> Vec<&str> {
 }
 
 fn golden(app: &str, path: &str) -> String {
-    std::fs::read_to_string(format!("{GOLDEN}/{app}/{path}")).unwrap()
+    crate::common::read_to_string(format!("{GOLDEN}/{app}/{path}")).unwrap()
 }
 
 /// Every file of `files` is `app`'s golden (rewritten under
@@ -95,8 +95,8 @@ fn assert_golden(app: &str, files: &[ScaffoldFile]) {
         assert_eq!(f.owner, owner, "{}", f.path);
         if std::env::var_os("ANGZARR_BLESS").is_some() {
             let path = format!("{GOLDEN}/{app}/{}", f.path);
-            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
-            std::fs::write(&path, &f.source).unwrap();
+            crate::common::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            crate::common::write(&path, &f.source).unwrap();
             continue;
         }
         assert_eq!(f.source, golden(app, &f.path), "{}", f.path);
@@ -192,7 +192,10 @@ fn a_generated_manifest_carries_the_roots_dev_and_test_profiles_and_no_release()
     let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
     let manifest: toml::Table = file(&files, "Cargo.toml").source.parse().unwrap();
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
-    let root: toml::Table = std::fs::read_to_string(root).unwrap().parse().unwrap();
+    let root: toml::Table = crate::common::read_to_string(root)
+        .unwrap()
+        .parse()
+        .unwrap();
     let profiles = |table: &toml::Table| table.get("profile").and_then(|p| p.as_table()).cloned();
     let (generated, root) = (
         profiles(&manifest).expect("profiles"),

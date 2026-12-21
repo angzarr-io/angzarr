@@ -42,7 +42,7 @@ fn checks() -> String {
 fn rustc(source: &str) -> Result<(), String> {
     use std::process::Command;
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-wire-settings"));
-    std::fs::write(dir.join("lib.rs"), source).unwrap();
+    crate::common::write(dir.join("lib.rs"), source).unwrap();
     let out = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string()))
         .current_dir(&dir)
         .args(["--edition=2021", "--crate-type=lib", "-Dwarnings", "lib.rs"])

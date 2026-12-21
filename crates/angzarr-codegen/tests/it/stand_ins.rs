@@ -89,7 +89,7 @@ fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
 fn assert_compiles(app: &str) {
     use std::process::Command;
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-stand-ins"));
-    std::fs::write(
+    crate::common::write(
         dir.join("stub.rs"),
         "pub mod markup {\n\
          pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {}\n\
@@ -100,7 +100,7 @@ fn assert_compiles(app: &str) {
          }\n",
     )
     .unwrap();
-    std::fs::write(dir.join("app.rs"), app).unwrap();
+    crate::common::write(dir.join("app.rs"), app).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let run = |args: &[&str]| {
         Command::new(&rustc)

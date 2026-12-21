@@ -25,10 +25,10 @@ fn test_register_matches_the_golden_file() {
     let actual = buyin_register();
     // `ANGZARR_BLESS=1` rewrites the golden file; review the diff.
     if std::env::var_os("ANGZARR_BLESS").is_some() {
-        std::fs::write(GOLDEN, &actual).unwrap();
+        crate::common::write(GOLDEN, &actual).unwrap();
         return;
     }
-    assert_eq!(actual, std::fs::read_to_string(GOLDEN).unwrap());
+    assert_eq!(actual, crate::common::read_to_string(GOLDEN).unwrap());
 }
 
 /// `function`'s signature and statements in `source`, each as text
@@ -249,7 +249,7 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
             .output()
             .expect("rustc on PATH")
     };
-    std::fs::write(
+    crate::common::write(
         dir.join("stub.rs"),
         "pub struct Registry; pub struct Misconfigured; pub struct MessageCodec; \
          impl MessageCodec { pub fn new() -> MessageCodec { MessageCodec } } \
@@ -262,7 +262,7 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
         "{}",
         String::from_utf8_lossy(&stub.stderr)
     );
-    std::fs::write(dir.join("register.rs"), source).unwrap();
+    crate::common::write(dir.join("register.rs"), source).unwrap();
     let out = rustc(&[
         "--crate-name=generated",
         "--extern=angzarr_embedded=libangzarr_embedded.rlib",

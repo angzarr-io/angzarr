@@ -294,14 +294,14 @@ fn compile_with_stub(stub: &str, source: &str) -> Result<(), String> {
             .output()
             .expect("rustc on PATH")
     };
-    std::fs::write(dir.join("stub.rs"), stub).unwrap();
+    crate::common::write(dir.join("stub.rs"), stub).unwrap();
     let built = rustc(&["--crate-name=angzarr_embedded", "stub.rs"]);
     assert!(
         built.status.success(),
         "{}",
         String::from_utf8_lossy(&built.stderr)
     );
-    std::fs::write(dir.join("app.rs"), source).unwrap();
+    crate::common::write(dir.join("app.rs"), source).unwrap();
     let out = rustc(&[
         "--crate-name=app",
         "--extern=angzarr_embedded=libangzarr_embedded.rlib",
