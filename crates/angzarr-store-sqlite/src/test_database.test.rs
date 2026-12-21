@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
 
+use file_system::{Fs, Kind, Perms};
+use os::Mode;
 use test_dir::{TestDir, TestFile};
 
 /// The prefix of every directory `database` makes, up to the pid: the
@@ -39,11 +41,53 @@ pub(crate) fn database() -> Database {
 /// A database file's path, removed with its `TestDir` on drop.
 pub(crate) type Database = TestFile;
 
+/// The real filesystem every test's files are reached through
+/// (rust-support's seam, CLAUDE.md, Layout): a test's database is on the
+/// disk, where SQLite opens it. A relative path is the crate's, as cargo
+/// runs a test in it.
+pub(crate) fn real() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("the manifest directory is absolute")
+}
+
+/// `bytes` written whole at `path`, on [`real`].
+pub(crate) fn write(path: &Path, bytes: impl AsRef<[u8]>) {
+    real()
+        .write_atomic(path, bytes.as_ref(), Perms::Exact(Mode::FILE))
+        .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+}
+
+/// The bytes at `path`, on [`real`].
+pub(crate) fn read(path: &Path) -> Vec<u8> {
+    real()
+        .read(path)
+        .unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+}
+
+/// Whether anything is at `path`, on [`real`].
+pub(crate) fn exists(path: &Path) -> bool {
+    real()
+        .exists(path)
+        .unwrap_or_else(|e| panic!("look for {}: {e}", path.display()))
+}
+
+/// The directory `path` and its missing parents, on [`real`].
+pub(crate) fn make_dir(path: &Path) {
+    real()
+        .create_dir_all(path, Mode::DIR)
+        .unwrap_or_else(|e| panic!("make {}: {e}", path.display()));
+}
+
+/// The file at `from` copied to `to`, on [`real`].
+pub(crate) fn copy(from: &Path, to: &Path) {
+    write(to, read(from));
+}
+
 /// Whether process `pid` exists. Where that cannot be told (no procfs) it
 /// says yes, so nothing is swept there.
 fn process_is_alive(pid: u32) -> bool {
     if cfg!(target_os = "linux") {
-        Path::new("/proc").join(pid.to_string()).exists()
+        exists(&Path::new("/proc").join(pid.to_string()))
     } else {
         true
     }
@@ -60,25 +104,22 @@ fn pid_of(name: &str) -> Option<u32> {
 /// `min_age`: what a run killed before its guards dropped left behind.
 /// Answers the number removed.
 pub(crate) fn sweep_stale(root: &Path, min_age: Duration, alive: impl Fn(u32) -> bool) -> usize {
-    let Ok(entries) = std::fs::read_dir(root) else {
+    let fs = real();
+    let Ok(entries) = fs.read_dir(root) else {
         return 0;
     };
     let mut removed = 0;
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(pid_of) else {
+    for entry in entries {
+        let Some(pid) = entry.name.to_str().and_then(pid_of) else {
             continue;
         };
-        let old = entry
-            .metadata()
-            .and_then(|m| m.modified())
+        let path = root.join(&entry.name);
+        let old = fs
+            .symlink_metadata(&path)
             .ok()
-            .and_then(|t| t.elapsed().ok())
+            .and_then(|m| m.modified.elapsed().ok())
             .is_some_and(|age| age >= min_age);
-        if entry.path().is_dir()
-            && old
-            && !alive(pid)
-            && std::fs::remove_dir_all(entry.path()).is_ok()
-        {
+        if entry.kind == Kind::Dir && old && !alive(pid) && fs.remove_dir_all(&path).is_ok() {
             removed += 1;
         }
     }
@@ -100,33 +141,33 @@ fn a_database_and_its_wal_files_are_gone_once_dropped() {
     let dir = path.parent().unwrap().to_path_buf();
     let files = with_wal(&path);
     for file in &files {
-        std::fs::write(file, "").unwrap();
+        write(file, "");
     }
     drop(path);
     for file in &files {
-        assert!(!file.exists(), "{} was left behind", file.display());
+        assert!(!exists(file), "{} was left behind", file.display());
     }
-    assert!(!dir.exists(), "{} was left behind", dir.display());
+    assert!(!exists(&dir), "{} was left behind", dir.display());
 }
 
 #[test]
 fn a_directory_made_at_a_database_path_is_gone_once_dropped() {
     let dir = database();
-    std::fs::create_dir(&dir).unwrap();
-    std::fs::write(dir.join("state.db"), "").unwrap();
+    make_dir(&dir);
+    write(&dir.join("state.db"), "");
     let path = dir.to_path_buf();
     drop(dir);
-    assert!(!path.exists(), "{} was left behind", path.display());
+    assert!(!exists(&path), "{} was left behind", path.display());
 }
 
 #[test]
 fn a_run_killed_before_its_guards_dropped_has_its_directories_swept() {
     let root = database();
-    std::fs::create_dir(&root).unwrap();
+    make_dir(&root);
     let make = |name: &str| {
         let dir = root.join(name);
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("state.db"), "").unwrap();
+        make_dir(&dir);
+        write(&dir.join("state.db"), "");
         dir
     };
     let dead = make(&format!("{PREFIX}4000000-1-0"));
@@ -137,14 +178,14 @@ fn a_run_killed_before_its_guards_dropped_has_its_directories_swept() {
 
     // Nothing is old enough yet.
     assert_eq!(sweep_stale(&root, Duration::from_secs(3600), |_| false), 0);
-    assert!(dead.exists());
+    assert!(exists(&dead));
 
     let removed = sweep_stale(&root, Duration::ZERO, |pid| pid == 4_000_001);
-    assert!(!dead.exists(), "a dead process's directory was left");
-    assert!(!young.exists(), "a dead process's directory was left");
-    assert!(alive.exists(), "a live process's directory was taken");
-    assert!(other.exists(), "another name was taken");
-    assert!(unparsed.exists(), "a name with no pid was taken");
+    assert!(!exists(&dead), "a dead process's directory was left");
+    assert!(!exists(&young), "a dead process's directory was left");
+    assert!(exists(&alive), "a live process's directory was taken");
+    assert!(exists(&other), "another name was taken");
+    assert!(exists(&unparsed), "a name with no pid was taken");
     assert_eq!(removed, 2);
 }
 
