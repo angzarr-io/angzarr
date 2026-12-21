@@ -2,7 +2,7 @@
 //! which is what a WAL commit under `synchronous=FULL` waits on. On disk
 //! against tmpfs. A command's two commits cost twice this.
 
-use std::fs::OpenOptions;
+use file_system::{Fs, Open};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -18,10 +18,8 @@ pub fn benches(c: &mut Criterion) {
         .measurement_time(Duration::from_secs(2));
     for backing in [Backing::Disk, Backing::Tmpfs] {
         let dir = backing.dir();
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.path().join("wal"))
+        let mut file = crate::backing::real()
+            .open(&dir.path().join("wal"), Open::Append(os::Mode::FILE))
             .expect("the file opens");
         let page = [0u8; 4096];
         group.bench_function(format!("append-4k+sync_data/{}", backing.label()), |b| {

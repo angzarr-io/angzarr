@@ -272,7 +272,7 @@ fn sampled() -> Sampled {
 fn beside(db: &std::path::Path, suffix: &str) -> u64 {
     let mut name = db.as_os_str().to_owned();
     name.push(suffix);
-    std::fs::metadata(name).map(|m| m.len()).unwrap_or(0)
+    crate::disk::metadata(name).map(|m| m.len).unwrap_or(0)
 }
 
 /// Why: the owner's ruling (2026-12-16): the host closes what it opened.

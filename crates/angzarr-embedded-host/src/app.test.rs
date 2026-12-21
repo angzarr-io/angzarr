@@ -16,7 +16,7 @@ use test_dir::TestDir;
 /// `dir`.
 fn written(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join(crate::config::FILE_NAME);
-    std::fs::write(&path, crate::config::stamped(body)).unwrap();
+    crate::disk::write(&path, crate::config::stamped(body)).unwrap();
     path
 }
 
@@ -306,7 +306,7 @@ async fn the_store_is_the_configured_sqlite_file() {
     let app = run_config(&config, nothing).await.unwrap();
     app.handle(sit_down(1), &sampled(1)).await.unwrap();
     drop(app);
-    assert!(dir.join("app.db").exists());
+    assert!(crate::disk::exists(dir.join("app.db")));
     let app = run_config(&config, nothing).await.unwrap();
     app.handle(sit_down(2), &sampled(2)).await.unwrap();
     let events: Vec<_> = app
@@ -452,7 +452,7 @@ async fn an_invalid_config_is_refused_where_it_goes_wrong() {
         "{refused:?}"
     );
     for text in ["[[aggregate]\n", "schema_version: 8\n"] {
-        std::fs::write(&path, text).unwrap();
+        crate::disk::write(&path, text).unwrap();
         assert!(
             matches!(
                 run(&path, SOCKETS, crate::counted::current(), nothing)
@@ -472,7 +472,7 @@ async fn a_config_in_hand_runs_as_its_file_does() {
     let dir = TestDir::new("angzarr-host-app");
     let body = "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: skip\n";
     let path = written(&dir, body);
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = crate::disk::read_to_string(&path).unwrap();
     let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
     let from_file = run(&path, SOCKETS, crate::counted::current(), nothing)
         .await
@@ -2810,9 +2810,10 @@ mod hosted {
 
     /// The process's threads named `name`.
     fn threads_named(name: &str) -> usize {
-        std::fs::read_dir("/proc/self/task")
+        crate::disk::entries("/proc/self/task")
             .unwrap()
-            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+            .into_iter()
+            .filter_map(|task| crate::disk::read_to_string(task.join("comm")).ok())
             .filter(|comm| comm.trim() == name)
             .count()
     }
@@ -2882,7 +2883,7 @@ mod hosted {
         let child_gone_first = Arc::new(AtomicBool::new(false));
         let (gone, eof) = (child_gone_first.clone(), mark.to_path_buf());
         let stores = crate::stores::tests::Opening::on_close(move || {
-            gone.store(eof.exists(), Ordering::SeqCst);
+            gone.store(crate::disk::exists(&eof), Ordering::SeqCst);
         });
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
             .await
@@ -2935,10 +2936,16 @@ mod hosted {
         config.store.in_memory = false;
         let app = run_config(&config, nothing).await.unwrap();
         app.handle(sit_down(1), &sampled(1)).await.unwrap();
-        assert!(dir.join("app.db-wal").exists(), "the store writes ahead");
+        assert!(
+            crate::disk::exists(dir.join("app.db-wal")),
+            "the store writes ahead"
+        );
         let shutdown = app.shutdown().await;
         assert_eq!(shutdown.stores, Ok(()));
-        assert!(!dir.join("app.db-wal").exists(), "the log is checkpointed");
+        assert!(
+            !crate::disk::exists(dir.join("app.db-wal")),
+            "the log is checkpointed"
+        );
     }
 }
 

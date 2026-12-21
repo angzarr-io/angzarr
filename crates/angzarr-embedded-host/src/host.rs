@@ -91,6 +91,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use file_system::Fs;
+
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
@@ -822,7 +824,11 @@ pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
 /// drops: however the child's supervision ends, stopped, restarted, given
 /// up, or cancelled with the runtime it ran on, it leaves no socket file
 /// behind (only a host killed outright does).
-struct SocketFile(PathBuf);
+struct SocketFile {
+    path: PathBuf,
+    /// The filesystem the file is removed on.
+    fs: file_system::Os,
+}
 
 impl SocketFile {
     /// A fresh path in `dir`, the host's pid and a counter, kept short (at
@@ -832,8 +838,9 @@ impl SocketFile {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("angzarr-{}-{n}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        SocketFile(path)
+        let fs = crate::app::host_fs();
+        let _ = fs.remove_file(&path);
+        SocketFile { path, fs }
     }
 }
 
@@ -841,13 +848,13 @@ impl Deref for SocketFile {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        &self.0
+        &self.path
     }
 }
 
 impl Drop for SocketFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = self.fs.remove_file(&self.path);
     }
 }
 

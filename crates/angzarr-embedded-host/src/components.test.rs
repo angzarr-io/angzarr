@@ -264,7 +264,7 @@ fn log_file(test: &str) -> TestFile {
 }
 
 fn log_lines(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path)
+    crate::disk::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -1115,7 +1115,7 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
         .unwrap();
     host.register(&mut registry).unwrap();
     let (mut fake, _) = control.accept().unwrap();
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
     let kernel = Kernel::new(&registry)

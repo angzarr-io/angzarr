@@ -82,7 +82,7 @@ fn pid_of(handler: &RemoteCommandHandler) -> String {
 /// Whether the process `pid-<n>` names is running (a zombie is not).
 fn alive(pid: &str) -> bool {
     let pid = pid.strip_prefix("pid-").unwrap();
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+    crate::disk::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         stat.rsplit_once(") ")
             .is_some_and(|(_, rest)| !rest.starts_with('Z'))
     })
@@ -556,7 +556,7 @@ fn a_launch_that_cannot_start_carries_the_systems_text() {
     use coded_diagnostic::Diagnostic;
     let dir = TestDir::new("angzarr-host-spawn");
     let program = dir.join("player");
-    std::fs::write(&program, "not a program").unwrap();
+    crate::disk::write(&program, "not a program").unwrap();
     let mut player = player(mode::SERVE);
     player.launch = Some(vec![program.display().to_string()]);
     let refused = Host::start_blocking(config(vec![player]))
@@ -705,7 +705,10 @@ fn dropping_the_host_stops_its_children() {
     drop(host);
     let stopped = fake_child::eventually(Duration::from_secs(20), || !alive(&pid));
     assert!(stopped, "the child is stopped");
-    assert!(mark.exists(), "the child exited on stdin's end");
+    assert!(
+        crate::disk::exists(&mark),
+        "the child exited on stdin's end"
+    );
 }
 
 /// F19: a host's drop never waits for its children: it tells each
@@ -814,14 +817,14 @@ fn polled_outside_tokio<F: std::future::Future>(future: F) -> F::Output {
 /// that spawned a thread would add. A test counting them runs alone in its
 /// process ([`crate::alone`]).
 fn threads() -> std::collections::BTreeSet<String> {
-    std::fs::read_dir("/proc/self/task")
+    crate::disk::entries("/proc/self/task")
         .unwrap()
+        .into_iter()
         .filter_map(|task| {
-            let task = task.ok()?;
-            let comm = std::fs::read_to_string(task.path().join("comm")).ok()?;
+            let comm = crate::disk::read_to_string(task.join("comm")).ok()?;
             Some(format!(
                 "{}:{}",
-                task.file_name().to_string_lossy(),
+                task.file_name()?.to_string_lossy(),
                 comm.trim()
             ))
         })
@@ -936,7 +939,7 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
         child.inherit_env = inherit_env;
         let host = started(vec![child]);
         host.shutdown_blocking();
-        let seen = std::fs::read_to_string(&*names).expect("the child listed its environment");
+        let seen = crate::disk::read_to_string(&*names).expect("the child listed its environment");
         let seen: Vec<&str> = seen.lines().collect();
         assert!(seen.contains(&SOCKET_ENV), "{case}: {seen:?}");
         assert!(seen.contains(&fake_child::MODE_ENV), "{case}: {seen:?}");
@@ -946,7 +949,7 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
 
 /// How many files `dir` holds.
 fn files_in(dir: &Path) -> usize {
-    std::fs::read_dir(dir).unwrap().count()
+    crate::disk::entries(dir).unwrap().len()
 }
 
 /// A supervisor of the fake child serving as "player", its sockets in
@@ -1031,18 +1034,18 @@ const TAG_ENV: &str = "ANGZARR_FAKE_TAG";
 /// their environment.
 fn running_with_tag(tag: &str) -> usize {
     let wanted = format!("{TAG_ENV}={tag}");
-    let Ok(entries) = std::fs::read_dir("/proc") else {
+    let Ok(entries) = crate::disk::entries("/proc") else {
         return 0;
     };
     entries
-        .filter_map(|e| e.ok())
+        .into_iter()
         .filter(|e| {
-            let Some(pid) = e.file_name().to_str().map(str::to_string) else {
+            let Some(pid) = e.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 return false;
             };
             pid.bytes().all(|b| b.is_ascii_digit())
                 && alive(&format!("pid-{pid}"))
-                && std::fs::read(e.path().join("environ"))
+                && crate::disk::read(e.join("environ"))
                     .is_ok_and(|env| env.split(|&b| b == 0).any(|var| var == wanted.as_bytes()))
         })
         .count()
@@ -1420,7 +1423,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
     let host =
         Host::start_with(config(vec![player]), Path::new(SOCKETS), hooks).expect("the host starts");
     let (mut fake, _) = control.accept().unwrap();
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     let handler = host.handler("player").unwrap();
     let pid = pid_of(&handler);
     let sit = || {
@@ -1706,7 +1709,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
         ),
         3,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
     let down = supervised.sit().expect_err("not sent");
@@ -1714,7 +1717,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     assert_eq!(cause(&down), Some(crate::remote::causes::NOT_SERVING));
     assert_eq!(supervised.check(false), Verdict::Down, "2200 ms");
     assert_eq!(supervised.check(false), Verdict::Restart, "3300 ms");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
     let answered = supervised.sit().expect("the new child answers");
@@ -1746,7 +1749,7 @@ fn a_child_not_serving_past_its_grace_is_restarted() {
     assert_eq!(supervised.check(true), Verdict::Restart, "2000 ms");
     supervised.restarted();
     supervised.came_up(2);
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     assert_ne!(pid_of(&supervised.handler()), first);
     assert!(!alive(&first));
     supervised.host.shutdown_blocking();
@@ -1765,10 +1768,10 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
         ),
         3,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let pid = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     for _ in 0..3 {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
@@ -1795,12 +1798,12 @@ fn a_failed_liveness_check_below_the_failure_threshold_changes_nothing() {
             config.supervision.liveness_failure_threshold = std::num::NonZeroU32::new(3).unwrap();
         },
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let pid = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Up, "one failure, 1100 ms");
     let answered = supervised.sit().expect("still sent its calls");
     assert_eq!(answered.rules_version, pid, "the same child");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     assert_eq!(supervised.check(true), Verdict::Up, "SERVING again");
     let answered = supervised.sit().expect("the child answers");
     assert_eq!(answered.rules_version, pid, "the same child");
@@ -1860,12 +1863,12 @@ fn restart_delays(wedge: &str, draw: f64) -> Vec<Duration> {
     );
     let mut delays = Vec::new();
     for child in 1..=2 {
-        std::fs::write(&wedge, "").unwrap();
+        crate::disk::write(&wedge, "").unwrap();
         assert_eq!(supervised.check(false), Verdict::Down, "child {child}");
         assert_eq!(supervised.check(false), Verdict::Down, "child {child}");
         assert_eq!(supervised.check(false), Verdict::Restart, "child {child}");
         // Unwedged for the new child's readying check.
-        std::fs::remove_file(&wedge).unwrap();
+        crate::disk::remove_file(&wedge).unwrap();
         delays.push(supervised.restarted());
         supervised.came_up(child + 1);
     }
@@ -1887,16 +1890,16 @@ fn past_its_restart_limit_a_child_stays_down() {
         ),
         1,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
     // Unwedged for the new child's readying check, wedged once it is up.
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let second = pid_of(&supervised.handler());
     assert_ne!(second, first);
     assert_eq!(supervised.check(false), Verdict::Down);
@@ -1909,7 +1912,7 @@ fn past_its_restart_limit_a_child_stays_down() {
     let down = supervised.sit().expect_err("given up");
     assert!(is_retryable(&down), "{down:?}");
     assert_eq!(cause(&down), Some(crate::remote::causes::NOT_RUNNING));
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     assert!(!alive(&first) && !alive(&second));
     assert_eq!(
         supervised.host.shutdown_blocking(),
@@ -1950,7 +1953,7 @@ fn a_child_not_ready_is_sent_no_call_and_never_restarted_for_it() {
     assert!(supervised.applied(), "published again: ready");
     let answered = supervised.sit().expect("the child answers again");
     assert_eq!(answered.rules_version, first, "the same child");
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     supervised.host.shutdown_blocking();
 }
 
@@ -2048,7 +2051,7 @@ fn a_child_the_host_is_stopping_is_not_restarted_for_its_liveness() {
         [("player".to_string(), ChildExit::Exited(Some(0)))],
         "supervision ended with the child it stopped"
     );
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     assert_eq!(judged.try_iter().collect::<Vec<_>>(), [], "nothing judged");
     assert_eq!(files_in(&sockets), 0, "none launched");
 }
@@ -2087,7 +2090,7 @@ fn a_stop_started_as_a_child_is_restarted_launches_no_other() {
         supervised.host.shutdown_blocking(),
         [("player".to_string(), ChildExit::NotRunning)]
     );
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     assert_eq!(launched.try_iter().count(), 0, "none launched");
 }
 
@@ -2107,21 +2110,21 @@ fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
         1,
         INTERVAL * 3,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
     for _ in 0..4 {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     drop(supervised.host.shutdown_blocking());
 }
 
@@ -2161,7 +2164,7 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
     let mut reached = [0u8];
     std::io::Read::read_exact(&mut fake, &mut reached).unwrap();
     assert_eq!(reached[0], fake_child::HUNG, "the command is in flight");
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
@@ -2170,13 +2173,13 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
         .unwrap()
         .expect_err("its child was stopped");
     assert!(is_retryable(&failed), "{failed:?}");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
     let second = pid_of(&supervised.handler());
     assert!(supervised.sit().is_ok());
-    let _ = std::fs::remove_file(&socket);
-    let logged = std::fs::read_to_string(&log).unwrap();
+    let _ = crate::disk::remove_file(&socket);
+    let logged = crate::disk::read_to_string(&log).unwrap();
     let hung: Vec<&str> = logged.lines().filter(|l| l.contains("Hang")).collect();
     assert_eq!(
         hung,
@@ -2344,7 +2347,7 @@ fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
     let (started, _sockets) = start_on_the_clock(child, 0);
     assert!(started.is_err(), "the start fails");
     assert_eq!(
-        std::fs::read_to_string(&*mark).map_or(0, |text| text.lines().count()),
+        crate::disk::read_to_string(&*mark).map_or(0, |text| text.lines().count()),
         1,
         "the child exited on its stdin's end"
     );
@@ -2385,7 +2388,7 @@ fn a_restarted_child_describing_another_component_is_refused() {
     });
     let (mut fake, _) = control.accept().unwrap();
     let first = supervised.handler().descriptor();
-    std::fs::write(&renamed, "invoice").unwrap();
+    crate::disk::write(&renamed, "invoice").unwrap();
     std::io::Write::write_all(&mut fake, b"0").unwrap();
     assert_eq!(supervised.verdict(), Verdict::Down, "its watch, at 0 ms");
     assert_eq!(supervised.check(true), Verdict::Down, "1000 ms");
@@ -2426,12 +2429,12 @@ fn a_restarted_child_describing_another_component_is_refused() {
     // Stopped as §5 stops a child (review r4 F5): the first for its
     // health, then the refused one, each by its stdin's end.
     assert_eq!(
-        std::fs::read_to_string(&mark).map_or(0, |text| text.lines().count()),
+        crate::disk::read_to_string(&mark).map_or(0, |text| text.lines().count()),
         2,
         "both children exited on their stdin's end"
     );
     assert_eq!(supervised.handler().descriptor(), first, "the first kept");
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     supervised.host.shutdown_blocking();
 }
 

@@ -26,9 +26,9 @@ use crate::App;
 /// (`/proc/self/task`): the seam a wait that starts a thread shows in. A
 /// test counting them runs alone in its process ([`crate::alone`]).
 fn threads() -> usize {
-    std::fs::read_dir("/proc/self/task")
+    crate::disk::entries("/proc/self/task")
         .expect("procfs lists this process's threads")
-        .count()
+        .len()
 }
 
 /// Poll `future` once, with a waker that does nothing.

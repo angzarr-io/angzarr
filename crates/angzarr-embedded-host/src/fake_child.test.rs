@@ -484,7 +484,7 @@ fn entry() {
         let names: Vec<String> = std::env::vars_os()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        std::fs::write(log, names.join("\n")).unwrap();
+        crate::disk::write(log, names.join("\n")).unwrap();
     }
     if mode == mode::DEAF {
         // SAFETY: setting a signal's disposition to SIG_IGN installs no
@@ -503,11 +503,7 @@ fn entry() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             if let Some(mark) = std::env::var_os(EOF_MARK_ENV) {
-                let mut marked = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(mark)
-                    .unwrap();
+                let mut marked = crate::disk::append(mark).unwrap();
                 writeln!(marked, "{}", std::process::id()).unwrap();
             }
             std::process::exit(0);
@@ -655,7 +651,7 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
     let socket = PathBuf::from(std::env::var(SOCKET_ENV).expect("the host sets ANGZARR_SOCKET"));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async move {
-        let _ = std::fs::remove_file(&socket);
+        let _ = crate::disk::remove_file(&socket);
         if close_stdout {
             close_stdout_for_good();
         }
@@ -714,10 +710,7 @@ fn close_stdout_for_good() {
     // SAFETY: descriptor 1 is this process's stdout, which nothing else
     // here owns; it is flushed, and closed exactly once.
     drop(unsafe { OwnedFd::from_raw_fd(1) });
-    let null = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/null")
-        .unwrap();
+    let null = crate::disk::for_writing("/dev/null").unwrap();
     std::mem::forget(null);
 }
 
@@ -743,7 +736,7 @@ impl Health for FakeHealth {
         &self,
         request: Request<HealthCheckRequest>,
     ) -> Result<Response<HealthCheckResponse>, Status> {
-        if std::env::var_os(CHECK_HANG_ENV).is_some_and(|path| PathBuf::from(path).exists()) {
+        if std::env::var_os(CHECK_HANG_ENV).is_some_and(crate::disk::exists) {
             std::future::pending::<()>().await;
         }
         let status = self.status.borrow().of(&request.into_inner().service)?;
@@ -857,7 +850,7 @@ impl ComponentService for Fake {
         }
         let env = |name| std::env::var(name).unwrap_or_default();
         let renamed =
-            std::env::var_os(RENAMED_ENV).and_then(|path| std::fs::read_to_string(path).ok());
+            std::env::var_os(RENAMED_ENV).and_then(|path| crate::disk::read_to_string(path).ok());
         // The aggregate it serves: the one it is renamed to
         // ([`RENAMED_ENV`]), else its component entry's name
         // ([`AGGREGATE_ENV`]), else its described name.
@@ -1005,11 +998,7 @@ impl CommandHandlerService for Fake {
 /// Appends `line` to the fake's call log, if it has one.
 fn log(line: &str) {
     if let Some(path) = std::env::var_os(LOG_ENV) {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
+        let mut file = crate::disk::append(path).unwrap();
         writeln!(file, "{line}").unwrap();
     }
 }
@@ -1017,7 +1006,7 @@ fn log(line: &str) {
 /// How many lines of the call log are `line`.
 fn logged(line: &str) -> usize {
     std::env::var_os(LOG_ENV)
-        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|path| crate::disk::read_to_string(path).ok())
         .map_or(0, |text| text.lines().filter(|l| *l == line).count())
 }
 
