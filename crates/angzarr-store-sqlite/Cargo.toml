@@ -60,6 +60,9 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", 
 # A test's database file in a directory of its own (`test_database.test.rs`),
 # removed when its guard drops.
 test-dir.workspace = true
+# Its `test-support`: `Recording`, with which a test sees every change the
+# store makes through the filesystem it is given.
+file-system = { workspace = true, features = ["test-support"] }
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

@@ -91,6 +91,9 @@ tokio = { version = "1", features = ["test-util"] }
 # alone and no shared type, so it is pinned at the first core rev that has
 # it, ahead of the rev the router and the rest of core are pinned at.
 test-dir.workspace = true
+# Its `test-support`: `Recording`, with which a test sees every change the
+# host makes through the filesystem it is given.
+file-system = { workspace = true, features = ["test-support"] }
 # The coordinator `RemoteCoordinator` is tested against: an `App` served
 # by angzarr-embedded-serve (src/served.test.rs), behind core's gRPC server
 # and a gate. Dev-dependencies only: nothing of them is linked into the
