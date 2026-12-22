@@ -1336,6 +1336,71 @@ pub async fn a_reactors_state_is_per_stream_and_edition<S: Store>(store: S) {
     }
 }
 
+/// Why (spec 14.181): a reactor answers a refusal of its command with a
+/// step that marks no stream, its position being past the trigger already.
+/// Its state is the answer's all the same: a store landing a state only
+/// beside a mark loses it. The position stays where it is.
+pub async fn a_reactors_state_lands_with_no_mark<S: Store>(store: S) {
+    let k = key("order-mailer", main_stream("order", 1));
+    put_state(&store, k, 1, &snapshot(0, "one")).await.unwrap();
+    let next = snapshot(0, "two");
+    let alone = Write {
+        reactor_state: Some((k.stream, &next)),
+        ..Write::by(k.handler)
+    };
+    assert_eq!(store.write(alone).await, Ok(Written::default()));
+    assert_eq!(store.read_reactor_state(k).await, Ok(Some(next)));
+    assert_eq!(store.position(k).await, Ok(1), "its position untouched");
+}
+
+/// Why: only a fork makes an edition. A state kept on a stream of an
+/// edition that does not exist would be a row of one, as a position there
+/// would, and is refused as one is.
+pub async fn a_reactors_state_makes_no_edition<S: Store>(store: S) {
+    let k = key("order-mailer", edition_stream("order", 1, "what-if"));
+    let state = snapshot(0, "v1");
+    let write = Write {
+        reactor_state: Some((k.stream, &state)),
+        ..Write::by(k.handler)
+    };
+    assert_eq!(
+        store.write(write).await,
+        Err(StoreError::EditionNotFound {
+            name: "what-if".to_string(),
+        })
+    );
+    assert_eq!(store.read_reactor_state(k).await, Ok(None), "nothing kept");
+}
+
+/// Why: a reactor's state is of what it did below its position. A position
+/// forgotten ([`Mark::next`] 0) hands it the stream from the start again: a
+/// state left behind counts all of it already. It goes with the position,
+/// and nothing else does: another reactor's stays, and so does its own on
+/// another stream.
+pub async fn a_forgotten_position_takes_its_reactors_state_with_it<S: Store>(store: S) {
+    let (s, other) = (main_stream("order", 1), main_stream("order", 2));
+    let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
+    let elsewhere = key("order-mailer", other);
+    let state = snapshot(0, "v1");
+    for k in [mailer, biller, elsewhere] {
+        put_state(&store, k, 1, &state).await.unwrap();
+    }
+    put(&store, mailer, 0).await.unwrap();
+    assert_eq!(store.position(mailer).await, Ok(0));
+    assert_eq!(
+        store.read_reactor_state(mailer).await,
+        Ok(None),
+        "it starts again, from nothing"
+    );
+    for k in [biller, elsewhere] {
+        assert_eq!(
+            store.read_reactor_state(k).await,
+            Ok(Some(state.clone())),
+            "{k:?}"
+        );
+    }
+}
+
 // ------------------------------------------------------- base: positions
 
 pub async fn a_position_is_zero_until_put_then_the_last_put<S: Store>(store: S) {
@@ -1687,6 +1752,47 @@ where
         Ok(4),
         "another stream's kept"
     );
+}
+
+#[cfg(feature = "purge")]
+/// Why (spec 14.181): a reactor's state is made of its source stream's
+/// events, so a purge that leaves it leaves what it was asked to destroy.
+/// Every reactor's state on the purged stream goes, main's or an edition's,
+/// a stream's with no event included; another root's and another edition's
+/// stay, and so do the reactors' positions, which are never purged.
+pub async fn a_purge_removes_every_reactors_state_of_its_stream<S>(store: S)
+where
+    S: Store + Purge,
+{
+    let (s, kept) = (main_stream("order", 1), main_stream("order", 2));
+    let e = edition_stream("order", 1, "what-if");
+    let eventless = main_stream("order", 3);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    fork(&store, e).await;
+    let state = snapshot(0, "v1");
+    let reactors = ["order-mailer", "order-biller"];
+    let of = |s: StreamRef<'static>| reactors.map(|reactor| key(reactor, s));
+    for k in [s, kept, e, eventless].into_iter().flat_map(of) {
+        put_state(&store, k, 1, &state).await.unwrap();
+    }
+    store.purge(s, 1).await.unwrap();
+    for k in of(s) {
+        assert_eq!(store.read_reactor_state(k).await, Ok(None), "{k:?}");
+        assert_eq!(store.position(k).await, Ok(1), "its position stays: {k:?}");
+    }
+    let left = || Ok(Some(state.clone()));
+    for k in [kept, e, eventless].into_iter().flat_map(of) {
+        assert_eq!(store.read_reactor_state(k).await, left(), "{k:?}");
+    }
+    let head = store.head(e).await.unwrap().next_sequence;
+    store.purge(e, head).await.unwrap();
+    store.purge(eventless, 0).await.unwrap();
+    for k in [e, eventless].into_iter().flat_map(of) {
+        assert_eq!(store.read_reactor_state(k).await, Ok(None), "{k:?}");
+    }
+    for k in of(kept) {
+        assert_eq!(store.read_reactor_state(k).await, left(), "{k:?}");
+    }
 }
 
 #[cfg(feature = "purge")]
@@ -2278,6 +2384,28 @@ where
 /// Edition-meta-events.md §5: main is unnamed and can never be ended, and
 /// an edition no stream is forked in is unknown. Both are refused, writing
 /// nothing.
+/// Why: ending an edition deletes nothing: its streams read on, their
+/// handlers' positions stay, and a reactor moves past the `EditionEnded` it
+/// is handed. A state gone from under a position that stayed would leave
+/// the reactor going on from nothing.
+pub async fn ending_an_edition_keeps_its_reactors_positions_and_states<S>(store: S)
+where
+    S: Store + Editions,
+{
+    let e = edition_stream("order", 1, "what-if");
+    fork(&store, e).await;
+    let k = key("order-mailer", e);
+    let state = snapshot(0, "v1");
+    put_state(&store, k, 1, &state).await.unwrap();
+    store.end_edition("what-if", &ended_meta()).await.unwrap();
+    assert_eq!(store.position(k).await, Ok(1), "where it was");
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(Some(state)),
+        "with the state it had there"
+    );
+}
+
 pub async fn ending_needs_an_edition_that_exists<S>(store: S)
 where
     S: Store + Editions,
@@ -3393,6 +3521,52 @@ where
         store.read_reactor_state(k).await,
         Ok(Some(states[1].clone())),
         "the next answer's replaces it"
+    );
+}
+
+/// Why (spec 14.181, decision 14.168): a refusal is answered once, by the
+/// write that claims the refused command's entry. The state of that answer
+/// lands with the claim and marks no stream; a second answer, the entry
+/// gone, leaves the state of the first.
+pub async fn a_refusals_answer_lands_its_state_with_its_entry_claimed<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let k = key("order-mailer", main_stream("order", 1));
+    let sent = [entry(1, k.handler, 1)];
+    let (asked, answered, again) = (snapshot(0, "a"), snapshot(0, "b"), snapshot(0, "c"));
+    let first = [mark(k, 0, 1)];
+    let step = Write {
+        outbox: &sent,
+        reactor_state: Some((k.stream, &asked)),
+        ..Write::marks(k.handler, &first)
+    };
+    store.write(step).await.unwrap();
+    let refused = [sent[0].id];
+    let answer = |state| Write {
+        claimed: &refused,
+        reactor_state: Some((k.stream, state)),
+        ..Write::by(k.handler)
+    };
+    store.write(answer(&answered)).await.unwrap();
+    assert_eq!(store.pending(9).await, Ok(vec![]), "the entry claimed");
+    assert_eq!(store.position(k).await, Ok(1), "no position moved");
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(Some(answered.clone())),
+        "the answer's state"
+    );
+    assert_eq!(
+        store.write(answer(&again)).await,
+        Err(StoreError::NotPending {
+            owner: k.handler.into(),
+            id: refused[0],
+        })
+    );
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(Some(answered)),
+        "a refusal answered already lands no second state"
     );
 }
 
@@ -5496,9 +5670,15 @@ enum Exported {
     Page(Cover, Box<EventPage>),
     Snapshot(Cover, Snapshot),
     Position(Cover, String, u64),
+    ReactorState(Cover, String, Snapshot),
     DeadLetter(Box<DeadLetter>),
     Suspension(Suspension),
     Outbox(OutboxEntry),
+}
+
+/// An exported row's stored snapshot, which must decode.
+fn decoded_snapshot(stored: &[u8]) -> Snapshot {
+    Snapshot::decode(stored).unwrap_or_else(|e| panic!("an exported snapshot does not decode: {e}"))
 }
 
 /// `rows`, decoded, panicking on a row that does not decode or does not
@@ -5520,11 +5700,14 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 );
                 Exported::Page(stream, Box::new(page))
             }
-            ExportRow::Snapshot { stream, stored } => Exported::Snapshot(
+            ExportRow::Snapshot { stream, stored } => {
+                Exported::Snapshot(stream, decoded_snapshot(&stored))
+            }
+            ExportRow::ReactorState {
                 stream,
-                Snapshot::decode(stored.as_slice())
-                    .unwrap_or_else(|e| panic!("an exported snapshot does not decode: {e}")),
-            ),
+                reactor,
+                stored,
+            } => Exported::ReactorState(stream, reactor, decoded_snapshot(&stored)),
             ExportRow::Position {
                 stream,
                 handler,
@@ -5692,6 +5875,46 @@ where
         before,
         "the reactor's state is in no exported row"
     );
+}
+
+/// Why: a carried state must land under its own reactor and stream. Each is
+/// a row of its own, after its stream's positions and before its letters,
+/// by reactor, a stream holding a state alone included, and none is given
+/// as the stream's snapshot.
+pub async fn export_gives_each_reactors_state_after_its_streams_positions<S>(store: S)
+where
+    S: Store + Export + DeadLetterStore,
+{
+    let (s, bare) = (main_stream("order", 1), main_stream("order", 2));
+    append_with(&store, s, 0, &[page(0, 1)], &snapshot(0, "own"))
+        .await
+        .unwrap();
+    let letters = [dead_letter(s, DeadLetterAt::Sequence(0), "a", 4)];
+    put_dead_letters(&store, &letters).await;
+    for reactor in ["b", "a"] {
+        let state = snapshot(0, reactor);
+        put_state(&store, key(reactor, s), 1, &state).await.unwrap();
+    }
+    let alone = snapshot(0, "alone");
+    let write = Write {
+        reactor_state: Some((bare, &alone)),
+        ..Write::by("a")
+    };
+    store.write(write).await.unwrap();
+    let state = |s: StreamRef<'_>, reactor: &str, state| {
+        Exported::ReactorState(s.to_cover(), reactor.to_string(), state)
+    };
+    let mut want = pages_of(s, &[page(0, 1)]);
+    want.extend([
+        Exported::Snapshot(s.to_cover(), snapshot(0, "own")),
+        Exported::Position(s.to_cover(), "a".to_string(), 1),
+        Exported::Position(s.to_cover(), "b".to_string(), 1),
+        state(s, "a", snapshot(0, "a")),
+        state(s, "b", snapshot(0, "b")),
+        Exported::DeadLetter(Box::new(letters[0].clone())),
+        state(bare, "a", alone),
+    ]);
+    assert_eq!(export_of(&store, "reactors' states").await, want);
 }
 
 /// P5: a dead letter about a stream holding no event, in an aggregate holding
@@ -6149,6 +6372,92 @@ where
     );
 }
 
+/// `state` as an import lands it: `reactor`'s on `stream`.
+fn reactor_state(stream: StreamRef<'_>, reactor: &str, state: Snapshot) -> ImportRow {
+    ImportRow::ReactorState {
+        stream: stream.to_cover(),
+        reactor: reactor.to_string(),
+        state,
+    }
+}
+
+/// Why: a reactor carried without its state goes on from nothing. An
+/// imported state reads back as its reactor's on its stream, counted, and
+/// as no other's nor the stream's snapshot.
+pub async fn an_imported_reactor_state_reads_back<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("order", 1);
+    let state = snapshot(0, "v1");
+    let mut rows = page_rows(s, &[page(0, 1)]);
+    rows.push(reactor_state(s, "order-mailer", state.clone()));
+    let landed = imported(&store, &rows, "a reactor's state").await;
+    assert_eq!(landed.reactor_states, 1, "counted");
+    let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
+    assert_eq!(store.read_reactor_state(mailer).await, Ok(Some(state)));
+    assert_eq!(store.read_reactor_state(biller).await, Ok(None));
+    assert_eq!(store.read_snapshot(s).await, Ok(None), "no snapshot");
+}
+
+/// Why: an import never lands over what a store holds; a reactor's state
+/// alone is something held.
+pub async fn an_import_into_a_store_holding_only_a_reactors_state_is_refused<S>(store: S)
+where
+    S: Store + Import,
+{
+    let state = snapshot(0, "v1");
+    let write = Write {
+        reactor_state: Some((main_stream("order", 1), &state)),
+        ..Write::by("order-mailer")
+    };
+    store.write(write).await.unwrap();
+    refused_over(&store, "a reactor's state").await;
+}
+
+/// Why: an import is one file into an empty store, so a second state of
+/// one reactor on one stream is a bad file: landing either hides it.
+pub async fn an_import_refuses_a_reactors_second_state<S>(store: S)
+where
+    S: Store + Import,
+{
+    let s = main_stream("order", 1);
+    let state = |rules| reactor_state(s, "order-mailer", snapshot(0, rules));
+    assert_eq!(
+        store.import(&[state("one"), state("two")]).await,
+        Err(StoreError::import_duplicate_row(
+            s,
+            "reactor-state",
+            "order-mailer"
+        ))
+    );
+    let k = key("order-mailer", s);
+    assert_eq!(store.read_reactor_state(k).await, Ok(None), "none landed");
+}
+
+/// Why: a store moved by its file keeps its reactors as they were: what an
+/// export gives of a store holding imported states is what was imported.
+pub async fn a_reactors_state_crosses_an_export_and_an_import<S>(store: S)
+where
+    S: Store + Import + Export,
+{
+    let s = main_stream("order", 1);
+    let own = [page(0, 1)];
+    let mut rows = page_rows(s, &own);
+    let states = ["order-biller", "order-mailer"].map(|r| (r, snapshot(0, r)));
+    for (reactor, state) in states.clone() {
+        rows.push(reactor_state(s, reactor, state));
+    }
+    imported(&store, &rows, "two reactors' states").await;
+    let mut want = pages_of(s, &own);
+    want.extend(
+        states.map(|(reactor, state)| {
+            Exported::ReactorState(s.to_cover(), reactor.to_string(), state)
+        }),
+    );
+    assert_eq!(export_of(&store, "the imported store").await, want);
+}
+
 /// I10: an imported dead letter reads back by its key and with its stream.
 pub async fn an_imported_dead_letter_reads_back_by_key<S>(store: S)
 where
@@ -6373,6 +6682,9 @@ macro_rules! store_contract {
             a_reactors_state_and_its_source_streams_snapshot_never_meet,
             two_reactors_on_one_stream_keep_their_own_state,
             a_reactors_state_is_per_stream_and_edition,
+            a_reactors_state_lands_with_no_mark,
+            a_reactors_state_makes_no_edition,
+            a_forgotten_position_takes_its_reactors_state_with_it,
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
             a_mark_lands_only_over_the_position_it_expects,
@@ -6422,6 +6734,7 @@ macro_rules! store_contract {
             a_purge_deletes_a_streams_events_snapshot_and_command_ids,
             a_purge_keeps_the_streams_positions,
             a_purge_deletes_a_snapshot_with_no_events,
+            a_purge_removes_every_reactors_state_of_its_stream,
             a_purged_stream_continues_after_its_tombstone,
             a_second_purge_keeps_the_first_tombstone,
             an_edition_purge_continues_and_repeats_like_a_mains,
@@ -6439,6 +6752,7 @@ macro_rules! store_contract {
             ending_an_edition_appends_an_edition_ended_to_each_forked_stream,
             ending_an_edition_again_ends_only_what_has_not_ended,
             ending_needs_an_edition_that_exists,
+            ending_an_edition_keeps_its_reactors_positions_and_states,
             an_ended_stream_takes_no_more_events,
             a_what_if_edition_runs_beside_main_and_leaves_main_untouched,
         );
@@ -6508,6 +6822,7 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             an_outbox_entry_lands_with_its_write_or_not_at_all,
             a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all,
+            a_refusals_answer_lands_its_state_with_its_entry_claimed,
             a_write_clears_outbox_entries_with_its_own,
             the_outbox_drains_each_stream_in_order_and_clears,
             a_pending_entry_is_redelivered_until_cleared,
@@ -6578,6 +6893,7 @@ macro_rules! store_contract {
     (export_dead_letters, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_includes_dead_letters_about_a_stream_with_no_events,
+            export_gives_each_reactors_state_after_its_streams_positions,
         );
     };
     (export_every_kind, $(#[$t:meta])+, $f:expr) => {
@@ -6592,6 +6908,8 @@ macro_rules! store_contract {
             an_import_into_a_store_holding_only_a_position_is_refused,
             an_import_into_a_store_holding_only_an_outbox_entry_is_refused,
             an_import_into_a_store_holding_only_a_dead_letter_is_refused,
+            an_import_into_a_store_holding_only_a_reactors_state_is_refused,
+            an_import_refuses_a_reactors_second_state,
             an_import_refuses_a_second_row_of_one_key,
             an_import_refuses_a_snapshot_past_its_streams_head,
             an_import_lands_whole_or_not_at_all,
@@ -6602,6 +6920,7 @@ macro_rules! store_contract {
             an_import_refuses_an_unforked_edition_stream_or_an_event_after_its_end,
             an_imported_position_reads_back_and_a_handler_resumes_from_it,
             an_imported_snapshot_reads_back,
+            an_imported_reactor_state_reads_back,
         );
     };
     (import_dead_letters, $(#[$t:meta])+, $f:expr) => {
@@ -6622,6 +6941,7 @@ macro_rules! store_contract {
     (export_import, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_of_an_import_is_its_rows,
+            a_reactors_state_crosses_an_export_and_an_import,
             an_import_keeps_each_letters_id_and_replays_and_new_ids_are_above_them,
         );
     };

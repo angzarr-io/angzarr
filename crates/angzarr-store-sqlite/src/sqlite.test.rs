@@ -1376,7 +1376,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -2893,6 +2893,30 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
     assert_eq!(store.read(stream(1), 0, None).await, Ok(kept), "events");
     assert_eq!(store.position(key).await, Ok(0), "positions");
     assert_eq!(store.purge_snapshots().await, Ok(0), "nothing left");
+}
+
+/// Why: a snapshot is a cache, made again from its stream's events; a
+/// reactor's state is a record nothing makes again. Dropping the cache must
+/// leave it, whole and uncounted.
+#[tokio::test]
+async fn purging_snapshots_keeps_every_reactors_state() {
+    let store = open_in_memory().await.unwrap();
+    let key = PositionKey {
+        handler: "mailer",
+        stream: stream(1),
+    };
+    let state = snapshot(0, "state");
+    put_snapshot(&store, stream(1), &snapshot(0, "v1"))
+        .await
+        .unwrap();
+    let write = angzarr_ports::Write {
+        reactor_state: Some((key.stream, &state)),
+        ..angzarr_ports::Write::by(key.handler)
+    };
+    store.write(write).await.unwrap();
+    assert_eq!(store.purge_snapshots().await, Ok(1), "the snapshot alone");
+    assert_eq!(store.read_snapshot(stream(1)).await, Ok(None));
+    assert_eq!(store.read_reactor_state(key).await, Ok(Some(state)));
 }
 
 #[tokio::test]

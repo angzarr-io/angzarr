@@ -40,7 +40,8 @@
 //! - **RULED(9) No commit position.** angzarr has no global or
 //!   store-wide position: ordering is per stream (decision 14.35).
 //! - **RULED(10) Purge** is opt-in, its own call, and deletes a stream's
-//!   events, snapshot, command ids and dead letters but KEEPS the stream: it
+//!   events, snapshot, command ids, dead letters and every reactor's state
+//!   on it (spec 14.181) but KEEPS the stream: it
 //!   appends ONE tombstone (`angzarr_ports::tombstone::StreamClosed`) at the
 //!   next sequence, so sequences never restart, the stream stays listed, a
 //!   later write continues after the tombstone, and readers fold it as an

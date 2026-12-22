@@ -18,6 +18,8 @@ pub enum Record {
     Snapshot(SnapshotRecord),
     /// A handler's position on a stream, above 0.
     Position(PositionRecord),
+    /// A reactor's state on a stream.
+    ReactorState(ReactorStateRecord),
     /// A dead letter about a stream.
     DeadLetter(DeadLetterRecord),
     /// A suspension in place: the runtime's operational state.
@@ -67,6 +69,15 @@ pub struct PositionRecord {
     pub cover: Value,
     pub handler: String,
     pub next: Count,
+}
+
+/// A reactor's state on a stream it reacts to (`Cover`, `Snapshot`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReactorStateRecord {
+    pub cover: Value,
+    pub reactor: String,
+    pub state: Value,
 }
 
 /// A dead letter (`AngzarrDeadLetter`), its stream and where on it, its
@@ -147,7 +158,7 @@ pub struct End {
 
 /// One stream's counts: its own pages, its head (the sequence after its
 /// last own page, 0 with none), its snapshot's sequence if it has one,
-/// its positions and its dead letters.
+/// its positions, its reactors' states and its dead letters.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StreamCount {
@@ -157,6 +168,7 @@ pub struct StreamCount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<Count>,
     pub positions: Count,
+    pub reactor_states: Count,
     pub dead_letters: Count,
 }
 

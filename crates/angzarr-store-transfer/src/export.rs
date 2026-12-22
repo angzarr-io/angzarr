@@ -15,7 +15,8 @@ use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMe
 use crate::error::{ExportError, RowAt};
 use crate::record::{
     At, Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, Header, PageRecord,
-    PositionRecord, Record, ReplayRecord, SnapshotRecord, StreamCount, SuspensionRecord,
+    PositionRecord, ReactorStateRecord, Record, ReplayRecord, SnapshotRecord, StreamCount,
+    SuspensionRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -176,6 +177,9 @@ fn row_at(row: &ExportRow) -> RowAt {
         ExportRow::Position {
             stream, handler, ..
         } => ("position", stream, handler.clone()),
+        ExportRow::ReactorState {
+            stream, reactor, ..
+        } => ("reactor-state", stream, reactor.clone()),
         ExportRow::DeadLetter { stream, at, .. } => ("dead-letter", stream, at_text(at)),
         ExportRow::Suspension(suspension) => {
             return RowAt {
@@ -264,6 +268,15 @@ impl<'p> Writer<'p> {
                 cover: self.cover(stream, &at)?,
                 handler: handler.clone(),
                 next: Count(*next),
+            }),
+            ExportRow::ReactorState {
+                stream,
+                reactor,
+                stored,
+            } => Record::ReactorState(ReactorStateRecord {
+                cover: self.cover(stream, &at)?,
+                reactor: reactor.clone(),
+                state: self.stored::<Snapshot>(&self.snapshot, stored, &at)?,
             }),
             ExportRow::DeadLetter {
                 stream,
@@ -517,6 +530,7 @@ impl Counts {
             ExportRow::Page { stream, .. }
             | ExportRow::Snapshot { stream, .. }
             | ExportRow::Position { stream, .. }
+            | ExportRow::ReactorState { stream, .. }
             | ExportRow::DeadLetter { stream, .. } => stream,
             ExportRow::Suspension(_) | ExportRow::Outbox(_) => return Ok(()),
         };
@@ -527,6 +541,7 @@ impl Counts {
                 head: Count(0),
                 snapshot: None,
                 positions: Count(0),
+                reactor_states: Count(0),
                 dead_letters: Count(0),
             });
             self.last = Some(stream.clone());
@@ -543,6 +558,7 @@ impl Counts {
                 count.snapshot = Some(Count(sequence));
             }
             ExportRow::Position { .. } => count.positions.0 += 1,
+            ExportRow::ReactorState { .. } => count.reactor_states.0 += 1,
             ExportRow::DeadLetter { .. } => count.dead_letters.0 += 1,
             ExportRow::Suspension(_) | ExportRow::Outbox(_) => {}
         }

@@ -1172,17 +1172,19 @@ pub trait EventStore {
     fn find_command(&self, stream: StreamRef<'_>, command_id: Uuid) -> impl Future<Output = Result<Vec<EventPage>, StoreError>>;
     fn covers(&self, aggregate: &str) -> impl Future<Output = Result<Vec<Cover>, StoreError>>;
 }
-pub struct Write<'a> { events: Option<Append<'a>>, positions: &'a [(PositionKey<'a>, u64)],
-    outbox: &'a [OutboxEntry], dead_letters: .. }
-pub trait SnapshotStore { /* read_snapshot, write_snapshot: its own call, never in a write */ }
+pub struct Write<'a> { owner: &'a str, events: Option<Append<'a>>, marks: &'a [Mark<'a>],
+    outbox: &'a [OutboxEntry], reactor_state: Option<(StreamRef<'a>, &'a Snapshot)>, dead_letters: .. }
+pub struct Append<'a> { stream: StreamRef<'a>, expected: u64, pages: &'a [EventPage],
+    snapshot: Option<&'a Snapshot> }                                       // the stream's, when one is due
+pub trait SnapshotStore { /* read_snapshot, read_reactor_state: each written only by a write */ }
 pub trait PositionStore { fn position(&self, key: PositionKey<'_>) -> impl Future<Output = Result<u64, StoreError>>; }
 pub trait Store: EventStore + SnapshotStore + PositionStore {}
 ```
 
 **There is no unit of work.** A handling step makes ONE atomic `write`:
-optionally one stream's pages at the length the step loaded, with the
-step's positions and dead letters (and, in angzarr, its outbox entries),
-landing together or not at all. Nothing is held open between a step's
+optionally one stream's pages at the length the step loaded and its
+snapshot when one is due, with the step's positions, a reactor's state and
+dead letters (and, in angzarr, its outbox entries), landing together or not at all. Nothing is held open between a step's
 reads and its write; a race is caught by the expected length
 (`StoreError::Conflict`: the step runs again under its cap, and its dedup
 lookup finds the winner's events if it was the same command). Stores take
@@ -1243,8 +1245,8 @@ A store's own failure is a `Cause` (its code and args) inside
 as `ext_err_txt` and SQLite's primary result code as `errno`.
 
 **Opt-in capabilities**, each a trait of its own with its own section of
-the suite: `Purge` (a stream, its snapshot, its command ids and its dead
-letters, in one call; the positions on it stay, decision 14.68; it is a
+the suite: `Purge` (a stream, its snapshot, every reactor's state on it,
+its command ids and its dead letters, in one call; the positions on it stay, decision 14.68; it is a
 **compile-time feature**, `purge`, off by default: the default build keeps
 all history, and its purge API is visible and refusing (the owner's ruling,
 2026-12-12): the trait, every store's implementation, `Kernel::purge`,
@@ -1322,8 +1324,9 @@ events since the snapshot the step's load started from (since its start,
 with none), every write by default, and an aggregate the policy names at its
 own. It is stamped with the last event's sequence and the rules version
 the events carry, and kept newest only (each replaces the last: the
-store's one retention). It is its own call (`write_snapshot`), never in a
-step's write, and a cache: its failure fails nothing. A state that offers
+store's one retention). It is in the step's one write, with the events it
+is taken after (`Append::snapshot`): it lands with them, and one the store
+cannot write fails the whole step, nothing landing. A state that offers
 none has none written. `Stream::snapshot` makes
 one from a stream run in memory, for the application to write. On
 load the coordinator uses it only if `Catalog::snapshot_usable` (the

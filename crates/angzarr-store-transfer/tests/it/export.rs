@@ -89,7 +89,7 @@ fn letter() -> DeadLetter {
 }
 
 /// A store of every kind of row an export writes: two pages, a snapshot,
-/// a position, a dead letter.
+/// a position, a reactor's state, a dead letter.
 async fn store() -> MemoryStore {
     let store = MemoryStore::new();
     let pages = [page(0), page(1)];
@@ -99,9 +99,15 @@ async fn store() -> MemoryStore {
         next: 2,
     }];
     let letters = [letter()];
+    let state = Snapshot {
+        sequence: Some(Sequence::at(1)),
+        state: Some(origin("reactor")),
+        rules_version: "markup-2".to_string(),
+    };
     store
         .write(Write {
             marks: &positions,
+            reactor_state: Some((stream(), &state)),
             dead_letters: &letters,
             ..Write::append("projector", stream(), 0, &pages)
         })
@@ -160,6 +166,7 @@ async fn export_writes_header_records_then_end() {
             "page",
             "snapshot",
             "position",
+            "reactorState",
             "deadLetter",
             "end"
         ]
@@ -168,8 +175,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 6,
-        "this build's protos (the draft whose covers name their aggregate), suspensions, dead letter ids and park marks"
+        SCHEMA_VERSION, 7,
+        "this build's protos (the draft whose covers name their aggregate), suspensions, dead letter ids, park marks and reactors' states"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(
@@ -208,25 +215,33 @@ async fn export_writes_header_records_then_end() {
     );
     assert_eq!(records[4]["position"]["handler"], "projector");
     assert_eq!(records[4]["position"]["next"], "2");
+    let state = &records[5]["reactorState"];
+    assert_eq!(state["cover"], records[1]["page"]["cover"]);
+    assert_eq!(state["reactor"], "projector");
     assert_eq!(
-        records[5]["deadLetter"]["at"],
+        state["state"]["state"]["externalId"], "reactor",
+        "the reactor's own state, expanded"
+    );
+    assert_eq!(state["state"]["rulesVersion"], "markup-2");
+    assert_eq!(
+        records[6]["deadLetter"]["at"],
         serde_json::json!({"sequence": "1"})
     );
     assert_eq!(
-        records[5]["deadLetter"]["letter"]["sourceComponent"],
+        records[6]["deadLetter"]["letter"]["sourceComponent"],
         "projector"
     );
     assert_eq!(
-        records[5]["deadLetter"]["id"], "1",
+        records[6]["deadLetter"]["id"], "1",
         "the store's id, a uint64 as a string"
     );
     assert!(
-        records[5]["deadLetter"].get("replays").is_none(),
+        records[6]["deadLetter"].get("replays").is_none(),
         "no replay: none written"
     );
 
-    let end = &records[6]["end"];
-    assert_eq!(end["records"], "5");
+    let end = &records[7]["end"];
+    assert_eq!(end["records"], "6");
     assert_eq!(
         end["streams"],
         serde_json::json!([{
@@ -235,6 +250,7 @@ async fn export_writes_header_records_then_end() {
             "head": "2",
             "snapshot": "1",
             "positions": "1",
+            "reactorStates": "1",
             "deadLetters": "1",
         }])
     );
@@ -556,7 +572,7 @@ async fn every_line_reads_back_as_its_record() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(records.last(), Some(&Record::End(end.clone())));
-    assert_eq!(end.records, Count(5));
+    assert_eq!(end.records, Count(6));
     assert_eq!(end.streams[0].head, Count(2));
     for line in std::str::from_utf8(&out).unwrap().lines() {
         let record: Record = serde_json::from_str(line).unwrap();

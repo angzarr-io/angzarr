@@ -26,7 +26,7 @@ use tidemark::{Migrated, Version};
 
 use crate::error::ImportError;
 use crate::export::{check_ledger, write_file, TIMESTAMP};
-use crate::generations::{self, v1, v2, v3, v4, v5, v6, At, Count, LeftOut, Lined};
+use crate::generations::{self, v1, v2, v3, v4, v5, v6, v7, At, Count, LeftOut, Lined};
 use crate::{ExportError, FORMAT};
 
 /// A file read and checked, landing nothing: its version and the steps
@@ -176,6 +176,15 @@ fn export_row(row: &ImportRow) -> ExportRow {
             handler: handler.clone(),
             next: *next,
         },
+        ImportRow::ReactorState {
+            stream,
+            reactor,
+            state,
+        } => ExportRow::ReactorState {
+            stream: stream.clone(),
+            reactor: reactor.clone(),
+            stored: state.encode_to_vec(),
+        },
         ImportRow::DeadLetter(kept) => ExportRow::DeadLetter {
             stream: kept.letter.stream.clone(),
             at: kept.letter.at,
@@ -248,7 +257,7 @@ fn read<R: BufRead>(input: R) -> Result<(Header, Vec<(u64, Value)>), ImportError
 fn stepped(
     header: &Map<String, Value>,
     lines: &[(u64, Value)],
-) -> Result<Migrated<v6::Export>, ImportError> {
+) -> Result<Migrated<v7::Export>, ImportError> {
     let at_header = |cause| ImportError::Migrate { line: 1, cause };
     let version = generations::version_of(header).map_err(at_header)?;
     let registry = generations::registry();
@@ -289,10 +298,17 @@ fn stepped(
             },
             5,
         ),
-        _ => registry.migrate_from(
+        6 => registry.migrate_from(
             v6::Export {
                 records: parsed(lines)?,
                 ..v6::Export::default()
+            },
+            6,
+        ),
+        _ => registry.migrate_from(
+            v7::Export {
+                records: parsed(lines)?,
+                ..v7::Export::default()
             },
             version,
         ),
@@ -326,6 +342,7 @@ struct Tally {
     head: u64,
     snapshot: Option<u64>,
     positions: u64,
+    reactor_states: u64,
     dead_letters: u64,
 }
 
@@ -335,10 +352,10 @@ struct Tally {
 /// [`ImportError::CountsDiffer`] when a stream's counts differ). A stream
 /// the end counts nothing of (its records all left out) is no stream, and
 /// a suspension is no stream's: the end counts it among the records alone.
-fn held_to_end(records: &[Lined<v6::Record>]) -> Result<(), ImportError> {
+fn held_to_end(records: &[Lined<v7::Record>]) -> Result<(), ImportError> {
     let body = records.len().saturating_sub(1) as u64;
     let Some(Lined {
-        record: v6::Record::End(end),
+        record: v7::Record::End(end),
         ..
     }) = records.last()
     else {
@@ -363,6 +380,7 @@ fn held_to_end(records: &[Lined<v6::Record>]) -> Result<(), ImportError> {
             head: count.head.0,
             snapshot: count.snapshot.map(|Count(s)| s),
             positions: count.positions.0,
+            reactor_states: count.reactor_states.0,
             dead_letters: count.dead_letters.0,
         };
         let key = cover_key(&count.cover);
@@ -379,9 +397,9 @@ fn held_to_end(records: &[Lined<v6::Record>]) -> Result<(), ImportError> {
 
 /// `record` counted under its stream; an `end` before the last line is
 /// a file cut and joined.
-fn tally(record: &v6::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(), ImportError> {
-    let (cover, add): (&v6::Cover, &dyn Fn(&mut Tally)) = match record {
-        v6::Record::Page(p) => {
+fn tally(record: &v7::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(), ImportError> {
+    let (cover, add): (&v7::Cover, &dyn Fn(&mut Tally)) = match record {
+        v7::Record::Page(p) => {
             let sequence = (p.page.sequence.as_ref())
                 .and_then(|s| s.sequence)
                 .map_or(0, |Count(n)| n);
@@ -390,16 +408,17 @@ fn tally(record: &v6::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(
                 t.head = sequence + 1;
             })
         }
-        v6::Record::Snapshot(s) => {
+        v7::Record::Snapshot(s) => {
             let sequence = (s.snapshot.sequence.as_ref())
                 .and_then(|s| s.sequence)
                 .map_or(0, |Count(n)| n);
             (&s.cover, &move |t: &mut Tally| t.snapshot = Some(sequence))
         }
-        v6::Record::Position(p) => (&p.cover, &|t: &mut Tally| t.positions += 1),
-        v6::Record::DeadLetter(d) => (&d.cover, &|t: &mut Tally| t.dead_letters += 1),
-        v6::Record::Suspension(_) => return Ok(()),
-        v6::Record::End(end) => {
+        v7::Record::Position(p) => (&p.cover, &|t: &mut Tally| t.positions += 1),
+        v7::Record::ReactorState(r) => (&r.cover, &|t: &mut Tally| t.reactor_states += 1),
+        v7::Record::DeadLetter(d) => (&d.cover, &|t: &mut Tally| t.dead_letters += 1),
+        v7::Record::Suspension(_) => return Ok(()),
+        v7::Record::End(end) => {
             return Err(ImportError::Truncated {
                 expected: end.records.0,
                 found: 0,
@@ -411,7 +430,7 @@ fn tally(record: &v6::Record, tallied: &mut BTreeMap<String, Tally>) -> Result<(
 }
 
 /// A cover as a refusal names it, and as streams are told apart: its JSON.
-fn cover_key(cover: &v6::Cover) -> String {
+fn cover_key(cover: &v7::Cover) -> String {
     serde_json::to_string(cover).unwrap_or_default()
 }
 
@@ -451,7 +470,7 @@ impl<'p> Decoder<'p> {
     }
 
     /// A cover of the current version, as the build's.
-    pub(crate) fn cover(&self, cover: &v6::Cover, line: u64) -> Result<Cover, ImportError> {
+    pub(crate) fn cover(&self, cover: &v7::Cover, line: u64) -> Result<Cover, ImportError> {
         self.message(&self.cover, cover, line)
     }
 
@@ -466,23 +485,28 @@ impl<'p> Decoder<'p> {
     }
 
     /// `lined`'s row; none for the end.
-    fn row(&self, lined: &Lined<v6::Record>) -> Result<Option<ImportRow>, ImportError> {
+    fn row(&self, lined: &Lined<v7::Record>) -> Result<Option<ImportRow>, ImportError> {
         let line = lined.line;
         Ok(Some(match &lined.record {
-            v6::Record::Page(p) => ImportRow::Page {
+            v7::Record::Page(p) => ImportRow::Page {
                 stream: self.message(&self.cover, &p.cover, line)?,
                 page: Box::new(self.message(&self.page, &p.page, line)?),
             },
-            v6::Record::Snapshot(s) => ImportRow::Snapshot {
+            v7::Record::Snapshot(s) => ImportRow::Snapshot {
                 stream: self.message(&self.cover, &s.cover, line)?,
                 snapshot: self.message(&self.snapshot, &s.snapshot, line)?,
             },
-            v6::Record::Position(p) => ImportRow::Position {
+            v7::Record::Position(p) => ImportRow::Position {
                 stream: self.message(&self.cover, &p.cover, line)?,
                 handler: p.handler.clone(),
                 next: p.next.0,
             },
-            v6::Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(KeptLetter {
+            v7::Record::ReactorState(r) => ImportRow::ReactorState {
+                stream: self.message(&self.cover, &r.cover, line)?,
+                reactor: r.reactor.clone(),
+                state: self.message(&self.snapshot, &r.state, line)?,
+            },
+            v7::Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(KeptLetter {
                 id: LetterId(d.id.0),
                 letter: DeadLetter {
                     stream: self.message(&self.cover, &d.cover, line)?,
@@ -500,7 +524,7 @@ impl<'p> Decoder<'p> {
                     None => None,
                 },
             })),
-            v6::Record::Suspension(s) => ImportRow::Suspension(Suspension {
+            v7::Record::Suspension(s) => ImportRow::Suspension(Suspension {
                 aggregate: s.aggregate.clone(),
                 root: match &s.root {
                     Some(root) => Some(self.uuid(root, line)?),
@@ -508,33 +532,33 @@ impl<'p> Decoder<'p> {
                 },
                 component: s.component.clone(),
             }),
-            v6::Record::End(_) => return Ok(None),
+            v7::Record::End(_) => return Ok(None),
         }))
     }
 
     /// A letter's replay, its times and its why through the pool.
-    fn replay(&self, replay: &v6::Replay, line: u64) -> Result<Replay, ImportError> {
+    fn replay(&self, replay: &v7::Replay, line: u64) -> Result<Replay, ImportError> {
         let time = |t: &Value| self.message(&self.timestamp, t, line);
         Ok(Replay {
             replayed_at: time(&replay.replayed_at)?,
             outcome: match replay.outcome {
-                v6::Outcome::Pending => ReplayOutcome::Pending,
-                v6::Outcome::Applied => ReplayOutcome::Applied,
-                v6::Outcome::Duplicate => ReplayOutcome::Duplicate,
-                v6::Outcome::Failed => ReplayOutcome::Failed,
+                v7::Outcome::Pending => ReplayOutcome::Pending,
+                v7::Outcome::Applied => ReplayOutcome::Applied,
+                v7::Outcome::Duplicate => ReplayOutcome::Duplicate,
+                v7::Outcome::Failed => ReplayOutcome::Failed,
             },
             outcome_at: replay.outcome_at.as_ref().map(time).transpose()?,
             why: match &replay.why {
-                Some(v6::Why::Reason(r)) => {
+                Some(v7::Why::Reason(r)) => {
                     Some(Why::Reason(self.message(&self.diagnostic, r, line)?))
                 }
-                Some(v6::Why::Refusal(a)) => Some(Why::Refusal(self.any(a, line)?)),
-                Some(v6::Why::Transport(a)) => Some(Why::Transport(self.any(a, line)?)),
+                Some(v7::Why::Refusal(a)) => Some(Why::Refusal(self.any(a, line)?)),
+                Some(v7::Why::Transport(a)) => Some(Why::Transport(self.any(a, line)?)),
                 None => None,
             },
             warnings: (replay.warnings.iter())
                 .map(|warning| match warning {
-                    v6::Warning::Resequenced => ReplayWarning::Resequenced,
+                    v7::Warning::Resequenced => ReplayWarning::Resequenced,
                 })
                 .collect(),
             preview: replay

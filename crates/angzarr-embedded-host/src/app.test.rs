@@ -3037,6 +3037,13 @@ mod wedge {
         ) -> Result<Option<Snapshot>, StoreError> {
             self.store.read_snapshot(stream).await
         }
+
+        async fn read_reactor_state(
+            &self,
+            key: PositionKey<'_>,
+        ) -> Result<Option<Snapshot>, StoreError> {
+            self.store.read_reactor_state(key).await
+        }
     }
 
     impl PositionStore for Locked {

@@ -32,8 +32,9 @@
 //!   declaration takes its type, as a process manager's do; there is no
 //!   one output aggregate.
 //!
-//! A reactor's private state is its own and never snapshotted: the runtime
-//! holds none for it. A restart, a rebuild of that state or another
+//! A reactor's private state is its own: the runtime hands it none and
+//! writes none, though the store has a place for one, apart from every
+//! stream's snapshot (`angzarr_ports::Write::reactor_state`). A restart, a rebuild of that state or another
 //! component's catch-up hands it nothing its position has passed, so only
 //! a new or redelivered trigger runs an effect.
 

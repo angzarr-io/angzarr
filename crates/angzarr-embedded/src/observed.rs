@@ -252,6 +252,13 @@ impl<S: SnapshotStore> SnapshotStore for Observed<S> {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.answered(self.store.read_snapshot(stream).await)
     }
+
+    async fn read_reactor_state(
+        &self,
+        key: PositionKey<'_>,
+    ) -> Result<Option<Snapshot>, StoreError> {
+        self.answered(self.store.read_reactor_state(key).await)
+    }
 }
 
 impl<S: PositionStore> PositionStore for Observed<S> {

@@ -4,7 +4,7 @@ use serde_json::json;
 
 use super::*;
 
-fn lined(line: u64, record: Value) -> Lined<v6::Record> {
+fn lined(line: u64, record: Value) -> Lined<v7::Record> {
     Lined {
         line,
         record: serde_json::from_value(record).unwrap(),
@@ -21,7 +21,7 @@ fn a_stream_the_end_counts_nothing_of_is_no_stream() {
     let records = [lined(
         2,
         json!({"end": {"records": "0", "streams": [{"cover": cover, "pages": "0",
-            "head": "0", "positions": "0", "deadLetters": "0"}]}}),
+            "head": "0", "positions": "0", "reactorStates": "0", "deadLetters": "0"}]}}),
     )];
     assert_eq!(held_to_end(&records), Ok(()));
 }
@@ -67,7 +67,7 @@ fn each_outcome_name_decodes_to_its_outcome() {
     let pool = crate::descriptor_pool(&[]).unwrap();
     let decoder = Decoder::new(&pool).unwrap();
     for outcome in angzarr_ports::ReplayOutcome::ALL {
-        let replay: v6::Replay = serde_json::from_value(
+        let replay: v7::Replay = serde_json::from_value(
             json!({"replayedAt": "1970-01-01T00:00:01Z", "outcome": outcome.name()}),
         )
         .unwrap();
@@ -87,7 +87,7 @@ fn a_replays_warning_preview_and_hold_decode_to_its_own() {
     let pool = crate::descriptor_pool(&[]).unwrap();
     let decoder = Decoder::new(&pool).unwrap();
     let warning = angzarr_ports::ReplayWarning::Resequenced;
-    let replay: v6::Replay = serde_json::from_value(json!({
+    let replay: v7::Replay = serde_json::from_value(json!({
         "replayedAt": "1970-01-01T00:00:01Z",
         "outcome": "REPLAY_OUTCOME_PENDING",
         "warnings": [warning.name()],

@@ -268,6 +268,13 @@ mod dedup {
         ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
             self.store.read_snapshot(stream).await
         }
+
+        async fn read_reactor_state(
+            &self,
+            key: angzarr_ports::PositionKey<'_>,
+        ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
+            self.store.read_reactor_state(key).await
+        }
     }
 
     impl crate::PositionStore for CommitLandsAfterFirstRead {
@@ -1983,6 +1990,13 @@ mod rules_version {
         ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
             self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.store.read_snapshot(stream).await
+        }
+
+        async fn read_reactor_state(
+            &self,
+            key: angzarr_ports::PositionKey<'_>,
+        ) -> Result<Option<crate::v1::Snapshot>, crate::StoreError> {
+            self.store.read_reactor_state(key).await
         }
     }
 

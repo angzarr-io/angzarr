@@ -20,14 +20,14 @@ fn v1_file(lines: &[Value]) -> v1::Export {
 }
 
 /// `file`, carried to the current version.
-fn current(file: v1::Export) -> Migrated<v6::Export> {
+fn current(file: v1::Export) -> Migrated<v7::Export> {
     registry()
         .migrate_from(file, 1)
         .expect("version 1 migrates")
 }
 
 /// The current records as JSON.
-fn json_of(export: &v6::Export) -> Vec<Value> {
+fn json_of(export: &v7::Export) -> Vec<Value> {
     (export.records.iter())
         .map(|r| serde_json::to_value(&r.record).unwrap())
         .collect()
@@ -52,7 +52,7 @@ fn the_registry_runs_from_one_to_the_current_version_in_contiguous_steps() {
     let registry = registry();
     assert_eq!(registry.oldest(), 1);
     assert_eq!(registry.current(), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(SCHEMA_VERSION, 7);
 }
 
 /// WHY: the files written before `schema_version` say their version by
@@ -102,10 +102,10 @@ fn a_schema_version_is_an_integer_and_a_newer_one_is_refused() {
         );
     }
     assert_eq!(
-        registry().readable(7),
+        registry().readable(8),
         Err(MigrateError::TooNew {
-            found: 7,
-            current: 6
+            found: 8,
+            current: 7
         })
     );
 }
@@ -121,7 +121,7 @@ fn a_page_and_snapshot_at_zero_get_a_present_sequence() {
         json!({"snapshot": {"cover": v1_cover(), "snapshot": {"state": {"@type": "/app.S"}}}}),
     ]);
     let migrated = current(file);
-    assert_eq!(migrated.applied, [1, 2, 3, 4, 5]);
+    assert_eq!(migrated.applied, [1, 2, 3, 4, 5, 6]);
     let records = json_of(&migrated.object);
     assert_eq!(records[0]["page"]["page"]["sequence"], json!({}));
     assert_eq!(
@@ -361,9 +361,10 @@ fn v3_file(lines: &[Value]) -> v3::Export {
 }
 
 /// WHY: version 4 adds the suspension record (decision 14.165) and
-/// changes nothing else, and version 5 changes dead letters alone: a
-/// version 3 file holding none steps to the current version record for
-/// record, each at its own line, byte for byte as JSON.
+/// changes nothing else, version 5 changes dead letters alone, and version
+/// 7 counts each stream's reactors' states: a version 3 file holding no
+/// letter steps to the current version record for record, each at its own
+/// line, as it was but for its end's count of no state.
 #[test]
 fn version_3_steps_to_the_current_version_unchanged() {
     let cover = json!({"aggregate": "tasks", "root": uuid(1)});
@@ -376,8 +377,10 @@ fn version_3_steps_to_the_current_version_unchanged() {
     let migrated = registry()
         .migrate_from(v3_file(&given), 3)
         .expect("version 3 migrates");
-    assert_eq!(migrated.applied, [3, 4, 5]);
-    assert_eq!(json_of(&migrated.object), given);
+    assert_eq!(migrated.applied, [3, 4, 5, 6]);
+    let mut expected = given.to_vec();
+    expected[2]["end"]["streams"][0]["reactorStates"] = json!("0");
+    assert_eq!(json_of(&migrated.object), expected);
     let lines: Vec<u64> = (migrated.object.records.iter()).map(|r| r.line).collect();
     assert_eq!(lines, [2, 3, 4]);
 }
@@ -438,7 +441,7 @@ fn version_4_steps_to_5_giving_each_letter_an_id_in_file_order() {
     let migrated = registry()
         .migrate_from(v4_file(&given), 4)
         .expect("version 4 migrates");
-    assert_eq!(migrated.applied, [4, 5]);
+    assert_eq!(migrated.applied, [4, 5, 6]);
     let mut expected = given.to_vec();
     for (index, id) in [(1, "1"), (2, "2"), (4, "3")] {
         expected[index]["deadLetter"]["id"] = json!(id);
@@ -515,7 +518,7 @@ fn version_5_steps_to_6_with_every_record_and_replay_as_it_was() {
     let migrated = registry()
         .migrate_from(v5_file(&given), 5)
         .expect("version 5 migrates");
-    assert_eq!(migrated.applied, [5]);
+    assert_eq!(migrated.applied, [5, 6]);
     assert_eq!(json_of(&migrated.object), given);
 }
 
@@ -540,4 +543,64 @@ fn a_park_or_a_warning_in_a_version_5_file_is_refused() {
     ));
     assert!(serde_json::from_value::<v5::Record>(warned.clone()).is_err());
     assert!(serde_json::from_value::<v6::Record>(warned).is_ok());
+}
+
+/// `lines`, records of version 6, each at line 2 on.
+fn v6_file(lines: &[Value]) -> v6::Export {
+    v6::Export {
+        records: (2u64..)
+            .zip(lines)
+            .map(|(line, record)| Lined {
+                line,
+                record: serde_json::from_value(record.clone()).expect("a version 6 record"),
+            })
+            .collect(),
+        left_out: Vec::new(),
+    }
+}
+
+/// WHY: version 6 holds no reactor's state: its step carries every record
+/// as it was, its letters' marks and replays among them, and the end counts
+/// no state on each stream, so the file is held to its end as before.
+#[test]
+fn version_6_steps_to_7_with_every_record_as_it_was_and_no_reactors_state() {
+    let cover = json!({"aggregate": "tasks", "root": uuid(1)});
+    let count = json!({"cover": cover, "pages": "1", "head": "1", "snapshot": "0",
+        "positions": "1", "deadLetters": "1"});
+    let given = [
+        json!({"page": {"cover": cover, "page": {"event": {"@type": "/app.E"}, "sequence": {}}}}),
+        json!({"snapshot": {"cover": cover, "snapshot": {"sequence": {}, "rulesVersion": ""}}}),
+        json!({"position": {"cover": cover, "handler": "mailer", "next": "1"}}),
+        json!({"deadLetter": {"cover": cover, "at": {"sequence": "0"},
+            "letter": {"reason": {"code": "X"}, "sourceComponent": "c"}, "id": "3",
+            "parks": cover,
+            "replays": [{"replayedAt": "1970-01-01T00:00:01Z",
+                "outcome": "REPLAY_OUTCOME_APPLIED",
+                "warnings": ["REPLAY_WARNING_RESEQUENCED"]}]}}),
+        json!({"suspension": {"aggregate": "tasks"}}),
+        json!({"end": {"records": "5", "streams": [count]}}),
+    ];
+    let migrated = registry()
+        .migrate_from(v6_file(&given), 6)
+        .expect("version 6 migrates");
+    assert_eq!(migrated.applied, [6]);
+    let mut expected = given.to_vec();
+    expected[5]["end"]["streams"][0]["reactorStates"] = json!("0");
+    assert_eq!(json_of(&migrated.object), expected);
+}
+
+/// WHY: version 6 never wrote a reactor's state nor counted one: either in
+/// a file that says it is version 6 is refused as a key that version did
+/// not write, never taken as version 7's on a guess.
+#[test]
+fn a_reactors_state_in_a_version_6_file_is_refused() {
+    let cover = json!({"aggregate": "tasks"});
+    let state = json!({"reactorState": {"cover": cover, "reactor": "mailer",
+        "state": {"sequence": {}}}});
+    assert!(serde_json::from_value::<v6::Record>(state.clone()).is_err());
+    assert!(serde_json::from_value::<v7::Record>(state).is_ok());
+    let end = json!({"end": {"records": "0", "streams": [{"cover": cover, "pages": "0",
+        "head": "0", "positions": "0", "deadLetters": "0", "reactorStates": "0"}]}});
+    assert!(serde_json::from_value::<v6::Record>(end.clone()).is_err());
+    assert!(serde_json::from_value::<v7::Record>(end).is_ok());
 }

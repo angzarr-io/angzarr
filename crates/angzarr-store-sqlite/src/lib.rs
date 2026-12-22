@@ -78,12 +78,14 @@
 //! row of an edition that does not exist is refused
 //! (`StoreError::EditionNotFound`).
 //!
-//! Every page and snapshot row records the wire package that wrote it
+//! Every page, snapshot and reactor's state row records the wire package that wrote it
 //! (`wire`, decision 14.113) and the store a stamp of the oldest and newest
 //! ([`connect::wire_stamp_at`], [`connect::detect_wire_at`],
 //! [`SqliteStore::rewrite_to_current`]): a row is decoded as its own version
-//! and mapped to the current types, and every write is current (migration
-//! 0009, `stamp.rs`).
+//! and mapped to the current types, and every write is current (migrations
+//! 0009 and 0019, `stamp.rs`). A reactor's state is a row of its own table,
+//! `reactor_states`, never of `snapshots`: `SqliteStore::purge_snapshots`
+//! leaves it.
 //!
 //! The store's statements are built with sea-query from the schema's
 //! identifiers (`schema`, `statements`); the reads of a stream share one

@@ -5,7 +5,7 @@
 
 use angzarr_ports::angzarr_proto::wire::v0;
 use angzarr_ports::contract::{main_stream, page, snapshot};
-use angzarr_ports::{EventStore, SnapshotStore, StoreError, WireVersion};
+use angzarr_ports::{EventStore, PositionKey, SnapshotStore, StoreError, WireVersion};
 use prost::Message;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Row};
@@ -256,6 +256,135 @@ async fn rewriting_makes_every_row_current_and_raises_the_oldest() {
     let again = open(&db).await.unwrap();
     assert_eq!(again.rewrite_to_current().await.unwrap().pages, 0);
     again.close().await.unwrap();
+}
+
+/// A store at `path` holding the state of reactor `name` on stream 1 for
+/// each of `states`, as stored bytes marked with a wire version.
+async fn holding_states(path: &std::path::Path, states: &[(&str, Vec<u8>, i64)]) {
+    open(path).await.unwrap().close().await.unwrap();
+    let mut conn = raw(path).await;
+    for (reactor, state, wire) in states {
+        sqlx::query(
+            "INSERT INTO reactor_states (domain, edition, root, reactor, state, wire) \
+             VALUES ('tasks', '', ?, ?, ?, ?)",
+        )
+        .bind(ROOT.to_vec())
+        .bind(*reactor)
+        .bind(state)
+        .bind(wire)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+}
+
+fn mailer() -> PositionKey<'static> {
+    PositionKey {
+        handler: "mailer",
+        stream: main_stream("tasks", 1),
+    }
+}
+
+/// Why: a decoder is retired once no row needs it. A rewrite that passed
+/// over the reactors' states would raise `oldest` above rows still in the
+/// old encoding, and the build after it could not read them. Until then an
+/// old one reads as its own version.
+#[tokio::test]
+async fn rewriting_makes_every_reactors_state_current() {
+    let db = database();
+    let current = angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot());
+    holding_states(
+        &db,
+        &[
+            ("biller", current.encode_to_vec(), 1),
+            ("mailer", old_snapshot().encode_to_vec(), 0),
+        ],
+    )
+    .await;
+    let store = open(&db).await.unwrap();
+    let read = Ok(Some(current.clone()));
+    assert_eq!(store.read_reactor_state(mailer()).await, read, "as its own");
+    let done = store.rewrite_to_current().await.unwrap();
+    assert_eq!((done.snapshots, done.reactor_states), (0, 1));
+    assert_eq!(store.read_reactor_state(mailer()).await, read, "the same");
+    store.close().await.unwrap();
+    let mut conn = raw(&db).await;
+    let rows: Vec<(String, Vec<u8>, i64)> =
+        sqlx::query_as("SELECT reactor, state, wire FROM reactor_states ORDER BY reactor")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    let bytes = current.encode_to_vec();
+    assert_eq!(
+        rows,
+        [
+            ("biller".to_string(), bytes.clone(), 1),
+            ("mailer".to_string(), bytes, 1)
+        ]
+    );
+}
+
+/// Why: a build refuses a store of a newer wire version by the stamp
+/// alone, before it reads a row. A reactor's state written by one, over
+/// another or new, must raise it, or an older build opens the store and
+/// misreads the state.
+#[tokio::test]
+async fn a_reactors_state_raises_the_stamps_newest() {
+    let state = |reactor, wire| [(reactor, old_snapshot().encode_to_vec(), wire)];
+    for over in [false, true] {
+        let db = database();
+        holding_states(&db, &state("mailer", 1)).await;
+        assert_eq!(stamped(&db).await, (WireVersion::V1, WireVersion::V1));
+        let mut conn = raw(&db).await;
+        let newer = if over {
+            "UPDATE reactor_states SET wire = 2"
+        } else {
+            "INSERT INTO reactor_states SELECT domain, edition, root, 'biller', state, 2 \
+             FROM reactor_states"
+        };
+        sqlx::query(newer).execute(&mut conn).await.unwrap();
+        let stamp = crate::connect::wire_stamp_at(&db, &Default::default()).await;
+        assert_eq!(
+            stamp.unwrap().map(|s| (s.oldest, s.newest)),
+            Some((WireVersion::V1, WireVersion(2)))
+        );
+        assert!(matches!(
+            open(&db).await.err(),
+            Some(StoreError::WireNewerThanBuild { stamped: 2, .. })
+        ));
+    }
+}
+
+/// Why: detection is asked what a store holds before anything is done to
+/// it; states it left out would be rows nobody is told of, and one of no
+/// shape must refuse by its own table's name.
+#[tokio::test]
+async fn detecting_counts_reactors_states_apart_from_snapshots() {
+    let db = database();
+    let current = angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot());
+    holding_states(
+        &db,
+        &[
+            ("a", old_snapshot().encode_to_vec(), 0),
+            ("b", current.encode_to_vec(), 1),
+            ("c", vec![0xff], 1),
+        ],
+    )
+    .await;
+    let found = crate::connect::detect_wire_at(&db, &Default::default())
+        .await
+        .unwrap();
+    let each = ShapeCounts {
+        v0: 1,
+        v1: 1,
+        unrecognised: 1,
+    };
+    assert_eq!(found.reactor_states, each);
+    assert_eq!(found.snapshots, ShapeCounts::default());
+    assert!(matches!(
+        found.refusal,
+        Some(StoreError::WireUnrecognised { ref table, .. }) if table == "reactor_states"
+    ));
 }
 
 #[tokio::test]
