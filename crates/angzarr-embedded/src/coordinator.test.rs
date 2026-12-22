@@ -990,6 +990,82 @@ mod snapshot {
         );
     }
 
+    /// Why (owner ruling, 2026-12-22): a snapshot written by a call after
+    /// its events' can be lost between the two. One that is due is in the
+    /// one write that appends its events; one that is not due is in none.
+    #[test]
+    fn a_due_snapshot_is_in_the_write_of_its_events() {
+        let registry = registry();
+        let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+        let policy = crate::SnapshotPolicy::every(every(2));
+        let kernel = crate::Kernel::new(&registry)
+            .on_retryable(crate::toys::no_retries())
+            .snapshot_policy(&policy);
+        for (id, cmd) in six_writes().into_iter().take(3) {
+            let book = command(cover("account", 1), cmd.to_any()).id(id);
+            let sampled = at(10 + id as i64);
+            let answered = kernel.handle::<Account, _>(&store, book, &sampled);
+            answered.ready().unwrap();
+        }
+        let writes: Vec<_> = (store.writes().into_iter())
+            .map(|w| {
+                let (stream, events) = w.wrote.expect("an account's write");
+                assert_eq!(stream, cover("account", 1));
+                (events, w.snapshot.map(|s| s.plain_sequence()))
+            })
+            .collect();
+        assert_eq!(
+            writes,
+            [(1, None), (1, Some(1)), (1, None)],
+            "one write a command, the due snapshot in the second's"
+        );
+    }
+
+    /// Why (owner ruling, 2026-12-22): a snapshot that cannot be written
+    /// fails its whole step. The command is answered the store's failure,
+    /// none of its events land, the earlier snapshot stays, and the state
+    /// cache, filled only once a step commits, holds no state of events the
+    /// stream never got.
+    #[test]
+    fn a_snapshot_that_cannot_be_written_fails_its_command() {
+        let registry = registry();
+        let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+        let cache = crate::StateCache::new(64 * 1024);
+        let kernel = crate::Kernel::new(&registry)
+            .on_retryable(crate::toys::no_retries())
+            .state_cache(cache.clone());
+        let stream = cover("account", 1);
+        let handled = |id: u128, cmd: AccountCmd| {
+            let book = command(stream.clone(), cmd.to_any()).id(id);
+            let sampled = at(10 + id as i64);
+            let answered = kernel.handle::<Account, _>(&store, book, &sampled).ready();
+            answered.map(drop)
+        };
+        handled(1, AccountCmd::Open).unwrap();
+        let full = angzarr_ports::StoreError::unwritable(angzarr_ports::Cause::new(
+            angzarr_ports::faulty::INJECTED,
+            [],
+        ));
+        store.fail_snapshot_write_with(1, full.clone());
+        let refused = handled(2, AccountCmd::Deposit(7));
+        assert!(
+            matches!(
+                &refused,
+                Err(crate::Failure::Kernel(crate::KernelError::Store(e))) if *e == full
+            ),
+            "the command fails as its snapshot's write did: {refused:?}"
+        );
+        assert_eq!(
+            crate::toys::pages(store.inner(), &stream).len(),
+            1,
+            "none of its events landed"
+        );
+        let kept = store.inner().read_snapshot(sref(&stream)).ready().unwrap();
+        assert_eq!(kept.map(|s| s.plain_sequence()), Some(0));
+        let cached = cache.get(&stream).map(|s| s.plain_sequence());
+        assert_eq!(cached, Some(0), "the cache holds what is committed");
+    }
+
     /// The kernel's default policy writes one at every write.
     #[test]
     fn the_default_policy_writes_a_snapshot_at_every_write() {
