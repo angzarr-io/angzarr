@@ -117,6 +117,16 @@ pub struct Write<'a> {
     /// that keeps no dead letters keeps no feed park mark either, and
     /// drops these with the letters.
     pub feed_parks: &'a [FeedPark<'a>],
+    /// The snapshot of the stream the write appends to ([`Write::events`]),
+    /// as its events leave it: it replaces the one kept, landing with them
+    /// or not at all. `None` leaves the one kept as it is.
+    pub snapshot: Option<&'a Snapshot>,
+    /// The owner's state (a reactor's) on a source stream the write marks:
+    /// it replaces the one kept for the owner on that stream
+    /// ([`SnapshotStore::read_reactor_state`]), landing with the mark and
+    /// the outbox entries or not at all. It is not the stream's own
+    /// snapshot. `None` leaves the one kept as it is.
+    pub reactor_state: Option<(StreamRef<'a>, &'a Snapshot)>,
 }
 
 /// A stream a write's owner parks, by one of the write's letters: its
@@ -194,6 +204,8 @@ impl<'a> Write<'a> {
             removed_letters: &[],
             parks: &[],
             feed_parks: &[],
+            snapshot: None,
+            reactor_state: None,
         }
     }
 
@@ -478,6 +490,18 @@ pub trait SnapshotStore: MaybeSend + MaybeSync {
         stream: StreamRef<'_>,
         snapshot: &Snapshot,
     ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
+
+    /// The state a reactor (`key.handler`) last wrote on the source stream
+    /// `key.stream` ([`Write::reactor_state`]): one per reactor and stream,
+    /// and, as a position, never another edition's. By default none, a
+    /// store's that keeps no reactor state.
+    fn read_reactor_state(
+        &self,
+        key: PositionKey<'_>,
+    ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend {
+        let _ = key;
+        async { Ok(None) }
+    }
 }
 
 /// Where each handler is on each stream: the next sequence it has yet to

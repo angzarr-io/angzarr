@@ -167,6 +167,8 @@ impl KeptWrite {
             removed_letters: &self.removed_letters,
             parks: &parks,
             feed_parks: &feed_parks,
+            snapshot: None,
+            reactor_state: None,
         };
         match hook {
             Some(hook) => store.write_hooked(write, hook).await,

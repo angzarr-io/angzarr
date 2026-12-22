@@ -131,6 +131,8 @@ pub struct WriteRecord {
     /// Every dead letter it kept: (the stream it is about, its place, its
     /// component).
     pub letters: Vec<(Cover, DeadLetterAt, String)>,
+    /// The snapshot it carried ([`Write::snapshot`]), if any.
+    pub snapshot: Option<Snapshot>,
     /// Whether it landed.
     pub landed: bool,
 }
@@ -151,6 +153,7 @@ impl WriteRecord {
                 .iter()
                 .map(|l| (l.stream.clone(), l.at, l.letter.source_component.clone()))
                 .collect(),
+            snapshot: write.snapshot.cloned(),
             landed: false,
         }
     }
@@ -369,7 +372,8 @@ impl<S> FaultyStore<S> {
     }
 
     /// The `nth` snapshot write from now (1: the next) fails with `error`,
-    /// writing nothing.
+    /// writing nothing: a write carrying a snapshot ([`Write::snapshot`]),
+    /// all of it, or a [`SnapshotStore::write_snapshot`].
     pub fn fail_snapshot_write_with(&self, nth: u32, error: StoreError) {
         let mut script = self.script();
         let at = script.snapshot_writes + nth.max(1) - 1;
@@ -478,6 +482,14 @@ impl<S> FaultyStore<S> {
         }
         self.interleave(At::ReplayRecord);
         Ok(())
+    }
+
+    /// How this snapshot write fails, if it does, counting it.
+    fn snapshot_write_fails(&self) -> Option<StoreError> {
+        let mut script = self.script();
+        let made = script.snapshot_writes;
+        script.snapshot_writes += 1;
+        script.failing_snapshot_writes.remove(&made)
     }
 
     /// Run every interleaving due at a call `at`, outside the lock.
@@ -595,6 +607,9 @@ impl<S: EventStore> FaultyStore<S> {
             |append| (append.stream.to_cover(), append.expected),
         );
         let lost = judged(self.next_fault(), stream, expected)?;
+        if let Some(error) = write.snapshot.and_then(|_| self.snapshot_write_fails()) {
+            return Err(error);
+        }
         let written = match hook {
             Some(hook) => self.inner.write_hooked(write, hook).await?,
             None => self.inner.write(write).await?,
@@ -713,13 +728,7 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
         stream: StreamRef<'_>,
         snapshot: &Snapshot,
     ) -> Result<(), StoreError> {
-        let failed = {
-            let mut script = self.script();
-            let made = script.snapshot_writes;
-            script.snapshot_writes += 1;
-            script.failing_snapshot_writes.remove(&made)
-        };
-        if let Some(error) = failed {
+        if let Some(error) = self.snapshot_write_fails() {
             return Err(error);
         }
         self.inner.write_snapshot(stream, snapshot).await

@@ -378,6 +378,37 @@ pub async fn put<S: Store>(store: &S, key: PositionKey<'_>, next: u64) -> Result
     (store.write(Write::marks(key.handler, &marks)).await).map(|_| ())
 }
 
+/// [`append`], the write carrying `snapshot` of the stream.
+async fn append_with<S: EventStore>(
+    store: &S,
+    stream: StreamRef<'_>,
+    expected: u64,
+    pages: &[EventPage],
+    snapshot: &Snapshot,
+) -> Result<Written, StoreError> {
+    let write = Write {
+        snapshot: Some(snapshot),
+        ..Write::append(stream.aggregate, stream, expected, pages)
+    };
+    store.write(write).await
+}
+
+/// A reactor's step on `key`'s stream: its position moved to `next` from
+/// where it stands, with `state`, in one write.
+async fn put_state<S: Store>(
+    store: &S,
+    key: PositionKey<'_>,
+    next: u64,
+    state: &Snapshot,
+) -> Result<Written, StoreError> {
+    let marks = [mark(key, store.position(key).await?, next)];
+    let write = Write {
+        reactor_state: Some((key.stream, state)),
+        ..Write::marks(key.handler, &marks)
+    };
+    store.write(write).await
+}
+
 /// `key`'s handler's mark on its stream, from `expected` to `next`.
 pub fn mark(key: PositionKey<'_>, expected: u64, next: u64) -> Mark<'_> {
     Mark {
@@ -1113,6 +1144,173 @@ pub async fn a_store_keeps_the_newest_snapshot_per_stream<S: Store>(store: S) {
         Ok(0),
         "a snapshot is no event"
     );
+}
+
+/// Why: a snapshot written by a call of its own can be lost between the
+/// events' commit and it. One carried in the write is readable once the
+/// write lands, replaces the one kept, and a later write carrying none
+/// leaves it.
+pub async fn a_writes_snapshot_lands_with_its_events<S: Store>(store: S) {
+    let s = main_stream("account", 1);
+    append_with(&store, s, 0, &[page(0, 1), page(1, 1)], &snapshot(1, "v1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        pages_read(&store, s).await,
+        [page(0, 1), page(1, 1)],
+        "its events landed"
+    );
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(Some(snapshot(1, "v1"))),
+        "the snapshot the write carried is readable once it lands"
+    );
+    append_with(&store, s, 2, &[page(2, 2)], &snapshot(2, "v1"))
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(Some(snapshot(2, "v1"))),
+        "the next write's replaces it"
+    );
+    append(&store, s, 3, &[page(3, 3)]).await.unwrap();
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(Some(snapshot(2, "v1"))),
+        "a write carrying none leaves the one kept"
+    );
+}
+
+/// Why: a snapshot that outlives its refused write is of events the stream
+/// does not hold, and a load would start from it. Whatever refuses the
+/// write (its stream not at the expected length, a position moved), the
+/// snapshot of the last write that landed stays.
+pub async fn a_refused_write_leaves_the_earlier_snapshot<S: Store>(store: S) {
+    let s = main_stream("ledger", 1);
+    let k = key("order-ledger", main_stream("order", 1));
+    let (kept, refused) = (snapshot(0, "v1"), snapshot(1, "v1"));
+    append_with(&store, s, 0, &[page(0, 1)], &kept)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(Some(kept.clone())),
+        "the earlier write's snapshot is kept"
+    );
+    assert_eq!(
+        append_with(&store, s, 0, &[page(0, 2)], &refused).await,
+        Err(conflict(s, 0, 1))
+    );
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(Some(kept.clone())),
+        "a conflict leaves it"
+    );
+    put(&store, k, 1).await.unwrap();
+    let marks = [mark(k, 0, 1)];
+    assert_eq!(
+        store
+            .write(Write {
+                marks: &marks,
+                snapshot: Some(&refused),
+                ..Write::append(k.handler, s, 1, &[page(1, 2)])
+            })
+            .await,
+        Err(StoreError::position_moved(k.handler, k.stream, 0, 1))
+    );
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(Some(kept)),
+        "a moved position leaves it"
+    );
+    assert_eq!(pages_read(&store, s).await, [page(0, 1)], "nothing landed");
+}
+
+// -------------------------------------------------- base: a reactor's state
+
+/// Why: a reactor's state is no snapshot of the stream it reacts to. One
+/// taken for the other hands an aggregate a reactor's state as its own, or
+/// a reactor an aggregate's.
+pub async fn a_reactors_state_and_its_source_streams_snapshot_never_meet<S: Store>(store: S) {
+    let s = main_stream("order", 1);
+    let k = key("order-mailer", s);
+    let (own, state) = (snapshot(0, "order"), snapshot(0, "mailer"));
+    put_state(&store, k, 1, &state).await.unwrap();
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(Some(state.clone())),
+        "the state is kept"
+    );
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(None),
+        "and is no snapshot of its source"
+    );
+    append_with(&store, s, 0, &[page(0, 1)], &own)
+        .await
+        .unwrap();
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(Some(state)),
+        "the stream's own snapshot leaves the state"
+    );
+    let next = snapshot(1, "mailer");
+    put_state(&store, k, 2, &next).await.unwrap();
+    assert_eq!(store.read_reactor_state(k).await, Ok(Some(next)));
+    assert_eq!(
+        store.read_snapshot(s).await,
+        Ok(Some(own)),
+        "a later state leaves the stream's own snapshot"
+    );
+}
+
+/// Why: two reactors on one stream each fold their own state; one kept by
+/// stream alone hands the second the first's.
+pub async fn two_reactors_on_one_stream_keep_their_own_state<S: Store>(store: S) {
+    let s = main_stream("order", 1);
+    let (mailer, biller) = (key("order-mailer", s), key("order-biller", s));
+    let (mails, bills) = (snapshot(0, "mailer"), snapshot(0, "biller"));
+    put_state(&store, mailer, 1, &mails).await.unwrap();
+    assert_eq!(
+        store.read_reactor_state(biller).await,
+        Ok(None),
+        "the other reactor wrote none yet"
+    );
+    put_state(&store, biller, 1, &bills).await.unwrap();
+    assert_eq!(store.read_reactor_state(mailer).await, Ok(Some(mails)));
+    assert_eq!(store.read_reactor_state(biller).await, Ok(Some(bills)));
+}
+
+/// Why: a reactor's state is of what it did on one stream. Another root's,
+/// or main's read in an edition, is of effects this stream never had; as a
+/// position, it never falls through to main.
+pub async fn a_reactors_state_is_per_stream_and_edition<S: Store>(store: S) {
+    let (first, second) = (main_stream("order", 1), main_stream("order", 2));
+    let forked = edition_stream("order", 1, "what-if");
+    let of = |s| key("order-mailer", s);
+    append(&store, first, 0, &[page(0, 1)]).await.unwrap();
+    fork(&store, forked).await;
+    let states = [snapshot(0, "a"), snapshot(0, "b"), snapshot(0, "c")];
+    put_state(&store, of(first), 1, &states[0]).await.unwrap();
+    assert_eq!(
+        store.read_reactor_state(of(second)).await,
+        Ok(None),
+        "another root's is its own"
+    );
+    assert_eq!(
+        store.read_reactor_state(of(forked)).await,
+        Ok(None),
+        "main's never shows in an edition"
+    );
+    put_state(&store, of(second), 1, &states[1]).await.unwrap();
+    put_state(&store, of(forked), 1, &states[2]).await.unwrap();
+    for (s, state) in [first, second, forked].into_iter().zip(states) {
+        assert_eq!(
+            store.read_reactor_state(of(s)).await,
+            Ok(Some(state)),
+            "{s:?}"
+        );
+    }
 }
 
 // ------------------------------------------------------- base: positions
@@ -3114,6 +3312,68 @@ where
         store.covers("order-wallet").await,
         Ok(vec![]),
         "an entry is no event"
+    );
+}
+
+/// Why: a reactor whose state lands apart from its position runs an effect
+/// again on state that already counts it, or never counts it. Its state,
+/// its position and its outputs are one write: all of them land, or, the
+/// position moved or the entry it claims gone, none of them.
+pub async fn a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all<S>(store: S)
+where
+    S: Store + Outbox,
+{
+    let k = key("order-mailer", main_stream("order", 1));
+    let sent = [entry(1, k.handler, 1), entry(2, k.handler, 2)];
+    let states = [snapshot(0, "v1"), snapshot(1, "v1")];
+    let (first, second) = ([mark(k, 0, 1)], [mark(k, 1, 2)]);
+    let step = |marks, at: usize, claimed| Write {
+        outbox: &sent[at..=at],
+        claimed,
+        reactor_state: Some((k.stream, &states[at])),
+        ..Write::marks(k.handler, marks)
+    };
+    store.write(step(&first, 0, &[])).await.unwrap();
+    assert_eq!(store.position(k).await, Ok(1));
+    assert_eq!(store.pending(9).await, Ok(vec![sent[0].clone()]));
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(Some(states[0].clone())),
+        "the state landed with the position and the outbox entry"
+    );
+    let gone = [command(9)];
+    let refusals = [
+        (
+            step(&first, 1, &[]),
+            StoreError::position_moved(k.handler, k.stream, 0, 1),
+        ),
+        (
+            step(&second, 1, &gone),
+            StoreError::NotPending {
+                owner: k.handler.into(),
+                id: gone[0],
+            },
+        ),
+    ];
+    for (write, refused) in refusals {
+        assert_eq!(store.write(write).await, Err(refused.clone()));
+        assert_eq!(store.position(k).await, Ok(1), "{refused:?}");
+        assert_eq!(
+            store.pending(9).await,
+            Ok(vec![sent[0].clone()]),
+            "{refused:?}"
+        );
+        assert_eq!(
+            store.read_reactor_state(k).await,
+            Ok(Some(states[0].clone())),
+            "refused, the earlier state stays: {refused:?}"
+        );
+    }
+    store.write(step(&second, 1, &[])).await.unwrap();
+    assert_eq!(
+        store.read_reactor_state(k).await,
+        Ok(Some(states[1].clone())),
+        "the next answer's replaces it"
     );
 }
 
@@ -5395,6 +5655,26 @@ where
     assert_eq!(export_of(&store, "positions").await, want);
 }
 
+/// Why: a store carried to another build by its export must not lose what
+/// its reactors keep: a reactor whose position is carried without its state
+/// goes on from nothing. Two moments of a store that differ in a reactor's
+/// state alone export differently.
+pub async fn export_carries_a_reactors_state<S>(store: S)
+where
+    S: Store + Export,
+{
+    let k = key("order-mailer", main_stream("order", 1));
+    put_state(&store, k, 1, &snapshot(0, "one")).await.unwrap();
+    let before = export_of(&store, "a reactor's state").await;
+    put_state(&store, k, 1, &snapshot(0, "two")).await.unwrap();
+    assert_eq!(store.position(k).await, Ok(1), "only the state changed");
+    assert_ne!(
+        export_of(&store, "a reactor's other state").await,
+        before,
+        "the reactor's state is in no exported row"
+    );
+}
+
 /// P5: a dead letter about a stream holding no event, in an aggregate holding
 /// none, is exported; a stream's letters in key order.
 pub async fn export_includes_dead_letters_about_a_stream_with_no_events<S>(store: S)
@@ -6069,6 +6349,11 @@ macro_rules! store_contract {
             find_command_finds_a_retried_facts_events_by_its_id,
             find_command_finds_a_refusal_fact_on_the_trigger_stream_by_the_refused_id,
             a_store_keeps_the_newest_snapshot_per_stream,
+            a_writes_snapshot_lands_with_its_events,
+            a_refused_write_leaves_the_earlier_snapshot,
+            a_reactors_state_and_its_source_streams_snapshot_never_meet,
+            two_reactors_on_one_stream_keep_their_own_state,
+            a_reactors_state_is_per_stream_and_edition,
             a_position_is_zero_until_put_then_the_last_put,
             positions_are_per_handler_and_per_stream,
             a_mark_lands_only_over_the_position_it_expects,
@@ -6203,6 +6488,7 @@ macro_rules! store_contract {
     (outbox, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             an_outbox_entry_lands_with_its_write_or_not_at_all,
+            a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all,
             a_write_clears_outbox_entries_with_its_own,
             the_outbox_drains_each_stream_in_order_and_clears,
             a_pending_entry_is_redelivered_until_cleared,
@@ -6262,6 +6548,7 @@ macro_rules! store_contract {
             export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams,
             export_of_an_edition_stream_holds_only_its_own_rows,
             export_includes_positions_of_a_handler_no_one_names,
+            export_carries_a_reactors_state,
         );
     };
     (shared_handles_export, $(#[$t:meta])+, $f:expr) => {

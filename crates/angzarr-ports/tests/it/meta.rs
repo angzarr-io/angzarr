@@ -94,6 +94,24 @@ enum Bug {
     ClearsAnyOwners,
     /// A snapshot write lands an event on its stream too.
     SnapshotIsAnEvent,
+    /// A write lands without the snapshot it carries.
+    WriteDropsSnapshot,
+    /// A refused write lands its snapshot anyway.
+    RefusedWriteLandsSnapshot,
+    // ---- a reactor's state
+    /// A write lands without the reactor state it carries.
+    ReactorStateDropped,
+    /// A refused write lands its reactor state anyway.
+    RefusedWriteLandsReactorState,
+    /// A reactor's state is kept as its source stream's snapshot.
+    ReactorStateIsTheSnapshot,
+    /// A reactor's state is keyed by stream alone.
+    ReactorStateIgnoresReactor,
+    /// A reactor's state is keyed by reactor, aggregate and edition: every
+    /// root's is one.
+    ReactorStateIgnoresRoot,
+    /// A reactor's state in an edition is main's.
+    ReactorStateIgnoresEdition,
     // ---- the change feed
     /// It misses the first stream of an answer.
     ChangesMissesWrite,
@@ -481,6 +499,9 @@ struct Shared {
     phantoms: Mutex<Vec<Cover>>,
     /// Every letter removed or drained.
     removed: Mutex<Vec<DeadLetter>>,
+    /// Every reactor's state, for the bugs that keep them otherwise than
+    /// the store underneath: (reactor, stream, state), as the bug keys it.
+    states: Mutex<Vec<(String, Owned, Snapshot)>>,
 }
 
 /// A stream key that owns its strings.
@@ -687,6 +708,8 @@ struct Bent<'a> {
     removed: Vec<LetterId>,
     parks: Vec<angzarr_ports::Park<'a>>,
     feed_parks: Vec<angzarr_ports::FeedPark<'a>>,
+    snapshot: Option<&'a Snapshot>,
+    reactor_state: Option<(StreamRef<'a>, &'a Snapshot)>,
 }
 
 impl Bent<'_> {
@@ -707,6 +730,8 @@ impl Bent<'_> {
             removed_letters: &self.removed,
             parks: &self.parks,
             feed_parks: &self.feed_parks,
+            snapshot: self.snapshot,
+            reactor_state: self.reactor_state,
         }
     }
 
@@ -943,6 +968,7 @@ impl Broken {
         refused: StoreError,
         bent: &mut Bent<'_>,
     ) -> Result<ControlFlow<Written, Written>, StoreError> {
+        self.kept_despite(bent).await?;
         match refused {
             StoreError::Conflict { actual, .. } if self.is(Bug::LastWriterWins) => {
                 renumber(&mut bent.pages, actual);
@@ -976,6 +1002,84 @@ impl Broken {
             }
             refused => Err(refused),
         }
+    }
+
+    /// The snapshot or the reactor's state of a refused write, landed
+    /// anyway, as the bug says.
+    async fn kept_despite(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        if let (Bug::RefusedWriteLandsSnapshot, Some((stream, _)), Some(snapshot)) =
+            (self.bug, bent.stream, bent.snapshot)
+        {
+            self.inner.write_snapshot(stream, snapshot).await?;
+        }
+        if self.is(Bug::RefusedWriteLandsReactorState) {
+            self.keep_state(bent).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the bug keeps the reactors' states itself.
+    fn keeps_states(&self) -> bool {
+        matches!(
+            self.bug,
+            Bug::RefusedWriteLandsReactorState
+                | Bug::ReactorStateIgnoresReactor
+                | Bug::ReactorStateIgnoresRoot
+                | Bug::ReactorStateIgnoresEdition
+        )
+    }
+
+    /// The reactor and stream a state is kept under, as the bug keys it.
+    fn state_key(&self, key: PositionKey<'_>) -> (String, Owned) {
+        let (handler, stream) = match self.bug {
+            Bug::ReactorStateIgnoresReactor => ("", key.stream),
+            Bug::ReactorStateIgnoresRoot => (
+                key.handler,
+                StreamRef {
+                    root: Uuid::nil(),
+                    ..key.stream
+                },
+            ),
+            Bug::ReactorStateIgnoresEdition => (key.handler, main_of(key.stream)),
+            _ => (key.handler, key.stream),
+        };
+        (handler.to_string(), Owned::of(stream))
+    }
+
+    /// `bent`'s reactor state kept where the bug keeps it, if elsewhere
+    /// than the store underneath.
+    async fn keep_state(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        let Some((stream, state)) = bent.reactor_state else {
+            return Ok(());
+        };
+        if self.is(Bug::ReactorStateIsTheSnapshot) {
+            return self.inner.write_snapshot(stream, state).await;
+        }
+        if self.keeps_states() {
+            let handler = bent.owner;
+            let (handler, stream) = self.state_key(PositionKey { handler, stream });
+            let mut states = self.shared.states.lock().unwrap();
+            states.retain(|(h, s, _)| (h, s) != (&handler, &stream));
+            states.push((handler, stream, state.clone()));
+        }
+        Ok(())
+    }
+
+    /// What the bug does to a landed write's rows after it: its reactor
+    /// state kept elsewhere, its cleared entries cleared late or too widely.
+    async fn rows_after(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        self.keep_state(bent).await?;
+        if self.is(Bug::ClearsAfterAdding) {
+            self.inner.clear(bent.owner, &bent.cleared).await?;
+        }
+        if self.is(Bug::ClearsAnyOwners) {
+            let pending = self.inner.pending(usize::MAX).await?;
+            let any: Vec<OutboxEntry> = (pending.into_iter())
+                .filter(|e| bent.cleared.contains(&e.id))
+                .collect();
+            clear_entries(&self.inner, &any).await?;
+        }
+        Ok(())
     }
 
     /// What of a write refused for a conflict the bug lands anyway.
@@ -1095,6 +1199,8 @@ impl EventStore for Broken {
                 .await?,
             parks,
             feed_parks,
+            snapshot: (write.snapshot).filter(|_| !self.is(Bug::WriteDropsSnapshot)),
+            reactor_state: (write.reactor_state).filter(|_| !self.is(Bug::ReactorStateDropped)),
         };
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
             return Ok(Written::default());
@@ -1111,16 +1217,7 @@ impl EventStore for Broken {
             },
         };
         self.landed(&bent).await;
-        if self.is(Bug::ClearsAfterAdding) {
-            self.inner.clear(bent.owner, &bent.cleared).await?;
-        }
-        if self.is(Bug::ClearsAnyOwners) {
-            let pending = self.inner.pending(usize::MAX).await?;
-            let any: Vec<OutboxEntry> = (pending.into_iter())
-                .filter(|e| bent.cleared.contains(&e.id))
-                .collect();
-            clear_entries(&self.inner, &any).await?;
-        }
+        self.rows_after(&bent).await?;
         if self.is(Bug::PushPerHandle) || self.is(Bug::PushesRefusals) {
             self.local.signal.notify();
         }
@@ -1259,6 +1356,24 @@ impl SnapshotStore for Broken {
                 .await?;
         }
         self.inner.write_snapshot(stream, snapshot).await
+    }
+
+    async fn read_reactor_state(
+        &self,
+        key: PositionKey<'_>,
+    ) -> Result<Option<Snapshot>, StoreError> {
+        if self.is(Bug::ReactorStateIsTheSnapshot) {
+            return self.inner.read_snapshot(key.stream).await;
+        }
+        if !self.keeps_states() {
+            return self.inner.read_reactor_state(key).await;
+        }
+        let (handler, stream) = self.state_key(key);
+        let states = self.shared.states.lock().unwrap();
+        let kept = states
+            .iter()
+            .find(|(h, s, _)| (h, s) == (&handler, &stream));
+        Ok(kept.map(|(_, _, state)| state.clone()))
     }
 }
 
@@ -2801,6 +2916,58 @@ fn the_snapshot_and_position_checks_catch_a_store_that_judges_or_merges() {
         broken,
         PositionIgnoresHandler
     );
+}
+
+/// Why: a store that lands a write without its snapshot, or a refused
+/// write's snapshot without its events, passes every check of the events.
+#[test]
+fn the_snapshot_in_a_write_checks_catch_one_dropped_or_landed_alone() {
+    catches!(
+        a_writes_snapshot_lands_with_its_events,
+        broken,
+        WriteDropsSnapshot
+    );
+    catches!(
+        a_refused_write_leaves_the_earlier_snapshot,
+        broken,
+        RefusedWriteLandsSnapshot
+    );
+}
+
+/// Why: a store may keep a reactor's state anywhere but where it is taken
+/// for another's: its source stream's snapshot, another reactor's, another
+/// root's or another edition's.
+#[test]
+fn the_reactor_state_checks_catch_a_state_lost_early_or_misplaced() {
+    catches!(
+        a_reactors_state_lands_with_its_position_and_outbox_or_not_at_all,
+        broken,
+        ReactorStateDropped,
+        RefusedWriteLandsReactorState,
+    );
+    catches!(
+        a_reactors_state_and_its_source_streams_snapshot_never_meet,
+        broken,
+        ReactorStateIsTheSnapshot,
+    );
+    catches!(
+        two_reactors_on_one_stream_keep_their_own_state,
+        broken,
+        ReactorStateIgnoresReactor,
+    );
+    catches!(
+        a_reactors_state_is_per_stream_and_edition,
+        broken,
+        ReactorStateIgnoresRoot,
+        ReactorStateIgnoresEdition,
+    );
+}
+
+/// Why: an export that leaves out a kind of row reads whole; a store that
+/// loses the state exports the same two moments alike.
+#[test]
+fn the_reactor_state_export_check_catches_a_state_left_out() {
+    catches!(export_carries_a_reactors_state, broken, ReactorStateDropped);
 }
 
 #[test]

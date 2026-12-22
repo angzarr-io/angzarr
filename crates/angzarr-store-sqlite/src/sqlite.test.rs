@@ -2340,6 +2340,55 @@ async fn every_problem_the_check_finds_is_reported() {
     assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
+/// Why (owner ruling, 2026-12-22): a snapshot that cannot be written fails
+/// the whole step. The snapshot's row, refused by the database after the
+/// events' were inserted, takes the events, the position and the outbox
+/// entry with it: one transaction, not a snapshot written after the commit.
+#[tokio::test]
+async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
+    let path = database();
+    let store = open(&path).await.unwrap();
+    let mut conn = raw(&path).await;
+    sqlx::query(
+        "CREATE TRIGGER no_snapshots BEFORE INSERT ON snapshots \
+         BEGIN SELECT RAISE(ABORT, 'no snapshot is taken'); END",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let (s, source) = (stream(1), stream(2));
+    let (pages_of_it, taken) = ([page(0, 1)], snapshot(0, "v1"));
+    let marks = [angzarr_ports::Mark {
+        stream: source,
+        expected: 0,
+        next: 1,
+    }];
+    let outbox = [angzarr_ports::contract::entry(1, "stepper", 1)];
+    let written = store
+        .write(angzarr_ports::Write {
+            marks: &marks,
+            outbox: &outbox,
+            snapshot: Some(&taken),
+            ..angzarr_ports::Write::append("stepper", s, 0, &pages_of_it)
+        })
+        .await;
+    assert_eq!(
+        written.as_ref().map_err(code),
+        Err(Some(code!("unavailable"))),
+        "{written:?}"
+    );
+    assert_eq!(pages(&store, s).await, [], "no event");
+    let key = PositionKey {
+        handler: "stepper",
+        stream: source,
+    };
+    assert_eq!(store.position(key).await, Ok(0), "no position");
+    assert_eq!(store.pending(9).await, Ok(vec![]), "no outbox entry");
+    assert_eq!(store.read_snapshot(s).await, Ok(None));
+    drop(store);
+}
+
 // ------------------------------------------------------------------ purge
 
 /// Why: where purge is not enabled the refusal is the build's, decided
