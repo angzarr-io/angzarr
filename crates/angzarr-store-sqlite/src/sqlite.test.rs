@@ -38,10 +38,11 @@ use sqlx::{ConnectOptions, Connection, Sqlite};
 use sqlx_core::transaction::TransactionManager;
 
 use super::{into_wal, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use crate::connect::BackupTarget;
 use crate::test_database::pause;
 use crate::test_database::{
-    copy, database, exists, make_dir, open, open_existing, open_in_memory, read, real, write,
-    Database,
+    backup_at, copy, database, exists, make_dir, open, open_existing, open_in_memory, read, real,
+    write, Database,
 };
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
@@ -2252,7 +2253,9 @@ async fn a_database_whose_schema_is_beyond_reading_is_damaged_however_it_is_open
 /// What `integrity_at` says of `path`, and that it left the file as it was.
 async fn checked_at(path: &Path) -> Result<Option<Integrity>, StoreError> {
     let before = read(path);
-    let checked = crate::connect::integrity_at(path, &Default::default()).await;
+    let checked =
+        crate::connect::integrity_at(&crate::test_database::real(), path, &Default::default())
+            .await;
     assert_eq!(read(path), before, "a check changed it");
     checked
 }
@@ -3615,7 +3618,7 @@ impl angzarr_ports::contract::OpenFixture for Opens {
         if self.reading {
             crate::migrations::open_reading(at, self.migrator, &crate::test_database::settings())
                 .await
-                .map(|held| SqliteStore::on(held.expect("the store is there"), self.migrator))
+                .map(|held| SqliteStore::on(held, self.migrator))
         } else {
             crate::migrations::open_writing(
                 at,
@@ -3647,7 +3650,7 @@ struct Backups {
 
 impl angzarr_ports::contract::BackupFixture for Backups {
     type Store = SqliteStore;
-    type Target = PathBuf;
+    type Target = BackupTarget;
 
     async fn store(&self) -> SqliteStore {
         let path = self.places.next();
@@ -3655,22 +3658,22 @@ impl angzarr_ports::contract::BackupFixture for Backups {
         open(&path).await.unwrap()
     }
 
-    fn vacant(&self) -> PathBuf {
-        self.places.next().with_file_name("backup.db")
+    fn vacant(&self) -> BackupTarget {
+        backup_at(self.places.next().with_file_name("backup.db"))
     }
 
-    async fn occupied(&self) -> PathBuf {
+    async fn occupied(&self) -> BackupTarget {
         let path = self.places.next().with_file_name("backup.db");
         write(&path, b"keep");
-        path
+        backup_at(path)
     }
 
-    async fn occupied_intact(&self, target: &PathBuf) -> bool {
-        real().read(target).is_ok_and(|kept| kept == b"keep")
+    async fn occupied_intact(&self, target: &BackupTarget) -> bool {
+        real().read(&target.path).is_ok_and(|kept| kept == b"keep")
     }
 
-    async fn open_backup(&self, target: &PathBuf) -> Result<SqliteStore, StoreError> {
-        open(target).await
+    async fn open_backup(&self, target: &BackupTarget) -> Result<SqliteStore, StoreError> {
+        open(&target.path).await
     }
 }
 
@@ -3790,7 +3793,7 @@ async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
         ..crate::test_database::settings()
     };
     let written = to_write(&at, &refusing).await.map(drop);
-    let read = to_read(&at, &refusing).await.map(drop);
+    let read = to_read(&real(), &at, &refusing).await.map(drop);
     for refused in [written, read] {
         assert!(
             matches!(refused, Err(StoreError::MigrationsPending { pending }) if pending > 0),
@@ -3937,7 +3940,7 @@ async fn a_backup_runs_on_a_read_only_store() {
     read_only(&path, true);
     let store = open_existing(&path).await.unwrap().unwrap();
     let dest = path.with_file_name("copy.db");
-    let backed = store.backup(&dest).await;
+    let backed = store.backup(&backup_at(&dest)).await;
     drop(store);
     read_only(&path, false);
     assert_eq!(backed, Ok(()));
@@ -3951,7 +3954,9 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
     use angzarr_ports::Backup;
     let store = open_in_memory().await.unwrap();
     let dest = database().join("no-such-directory").join("copy.db");
-    let StoreError::BackupUncreatable { cause, .. } = store.backup(&dest).await.unwrap_err() else {
+    let StoreError::BackupUncreatable { cause, .. } =
+        store.backup(&backup_at(&dest)).await.unwrap_err()
+    else {
         panic!("not refused as a backup that cannot be created");
     };
     assert_eq!(cause.code, code!("backup-uncreatable"));
@@ -3968,15 +3973,16 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
 async fn a_ledger_is_read_at_a_path_migrating_nothing() {
     let path = database();
     assert_eq!(
-        crate::connect::ledger_at(&path, &Default::default()).await,
+        crate::connect::ledger_at(&crate::test_database::real(), &path, &Default::default()).await,
         Ok(None)
     );
     assert!(!exists(&path));
     released_database(&path).await;
-    let ledger = crate::connect::ledger_at(&path, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
+    let ledger =
+        crate::connect::ledger_at(&crate::test_database::real(), &path, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(versions(&ledger), [1, 2]);
     assert_eq!(raw_ledger(&path).await, ledger, "migrated by nothing");
     assert_eq!(
@@ -3984,6 +3990,69 @@ async fn a_ledger_is_read_at_a_path_migrating_nothing() {
         Vec::<PathBuf>::new(),
         "and backed up by nothing"
     );
+}
+
+/// Why: the host is in control of every file the store touches: it, or a
+/// test, sees and replaces each by the filesystem it hands in. Guards a
+/// path form that looks on the real disk instead (it would find a store
+/// the host's filesystem does not have, or miss one it does) and a backup
+/// made there. What SQLite opens itself, the database and its log, it opens
+/// where the filesystem says the path is.
+#[tokio::test]
+async fn every_file_the_store_touches_is_on_the_filesystem_the_host_gives() {
+    use crate::connect::{integrity_at, ledger_at, to_read, wire_stamp_at, Backer, Settings};
+    use angzarr_ports::Backup;
+    use file_system::{Call, Recording, Rooted};
+    use std::sync::Arc;
+    let rooted = Arc::new(Rooted::temp().unwrap());
+    let fs = Arc::new(Recording::over(Arc::clone(&rooted) as Arc<dyn Fs>));
+    let plain = Settings::default();
+
+    // On the real disk, and not on the host's filesystem: there is none.
+    let unseen = database();
+    released_database(&unseen).await;
+    let before = raw_ledger(&unseen).await;
+    assert!(to_read(&*fs, &unseen, &plain).await.unwrap().is_none());
+    assert_eq!(ledger_at(&*fs, &unseen, &plain).await, Ok(None));
+    assert_eq!(integrity_at(&*fs, &unseen, &plain).await, Ok(None));
+    assert_eq!(wire_stamp_at(&*fs, &unseen, &plain).await, Ok(None));
+    assert_eq!(raw_ledger(&unseen).await, before, "left as it was");
+
+    // On the host's filesystem: each finds it there. The backup before the
+    // read's migration is the backer's, on its own filesystem.
+    let at = Path::new("/state.db");
+    let on_disk = rooted.real_path(at).unwrap();
+    released_database(&on_disk).await;
+    let backing = Arc::new(Recording::over(Arc::new(real())));
+    let settings = Settings {
+        backer: Some(Backer {
+            fs: Arc::clone(&backing) as Arc<dyn Fs>,
+            ..crate::test_database::backer()
+        }),
+        ..Settings::default()
+    };
+    let ledger = ledger_at(&*fs, at, &plain).await.unwrap().unwrap();
+    assert_eq!(versions(&ledger), [1, 2]);
+    let store = SqliteStore::over(to_read(&*fs, at, &settings).await.unwrap().unwrap());
+    let backups = backups_of(&on_disk);
+    assert_eq!(backups.len(), 1, "one backup, beside the store");
+    assert_eq!(backing.calls(), [Call::Create(backups[0].clone())]);
+    let checked = integrity_at(&*fs, at, &plain).await;
+    assert_eq!(checked, Ok(Some(Integrity::Intact)));
+    let stamp = wire_stamp_at(&*fs, at, &plain).await.unwrap();
+    assert!(stamp.is_some(), "the migrated store is stamped");
+    assert_eq!(fs.calls(), [], "a read makes and removes nothing");
+
+    let copy = PathBuf::from("/copy.db");
+    let target = BackupTarget {
+        fs: Arc::clone(&fs) as Arc<dyn Fs>,
+        path: copy.clone(),
+    };
+    assert_eq!(store.backup(&target).await, Ok(()));
+    store.close().await.unwrap();
+    assert_eq!(fs.calls(), [Call::Create(copy.clone())]);
+    assert!(rooted.exists(&copy).unwrap(), "on the host's filesystem");
+    assert!(!exists(&copy), "and not on the real disk");
 }
 
 #[cfg(feature = "purge")]

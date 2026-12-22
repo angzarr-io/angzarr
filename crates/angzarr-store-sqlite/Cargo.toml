@@ -44,8 +44,9 @@ sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "run
 # (its own crate docs), so it is pinned exactly, at the version sqlx pins,
 # and moves with sqlx.
 sqlx-core = { version = "=0.9.1", default-features = false }
-# The host's filesystem a backup before a migration is made on
-# (`connect::Backer`): rust-support's seam, and its file modes.
+# The host's filesystem, which the store looks for a file on (`connect`'s
+# path forms) and makes its backups on (`connect::Backer`,
+# `connect::BackupTarget`): rust-support's seam, and its file modes.
 file-system.workspace = true
 os.workspace = true
 

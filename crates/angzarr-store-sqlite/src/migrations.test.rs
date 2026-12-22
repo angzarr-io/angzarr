@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use super::{backup_path, installed_on, utc_stamp, vacuum_into, vacuum_into_on};
+use super::{backup_path, installed_on, utc_stamp, vacuum_into};
 use crate::test_database::{database, exists, write};
 use angzarr_ports::{StoreError, UnixTime};
 
@@ -63,9 +63,11 @@ fn a_backups_name_is_its_level_and_its_utc_time() {
 }
 
 /// A copy that fails part way, here because the source is no database,
-/// leaves nothing at the destination.
+/// leaves nothing at the destination, removed on the filesystem it was made
+/// on.
 #[tokio::test]
 async fn a_backup_that_fails_leaves_nothing_behind() {
+    use file_system::{Call, Recording};
     use sqlx::{ConnectOptions, Connection};
     let source = database();
     write(&source, vec![0x5Au8; 8192]);
@@ -76,10 +78,15 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
         .connect()
         .await
         .unwrap();
-    let copied = vacuum_into(&mut conn, &dest).await;
+    let fs = Recording::over(std::sync::Arc::new(crate::test_database::real()));
+    let copied = vacuum_into(&mut conn, &fs, &dest).await;
     conn.close().await.unwrap();
     assert!(copied.is_err(), "{copied:?}");
     assert!(!exists(&dest), "nothing left at the destination");
+    assert_eq!(
+        fs.calls(),
+        [Call::Create(dest.clone()), Call::RemoveFile(dest)]
+    );
 }
 
 /// Why: the backup before a migration is made on the host's filesystem,
@@ -98,14 +105,14 @@ async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
         .await
         .unwrap();
     let dest = std::path::Path::new("/backups-are-here.db");
-    let copied = vacuum_into_on(&mut conn, &rooted, dest).await;
+    let copied = vacuum_into(&mut conn, &rooted, dest).await;
     conn.close().await.unwrap();
     assert_eq!(copied, Ok(()));
     let real = file_system::Fs::real_path(&rooted, dest).unwrap();
     assert!(exists(&real), "made where the filesystem says: {real:?}");
     assert!(!exists(dest), "not at the caller's path on the real disk");
     assert_eq!(
-        vacuum_into_on(
+        vacuum_into(
             &mut sqlx::sqlite::SqliteConnectOptions::new()
                 .filename(&source)
                 .read_only(true)
@@ -133,7 +140,9 @@ async fn a_backup_is_its_owners_alone() {
     let source = database();
     let store = crate::test_database::open(&source).await.unwrap();
     let dest = source.with_file_name("state.db.backup");
-    angzarr_ports::Backup::backup(&store, &dest).await.unwrap();
+    angzarr_ports::Backup::backup(&store, &crate::test_database::backup_at(&dest))
+        .await
+        .unwrap();
     let meta = crate::test_database::real().metadata(&dest).unwrap();
     let mode = meta.mode.expect("a mode on unix").bits();
     assert_eq!(mode & 0o077, 0, "its owner's alone: {mode:o}");

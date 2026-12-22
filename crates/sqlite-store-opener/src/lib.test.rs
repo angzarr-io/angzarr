@@ -499,7 +499,8 @@ async fn streams(store: &SqliteStore) -> usize {
 /// without opening it.
 fn ledger(home: &Home, path: &Path) -> Vec<u64> {
     block_on(angzarr_store_sqlite::connect::ledger_at(
-        &home.real(path),
+        &*home.rooted,
+        path,
         &Default::default(),
     ))
     .unwrap()
@@ -1027,7 +1028,8 @@ async fn direct(path: &Path) -> Result<SqliteStore, angzarr_ports::StoreError> {
 /// The store at the real `path`, opened read-only by the store crate's
 /// `connect` itself, not the opener under test.
 async fn direct_existing(path: &Path) -> Result<Option<SqliteStore>, angzarr_ports::StoreError> {
-    Ok(connect::to_read(path, &Default::default())
+    let fs = Os::new(os::host(), Path::new("/")).unwrap();
+    Ok(connect::to_read(&fs, path, &Default::default())
         .await?
         .map(SqliteStore::over))
 }
@@ -1112,7 +1114,7 @@ fn test_a_store_an_older_generation_wrote_is_refused_naming_the_crossing() {
         block_on(connect::to_write(&home.real(&path), &refusing))
             .map(|c| drop(SqliteStore::over(c)))
             .map_err(OpenError::Store),
-        block_on(connect::to_read(&home.real(&path), &refusing))
+        block_on(connect::to_read(&*home.rooted, &path, &refusing))
             .map(|c| drop(c.map(SqliteStore::over)))
             .map_err(OpenError::Store),
     ];

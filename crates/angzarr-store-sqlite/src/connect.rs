@@ -169,6 +169,19 @@ impl std::fmt::Debug for Backer {
     }
 }
 
+/// Where a backup the host asks for goes ([`Backup::backup`]): `path`, on
+/// `fs`, the host's filesystem, which makes the file (SQLite then writes it
+/// where that filesystem says it is, [`Fs::real_path`]).
+///
+/// [`Backup::backup`]: angzarr_ports::Backup::backup
+#[derive(Clone, Debug)]
+pub struct BackupTarget {
+    /// The host's filesystem.
+    pub fs: Arc<dyn Fs>,
+    /// The backup's file, as `fs` names it.
+    pub path: PathBuf,
+}
+
 /// The database at `path`, created if absent, in WAL mode (unless
 /// `settings` keep its journal as found), and migrated to the build's
 /// latest, and every connection a store over it reads and writes with,
@@ -202,9 +215,12 @@ pub async fn to_write(path: &Path, settings: &Settings) -> Result<SqliteConnecti
     crate::migrations::open_writing(path, &MIGRATOR, true, settings).await
 }
 
-/// The database at `path`, every connection to it read-only and made as
-/// `settings` say, or `None` if there is no file there. Every write of a store over them fails
-/// (`angzarr-store-sqlite-unavailable`).
+/// The database at `path` on `fs`, the host's filesystem, every connection
+/// to it read-only and made as `settings` say, or `None` if there is no
+/// file there. Every write of a store over them fails
+/// (`angzarr-store-sqlite-unavailable`). SQLite opens the file where `fs`
+/// places it ([`placed`]), and a backup is named beside it there, on the
+/// backer's own filesystem ([`Settings::backer`]).
 ///
 /// Reading migrates too (the owner, 2026-10-31): a store with
 /// migrations pending is backed up and migrated first, as
@@ -233,10 +249,16 @@ pub async fn to_write(path: &Path, settings: &Settings) -> Result<SqliteConnecti
 /// refused as damage (`angzarr-store-sqlite-damaged-file`), its one
 /// problem SQLite's message, told from every other failure to open.
 pub async fn to_read(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<SqliteConnections>, StoreError> {
-    crate::migrations::open_reading(path, &MIGRATOR, settings).await
+    let Some(real) = found(fs, path)? else {
+        return Ok(None);
+    };
+    crate::migrations::open_reading(&real, &MIGRATOR, settings)
+        .await
+        .map(Some)
 }
 
 /// A database held only in memory, migrated: its one connection, waited
@@ -256,36 +278,55 @@ pub async fn reading(path: &Path, settings: &Settings) -> Result<SqliteConnectio
         .map_err(opening)
 }
 
-/// The ledger of the store at `path` ([`crate::probe::ledger`]), or `None`
-/// if there is no file there: read on a connection [`reading`] makes and
+/// Where the database at `path` is on disk, for SQLite to open: where `fs`,
+/// the host's filesystem, places it ([`Fs::real_path`]). A path it cannot
+/// place is refused as unavailable (`angzarr-store-sqlite-driver-failed`).
+pub fn placed(fs: &dyn Fs, path: &Path) -> Result<PathBuf, StoreError> {
+    fs.real_path(path)
+        .map_err(|error| unavailable(sqlx::Error::Io(error)))
+}
+
+/// [`placed`], or `None` when `fs` has nothing at `path`; when that cannot
+/// be told, SQLite's open finds out.
+fn found(fs: &dyn Fs, path: &Path) -> Result<Option<PathBuf>, StoreError> {
+    match fs.exists(path) {
+        Ok(false) => Ok(None),
+        _ => placed(fs, path).map(Some),
+    }
+}
+
+/// The ledger of the store at `path` on `fs`, the host's filesystem
+/// ([`crate::probe::ledger`]), or `None` if there is no file there: read on a connection [`reading`] makes and
 /// closes, so nothing is migrated. For a host that judges a store before
 /// an open migrates it.
 pub async fn ledger_at(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<Vec<AppliedMigration>>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
+    let Some(real) = found(fs, path)? else {
         return Ok(None);
-    }
-    let mut conn = reading(path, settings).await?;
+    };
+    let mut conn = reading(&real, settings).await?;
     let ledger = crate::probe::ledger(&mut conn).await;
     conn.close().await.map_err(unavailable)?;
     ledger.map(Some)
 }
 
-/// Whether the database at `path` is sound ([`crate::probe::integrity`]),
+/// Whether the database at `path` on `fs` is sound ([`crate::probe::integrity`]),
 /// or `None` if there is no file there: read as [`ledger_at`] reads, so
 /// nothing is migrated or backed up, whatever its level. A file too
 /// damaged to open fails as an open does (`angzarr-store-sqlite-damaged-file`),
 /// not as a check that could not run.
 pub async fn integrity_at(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<Integrity>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
+    let Some(real) = found(fs, path)? else {
         return Ok(None);
-    }
-    let mut conn = reading(path, settings).await?;
+    };
+    let mut conn = reading(&real, settings).await?;
     let integrity = match opened(&mut conn).await {
         Ok(()) => crate::probe::integrity(&mut conn).await,
         Err(error) => Err(error),
@@ -311,17 +352,18 @@ async fn opened(conn: &mut SqliteConnection) -> Result<(), StoreError> {
         .map_err(opening)
 }
 
-/// The wire stamp of the store at `path` ([`crate::probe::wire_stamp`]),
+/// The wire stamp of the store at `path` on `fs` ([`crate::probe::wire_stamp`]),
 /// read as [`ledger_at`] reads: `None` if there is no file there, or the
 /// store predates the stamp.
 pub async fn wire_stamp_at(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<WireStamp>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
+    let Some(real) = found(fs, path)? else {
         return Ok(None);
-    }
-    let mut conn = reading(path, settings).await?;
+    };
+    let mut conn = reading(&real, settings).await?;
     let stamp = crate::probe::wire_stamp(&mut conn).await;
     conn.close().await.map_err(unavailable)?;
     stamp

@@ -107,7 +107,8 @@ async fn detecting_counts_each_shape_and_writes_nothing() {
     assert_eq!(found.snapshots.v0, 1);
     assert_eq!(found.refusal, None);
     assert_eq!(
-        crate::connect::wire_stamp_at(&db, &Default::default()).await,
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await,
         Ok(None)
     );
 }
@@ -175,7 +176,8 @@ async fn a_legacy_store_with_pending_outbox_or_dead_letters_is_refused_untouched
         })
     );
     assert_eq!(
-        crate::connect::wire_stamp_at(&db, &Default::default()).await,
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await,
         Ok(None)
     );
 }
@@ -209,14 +211,16 @@ async fn a_current_store_with_pending_outbox_entries_is_stamped_current() {
 async fn a_stamp_reads_back_at_its_path_without_opening() {
     let db = database();
     assert_eq!(
-        crate::connect::wire_stamp_at(&db, &Default::default()).await,
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await,
         Ok(None)
     );
     open(&db).await.unwrap().close().await.unwrap();
-    let stamp = crate::connect::wire_stamp_at(&db, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
+    let stamp =
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(
         (stamp.oldest, stamp.newest),
         (WireVersion::V1, WireVersion::V1)
@@ -343,7 +347,9 @@ async fn a_reactors_state_raises_the_stamps_newest() {
              FROM reactor_states"
         };
         sqlx::query(newer).execute(&mut conn).await.unwrap();
-        let stamp = crate::connect::wire_stamp_at(&db, &Default::default()).await;
+        let stamp =
+            crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+                .await;
         assert_eq!(
             stamp.unwrap().map(|s| (s.oldest, s.newest)),
             Some((WireVersion::V1, WireVersion(2)))
@@ -406,10 +412,11 @@ async fn a_current_snapshot_write_stamps_its_row_and_replaces_a_legacy_one() {
         .await
         .unwrap();
     assert_eq!(row.get::<i64, _>(0), 1);
-    let stamp = crate::connect::wire_stamp_at(&db, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
+    let stamp =
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(
         (stamp.oldest, stamp.newest),
         (WireVersion::V0, WireVersion::V1)
@@ -614,10 +621,11 @@ async fn a_legacy_store_with_only_dead_letters_is_refused_with_their_count() {
 /// with the stamp.
 async fn stamped(db: &std::path::Path) -> (WireVersion, WireVersion) {
     open(db).await.unwrap().close().await.unwrap();
-    let stamp = crate::connect::wire_stamp_at(db, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
+    let stamp =
+        crate::connect::wire_stamp_at(&crate::test_database::real(), db, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
     (stamp.oldest, stamp.newest)
 }
 

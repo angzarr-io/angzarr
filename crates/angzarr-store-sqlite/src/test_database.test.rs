@@ -274,6 +274,14 @@ pub(crate) fn backer() -> crate::connect::Backer {
     }
 }
 
+/// `path` on [`real`], as a host names a backup it asks for.
+pub(crate) fn backup_at(path: impl Into<PathBuf>) -> crate::connect::BackupTarget {
+    crate::connect::BackupTarget {
+        fs: std::sync::Arc::new(real()),
+        path: path.into(),
+    }
+}
+
 /// The default settings with the tests' [`backer`]: how the tests open a
 /// store, as a host does.
 pub(crate) fn settings() -> crate::connect::Settings {
@@ -288,9 +296,11 @@ pub(crate) fn settings() -> crate::connect::Settings {
 pub(crate) async fn open_existing(
     path: &Path,
 ) -> Result<Option<crate::SqliteStore>, angzarr_ports::StoreError> {
-    Ok(crate::connect::to_read(path, &settings())
-        .await?
-        .map(crate::SqliteStore::over))
+    Ok(
+        crate::connect::to_read(&crate::test_database::real(), path, &settings())
+            .await?
+            .map(crate::SqliteStore::over),
+    )
 }
 
 /// A store over a database in memory's one connection.

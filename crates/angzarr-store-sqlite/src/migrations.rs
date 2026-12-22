@@ -30,7 +30,7 @@ use sqlx::migrate::{Migrate, Migrator};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
 use sqlx::Connection;
 
-use crate::connect::{Backer, Journal, Migrate as Migrating, Settings};
+use crate::connect::{Backer, BackupTarget, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::{backup_uncreatable, migrations_pending, unavailable, SqlError};
 use crate::returns::Returns;
@@ -159,14 +159,15 @@ pub(crate) fn backup_path(path: &Path, applied: u64, at: UnixTime) -> PathBuf {
 
 /// Copy the database `conn` reads to `dest`, as one moment of it, by
 /// `VACUUM INTO`, which runs on a read-only connection, the file made on
-/// `fs`, the host's filesystem ([`Backer::fs`]): made first, empty, only
+/// `fs`, the host's filesystem ([`Backer::fs`] before a migration,
+/// [`BackupTarget::fs`] for a backup it asks for): made first, empty, only
 /// if missing, so something already there, empty or not, refuses the
 /// backup at once and nothing is overwritten (`VACUUM INTO` writes into an
 /// empty file as into a new one); its owner's alone (0600, where the
 /// filesystem sets modes), since it holds every event of the store; then
 /// written where `fs` says it is on disk. A copy that fails removes the
 /// file it made.
-pub(crate) async fn vacuum_into_on(
+pub(crate) async fn vacuum_into(
     conn: &mut SqliteConnection,
     fs: &dyn Fs,
     dest: &Path,
@@ -196,38 +197,6 @@ pub(crate) async fn vacuum_into_on(
     if let Err(error) = sqlx::query("VACUUM INTO ?").bind(into).execute(conn).await {
         // The file is this call's own, made above: nothing else is removed.
         let _ = fs.remove_file(dest);
-        return Err(opening(error));
-    }
-    Ok(())
-}
-
-/// [`vacuum_into_on`] the operating system's filesystem: a backup to a
-/// target the caller names ([`Backup::backup`]).
-pub(crate) async fn vacuum_into(
-    conn: &mut SqliteConnection,
-    dest: &Path,
-) -> Result<(), StoreError> {
-    let Some(into) = dest.to_str() else {
-        let error = std::io::Error::from(std::io::ErrorKind::InvalidFilename);
-        return Err(backup_uncreatable(dest, &error));
-    };
-    let mut made = std::fs::OpenOptions::new();
-    made.write(true).create_new(true);
-    // The owner's alone: a umask can only take bits away from it.
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut made, 0o600);
-    match made.open(dest) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(StoreError::BackupExists {
-                target: dest.display().to_string(),
-            })
-        }
-        Err(error) => return Err(backup_uncreatable(dest, &error)),
-    }
-    if let Err(error) = sqlx::query("VACUUM INTO ?").bind(into).execute(conn).await {
-        // The file is this call's own, made above: nothing else is removed.
-        let _ = std::fs::remove_file(dest);
         return Err(opening(error));
     }
     Ok(())
@@ -297,7 +266,7 @@ async fn back_up(backing: Backing<'_>, applied: &[AppliedMigration]) -> Result<(
         .acquire(backing.reads)
         .await
         .map_err(unavailable)?;
-    vacuum_into_on(&mut conn, &*backer.fs, &dest).await
+    vacuum_into(&mut conn, &*backer.fs, &dest).await
 }
 
 /// Run `migrator`'s pending migrations at or below `target` on `conn`,
@@ -447,18 +416,15 @@ pub(crate) async fn open_writing(
     Ok(connections)
 }
 
-/// The database at `path`, its connections read-only, or `None` if there
-/// is no file there; migrated first, on connections of its own, if it has
-/// migrations pending: refused, untouched, if the port's `validate`
+/// The database at `path`, a file there, its connections read-only;
+/// migrated first, on connections of its own, if it has migrations
+/// pending: refused, untouched, if the port's `validate`
 /// refuses its ledger.
 pub(crate) async fn open_reading(
     path: &Path,
     migrator: &'static Migrator,
     settings: &Settings,
-) -> Result<Option<SqliteConnections>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
-        return Ok(None);
-    }
+) -> Result<SqliteConnections, StoreError> {
     let connections = crate::connect::file(
         reading_options(path, settings),
         settings.backups.of(path, settings.backer.as_ref()),
@@ -476,7 +442,7 @@ pub(crate) async fn open_reading(
     crate::stamp::check(&mut conn).await?;
     drop(conn);
     connections.settled().await;
-    Ok(Some(connections))
+    Ok(connections)
 }
 
 impl Migrations for SqliteStore {
@@ -561,13 +527,14 @@ impl SqliteStore {
     }
 }
 
-/// A backup is `VACUUM INTO` a new file at the target, on the store's own
+/// A backup is `VACUUM INTO` a new file at the target, made on the
+/// filesystem the target names, on the store's own
 /// connection (one opened read-only included), which never overwrites.
 impl Backup for SqliteStore {
-    type Target = PathBuf;
+    type Target = BackupTarget;
 
-    async fn backup(&self, target: &PathBuf) -> Result<(), StoreError> {
-        vacuum_into(&mut *self.connection().await?, target).await
+    async fn backup(&self, target: &BackupTarget) -> Result<(), StoreError> {
+        vacuum_into(&mut *self.connection().await?, &*target.fs, &target.path).await
     }
 }
 

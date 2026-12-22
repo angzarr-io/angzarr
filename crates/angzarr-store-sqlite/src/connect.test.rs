@@ -131,12 +131,37 @@ async fn the_probes_read_the_connection_the_host_hands_them() {
     conn.close().await.unwrap();
     let settings = Settings::default();
     assert_eq!(
-        super::ledger_at(&path, &settings).await,
+        super::ledger_at(&crate::test_database::real(), &path, &settings).await,
         Ok(Some(ledger)),
         "the path form reads the same"
     );
-    assert_eq!(super::wire_stamp_at(&path, &settings).await, Ok(stamp));
+    assert_eq!(
+        super::wire_stamp_at(&crate::test_database::real(), &path, &settings).await,
+        Ok(stamp)
+    );
     assert_eq!(super::detect_wire_at(&path, &settings).await, Ok(detected));
     let nowhere = path.with_file_name("absent.db");
-    assert_eq!(super::ledger_at(&nowhere, &settings).await, Ok(None));
+    assert_eq!(
+        super::ledger_at(&crate::test_database::real(), &nowhere, &settings).await,
+        Ok(None)
+    );
+}
+
+/// Why: a path the host's filesystem cannot place is refused, never opened
+/// where it would be on the process's own disk: a relative path on a
+/// filesystem with no working directory is one.
+#[tokio::test]
+async fn a_path_the_hosts_filesystem_cannot_place_is_refused() {
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let nowhere = file_system::Os::without_cwd(os::host(), gone);
+    let path = std::path::Path::new("state.db");
+    let refused = super::to_read(&nowhere, path, &Settings::default()).await;
+    let Err(refused) = refused.map(drop) else {
+        panic!("opened a path with no place");
+    };
+    assert_eq!(super::placed(&nowhere, path), Err(refused.clone()));
+    let angzarr_ports::StoreError::Unavailable { cause, .. } = refused else {
+        panic!("not refused as unavailable: {refused:?}");
+    };
+    assert_eq!(cause.code, "angzarr-store-sqlite-driver-failed");
 }
