@@ -21,7 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
 use angzarr_ports::contract::{
-    append, at, command, correlated, edition_stream, main_stream, page, snapshot,
+    append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
@@ -476,7 +476,7 @@ async fn every_kind_of_commit_is_pushed() {
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut wait = store.next_commit();
-    store.write_snapshot(s, &snapshot(0, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(0, "v1")).await.unwrap();
     assert!(resolved(&mut wait), "a snapshot");
     let mut wait = store.next_commit();
     store.purge(s, 1).await.unwrap();
@@ -712,7 +712,7 @@ async fn what_was_written_survives_reopening_the_file() {
         append(&store, s, 0, &[page(0, 1), page(1, 2)])
             .await
             .unwrap();
-        store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+        put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     }
     let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
@@ -1341,8 +1341,7 @@ async fn an_export_never_writes_the_source() {
     append(&store, stream(1), 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    store
-        .write_snapshot(stream(1), &snapshot(1, "v1"))
+    put_snapshot(&store, stream(1), &snapshot(1, "v1"))
         .await
         .unwrap();
     let copy = path.with_file_name("copy.db");
@@ -2369,8 +2368,13 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
         .write(angzarr_ports::Write {
             marks: &marks,
             outbox: &outbox,
-            snapshot: Some(&taken),
-            ..angzarr_ports::Write::append("stepper", s, 0, &pages_of_it)
+            events: Some(angzarr_ports::Append {
+                stream: s,
+                expected: 0,
+                pages: &pages_of_it,
+                snapshot: Some(&taken),
+            }),
+            ..angzarr_ports::Write::by("stepper")
         })
         .await;
     assert_eq!(
@@ -2418,7 +2422,7 @@ async fn refusing_to_delete_snapshots(path: &Path, s: StreamRef<'_>) -> SqliteSt
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     let mut conn = raw(path).await;
     sqlx::query(
         "CREATE TRIGGER keep_snapshots BEFORE DELETE ON snapshots \
@@ -2857,8 +2861,7 @@ async fn a_change_token_holds_across_a_write_rolled_back_elsewhere() {
 async fn a_change_token_changes_when_a_snapshot_is_written() {
     let store = open_in_memory().await.unwrap();
     let before = store.change_token().await.unwrap();
-    store
-        .write_snapshot(stream(1), &snapshot(0, "v1"))
+    put_snapshot(&store, stream(1), &snapshot(0, "v1"))
         .await
         .unwrap();
     assert_ne!(store.change_token().await, Ok(before));
@@ -2873,8 +2876,7 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
     let store = open_in_memory().await.unwrap();
     for n in 1..=3 {
         append(&store, stream(n), 0, &[page(0, n)]).await.unwrap();
-        store
-            .write_snapshot(stream(n), &snapshot(0, "v1"))
+        put_snapshot(&store, stream(n), &snapshot(0, "v1"))
             .await
             .unwrap();
     }
@@ -2903,9 +2905,9 @@ async fn purging_an_empty_snapshot_table_removes_none() {
 async fn a_stream_snapshots_again_after_a_purge() {
     let store = open_in_memory().await.unwrap();
     let kept = snapshot(0, "v1");
-    store.write_snapshot(stream(1), &kept).await.unwrap();
+    put_snapshot(&store, stream(1), &kept).await.unwrap();
     store.purge_snapshots().await.unwrap();
-    store.write_snapshot(stream(1), &kept).await.unwrap();
+    put_snapshot(&store, stream(1), &kept).await.unwrap();
     assert_eq!(store.read_snapshot(stream(1)).await, Ok(Some(kept)));
 }
 

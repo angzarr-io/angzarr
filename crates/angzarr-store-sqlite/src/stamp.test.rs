@@ -263,8 +263,7 @@ async fn a_current_snapshot_write_stamps_its_row_and_replaces_a_legacy_one() {
     let db = database();
     before_the_stamp(&db, &[old_page(0).encode_to_vec()], true).await;
     let store = open(&db).await.unwrap();
-    store
-        .write_snapshot(main_stream("tasks", 1), &snapshot(3, "2"))
+    angzarr_ports::contract::put_snapshot(&store, main_stream("tasks", 1), &snapshot(3, "2"))
         .await
         .unwrap();
     assert_eq!(

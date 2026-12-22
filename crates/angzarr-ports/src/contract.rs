@@ -386,11 +386,30 @@ async fn append_with<S: EventStore>(
     pages: &[EventPage],
     snapshot: &Snapshot,
 ) -> Result<Written, StoreError> {
-    let write = Write {
+    let events = Append {
+        stream,
+        expected,
+        pages,
         snapshot: Some(snapshot),
-        ..Write::append(stream.aggregate, stream, expected, pages)
+    };
+    let write = Write {
+        events: Some(events),
+        ..Write::by(stream.aggregate)
     };
     store.write(write).await
+}
+
+/// `snapshot` kept for `stream` with no event of its own: an append of no
+/// page at the stream's head carrying it. How a test puts a snapshot where
+/// it needs one, a store having no write of a snapshot alone.
+pub async fn put_snapshot<S: EventStore>(
+    store: &S,
+    stream: StreamRef<'_>,
+    snapshot: &Snapshot,
+) -> Result<(), StoreError> {
+    let head = store.head(stream).await?.next_sequence;
+    let written = append_with(store, stream, head, &[], snapshot).await;
+    written.map(drop)
 }
 
 /// A reactor's step on `key`'s stream: its position moved to `next` from
@@ -490,6 +509,7 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
             stream: s,
             expected: 0,
             pages: &[],
+            snapshot: None,
         }),
         marks: &positions,
         ..Write::by(k.handler)
@@ -738,8 +758,7 @@ pub async fn an_unforked_edition_stream_reads_as_main<S: Store>(store: S) {
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store
-        .write_snapshot(main, &snapshot(1, "v1"))
+    put_snapshot(&store, main, &snapshot(1, "v1"))
         .await
         .unwrap();
     let slice = store.read(e, 0, None).await.unwrap();
@@ -815,8 +834,7 @@ pub async fn a_forked_stream_reads_main_below_its_fork_then_its_own<S: Store>(st
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store
-        .write_snapshot(main, &snapshot(1, "v1"))
+    put_snapshot(&store, main, &snapshot(1, "v1"))
         .await
         .unwrap();
     assert_eq!(fork(&store, e).await, 2, "at main's head");
@@ -1126,10 +1144,10 @@ pub async fn a_position_only_write_is_a_step_with_no_stream<S: Store>(store: S) 
 pub async fn a_store_keeps_the_newest_snapshot_per_stream<S: Store>(store: S) {
     let s = main_stream("account", 1);
     assert_eq!(store.read_snapshot(s).await, Ok(None));
-    store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
-    store.write_snapshot(s, &snapshot(4, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(4, "v1")).await.unwrap();
     assert_eq!(store.read_snapshot(s).await, Ok(Some(snapshot(4, "v1"))));
-    store.write_snapshot(s, &snapshot(2, "v0")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(2, "v0")).await.unwrap();
     assert_eq!(
         store.read_snapshot(s).await,
         Ok(Some(snapshot(2, "v0"))),
@@ -1212,8 +1230,13 @@ pub async fn a_refused_write_leaves_the_earlier_snapshot<S: Store>(store: S) {
         store
             .write(Write {
                 marks: &marks,
-                snapshot: Some(&refused),
-                ..Write::append(k.handler, s, 1, &[page(1, 2)])
+                events: Some(Append {
+                    stream: s,
+                    expected: 1,
+                    pages: &[page(1, 2)],
+                    snapshot: Some(&refused),
+                }),
+                ..Write::by(k.handler)
             })
             .await,
         Err(StoreError::position_moved(k.handler, k.stream, 0, 1))
@@ -1526,8 +1549,7 @@ where
     append(&store, held, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    store
-        .write_snapshot(held, &snapshot(1, "v1"))
+    put_snapshot(&store, held, &snapshot(1, "v1"))
         .await
         .unwrap();
     for (stream, expected, what) in [
@@ -1609,7 +1631,7 @@ where
         append(&store, s, 0, &[page(0, 1), page(1, 2)])
             .await
             .unwrap();
-        store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+        put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     }
     assert_eq!(store.purge(purged, 2).await, Ok(2), "its two events");
     assert_closed(&store, purged, 2, "purged").await;
@@ -1673,7 +1695,7 @@ where
     S: Store + Purge,
 {
     let s = main_stream("account", 1);
-    store.write_snapshot(s, &snapshot(4, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(4, "v1")).await.unwrap();
     assert_eq!(store.purge(s, 0).await, Ok(0));
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     assert_eq!(
@@ -1795,7 +1817,7 @@ async fn purge_fixture<S: Store>(store: &S, s: StreamRef<'_>) {
     append(store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+    put_snapshot(store, s, &snapshot(1, "v1")).await.unwrap();
     put(store, key("a", s), 2).await.unwrap();
 }
 
@@ -2154,7 +2176,7 @@ async fn assert_rows<S: Store>(
 /// `rules`, and handler `h`'s position past it.
 async fn rows_at<S: Store>(store: &S, s: StreamRef<'_>, at: u64, n: u8, rules: &str) {
     append(store, s, at, &[page(at, n)]).await.unwrap();
-    store.write_snapshot(s, &snapshot(at, rules)).await.unwrap();
+    put_snapshot(store, s, &snapshot(at, rules)).await.unwrap();
     put(store, key("h", s), at + 1).await.unwrap();
 }
 
@@ -2382,7 +2404,7 @@ async fn step_at_head<S: Store>(store: &S, s: StreamRef<'_>, k: PositionKey<'_>,
         })
         .await
         .unwrap();
-    store.write_snapshot(s, &snapshot(at, "v1")).await.unwrap();
+    put_snapshot(store, s, &snapshot(at, "v1")).await.unwrap();
 }
 
 /// The reference what-if (the owner's use: games and AI experimentation):
@@ -2399,8 +2421,7 @@ where
     append(&store, main, 0, &[page(0, 1), page(1, 2), page(2, 3)])
         .await
         .unwrap();
-    store
-        .write_snapshot(main, &snapshot(2, "v1"))
+    put_snapshot(&store, main, &snapshot(2, "v1"))
         .await
         .unwrap();
     put(&store, projector(main), 3).await.unwrap();
@@ -2551,10 +2572,10 @@ where
 {
     let s = main_stream("account", 1);
     append(writer, s, 0, &[page(0, 1)]).await.unwrap();
-    writer.write_snapshot(s, &snapshot(0, "v1")).await.unwrap();
+    put_snapshot(writer, s, &snapshot(0, "v1")).await.unwrap();
     let mut reads = reader.begin_read().await.unwrap();
     append(writer, s, 1, &[page(1, 2)]).await.unwrap();
-    writer.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+    put_snapshot(writer, s, &snapshot(1, "v1")).await.unwrap();
     let head = reads.head(s).await.unwrap();
     assert_eq!(
         (head.next_sequence, head.last_recorded_at),
@@ -2603,7 +2624,7 @@ async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_beg
     append(writer, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    writer.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+    put_snapshot(writer, s, &snapshot(1, "v1")).await.unwrap();
     let mut reads = reader.begin_read().await.unwrap();
     assert_eq!(writer.purge(s, 2).await, Ok(2));
     let head = reads.head(s).await.unwrap();
@@ -2656,8 +2677,7 @@ async fn a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     append(writer, main, 0, &[page(0, 1)]).await.unwrap();
-    writer
-        .write_snapshot(main, &snapshot(0, "v1"))
+    put_snapshot(writer, main, &snapshot(0, "v1"))
         .await
         .unwrap();
     let unknown = || StoreError::unknown_edition(e);
@@ -2717,8 +2737,7 @@ where
     append(&store, main, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store
-        .write_snapshot(main, &snapshot(1, "v1"))
+    put_snapshot(&store, main, &snapshot(1, "v1"))
         .await
         .unwrap();
     fork(&store, e).await;
@@ -2738,7 +2757,7 @@ where
         );
     }
     append(&store, e, 3, &[page(3, 5)]).await.unwrap();
-    store.write_snapshot(e, &snapshot(3, "v2")).await.unwrap();
+    put_snapshot(&store, e, &snapshot(3, "v2")).await.unwrap();
     let mut reads = store.begin_read().await.unwrap();
     assert_eq!(reads.head(e).await.unwrap().next_sequence, 4);
     assert_eq!(reads.read_snapshot(e).await, Ok(Some(snapshot(3, "v2"))));
@@ -5569,7 +5588,7 @@ where
         })
         .await
         .unwrap();
-    store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     let mut want = pages_of(s, &pages);
     want.extend([
         Exported::Snapshot(s.to_cover(), snapshot(1, "v1")),
@@ -5810,7 +5829,7 @@ where
     S: Store + Import,
 {
     let s = main_stream("account", 1);
-    store.write_snapshot(s, &snapshot(0, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(0, "v1")).await.unwrap();
     refused_over(&store, "a snapshot").await;
 }
 

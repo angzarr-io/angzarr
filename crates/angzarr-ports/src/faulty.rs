@@ -131,7 +131,7 @@ pub struct WriteRecord {
     /// Every dead letter it kept: (the stream it is about, its place, its
     /// component).
     pub letters: Vec<(Cover, DeadLetterAt, String)>,
-    /// The snapshot it carried ([`Write::snapshot`]), if any.
+    /// The snapshot it carried ([`crate::Append::snapshot`]), if any.
     pub snapshot: Option<Snapshot>,
     /// Whether it landed.
     pub landed: bool,
@@ -153,7 +153,7 @@ impl WriteRecord {
                 .iter()
                 .map(|l| (l.stream.clone(), l.at, l.letter.source_component.clone()))
                 .collect(),
-            snapshot: write.snapshot.cloned(),
+            snapshot: write.events.and_then(|e| e.snapshot).cloned(),
             landed: false,
         }
     }
@@ -371,9 +371,8 @@ impl<S> FaultyStore<S> {
         script.failing_replay_records.insert(at);
     }
 
-    /// The `nth` snapshot write from now (1: the next) fails with `error`,
-    /// writing nothing: a write carrying a snapshot ([`Write::snapshot`]),
-    /// all of it, or a [`SnapshotStore::write_snapshot`].
+    /// The `nth` write carrying a snapshot ([`crate::Append::snapshot`])
+    /// from now (1: the next) fails with `error`, landing nothing.
     pub fn fail_snapshot_write_with(&self, nth: u32, error: StoreError) {
         let mut script = self.script();
         let at = script.snapshot_writes + nth.max(1) - 1;
@@ -607,7 +606,11 @@ impl<S: EventStore> FaultyStore<S> {
             |append| (append.stream.to_cover(), append.expected),
         );
         let lost = judged(self.next_fault(), stream, expected)?;
-        if let Some(error) = write.snapshot.and_then(|_| self.snapshot_write_fails()) {
+        if let Some(error) = write
+            .events
+            .and_then(|e| e.snapshot)
+            .and_then(|_| self.snapshot_write_fails())
+        {
             return Err(error);
         }
         let written = match hook {
@@ -721,17 +724,11 @@ impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
         self.inner.read_snapshot(stream).await
     }
 
-    /// The store underneath's, failing when
-    /// [`FaultyStore::fail_snapshot_write_with`] says.
-    async fn write_snapshot(
+    async fn read_reactor_state(
         &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        if let Some(error) = self.snapshot_write_fails() {
-            return Err(error);
-        }
-        self.inner.write_snapshot(stream, snapshot).await
+        key: PositionKey<'_>,
+    ) -> Result<Option<Snapshot>, StoreError> {
+        self.inner.read_reactor_state(key).await
     }
 }
 

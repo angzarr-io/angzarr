@@ -2027,13 +2027,13 @@ fn a_chain_on_a_stream_loaded_from_a_snapshot_records_only_its_events() {
     opened(&store, &crate::toys::registry(), 1, 7);
     crate::toys::caught_up(&store, &registry, &cover("account", 1));
     let source = account_stream(&store, &registry);
-    store
-        .write_snapshot(
-            sref(&cover("account", 1)),
-            &source.snapshot(&registry).unwrap(),
-        )
-        .ready()
-        .unwrap();
+    angzarr_ports::contract::put_snapshot(
+        &store,
+        sref(&cover("account", 1)),
+        &source.snapshot(&registry).unwrap(),
+    )
+    .ready()
+    .unwrap();
     let handled = kernel
         .handle::<Account, _>(&store, deposit(3, 25), &at(30))
         .ready()
@@ -2310,6 +2310,14 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
         [cover("account", 1)],
         "the sweep wrote no event"
     );
+    let opened = angzarr_proto::v1::Snapshot {
+        sequence: Some(Sequence::at(0)),
+        state: Some(crate::pack(&crate::toys::account::AccountState {
+            open: true,
+            ..Default::default()
+        })),
+        rules_version: "v2".to_string(),
+    };
     assert_eq!(
         store.writes(),
         [
@@ -2317,7 +2325,7 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
                 wrote: Some((account.clone(), 1)),
                 positions: vec![],
                 letters: vec![],
-                snapshot: None,
+                snapshot: Some(opened),
                 landed: true,
             },
             angzarr_ports::faulty::WriteRecord {
@@ -2328,7 +2336,8 @@ fn a_policy_step_that_decides_no_event_still_moves_its_position() {
                 landed: true,
             },
         ],
-        "the command's write, then the step's position alone"
+        "the command's write with the state it leaves, then the step's \
+         position alone"
     );
     assert_eq!(position(store.inner(), "sweep-nine", &account), 1);
     let resumed = kernel.resume(&store, &at(31)).ready().unwrap();

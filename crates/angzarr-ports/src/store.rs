@@ -12,7 +12,7 @@
 //! outbox entries and dead letters, landing together or not at all. No transaction is held
 //! open; a race is caught by the expected length ([`StoreError::Conflict`]).
 //! A step's dedup lookups ([`EventStore::find_command`]) come before its
-//! write; its snapshot is its own call ([`SnapshotStore::write_snapshot`]).
+//! write; its snapshot, when one is due, is in it ([`Append::snapshot`]).
 //!
 //! The base ports ([`Store`]) are every backend's. The rest are opt-in, one
 //! trait per capability, so a store that lacks one is honest by type.
@@ -117,10 +117,6 @@ pub struct Write<'a> {
     /// that keeps no dead letters keeps no feed park mark either, and
     /// drops these with the letters.
     pub feed_parks: &'a [FeedPark<'a>],
-    /// The snapshot of the stream the write appends to ([`Write::events`]),
-    /// as its events leave it: it replaces the one kept, landing with them
-    /// or not at all. `None` leaves the one kept as it is.
-    pub snapshot: Option<&'a Snapshot>,
     /// The owner's state (a reactor's) on a source stream the write marks:
     /// it replaces the one kept for the owner on that stream
     /// ([`SnapshotStore::read_reactor_state`]), landing with the mark and
@@ -171,12 +167,17 @@ pub struct ParkMark {
     pub letters: Vec<LetterId>,
 }
 
-/// One stream's pages at the length the writer expects it to have.
+/// One stream's pages at the length the writer expects it to have, and its
+/// snapshot when one is due.
 #[derive(Clone, Copy, Debug)]
 pub struct Append<'a> {
     pub stream: StreamRef<'a>,
     pub expected: u64,
     pub pages: &'a [EventPage],
+    /// The stream's snapshot as its pages leave it: it replaces the one
+    /// kept, landing with them or not at all. `None` leaves the one kept as
+    /// it is.
+    pub snapshot: Option<&'a Snapshot>,
 }
 
 /// One of a write's owner's positions moved: on `stream`, from `expected`
@@ -204,7 +205,6 @@ impl<'a> Write<'a> {
             removed_letters: &[],
             parks: &[],
             feed_parks: &[],
-            snapshot: None,
             reactor_state: None,
         }
     }
@@ -222,6 +222,7 @@ impl<'a> Write<'a> {
                 stream,
                 expected,
                 pages,
+                snapshot: None,
             }),
             ..Write::by(owner)
         }
@@ -477,19 +478,13 @@ impl<T: EventStore + ?Sized> EventRead for T {
 }
 
 /// The newest snapshot per stream: whatever was written last. Whether it
-/// may be used is the caller's to judge. Written by its own call, never in
-/// a [`Write`] (ruling 5).
+/// may be used is the caller's to judge. Written only in the [`Write`] of
+/// the events it is taken after ([`Append::snapshot`]).
 pub trait SnapshotStore: MaybeSend + MaybeSync {
     fn read_snapshot(
         &self,
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend;
-
-    fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
 
     /// The state a reactor (`key.handler`) last wrote on the source stream
     /// `key.stream` ([`Write::reactor_state`]): one per reactor and stream,
@@ -1445,12 +1440,11 @@ impl<T: SnapshotStore + ?Sized> SnapshotStore for Arc<T> {
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend {
         (**self).read_snapshot(stream)
     }
-    fn write_snapshot(
+    fn read_reactor_state(
         &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
-        (**self).write_snapshot(stream, snapshot)
+        key: PositionKey<'_>,
+    ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend {
+        (**self).read_reactor_state(key)
     }
 }
 

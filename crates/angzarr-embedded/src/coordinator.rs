@@ -65,7 +65,6 @@ use super::log;
 use super::payload::type_name;
 use super::registry::Registry;
 use super::route::{self, Rejected};
-use super::snapshot_policy::SnapshotPolicy;
 use super::store::{Store, StorePort};
 use super::stream::{Read, Stream};
 use super::target::{Answered, CoordinatorPort};
@@ -410,7 +409,7 @@ pub(crate) async fn read_history<S: Store>(
             let stored = port.read_snapshot(stream).await;
             let stored = stored.map_err(KernelError::Store)?.filter(|s| usable(s));
             if let Some(stored) = &stored {
-                port.keep_state(stream, stored);
+                port.keep_state(stream, Some(stored));
             }
             stored
         }
@@ -876,31 +875,6 @@ pub(crate) struct Decided {
     /// The events as their handler made them, typed, each page's in order;
     /// empty when it made none here.
     pub(crate) typed: Vec<Option<Message>>,
-}
-
-/// Keep `snapshot` as `stream`'s latest state in the port's cache, then
-/// write it over the one the store has, when `policy` says it is due:
-/// the store keeps the newest only (decision 14.40), and the policy counts
-/// the events since `since`, the snapshot the write's load started from.
-/// A snapshot is a cache: the events are committed already, so a failed
-/// write fails nothing, and the next load replays from the snapshot it
-/// finds; the failure is logged ([`crate::log::snapshot_refused`]).
-pub(crate) async fn write_snapshot<S: Store>(
-    port: &mut StorePort<'_, S>,
-    stream: &Cover,
-    snapshot: Option<Snapshot>,
-    since: Option<u64>,
-    policy: &SnapshotPolicy,
-) {
-    if let Some(snapshot) = &snapshot {
-        port.keep_state(stream, snapshot);
-    }
-    let due = snapshot.filter(|s| policy.due(&stream.aggregate, since, s.plain_sequence()));
-    if let Some(snapshot) = due {
-        if let Err(refused) = port.write_snapshot(stream, &snapshot).await {
-            crate::log::snapshot_refused(stream, &refused);
-        }
-    }
 }
 
 /// The router's unknown-type refusal `error`, as the caller is answered

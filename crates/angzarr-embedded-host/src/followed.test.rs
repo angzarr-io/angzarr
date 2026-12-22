@@ -106,14 +106,6 @@ impl SnapshotStore for Followed {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         SnapshotStore::read_snapshot(&self.inner, stream).await
     }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.inner.write_snapshot(stream, snapshot).await
-    }
 }
 
 impl PositionStore for Followed {

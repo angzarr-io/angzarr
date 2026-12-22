@@ -50,13 +50,6 @@ impl SnapshotStore for RcStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.0.read_snapshot(stream).await
     }
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.0.write_snapshot(stream, snapshot).await
-    }
 }
 
 impl PositionStore for RcStore {

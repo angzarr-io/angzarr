@@ -595,8 +595,7 @@ impl Coordinator {
             }),
             rules_version: rules_version.to_string(),
         };
-        self.store
-            .write_snapshot(sref(cover), &snapshot)
+        angzarr_ports::contract::put_snapshot(&self.store, sref(cover), &snapshot)
             .ready()
             .expect("the given snapshot is written");
     }

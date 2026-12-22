@@ -2508,14 +2508,6 @@ impl SnapshotStore for Counted {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.inner.read_snapshot(stream).await
     }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.inner.write_snapshot(stream, snapshot).await
-    }
 }
 
 impl PositionStore for Counted {

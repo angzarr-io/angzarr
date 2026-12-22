@@ -315,6 +315,7 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-embedded-serve",
+ "angzarr-ports",
  "angzarr-project",
  "angzarr-proto-transport-distributed",
  "angzarr-reads",

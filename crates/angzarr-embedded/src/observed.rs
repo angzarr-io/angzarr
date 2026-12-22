@@ -252,14 +252,6 @@ impl<S: SnapshotStore> SnapshotStore for Observed<S> {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.answered(self.store.read_snapshot(stream).await)
     }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.wrote(self.store.write_snapshot(stream, snapshot).await)
-    }
 }
 
 impl<S: PositionStore> PositionStore for Observed<S> {

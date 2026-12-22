@@ -10,8 +10,8 @@
 //! for the operation itself (never across an `.await`).
 //!
 //! - **A write** is checked whole, then lands under the lock at once: its
-//!   stream's pages against the expected length, its positions, its
-//!   outbox entries and its dead letters, all or none.
+//!   stream's pages against the expected length and its snapshot, its
+//!   positions, its outbox entries and its dead letters, all or none.
 //! - **Push** ([`CommitNotify`]): every commit of anything, through any
 //!   clone, notifies the clones' one [`CommitSignal`] once it has landed.
 //! - **Read units** read one moment: the store's data is copy-on-write
@@ -660,6 +660,7 @@ fn check_events<'a>(
         stream,
         expected,
         pages,
+        snapshot: _,
     } = events;
     let k = key(stream);
     let length = data.view(&k).len() as u64;
@@ -1013,7 +1014,9 @@ impl EventStore for MemoryStore {
             .map(|letter| Ok((letter_place(letter.key()?), letter.clone())))
             .collect::<Result<Vec<_>, StoreError>>()?;
         let lands_pages = landing.as_ref().is_some_and(|l| !l.pages.is_empty());
+        let snapshot = (write.events).and_then(|e| Some((key(e.stream), e.snapshot?.clone())));
         if !lands_pages
+            && snapshot.is_none()
             && write.marks.is_empty()
             && write.outbox.is_empty()
             && write.cleared.is_empty()
@@ -1029,6 +1032,9 @@ impl EventStore for MemoryStore {
             }
         }
         let data = Arc::make_mut(&mut state.data);
+        if let Some((k, snapshot)) = snapshot {
+            Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
+        }
         if !write.marks.is_empty() {
             let positions = Arc::make_mut(&mut data.positions);
             for mark in write.marks {
@@ -1088,19 +1094,6 @@ impl EventStore for MemoryStore {
 impl SnapshotStore for MemoryStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         Ok(self.lock().data.snapshots.get(&key(stream)).cloned())
-    }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        let mut state = self.lock();
-        let data = Arc::make_mut(&mut state.data);
-        Arc::make_mut(&mut data.snapshots).insert(key(stream), snapshot.clone());
-        data.commits += 1;
-        self.signal.notify();
-        Ok(())
     }
 }
 

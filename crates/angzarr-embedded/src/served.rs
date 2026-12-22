@@ -15,6 +15,7 @@ use angzarr_bus::Answer as BusAnswer;
 use super::*;
 use crate::driver::Driver;
 use crate::registry::ProcessManagerEntry;
+use crate::snapshot_policy::StepState;
 use crate::store::{step_mark, Parking, Stepped};
 
 impl<'k> Kernel<'k> {
@@ -96,8 +97,8 @@ impl<'k> Kernel<'k> {
         let owner = policy.name();
         if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
             // Landed or covered, the step is done.
-            let marked =
-                port.write_managed(owner, (source, 0, &[]), Some(&position[0]), (&[], &[]));
+            let none = (source, 0, &[][..], StepState::NONE);
+            let marked = port.write_managed(owner, none, Some(&position[0]), (&[], &[]));
             marked.await.map_err(store_failed)?;
             return Ok(Recorded::default());
         }
@@ -107,8 +108,8 @@ impl<'k> Kernel<'k> {
         let entries: Vec<OutboxEntry> = (orders.iter())
             .map(|order| process_manager::entry(owner, order))
             .collect();
-        let wrote =
-            port.write_managed(owner, (source, 0, &[]), Some(&position[0]), (&entries, &[]));
+        let none = (source, 0, &[][..], StepState::NONE);
+        let wrote = port.write_managed(owner, none, Some(&position[0]), (&entries, &[]));
         match wrote.await.map_err(store_failed)? {
             Stepped::Landed => {}
             // Another instance served the trigger (its outputs its own, in

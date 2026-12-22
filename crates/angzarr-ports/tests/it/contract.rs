@@ -21,8 +21,8 @@
 //!   A process manager keeps a position per stream it consumes, as a
 //!   policy does, moved in the same write as its events and outputs.
 //! - **RULED(5) Snapshots** are a separate `SnapshotStore`, last written
-//!   kept, the caller judging; written by their own call, never in a write
-//!   (re-affirmed 2026-10-28: U2 rejected).
+//!   kept, the caller judging; a snapshot is written in the write of the
+//!   events it is taken after, landing with them or not at all.
 //! - **RULED(6) Positions** are the next sequence, `u64`, 0 when never
 //!   written.
 //! - **RULED(7, 8, 18, A, U1) NO UNIT OF WORK** (the owner, 2026-10-28:

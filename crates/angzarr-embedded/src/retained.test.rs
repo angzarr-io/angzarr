@@ -113,8 +113,13 @@ async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
     };
     let pages = [page(0, 7)];
     let appends = Write {
-        snapshot: Some(&snapshot),
-        ..Write::append("order", stream(), 0, &pages)
+        events: Some(angzarr_ports::Append {
+            stream: stream(),
+            expected: 0,
+            pages: &pages,
+            snapshot: Some(&snapshot),
+        }),
+        ..Write::by("order")
     };
     assert_eq!(retained.write(appends).await, Err(full()));
     let marks = [Mark {

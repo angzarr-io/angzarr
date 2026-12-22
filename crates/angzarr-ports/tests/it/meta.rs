@@ -721,6 +721,7 @@ impl Bent<'_> {
                 stream,
                 expected,
                 pages: &self.pages,
+                snapshot: self.snapshot,
             }),
             marks: &self.positions,
             outbox: &self.outbox,
@@ -730,7 +731,6 @@ impl Bent<'_> {
             removed_letters: &self.removed,
             parks: &self.parks,
             feed_parks: &self.feed_parks,
-            snapshot: self.snapshot,
             reactor_state: self.reactor_state,
         }
     }
@@ -1010,7 +1010,7 @@ impl Broken {
         if let (Bug::RefusedWriteLandsSnapshot, Some((stream, _)), Some(snapshot)) =
             (self.bug, bent.stream, bent.snapshot)
         {
-            self.inner.write_snapshot(stream, snapshot).await?;
+            contract::put_snapshot(&self.inner, stream, snapshot).await?;
         }
         if self.is(Bug::RefusedWriteLandsReactorState) {
             self.keep_state(bent).await?;
@@ -1053,7 +1053,7 @@ impl Broken {
             return Ok(());
         };
         if self.is(Bug::ReactorStateIsTheSnapshot) {
-            return self.inner.write_snapshot(stream, state).await;
+            return contract::put_snapshot(&self.inner, stream, state).await;
         }
         if self.keeps_states() {
             let handler = bent.owner;
@@ -1065,9 +1065,34 @@ impl Broken {
         Ok(())
     }
 
-    /// What the bug does to a landed write's rows after it: its reactor
-    /// state kept elsewhere, its cleared entries cleared late or too widely.
+    /// The snapshot a write carries, as the bug bends it: dropped, or only
+    /// one no lower than the one kept.
+    async fn bent_snapshot<'a>(
+        &self,
+        write: &Write<'a>,
+    ) -> Result<Option<&'a Snapshot>, StoreError> {
+        let Some((stream, snapshot)) = write.events.and_then(|e| Some((e.stream, e.snapshot?)))
+        else {
+            return Ok(None);
+        };
+        let lower = match self.bug {
+            Bug::KeepsHighestSnapshot => (self.inner.read_snapshot(stream).await?)
+                .is_some_and(|kept| kept.plain_sequence() > snapshot.plain_sequence()),
+            _ => false,
+        };
+        Ok(Some(snapshot).filter(|_| !lower && !self.is(Bug::WriteDropsSnapshot)))
+    }
+
+    /// What the bug does to a landed write's rows after it: an event landed
+    /// for its snapshot, its reactor state kept elsewhere, its cleared
+    /// entries cleared late or too widely.
     async fn rows_after(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        if let (Bug::SnapshotIsAnEvent, Some((stream, _)), Some(_)) =
+            (self.bug, bent.stream, bent.snapshot)
+        {
+            let head = self.inner.head(stream).await?.next_sequence;
+            contract::append(&self.inner, stream, head, &[contract::page(head, 0)]).await?;
+        }
         self.keep_state(bent).await?;
         if self.is(Bug::ClearsAfterAdding) {
             self.inner.clear(bent.owner, &bent.cleared).await?;
@@ -1199,7 +1224,7 @@ impl EventStore for Broken {
                 .await?,
             parks,
             feed_parks,
-            snapshot: (write.snapshot).filter(|_| !self.is(Bug::WriteDropsSnapshot)),
+            snapshot: self.bent_snapshot(&write).await?,
             reactor_state: (write.reactor_state).filter(|_| !self.is(Bug::ReactorStateDropped)),
         };
         if self.is(Bug::LetterOnlyDropped) && bent.letters_only() {
@@ -1330,32 +1355,6 @@ impl SnapshotStore for Broken {
             return self.inner.read_snapshot(main_of(stream)).await;
         }
         Ok(own)
-    }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        if self.is(Bug::KeepsHighestSnapshot) {
-            if let Some(kept) = self.inner.read_snapshot(stream).await? {
-                if kept.sequence.map(|at| at.sequence) > snapshot.sequence.map(|at| at.sequence) {
-                    return Ok(());
-                }
-            }
-        }
-        if self.is(Bug::SnapshotIsAnEvent) {
-            let head = self.inner.head(stream).await?.next_sequence;
-            self.inner
-                .write(Write::append(
-                    stream.aggregate,
-                    stream,
-                    head,
-                    &[contract::page(head, 0)],
-                ))
-                .await?;
-        }
-        self.inner.write_snapshot(stream, snapshot).await
     }
 
     async fn read_reactor_state(
@@ -1521,7 +1520,7 @@ impl Purge for Broken {
             .unwrap()
             .push((stream.to_cover(), true));
         if let (Bug::PurgeKeepsSnapshot, Some(s)) = (self.bug, snapshot) {
-            self.inner.write_snapshot(stream, &s).await?;
+            contract::put_snapshot(&self.inner, stream, &s).await?;
         }
         self.put_back(&letters).await?;
         let zeroed = taken.into_iter().map(|(handler, _)| (handler, 0));
@@ -1544,7 +1543,7 @@ impl Purge for Broken {
             }
             Bug::UnenabledPurgeTakesSnapshot => {
                 let purged = contract::snapshot(0, "purged");
-                self.inner.write_snapshot(stream, &purged).await?;
+                contract::put_snapshot(&self.inner, stream, &purged).await?;
             }
             _ => {}
         }
@@ -4023,14 +4022,6 @@ mod migrations {
         ) -> Result<Option<Snapshot>, StoreError> {
             self.data.read_snapshot(stream).await
         }
-
-        async fn write_snapshot(
-            &self,
-            stream: StreamRef<'_>,
-            snapshot: &Snapshot,
-        ) -> Result<(), StoreError> {
-            self.data.write_snapshot(stream, snapshot).await
-        }
     }
 
     impl PositionStore for SimStore {
@@ -5077,7 +5068,14 @@ fn section_checks(source: &str, name: &str) -> Vec<String> {
 }
 
 /// The suite's `pub async fn`s that are no check: what checks share.
-const SUITE_HELPERS: &[&str] = &["append", "put", "fork", "put_outbox", "put_dead_letters"];
+const SUITE_HELPERS: &[&str] = &[
+    "append",
+    "put",
+    "fork",
+    "put_snapshot",
+    "put_outbox",
+    "put_dead_letters",
+];
 
 /// Why: a check no broken store fails proves nothing, and nothing else
 /// notices one added without a proof: every check a section runs is

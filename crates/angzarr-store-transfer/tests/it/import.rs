@@ -13,12 +13,12 @@ use angzarr_ports::angzarr_proto::v1::{
     UndecodablePayload,
 };
 use angzarr_ports::angzarr_proto::Any;
+use angzarr_ports::contract::put_snapshot;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
     Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park, Replay,
-    ReplayOutcome, ReplayWarning, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Write,
-    NO_ORIGIN,
+    ReplayOutcome, ReplayWarning, StoreError, StreamRef, Suspension, Uuid, Write, NO_ORIGIN,
 };
 use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{
@@ -106,7 +106,7 @@ async fn source() -> MemoryStore {
         state: Some(origin("state")),
         rules_version: "markup-1".to_string(),
     };
-    store.write_snapshot(stream(), &snapshot).await.unwrap();
+    put_snapshot(&store, stream(), &snapshot).await.unwrap();
     store
 }
 

@@ -179,14 +179,6 @@ impl SnapshotStore for Closable {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.store.read_snapshot(stream).await
     }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.store.write_snapshot(stream, snapshot).await
-    }
 }
 
 impl PositionStore for Closable {

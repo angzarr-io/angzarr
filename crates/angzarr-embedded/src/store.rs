@@ -15,7 +15,7 @@
 //! a reader's position (a policy's, a process manager's, an inline
 //! projector's) is made through [`step_write`], which holds the one rule
 //! for a refused mark. A step's dedup lookup
-//! comes before its write; a snapshot is its own call.
+//! comes before its write; a snapshot that is due is in it.
 //!
 //! **What the kernel needs of a store** is the base ports, [`Store`]: it
 //! reads snapshots, streams and positions, looks commands up, and writes,
@@ -52,6 +52,7 @@ use super::dead_letter::CallLetters;
 use super::log::{self, Lost};
 use super::publish::Publishing;
 use super::route::Handed;
+use super::snapshot_policy::StepState;
 use super::state_cache::StateCache;
 
 pub use angzarr_ports::{
@@ -336,10 +337,10 @@ impl<'s, S> StorePort<'s, S> {
         self.cache?.get(stream)
     }
 
-    /// `snapshot` kept as `stream`'s latest state, when the port keeps
-    /// them.
-    pub(crate) fn keep_state(&self, stream: &Cover, snapshot: &Snapshot) {
-        if let Some(cache) = self.cache {
+    /// `snapshot`, if any, kept as `stream`'s latest state, when the port
+    /// keeps them.
+    pub(crate) fn keep_state(&self, stream: &Cover, snapshot: Option<&Snapshot>) {
+        if let (Some(cache), Some(snapshot)) = (self.cache, snapshot) {
             cache.put(stream, snapshot);
         }
     }
@@ -398,7 +399,9 @@ impl<'s, S> StorePort<'s, S> {
 
 impl<S: Store> StorePort<'_, S> {
     /// One step's write: `pages` to `stream` at `expected`, as the stream's
-    /// aggregate's; once it lands, the pages published (when the kernel
+    /// aggregate's, with the state they leave it in when it is due to be
+    /// stored; once it lands, that state kept in the cache (never before:
+    /// a refused write leaves the cache as it was) and the pages published (when the kernel
     /// publishes, [`crate::Publishes`]: retried, and reported once given
     /// up, the write standing); then, when there are any, the
     /// step's `positions` ((handler,
@@ -409,18 +412,22 @@ impl<S: Store> StorePort<'_, S> {
         &mut self,
         stream: &Cover,
         expected: u64,
-        pages: &[EventPage],
+        (pages, state): (&[EventPage], StepState<'_>),
         positions: &[Advance<'_>],
     ) -> Result<u64, StoreError> {
-        let write = Write::append(
-            &stream.aggregate,
-            StreamRef::try_from(stream)?,
-            expected,
-            pages,
-        );
+        let write = Write {
+            events: Some(Append {
+                stream: StreamRef::try_from(stream)?,
+                expected,
+                pages,
+                snapshot: state.stored(),
+            }),
+            ..Write::by(&stream.aggregate)
+        };
         let staged = std::mem::take(&mut self.staged);
         let written = self.store.write(write).await?;
         self.keep_typed(stream, pages, &staged);
+        self.keep_state(stream, state.snapshot);
         // Committed: the write stands whatever the publish answers.
         self.published(stream, pages).await;
         if !positions.is_empty() {
@@ -473,17 +480,6 @@ impl<S: Store> StorePort<'_, S> {
         stream: &Cover,
     ) -> Result<Option<Snapshot>, StoreError> {
         self.store.read_snapshot(StreamRef::try_from(stream)?).await
-    }
-
-    /// `snapshot` of `stream`, replacing the one it has.
-    pub(crate) async fn write_snapshot(
-        &mut self,
-        stream: &Cover,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.store
-            .write_snapshot(StreamRef::try_from(stream)?, snapshot)
-            .await
     }
 
     /// The store's identity (decision 14.172, for owner review), what a
@@ -666,7 +662,8 @@ impl<S: Store> StorePort<'_, S> {
         angzarr_ports::held_by_marks(letters, handler, sources).await
     }
     /// A process manager's step's one write (decision 14.118): `owner`'s
-    /// events `pages` appended to its instance's stream at `expected`, its
+    /// events `pages` appended to its instance's stream at `expected`, with
+    /// the state they leave it in as [`StorePort::write`] writes one, its
     /// position moved as `mark` says (conditional on the position its run
     /// holds; none for its refusal callback's answer, whose trigger it is
     /// already past) and its outputs put in the outbox, all of it or none,
@@ -676,7 +673,7 @@ impl<S: Store> StorePort<'_, S> {
     pub(crate) async fn write_managed(
         &mut self,
         owner: &str,
-        (stream, expected, pages): (&Cover, u64, &[EventPage]),
+        (stream, expected, pages, state): (&Cover, u64, &[EventPage], StepState<'_>),
         mark: Option<&Advance<'_>>,
         (outbox, claimed): (&[OutboxEntry], &[angzarr_ports::Uuid]),
     ) -> Result<Stepped, StoreError> {
@@ -690,6 +687,7 @@ impl<S: Store> StorePort<'_, S> {
                 stream: StreamRef::try_from(stream)?,
                 expected,
                 pages,
+                snapshot: state.stored(),
             }),
         };
         let write = Write {
@@ -703,6 +701,7 @@ impl<S: Store> StorePort<'_, S> {
         let stepped = step_write(self.store, write).await?;
         if matches!(stepped, Stepped::Landed) {
             self.keep_typed(stream, pages, &staged);
+            self.keep_state(stream, state.snapshot);
             // Committed: the write stands whatever the publish answers.
             self.published(stream, pages).await;
         }

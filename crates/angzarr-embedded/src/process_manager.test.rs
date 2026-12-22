@@ -894,14 +894,6 @@ impl angzarr_ports::SnapshotStore for Unkept {
     ) -> Result<Option<crate::v1::Snapshot>, angzarr_ports::StoreError> {
         self.0.read_snapshot(stream).await
     }
-
-    async fn write_snapshot(
-        &self,
-        stream: angzarr_ports::StreamRef<'_>,
-        snapshot: &crate::v1::Snapshot,
-    ) -> Result<(), angzarr_ports::StoreError> {
-        self.0.write_snapshot(stream, snapshot).await
-    }
 }
 
 impl angzarr_ports::PositionStore for Unkept {
@@ -2666,8 +2658,7 @@ fn an_instances_snapshot_under_another_rules_version_is_not_offered() {
         rules_version: "2.0.0".to_string(),
     };
     let stream = instance(None);
-    store
-        .write_snapshot(sref(&stream), &snapshot)
+    angzarr_ports::contract::put_snapshot(&store, sref(&stream), &snapshot)
         .ready()
         .unwrap();
     run(&store, &registry, &log, AccountCmd::Deposit(5), 2);

@@ -191,8 +191,7 @@ fn a_snapshot_the_registry_does_not_take_is_skipped() {
         .unwrap()
         .unwrap();
     snapshot.state.as_mut().unwrap().type_url = "/toy.account.v9.Other".to_string();
-    store
-        .write_snapshot(sref(&cover("account", 1)), &snapshot)
+    angzarr_ports::contract::put_snapshot(&store, sref(&cover("account", 1)), &snapshot)
         .ready()
         .unwrap();
     let (stream, _) = Kernel::new(&registry)

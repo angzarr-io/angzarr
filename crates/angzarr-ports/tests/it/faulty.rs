@@ -9,7 +9,7 @@ compile_error!("FaultyStore's tests run on MemoryStore: run `just test` (every f
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use angzarr_ports::contract::{command, dead_letter, main_stream, page, snapshot};
+use angzarr_ports::contract::{command, dead_letter, main_stream, page, put_snapshot, snapshot};
 use angzarr_ports::faulty::{At, Fault, FaultyStore, PositionTouch, WriteRecord, INJECTED};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Purge;
@@ -421,8 +421,13 @@ async fn a_write_carrying_a_snapshot_fails_whole_as_its_snapshot_write_does() {
     append(&store, stream(), 0).await.unwrap();
     let (kept, pages) = (snapshot(1, "1.0.0"), [page(1, 6)]);
     let carrying = Write {
-        snapshot: Some(&kept),
-        ..Write::append("ledger", stream(), 1, &pages)
+        events: Some(angzarr_ports::Append {
+            stream: stream(),
+            expected: 1,
+            pages: &pages,
+            snapshot: Some(&kept),
+        }),
+        ..Write::by("ledger")
     };
     assert_eq!(store.write(carrying).await, Err(refused));
     assert_eq!(length(store.inner(), stream()).await, 1, "nothing landed");
@@ -469,8 +474,7 @@ async fn every_other_port_is_the_inner_stores() {
         })
         .await
         .unwrap();
-    store
-        .write_snapshot(stream(), &snapshot(0, "1.0.0"))
+    put_snapshot(&store, stream(), &snapshot(0, "1.0.0"))
         .await
         .unwrap();
     assert_ne!(store.change_token().await.unwrap(), token);

@@ -10,7 +10,7 @@ use std::borrow::Cow;
 use angzarr_ports::angzarr_proto::v1::{EditionSummary, EventPage};
 use angzarr_ports::contract::{
     append, command, created_page, edition_stream, ended_meta, ended_page, entry_in, event_ref,
-    fork, main_stream, mark, page, put,
+    fork, main_stream, mark, page, put, put_snapshot,
 };
 use angzarr_ports::{
     Changed, Changes, CommitNotify, EditionKnown, Editions, EventStore, Outbox, PositionKey,
@@ -214,8 +214,7 @@ async fn an_end_keeps_the_neighbours_of_its_edition() {
         if s.edition.is_some() {
             fork(&store, s).await;
         }
-        store
-            .write_snapshot(s, &angzarr_ports::contract::snapshot(0, "v"))
+        put_snapshot(&store, s, &angzarr_ports::contract::snapshot(0, "v"))
             .await
             .unwrap();
         put(&store, key("a", s), 1).await.unwrap();

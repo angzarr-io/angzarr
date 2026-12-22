@@ -12,10 +12,11 @@ use angzarr_ports::angzarr_proto::v1::{
 };
 use angzarr_ports::angzarr_proto::v1::{ClientCause, CommandCause, Sequence};
 use angzarr_ports::angzarr_proto::Any;
+use angzarr_ports::contract::put_snapshot;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Mark, Migration,
-    Migrations, OutboxEntry, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write,
+    Migrations, OutboxEntry, StoreError, StreamRef, Uuid, Watch, Write,
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
 use coded_diagnostic::{Arg, Diagnostic as _};
@@ -111,7 +112,7 @@ async fn store() -> MemoryStore {
         state: Some(origin("state")),
         rules_version: "markup-1".to_string(),
     };
-    store.write_snapshot(stream(), &snapshot).await.unwrap();
+    put_snapshot(&store, stream(), &snapshot).await.unwrap();
     store
 }
 

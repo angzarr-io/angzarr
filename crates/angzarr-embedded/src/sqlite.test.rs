@@ -24,7 +24,7 @@ use crate::v1::{
 use crate::{
     pack, Aggregate, Answer, Any, EventStore, Failure, Handled, Kernel, KernelError,
     MemoryDeadLetters, Payload, PayloadError, PositionKey, PositionStore, Recovery, Registry,
-    Sampled, SnapshotStore, State, StoreError, Stream, StreamRef, Timestamp, Upcaster,
+    Sampled, State, StoreError, Stream, StreamRef, Timestamp, Upcaster,
 };
 
 /// A message in `tally.v1`.
@@ -391,7 +391,9 @@ async fn a_snapshot_at_or_past_the_head_is_not_used() {
             rules_version: "v1".to_string(),
         };
         let at = StreamRef::try_from(&stream).unwrap();
-        store.write_snapshot(at, &ahead).await.unwrap();
+        angzarr_ports::contract::put_snapshot(&store, at, &ahead)
+            .await
+            .unwrap();
         for (id, head) in [(3, 3), (4, 4)] {
             let handled = handle::<Tally>(&store, &registry, add(stream.clone(), id, 10))
                 .await

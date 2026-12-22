@@ -859,6 +859,7 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             stream,
             expected,
             pages,
+            snapshot: _,
         } = append;
         let actual = self.head(stream).await?.next_sequence;
         let creates = pages.first().is_some_and(is_fork);
@@ -953,8 +954,9 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
     }
 
     /// The stream part of a write: admitted, the step's positions checked
-    /// against the edition they name, the pages inserted, the stream
-    /// touched. The appended stream's new length.
+    /// against the edition they name, the pages inserted, the stream's
+    /// snapshot replaced by the one it carries, the stream touched. The
+    /// appended stream's new length.
     async fn land(&mut self, write: &Write<'_>) -> Result<Option<u64>, StoreError> {
         let admitted = match write.events {
             Some(append) => Some((append, self.admit(append).await?)),
@@ -968,6 +970,11 @@ impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
             return Ok(None);
         };
         let next = (self.insert(append.stream, append.expected, append.pages)).await?;
+        if let Some(snapshot) = append.snapshot {
+            let cover = append.stream.to_cover();
+            let upsert = statements::upsert_snapshot::<SqliteDialect>(&cover, snapshot)?;
+            self.execute(upsert).await?;
+        }
         if !append.pages.is_empty() {
             self.touch(append.stream, false).await?;
         }
@@ -1407,7 +1414,7 @@ impl EventStore for SqliteStore {
 
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
-    /// lock, its pages inserted, the
+    /// lock, its pages inserted and its snapshot replaced, the
     /// positions upserted, the outbox entries it claims cleared (each still
     /// pending, or the write is refused), the outbox entries it clears
     /// cleared and then its own, its owner's letters it removes removed, and its dead letters
@@ -1477,24 +1484,6 @@ impl EventStore for SqliteStore {
 impl SnapshotStore for SqliteStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.conn.exec().await?.read_snapshot(stream).await
-    }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        let cover = stream.to_cover();
-        let written = self
-            .conn
-            .exec()
-            .await?
-            .execute(statements::upsert_snapshot::<SqliteDialect>(
-                &cover, snapshot,
-            )?)
-            .await
-            .map(drop);
-        self.pushed(written)
     }
 }
 

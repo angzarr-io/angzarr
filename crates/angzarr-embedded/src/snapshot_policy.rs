@@ -14,13 +14,16 @@
 //!   policy: angzarr-ports' `SnapshotStore` keeps the snapshot written
 //!   last, each write replacing the one before.
 //!
-//! A snapshot is a cache: the events are committed before it is written,
-//! and one the load cannot use (its state type or rules version not the
+//! A snapshot that is due is written with its events, in the step's one
+//! write ([`angzarr_ports::Append::snapshot`]), so a store that refuses
+//! it refuses the step. It is a cache still: one the load cannot use (its state type or rules version not the
 //! registered ones: [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable))
 //! counts as none, so the next write that is due replaces it.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU64;
+
+use angzarr_proto::v1::Snapshot;
 
 /// The kernel's snapshot storage policy: how many events an aggregate's
 /// stream gains between the snapshots written of it, by aggregate, with one
@@ -33,6 +36,30 @@ pub struct SnapshotPolicy {
 
 /// The default policy: a snapshot at every write, of every aggregate.
 pub(crate) static EVERY_WRITE: SnapshotPolicy = SnapshotPolicy::every_write();
+
+/// The state a step's events leave its stream in, in snapshot form, as the
+/// policy judged it before the step's write.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StepState<'a> {
+    /// The state, when the component offers one: what the state cache keeps
+    /// once the write lands.
+    pub(crate) snapshot: Option<&'a Snapshot>,
+    /// Whether the policy says to store it with the step's events.
+    due: bool,
+}
+
+impl<'a> StepState<'a> {
+    /// No state offered: a step of no event, or a component with none.
+    pub(crate) const NONE: StepState<'static> = StepState {
+        snapshot: None,
+        due: false,
+    };
+
+    /// The snapshot the step's write carries: the state, when it is due.
+    pub(crate) fn stored(self) -> Option<&'a Snapshot> {
+        self.snapshot.filter(|_| self.due)
+    }
+}
 
 impl Default for SnapshotPolicy {
     fn default() -> Self {
@@ -73,10 +100,24 @@ impl SnapshotPolicy {
             .unwrap_or(self.every)
     }
 
+    /// `snapshot`, the state a step's events leave its `aggregate` stream
+    /// in, judged ([`SnapshotPolicy::due`]) before the step's write.
+    pub(crate) fn judged<'a>(
+        &self,
+        aggregate: &str,
+        since: Option<u64>,
+        snapshot: Option<&'a Snapshot>,
+    ) -> StepState<'a> {
+        StepState {
+            snapshot,
+            due: snapshot.is_some_and(|s| self.due(aggregate, since, s.plain_sequence())),
+        }
+    }
+
     /// Whether a snapshot of an `aggregate` stream at `sequence`, a write's
     /// last event, is written, given the sequence of the snapshot the
     /// write's load started from (`None`: it started from none).
-    pub(crate) fn due(&self, aggregate: &str, since: Option<u64>, sequence: u64) -> bool {
+    fn due(&self, aggregate: &str, since: Option<u64>, sequence: u64) -> bool {
         let gained = match since {
             Some(since) => sequence.saturating_sub(since),
             None => sequence.saturating_add(1),
