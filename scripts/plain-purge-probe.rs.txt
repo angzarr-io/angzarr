@@ -15,7 +15,7 @@
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use angzarr_embedded::angzarr_ports::Uuid;
+use angzarr_embedded::angzarr_ports::{Append, Uuid};
 use angzarr_embedded::v1::event_meta::Causation;
 use angzarr_embedded::v1::{
     command_cause, event_page, ClientCause, CommandCause, Cover, EventMeta, EventPage, Sequence,
@@ -87,13 +87,22 @@ async fn held(store: &SqliteStore, stream: StreamRef<'_>) -> Result<Held, StoreE
     Ok((read.pages, read.next_sequence, snapshot))
 }
 
-/// Give `stream` its history: two events and a snapshot.
+/// Give `stream` its history: two events and their snapshot, in one write.
 async fn written(store: &SqliteStore, stream: StreamRef<'_>) -> Result<Held, StoreError> {
     let pages: Vec<EventPage> = (0..HEAD).map(page).collect();
+    let snapshot = snapshot();
+    let events = Append {
+        stream,
+        expected: 0,
+        pages: &pages,
+        snapshot: Some(&snapshot),
+    };
     store
-        .write(Write::append(AGGREGATE, stream, 0, &pages))
+        .write(Write {
+            events: Some(events),
+            ..Write::by(AGGREGATE)
+        })
         .await?;
-    store.write_snapshot(stream, &snapshot()).await?;
     held(store, stream).await
 }
 
