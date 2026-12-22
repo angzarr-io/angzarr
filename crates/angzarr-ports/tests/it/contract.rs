@@ -21,8 +21,8 @@
 //!   A process manager keeps a position per stream it consumes, as a
 //!   policy does, moved in the same write as its events and outputs.
 //! - **RULED(5) Snapshots** are a separate `SnapshotStore`, last written
-//!   kept, the caller judging; written by their own call, never in a write
-//!   (re-affirmed 2026-10-28: U2 rejected).
+//!   kept, the caller judging; a snapshot is written in the write of the
+//!   events it is taken after, landing with them or not at all.
 //! - **RULED(6) Positions** are the next sequence, `u64`, 0 when never
 //!   written.
 //! - **RULED(7, 8, 18, A, U1) NO UNIT OF WORK** (the owner, 2026-10-28:
@@ -40,7 +40,8 @@
 //! - **RULED(9) No commit position.** angzarr has no global or
 //!   store-wide position: ordering is per stream (decision 14.35).
 //! - **RULED(10) Purge** is opt-in, its own call, and deletes a stream's
-//!   events, snapshot, command ids and dead letters but KEEPS the stream: it
+//!   events, snapshot, command ids, dead letters and every reactor's state
+//!   on it (spec 14.181) but KEEPS the stream: it
 //!   appends ONE tombstone (`angzarr_ports::tombstone::StreamClosed`) at the
 //!   next sequence, so sequences never restart, the stream stays listed, a
 //!   later write continues after the tombstone, and readers fold it as an

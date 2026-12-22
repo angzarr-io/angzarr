@@ -2509,12 +2509,11 @@ impl SnapshotStore for Counted {
         self.inner.read_snapshot(stream).await
     }
 
-    async fn write_snapshot(
+    async fn read_reactor_state(
         &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.inner.write_snapshot(stream, snapshot).await
+        key: angzarr_ports::PositionKey<'_>,
+    ) -> Result<Option<Snapshot>, StoreError> {
+        self.inner.read_reactor_state(key).await
     }
 }
 

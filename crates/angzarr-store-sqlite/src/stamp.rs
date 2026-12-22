@@ -1,12 +1,14 @@
 //! The wire stamp (decision 14.113, docs/design/wire-versioning.md in
-//! angzarr-project): the version of the wire package that wrote each page
-//! and snapshot, and the store's `wire_stamp` row of the oldest and newest.
+//! angzarr-project): the version of the wire package that wrote each page,
+//! snapshot and reactor's state, and the store's `wire_stamp` row of the oldest and newest.
 //!
 //! Migration 0009 adds the columns, marking every row it finds unstamped;
 //! [`backfill`] then runs once, under the migration's lock, and classifies
 //! each row by the shape of its bytes ([`wire::shape_of_page`]), marks it,
 //! and inserts the stamp. A store whose rows fit no shape is refused and the
-//! migration, being one transaction, leaves it as it was. [`survey`] is the
+//! migration, being one transaction, leaves it as it was. Reactors' states
+//! (migration 0019) are younger than the stamp: each is written stamped, so
+//! the backfill has none to mark. [`survey`] is the
 //! same classification without the writes, for a caller that asks first.
 
 use std::collections::BTreeMap;
@@ -17,12 +19,13 @@ use angzarr_ports::{StoreError, WireStamp, WireVersion};
 use prost::Message;
 use sea_query::Iden;
 use sea_query_sqlx::SqlxBinder;
-use sqlx::sqlite::SqliteConnection;
+use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::{Connection, Row};
 
 use crate::error::unavailable;
+use crate::schema::{KeepsSnapshots, ReactorStates, Snapshots};
 use crate::sqlite::SqliteDialect;
-use crate::statements::StoredKey;
+use crate::statements::{SnapshotKey, StoredKey};
 use crate::{rows, schema, statements};
 
 /// The migration that adds the stamp: once it is applied, a migration runs
@@ -46,6 +49,7 @@ pub struct ShapeCounts {
 pub struct WireDetected {
     pub pages: ShapeCounts,
     pub snapshots: ShapeCounts,
+    pub reactor_states: ShapeCounts,
     pub outbox: u64,
     pub dead_letters: u64,
     pub refusal: Option<StoreError>,
@@ -57,6 +61,7 @@ pub struct WireDetected {
 pub struct WireRewritten {
     pub pages: u64,
     pub snapshots: u64,
+    pub reactor_states: u64,
 }
 
 /// A row to mark `v0`: its table's key.
@@ -102,12 +107,71 @@ async fn rows_of(
     Ok(rows.unsigned_abs())
 }
 
-/// Classify every page and snapshot by shape, writing nothing. The first
+/// What [`survey_snapshots`] found in one table.
+#[derive(Default)]
+struct SnapshotsFound {
+    counts: ShapeCounts,
+    /// The streams whose row has the old shape.
+    legacy: Vec<StoredKey>,
+    /// Of the first row of no shape.
+    refusal: Option<StoreError>,
+}
+
+/// Classify every snapshot `T` keeps by shape: none for a store with no
+/// such table yet.
+async fn survey_snapshots<T: KeepsSnapshots>(
+    conn: &mut SqliteConnection,
+) -> Result<SnapshotsFound, StoreError> {
+    let mut found = SnapshotsFound::default();
+    if !has_table(conn, T::TABLE).await? {
+        return Ok(found);
+    }
+    let (sql, values) = statements::sqlite(&statements::stored_snapshots::<T>());
+    let rows = sqlx::query_with(sql, values)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+    for row in &rows {
+        let ((stream, _), bytes) = snapshot_row(row)?;
+        let shape = wire::shape_of_snapshot(&bytes);
+        count(&mut found.counts, shape);
+        match shape {
+            Shape::V0 => found.legacy.push(stream),
+            Shape::Unrecognised if found.refusal.is_none() => {
+                found.refusal = Some(StoreError::WireUnrecognised {
+                    table: T::TABLE.to_string(),
+                    stream: Box::new(cover_of(&stream)?),
+                    sequence: 0,
+                });
+            }
+            _ => {}
+        }
+    }
+    Ok(found)
+}
+
+/// The key and stored bytes of a row of one of the snapshots' statements.
+fn snapshot_row(row: &SqliteRow) -> Result<(SnapshotKey, Vec<u8>), StoreError> {
+    let aggregate: String = row.try_get(0).map_err(unavailable)?;
+    let edition: String = row.try_get(1).map_err(unavailable)?;
+    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
+    let reactor: String = row.try_get(3).map_err(unavailable)?;
+    let bytes: Vec<u8> = row.try_get(4).map_err(unavailable)?;
+    Ok((((aggregate, edition, root), reactor), bytes))
+}
+
+/// The stream at `key`.
+fn cover_of((aggregate, edition, root): &StoredKey) -> Result<Cover, StoreError> {
+    rows::cover::<SqliteDialect>(aggregate, edition.clone(), root)
+}
+
+/// Classify every page, snapshot and reactor's state by shape, writing nothing. The first
 /// refusal is kept (every row is still counted).
 pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, StoreError> {
     let mut detected = WireDetected {
         pages: ShapeCounts::default(),
         snapshots: ShapeCounts::default(),
+        reactor_states: ShapeCounts::default(),
         outbox: 0,
         dead_letters: 0,
         refusal: None,
@@ -158,31 +222,12 @@ pub(crate) async fn survey(conn: &mut SqliteConnection) -> Result<Surveyed, Stor
             _ => {}
         }
     }
-    let (sql, values) = statements::sqlite(&statements::stored_snapshots());
-    let snapshots = sqlx::query_with(sql, values)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    for row in &snapshots {
-        let aggregate: String = row.try_get(0).map_err(unavailable)?;
-        let edition: String = row.try_get(1).map_err(unavailable)?;
-        let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-        let bytes: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-        let shape = wire::shape_of_snapshot(&bytes);
-        count(&mut detected.snapshots, shape);
-        match shape {
-            Shape::V0 => legacy.push(Legacy::Snapshot((aggregate, edition, root))),
-            Shape::Unrecognised if detected.refusal.is_none() => {
-                let cover = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
-                detected.refusal = Some(StoreError::WireUnrecognised {
-                    table: "snapshots".to_string(),
-                    stream: Box::new(cover),
-                    sequence: 0,
-                });
-            }
-            _ => {}
-        }
-    }
+    let own = survey_snapshots::<Snapshots>(conn).await?;
+    let states = survey_snapshots::<ReactorStates>(conn).await?;
+    detected.snapshots = own.counts;
+    detected.reactor_states = states.counts;
+    detected.refusal = (detected.refusal).or(own.refusal).or(states.refusal);
+    legacy.extend(own.legacy.into_iter().map(Legacy::Snapshot));
     detected.outbox = rows_of(conn, schema::Outbox::Table).await?;
     detected.dead_letters = rows_of(conn, schema::DeadLetters::Table).await?;
     if detected.refusal.is_none()
@@ -275,8 +320,29 @@ pub(crate) async fn check(conn: &mut SqliteConnection) -> Result<(), StoreError>
     }
 }
 
-/// Re-encode every old page and snapshot as the current package, in one
-/// transaction, and raise the stamp's `oldest`.
+/// Re-encode every snapshot of `T` an older package wrote as the current
+/// one: how many.
+async fn rewrite_snapshots<T: KeepsSnapshots>(
+    conn: &mut SqliteConnection,
+) -> Result<u64, StoreError> {
+    let current = i64::from(WireVersion::CURRENT.0);
+    let (sql, values) = statements::sqlite(&statements::snapshots_not_of::<T>(current));
+    let rows = sqlx::query_with(sql, values)
+        .fetch_all(&mut *conn)
+        .await
+        .map_err(unavailable)?;
+    for row in &rows {
+        let (key, bytes) = snapshot_row(row)?;
+        let wire: i64 = row.try_get(5).map_err(unavailable)?;
+        let snapshot = rows::snapshot(&cover_of(&key.0)?, wire, &bytes)?;
+        let rewrite = statements::rewrite_snapshot::<T>(key, snapshot.encode_to_vec(), current);
+        run(conn, rewrite).await?;
+    }
+    Ok(rows.len() as u64)
+}
+
+/// Re-encode every old page, snapshot and reactor's state as the current
+/// package, in one transaction, and raise the stamp's `oldest`.
 pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten, StoreError> {
     let current = i64::from(WireVersion::CURRENT.0);
     let mut tx = conn
@@ -286,6 +352,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
     let mut done = WireRewritten {
         pages: 0,
         snapshots: 0,
+        reactor_states: 0,
     };
     let (sql, values) = statements::sqlite(&statements::pages_not_of(current));
     let pages = sqlx::query_with(sql, values)
@@ -306,24 +373,8 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         run(&mut tx, rewrite).await?;
         done.pages += 1;
     }
-    let (sql, values) = statements::sqlite(&statements::snapshots_not_of(current));
-    let snapshots = sqlx::query_with(sql, values)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(unavailable)?;
-    for row in &snapshots {
-        let aggregate: String = row.try_get(0).map_err(unavailable)?;
-        let edition: String = row.try_get(1).map_err(unavailable)?;
-        let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-        let bytes: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-        let wire: i64 = row.try_get(4).map_err(unavailable)?;
-        let cover: Cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-        let snapshot = rows::snapshot(&cover, wire, &bytes)?;
-        let key = (aggregate, edition, root);
-        let rewrite = statements::rewrite_snapshot(key, snapshot.encode_to_vec(), current);
-        run(&mut tx, rewrite).await?;
-        done.snapshots += 1;
-    }
+    done.snapshots = rewrite_snapshots::<Snapshots>(&mut tx).await?;
+    done.reactor_states = rewrite_snapshots::<ReactorStates>(&mut tx).await?;
     run(&mut tx, statements::raise_stamp(current)).await?;
     tx.commit().await.map_err(unavailable)?;
     Ok(done)

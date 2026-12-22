@@ -306,19 +306,18 @@ impl Run<'_> {
             let entries: Vec<OutboxEntry> = (managed.orders.iter())
                 .map(|order| entry(&manager.name, order))
                 .collect();
+            let snapshot = managed.snapshot.as_ref();
+            let state = (self.snapshots).judged(&instance.aggregate, since, snapshot);
             let wrote = port
                 .write_managed(
                     &manager.name,
-                    (&instance, head, &managed.pages),
+                    (&instance, head, &managed.pages, state),
                     position.first(),
                     (&entries, &[]),
                 )
                 .await;
             match wrote {
-                Ok(Stepped::Landed) => {
-                    let snapshot = managed.snapshot.clone();
-                    write_snapshot(port, &instance, snapshot, since, self.snapshots).await;
-                }
+                Ok(Stepped::Landed) => {}
                 // Another instance did the step: none of this one's relayed.
                 Ok(Stepped::Covered) => return Ok(()),
                 Err(e)
@@ -734,17 +733,15 @@ impl Run<'_> {
             let entries: Vec<OutboxEntry> = (managed.orders.iter())
                 .map(|order| entry(&manager.name, order))
                 .collect();
-            let events = (&instance, head, managed.pages.as_slice());
+            let snapshot = managed.snapshot.as_ref();
+            let state = (self.snapshots).judged(&instance.aggregate, since, snapshot);
+            let events = (&instance, head, managed.pages.as_slice(), state);
             let claimed = claim.map_or(&[][..], std::slice::from_ref);
             match port
                 .write_managed(&manager.name, events, None, (&entries, claimed))
                 .await
             {
-                Ok(Stepped::Landed) => {
-                    let snapshot = managed.snapshot.clone();
-                    write_snapshot(port, &instance, snapshot, since, self.snapshots).await;
-                }
-                Ok(Stepped::Covered) => {}
+                Ok(Stepped::Landed | Stepped::Covered) => {}
                 Err(e)
                     if matches!(e.first(), StoreError::Conflict { .. })
                         && races < self.retry.max_race_runs.get() =>

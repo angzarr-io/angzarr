@@ -20,10 +20,10 @@
 //! | Port | What it keeps | |
 //! |---|---|---|
 //! | [`EventStore`] | one append-only log of opaque pages per stream, the dedup lookups | base |
-//! | [`SnapshotStore`] | the snapshot last written per stream; the caller judges it | base |
+//! | [`SnapshotStore`] | the snapshot last written per stream, in the [`Write`] of its events, which the caller judges; and each reactor's state per stream it reacts to, kept apart from it | base |
 //! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
-//! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length, with the step's marks, outbox entries and dead letters; there is no unit of work | base |
-//! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
+//! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length and its snapshot when one is due, with the step's marks, reactor's state, outbox entries and dead letters; there is no unit of work | base |
+//! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream's history, its snapshot and every reactor's state on it, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
 //! | [`Editions`] | per-stream forks' administration: `ListEditions` and `EndEdition` | opt-in |
 //! | [`EditionKnown`] | does a fork of an edition exist: the one question a reader of editions asks, with no write; every [`Editions`] store has it | opt-in |
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |

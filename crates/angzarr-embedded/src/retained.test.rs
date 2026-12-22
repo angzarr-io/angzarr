@@ -97,6 +97,56 @@ async fn a_write_the_medium_refuses_is_kept_and_retried_until_it_lands() {
     assert!(!retention.start_retry(), "nothing kept, nothing to start");
 }
 
+/// Why (owner ruling, 2026-12-22): a snapshot and a reactor's state are
+/// parts of their one write. A write kept for its medium and redone
+/// without them lands events or a position whose state is lost, which the
+/// store would never have done.
+#[tokio::test]
+async fn a_kept_write_is_redone_with_its_snapshot_and_reactor_state() {
+    let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+    store.fail([Fault::Error(full()), Fault::Error(full())]);
+    let retention = Retention::new();
+    let retained = Retained::new(Arc::clone(&store), &retention);
+    let snapshot = Snapshot {
+        sequence: Some(Sequence::at(0)),
+        ..Snapshot::default()
+    };
+    let pages = [page(0, 7)];
+    let appends = Write {
+        events: Some(angzarr_ports::Append {
+            stream: stream(),
+            expected: 0,
+            pages: &pages,
+            snapshot: Some(&snapshot),
+        }),
+        ..Write::by("order")
+    };
+    assert_eq!(retained.write(appends).await, Err(full()));
+    let marks = [Mark {
+        stream: stream(),
+        expected: 0,
+        next: 1,
+    }];
+    let reacted = Write {
+        reactor_state: Some((stream(), &snapshot)),
+        ..Write::marks("order-mailer", &marks)
+    };
+    assert_eq!(retained.write(reacted).await, Err(full()));
+    let waited = Waited::default();
+    retention.retry(&*store, &waited, BACKOFF, None).await;
+    assert_eq!(landed(&store).await, 1, "its events landed");
+    let key = PositionKey {
+        handler: "order-mailer",
+        stream: stream(),
+    };
+    let held = store.inner();
+    assert_eq!(held.position(key).await, Ok(1), "its position landed");
+    let kept = held.read_snapshot(stream()).await;
+    assert_eq!(kept, Ok(Some(snapshot.clone())), "its snapshot with them");
+    let state = held.read_reactor_state(key).await;
+    assert_eq!(state, Ok(Some(snapshot)), "the reactor's state with it");
+}
+
 /// C-1188: the caller resends the command it was answered UNAVAILABLE for;
 /// the resend lands first. The kept write, retried, finds the command
 /// landed and is dropped: the events are never applied twice.

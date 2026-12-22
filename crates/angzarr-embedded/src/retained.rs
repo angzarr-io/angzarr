@@ -47,7 +47,7 @@ use angzarr_proto::v1::{Cover, EventPage, Snapshot};
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeptWrite {
     owner: String,
-    events: Option<(Cover, u64, Vec<EventPage>)>,
+    events: Option<KeptAppend>,
     marks: Vec<(Cover, u64, u64)>,
     outbox: Vec<OutboxEntry>,
     cleared: Vec<Uuid>,
@@ -56,6 +56,16 @@ pub struct KeptWrite {
     removed_letters: Vec<LetterId>,
     parks: Vec<(Cover, usize)>,
     feed_parks: Vec<KeptFeedPark>,
+    reactor_state: Option<(Cover, Snapshot)>,
+}
+
+/// A write's events ([`Append`]), owned.
+#[derive(Clone, Debug, PartialEq)]
+struct KeptAppend {
+    stream: Cover,
+    expected: u64,
+    pages: Vec<EventPage>,
+    snapshot: Option<Snapshot>,
 }
 
 /// A write's feed park ([`angzarr_ports::FeedPark`]), owned.
@@ -72,12 +82,11 @@ impl KeptWrite {
     pub fn of(write: &Write<'_>) -> KeptWrite {
         KeptWrite {
             owner: write.owner.to_string(),
-            events: (write.events).map(|append| {
-                (
-                    append.stream.to_cover(),
-                    append.expected,
-                    append.pages.to_vec(),
-                )
+            events: (write.events).map(|append| KeptAppend {
+                stream: append.stream.to_cover(),
+                expected: append.expected,
+                pages: append.pages.to_vec(),
+                snapshot: append.snapshot.cloned(),
             }),
             marks: (write.marks.iter())
                 .map(|mark| (mark.stream.to_cover(), mark.expected, mark.next))
@@ -98,6 +107,8 @@ impl KeptWrite {
                     letter: park.letter,
                 })
                 .collect(),
+            reactor_state: (write.reactor_state)
+                .map(|(stream, state)| (stream.to_cover(), state.clone())),
         }
     }
 
@@ -105,7 +116,7 @@ impl KeptWrite {
     /// caller's resend would land again. `None` for a write of no event,
     /// or of events no command or fact caused.
     fn cause(&self) -> Option<(&Cover, Uuid)> {
-        let (stream, _, pages) = self.events.as_ref()?;
+        let KeptAppend { stream, pages, .. } = self.events.as_ref()?;
         let page = pages.first()?;
         let id = match page.meta.as_ref()?.causation.as_ref()? {
             Causation::Command(cause) => cause.command_id.as_ref(),
@@ -133,10 +144,11 @@ impl KeptWrite {
             })
             .collect::<Result<_, StoreError>>()?;
         let events = match &self.events {
-            Some((stream, expected, pages)) => Some(Append {
-                stream: StreamRef::try_from(stream)?,
-                expected: *expected,
-                pages,
+            Some(append) => Some(Append {
+                stream: StreamRef::try_from(&append.stream)?,
+                expected: append.expected,
+                pages: &append.pages,
+                snapshot: append.snapshot.as_ref(),
             }),
             None => None,
         };
@@ -167,6 +179,10 @@ impl KeptWrite {
             removed_letters: &self.removed_letters,
             parks: &parks,
             feed_parks: &feed_parks,
+            reactor_state: match &self.reactor_state {
+                Some((stream, state)) => Some((StreamRef::try_from(stream)?, state)),
+                None => None,
+            },
         };
         match hook {
             Some(hook) => store.write_hooked(write, hook).await,
@@ -408,12 +424,11 @@ impl<S: SnapshotStore> SnapshotStore for Retained<'_, S> {
         self.store.read_snapshot(stream).await
     }
 
-    async fn write_snapshot(
+    async fn read_reactor_state(
         &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.store.write_snapshot(stream, snapshot).await
+        key: PositionKey<'_>,
+    ) -> Result<Option<Snapshot>, StoreError> {
+        self.store.read_reactor_state(key).await
     }
 }
 

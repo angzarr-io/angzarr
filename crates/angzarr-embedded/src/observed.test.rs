@@ -1,7 +1,7 @@
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{Cause, EventStore, StoreError, StreamRef, Uuid, Write};
+use angzarr_ports::{Cause, EventStore, SnapshotStore, StoreError, StreamRef, Uuid, Write};
 use angzarr_proto::v1::RuntimeCondition;
 
 use super::Observed;
@@ -219,6 +219,24 @@ impl Refusing {
     }
 }
 
+impl SnapshotStore for Refusing {
+    async fn read_snapshot(
+        &self,
+        stream: StreamRef<'_>,
+    ) -> Result<Option<angzarr_proto::v1::Snapshot>, StoreError> {
+        self.refused()?;
+        self.store.read_snapshot(stream).await
+    }
+
+    async fn read_reactor_state(
+        &self,
+        key: angzarr_ports::PositionKey<'_>,
+    ) -> Result<Option<angzarr_proto::v1::Snapshot>, StoreError> {
+        self.refused()?;
+        self.store.read_reactor_state(key).await
+    }
+}
+
 impl angzarr_ports::Outbox for Refusing {
     async fn pending(&self, limit: usize) -> Result<Vec<angzarr_ports::OutboxEntry>, StoreError> {
         self.refused()?;
@@ -375,6 +393,28 @@ async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
         assert!(bus_read(&store, read).await, "{read:?} answered");
         assert!(conditions.readiness().conditions.is_empty(), "{read:?}");
     }
+}
+
+/// WHY: a step reads its reactor's state before it answers. A medium that
+/// refuses that read, unobserved, leaves a runtime that can run no reactor
+/// reporting ready; one answered clears it, as every read does.
+#[tokio::test]
+async fn a_reactors_state_the_medium_refuses_sets_unreadable_until_one_is_answered() {
+    let (store, conditions) = observed_shared();
+    let key = angzarr_ports::PositionKey {
+        handler: "mailer",
+        stream: StreamRef::main("order", Uuid::from_bytes([1; 16])),
+    };
+    let refusal = StoreError::unwritable(cause());
+    store.inner().refuse(Some(refusal.clone()));
+    assert_eq!(store.read_reactor_state(key).await, Err(refusal));
+    assert_eq!(
+        conditions.readiness().conditions,
+        vec![RuntimeCondition::StoreUnreadable as i32]
+    );
+    store.inner().refuse(None);
+    assert_eq!(store.read_reactor_state(key).await, Ok(None));
+    assert!(conditions.readiness().conditions.is_empty());
 }
 
 /// Decision 14.164 (`health.md` §4): the relay's clear of what it

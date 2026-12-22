@@ -13,12 +13,13 @@ use angzarr_ports::angzarr_proto::v1::{
     UndecodablePayload,
 };
 use angzarr_ports::angzarr_proto::Any;
+use angzarr_ports::contract::put_snapshot;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     AppliedMigration, DeadLetter, DeadLetterAt, DeadLetterStore, EventStore, Export, ExportRow,
-    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park, Replay,
-    ReplayOutcome, ReplayWarning, SnapshotStore, StoreError, StreamRef, Suspension, Uuid, Write,
-    NO_ORIGIN,
+    Import, ImportRow, Imported, KeptLetter, LetterId, Mark, Migration, Migrations, Park,
+    PositionKey, Replay, ReplayOutcome, ReplayWarning, SnapshotStore, StoreError, StreamRef,
+    Suspension, Uuid, Write, NO_ORIGIN,
 };
 use angzarr_store_transfer::generations::{LeftOut, Omission};
 use angzarr_store_transfer::{
@@ -71,8 +72,17 @@ fn page(sequence: u64) -> EventPage {
     }
 }
 
+/// The state the source's `projector` keeps on [`stream`].
+fn reactor_state() -> Snapshot {
+    Snapshot {
+        sequence: Some(Sequence::at(1)),
+        state: Some(origin("reactor")),
+        rules_version: "markup-2".to_string(),
+    }
+}
+
 /// A store of every kind of row a file holds: pages, a snapshot, a
-/// position, a dead letter.
+/// position, a reactor's state, a dead letter.
 async fn source() -> MemoryStore {
     let store = MemoryStore::new();
     let pages = [page(0), page(1), page(2)];
@@ -96,6 +106,7 @@ async fn source() -> MemoryStore {
     store
         .write(Write {
             marks: &positions,
+            reactor_state: Some((stream(), &reactor_state())),
             dead_letters: &letters,
             ..Write::append("projector", stream(), 0, &pages)
         })
@@ -106,7 +117,7 @@ async fn source() -> MemoryStore {
         state: Some(origin("state")),
         rules_version: "markup-1".to_string(),
     };
-    store.write_snapshot(stream(), &snapshot).await.unwrap();
+    put_snapshot(&store, stream(), &snapshot).await.unwrap();
     store
 }
 
@@ -156,6 +167,7 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
             pages: 3,
             snapshots: 1,
             positions: 1,
+            reactor_states: 1,
             dead_letters: 1,
             suspensions: 0,
         }
@@ -165,7 +177,63 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
         target.read(stream(), 0, None).await.unwrap().pages,
         [page(0), page(1), page(2)]
     );
+    let reactor = PositionKey {
+        handler: "projector",
+        stream: stream(),
+    };
+    assert_eq!(
+        target.read_reactor_state(reactor).await,
+        Ok(Some(reactor_state()))
+    );
     assert_eq!(exported(&target).await, original);
+}
+
+/// WHY: a reactor's state lost from a file leaves the reactor going on from
+/// nothing in the store it lands in: the end counts each stream's, so a
+/// file whose states are not what it counts is refused naming the stream.
+#[tokio::test]
+async fn a_file_whose_reactors_states_differ_from_its_end_is_refused() {
+    let mut whole = lines(&exported(&source().await).await);
+    let end = whole.last_mut().unwrap();
+    assert_eq!(end["end"]["streams"][0]["reactorStates"], json!("1"));
+    end["end"]["streams"][0]["reactorStates"] = json!("2");
+    let refused = check(file(&whole).as_slice(), &pool());
+    assert!(
+        matches!(refused, Err(ImportError::CountsDiffer { .. })),
+        "{refused:?}"
+    );
+}
+
+/// WHY: a file already exported at version 6 is somebody's store: it holds
+/// no reactor's state, and must still land, whole, in this build.
+#[tokio::test]
+async fn a_version_6_file_imports_with_no_reactors_state() {
+    let whole = before_reactors_states(6, lines(&exported(&source().await).await));
+    let target = MemoryStore::new();
+    let report = import(&target, &pool(), file(&whole).as_slice())
+        .await
+        .unwrap();
+    assert_eq!((report.from, report.applied.as_slice()), (6, &[6][..]));
+    let landed = report.imported;
+    assert_eq!(
+        (landed.pages, landed.snapshots, landed.positions),
+        (3, 1, 1)
+    );
+    assert_eq!((landed.reactor_states, landed.dead_letters), (0, 1));
+}
+
+/// `lines`, a current file, as a file of `version` (6 or below) spells it:
+/// its header's version, and no reactor's state, held or counted.
+fn before_reactors_states(version: u32, mut lines: Vec<Value>) -> Vec<Value> {
+    lines[0]["header"]["schema_version"] = json!(version);
+    lines.retain(|line| line.get("reactorState").is_none());
+    let records = lines.len() - 2;
+    let end = &mut lines.last_mut().unwrap()["end"];
+    end["records"] = json!(records.to_string());
+    for stream in end["streams"].as_array_mut().unwrap() {
+        stream.as_object_mut().unwrap().remove("reactorStates");
+    }
+    lines
 }
 
 /// The version 1 file of a store at angzarr `82f01b8`: a page at 0 (no
@@ -201,7 +269,7 @@ async fn a_version_1_file_imports_stepped_with_what_has_no_counterpart_left_out(
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (1, SCHEMA_VERSION, &[1, 2, 3, 4, 5][..])
+        (1, SCHEMA_VERSION, &[1, 2, 3, 4, 5, 6][..])
     );
     assert_eq!(
         report.left_out,
@@ -241,7 +309,7 @@ async fn a_file_whose_header_names_no_version_imports_as_version_1() {
     let report = check(file(&lines).as_slice(), &pool()).unwrap();
     assert_eq!(
         (report.from, report.applied.as_slice()),
-        (1, &[1, 2, 3, 4, 5][..])
+        (1, &[1, 2, 3, 4, 5, 6][..])
     );
 }
 
@@ -265,13 +333,13 @@ async fn a_current_file_whose_header_names_no_version_is_refused_by_the_version_
 /// is parsed, never as a record this build cannot read.
 #[tokio::test]
 async fn a_newer_file_is_refused_naming_both_versions_before_any_record() {
-    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":7}}\n{\"garbage\":1}\n";
+    let newer = b"{\"header\":{\"format\":\"angzarr-store-jsonl\",\"schema_version\":8}}\n{\"garbage\":1}\n";
     assert_eq!(
         check(&newer[..], &pool()),
         Err(ImportError::Migrate {
             line: 1,
             cause: MigrateError::TooNew {
-                found: 7,
+                found: 8,
                 current: SCHEMA_VERSION
             }
         })
@@ -355,7 +423,7 @@ async fn an_upgraded_file_is_current_and_reimports_with_no_step() {
     let upgraded = upgrade(old.as_slice(), &pool(), &mut out).unwrap();
     assert_eq!(
         (upgraded.from, upgraded.applied.as_slice()),
-        (1, &[1, 2, 3, 4, 5][..])
+        (1, &[1, 2, 3, 4, 5, 6][..])
     );
     assert_eq!(old, before, "the input is read, never written");
     let header = &lines(&out)[0]["header"];
@@ -390,7 +458,7 @@ async fn a_tombstone_of_the_ports_type_in_a_version_3_file_is_read_as_the_specs(
         whole[1]["page"]["page"]["event"]["@type"],
         json!("/io.angzarr.v1.StreamClosed")
     );
-    whole[0]["header"]["schema_version"] = json!(3);
+    whole = before_reactors_states(3, whole);
     whole[1]["page"]["page"]["event"]["@type"] = json!("/angzarr.ports.v1.StreamClosed");
     let loaded = check(file(&whole).as_slice(), &pool()).unwrap();
     let ImportRow::Page { page, .. } = &loaded.rows[0] else {
@@ -597,6 +665,7 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
             "page",
             "snapshot",
             "position",
+            "reactorState",
             "deadLetter",
             "suspension",
             "suspension",
@@ -605,17 +674,17 @@ async fn a_suspension_crosses_with_the_store_and_exports_back_to_its_own_bytes()
         "after the streams, before the end"
     );
     assert_eq!(
-        records[7],
+        records[8],
         json!({"suspension": {"aggregate": "payments"}}),
         "every root, every handler: neither named; in their order"
     );
-    let named = &records[8]["suspension"];
+    let named = &records[9]["suspension"];
     assert_eq!(named["aggregate"], json!("tasks"));
     assert_eq!(named["component"], json!("projector"));
     assert_eq!(named["root"], records[1]["page"]["cover"]["root"]);
     assert_eq!(
-        records[9]["end"]["records"],
-        json!("8"),
+        records[10]["end"]["records"],
+        json!("9"),
         "counted as records"
     );
     let target = Suspended::default();
@@ -660,7 +729,7 @@ async fn a_version_3_file_imports_through_its_steps() {
         .unwrap();
     assert_eq!(
         (report.from, report.to, report.applied.as_slice()),
-        (3, SCHEMA_VERSION, &[3, 4, 5][..])
+        (3, SCHEMA_VERSION, &[3, 4, 5, 6][..])
     );
     assert_eq!(report.imported.pages, 3);
     assert_eq!(report.imported.dead_letters, 1);
@@ -670,7 +739,7 @@ async fn a_version_3_file_imports_through_its_steps() {
 /// what this test holds: its header's version, and no letter's id or
 /// replays.
 fn written_at(version: u32, mut lines: Vec<Value>) -> Vec<Value> {
-    lines[0]["header"]["schema_version"] = json!(version);
+    lines = before_reactors_states(version, lines);
     for line in &mut lines {
         if let Some(letter) = line.get_mut("deadLetter").and_then(Value::as_object_mut) {
             letter.remove("id");
@@ -986,7 +1055,10 @@ async fn a_version_4_files_letters_import_with_ids_in_file_order() {
     let report = import(&target, &pool(), file(&whole).as_slice())
         .await
         .unwrap();
-    assert_eq!((report.from, report.applied.as_slice()), (4, &[4, 5][..]));
+    assert_eq!(
+        (report.from, report.applied.as_slice()),
+        (4, &[4, 5, 6][..])
+    );
     let landed = kept(&target).await;
     assert_eq!(
         landed.iter().map(|k| k.id).collect::<Vec<_>>(),

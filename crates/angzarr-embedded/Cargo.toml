@@ -94,9 +94,11 @@ purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite?/purg
 # `test-support`, its fixtures. The bus's tests run its instances
 # concurrently on tokio, each bounded by tokio's timer (`time`). `purge` is on
 # for the tests so the purge path is compiled, tested and mutated.
+# angzarr-ports' `contract` is for its `put_snapshot`, which puts a snapshot
+# in a test's store.
 [dev-dependencies]
 angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge"] }
-angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
+angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "contract"] }
 # The bus interface's conformance suite, run against the hosted bus.
 angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }

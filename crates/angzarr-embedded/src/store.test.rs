@@ -162,6 +162,7 @@ fn a_stale_append_whose_mark_another_instance_moved_past_is_covered() {
             stream,
             expected: 0,
             pages: &pages[..1],
+            snapshot: None,
         }),
         marks: &marks,
         dead_letters: &letters,
@@ -191,6 +192,7 @@ fn a_stale_append_whose_mark_nobody_moved_is_refused() {
             stream,
             expected: 0,
             pages: &pages[..1],
+            snapshot: None,
         }),
         marks: &marks,
         ..Write::by(READER)
@@ -355,6 +357,7 @@ fn a_covered_stale_append_is_logged_at_warn() {
             stream,
             expected: 0,
             pages: &pages[..1],
+            snapshot: None,
         }),
         marks: &marks,
         ..Write::by(READER)
@@ -563,7 +566,8 @@ fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothin
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let mut write = std::pin::pin!(logged.during(port.write(&account, 0, &pages, &[])));
+    let mut write =
+        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, StepState::NONE), &[])));
     assert!(poll_once(write.as_mut()).is_pending(), "its backoff waited");
     assert_eq!(
         crate::toys::pages(&store, &account),
@@ -603,7 +607,8 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let mut write = std::pin::pin!(logged.during(port.write(&account, 0, &pages, &[])));
+    let mut write =
+        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, StepState::NONE), &[])));
     for attempt in 1..=2 {
         assert!(
             poll_once(write.as_mut()).is_pending(),
@@ -669,7 +674,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
         &letters,
         Some(publishing(&broker, retry, &wait, &metrics)),
     );
-    let write = std::pin::pin!(port.write(&account, 0, &pages, &[]));
+    let write = std::pin::pin!(port.write(&account, 0, (&pages, StepState::NONE), &[]));
     let (answered, pending) = released(write, &wait);
     assert!(answered.is_ok(), "{answered:?}");
     assert_eq!(pending, 3, "one wait per retry");
@@ -697,7 +702,8 @@ fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let mut write = std::pin::pin!(logged.during(port.write(&account, 0, &pages, &[])));
+    let mut write =
+        std::pin::pin!(logged.during(port.write(&account, 0, (&pages, StepState::NONE), &[])));
     let Poll::Ready(answered) = poll_once(write.as_mut()) else {
         panic!("published at once");
     };
@@ -725,7 +731,12 @@ fn a_process_managers_publish_given_up_is_reported_once() {
     let publish = publishing(&broker, two_retries(), &wait, &metrics);
     let mut port = StorePort::new(&store, &letters, Some(publish));
     let logged = crate::testing::Logged::new();
-    let managed = port.write_managed(READER, (&account, 0, &pages), None, (&[], &[]));
+    let managed = port.write_managed(
+        READER,
+        (&account, 0, &pages, StepState::NONE),
+        None,
+        (&[], &[]),
+    );
     let write = std::pin::pin!(logged.during(managed));
     let (stepped, pending) = released(write, &wait);
     assert!(matches!(stepped, Ok(Stepped::Landed)), "{stepped:?}");

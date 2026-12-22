@@ -292,6 +292,7 @@ impl<'s, E, S: EventStore> Reference<'s, E, S> {
                 stream: sref,
                 expected: head,
                 pages: &page,
+                snapshot: None,
             }),
             marks: &keyed,
             ..Write::by(name)

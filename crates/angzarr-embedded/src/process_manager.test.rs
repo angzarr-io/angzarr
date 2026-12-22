@@ -895,12 +895,11 @@ impl angzarr_ports::SnapshotStore for Unkept {
         self.0.read_snapshot(stream).await
     }
 
-    async fn write_snapshot(
+    async fn read_reactor_state(
         &self,
-        stream: angzarr_ports::StreamRef<'_>,
-        snapshot: &crate::v1::Snapshot,
-    ) -> Result<(), angzarr_ports::StoreError> {
-        self.0.write_snapshot(stream, snapshot).await
+        key: angzarr_ports::PositionKey<'_>,
+    ) -> Result<Option<crate::v1::Snapshot>, angzarr_ports::StoreError> {
+        self.0.read_reactor_state(key).await
     }
 }
 
@@ -2507,6 +2506,112 @@ fn a_process_managers_state_is_snapshotted_and_offered_with_its_next_step() {
     assert_eq!(stored.map(|s| s.plain_sequence()), Some(2));
 }
 
+/// `onboarding` keeping its state, over a store that fails what the test
+/// says, snapshotted once its instance gains `events` events (every other
+/// aggregate never here), its latest states in `cache`: `payloads`
+/// handled, each as [`run`] handles one.
+fn run_snapshotting(
+    store: &angzarr_ports::faulty::FaultyStore<MemoryStore>,
+    cache: &crate::StateCache,
+    events: u64,
+    payloads: &[AccountCmd],
+) {
+    let answers = Answers {
+        keeps_state: true,
+        ..Answers::default()
+    };
+    let (registry, _handed) = registered(OPENED, answers);
+    let of = |n| std::num::NonZeroU64::new(n).unwrap();
+    let policy = crate::SnapshotPolicy::every(of(1000)).aggregate(NAME, of(events));
+    let kernel = crate::Driven::new(
+        Kernel::new(&registry)
+            .on_retryable(no_retries())
+            .snapshot_policy(&policy)
+            .state_cache(cache.clone()),
+    );
+    for (n, payload) in (1..).zip(payloads) {
+        let book = to_account(payload.clone(), n, None);
+        let _answered = kernel
+            .handle::<Account, _>(store, book, &at(n as i64))
+            .ready();
+    }
+}
+
+/// Why (owner ruling, 2026-12-22): a process manager's step is one write
+/// (decision 14.118), its due snapshot in it: one written after it can be
+/// lost between the two. The write that appends the event holds the
+/// snapshot when the policy says it is due, and none otherwise.
+#[test]
+fn a_process_managers_due_snapshot_is_in_its_steps_one_write() {
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    let cache = crate::StateCache::new(0);
+    let payloads = [
+        AccountCmd::Open,
+        AccountCmd::Deposit(5),
+        AccountCmd::Deposit(6),
+    ];
+    run_snapshotting(&store, &cache, 2, &payloads);
+    let steps: Vec<_> = (store.writes().into_iter())
+        .filter_map(|w| {
+            let (stream, events) = w.wrote?;
+            let moved = w.positions.first().map(|(_, _, next)| *next);
+            let at = w.snapshot.map(|s| s.plain_sequence());
+            (stream == instance(None)).then_some((events, moved, at))
+        })
+        .collect();
+    assert_eq!(
+        steps,
+        [
+            (1, Some(1), None),
+            (1, Some(2), Some(1)),
+            (1, Some(3), None)
+        ],
+        "one write a step: its event, its position, and its snapshot when due"
+    );
+}
+
+/// Why (owner ruling, 2026-12-22): a process manager's snapshot that
+/// cannot be written fails its whole step. No event lands, its position
+/// stays before the trigger so the trigger is handled again, no output is
+/// owed or sent, and the state cache holds nothing of a step that never
+/// committed.
+#[test]
+fn a_process_managers_snapshot_that_cannot_be_written_fails_its_step() {
+    let store = angzarr_ports::faulty::FaultyStore::new(MemoryStore::new());
+    let cache = crate::StateCache::new(64 * 1024);
+    let full = angzarr_ports::StoreError::unwritable(angzarr_ports::Cause::new(
+        angzarr_ports::faulty::INJECTED,
+        [],
+    ));
+    store.fail_snapshot_write_with(1, full);
+    run_snapshotting(&store, &cache, 1, &[AccountCmd::Open]);
+    let source = cover("account", 1);
+    let held = store.inner();
+    assert_eq!(pages(held, &source).len(), 1, "the command's own event");
+    assert_eq!(pages(held, &instance(None)), [], "no event of the step");
+    assert_eq!(
+        position(held, NAME, &source),
+        0,
+        "the trigger is still owed"
+    );
+    let pending = angzarr_ports::Outbox::pending(held, 9).ready().unwrap();
+    assert_eq!(pending, [], "no output owed");
+    let ledger = cover_of("ledger", ledger_root());
+    assert_eq!(pages(held, &ledger), [], "no output sent");
+    let stored = held.read_snapshot(sref(&instance(None))).ready().unwrap();
+    assert_eq!(stored, None);
+    assert_eq!(cache.get(&instance(None)), None, "{cache:?}");
+}
+
+/// `aggregate`'s main stream at `root`.
+fn cover_of(aggregate: &str, root: Uuid) -> Cover {
+    Cover {
+        aggregate: aggregate.to_string(),
+        root: Some(root),
+        edition: None,
+    }
+}
+
 /// A process manager declaring no state is never snapshotted (decision
 /// 14.170): a state its answer carries anyway is neither stored nor kept
 /// in the state cache, and each step is handed its instance's whole
@@ -2560,8 +2665,7 @@ fn an_instances_snapshot_under_another_rules_version_is_not_offered() {
         rules_version: "2.0.0".to_string(),
     };
     let stream = instance(None);
-    store
-        .write_snapshot(sref(&stream), &snapshot)
+    angzarr_ports::contract::put_snapshot(&store, sref(&stream), &snapshot)
         .ready()
         .unwrap();
     run(&store, &registry, &log, AccountCmd::Deposit(5), 2);

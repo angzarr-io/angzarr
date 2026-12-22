@@ -3,8 +3,7 @@
 //! replay with its warnings, its preview and the letter holding it (spec
 //! `8789d49`, decision 14.168: the park mark kept in the position store,
 //! `DeadLetterReplay.warnings`, `.preview` and `.held_by`); and the step
-//! that brings version 5 to it. The current version: what an import
-//! lands, through the build's descriptors, and what an upgrade writes.
+//! that brings version 5 to it.
 //!
 //! Every other record is spelled as version 5 spells it, so its types are
 //! version 5's; [`Record`], [`DeadLetterRecord`], [`Replay`] and

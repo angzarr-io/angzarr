@@ -28,7 +28,7 @@ async fn a_store_exported_at_82f01b8_imports_and_folds_as_it_did_there() {
     let report = import(&store, &pool, EXPORT).await.unwrap();
     assert_eq!(
         (report.from, report.applied.as_slice()),
-        (1, &[1, 2, 3, 4, 5][..])
+        (1, &[1, 2, 3, 4, 5, 6][..])
     );
     assert_eq!(
         report.imported,
@@ -37,6 +37,7 @@ async fn a_store_exported_at_82f01b8_imports_and_folds_as_it_did_there() {
             pages: 8,
             snapshots: 1,
             positions: 2,
+            reactor_states: 0,
             dead_letters: 3,
             suspensions: 0,
         }

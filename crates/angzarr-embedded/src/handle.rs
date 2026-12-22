@@ -112,9 +112,7 @@ use super::aggregate::Aggregate;
 use super::book::CommandBookExt;
 use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Identified, Input, Sampled};
-use super::coordinator::{
-    decide, deduplicate, load, read_history, write_snapshot, Deduplicated, History,
-};
+use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated, History};
 use super::coordinator::{forward, Contextual, Decided, Forwarded};
 use super::dead_letter::{self, write_at_cap, CallLetters, Cause, Component, DeadLetterLog};
 use super::error::{class, Class};
@@ -2465,11 +2463,11 @@ impl<'k> Run<'k> {
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
             port.typing(&decided.typed);
-            port.write(&cover, head, &pages, &[])
+            let since = contextual.snapshot_sequence();
+            let state = (self.snapshots).judged(&cover.aggregate, since, decided.snapshot.as_ref());
+            port.write(&cover, head, (&pages, state), &[])
                 .await
                 .map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-            let since = contextual.snapshot_sequence();
-            write_snapshot(port, &cover, decided.snapshot, since, self.snapshots).await;
         }
         self.recorded
             .keep(&cover, contextual.into_history(history, &pages));
@@ -3251,11 +3249,11 @@ impl<'k> Run<'k> {
             return Ok(Stepped::Nothing);
         }
         port.typing(&decided.typed);
-        port.write(&cover, head, &pages, positions)
+        let since = contextual.snapshot_sequence();
+        let state = (self.snapshots).judged(&cover.aggregate, since, snapshot.as_ref());
+        port.write(&cover, head, (&pages, state), positions)
             .await
             .map_err(store)?;
-        let since = contextual.snapshot_sequence();
-        write_snapshot(port, &cover, snapshot, since, self.snapshots).await;
         self.recorded
             .keep(&cover, contextual.into_history(history, &pages));
         self.record(cover.clone(), head, pages);

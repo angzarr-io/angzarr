@@ -32,6 +32,18 @@ pub(crate) enum Snapshots {
     Wire,
 }
 
+/// Each reactor's state on each stream it reacts to (migration 0019).
+#[derive(Iden, Clone, Copy)]
+pub(crate) enum ReactorStates {
+    Table,
+    Domain,
+    Edition,
+    Root,
+    Reactor,
+    State,
+    Wire,
+}
+
 #[derive(Iden, Clone, Copy)]
 pub(crate) enum Positions {
     Table,
@@ -240,6 +252,39 @@ impl Keyed for Events {
 
 impl Keyed for Snapshots {
     const KEY: [Self; 3] = [Snapshots::Domain, Snapshots::Edition, Snapshots::Root];
+}
+
+impl Keyed for ReactorStates {
+    const KEY: [Self; 3] = [
+        ReactorStates::Domain,
+        ReactorStates::Edition,
+        ReactorStates::Root,
+    ];
+}
+
+/// A table of encoded `Snapshot`s, each with the wire version that wrote
+/// it: the statements over them are the same.
+pub(crate) trait KeepsSnapshots: Keyed {
+    const TABLE: Self;
+    /// The column telling a stream's rows apart by reactor; none where a
+    /// stream has one row, its own.
+    const REACTOR: Option<Self>;
+    const SNAPSHOT: Self;
+    const WIRE: Self;
+}
+
+impl KeepsSnapshots for Snapshots {
+    const TABLE: Self = Snapshots::Table;
+    const REACTOR: Option<Self> = None;
+    const SNAPSHOT: Self = Snapshots::Snapshot;
+    const WIRE: Self = Snapshots::Wire;
+}
+
+impl KeepsSnapshots for ReactorStates {
+    const TABLE: Self = ReactorStates::Table;
+    const REACTOR: Option<Self> = Some(ReactorStates::Reactor);
+    const SNAPSHOT: Self = ReactorStates::State;
+    const WIRE: Self = ReactorStates::Wire;
 }
 
 impl Keyed for Positions {

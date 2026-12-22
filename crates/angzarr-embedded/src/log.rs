@@ -94,12 +94,6 @@
 //!   failure; at warn under [`RETENTION`], naming the store's failure:
 //!   its code ([`REASON`]) and its code and args ([`ERROR`]).
 //!
-//! - a snapshot write the store refused: a snapshot is a cache, so the
-//!   step stands, but a refusal that recurs makes every load replay the
-//!   stream's whole history. At warn under [`SNAPSHOT`], naming the
-//!   stream ([`STREAM`]) and the store's failure: its code ([`REASON`])
-//!   and its code and args ([`ERROR`]).
-//!
 //! - a relayed step's own failure (not the store's, nor an upcaster
 //!   unreached, which are answered): opening a subscription, as each
 //!   serve and each drive does, relays what its policy or process manager
@@ -191,8 +185,6 @@ pub const BUS: &str = "angzarr_embedded::bus";
 pub const SEQUENCING: &str = "angzarr_embedded::sequencing";
 /// The target of a kept write its retry abandoned.
 pub const RETENTION: &str = "angzarr_embedded::retention";
-/// The target of a snapshot write the store refused.
-pub const SNAPSHOT: &str = "angzarr_embedded::snapshot";
 /// The target of a relayed owed step's own failure.
 pub const RELAY: &str = "angzarr_embedded::relay";
 /// The target of a dead letter the store refused to keep, with no
@@ -592,19 +584,6 @@ pub(crate) fn output_owed(owner: &str, target: &Cover, failure: Option<&dyn Diag
             "an output owed behind an earlier owed output to its target",
         ),
     }
-}
-
-/// A snapshot of `stream` the store refused to write, `refused`, at warn
-/// under [`SNAPSHOT`]: the step stands, and the next load replays from
-/// the snapshot it finds.
-pub(crate) fn snapshot_refused(stream: &Cover, refused: &StoreError) {
-    tracing::warn!(
-        target: SNAPSHOT,
-        stream = %cover_text(stream),
-        reason = %refused.code(),
-        error = %refused,
-        "a snapshot write refused by the store",
-    );
 }
 
 /// A copy of the `output` (`stdout` or `stderr`) of the host's child of
