@@ -595,7 +595,13 @@ impl Coordinator {
             }),
             rules_version: rules_version.to_string(),
         };
-        angzarr_ports::contract::put_snapshot(&self.store, sref(cover), &snapshot)
+        let head = self.store.head(sref(cover)).ready().expect("the head");
+        let mut write = Write::append("given", sref(cover), head.next_sequence, &[]);
+        if let Some(append) = write.events.as_mut() {
+            append.snapshot = Some(&snapshot);
+        }
+        self.store
+            .write(write)
             .ready()
             .expect("the given snapshot is written");
     }

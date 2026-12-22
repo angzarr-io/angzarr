@@ -24,9 +24,6 @@ angzarr-embedded = { path = "../angzarr-embedded", optional = true }
 [dev-dependencies]
 angzarr-project.workspace = true
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
-# A given snapshot is put in the store by the contract suite's
-# `put_snapshot`.
-angzarr-ports = { path = "../angzarr-ports", features = ["contract"] }
 cucumber = "0.21"
 # The coordinator-contract tier's tags and their checks (src/tags.test.rs
 # holds the tier's tags; the rules are shared with angzarr-codegen's).
