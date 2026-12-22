@@ -230,8 +230,10 @@ pub fn compile(files: &BTreeMap<String, String>) -> Vec<u8> {
     for (path, text) in files {
         crate::common::write(protos.join(path), text).expect("a proto written");
     }
-    let angzarr =
-        angzarr_proto::protos::write_include_dir(&dir.join("angzarr")).expect("angzarr's protos");
+    // The real filesystem over the test's directory: protoc reads it.
+    let fs = file_system::Os::new(os::host(), &dir).expect("the real filesystem");
+    let angzarr = angzarr_proto::protos::write_include_dir(&fs, &dir.join("angzarr"))
+        .expect("angzarr's protos");
     let spec = angzarr_project::proto_dir();
     let out = dir.join("set.bin");
     let protoc = std::env::var("PROTOC").unwrap_or_else(|_| "protoc".to_string());
